@@ -440,3 +440,19 @@
             .editor-theme-light.recording-editor-root .recording-editor-timeline-zoom-bar {
                 background: alpha(#111827, 0.38);
             }
+
+            .editor-theme-light .recording-editor-redact-style-label {
+                color: alpha(#1d2129, 0.45);
+            }
+
+            .editor-theme-light scale.recording-editor-redact-strength trough {
+                background: alpha(#111827, 0.14);
+            }
+
+            .editor-theme-light scale.recording-editor-redact-strength highlight {
+                background: #ff670d;
+            }
+
+            .editor-theme-light scale.recording-editor-redact-strength slider {
+                background: #ffffff;
+            }

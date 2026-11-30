@@ -1,10 +1,17 @@
+use super::redaction_layer::{PreviewRedactionFrame, RedactionLayer};
 use super::squircle_clip::{relative_camera_transform, SquircleClip};
 use super::{crop_dialog, footer};
+use crate::recording::editor::click_effect::ease_out_cubic;
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
     float_crop_rect, format_timecode, source_to_zoomed_point, view_to_source,
-    zoom_camera_transform, ClickEffect, CursorSettings, VideoBackground, VideoEditState,
-    VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
+    zoom_camera_transform, ClickEffect, CursorSettings, EditorTool, VideoBackground,
+    VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
+};
+use crate::recording::editor::redaction::{
+    match_scan_boxes, scan_found_label, scan_readout_time, RedactionKind, RedactionMask,
+    RedactionRect, RedactionSpan, ScanFrame, ScanTargets, SCAN_DONE_FADE_SECONDS,
+    SCAN_DONE_HOLD_SECONDS,
 };
 use crate::recording::editor::ripple_preview::{PreviewRipple, PreviewRippleClick};
 use crate::recording::editor::sidecar::CursorMotion;
@@ -17,6 +24,7 @@ use gtk4::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
@@ -176,6 +184,24 @@ fn build_preview_inner(
     // Source pixel under the pointer while the Add zoom tool is armed; the
     // outline of the zoom it would place is drawn there.
     let add_zoom_hover: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    // Draft manual redaction rectangle in cursor-layer pixels while its drag
+    // is active. Session-only, like the zoom hover outline.
+    let redact_draft: Rc<Cell<Option<(f64, f64, f64, f64)>>> = Rc::new(Cell::new(None));
+    let redact_drag_start: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    // The redaction pass sits inside the squircle, over the picture and under
+    // the cursor chrome, so camera samples blur it with the footage.
+    let redaction_layer = RedactionLayer::new();
+    redaction_layer.set_hexpand(true);
+    redaction_layer.set_vexpand(true);
+    redaction_layer.set_halign(Align::Fill);
+    redaction_layer.set_valign(Align::Fill);
+    redaction_layer.set_can_target(false);
+    redaction_layer.attach_picture(&picture);
+    squircle.add_camera_overlay(&redaction_layer);
+    // Display state for the scan preview: the current frame's texture, the
+    // boxes gliding between frames, and the readout chip's cached layout.
+    let scan_overlay: Rc<RefCell<ScanOverlay>> = Rc::new(RefCell::new(ScanOverlay::default()));
+    let preview_playing = Rc::new(Cell::new(false));
     let camera_cursor = DrawingArea::new();
     camera_cursor.set_hexpand(true);
     camera_cursor.set_vexpand(true);
@@ -184,7 +210,18 @@ fn build_preview_inner(
         let state = state.clone();
         let placing_focus = placing_focus.clone();
         move |_, cr, width, height| {
-            draw_preview_overlays(&state, cr, width, height, placing_focus.get(), None, true);
+            draw_preview_overlays(
+                &state,
+                cr,
+                width,
+                height,
+                placing_focus.get(),
+                None,
+                None,
+                true,
+                false,
+                None,
+            );
         }
     });
     squircle.add_camera_overlay(&camera_cursor);
@@ -192,6 +229,9 @@ fn build_preview_inner(
         let state = state.clone();
         let placing_focus = placing_focus.clone();
         let add_zoom_hover = add_zoom_hover.clone();
+        let redact_draft = redact_draft.clone();
+        let scan_overlay = scan_overlay.clone();
+        let preview_playing = preview_playing.clone();
         move |_, cr, width, height| {
             draw_preview_overlays(
                 &state,
@@ -200,7 +240,10 @@ fn build_preview_inner(
                 height,
                 placing_focus.get(),
                 add_zoom_hover.get(),
+                redact_draft.get(),
                 false,
+                !preview_playing.get(),
+                Some(&scan_overlay),
             );
         }
     });
@@ -287,6 +330,10 @@ fn build_preview_inner(
         let add_zoom_hint_tick = add_zoom_hint.clone();
         let add_zoom_auto_tick = add_zoom_auto.clone();
         let add_zoom_hover_tick = add_zoom_hover.clone();
+        let redact_draft_tick = redact_draft.clone();
+        let redact_drag_start_tick = redact_drag_start.clone();
+        let redaction_layer_tick = redaction_layer.clone();
+        let preview_playing_tick = preview_playing.clone();
         let add_zoom_hint_plain = add_zoom_hint_plain.clone();
         let add_zoom_hint_automatic = add_zoom_hint_automatic.clone();
         let last_zoom_css = Rc::new(RefCell::new(String::new()));
@@ -312,6 +359,7 @@ fn build_preview_inner(
                 radius,
                 background,
                 retained,
+                redact_armed,
             ) = {
                 let s = state.lock().unwrap();
                 let source_t = s.source_playhead();
@@ -338,10 +386,21 @@ fn build_preview_inner(
                     s.background_corner_radius_px(),
                     s.background.clone(),
                     s.last_segment_end() > f64::EPSILON,
+                    s.selected_tool == EditorTool::Redact
+                        && s.redact.drawing
+                        && !playing
+                        && s.has_source_video(),
                 )
             };
+            preview_playing_tick.set(playing);
+            if !redact_armed || playing {
+                redact_drag_start_tick.take();
+                if redact_draft_tick.take().is_some() {
+                    cursor_layer_tick.queue_draw();
+                }
+            }
             placing_focus.set(placing);
-            let crosshair = (placing || armed)
+            let crosshair = (placing || armed || redact_armed)
                 .then(|| gtk4::gdk::Cursor::from_name("crosshair", None))
                 .flatten();
             cursor_layer_tick.set_cursor(crosshair.as_ref());
@@ -397,6 +456,7 @@ fn build_preview_inner(
                 &picture,
                 &clip,
                 &squircle,
+                &redaction_layer_tick,
                 &zoom_css,
                 &last_zoom_css,
                 clock_now,
@@ -415,6 +475,7 @@ fn build_preview_inner(
             );
             cursor_layer.queue_draw();
             camera_cursor.queue_draw();
+            redaction_layer_tick.queue_draw();
             glib::ControlFlow::Continue
         });
     }
@@ -441,7 +502,10 @@ fn build_preview_inner(
                 .unwrap_or(1.0);
             let view = {
                 let mut state = state.lock().unwrap();
-                if !placing_manual(&state, false) || state.zoom_locked {
+                if redaction_input_active(&state)
+                    || !placing_manual(&state, false)
+                    || state.zoom_locked
+                {
                     return;
                 }
                 let view = state.crop_or_full();
@@ -472,6 +536,9 @@ fn build_preview_inner(
                 .map(|widget| widget.allocated_height().max(1) as f64)
                 .unwrap_or(1.0);
             let mut state = state.lock().unwrap();
+            if redaction_input_active(&state) {
+                return;
+            }
             state.set_selected_zoom_center(view_to_source(
                 view,
                 start_x + offset_x,
@@ -490,6 +557,148 @@ fn build_preview_inner(
         }
     });
     cursor_layer.add_controller(drag);
+
+    // Manual redaction uses the same video-layer geometry as the zoom focus
+    // gesture, but commits one opaque source-time mask for the active segment.
+    let redact_drag = GestureDrag::new();
+    redact_drag.set_button(1);
+    redact_drag.connect_drag_begin({
+        let state = state.clone();
+        let media = media.clone();
+        let redact_drag_start = redact_drag_start.clone();
+        let redact_draft = redact_draft.clone();
+        let cursor_layer = cursor_layer.clone();
+        move |gesture, x, y| {
+            let playing = media.is_playing();
+            let armed = {
+                let guard = state.lock().unwrap();
+                !playing
+                    && guard.selected_tool == EditorTool::Redact
+                    && guard.redact.drawing
+                    && !guard.video_hidden
+                    && guard.active_redaction_segment().is_some()
+            };
+            if !armed {
+                gesture.set_state(gtk4::EventSequenceState::Denied);
+                return;
+            }
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            redact_drag_start.set(Some((x, y)));
+            redact_draft.set(Some((x, y, x, y)));
+            cursor_layer.queue_draw();
+        }
+    });
+    redact_drag.connect_drag_update({
+        let state = state.clone();
+        let media = media.clone();
+        let redact_drag_start = redact_drag_start.clone();
+        let redact_draft = redact_draft.clone();
+        let cursor_layer = cursor_layer.clone();
+        move |gesture, offset_x, offset_y| {
+            let playing = media.is_playing();
+            let armed = {
+                let guard = state.lock().unwrap();
+                !playing && guard.selected_tool == EditorTool::Redact && guard.redact.drawing
+            };
+            if !armed {
+                redact_drag_start.take();
+                if redact_draft.take().is_some() {
+                    cursor_layer.queue_draw();
+                }
+                return;
+            }
+            let Some((start_x, start_y)) = redact_drag_start.get() else {
+                return;
+            };
+            let width = gesture
+                .widget()
+                .map(|widget| widget.allocated_width().max(1) as f64)
+                .unwrap_or(1.0);
+            let height = gesture
+                .widget()
+                .map(|widget| widget.allocated_height().max(1) as f64)
+                .unwrap_or(1.0);
+            let x0 = start_x.clamp(0.0, width);
+            let y0 = start_y.clamp(0.0, height);
+            let x1 = (start_x + offset_x).clamp(0.0, width);
+            let y1 = (start_y + offset_y).clamp(0.0, height);
+            redact_draft.set(Some((x0, y0, x1, y1)));
+            cursor_layer.queue_draw();
+        }
+    });
+    redact_drag.connect_drag_end({
+        let state = state.clone();
+        let media = media.clone();
+        let redact_drag_start = redact_drag_start.clone();
+        let redact_draft = redact_draft.clone();
+        let cursor_layer = cursor_layer.clone();
+        let on_change = on_change.clone();
+        move |gesture, offset_x, offset_y| {
+            let Some((start_x, start_y)) = redact_drag_start.take() else {
+                return;
+            };
+            let width = gesture
+                .widget()
+                .map(|widget| widget.allocated_width().max(1) as f64)
+                .unwrap_or(1.0);
+            let height = gesture
+                .widget()
+                .map(|widget| widget.allocated_height().max(1) as f64)
+                .unwrap_or(1.0);
+            let x0 = start_x.clamp(0.0, width);
+            let y0 = start_y.clamp(0.0, height);
+            let x1 = (start_x + offset_x).clamp(0.0, width);
+            let y1 = (start_y + offset_y).clamp(0.0, height);
+            let playing = media.is_playing();
+            let committed = {
+                let mut guard = state.lock().unwrap();
+                if playing || guard.selected_tool != EditorTool::Redact || !guard.redact.drawing {
+                    false
+                } else {
+                    guard.redact.drawing = false;
+                    let mut committed = false;
+                    if (x1 - x0).abs() >= 4.0 && (y1 - y0).abs() >= 4.0 {
+                        if let Some((segment_start, segment_end)) = guard.active_redaction_segment()
+                        {
+                            let view = visible_source_view(
+                                &guard,
+                                guard.playhead_seconds,
+                                guard.source_playhead(),
+                                false,
+                            );
+                            let source_width = guard.metadata.width.max(1) as f64;
+                            let source_height = guard.metadata.height.max(1) as f64;
+                            let a = view_to_source(view, x0, y0, width, height);
+                            let b = view_to_source(view, x1, y1, width, height);
+                            if let Some(rect) = RedactionRect::from_corners(
+                                (a.0 / source_width, a.1 / source_height),
+                                (b.0 / source_width, b.1 / source_height),
+                            ) {
+                                guard.record_redaction_edit();
+                                guard.redactions.push(RedactionMask {
+                                    kind: RedactionKind::Manual,
+                                    spans: vec![RedactionSpan {
+                                        start: segment_start,
+                                        end: segment_end,
+                                        rect,
+                                    }],
+                                });
+                                guard.redact.selected = Some(guard.redactions.len() - 1);
+                                guard.redact.notice = None;
+                                committed = true;
+                            }
+                        }
+                    }
+                    committed
+                }
+            };
+            redact_draft.set(None);
+            cursor_layer.queue_draw();
+            let _ = committed;
+            on_change();
+        }
+    });
+    cursor_layer.add_controller(redact_drag);
 
     // While the Add zoom tool is armed the outline follows the pointer, so a
     // click already shows the framing it will place. The controllers sit on
@@ -513,7 +722,10 @@ fn build_preview_inner(
             };
             let point = {
                 let state = state.lock().unwrap();
-                if !state.add_zoom_tool || !state.has_source_video() {
+                if !state.add_zoom_tool
+                    || !state.has_source_video()
+                    || redaction_input_active(&state)
+                {
                     return;
                 }
                 let view = visible_source_view(
@@ -575,7 +787,7 @@ fn build_preview_inner(
             };
             let placed = {
                 let mut state = state.lock().unwrap();
-                if !state.add_zoom_tool {
+                if !state.add_zoom_tool || state.redact.drawing {
                     return;
                 }
                 let view = visible_source_view(
@@ -1084,9 +1296,15 @@ fn preview_blur_views(
 
 fn placing_manual(state: &VideoEditState, playing: bool) -> bool {
     !playing
+        && state.selected_tool != EditorTool::Redact
         && state
             .selected_zoom_clip()
             .is_some_and(|clip| clip.mode == ZoomMode::Manual)
+}
+
+fn redaction_input_active(state: &VideoEditState) -> bool {
+    state.selected_tool == EditorTool::Redact
+        && (state.redact.drawing || state.redact.selected.is_some())
 }
 
 fn apply_preview_view(
@@ -1094,6 +1312,7 @@ fn apply_preview_view(
     picture: &Picture,
     clip: &Overlay,
     squircle: &SquircleClip,
+    redaction_layer: &RedactionLayer,
     provider: &CssProvider,
     last_css: &RefCell<String>,
     timeline_t: f64,
@@ -1114,19 +1333,57 @@ fn apply_preview_view(
     if clip_w < 2.0 || clip_h < 2.0 {
         return;
     }
-    let (view, src_w, src_h, samples, ripple) = {
+    let (view, src_w, src_h, samples, ripple, redaction_rects, look, revealed_at) = {
         let state = state.lock().unwrap();
         let views = preview_blur_views(&state, timeline_t, source_t, placing);
         let view = views[0];
+        let mask_time = redaction_mask_time(&state, source_t);
+        let redaction_rects: Vec<RedactionRect> = if state.video_hidden || reveal_is_pending(&state)
+        {
+            Vec::new()
+        } else {
+            mask_time
+                .map(|mask_time| {
+                    state
+                        .redactions
+                        .iter()
+                        .filter(|mask| {
+                            !kind_replaced_by_scan(state.redact.scan_targets, mask.kind)
+                        })
+                        .filter_map(|mask| mask.rect_at(mask_time))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let ripple = if redaction_rects.is_empty() {
+            preview_ripple_frame(&state, view, source_t)
+        } else {
+            None
+        };
         (
             view,
             state.metadata.width.max(1) as f64,
             state.metadata.height.max(1) as f64,
             views.into_iter().skip(1).collect::<Vec<_>>(),
-            preview_ripple_frame(&state, view, source_t),
+            ripple,
+            redaction_rects,
+            state.redaction_look,
+            state.redact.revealed_at,
         )
     };
     squircle.set_ripple_frame(ripple);
+    redaction_layer.set_frame(if redaction_rects.is_empty() {
+        None
+    } else {
+        Some(PreviewRedactionFrame {
+            rects: redaction_rects,
+            look,
+            view,
+            src_w,
+            src_h,
+            revealed_at,
+        })
+    });
     let (tx, ty, sx, sy) = zoom_camera_transform(view, src_w, src_h, clip_w, clip_h);
     let relative_samples: Vec<_> = samples
         .into_iter()
@@ -1312,6 +1569,547 @@ fn gradient_texture(gradient: &VideoGradient, dims: (u32, u32)) -> gdk::MemoryTe
     )
 }
 
+/// Whether a scan in flight is about to replace this kind, in which case the
+/// preview keeps it hidden until the results land. The masks stay in the
+/// model, so cancelling the scan brings them straight back.
+fn kind_replaced_by_scan(targets: Option<ScanTargets>, kind: RedactionKind) -> bool {
+    targets.is_some_and(|targets| match kind {
+        RedactionKind::Face => targets.faces,
+        RedactionKind::Text => targets.text,
+        RedactionKind::Manual => false,
+    })
+}
+
+/// The done moment holds the last scan frame before the reveal starts, so the
+/// result's masks are hidden until `revealed_at` arrives.
+fn reveal_is_pending(state: &VideoEditState) -> bool {
+    state
+        .redact
+        .revealed_at
+        .is_some_and(|revealed| Instant::now() < revealed)
+}
+
+fn redaction_mask_time(state: &VideoEditState, source_t: f64) -> Option<f64> {
+    if state.redactions.is_empty() {
+        return None;
+    }
+    if !state.has_source_video() || state.video_hidden || !source_t.is_finite() {
+        return None;
+    }
+    let in_segment = state.active_redaction_segment().is_some();
+    let mut at_visible_segment_end = false;
+    for (index, composition, start, end) in state.placed_segment_slots() {
+        let composition_end = composition + (end - start) / state.segment_speed(index);
+        if (state.playhead_seconds - composition_end).abs() <= 1e-6
+            && (source_t - end).abs() <= 1e-6
+        {
+            at_visible_segment_end = true;
+            break;
+        }
+    }
+    let footage_end = state.source_to_timeline(state.trim_end_seconds);
+    let freeze_pinned = state.freeze_tail > f64::EPSILON
+        && state.playhead_seconds > footage_end + 1e-9
+        && (source_t - state.trim_end_seconds).abs() <= 1e-6;
+    if in_segment {
+        if at_visible_segment_end {
+            Some(source_t.next_down())
+        } else {
+            Some(source_t)
+        }
+    } else if freeze_pinned || at_visible_segment_end {
+        Some(source_t.next_down())
+    } else {
+        None
+    }
+}
+
+fn draw_redaction_rect(
+    state: &VideoEditState,
+    rect: RedactionRect,
+    view: (f64, f64, f64, f64),
+    widget_w: f64,
+    widget_h: f64,
+    cr: &gtk4::cairo::Context,
+    outline_only: bool,
+) {
+    let source_w = state.metadata.width.max(1) as f64;
+    let source_h = state.metadata.height.max(1) as f64;
+    let (x0, y0) = source_to_zoomed_point(
+        rect.left * source_w,
+        rect.top * source_h,
+        view,
+        widget_w,
+        widget_h,
+    );
+    let (x1, y1) = source_to_zoomed_point(
+        rect.right * source_w,
+        rect.bottom * source_h,
+        view,
+        widget_w,
+        widget_h,
+    );
+    let x = x0.min(x1);
+    let y = y0.min(y1);
+    let width = (x1 - x0).abs();
+    let height = (y1 - y0).abs();
+    if width < 0.5 || height < 0.5 {
+        return;
+    }
+    if outline_only {
+        cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
+        cr.set_line_width(2.0);
+        cr.rectangle(x, y, width, height);
+        let _ = cr.stroke();
+    } else {
+        cr.set_source_rgb(0.0, 0.0, 0.0);
+        cr.rectangle(x, y, width, height);
+        let _ = cr.fill();
+    }
+}
+
+fn draw_redaction_brackets(
+    state: &VideoEditState,
+    rect: RedactionRect,
+    view: (f64, f64, f64, f64),
+    widget_w: f64,
+    widget_h: f64,
+    cr: &gtk4::cairo::Context,
+    scale: f64,
+    alpha: f64,
+    color: (f64, f64, f64),
+) {
+    let source_w = state.metadata.width.max(1) as f64;
+    let source_h = state.metadata.height.max(1) as f64;
+    let (x0, y0) = source_to_zoomed_point(
+        rect.left * source_w,
+        rect.top * source_h,
+        view,
+        widget_w,
+        widget_h,
+    );
+    let (x1, y1) = source_to_zoomed_point(
+        rect.right * source_w,
+        rect.bottom * source_h,
+        view,
+        widget_w,
+        widget_h,
+    );
+    let x = x0.min(x1);
+    let y = y0.min(y1);
+    let rect_w = (x1 - x0).abs();
+    let rect_h = (y1 - y0).abs();
+    if rect_w < 2.0 || rect_h < 2.0 {
+        return;
+    }
+    let cx = x + rect_w / 2.0;
+    let cy = y + rect_h / 2.0;
+    let arm = (rect_w.min(rect_h) * 0.22).max(4.0);
+    let right = x + rect_w;
+    let bottom = y + rect_h;
+    cr.save();
+    cr.translate(cx, cy);
+    cr.scale(scale, scale);
+    cr.translate(-cx, -cy);
+    cr.set_source_rgba(color.0, color.1, color.2, alpha);
+    cr.set_line_width(2.0);
+    cr.move_to(x, y + arm);
+    cr.line_to(x, y);
+    cr.line_to(x + arm, y);
+    cr.move_to(right - arm, y);
+    cr.line_to(right, y);
+    cr.line_to(right, y + arm);
+    cr.move_to(right, bottom - arm);
+    cr.line_to(right, bottom);
+    cr.line_to(right - arm, bottom);
+    cr.move_to(x + arm, bottom);
+    cr.line_to(x, bottom);
+    cr.line_to(x, bottom - arm);
+    let _ = cr.stroke();
+    cr.restore();
+}
+
+/// Face brackets take the editor's warm accent; private text takes the coral
+/// the Redact lane gives it.
+const FACE_BRACKET: (f64, f64, f64) = (1.0, 0.62, 0.20);
+const TEXT_BRACKET: (f64, f64, f64) = (0.98, 0.42, 0.48);
+
+fn scan_bracket_color(kind: RedactionKind) -> (f64, f64, f64) {
+    match kind {
+        RedactionKind::Text => TEXT_BRACKET,
+        RedactionKind::Face | RedactionKind::Manual => FACE_BRACKET,
+    }
+}
+
+/// Readout chip, matching the preview's over-footage pill
+/// (`.recording-editor-add-zoom-bar` / `.recording-editor-stage-chip`): a dark
+/// translucent fill, rounded corners, and the editor's Inter type.
+const SCAN_CHIP_MARGIN: f64 = 10.0;
+const SCAN_CHIP_PAD_X: f64 = 10.0;
+const SCAN_CHIP_PAD_Y: f64 = 6.0;
+const SCAN_CHIP_RADIUS: f64 = 8.0;
+const SCAN_CHIP_LINE_GAP: f64 = 2.0;
+const SCAN_CHIP_FILL_ALPHA: f64 = 0.62;
+
+/// One box's glide between the previous scan frame and the newest one.
+struct ScanBoxAnim {
+    kind: RedactionKind,
+    from: RedactionRect,
+    to: RedactionRect,
+    moved_at: Instant,
+    appeared_at: Instant,
+    is_new: bool,
+}
+
+impl ScanBoxAnim {
+    /// The box's current rect: a continuing box glides to its new place over
+    /// 80 ms, a new one is already at its place.
+    fn rect_at(&self, now: Instant, animate: bool) -> RedactionRect {
+        if !animate || !self.is_new {
+            let elapsed = now.saturating_duration_since(self.moved_at).as_secs_f64();
+            let t = if animate {
+                (elapsed / 0.08).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            return lerp_redaction_rect(self.from, self.to, ease_out_cubic(t));
+        }
+        self.to
+    }
+
+    /// A new box scales in from 1.25× and fades in over 180 ms.
+    fn reveal(&self, now: Instant, animate: bool) -> (f64, f64) {
+        if !self.is_new || !animate {
+            return (1.0, 1.0);
+        }
+        let elapsed = now
+            .saturating_duration_since(self.appeared_at)
+            .as_secs_f64();
+        let eased = ease_out_cubic((elapsed / 0.18).clamp(0.0, 1.0));
+        (1.25 - 0.25 * eased, eased)
+    }
+}
+
+fn lerp_redaction_rect(a: RedactionRect, b: RedactionRect, t: f64) -> RedactionRect {
+    let t = t.clamp(0.0, 1.0);
+    RedactionRect {
+        left: a.left + (b.left - a.left) * t,
+        top: a.top + (b.top - a.top) * t,
+        right: a.right + (b.right - a.right) * t,
+        bottom: a.bottom + (b.bottom - a.bottom) * t,
+    }
+}
+
+/// What the scan preview keeps between draws: the current frame's texture, the
+/// boxes gliding toward the newest frame, and the readout chip's layout.
+#[derive(Default)]
+struct ScanOverlay {
+    frame: Option<std::sync::Arc<[u8]>>,
+    surface: Option<gtk4::cairo::ImageSurface>,
+    boxes: Vec<ScanBoxAnim>,
+    chip: Option<ScanChip>,
+}
+
+impl ScanOverlay {
+    /// Bring the overlay up to date with the state's latest scan frame. The
+    /// texture is rebuilt once per received frame, not once per draw.
+    fn sync(&mut self, frame: &ScanFrame, now: Instant, animate: bool) {
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|held| std::sync::Arc::ptr_eq(held, &frame.rgb))
+        {
+            return;
+        }
+        self.frame = Some(frame.rgb.clone());
+        self.surface = scan_surface(frame);
+        let previous: Vec<(RedactionKind, RedactionRect)> = self
+            .boxes
+            .iter()
+            .map(|boxed| (boxed.kind, boxed.to))
+            .collect();
+        let matches = match_scan_boxes(&previous, &frame.boxes);
+        let mut next = Vec::with_capacity(frame.boxes.len());
+        for (index, (kind, rect)) in frame.boxes.iter().enumerate() {
+            match matches[index].and_then(|matched| self.boxes.get(matched)) {
+                Some(previous) => next.push(ScanBoxAnim {
+                    kind: *kind,
+                    from: previous.rect_at(now, animate),
+                    to: *rect,
+                    moved_at: now,
+                    appeared_at: previous.appeared_at,
+                    is_new: false,
+                }),
+                None => next.push(ScanBoxAnim {
+                    kind: *kind,
+                    from: *rect,
+                    to: *rect,
+                    moved_at: now,
+                    appeared_at: now,
+                    is_new: true,
+                }),
+            }
+        }
+        self.boxes = next;
+    }
+}
+
+/// The readout's two text lines, laid out once and re-texted as the scan
+/// advances.
+struct ScanChip {
+    line_one: pango::Layout,
+    line_two: pango::Layout,
+    text_one: String,
+    text_two: String,
+    width: f64,
+    height: f64,
+}
+
+impl ScanChip {
+    fn new(cr: &gtk4::cairo::Context) -> Self {
+        let context = pangocairo::functions::create_context(cr);
+        if let Ok(mut options) = gtk4::cairo::FontOptions::new() {
+            options.set_hint_style(gtk4::cairo::HintStyle::None);
+            options.set_hint_metrics(gtk4::cairo::HintMetrics::Off);
+            pangocairo::functions::context_set_font_options(&context, Some(&options));
+        }
+        Self {
+            line_one: scan_chip_layout(&context, 12.0, pango::Weight::Semibold),
+            line_two: scan_chip_layout(&context, 11.0, pango::Weight::Normal),
+            text_one: String::new(),
+            text_two: String::new(),
+            width: 0.0,
+            height: 0.0,
+        }
+    }
+
+    fn set_text(&mut self, one: &str, two: &str) {
+        if self.text_one != one {
+            self.line_one.set_text(one);
+            self.text_one.clear();
+            self.text_one.push_str(one);
+        }
+        if self.text_two != two {
+            self.line_two.set_text(two);
+            self.text_two.clear();
+            self.text_two.push_str(two);
+        }
+        let (width_one, height_one) = pango_layout_size(&self.line_one);
+        let (width_two, height_two) = pango_layout_size(&self.line_two);
+        self.width = width_one.max(width_two);
+        self.height = height_one + height_two + SCAN_CHIP_LINE_GAP;
+    }
+
+    fn line_one_height(&self) -> f64 {
+        pango_layout_size(&self.line_one).1
+    }
+}
+
+fn scan_chip_layout(context: &pango::Context, size: f64, weight: pango::Weight) -> pango::Layout {
+    let layout = pango::Layout::new(context);
+    let mut description = pango::FontDescription::new();
+    description.set_family(crate::typography::UI_FONT_FAMILY);
+    description.set_absolute_size(size * f64::from(pango::SCALE));
+    description.set_weight(weight);
+    layout.set_font_description(Some(&description));
+    layout
+}
+
+fn pango_layout_size(layout: &pango::Layout) -> (f64, f64) {
+    let (_, logical) = layout.extents();
+    (
+        f64::from(logical.width()) / f64::from(pango::SCALE),
+        f64::from(logical.height()) / f64::from(pango::SCALE),
+    )
+}
+
+/// Build the Cairo texture for one scan frame. The frame's RGB is expanded to
+/// Cairo's native `Rgb24` layout (`B, G, R, 0` on little-endian).
+fn scan_surface(frame: &ScanFrame) -> Option<gtk4::cairo::ImageSurface> {
+    let width = frame.width as i32;
+    let height = frame.height as i32;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let expected = width as usize * height as usize * 3;
+    if frame.rgb.len() < expected {
+        return None;
+    }
+    let stride = width as usize * 4;
+    let mut data = vec![0u8; stride * height as usize];
+    for (pixel, target) in frame.rgb.chunks_exact(3).zip(data.chunks_exact_mut(4)) {
+        target[0] = pixel[2];
+        target[1] = pixel[1];
+        target[2] = pixel[0];
+    }
+    gtk4::cairo::ImageSurface::create_for_data(
+        data,
+        gtk4::cairo::Format::Rgb24,
+        width,
+        height,
+        stride as i32,
+    )
+    .ok()
+}
+
+fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
+    use std::f64::consts::PI;
+    let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
+    let _ = cr.arc(x + width - radius, y + radius, radius, -PI / 2.0, 0.0);
+    let _ = cr.arc(
+        x + width - radius,
+        y + height - radius,
+        radius,
+        0.0,
+        PI / 2.0,
+    );
+    let _ = cr.arc(x + radius, y + height - radius, radius, PI / 2.0, PI);
+    let _ = cr.arc(x + radius, y + radius, radius, PI, 3.0 * PI / 2.0);
+    cr.close_path();
+}
+
+fn draw_scan_chip(
+    cr: &gtk4::cairo::Context,
+    overlay: &mut ScanOverlay,
+    frame_time: f64,
+    targets: ScanTargets,
+    found: (usize, usize),
+) {
+    let line_one = format!("{} · {}", t("Scanning"), scan_readout_time(frame_time));
+    let line_two = scan_found_label(targets, found);
+    let chip = overlay.chip.get_or_insert_with(|| ScanChip::new(cr));
+    chip.set_text(&line_one, &line_two);
+
+    let x = SCAN_CHIP_MARGIN;
+    let y = SCAN_CHIP_MARGIN;
+    let box_width = chip.width + SCAN_CHIP_PAD_X * 2.0;
+    let box_height = chip.height + SCAN_CHIP_PAD_Y * 2.0;
+    rounded_rect(cr, x, y, box_width, box_height, SCAN_CHIP_RADIUS);
+    cr.set_source_rgba(0.0, 0.0, 0.0, SCAN_CHIP_FILL_ALPHA);
+    let _ = cr.fill();
+
+    cr.move_to(x + SCAN_CHIP_PAD_X, y + SCAN_CHIP_PAD_Y);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+    pangocairo::functions::show_layout(cr, &chip.line_one);
+    cr.new_path();
+
+    let line_one_height = chip.line_one_height();
+    cr.move_to(
+        x + SCAN_CHIP_PAD_X,
+        y + SCAN_CHIP_PAD_Y + line_one_height + SCAN_CHIP_LINE_GAP,
+    );
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+    pangocairo::functions::show_layout(cr, &chip.line_two);
+    cr.new_path();
+}
+
+/// Draw the scanner's frame, its lock-on brackets and the readout chip while a
+/// scan runs, then the done or cancel fade back to the live frame.
+fn draw_scan_overlay(
+    state: &VideoEditState,
+    cr: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    view: (f64, f64, f64, f64),
+    overlay: &Rc<RefCell<ScanOverlay>>,
+) {
+    if state.video_hidden || width < 2.0 || height < 2.0 {
+        return;
+    }
+    let active_scan = state.redact.scan_targets.is_some() || state.redact.scan.is_some();
+    let now = Instant::now();
+    let animate =
+        gtk4::Settings::default().map_or(true, |settings| settings.is_gtk_enable_animations());
+    let (frame_alpha, lock) = if active_scan {
+        (1.0, 0.0_f64)
+    } else if let Some(end) = state.redact.scan_end {
+        if !animate {
+            return;
+        }
+        let age = now.saturating_duration_since(end.at).as_secs_f64();
+        if end.cancelled {
+            if age >= SCAN_DONE_FADE_SECONDS {
+                return;
+            }
+            (1.0 - ease_out_cubic(age / SCAN_DONE_FADE_SECONDS), 0.0)
+        } else if age < SCAN_DONE_HOLD_SECONDS {
+            (1.0, (age / SCAN_DONE_HOLD_SECONDS).clamp(0.0, 1.0))
+        } else if age < SCAN_DONE_HOLD_SECONDS + SCAN_DONE_FADE_SECONDS {
+            (
+                1.0 - ease_out_cubic((age - SCAN_DONE_HOLD_SECONDS) / SCAN_DONE_FADE_SECONDS),
+                1.0,
+            )
+        } else {
+            return;
+        }
+    } else {
+        return;
+    };
+    let Some(frame) = state.redact.scan_frame.as_ref() else {
+        return;
+    };
+    let mut overlay = overlay.borrow_mut();
+    overlay.sync(frame, now, animate);
+    let mut surface = overlay.surface.clone();
+
+    let source_w = state.metadata.width.max(1) as f64;
+    let source_h = state.metadata.height.max(1) as f64;
+    let (x0, y0) = source_to_zoomed_point(0.0, 0.0, view, width, height);
+    let (x1, y1) = source_to_zoomed_point(source_w, source_h, view, width, height);
+    if let Some(surface) = surface.take() {
+        if x1 > x0 + 1.0 && y1 > y0 + 1.0 {
+            let _ = cr.save();
+            cr.rectangle(0.0, 0.0, width, height);
+            cr.clip();
+            cr.translate(x0, y0);
+            cr.scale(
+                (x1 - x0) / frame.width.max(1) as f64,
+                (y1 - y0) / frame.height.max(1) as f64,
+            );
+            let _ = cr.set_source_surface(&surface, 0.0, 0.0);
+            let _ = cr.paint_with_alpha(frame_alpha);
+            let _ = cr.restore();
+        }
+    }
+
+    for boxed in &overlay.boxes {
+        let rect = boxed.rect_at(now, animate);
+        let (scale, appear) = boxed.reveal(now, animate);
+        let (bracket_scale, alpha) = if lock > 0.0 {
+            // Final lock: every bracket tightens and flashes to full alpha.
+            (1.0 - 0.08 * ease_out_cubic(lock), frame_alpha)
+        } else {
+            (scale, frame_alpha * appear)
+        };
+        if alpha <= 0.001 {
+            continue;
+        }
+        draw_redaction_brackets(
+            state,
+            rect,
+            view,
+            width,
+            height,
+            cr,
+            bracket_scale,
+            alpha,
+            scan_bracket_color(boxed.kind),
+        );
+    }
+
+    if active_scan {
+        if let Some(targets) = state.redact.scan_targets {
+            draw_scan_chip(
+                cr,
+                &mut overlay,
+                frame.time,
+                targets,
+                state.redact.scan_found,
+            );
+        }
+    }
+}
+
 fn draw_preview_overlays(
     state: &Arc<Mutex<VideoEditState>>,
     cr: &gtk4::cairo::Context,
@@ -1319,7 +2117,10 @@ fn draw_preview_overlays(
     height: i32,
     placing: bool,
     add_zoom_hover: Option<(f64, f64)>,
+    redact_draft: Option<(f64, f64, f64, f64)>,
     draw_cursor: bool,
+    paused: bool,
+    scan_overlay: Option<&Rc<RefCell<ScanOverlay>>>,
 ) {
     let state = state.lock().unwrap();
     let w = width as f64;
@@ -1333,6 +2134,7 @@ fn draw_preview_overlays(
     let timeline_t = state.playhead_seconds;
     let view = visible_source_view(&state, timeline_t, source_t, placing);
     let (zoom, _) = state.eval_zoom_at(timeline_t, source_t);
+    let mask_time = redaction_mask_time(&state, source_t);
 
     if let Some(sidecar) = state
         .sidecar
@@ -1387,6 +2189,74 @@ fn draw_preview_overlays(
     }
 
     if !draw_cursor {
+        // While a scan runs, show the frame the scanner is analysing, its
+        // lock-on brackets and a small readout. After it finishes, hold the
+        // last frame for a final lock, then cross-fade back to the live frame
+        // where the reveal plays.
+        if let Some(overlay) = scan_overlay {
+            draw_scan_overlay(&state, cr, w, h, view, overlay);
+        }
+
+        // A finished scan snaps corner brackets onto every mask visible at the
+        // playhead, then leaves before it can become chrome. The done moment's
+        // hold and cross-fade run first.
+        let animations =
+            gtk4::Settings::default().map_or(true, |settings| settings.is_gtk_enable_animations());
+        if animations && !state.video_hidden && !reveal_is_pending(&state) {
+            if let (Some(revealed), Some(mask_time)) = (state.redact.revealed_at, mask_time) {
+                let elapsed = revealed.elapsed().as_secs_f64();
+                if elapsed < 0.900 {
+                    let enter = (elapsed / 0.220).clamp(0.0, 1.0);
+                    let fade_out = ((elapsed - 0.550) / 0.350).clamp(0.0, 1.0);
+                    let alpha = crate::recording::editor::click_effect::ease_out_cubic(enter)
+                        * (1.0 - fade_out);
+                    let scale =
+                        1.2 - 0.2 * crate::recording::editor::click_effect::ease_out_cubic(enter);
+                    if alpha > 0.001 {
+                        for mask in &state.redactions {
+                            if let Some(rect) = mask.rect_at(mask_time) {
+                                draw_redaction_brackets(
+                                    &state,
+                                    rect,
+                                    view,
+                                    w,
+                                    h,
+                                    cr,
+                                    scale,
+                                    alpha,
+                                    FACE_BRACKET,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((x0, y0, x1, y1)) = redact_draft {
+            let x = x0.min(x1);
+            let y = y0.min(y1);
+            let width = (x1 - x0).abs();
+            let height = (y1 - y0).abs();
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.52);
+            cr.rectangle(x, y, width, height);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+        }
+        if paused && state.selected_tool == EditorTool::Redact && !state.video_hidden && !placing {
+            if let (Some(index), Some(mask_time)) = (state.redact.selected, mask_time) {
+                if let Some(rect) = state
+                    .redactions
+                    .get(index)
+                    .filter(|mask| !kind_replaced_by_scan(state.redact.scan_targets, mask.kind))
+                    .and_then(|mask| mask.rect_at(mask_time))
+                {
+                    draw_redaction_rect(&state, rect, view, w, h, cr, true);
+                }
+            }
+        }
         // The selected Manual zoom while its focus is being dragged, else the
         // zoom the armed Add zoom tool would place under the pointer.
         let outline = if placing {

@@ -48,6 +48,12 @@ pub struct VideoProjectFile {
     pub zoom_camera: ZoomCameraSettings,
     pub zoom_classic: bool,
     pub zoom_hidden: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    /// Mask appearance. Defaults to pixelate so projects written before the
+    /// look existed load with the same sensible style.
+    #[serde(default)]
+    pub redaction_look: crate::recording::editor::redaction::RedactionLook,
     pub zoom_locked: bool,
     /// Whether the automatic zoom pass has run. Persisted apart from the clip
     /// list so an empty (rejected) timeline is not re-suggested on reopen.
@@ -1018,6 +1024,8 @@ impl VideoEditState {
             zoom_camera: self.zoom_camera.clamped(),
             zoom_classic: self.zoom_classic,
             zoom_hidden: self.zoom_hidden,
+            redactions: self.redactions.clone(),
+            redaction_look: self.redaction_look,
             zoom_locked: self.zoom_locked,
             zoom_suggestions_reviewed: self.zoom_suggestions_reviewed,
             last_edited_zoom_style: self.last_edited_zoom_style.map(zoom_style_to_file),
@@ -1087,6 +1095,8 @@ impl VideoEditState {
         self.zoom_camera = file.zoom_camera.clamped();
         self.zoom_classic = file.zoom_classic;
         self.zoom_hidden = file.zoom_hidden;
+        self.redactions = file.redactions;
+        self.redaction_look = file.redaction_look;
         self.zoom_locked = file.zoom_locked;
         self.zoom_suggestions_reviewed = file.zoom_suggestions_reviewed;
         self.last_edited_zoom_style = file.last_edited_zoom_style.map(zoom_style_from_file);
@@ -1265,6 +1275,89 @@ mod tests {
         assert_eq!(CursorTheme::parse("figma"), CursorTheme::Minimal);
         assert_eq!(CursorTheme::Minimal.as_str(), "minimal");
         assert_eq!(CursorTheme::Minimal.label(), "Minimal");
+    }
+
+    #[test]
+    fn redactions_roundtrip_through_the_project_file() {
+        let dir = scratch("redactions-roundtrip");
+        let video = write_video(&dir, "clip.mp4", 32);
+        let mut state = VideoEditState::new(metadata_for(&video, 32));
+        state
+            .redactions
+            .push(crate::recording::editor::redaction::RedactionMask {
+                kind: crate::recording::editor::redaction::RedactionKind::Manual,
+                spans: vec![crate::recording::editor::redaction::RedactionSpan {
+                    start: 1.0,
+                    end: 2.0,
+                    rect: crate::recording::editor::redaction::RedactionRect {
+                        left: 0.25,
+                        top: 0.25,
+                        right: 0.75,
+                        bottom: 0.75,
+                    },
+                }],
+            });
+        save_project(&video, &state.to_project()).unwrap();
+
+        let loaded = load_project(&video).expect("project should load");
+        assert_eq!(loaded.redactions, state.redactions);
+        let mut restored = VideoEditState::new(metadata_for(&video, 32));
+        restored.apply_project(loaded);
+        assert_eq!(restored.redactions, state.redactions);
+        assert_eq!(
+            edits_for_compare(&restored.to_project()),
+            edits_for_compare(&state.to_project())
+        );
+
+        cleanup_project(&video);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_project_json_without_redactions_defaults_to_none() {
+        let dir = scratch("redactions-old-format");
+        let video = write_video(&dir, "clip.mp4", 16);
+        let state = VideoEditState::new(metadata_for(&video, 16));
+        let mut json = serde_json::to_value(state.to_project()).unwrap();
+        json.as_object_mut().unwrap().remove("redactions");
+        let file: VideoProjectFile = serde_json::from_value(json).unwrap();
+        assert!(file.redactions.is_empty());
+
+        let mut restored = VideoEditState::new(metadata_for(&video, 16));
+        restored.apply_project(file);
+        assert!(restored.redactions.is_empty());
+        assert!(restored.session_is_default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redaction_look_roundtrips_and_old_projects_default_to_pixelate() {
+        let dir = scratch("redaction-look");
+        let video = write_video(&dir, "clip.mp4", 32);
+        let mut state = VideoEditState::new(metadata_for(&video, 32));
+        state.redaction_look = crate::recording::editor::redaction::RedactionLook {
+            style: crate::recording::editor::redaction::RedactionStyle::Blur,
+            strength: 0.75,
+        };
+        save_project(&video, &state.to_project()).unwrap();
+
+        let loaded = load_project(&video).expect("project should load");
+        assert_eq!(loaded.redaction_look, state.redaction_look);
+        let mut restored = VideoEditState::new(metadata_for(&video, 32));
+        restored.apply_project(loaded);
+        assert_eq!(restored.redaction_look, state.redaction_look);
+
+        let mut json = serde_json::to_value(state.to_project()).unwrap();
+        json.as_object_mut().unwrap().remove("redaction_look");
+        let file: VideoProjectFile = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            file.redaction_look,
+            crate::recording::editor::redaction::RedactionLook::default()
+        );
+
+        cleanup_project(&video);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -813,3 +813,60 @@
             button.recording-editor-zoom-chip-active:hover label {
                 color: #f0a07a;
             }
+
+            /* Redaction controls: the Style choice reuses the zoom mode track;
+             * the strength slider is the only new surface, kept on the same
+             * warm accent as the redaction lane. */
+            .recording-editor-redact-style-controls {
+                margin: 4px 0 2px 0;
+            }
+
+            .recording-editor-redact-style-label {
+                margin: 0 0 2px 2px;
+                color: alpha(white, 0.42);
+                font-size: 11px;
+                font-weight: 600;
+                letter-spacing: 0.4px;
+            }
+
+            .recording-editor-redact-style-mode {
+                margin: 0;
+            }
+
+            scale.recording-editor-redact-strength {
+                min-width: 112px;
+                min-height: 18px;
+                padding: 0;
+            }
+
+            scale.recording-editor-redact-strength trough {
+                min-height: 4px;
+                border-radius: 2px;
+                background: alpha(white, 0.14);
+            }
+
+            scale.recording-editor-redact-strength highlight {
+                border-radius: 2px;
+                background: #ff670d;
+            }
+
+            scale.recording-editor-redact-strength slider {
+                min-width: 12px;
+                min-height: 12px;
+                border-radius: 999px;
+                background: #ffffff;
+                box-shadow: none;
+            }
+
+            .recording-editor-timeline-tool-chevron {
+                opacity: 0.55;
+                margin-left: 2px;
+            }
+
+            button.recording-editor-timeline-redact {
+                padding-right: 6px;
+            }
+
+            .recording-editor-card-redaction-track {
+                min-height: 18px;
+            }

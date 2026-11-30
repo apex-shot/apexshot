@@ -360,6 +360,28 @@ pub fn apply_censor_rect(image: &mut RgbaImage, rect: Rect, block_size: f64) {
         by += block;
     }
 }
+
+/// The geometry one [`apply_hybrid_blur`] call applies: the whole-pixel
+/// radius of each separable box pass and the number of passes.
+///
+/// `amount` is the obfuscate slider's `1..=25` range. The radius grows from
+/// 1.2 to 9 px and truncates to a whole number of pixels like
+/// [`apply_blur_rect`] does; the two heavier bands above 8 and 17 add a
+/// second and third pass. The video exporter reuses this, so a redaction
+/// preview and its export run the same box geometry at source resolution.
+pub fn hybrid_blur_radius_passes(amount: f64) -> (usize, u32) {
+    let normalized = (amount / super::super::color::MAX_OBFUSCATE_AMOUNT).clamp(0.0, 1.0);
+    let radius = (1.2 + normalized * 7.8).max(1.2) as usize;
+    let passes = if amount > 17.0 {
+        3
+    } else if amount > 8.0 {
+        2
+    } else {
+        1
+    };
+    (radius.max(1), passes)
+}
+
 /// Apply blur to a rectangular region.
 pub fn apply_hybrid_blur(image: &mut RgbaImage, rect: Rect, amount: f64) {
     let Some(rect) = rect.clamp_to(image.width(), image.height()) else {
@@ -370,17 +392,9 @@ pub fn apply_hybrid_blur(image: &mut RgbaImage, rect: Rect, amount: f64) {
         return;
     }
 
-    let normalized = (amount / 25.0).clamp(0.0, 1.0);
-    let blur_radius = (1.2 + normalized * 7.8).max(1.2);
-    let passes = if amount > 17.0 {
-        3
-    } else if amount > 8.0 {
-        2
-    } else {
-        1
-    };
+    let (blur_radius, passes) = hybrid_blur_radius_passes(amount);
 
-    let pad = blur_radius.ceil() as u32;
+    let pad = blur_radius as u32;
     let x0 = rect.x.max(0) as u32;
     let y0 = rect.y.max(0) as u32;
     let iw = image.width();
@@ -409,7 +423,7 @@ pub fn apply_hybrid_blur(image: &mut RgbaImage, rect: Rect, amount: f64) {
     };
 
     for _ in 0..passes {
-        apply_blur_rect(&mut work, inner, blur_radius, true);
+        apply_blur_rect(&mut work, inner, blur_radius as f64, true);
     }
 
     for y in inner.y..(inner.y + inner.height) {

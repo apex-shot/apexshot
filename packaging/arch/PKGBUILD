@@ -155,6 +155,8 @@ package() {
     done
 
     install -Dm644 assets/upscaling/LICENSE "$pkgdir/usr/share/licenses/$pkgname/upscaling.LICENSE"
+    install -Dm644 assets/face-redaction/LICENSE "$pkgdir/usr/share/licenses/$pkgname/face-redaction.LICENSE"
+    install -Dm644 assets/text-redaction/LICENSE "$pkgdir/usr/share/licenses/$pkgname/text-redaction.LICENSE"
     install -Dm644 assets/upscaling/README.md "$pkgdir/usr/share/doc/$pkgname/upscaling.md"
 
     if [[ -d target/locale ]]; then

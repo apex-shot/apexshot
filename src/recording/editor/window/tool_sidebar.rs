@@ -8,7 +8,7 @@ use crate::recording::editor::sound::MicPreset;
 use gtk4::{
     gdk, glib, prelude::*, Align, Box as GtkBox, Button, DrawingArea, EventControllerMotion,
     FileChooserAction, FileChooserNative, FileFilter, GestureClick, GestureDrag, Grid, Image,
-    Justification, Label, Orientation, Overlay, PolicyType, ResponseType, Revealer,
+    Justification, Label, MediaFile, Orientation, Overlay, PolicyType, ResponseType, Revealer,
     RevealerTransitionType, ScrolledWindow, Switch, ToggleButton, Widget, Window,
 };
 use std::cell::{Cell, RefCell};
@@ -65,6 +65,7 @@ pub(super) struct ToolSidebar {
 
 pub(super) fn build_tool_sidebar(
     state: Arc<Mutex<VideoEditState>>,
+    media: Rc<RefCell<Option<MediaFile>>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) -> ToolSidebar {
@@ -77,11 +78,18 @@ pub(super) fn build_tool_sidebar(
     let cursor_panel = build_cursor_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let background_panel = build_background_panel(state.clone(), on_change.clone());
     let zoom_panel = build_zoom_panel(state.clone(), on_change.clone(), pause_playback.clone());
-    let clip_panel = build_clip_panel(state.clone(), on_change, pause_playback);
+    let clip_panel = build_clip_panel(state.clone(), on_change.clone(), pause_playback.clone());
+    let redaction_panel = super::redaction_panel::build_redaction_panel(
+        state.clone(),
+        media,
+        on_change,
+        pause_playback,
+    );
     root.append(&cursor_panel.widget);
     root.append(&background_panel.widget);
     root.append(&zoom_panel.widget);
     root.append(&clip_panel.widget);
+    root.append(&redaction_panel.widget);
     root.set_visible(true);
     let last_zoom = Rc::new(Cell::new(false));
 
@@ -91,14 +99,21 @@ pub(super) fn build_tool_sidebar(
         let refresh_background = background_panel.refresh;
         let refresh_zoom = zoom_panel.refresh;
         let refresh_clip = clip_panel.refresh;
+        let refresh_redaction = redaction_panel.refresh;
         let last_zoom = last_zoom.clone();
         Rc::new(move || {
-            let guard = state.lock().unwrap();
-            let tool = guard.selected_tool;
-            let zoom = guard.selected_zoom.is_some();
-            let clip = guard.selected_segment.is_some();
-            let pointer_data = guard.supports_auto_zoom();
-            drop(guard);
+            let (tool, zoom, clip, pointer_data) = {
+                let mut guard = state.lock().unwrap();
+                if guard.selected_tool != EditorTool::Redact && guard.redact.drawing {
+                    guard.redact.drawing = false;
+                }
+                (
+                    guard.selected_tool,
+                    guard.selected_zoom.is_some(),
+                    guard.selected_segment.is_some(),
+                    guard.supports_auto_zoom(),
+                )
+            };
             if zoom {
                 last_zoom.set(true);
             } else if clip {
@@ -106,19 +121,24 @@ pub(super) fn build_tool_sidebar(
             }
             let show_cursor = tool == EditorTool::Cursor;
             let show_background = tool == EditorTool::Background;
+            let show_redaction = tool == EditorTool::Redact;
             let show_zoom = !show_cursor
                 && !show_background
+                && !show_redaction
                 && (zoom || (!clip && (last_zoom.get() || pointer_data)));
             cursor_panel.widget.set_visible(show_cursor);
             background_panel.widget.set_visible(show_background);
             zoom_panel.widget.set_visible(show_zoom);
             clip_panel
                 .widget
-                .set_visible(!show_cursor && !show_background && !show_zoom);
+                .set_visible(!show_cursor && !show_background && !show_redaction && !show_zoom);
+            redaction_panel.widget.set_visible(show_redaction);
             if show_cursor {
                 refresh_cursor();
             } else if show_background {
                 refresh_background();
+            } else if show_redaction {
+                refresh_redaction();
             } else if show_zoom {
                 refresh_zoom();
             } else {
@@ -140,11 +160,11 @@ include!("tool_sidebar_background.rs");
 /// card, uppercase title and chevron the image editor's inspector uses, so
 /// both editors' side panels read as the same stack of cards.
 pub(super) struct SidebarSection {
-    root: GtkBox,
-    body: GtkBox,
+    pub(super) root: GtkBox,
+    pub(super) body: GtkBox,
 }
 
-fn sidebar_section(title: &str, open: bool, studio: bool) -> SidebarSection {
+pub(super) fn sidebar_section(title: &str, open: bool, studio: bool) -> SidebarSection {
     let root = GtkBox::new(Orientation::Vertical, 8);
     root.add_css_class("video-editor-section");
     root.set_hexpand(true);

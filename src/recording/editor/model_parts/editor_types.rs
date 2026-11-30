@@ -144,4 +144,5 @@ pub enum EditorTool {
     Cursor,
     Background,
     Timeline,
+    Redact,
 }

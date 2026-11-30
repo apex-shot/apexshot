@@ -1296,6 +1296,7 @@ mod tests {
             studio_style: false,
             keystroke_captions: false,
             camera_cutout: false,
+            video_redaction: false,
         });
         assert_eq!(
             features,

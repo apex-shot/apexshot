@@ -4,6 +4,7 @@ use crate::recording::editor::model::{
     snap_range_to_target, snap_to_target, usable_media_timestamp_seconds, VideoEditState, ZoomMode,
     ADD_ZOOM_DURATION_SECONDS,
 };
+use crate::recording::editor::redaction::{RedactionKind, RedactionMask, ScanTargets};
 use crate::recording::editor::sound::SoundPlan;
 use crate::recording::editor::sound_peaks::Peaks;
 use crate::recording::editor::window::sound_player::SoundSync;
@@ -13,14 +14,15 @@ use gtk4::glib;
 use gtk4::{
     prelude::*, Adjustment, Align, Box as GtkBox, Button, DrawingArea, EventControllerMotion,
     EventControllerScroll, EventControllerScrollFlags, GestureClick, GestureDrag, Image, Label,
-    MediaFile, Orientation, Overlay, Popover, PositionType, Scale, Scrollbar, Widget,
+    MediaFile, Orientation, Overlay, Popover, PositionType, Scale, Scrollbar, Separator, Widget,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::Instant;
 
-use crate::i18n::t;
+use crate::i18n::{t, tfmt};
 
 mod shell {
     use super::*;

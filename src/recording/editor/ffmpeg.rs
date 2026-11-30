@@ -4,8 +4,11 @@ use super::model::background_render::render_rounded_mask;
 use super::model::{
     even_crop_rect, AudioMode, VideoBackground, VideoEditState, VideoMetadata, DEFAULT_FRAME_RATE,
 };
+use super::redaction::{RedactionLook, RedactionMask, RedactionStyle};
+use crate::capture::editor::render::hybrid_blur_radius_passes;
 use anyhow::{anyhow, Context};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -544,6 +547,11 @@ fn run_trim_only_cancellable(
     output_path: PathBuf,
     cancellation: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
+    state.validate_redactions()?;
+    anyhow::ensure!(
+        state.redactions.is_empty(),
+        "video with redaction edits must be re-encoded"
+    );
     ensure_studio_export_allowed(state)?;
     ensure_export_destination_is_distinct(state, &output_path)?;
     let kept = state.ordered_kept_segments();
@@ -581,6 +589,7 @@ fn run_convert_cancellable(
     output_path: PathBuf,
     cancellation: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
+    state.validate_redactions()?;
     ensure_studio_export_allowed(state)?;
     ensure_export_destination_is_distinct(state, &output_path)?;
     ensure_codec_export_possible(state)?;
@@ -638,7 +647,7 @@ fn run_convert_segments(
     }
     if kept.len() <= 1 {
         let (start, end) = kept.first().copied().unwrap();
-        let command = build_single_convert_args(state, start, end, output_path);
+        let command = build_redacted_or_standard_convert_args(state, start, end, output_path)?;
         let feed = progress_feed(state, 0.0);
         run_command(
             command,
@@ -1255,6 +1264,213 @@ fn with_hardware_upload(
         }),
         None => filter,
     }
+}
+
+fn build_redacted_or_standard_convert_args(
+    state: &VideoEditState,
+    start: f64,
+    end: f64,
+    output_path: &Path,
+) -> anyhow::Result<ConvertCommand> {
+    let masks: Vec<_> = state
+        .redactions
+        .iter()
+        .filter(|mask| mask.intersects(start, end))
+        .collect();
+    if masks.is_empty() {
+        return Ok(build_single_convert_args(state, start, end, output_path));
+    }
+    // The crop/camera/cursor pipeline must never see the original marked pixels.
+    let mut command = build_single_convert_args_with(state, start, end, output_path, None);
+    let scratch = command
+        .scratch
+        .get_or_insert_with(|| ScratchDir::new("redaction", start));
+    let path = scratch.path.join("redaction.cmd");
+    let (script, boxes) =
+        redaction_filter(&masks, start, end, state.metadata.export_frame_rate());
+    std::fs::write(&path, script).context("could not prepare video redaction filters")?;
+    let cover = redaction_cover_graph(
+        state.redaction_look,
+        state.metadata.width,
+        state.metadata.height,
+        &boxes,
+        &path,
+    );
+    if let Some(i) = command.args.iter().position(|arg| arg == "-filter_complex") {
+        let original = command.args[i + 1]
+            .strip_prefix("[0:v]")
+            .map(|original| original.to_owned())
+            .context("could not place redaction before video composition")?;
+        command.args[i + 1] = format!("[0:v:0]{cover};[rdout]{original}");
+    } else {
+        let vf_index = command.args.iter().position(|arg| arg == "-vf");
+        let original = vf_index
+            .map(|i| std::mem::take(&mut command.args[i + 1]))
+            .unwrap_or_default();
+        let (graph, label) = if original.is_empty() {
+            (format!("[0:v:0]{cover}"), "[rdout]".to_string())
+        } else {
+            (
+                format!("[0:v:0]{cover};[rdout]{original}[rdout2]"),
+                "[rdout2]".to_string(),
+            )
+        };
+        match vf_index {
+            Some(i) => {
+                command
+                    .args
+                    .splice(i..i + 2, ["-filter_complex".into(), graph]);
+            }
+            None => {
+                let i = command.args.len() - 1;
+                command.args.splice(i..i, ["-filter_complex".into(), graph]);
+            }
+        }
+        let i = command.args.len() - 1;
+        command
+            .args
+            .splice(i..i, ["-map".into(), label, "-map".into(), "0:a:0?".into()]);
+    }
+    Ok(command)
+}
+
+/// Build the mask-composited graph that covers `[0:v:0]`'s redaction boxes.
+///
+/// The source is split into the untouched picture, the styled effect, and a
+/// black canvas. The scheduled boxes paint white on that canvas; a threshold
+/// turns the result into a binary alpha, which is merged onto the effect and
+/// overlaid back onto the untouched picture. The threshold matters: it keeps
+/// every mask edge either fully opaque or fully transparent, so no partially
+/// transparent pixel can leak.
+fn redaction_cover_graph(
+    look: RedactionLook,
+    source_width: u32,
+    source_height: u32,
+    boxes: &str,
+    cmd_path: &Path,
+) -> String {
+    let effect = redaction_effect_filter(look, source_width, source_height);
+    let mut graph = String::from("split=3[rdorig][rdfx][rdmask0];");
+    graph.push_str("[rdmask0]drawbox=x=0:y=0:w=iw:h=ih:c=black:t=fill,sendcmd=f=");
+    graph.push_str(&escape_filter_path(cmd_path));
+    graph.push(',');
+    graph.push_str(boxes);
+    graph.push_str(",format=gray,lut=y='if(gt(val,127),255,0)'[rdmask];");
+    graph.push_str("[rdfx]");
+    graph.push_str(&effect);
+    graph.push_str(",format=yuva420p[rdmain];");
+    graph.push_str("[rdmain][rdmask]alphamerge[rdcover];");
+    graph.push_str("[rdorig][rdcover]overlay=format=auto[rdout]");
+    graph
+}
+
+fn redaction_effect_filter(look: RedactionLook, width: u32, height: u32) -> String {
+    let width = width.max(1);
+    let height = height.max(1);
+    match look.style {
+        RedactionStyle::Pixelate => {
+            let block = (look.block_fraction() * f64::from(width)).round().max(2.0) as u32;
+            // Downscale with area averaging, then upscale without smoothing so
+            // the result is hard mosaic cells. Both dimensions are forced even
+            // because the source is 4:2:0; `pixelize` is avoided on purpose,
+            // older distro builds lack it.
+            format!(
+                "scale=w='max(2,trunc(ceil(iw/{block})/2)*2)':h='max(2,trunc(ceil(ih/{block})/2)*2)':flags=area,scale={width}:{height}:flags=neighbor"
+            )
+        }
+        RedactionStyle::Blur => {
+            // `apply_hybrid_blur` runs `passes` separable box blurs of
+            // integer radius `r` over source-resolution pixels. One box of
+            // half-width `r` averages `2r + 1` samples, so its variance is
+            // `((2r + 1)^2 - 1) / 12 = r(r + 1) / 3`. Independent passes add
+            // variance, so together they approximate a Gaussian with
+            // `sigma = sqrt(passes * r(r + 1) / 3)`, which is
+            // `r * sqrt(passes / 3) * sqrt(1 + 1/r)` for large `r`. ffmpeg's
+            // `boxblur` with that radius and power is the same sequence of
+            // boxes (a `2r + 1` window with replicated edges), so it tracks
+            // the preview's passes more closely than a single `gblur` of that
+            // sigma. Both read source pixels: the redaction graph runs before
+            // any export resolution scale. The editor swaps in a 4x-downsampled
+            // pass for regions over 400x400 px, which one filter covering every
+            // mask size cannot follow, so very large masks may differ slightly
+            // at the ends of the strength range.
+            let (radius, passes) = hybrid_blur_radius_passes(look.blur_amount());
+            format!("boxblur=luma_radius={radius}:luma_power={passes}")
+        }
+        RedactionStyle::Solid => "drawbox=x=0:y=0:w=iw:h=ih:c=black:t=fill".to_string(),
+    }
+}
+
+fn redaction_filter(
+    masks: &[&RedactionMask],
+    start: f64,
+    end: f64,
+    frame_rate: f64,
+) -> (String, String) {
+    let frame_step = if frame_rate.is_finite() && frame_rate > 0.0 {
+        1.0 / frame_rate
+    } else {
+        1.0 / DEFAULT_FRAME_RATE
+    };
+    let boxes = masks
+        .iter()
+        .enumerate()
+        .map(|(index, _)| format!("drawbox@redact{index}=x=-2:y=0:w=1:h=1:c=white:t=fill"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut commands: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    for (index, mask) in masks.iter().enumerate() {
+        let target = format!("drawbox@redact{index}");
+        for (span_index, span) in mask.spans.iter().enumerate() {
+            if span.end <= start || span.start >= end {
+                continue;
+            }
+            let activation = span.start.max(start);
+            // `sendcmd` fires a command on the first frame at or after its
+            // timestamp. Land activation half a frame early so timestamp
+            // rounding can never push it past the frame the span must cover.
+            let at = command_time(activation - frame_step * 0.5, start);
+            let updates = commands.entry(at).or_default();
+            updates.push(format!(
+                "{target} w ceil(iw*{:.9})-floor(iw*{:.9})",
+                span.rect.right, span.rect.left
+            ));
+            updates.push(format!(
+                "{target} h ceil(ih*{:.9})-floor(ih*{:.9})",
+                span.rect.bottom, span.rect.top
+            ));
+            updates.push(format!("{target} y floor(ih*{:.9})", span.rect.top));
+            updates.push(format!("{target} x floor(iw*{:.9})", span.rect.left));
+            // A contiguous run of spans keeps the drawbox on: the next span's
+            // activation only moves it. Deactivating between neighbours would
+            // need an off command inside the run, and with the half-frame
+            // margin that off command would land on a frame the next span
+            // still covers.
+            let continues = mask
+                .spans
+                .get(span_index + 1)
+                .is_some_and(|next| next.start <= span.end + 1e-9);
+            if span.end < end && !continues {
+                // Deactivation half a frame late: rounding must never switch
+                // the mask off one frame early, and one extra masked frame is
+                // harmless next to a leak.
+                commands
+                    .entry(command_time(span.end + frame_step * 0.5, start))
+                    .or_default()
+                    .push(format!("{target} x -iw"));
+            }
+        }
+    }
+    let mut script = String::new();
+    for (microseconds, updates) in commands {
+        let seconds = microseconds as f64 / 1_000_000.0;
+        script.push_str(&format!("{seconds:.6} {};\n", updates.join(",")));
+    }
+    (script, boxes)
+}
+
+fn command_time(source_time: f64, start: f64) -> u64 {
+    ((source_time - start).max(0.) * 1_000_000.).round() as u64
 }
 
 fn build_single_convert_args(
@@ -1958,7 +2174,7 @@ fn run_multi_segment_trim(
         let feed = progress_feed(&segment_state, cursor);
         cursor = comp + (seg_end - start).max(0.0) / state.speed_for_source(start);
         let command = if convert {
-            build_single_convert_args(&segment_state, start, end, &seg_path)
+            build_redacted_or_standard_convert_args(&segment_state, start, end, &seg_path)?
         } else {
             ConvertCommand {
                 args: build_single_trim_args(&segment_state, start, end, &seg_path),
@@ -4188,6 +4404,360 @@ mod tests {
         let _ = std::fs::remove_file(&source);
         let _ = std::fs::remove_file(&framed);
         let _ = std::fs::remove_file(&plain);
+    }
+
+    fn manual_redaction(
+        start: f64,
+        end: f64,
+    ) -> crate::recording::editor::redaction::RedactionMask {
+        crate::recording::editor::redaction::RedactionMask {
+            kind: crate::recording::editor::redaction::RedactionKind::Manual,
+            spans: vec![crate::recording::editor::redaction::RedactionSpan {
+                start,
+                end,
+                rect: crate::recording::editor::redaction::RedactionRect {
+                    left: 0.25,
+                    top: 0.25,
+                    right: 0.75,
+                    bottom: 0.75,
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn redaction_commands_are_seek_relative_and_cover_a_freeze_tail() {
+        let mut s = state();
+        assert!(s.extend_last_segment(0.5));
+        s.redactions.push(manual_redaction(8.0, 8.5));
+        let start = s.trim_start_seconds;
+        let end = s.trim_end_seconds;
+        let command = build_redacted_or_standard_convert_args(
+            &s,
+            start,
+            end,
+            Path::new("/tmp/redaction-freeze.mp4"),
+        )
+        .unwrap();
+        let filter = command
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "-filter_complex")
+            .map(|pair| pair[1].as_str())
+            .expect("a frozen redacted export needs a video filter");
+        assert!(
+            filter.find("sendcmd=").unwrap() < filter.find("tpad=stop_mode=clone").unwrap(),
+            "redaction must precede the freeze padding: {filter}"
+        );
+        let script = std::fs::read_to_string(
+            command
+                .scratch
+                .as_ref()
+                .expect("redaction must own a scratch dir")
+                .path
+                .join("redaction.cmd"),
+        )
+        .unwrap();
+        let activation = script
+            .lines()
+            .find(|line| line.contains("drawbox@redact0 w "))
+            .expect("the mask must have an activation line");
+        let activation_time: f64 = activation
+            .split_once(' ')
+            .and_then(|(time, _)| time.parse().ok())
+            .expect("the activation line must start with its time");
+        assert!(
+            activation_time < 6.75 && activation_time >= 6.75 - 1.0 / 30.0,
+            "the activation must land half a frame before the seek-relative frame: {script}"
+        );
+        assert!(
+            !script.contains("x -iw"),
+            "a mask active at the source end must remain on the frozen final frame: {script}"
+        );
+    }
+
+    /// `sendcmd` fires on the first frame at or after a command time. A span
+    /// covering frames 60..=119 of a 60 fps export must have switched the mask
+    /// on by frame 60 and not off before frame 119, so slowing playback to one
+    /// frame at a time cannot reveal the face.
+    #[test]
+    fn redaction_span_is_active_on_every_frame_it_covers() {
+        let mask = manual_redaction(1.0, 2.0);
+        let fps = 60.0;
+        let (script, _) = redaction_filter(&[&mask], 0.0, 3.0, fps);
+        let commands: Vec<(f64, String)> = script
+            .lines()
+            .filter_map(|line| {
+                let (time, rest) = line.split_once(' ')?;
+                Some((time.parse::<f64>().ok()?, rest.trim_end_matches(';').to_string()))
+            })
+            .collect();
+        assert!(!commands.is_empty(), "no commands in script: {script}");
+
+        // Replay the script the way `sendcmd` does: a command applies on every
+        // frame whose timestamp is at or after it.
+        let mut active = false;
+        let mut active_frames = Vec::new();
+        for frame in 0..=180 {
+            let time = frame as f64 / fps;
+            for (at, command) in &commands {
+                if *at > time + 1e-9 {
+                    continue;
+                }
+                if command.contains("x -iw") {
+                    active = false;
+                } else if command.contains(" y ") || command.contains(" x ") {
+                    active = true;
+                }
+            }
+            if active {
+                active_frames.push(frame);
+            }
+        }
+        assert!(
+            !active_frames.contains(&59),
+            "mask active a frame early: {active_frames:?}\n{script}"
+        );
+        for frame in 60..=119 {
+            assert!(
+                active_frames.contains(&frame),
+                "frame {frame} of the span is uncovered: {active_frames:?}\n{script}"
+            );
+        }
+    }
+
+    /// Adjacent spans share one drawbox. Only the end of the run may switch it
+    /// off; an off command between them would land inside the run after the
+    /// half-frame margin and leave a hole in the mask.
+    #[test]
+    fn contiguous_redaction_spans_never_switch_the_mask_off() {
+        let mut mask = manual_redaction(1.0, 2.0);
+        let rect = mask.spans[0].rect;
+        mask.spans
+            .push(crate::recording::editor::redaction::RedactionSpan {
+                start: 2.0,
+                end: 3.0,
+                rect,
+            });
+        let fps = 60.0;
+        let (script, _) = redaction_filter(&[&mask], 0.0, 3.5, fps);
+        assert_eq!(
+            script.matches("x -iw").count(),
+            1,
+            "only the end of the run may switch the mask off: {script}"
+        );
+
+        let mut active = false;
+        let mut active_frames = Vec::new();
+        for frame in 0..=210 {
+            let time = frame as f64 / fps;
+            for line in script.lines() {
+                let Some((at, command)) = line.split_once(' ') else {
+                    continue;
+                };
+                let Ok(at) = at.parse::<f64>() else {
+                    continue;
+                };
+                if at > time + 1e-9 {
+                    continue;
+                }
+                if command.contains("x -iw") {
+                    active = false;
+                } else if command.contains(" y ") || command.contains(" x ") {
+                    active = true;
+                }
+            }
+            if active {
+                active_frames.push(frame);
+            }
+        }
+        assert!(!active_frames.contains(&59), "mask active early: {script}");
+        for frame in 60..=179 {
+            assert!(
+                active_frames.contains(&frame),
+                "frame {frame} lost its mask inside the run: {script}"
+            );
+        }
+        assert!(
+            !active_frames.contains(&181),
+            "mask stayed on after its run: {script}"
+        );
+    }
+
+    #[test]
+    fn redaction_filter_honours_each_look() {
+        let mut s = state();
+        s.redactions.push(manual_redaction(2.0, 3.0));
+        let start = s.trim_start_seconds;
+        let end = s.trim_end_seconds;
+        let filter_for = |look: RedactionLook| {
+            let mut state = s.clone();
+            state.redaction_look = look;
+            let command = build_redacted_or_standard_convert_args(
+                &state,
+                start,
+                end,
+                Path::new("/tmp/redaction-look.mp4"),
+            )
+            .unwrap();
+            command
+                .args
+                .windows(2)
+                .find(|pair| pair[0] == "-filter_complex")
+                .map(|pair| pair[1].clone())
+                .expect("a redacted export needs a filter graph")
+        };
+
+        let pixelate = filter_for(RedactionLook {
+            style: RedactionStyle::Pixelate,
+            strength: 0.5,
+        });
+        assert!(pixelate.contains("split=3[rdorig][rdfx][rdmask0]"));
+        assert!(
+            pixelate.contains("[rdfx]scale=w='max(2,trunc(ceil(iw/14)/2)*2)'"),
+            "{pixelate}"
+        );
+        assert!(pixelate.contains("flags=neighbor"));
+        assert!(pixelate.contains("c=white:t=fill"));
+        assert!(pixelate.contains("lut=y='if(gt(val,127),255,0)'"));
+        assert!(pixelate.contains("alphamerge"));
+        assert!(pixelate.contains("overlay=format=auto"));
+        assert!(!pixelate.contains("gblur="));
+
+        let blur = filter_for(RedactionLook {
+            style: RedactionStyle::Blur,
+            strength: 1.0,
+        });
+        assert!(blur.contains("[rdfx]boxblur=luma_radius=9:luma_power=3"));
+        assert!(!blur.contains("gblur="));
+
+        let solid = filter_for(RedactionLook {
+            style: RedactionStyle::Solid,
+            strength: 0.5,
+        });
+        assert!(solid.contains("[rdfx]drawbox=x=0:y=0:w=iw:h=ih:c=black:t=fill,format=yuva420p"));
+    }
+
+    #[test]
+    fn blur_export_reproduces_the_image_editors_box_geometry() {
+        let mut s = state();
+        s.redactions.push(manual_redaction(2.0, 3.0));
+        let start = s.trim_start_seconds;
+        let end = s.trim_end_seconds;
+        let filter_for = |strength: f64| {
+            let mut state = s.clone();
+            state.redaction_look = RedactionLook {
+                style: RedactionStyle::Blur,
+                strength,
+            };
+            let command = build_redacted_or_standard_convert_args(
+                &state,
+                start,
+                end,
+                Path::new("/tmp/redaction-blur.mp4"),
+            )
+            .unwrap();
+            command
+                .args
+                .windows(2)
+                .find(|pair| pair[0] == "-filter_complex")
+                .map(|pair| pair[1].clone())
+                .expect("a redacted export needs a filter graph")
+        };
+
+        // Strength 0 -> amount 1: radius 1, one pass.
+        let weakest = filter_for(0.0);
+        assert!(
+            weakest.contains("[rdfx]boxblur=luma_radius=1:luma_power=1"),
+            "{weakest}"
+        );
+        // Strength 0.5 -> amount 13: radius 5, two passes.
+        let middle = filter_for(0.5);
+        assert!(
+            middle.contains("[rdfx]boxblur=luma_radius=5:luma_power=2"),
+            "{middle}"
+        );
+        // Strength 1 -> amount 25: radius 9, three passes.
+        let strongest = filter_for(1.0);
+        assert!(
+            strongest.contains("[rdfx]boxblur=luma_radius=9:luma_power=3"),
+            "{strongest}"
+        );
+        assert!(!strongest.contains("gblur="));
+    }
+
+    #[test]
+    fn redacted_export_masks_only_the_scheduled_source_span() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let scratch = ScratchDir::new("redaction-export-test", 0.0);
+        let source = scratch.path.join("white.mkv");
+        let created = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=white:s=32x32:r=8:d=2",
+                "-c:v",
+                "ffv1",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+
+        let mut state = VideoEditState::new(probe_metadata(&source).unwrap());
+        state.redactions.push(manual_redaction(0.75, 1.25));
+        // A solid cover keeps this test about placement and timing; the styled
+        // effects have their own filter-text test below.
+        state.redaction_look = crate::recording::editor::redaction::RedactionLook {
+            style: RedactionStyle::Solid,
+            strength: 0.5,
+        };
+        let output_path = scratch.path.join("redacted.mp4");
+        let command = build_redacted_or_standard_convert_args(&state, 0.5, 1.5, &output_path)
+            .expect("build the redacted export command");
+        assert!(command
+            .args
+            .windows(2)
+            .any(|pair| { pair[0] == "-filter_complex" && pair[1].contains("sendcmd=") }));
+        let output = Command::new("ffmpeg")
+            .args(&command.args)
+            .output()
+            .expect("run the redacted export");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        drop(command);
+
+        let bright =
+            |pixel: (u8, u8, u8)| u16::from(pixel.0) + u16::from(pixel.1) + u16::from(pixel.2);
+        for time in [0.0, 0.75] {
+            let pixel = pixel_at(&output_path, time, 16, 16);
+            assert!(
+                bright(pixel) > 3 * 180,
+                "central pixel must be white at output {time}, got {pixel:?}"
+            );
+        }
+        for time in [0.25, 0.625] {
+            let pixel = pixel_at(&output_path, time, 16, 16);
+            assert!(
+                bright(pixel) < 3 * 80,
+                "central pixel must be black at output {time}, got {pixel:?}"
+            );
+        }
     }
 
     #[test]

@@ -461,6 +461,9 @@ fn wire_export_button(
             return;
         }
         let state_snapshot = state.lock().unwrap().clone();
+        if state_snapshot.redact.scan.is_some() || state_snapshot.redact.scan_targets.is_some() {
+            return;
+        }
         let retry = button.clone();
         if !crate::studio_upsell::gate(
             &window,
