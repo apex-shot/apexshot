@@ -3083,6 +3083,7 @@ mod tests {
             .chain(std::iter::repeat(super::super::motion::MotionStep {
                 shift: (0.0, -0.01),
                 region: None,
+                viewport: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
@@ -3254,6 +3255,7 @@ mod tests {
             .chain(std::iter::repeat(super::super::motion::MotionStep {
                 shift: (0.0, 0.0),
                 region: Some(text_rect(0.0, 0.0, 1.0, 1.0)),
+                viewport: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
@@ -3286,6 +3288,7 @@ mod tests {
             .chain(std::iter::repeat(super::super::motion::MotionStep {
                 shift: (0.0, 0.0),
                 region: Some(text_rect(0.0, 0.0, 1.0, 1.0)),
+                viewport: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,

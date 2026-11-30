@@ -2284,6 +2284,7 @@ mod tests {
             .chain(std::iter::repeat(motion::MotionStep {
                 shift: (0.0, -0.01),
                 region: None,
+                viewport: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
@@ -2699,6 +2700,24 @@ mod tests {
              {notable} large shifts or cuts"
         );
 
+        // One line per second: the area masks are clipped to, in source
+        // pixels, so the classified viewport can be sanity-checked by hand.
+        let mut second = 0usize;
+        while second as f64 <= duration {
+            let t = second as f64;
+            match motion.viewport_at(t) {
+                Some(viewport) => say!(
+                    "[validate] viewport t={t:.0}s: x {}..{}, y {}..{} px",
+                    (viewport.left * f64::from(metadata.width)).round() as u32,
+                    (viewport.right * f64::from(metadata.width)).round() as u32,
+                    (viewport.top * f64::from(metadata.height)).round() as u32,
+                    (viewport.bottom * f64::from(metadata.height)).round() as u32,
+                ),
+                None => say!("[validate] viewport t={t:.0}s: none"),
+            }
+            second += 1;
+        }
+
         // Capture the scanner's own detections per inferred frame, so a worst
         // frame can be compared against what YuNet saw in the scan pass.
         let mut scanner_detections: Vec<(f64, Vec<RedactionRect>)> = Vec::new();
@@ -2912,6 +2931,7 @@ mod tests {
                 motion.is_moving(*t, 0.0),
                 motion.is_moving(*t, MOVING_RANGE_PAD_FRAMES / native_fps)
             );
+            say!("[diag]  viewport at t={t:.4}: {:?}", motion.viewport_at(*t));
             match scanner_detections
                 .iter()
                 .find(|(time, _)| (time - t).abs() <= 1e-6)

@@ -41,6 +41,23 @@ const VIEWPORT_SECONDS: f64 = 0.5;
 /// The scroll viewport is grown by this fraction of the frame on every side,
 /// so a rect sitting on the edge of the changed pixels is not trimmed.
 const VIEWPORT_MARGIN: f64 = 0.015;
+/// Mean adjacent-pixel variation below which a row or column is flat. A flat
+/// band carries no evidence of scrolling either way, so it classifies as
+/// ambiguous and stays inside the viewport when it sits between evidence.
+const CLASSIFY_TEXTURE_FLOOR: f64 = 1.0;
+/// Mean luma difference at or below which two aligned pixels count as
+/// unchanged, allowing for the noise of a compressed video frame.
+const CLASSIFY_NOISE_FLOOR: f64 = 3.0;
+/// A scrolling row or column matches the shifted frame at less than this
+/// fraction of its unshifted error.
+const CLASSIFY_SCROLL_RATIO: f64 = 0.5;
+/// A viewport must cover at least this fraction of the frame on each axis,
+/// and [`CLASSIFY_MIN_PAGE_AREA`] of its area. A smaller match is a local
+/// change, such as one column repainting while the rest of the page sits
+/// still, not the page scrolling; clipping masks to it would cut them apart.
+/// Such a step keeps no viewport and the run falls back to the changed pixels.
+const CLASSIFY_MIN_PAGE: f64 = 0.25;
+const CLASSIFY_MIN_PAGE_AREA: f64 = 0.30;
 /// How long a track may be extended along the scroll, in seconds.
 const MAX_LEAD_SECONDS: f64 = 1.5;
 /// The text pass recognizes a moving page once per 0.1 s sample, so a value can
@@ -61,6 +78,9 @@ pub(crate) struct MotionStep {
     pub(crate) shift: (f64, f64),
     /// Bounding box of the changed pixels, normalized, `None` when still.
     pub(crate) region: Option<RedactionRect>,
+    /// Bounding box of the content that actually scrolled, normalized,
+    /// `None` when no row scrolled or the estimate was not confident.
+    pub(crate) viewport: Option<RedactionRect>,
     /// How much better the shifted match is than no shift, `0..=1`.
     pub(crate) confidence: f64,
     /// Whether the content changed too much to be explained as a scroll.
@@ -241,12 +261,15 @@ impl ScrollMotion {
 
     /// The part of the frame that carries the scrolling content around `time`.
     ///
-    /// Fixed UI never changes while the page scrolls, so the union of the
-    /// changed pixels of the surrounding moving steps covers the page content
-    /// and not the bars, headers, or footers around it. The union grows over
-    /// the whole run of adjacent moving steps, so it also covers the strips a
-    /// fast scroll exposes one frame at a time. `None` when no confident
-    /// scroll surrounds `time`, and then callers must leave their rects alone.
+    /// A moving step classifies its rows and columns as scrolled content or
+    /// fixed UI, so the union of those viewports over the surrounding run
+    /// covers the page and not the bars, headers, footers, or sidebars around
+    /// it. Only when no step in the run classified a viewport does it fall
+    /// back to the union of changed pixels, which on a busy page spans the
+    /// whole frame. The union grows over the whole run of adjacent moving
+    /// steps, so it also covers the strips a fast scroll exposes one frame at
+    /// a time. `None` when no confident scroll surrounds `time`, and then
+    /// callers must leave their rects alone.
     pub(crate) fn viewport_at(&self, time: f64) -> Option<RedactionRect> {
         if self.steps.is_empty() || !(self.frame_step > 0.0) {
             return None;
@@ -268,21 +291,29 @@ impl ScrollMotion {
             }
         }
         let seed = seed?;
-        let mut union = self.steps[seed].region?;
+        // The run of adjacent moving steps bounds the page in time; the union
+        // of their classified viewports bounds it in space. A run without a
+        // classified viewport falls back to the changed-pixel boxes.
+        let mut run = vec![seed];
         let mut index = seed;
         while index > 0 && self.step_shows_scroll(index - 1) {
             index -= 1;
-            if let Some(region) = self.steps[index].region {
-                union = bounding_union(union, region);
-            }
+            run.push(index);
         }
         let mut index = seed;
         while index + 1 < self.steps.len() && self.step_shows_scroll(index + 1) {
             index += 1;
-            if let Some(region) = self.steps[index].region {
-                union = bounding_union(union, region);
-            }
+            run.push(index);
         }
+        let union = run
+            .iter()
+            .filter_map(|&index| self.steps[index].viewport)
+            .reduce(bounding_union)
+            .or_else(|| {
+                run.iter()
+                    .filter_map(|&index| self.steps[index].region)
+                    .reduce(bounding_union)
+            })?;
         RedactionRect::from_corners(
             (
                 (union.left - VIEWPORT_MARGIN).max(0.0),
@@ -295,14 +326,14 @@ impl ScrollMotion {
         )
     }
 
-    /// Whether a step carries a confident scroll and the changed pixels that
-    /// show where it happened.
+    /// Whether a step carries a confident scroll and a classified viewport or
+    /// the changed pixels that show where it happened.
     fn step_shows_scroll(&self, index: usize) -> bool {
         self.steps.get(index).is_some_and(|step| {
             step.moving
                 && !step.cut
                 && step.confidence >= MIN_PROPAGATION_CONFIDENCE
-                && step.region.is_some()
+                && (step.viewport.is_some() || step.region.is_some())
         })
     }
 
@@ -493,6 +524,7 @@ struct FrameEstimate {
     dy: i32,
     confidence: f64,
     region: Option<(u32, u32, u32, u32)>,
+    viewport: Option<(u32, u32, u32, u32)>,
     still: bool,
     cut: bool,
 }
@@ -617,6 +649,14 @@ pub(crate) fn analyze(path: &Path, duration: f64) -> anyhow::Result<ScrollMotion
                     right: f64::from(right) / f64::from(width),
                     bottom: f64::from(bottom) / f64::from(height),
                 }),
+            viewport: measured
+                .viewport
+                .map(|(left, top, right, bottom)| RedactionRect {
+                    left: f64::from(left) / f64::from(width),
+                    top: f64::from(top) / f64::from(height),
+                    right: f64::from(right) / f64::from(width),
+                    bottom: f64::from(bottom) / f64::from(height),
+                }),
             confidence: measured.confidence,
             cut,
             moving: is_scrolling,
@@ -683,6 +723,7 @@ fn estimate_translation(
             dy: 0,
             confidence: 1.0,
             region: None,
+            viewport: None,
             still: true,
             cut: false,
         };
@@ -709,6 +750,7 @@ fn estimate_translation(
             dy: 0,
             confidence: 1.0,
             region: None,
+            viewport: None,
             still: true,
             cut: false,
         };
@@ -757,14 +799,212 @@ fn estimate_translation(
     let at_search_bound = best_dy.abs() >= max_dy || best_dx.abs() >= max_dx;
     let cut = (moving_fraction >= CUT_MOVING_FRACTION && confidence < CUT_CONFIDENCE)
         || (at_search_bound && shifted > unshifted * 0.9);
+    let still = best_dx == 0 && best_dy == 0;
+    // Only a confident, non-cut scroll tells the page apart from the fixed UI
+    // around it; anything weaker falls back to the changed-pixel box.
+    let viewport = if still || cut || confidence < MIN_PROPAGATION_CONFIDENCE {
+        None
+    } else {
+        classify_viewport(previous, current, width, height, best_dx, best_dy)
+    };
     FrameEstimate {
         dx: best_dx,
         dy: best_dy,
         confidence,
         region: Some(region),
-        still: best_dx == 0 && best_dy == 0,
+        viewport,
+        still,
         cut,
     }
+}
+
+/// A row's or column's verdict when telling scrolled content from fixed UI.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AxisClass {
+    /// Textured content that matches the shifted frame: the page moved here.
+    Scrolling,
+    /// Textured content that matches its own place and not the shifted frame:
+    /// fixed UI that did not move.
+    Static,
+    /// Flat or inconclusive; kept inside the viewport when between evidence.
+    Ambiguous,
+}
+
+/// The area of `current` that carries content matching the shifted frame.
+///
+/// A row (or column) of the page has a large error against its own place in
+/// the previous frame and a small one against the place the measured shift
+/// points at; fixed UI is the reverse. Flat bands are ambiguous and stay
+/// inside once they sit between fixed bands and scrolling ones.
+///
+/// The columns come first and bound the page horizontally; the rows are then
+/// measured over that span only, so a static sidebar does not make a blank
+/// band of the page look textured. Vertical bounds come from the rows without
+/// a horizontal span costing nothing, and without a scrolling row there is no
+/// confident vertical scroll at all.
+fn classify_viewport(
+    previous: &[u8],
+    current: &[u8],
+    width: usize,
+    height: usize,
+    dx: i32,
+    dy: i32,
+) -> Option<(u32, u32, u32, u32)> {
+    if width < 8 || height < 8 || (dx == 0 && dy == 0) {
+        return None;
+    }
+    let mut column_texture = vec![0u32; width];
+    let mut column_static = vec![0u32; width];
+    let mut column_shifted = vec![0u32; width];
+    let mut column_shifted_count = vec![0u32; width];
+    let mut row_texture = vec![0u32; height];
+    let mut row_static = vec![0u32; height];
+    let mut row_shifted = vec![0u32; height];
+    let mut row_shifted_count = vec![0u32; height];
+    for y in 0..height {
+        let row = y * width;
+        let source_y = y as i32 - dy;
+        let source_row_in_bounds = source_y >= 0 && (source_y as usize) < height;
+        let source_row = source_y.max(0) as usize * width;
+        for x in 0..width {
+            let value = current[row + x];
+            let static_error = u32::from(previous[row + x].abs_diff(value));
+            row_static[y] += static_error;
+            column_static[x] += static_error;
+            if x + 1 < width {
+                row_texture[y] += u32::from(value.abs_diff(current[row + x + 1]));
+            }
+            if y + 1 < height {
+                column_texture[x] += u32::from(value.abs_diff(current[row + width + x]));
+            }
+            let source_x = x as i32 - dx;
+            if source_row_in_bounds && source_x >= 0 && (source_x as usize) < width {
+                let shifted_error =
+                    u32::from(previous[source_row + source_x as usize].abs_diff(value));
+                row_shifted[y] += shifted_error;
+                column_shifted[x] += shifted_error;
+                row_shifted_count[y] += 1;
+                column_shifted_count[x] += 1;
+            }
+        }
+    }
+    let columns = classify_axis(
+        &column_texture,
+        height.saturating_sub(1),
+        &column_static,
+        height,
+        &column_shifted,
+        &column_shifted_count,
+    );
+    // Without a scrolling column the page spans the frame's full width, and
+    // the rows from the first pass are already measured over that span.
+    let (left, right) = axis_bounds(&columns).unwrap_or((0, width));
+    if left >= right {
+        return None;
+    }
+    if left > 0 || right < width {
+        row_texture.fill(0);
+        row_static.fill(0);
+        row_shifted.fill(0);
+        row_shifted_count.fill(0);
+        for y in 0..height {
+            let row = y * width;
+            let source_y = y as i32 - dy;
+            let source_row_in_bounds = source_y >= 0 && (source_y as usize) < height;
+            let source_row = source_y.max(0) as usize * width;
+            for x in left..right {
+                let value = current[row + x];
+                row_static[y] += u32::from(previous[row + x].abs_diff(value));
+                if x + 1 < right {
+                    row_texture[y] += u32::from(value.abs_diff(current[row + x + 1]));
+                }
+                let source_x = x as i32 - dx;
+                if source_row_in_bounds && source_x >= 0 && (source_x as usize) < width {
+                    row_shifted[y] +=
+                        u32::from(previous[source_row + source_x as usize].abs_diff(value));
+                    row_shifted_count[y] += 1;
+                }
+            }
+        }
+    }
+    let span = right - left;
+    let rows = classify_axis(
+        &row_texture,
+        span.saturating_sub(1),
+        &row_static,
+        span,
+        &row_shifted,
+        &row_shifted_count,
+    );
+    let (top, bottom) = axis_bounds(&rows)?;
+    if top >= bottom {
+        return None;
+    }
+    let width_fraction = (right - left) as f64 / width as f64;
+    let height_fraction = (bottom - top) as f64 / height as f64;
+    if width_fraction < CLASSIFY_MIN_PAGE
+        || height_fraction < CLASSIFY_MIN_PAGE
+        || width_fraction * height_fraction < CLASSIFY_MIN_PAGE_AREA
+    {
+        return None;
+    }
+    Some((left as u32, top as u32, right as u32, bottom as u32))
+}
+
+/// Classify every row or column from its texture and its aligned and shifted
+/// mean errors.
+fn classify_axis(
+    texture_sum: &[u32],
+    texture_span: usize,
+    static_sum: &[u32],
+    static_span: usize,
+    shifted_sum: &[u32],
+    shifted_count: &[u32],
+) -> Vec<AxisClass> {
+    let texture_span = texture_span.max(1) as f64;
+    let static_span = static_span.max(1) as f64;
+    texture_sum
+        .iter()
+        .enumerate()
+        .map(|(index, &texture)| {
+            let count = shifted_count[index];
+            let texture = f64::from(texture) / texture_span;
+            if count == 0 || texture < CLASSIFY_TEXTURE_FLOOR {
+                return AxisClass::Ambiguous;
+            }
+            let static_error = f64::from(static_sum[index]) / static_span;
+            let shifted_error = f64::from(shifted_sum[index]) / f64::from(count);
+            if static_error > CLASSIFY_NOISE_FLOOR
+                && shifted_error < static_error * CLASSIFY_SCROLL_RATIO
+            {
+                AxisClass::Scrolling
+            } else if static_error <= CLASSIFY_NOISE_FLOOR && shifted_error > CLASSIFY_NOISE_FLOOR {
+                AxisClass::Static
+            } else {
+                AxisClass::Ambiguous
+            }
+        })
+        .collect()
+}
+
+/// The span from just past the last static row or column above the first
+/// scrolling one to the first static one below the last scrolling one.
+fn axis_bounds(classes: &[AxisClass]) -> Option<(usize, usize)> {
+    let first = classes
+        .iter()
+        .position(|class| *class == AxisClass::Scrolling)?;
+    let last = classes
+        .iter()
+        .rposition(|class| *class == AxisClass::Scrolling)?;
+    let start = classes[..first]
+        .iter()
+        .rposition(|class| *class == AxisClass::Static)
+        .map_or(0, |index| index + 1);
+    let end = classes[last + 1..]
+        .iter()
+        .position(|class| *class == AxisClass::Static)
+        .map_or(classes.len(), |index| last + 1 + index);
+    (start < end).then_some((start, end))
 }
 
 /// Maximum per-row (or per-column) mean luma difference counted by the
@@ -980,6 +1220,86 @@ mod tests {
         assert!(is_cut(&measured), "confidence {}", measured.confidence);
     }
 
+    /// A textured page scrolling by `dy` inside a static textured header,
+    /// footer, and left sidebar, with a blank band inside the page.
+    fn page_frames(
+        width: usize,
+        height: usize,
+        dy: i32,
+        header: usize,
+        footer: usize,
+        sidebar: usize,
+    ) -> (Vec<u8>, Vec<u8>) {
+        fn textured(step: i64, x: usize, y: i64) -> u8 {
+            ((x as i64 * step + y * 7).rem_euclid(251)) as u8
+        }
+        // The page alternates textured rows with two solid bands, so its row
+        // means move with the scroll and the translation estimate can find it.
+        let page = |x: usize, y: i64| match y.div_euclid(9).rem_euclid(3) {
+            0 => textured(13, x, y),
+            1 => 40,
+            _ => 220,
+        };
+        let blank = |y: usize| (60..64).contains(&y);
+        let mut previous = vec![0u8; width * height];
+        let mut current = vec![0u8; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                let value = if x < sidebar {
+                    textured(29, x, y as i64)
+                } else if y < header {
+                    textured(5, x, y as i64)
+                } else if y >= footer {
+                    textured(31, x, y as i64)
+                } else if blank(y) {
+                    128
+                } else {
+                    page(x, y as i64)
+                };
+                previous[y * width + x] = value;
+                current[y * width + x] = if blank(y) || x < sidebar || y < header || y >= footer {
+                    value
+                } else {
+                    page(x, y as i64 - i64::from(dy))
+                };
+            }
+        }
+        (previous, current)
+    }
+
+    #[test]
+    fn the_classified_viewport_excludes_static_header_footer_and_sidebar() {
+        let (width, height) = (160usize, 120usize);
+        let (previous, current) = page_frames(width, height, -10, 10, 104, 24);
+        let measured = estimate_translation(&previous, &current, width, height);
+        assert_eq!(measured.dy, -10);
+        assert!(!measured.still);
+        assert!(!is_cut(&measured), "confidence {}", measured.confidence);
+        let viewport = measured.viewport.expect("a classified viewport");
+        let (left, top, right, bottom) = (
+            f64::from(viewport.0),
+            f64::from(viewport.1),
+            f64::from(viewport.2),
+            f64::from(viewport.3),
+        );
+        // The static header, footer, and sidebar bound the viewport to within
+        // a couple of pixels.
+        assert!((top - 10.0).abs() <= 2.0, "top {top}");
+        assert!((bottom - 104.0).abs() <= 2.0, "bottom {bottom}");
+        assert!((left - 24.0).abs() <= 2.0, "left {left}");
+        assert!(right >= width as f64 - 2.0, "right {right}");
+        // The blank band inside the page stays inside the viewport.
+        assert!(top <= 60.0 && bottom >= 64.0, "blank band clipped");
+    }
+
+    #[test]
+    fn a_still_step_has_no_classified_viewport() {
+        let (previous, current) = page_frames(160, 120, 0, 10, 110, 24);
+        let measured = estimate_translation(&previous, &current, 160, 120);
+        assert!(measured.still);
+        assert!(measured.viewport.is_none());
+    }
+
     fn motion(steps: Vec<MotionStep>) -> ScrollMotion {
         ScrollMotion::from_steps(1.0 / 60.0, steps)
     }
@@ -988,6 +1308,7 @@ mod tests {
         MotionStep {
             shift,
             region: Some(rect(0.0, 0.0, 1.0, 1.0)),
+            viewport: None,
             confidence: 0.9,
             cut: false,
             moving: true,
@@ -1057,6 +1378,7 @@ mod tests {
         let scrolling = MotionStep {
             shift: (0.0, -0.02),
             region: Some(rect(0.1, 0.2, 0.9, 0.95)),
+            viewport: None,
             confidence: 0.9,
             cut: false,
             moving: true,
@@ -1085,6 +1407,7 @@ mod tests {
             MotionStep {
                 shift: (0.0, -0.2),
                 region: Some(rect(0.2, 0.1, 0.8, 0.9)),
+                viewport: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
@@ -1095,6 +1418,22 @@ mod tests {
         let jumped = jump.viewport_at(3.0 / 60.0).expect("a jump viewport");
         assert!((jumped.top - (0.1 - VIEWPORT_MARGIN)).abs() < 1e-9);
         assert!((jumped.bottom - (0.9 + VIEWPORT_MARGIN)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_viewport_run_prefers_classified_viewports_over_changed_pixels() {
+        let mut classified = step((0.0, -0.02));
+        classified.viewport = Some(rect(0.25, 0.2, 0.8, 0.8));
+        let motion = motion(vec![MotionStep::default(), classified, classified]);
+        // The changed-pixel box of each step spans the frame, but the run's
+        // classified viewport is what bounds the page.
+        let viewport = motion
+            .viewport_at(2.0 / 60.0)
+            .expect("a classified viewport");
+        assert!((viewport.left - (0.25 - VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((viewport.top - (0.2 - VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((viewport.right - (0.8 + VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((viewport.bottom - (0.8 + VIEWPORT_MARGIN)).abs() < 1e-9);
     }
 
     #[test]
@@ -1149,6 +1488,7 @@ mod tests {
             std::iter::repeat(MotionStep {
                 shift: (0.0, -0.01),
                 region: Some(rect(0.0, 0.95, 1.0, 1.0)),
+                viewport: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
