@@ -402,7 +402,8 @@ fn scan_faces_with_hits(
 
     let metadata = crate::recording::editor::ffmpeg::probe_metadata(path)
         .context("could not read the video dimensions for face scanning")?;
-    let mut detector = load_face_detector(metadata.width, metadata.height)?;
+    let mut detector =
+        load_face_detector_with_long_side(metadata.width, metadata.height, scan_long_side())?;
     let (frame_width, frame_height) = (detector.frame_width, detector.frame_height);
     let decode_fps = source_frame_rate(metadata.frame_rate);
     eprintln!(
@@ -849,9 +850,22 @@ impl FaceDetector {
     }
 }
 
-/// Load the bundled model into a detector for a source frame of this size.
+/// Load the bundled model into a detector for a source frame of this size,
+/// decoding the long side to [`MODEL_LONG_SIDE`].
 fn load_face_detector(source_width: u32, source_height: u32) -> anyhow::Result<FaceDetector> {
-    let (frame_width, frame_height) = face_frame_dimensions(source_width, source_height);
+    load_face_detector_with_long_side(source_width, source_height, MODEL_LONG_SIDE)
+}
+
+/// Load the bundled model into a detector decoding the long side to
+/// `long_side`. The shipped scan and the validators' ground truth pass
+/// [`MODEL_LONG_SIDE`]; only the test-only scan override changes it.
+fn load_face_detector_with_long_side(
+    source_width: u32,
+    source_height: u32,
+    long_side: u32,
+) -> anyhow::Result<FaceDetector> {
+    let (frame_width, frame_height) =
+        face_frame_dimensions_with_long_side(source_width, source_height, long_side);
     let model = rten::Model::load_static_slice(MODEL)
         .context("could not load the bundled face detection model")?;
     let input_id = model
@@ -882,6 +896,31 @@ fn load_face_detector(source_width: u32, source_height: u32) -> anyhow::Result<F
     ))
 }
 
+/// Long side the face scan's detector decodes to. The shipped path always uses
+/// [`MODEL_LONG_SIDE`]; a library test may lower it with
+/// `APEXSHOT_REDACT_FACE_LONG_SIDE` to measure scan speed, and the validation
+/// ground truth stays at [`MODEL_LONG_SIDE`] so the two never share the
+/// override.
+fn scan_long_side() -> u32 {
+    #[cfg(test)]
+    {
+        if let Some(side) = face_long_side_override() {
+            return side;
+        }
+    }
+    MODEL_LONG_SIDE
+}
+
+/// `APEXSHOT_REDACT_FACE_LONG_SIDE` for measurement runs only. Values below
+/// the model's smallest output stride are ignored.
+#[cfg(test)]
+fn face_long_side_override() -> Option<u32> {
+    std::env::var("APEXSHOT_REDACT_FACE_LONG_SIDE")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|side| *side >= MODEL_MULTIPLE)
+}
+
 /// Frame rate the face pass decodes at: the source's own rate, because every
 /// native frame inside a moving range is detected. A missing or implausible
 /// rate falls back to the default so selection and span snapping still work.
@@ -896,9 +935,16 @@ fn source_frame_rate(frame_rate: f64) -> f64 {
 /// Decode dimensions: the long side is [`MODEL_LONG_SIDE`], source aspect kept,
 /// both dimensions even for the decoder's chroma planes.
 fn face_frame_dimensions(width: u32, height: u32) -> (u32, u32) {
+    face_frame_dimensions_with_long_side(width, height, MODEL_LONG_SIDE)
+}
+
+/// Decode dimensions for a given long side, keeping the source aspect and both
+/// dimensions even for the decoder's chroma planes.
+fn face_frame_dimensions_with_long_side(width: u32, height: u32, long_side: u32) -> (u32, u32) {
     let width = width.max(1);
     let height = height.max(1);
-    let scale = f64::from(MODEL_LONG_SIDE) / f64::from(width.max(height));
+    let long_side = long_side.max(1);
+    let scale = f64::from(long_side) / f64::from(width.max(height));
     let scaled_width = (f64::from(width) * scale).round() as u32;
     let scaled_height = (f64::from(height) * scale).round() as u32;
     (even_dimension(scaled_width), even_dimension(scaled_height))
@@ -1505,6 +1551,16 @@ fn propagated_subspans(
         };
         // Both ends' predictions are unioned: the propagated previous
         // detection leads and the corrected next detection catches drift.
+        // The guarantee is this frame's own predictions, plus the real
+        // detection at the range's first and last span, not the union of both
+        // detections, which would turn a fast scroll into the swept band.
+        let mut guaranteed = bounding_union(a_start, b_start);
+        if step == 0 {
+            guaranteed = bounding_union(guaranteed, a.rect);
+        }
+        if step + 1 == steps {
+            guaranteed = bounding_union(guaranteed, b.rect);
+        }
         pending.push((
             start_time,
             end_time,
@@ -1517,8 +1573,7 @@ fn propagated_subspans(
                     dilation,
                 ),
                 max_area,
-                a.rect,
-                b.rect,
+                guaranteed,
             ),
         ));
     }
@@ -1549,6 +1604,15 @@ fn interpolated_subspans(
         let to = (step + 1) as f64 / steps as f64;
         let start_rect = lerp_rect(a.rect, b.rect, from);
         let end_rect = lerp_rect(a.rect, b.rect, to);
+        // The guarantee is the frame's own interpolated positions, plus the
+        // real detection at the range's first and last span.
+        let mut guaranteed = bounding_union(start_rect, end_rect);
+        if step == 0 {
+            guaranteed = bounding_union(guaranteed, a.rect);
+        }
+        if step + 1 == steps {
+            guaranteed = bounding_union(guaranteed, b.rect);
+        }
         push_subspan(
             spans,
             a.time + gap * from,
@@ -1556,8 +1620,7 @@ fn interpolated_subspans(
             capped_between(
                 dilated(bounding_union(start_rect, end_rect), dilation),
                 max_area,
-                a.rect,
-                b.rect,
+                guaranteed,
             ),
             duration,
             span_count,
@@ -1643,18 +1706,15 @@ fn span_area_cap(detection: RedactionRect) -> f64 {
     2.0 * rect_area(padded(detection)) / PADDED_AREA_FACTOR
 }
 
-/// Cap a span between two detections: the 2x area rule bounds stray
-/// propagation, but the span must always contain the box holding both real
-/// detections. On a large single-frame jump the cap would otherwise shrink
-/// the span around its centre and slice off the detection at its edge, which
-/// is exactly the face a slowed-down frame would reveal.
-fn capped_between(
-    rect: RedactionRect,
-    max_area: f64,
-    first: RedactionRect,
-    second: RedactionRect,
-) -> RedactionRect {
-    let guaranteed = bounding_union(first, second);
+/// Cap a span: the 2x area rule bounds stray propagation, but the span must
+/// always contain the per-frame coverage the caller proved. That guarantee is
+/// the frame's own predicted positions, plus the real detection at a range's
+/// first and last span, not the union of both detections, which would make a
+/// fast scroll's every per-frame mask the whole swept band. On a large
+/// single-frame jump the cap would otherwise shrink the span around its centre
+/// and slice off the detection at its edge, which is exactly the face a
+/// slowed-down frame would reveal.
+fn capped_between(rect: RedactionRect, max_area: f64, guaranteed: RedactionRect) -> RedactionRect {
     let capped = capped_area(rect, max_area.max(rect_area(guaranteed)));
     bounding_union(capped, guaranteed)
 }
@@ -2350,8 +2410,15 @@ mod tests {
             scanner_detections.len()
         );
 
-        let mut detector =
-            load_face_detector(metadata.width, metadata.height).expect("load the face detector");
+        // Ground truth always runs at the shipped long side, whatever the
+        // scan's test-only override asks for, so the scan is compared against
+        // the same detector it must match.
+        let mut detector = load_face_detector_with_long_side(
+            metadata.width,
+            metadata.height,
+            MODEL_LONG_SIDE,
+        )
+        .expect("load the face detector");
         let (frame_width, frame_height) = (detector.frame_width, detector.frame_height);
         let filter = format!(
             "fps={native_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear"
