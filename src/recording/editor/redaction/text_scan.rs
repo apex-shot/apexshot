@@ -2811,4 +2811,417 @@ mod tests {
             "combined scan took {elapsed:.2}s, over the 45 s target"
         );
     }
+
+    /// The scrolling clip directory, provided by
+    /// `APEXSHOT_REDACT_TEXT_CLIP_DIR`. It holds `page.png`, `scroll.mp4` and
+    /// `truth.tsv`.
+    fn text_clip_dir() -> Option<PathBuf> {
+        match std::env::var_os("APEXSHOT_REDACT_TEXT_CLIP_DIR") {
+            Some(path) => Some(PathBuf::from(path)),
+            None => {
+                eprintln!(
+                    "[text-clip] set APEXSHOT_REDACT_TEXT_CLIP_DIR to the scrolling clip directory"
+                );
+                None
+            }
+        }
+    }
+
+    const TEXT_PAGE_WIDTH: u32 = 1280;
+    const TEXT_PAGE_HEIGHT: u32 = 4000;
+    const TEXT_CLIP_WIDTH: u32 = 1280;
+    const TEXT_CLIP_HEIGHT: u32 = 800;
+    const TEXT_CLIP_FPS: f64 = 60.0;
+    const TEXT_CLIP_SECONDS: f64 = 12.0;
+    const TEXT_PAGE_MARGIN: f64 = 64.0;
+    const TEXT_PAGE_FIRST_LINE: f64 = 48.0;
+    const TEXT_PAGE_LINE_STEP: f64 = 96.0;
+    const TEXT_PAGE_FONT_SIZE: f64 = 16.0;
+
+    /// The page offset for a clip time, in pixels. Piecewise linear and
+    /// clamped to the page: hold at the top, a slow scroll, a short hold, a
+    /// fast scroll to the bottom, a hold there, then a slow scroll back up.
+    fn text_scroll_offset(time: f64) -> f64 {
+        let max = f64::from(TEXT_PAGE_HEIGHT - TEXT_CLIP_HEIGHT);
+        let offset = if time < 2.0 {
+            0.0
+        } else if time < 5.0 {
+            300.0 * (time - 2.0)
+        } else if time < 6.0 {
+            900.0
+        } else if time < 8.0 {
+            900.0 + 1200.0 * (time - 6.0)
+        } else if time < 9.0 {
+            max
+        } else {
+            max - 600.0 * (time - 9.0)
+        };
+        offset.clamp(0.0, max)
+    }
+
+    /// Render the tall private-text page and return its RGB pixels (top down,
+    /// 3 bytes per pixel) and each private value's page box
+    /// `(kind, left, top, right, bottom)`. A box is the union of the value's
+    /// own glyph extents from the pango layout, not the label's.
+    fn render_private_text_page(
+        path: &Path,
+        lines: &[(&str, &str, &str)],
+    ) -> (Vec<u8>, Vec<(String, f64, f64, f64, f64)>) {
+        use gtk4::{cairo, pango};
+
+        let mut surface = cairo::ImageSurface::create(
+            cairo::Format::ARgb32,
+            TEXT_PAGE_WIDTH as i32,
+            TEXT_PAGE_HEIGHT as i32,
+        )
+        .expect("create the private-text page surface");
+        let mut boxes = Vec::new();
+        {
+            let cr = cairo::Context::new(&surface).expect("create the private-text page context");
+            cr.set_source_rgb(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0);
+            cr.paint().expect("paint the private-text page background");
+            cr.set_source_rgb(0.90, 0.90, 0.90);
+            let context = pangocairo::functions::create_context(&cr);
+            for (index, (kind, label, value)) in lines.iter().enumerate() {
+                let line = if kind.is_empty() {
+                    (*label).to_string()
+                } else {
+                    format!("{label}: {value}")
+                };
+                let layout = pango::Layout::new(&context);
+                let mut description = pango::FontDescription::new();
+                description.set_family("Sans");
+                description.set_absolute_size(TEXT_PAGE_FONT_SIZE * f64::from(pango::SCALE));
+                layout.set_font_description(Some(&description));
+                layout.set_text(&line);
+                let y = TEXT_PAGE_FIRST_LINE + index as f64 * TEXT_PAGE_LINE_STEP;
+                cr.move_to(TEXT_PAGE_MARGIN, y);
+                pangocairo::functions::show_layout(&cr, &layout);
+                if kind.is_empty() {
+                    continue;
+                }
+                let start = (label.len() + 2) as i32;
+                let end = start + value.len() as i32;
+                let (mut left, mut top) = (f64::MAX, f64::MAX);
+                let (mut right, mut bottom) = (f64::MIN, f64::MIN);
+                for byte in start..end {
+                    let pos = layout.index_to_pos(byte);
+                    let scale = f64::from(pango::SCALE);
+                    let x0 = TEXT_PAGE_MARGIN + f64::from(pos.x()) / scale;
+                    let y0 = y + f64::from(pos.y()) / scale;
+                    let x1 = x0 + f64::from(pos.width()) / scale;
+                    let y1 = y0 + f64::from(pos.height()) / scale;
+                    left = left.min(x0);
+                    top = top.min(y0);
+                    right = right.max(x1);
+                    bottom = bottom.max(y1);
+                }
+                boxes.push(((*kind).to_string(), left, top, right, bottom));
+            }
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let (width, height) = (surface.width() as u32, surface.height() as u32);
+        let image = {
+            let data = surface.data().expect("read the private-text page surface");
+            crate::capture::editor::render::cairo_argb_to_rgba_image(width, height, stride, &data)
+        };
+        image.save(path).expect("write the private-text page PNG");
+        let rgb = image::DynamicImage::ImageRgba8(image)
+            .into_rgb8()
+            .into_raw();
+        (rgb, boxes)
+    }
+
+    /// Write one tall private-text page, a 12 s scroll over it and the
+    /// per-frame truth into `APEXSHOT_REDACT_TEXT_CLIP_DIR`. The page is
+    /// 1280x4000 of ordinary UI text with 3 emails, 2 phones, a card, an
+    /// IBAN, an IPv4 address, 2 API keys, a JWT and a password on labelled
+    /// lines. `scroll.mp4` is 1280x800, 60 fps, H.264 yuv420p at `-crf 12`;
+    /// each frame is cropped from the page in Rust at its exact integer
+    /// offset, so `truth.tsv` (`frame<TAB>kind<TAB>left<TAB>top<TAB>right<TAB>bottom`)
+    /// knows every frame's box in frame pixels. Ignored because it writes
+    /// files and runs ffmpeg.
+    /// `APEXSHOT_REDACT_TEXT_CLIP_DIR=<dir> cargo test --release --lib generate_private_text_scroll_clip -- --ignored --nocapture`
+    #[test]
+    #[ignore = "writes the scrolling private-text clip and its truth"]
+    fn generate_private_text_scroll_clip() {
+        use std::io::Write;
+
+        let Some(directory) = text_clip_dir() else {
+            return;
+        };
+        std::fs::create_dir_all(&directory).expect("create the scrolling clip directory");
+
+        let lines: &[(&str, &str, &str)] = &[
+            ("", "Settings", ""),
+            ("", "Account", ""),
+            ("email", "Email", "jane.doe@example.com"),
+            ("", "Privacy", ""),
+            ("", "Notifications", ""),
+            ("phone", "Phone", "+44 20 7946 0958"),
+            ("", "Connected devices", ""),
+            ("", "Automatic updates are on", ""),
+            ("card", "Card", "4111 1111 1111 1111"),
+            ("", "Version 4.1.2", ""),
+            ("", "Last synced at 10:45", ""),
+            ("email", "Backup email", "alex.smith+tag@example.co.uk"),
+            ("", "Language: English", ""),
+            ("", "Region: Europe", ""),
+            ("iban", "IBAN", "GB82 WEST 1234 5698 7654 32"),
+            ("", "Appearance", ""),
+            ("", "Theme", ""),
+            ("ipv4", "Server", "192.168.1.20"),
+            ("", "Sound", ""),
+            ("", "Display", ""),
+            ("", "Network", ""),
+            ("phone", "Support", "(415) 555-0132"),
+            ("", "Storage", ""),
+            ("", "About", ""),
+            ("api-key", "API key", "ghp_0123456789abcdefghijABCDEFGHIJ"),
+            ("", "Help", ""),
+            ("", "Keyboard shortcuts", ""),
+            ("", "Default browser", ""),
+            ("", "Startup", ""),
+            ("email", "Contact", "maria.garcia@example.org"),
+            ("", "Battery saver", ""),
+            ("", "Wi-Fi", ""),
+            ("api-key", "API key", "sk_live_0123456789abcdefABCDEF"),
+            ("", "Bluetooth", ""),
+            ("", "Lock screen", ""),
+            ("jwt", "Token", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ"),
+            ("", "Date and time", ""),
+            ("labelled-password", "Password", "hunter2!x"),
+            ("", "Accessibility", ""),
+            ("", "Check for updates", ""),
+        ];
+        let page_path = directory.join("page.png");
+        let (page_rgb, boxes) = render_private_text_page(&page_path, lines);
+        assert_eq!(
+            page_rgb.len() as u32,
+            TEXT_PAGE_WIDTH * TEXT_PAGE_HEIGHT * 3,
+            "the page is one RGB image"
+        );
+
+        let clip_path = directory.join("scroll.mp4");
+        let frame_count = (TEXT_CLIP_SECONDS * TEXT_CLIP_FPS).round() as usize;
+        let mut child = Command::new("ffmpeg")
+            .args(["-y", "-nostdin", "-v", "error"])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24"])
+            .arg("-s")
+            .arg(format!("{TEXT_CLIP_WIDTH}x{TEXT_CLIP_HEIGHT}"))
+            .arg("-r")
+            .arg(TEXT_CLIP_FPS.to_string())
+            .arg("-i")
+            .arg("pipe:0")
+            .args([
+                "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p",
+            ])
+            .arg(&clip_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start ffmpeg for the scrolling clip");
+        let mut stdin = child.stdin.take().expect("ffmpeg stdin");
+        let row_bytes = TEXT_CLIP_WIDTH as usize * 3;
+        let mut frame = vec![0u8; TEXT_CLIP_HEIGHT as usize * row_bytes];
+        let mut truth = String::new();
+        for index in 0..frame_count {
+            let time = index as f64 / TEXT_CLIP_FPS;
+            let offset = text_scroll_offset(time).round() as usize;
+            for row in 0..TEXT_CLIP_HEIGHT as usize {
+                let page_at = (offset + row) * row_bytes;
+                frame[row * row_bytes..(row + 1) * row_bytes]
+                    .copy_from_slice(&page_rgb[page_at..page_at + row_bytes]);
+            }
+            stdin.write_all(&frame).expect("write a clip frame");
+            for (kind, left, top, right, bottom) in &boxes {
+                let visible_top = top.max(offset as f64);
+                let visible_bottom = bottom.min(offset as f64 + f64::from(TEXT_CLIP_HEIGHT));
+                if visible_bottom <= visible_top {
+                    continue;
+                }
+                if (visible_bottom - visible_top) / (bottom - top) < 0.9 {
+                    continue;
+                }
+                truth.push_str(&format!(
+                    "{index}\t{kind}\t{}\t{}\t{}\t{}\n",
+                    left.round() as i64,
+                    (top - offset as f64).round() as i64,
+                    right.round() as i64,
+                    (bottom - offset as f64).round() as i64,
+                ));
+            }
+        }
+        drop(stdin);
+        let output = child.wait_with_output().expect("finish the scrolling clip");
+        assert!(
+            output.status.success(),
+            "ffmpeg failed writing {}: {}",
+            clip_path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let truth_path = directory.join("truth.tsv");
+        std::fs::write(&truth_path, &truth).expect("write the scrolling clip truth");
+        eprintln!(
+            "[text-clip] wrote {} ({} frames at {:.0} fps) and {} truth rows to {}",
+            clip_path.display(),
+            frame_count,
+            TEXT_CLIP_FPS,
+            truth.lines().count(),
+            directory.display()
+        );
+    }
+
+    /// Check a Solid export of the scrolling clip: decode the source
+    /// `scroll.mp4` and the export frame by frame at 1280x800, and require
+    /// every truth box (shrunk by 2 px) to be changed in the export. A Solid
+    /// mask repaints every pixel, so text pixels that still match the source
+    /// are a leak; a value counts as uncovered when more than 10% of its
+    /// pixels stay within 12 (mean absolute RGB difference) of the source.
+    /// Ignored by default; it needs a real export.
+    /// `APEXSHOT_REDACT_TEXT_CLIP_DIR=<dir> APEXSHOT_REDACT_EXPORT=<file> cargo test --release --lib check_private_text_in_export -- --ignored --nocapture`
+    #[test]
+    #[ignore = "checks a local exported file against the scrolling clip truth"]
+    fn check_private_text_in_export() {
+        let Some(directory) = text_clip_dir() else {
+            return;
+        };
+        let Some(export) = std::env::var_os("APEXSHOT_REDACT_EXPORT").map(PathBuf::from) else {
+            eprintln!("[text-export] set APEXSHOT_REDACT_EXPORT to the Solid export");
+            return;
+        };
+        let source = directory.join("scroll.mp4");
+        let truth_path = directory.join("truth.tsv");
+        if !source.exists() || !truth_path.exists() {
+            eprintln!(
+                "[text-export] missing {} or {}; run generate_private_text_scroll_clip first",
+                source.display(),
+                truth_path.display()
+            );
+            return;
+        }
+        let export_metadata =
+            crate::recording::editor::ffmpeg::probe_metadata(&export).expect("probe the export");
+        if export_metadata.width != TEXT_CLIP_WIDTH || export_metadata.height != TEXT_CLIP_HEIGHT {
+            eprintln!(
+                "[text-export] export is {}x{}, expected {}x{}; stop",
+                export_metadata.width, export_metadata.height, TEXT_CLIP_WIDTH, TEXT_CLIP_HEIGHT
+            );
+            return;
+        }
+
+        let mut truth: HashMap<usize, Vec<(String, (i32, i32, i32, i32))>> = HashMap::new();
+        for row in std::fs::read_to_string(&truth_path)
+            .expect("read the scrolling clip truth")
+            .lines()
+        {
+            if row.trim().is_empty() {
+                continue;
+            }
+            let mut parts = row.split('\t');
+            let frame: usize = parts
+                .next()
+                .expect("a frame column")
+                .parse()
+                .expect("a frame index");
+            let kind = parts.next().expect("a kind column").to_string();
+            let left: i32 = parts
+                .next()
+                .expect("a left column")
+                .parse()
+                .expect("a left");
+            let top: i32 = parts.next().expect("a top column").parse().expect("a top");
+            let right: i32 = parts
+                .next()
+                .expect("a right column")
+                .parse()
+                .expect("a right");
+            let bottom: i32 = parts
+                .next()
+                .expect("a bottom column")
+                .parse()
+                .expect("a bottom");
+            truth
+                .entry(frame)
+                .or_default()
+                .push((kind, (left, top, right, bottom)));
+        }
+
+        let cancel = AtomicBool::new(false);
+        let filter = format!("scale={TEXT_CLIP_WIDTH}:{TEXT_CLIP_HEIGHT}:flags=bilinear");
+        let decode = |clip: &Path| {
+            Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-i"])
+                .arg(clip)
+                .args([
+                    "-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf",
+                    filter.as_str(), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start ffmpeg for the text export check")
+        };
+        let mut source_child = decode(&source);
+        let mut export_child = decode(&export);
+        let mut source_out = source_child.stdout.take().expect("source stdout");
+        let mut export_out = export_child.stdout.take().expect("export stdout");
+        let frame_bytes = (TEXT_CLIP_WIDTH * TEXT_CLIP_HEIGHT * 3) as usize;
+        let (mut src, mut exp) = (vec![0u8; frame_bytes], vec![0u8; frame_bytes]);
+        let (mut frames, mut checked, mut uncovered) = (0usize, 0usize, 0usize);
+        loop {
+            let a = read_frame(&mut source_out, &mut src, &cancel).expect("read source frame");
+            let b = read_frame(&mut export_out, &mut exp, &cancel).expect("read export frame");
+            if matches!(a, FrameRead::EndBeforeFrame) || matches!(b, FrameRead::EndBeforeFrame) {
+                break;
+            }
+            let frame = frames;
+            frames += 1;
+            let Some(rows) = truth.get(&frame) else {
+                continue;
+            };
+            for (kind, (left, top, right, bottom)) in rows {
+                let x0 = (*left + 2).max(0) as usize;
+                let y0 = (*top + 2).max(0) as usize;
+                let x1 = ((*right - 2).max(0) as usize).min(TEXT_CLIP_WIDTH as usize);
+                let y1 = ((*bottom - 2).max(0) as usize).min(TEXT_CLIP_HEIGHT as usize);
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                checked += 1;
+                let mut unchanged = 0usize;
+                let mut total = 0usize;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let at = (y * TEXT_CLIP_WIDTH as usize + x) * 3;
+                        let difference = (u32::from(src[at].abs_diff(exp[at]))
+                            + u32::from(src[at + 1].abs_diff(exp[at + 1]))
+                            + u32::from(src[at + 2].abs_diff(exp[at + 2])))
+                            / 3;
+                        if difference <= 12 {
+                            unchanged += 1;
+                        }
+                        total += 1;
+                    }
+                }
+                if unchanged * 10 > total {
+                    uncovered += 1;
+                    let changed = 100.0 * (total - unchanged) as f64 / total.max(1) as f64;
+                    eprintln!(
+                        "[text-export] uncovered frame {frame} kind {kind} changed={changed:.0}%"
+                    );
+                }
+            }
+        }
+        let _ = source_child.kill();
+        let _ = export_child.kill();
+        eprintln!(
+            "[text-export] {frames} frames at {TEXT_CLIP_FPS:.0} fps: {checked} values checked, \
+             {uncovered} uncovered"
+        );
+        assert_eq!(uncovered, 0, "{uncovered} private values are unchanged in the export");
+    }
 }

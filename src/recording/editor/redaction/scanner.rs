@@ -2674,21 +2674,100 @@ mod tests {
         width * height / area
     }
 
-    /// Check every native frame of an exported file against its source: run
-    /// the detector on the source frame and require each face (score at least
-    /// 0.6) to be changed in the export across the inner 2x2 cells of a 4x4 grid,
-    /// or to keep at most half its detail (gradient energy) there.
-    /// Detection on the export itself is no measure, since YuNet still finds
-    /// faces through Blur. Ignored by default.
+    /// Run the face detector over every frame of a Solid export and require it
+    /// to find nothing: a Solid mask fills the face with an opaque colour, so
+    /// any detection left in the export is a leak. Unlike the paired check,
+    /// this needs no source matching, so it holds when the editor retimed the
+    /// export.
+    fn check_faces_in_export_only(export: &Path) {
+        let metadata =
+            crate::recording::editor::ffmpeg::probe_metadata(export).expect("probe the export");
+        let native_fps = if metadata.frame_rate > 1.0 {
+            metadata.frame_rate
+        } else {
+            30.0
+        };
+        let cancel = AtomicBool::new(false);
+        let mut detector =
+            load_face_detector(metadata.width, metadata.height).expect("load the face detector");
+        let (width, height) = (detector.frame_width, detector.frame_height);
+        let filter = format!("scale={width}:{height}:flags=bilinear");
+        let mut child = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(export)
+            .args([
+                "-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf",
+                filter.as_str(), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start ffmpeg for the export-only check");
+        let mut stdout = child.stdout.take().expect("export stdout");
+        let frame_bytes = width as usize * height as usize * 3;
+        let mut rgb = vec![0u8; frame_bytes];
+        let (mut frames, mut faces) = (0usize, 0usize);
+        loop {
+            match read_frame(&mut stdout, &mut rgb, &cancel).expect("read export frame") {
+                FrameRead::EndBeforeFrame => break,
+                FrameRead::Frame => {}
+            }
+            let t = frames as f64 / native_fps;
+            frames += 1;
+            for detection in detector.detect(&rgb).expect("export detection") {
+                if detection.score < 0.6f32 {
+                    continue;
+                }
+                faces += 1;
+                let r = detection.rect;
+                eprintln!(
+                    "[export-only] frame {} t={t:.3} score={:.2} rect=({:.3},{:.3},{:.3},{:.3})",
+                    frames - 1,
+                    detection.score,
+                    r.left,
+                    r.top,
+                    r.right,
+                    r.bottom
+                );
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        eprintln!("[export-only] {frames} frames at {native_fps:.3} fps: {faces} faces detected");
+        assert_eq!(faces, 0, "{faces} faces are detectable in the export");
+    }
+
+    /// Check every native frame of an exported file. Paired mode, with
+    /// `APEXSHOT_REDACT_SOURCE` set, runs the detector on the source frame and
+    /// requires each face (score at least 0.6) to be changed in the export
+    /// across the inner 2x2 cells of a 4x4 grid, or to keep at most half its
+    /// detail (gradient energy) there. Detection on the export itself is no
+    /// measure, since YuNet still finds faces through Blur.
+    ///
+    /// Export-only mode, with the source unset, runs the detector on every
+    /// decoded frame of the export alone and requires it to find nothing. A
+    /// Solid mask hides a face completely, so a face the detector still finds
+    /// there is a leak; that reading survives the editor slowing part of the
+    /// video, which changes frame timing so frames cannot be paired with the
+    /// source. Ignored by default.
+    ///
     /// `APEXSHOT_REDACT_SOURCE=<clip> APEXSHOT_REDACT_EXPORT=<file> cargo test --release --lib detect_faces_in_export -- --ignored --nocapture`
+    ///
+    /// `APEXSHOT_REDACT_EXPORT=<file> cargo test --release --lib detect_faces_in_export -- --ignored --nocapture`
     #[test]
     #[ignore = "checks a local exported file"]
     fn detect_faces_in_export() {
-        let (Some(source), Some(export)) = (
-            std::env::var_os("APEXSHOT_REDACT_SOURCE"),
-            std::env::var_os("APEXSHOT_REDACT_EXPORT"),
-        ) else {
-            eprintln!("[export] set APEXSHOT_REDACT_SOURCE and APEXSHOT_REDACT_EXPORT");
+        let source = std::env::var_os("APEXSHOT_REDACT_SOURCE").map(PathBuf::from);
+        let Some(export) = std::env::var_os("APEXSHOT_REDACT_EXPORT").map(PathBuf::from) else {
+            eprintln!(
+                "[export] set APEXSHOT_REDACT_EXPORT to the exported file, plus \
+                 APEXSHOT_REDACT_SOURCE for the paired check"
+            );
+            return;
+        };
+        let Some(source) = source else {
+            check_faces_in_export_only(&export);
             return;
         };
         // A cell whose mean absolute difference is below this is unchanged;
