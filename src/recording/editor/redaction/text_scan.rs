@@ -34,9 +34,20 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-/// Text sampling interval. Screen recordings change slowly, so half a second
-/// finds new text quickly without re-reading every frame.
-const STEP: f64 = 0.5;
+/// Decoded frames per second for the text pass. A moving page is recognized on
+/// every one of them, so a value that enters, leaves or crosses the frame
+/// between half-second samples still gets a track. Still pages only process
+/// every [`STILL_STRIDE`]-th frame, keeping the old half-second cadence.
+const SAMPLE_RATE: f64 = 10.0;
+/// Decoded frames per processed sample while the page is still.
+const STILL_STRIDE: usize = 5;
+/// How far either side of a measured moving step a sample still counts as
+/// moving, so the first and last frames of a scroll are recognized densely.
+const MOVING_PAD: f64 = 0.1;
+/// Text sampling interval while the page is still. Screen recordings change
+/// slowly, so half a second finds new text quickly without re-reading every
+/// frame.
+const STEP: f64 = STILL_STRIDE as f64 / SAMPLE_RATE;
 /// Cap the decoded width so small UI text stays legible without paying for a
 /// full 4K OCR pass.
 const MAX_WIDTH: u32 = 1920;
@@ -78,7 +89,10 @@ const MAX_TEXT_WORKERS: usize = 4;
 const MIN_TARGET_LINE_CHARS: f64 = 8.0;
 /// Average character advance as a fraction of line height in UI text.
 const CHAR_ADVANCE_RATIO: f64 = 0.5;
-const PADDING_PX: i32 = 3;
+/// Pixels a mask reaches past a match's detected box. The detector's boxes sit
+/// a pixel or two inside the laid-out glyphs, and a value's last ink was left
+/// clear at three, so the margin is large enough to absorb that shortfall.
+const PADDING_PX: i32 = 5;
 const THUMB_WIDTH: usize = 64;
 const THUMB_HEIGHT: usize = 36;
 /// Mean absolute luma difference below which a frame is treated as unchanged.
@@ -136,6 +150,12 @@ struct CachedMatch {
     top: i32,
     right: i32,
     bottom: i32,
+    /// The run begins at the line's first non-space character, so its mask
+    /// reaches past the line box's left edge.
+    starts_line: bool,
+    /// The run ends at the line's last non-space character, so its mask
+    /// reaches past the line box's right edge.
+    ends_line: bool,
 }
 
 /// Line-keyed recognition results for one scan. The key fingerprints the
@@ -254,7 +274,15 @@ pub(crate) fn scan_text(
         PpOcrEngine::load().context("text scanning could not load the bundled text models")?,
     );
     let workers = text_worker_count();
-    let scale = format!("fps=2:start_time=0,scale={width}:{height}:flags=bilinear");
+    // `round=up` hands back the frame at or just after each label time. The
+    // default rounds to the nearest frame, which returns one about a quarter
+    // second past the label; a sample's masks then sit where the value was on
+    // the later frame and miss the frame the span claims to cover. The face
+    // pass samples at the native rate, where the same convention already lands
+    // on the labelled frame, so the two passes share this one exactly.
+    let scale = format!(
+        "fps={SAMPLE_RATE}:start_time=0:round=up,scale={width}:{height}:flags=bilinear"
+    );
     let started = Instant::now();
     let mut timings = TextTimings::default();
 
@@ -378,7 +406,7 @@ struct PendingSample {
     index: usize,
     time: f64,
     rgb: Vec<u8>,
-    /// Whether the frame changed enough to be submitted for recognition.
+    /// Whether the frame was submitted for recognition.
     submitted: bool,
 }
 
@@ -417,7 +445,7 @@ impl TextPool {
                     };
                     let Ok((index, rgb)) = job else { break };
                     let mut timings = TextTimings::default();
-                    let time = index as f64 * STEP;
+                    let time = index as f64 / SAMPLE_RATE;
                     let result = recognize_private(
                         &engine,
                         &rgb,
@@ -637,6 +665,7 @@ fn scan_frames(
     let mut pending: VecDeque<PendingSample> = VecDeque::new();
     let mut completed: HashMap<usize, FrameResult> = HashMap::new();
     let mut last_changed_thumbnail: Option<Vec<u8>> = None;
+    let mut last_submitted: Option<f64> = None;
     let mut frames = 0usize;
 
     for sample in 0usize.. {
@@ -654,8 +683,7 @@ fn scan_frames(
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("text scan cancelled");
         }
-        frames += 1;
-        let t = sample as f64 * STEP;
+        let t = sample as f64 / SAMPLE_RATE;
         if t >= duration {
             // Decode to the end so ffmpeg finishes normally, but never create
             // a span past the recording's duration.
@@ -669,22 +697,46 @@ fn scan_frames(
             )?;
             continue;
         }
+        // Skip decoded frames the page did not move across: recognizing them
+        // would repeat a still page four times over. Anything near a measured
+        // scroll is processed, so a value is tracked frame by frame while it
+        // moves instead of being interpolated over half a second.
+        let moving = motion.is_some_and(|motion| motion.is_moving(t, MOVING_PAD));
+        if !moving && sample % STILL_STRIDE != 0 {
+            continue;
+        }
+        frames += 1;
         let fingerprint_started = Instant::now();
         let thumbnail = thumbnail(&rgb, width, height);
         let changed = last_changed_thumbnail
             .as_ref()
             .map(|previous| mean_abs_diff(previous, &thumbnail) >= CHANGE_THRESHOLD)
             .unwrap_or(true);
+        // A 64x36 thumbnail of light text on a flat page barely flinches while
+        // the page scrolls, so the luma test alone submits only the first
+        // sample and every value after it goes unrecognized. Measured motion
+        // since the last submitted sample also warrants recognition, whether
+        // the interval ends displaced or merely passed through a moving step.
+        let moved = motion.is_some_and(|motion| {
+            last_submitted.is_some_and(|previous| {
+                motion.has_scroll(previous, t) || {
+                    let (dx, dy) = motion.max_step_shift(previous, t);
+                    dx > 0.0 || dy > 0.0
+                }
+            })
+        });
+        let submit = changed || moved;
         state.timings.fingerprint += fingerprint_started.elapsed().as_secs_f64();
-        if changed {
+        if submit {
             last_changed_thumbnail = Some(thumbnail);
+            last_submitted = Some(t);
             pool.submit(sample, rgb.clone())?;
         }
         pending.push_back(PendingSample {
             index: sample,
             time: t,
             rgb,
-            submitted: changed,
+            submitted: submit,
         });
         // Bound the frames held in memory. While the oldest sample is still
         // being recognized, the main thread waits here and lets every worker
@@ -1259,10 +1311,16 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
             );
         }
     }
+    let first_ink = text.chars().position(|c| !c.is_whitespace());
+    let last_ink = text
+        .chars()
+        .rev()
+        .position(|c| !c.is_whitespace())
+        .map(|offset| text.chars().count() - 1 - offset);
     matches
         .into_iter()
         .filter_map(|(range, _)| {
-            let selected = line.chars.get(range)?;
+            let selected = line.chars.get(range.clone())?;
             if selected.is_empty() {
                 return None;
             }
@@ -1281,21 +1339,43 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
                 top,
                 right,
                 bottom,
+                starts_line: first_ink == Some(range.start),
+                ends_line: last_ink.is_some_and(|last| range.end > last),
             })
         })
         .collect()
 }
 
 /// Re-place one cached run at the line's current pixel bounds and normalize it.
+///
+/// The decoder's per-character boxes can stop short at a run's ends, which
+/// left the last characters of a value outside its mask. The run is padded by
+/// a fraction of the line height, and a run that touches the line's own first
+/// or last character reaches past the line box's edge: the detector's line box
+/// sits a couple of pixels inside the laid-out glyph extents, so stopping at
+/// the box left the line's last ink in the clear. Everything stays inside the
+/// line box widened by that pad, so a run can grow past its glyphs without
+/// drifting onto neighbouring text.
 fn place_match(
     bounds: (i32, i32, i32, i32),
     matched: &CachedMatch,
     width: u32,
     height: u32,
 ) -> Option<RedactionRect> {
-    let left = bounds.0 + matched.left - PADDING_PX;
+    let line_height = (bounds.3 - bounds.1).max(0);
+    let pad = ((0.6 * f64::from(line_height)).round() as i32).max(PADDING_PX);
+    let (line_left, line_right) = (bounds.0, bounds.2);
+    let mut left = bounds.0 + matched.left - pad;
+    let mut right = bounds.0 + matched.right + pad;
+    if matched.starts_line {
+        left = line_left - PADDING_PX;
+    }
+    if matched.ends_line {
+        right = line_right + PADDING_PX;
+    }
+    left = left.clamp(line_left - pad, line_right + pad);
+    right = right.clamp(line_left - pad, line_right + pad);
     let top = bounds.1 + matched.top - PADDING_PX;
-    let right = bounds.0 + matched.right + PADDING_PX;
     let bottom = bounds.1 + matched.bottom + PADDING_PX;
     normalized_rect(left, top, right, bottom, width, height)
 }
@@ -1720,6 +1800,13 @@ fn push_subspan(
     if end <= start {
         return Ok(());
     }
+    // A value riding the scroll past an edge gets a rect that leaves the
+    // frame, and a mask with any part outside the unit square fails
+    // validation, which aborts the export. Trim to what is still on screen;
+    // the part outside a frame cannot be visible, so trimming never uncovers.
+    let Some(rect) = clamped_to_frame(rect) else {
+        return Ok(());
+    };
     if let Some(previous) = spans.last() {
         if start < previous.end {
             start = previous.end;
@@ -1741,6 +1828,21 @@ fn push_subspan(
     spans.push(RedactionSpan { start, end, rect });
     *span_count += 1;
     Ok(())
+}
+
+/// Trim a rect to the frame's unit square, or `None` when no part of it is on
+/// screen.
+fn clamped_to_frame(rect: RedactionRect) -> Option<RedactionRect> {
+    let left = rect.left.max(0.0);
+    let top = rect.top.max(0.0);
+    let right = rect.right.min(1.0);
+    let bottom = rect.bottom.min(1.0);
+    (left < right && top < bottom).then_some(RedactionRect {
+        left,
+        top,
+        right,
+        bottom,
+    })
 }
 
 fn lerp_rect(a: RedactionRect, b: RedactionRect, fraction: f64) -> RedactionRect {
@@ -2149,6 +2251,55 @@ mod tests {
         };
         assert!(covers(at(0.0).rect, first.rect));
         assert!(covers(at(0.49).rect, second.rect));
+    }
+
+    #[test]
+    fn a_text_span_riding_past_an_edge_is_trimmed_to_the_frame() {
+        let mut span_count = 0;
+        let mut spans = Vec::new();
+        push_subspan(
+            &mut spans,
+            0.0,
+            1.0,
+            text_rect(-0.2, -0.0075, 0.4, 1.0287),
+            2.0,
+            &mut span_count,
+        )
+        .unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].rect, text_rect(0.0, 0.0, 0.4, 1.0));
+
+        // Nothing of the value is left on screen, so no span is stored.
+        push_subspan(
+            &mut spans,
+            1.0,
+            2.0,
+            text_rect(0.5, -0.4, 0.9, -0.1),
+            2.0,
+            &mut span_count,
+        )
+        .unwrap();
+        assert_eq!(spans.len(), 1);
+    }
+
+    #[test]
+    fn a_run_ending_its_line_reaches_past_the_line_box_edge() {
+        // A 24 px line pads by round(0.6 * 24) = 14 px, more than the default.
+        let bounds = (100, 100, 300, 124);
+        let matched = CachedMatch {
+            left: 40,
+            top: 0,
+            right: 90,
+            bottom: 24,
+            starts_line: false,
+            ends_line: true,
+        };
+        let rect = place_match(bounds, &matched, 1280, 800).expect("a placed match");
+        // The run's end reaches the line box's right edge plus the 5 px margin,
+        // not 90 + 14 px: the box itself stops inside the laid-out glyphs.
+        assert!((rect.right - 305.0 / 1280.0).abs() < 1e-9, "{rect:?}");
+        // Its start keeps the 14 px pad: 100 + 40 - 14.
+        assert!((rect.left - 126.0 / 1280.0).abs() < 1e-9, "{rect:?}");
     }
 
     #[test]
@@ -3223,5 +3374,193 @@ mod tests {
              {uncovered} uncovered"
         );
         assert_eq!(uncovered, 0, "{uncovered} private values are unchanged in the export");
+    }
+
+    /// Measure private-text coverage on every frame of the scrolling clip.
+    ///
+    /// Scans `scroll.mp4` the way the app does (motion analysis first, then the
+    /// text pass with that motion), then scores each `truth.tsv` row against
+    /// the masks active at the frame's time: the fraction of the value's glyph
+    /// box covered by one mask's rect, taken over the mask that covers the
+    /// most. A row is uncovered below 98% coverage. Prints the row and
+    /// uncovered counts, the uncovered rows by kind and by whole second, the
+    /// mean mask-to-value area ratio over the covered rows, the scan time, and
+    /// the first 20 uncovered rows with both boxes in pixels. This only
+    /// measures; it never asserts.
+    ///
+    /// The clip directory comes from `APEXSHOT_REDACT_TEXT_CLIP_DIR`; unset,
+    /// the test prints a hint and returns.
+    /// `APEXSHOT_REDACT_TEXT_CLIP_DIR=<dir> cargo test --release --lib measure_text_scroll_coverage -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures per-frame private-text coverage on the scrolling clip"]
+    fn measure_text_scroll_coverage() {
+        use std::collections::BTreeMap;
+
+        let Some(directory) = text_clip_dir() else {
+            return;
+        };
+        let clip = directory.join("scroll.mp4");
+        let truth_path = directory.join("truth.tsv");
+        if !clip.exists() || !truth_path.exists() {
+            eprintln!(
+                "[text-coverage] missing {} or {}; run generate_private_text_scroll_clip first",
+                clip.display(),
+                truth_path.display()
+            );
+            return;
+        }
+
+        let metadata = crate::recording::editor::ffmpeg::probe_metadata(&clip)
+            .expect("probe the scrolling clip");
+        let duration = metadata.duration_seconds;
+        let width = f64::from(TEXT_CLIP_WIDTH);
+        let height = f64::from(TEXT_CLIP_HEIGHT);
+
+        // frame, kind, and the value's glyph box in frame pixels.
+        let mut truth: Vec<(usize, String, (f64, f64, f64, f64))> = Vec::new();
+        for row in std::fs::read_to_string(&truth_path)
+            .expect("read the scrolling clip truth")
+            .lines()
+        {
+            if row.trim().is_empty() {
+                continue;
+            }
+            let mut parts = row.split('\t');
+            let frame: usize = parts
+                .next()
+                .expect("a frame column")
+                .parse()
+                .expect("a frame index");
+            let kind = parts.next().expect("a kind column").to_string();
+            let mut coordinate = || -> f64 {
+                parts
+                    .next()
+                    .expect("a box column")
+                    .parse()
+                    .expect("a box coordinate")
+            };
+            let left = coordinate();
+            let top = coordinate();
+            let right = coordinate();
+            let bottom = coordinate();
+            truth.push((frame, kind, (left, top, right, bottom)));
+        }
+
+        let cancel = AtomicBool::new(false);
+        let motion = super::super::motion::analyze(&clip, duration).expect("analyze the scroll");
+        let started = Instant::now();
+        let masks = scan_text(&clip, duration, &cancel, None, Some(&motion), false, |_, _, _| {})
+            .expect("scan the scrolling clip");
+        let elapsed = started.elapsed().as_secs_f64();
+        eprintln!(
+            "[text-coverage] scan: {elapsed:.2}s for {duration:.1}s of video, {} masks, {} spans",
+            masks.len(),
+            masks.iter().map(|mask| mask.spans.len()).sum::<usize>()
+        );
+
+        // Fraction of `value` covered by one normalized rect, in frame pixels.
+        let coverage = |rect: RedactionRect, value: (f64, f64, f64, f64)| {
+            let (left, top) = (rect.left * width, rect.top * height);
+            let (right, bottom) = (rect.right * width, rect.bottom * height);
+            let overlap_width = right.min(value.2) - left.max(value.0);
+            let overlap_height = bottom.min(value.3) - top.max(value.1);
+            if overlap_width <= 0.0 || overlap_height <= 0.0 {
+                0.0
+            } else {
+                let area = (value.2 - value.0).max(1e-9) * (value.3 - value.1).max(1e-9);
+                (overlap_width * overlap_height) / area
+            }
+        };
+
+        let mut uncovered = 0usize;
+        let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        let mut by_second = vec![0usize; duration.ceil().max(1.0) as usize];
+        let mut ratio_sum = 0.0_f64;
+        let mut covered = 0usize;
+        let mut details: Vec<String> = Vec::new();
+        for (frame, kind, value) in &truth {
+            let time = *frame as f64 / TEXT_CLIP_FPS;
+            let mut best_coverage = 0.0_f64;
+            let mut best_mask: Option<RedactionRect> = None;
+            for mask in &masks {
+                let Some(rect) = mask.rect_at(time) else {
+                    continue;
+                };
+                let fraction = coverage(rect, *value);
+                if fraction > best_coverage {
+                    best_coverage = fraction;
+                    best_mask = Some(rect);
+                }
+            }
+            if best_coverage >= 0.98 {
+                covered += 1;
+                if let Some(rect) = best_mask {
+                    let mask_area = ((rect.right - rect.left) * width).max(0.0)
+                        * ((rect.bottom - rect.top) * height).max(0.0);
+                    let value_area =
+                        (value.2 - value.0).max(1e-9) * (value.3 - value.1).max(1e-9);
+                    ratio_sum += mask_area / value_area;
+                }
+                continue;
+            }
+            uncovered += 1;
+            *by_kind.entry(kind.clone()).or_default() += 1;
+            let second = (*frame as f64 / TEXT_CLIP_FPS).floor() as usize;
+            if let Some(slot) = by_second.get_mut(second) {
+                *slot += 1;
+            }
+            if details.len() < 20 {
+                details.push(match best_mask {
+                    Some(rect) => format!(
+                        "frame {frame} {kind}: {:.1}% covered, value [{:.0},{:.0},{:.0},{:.0}] \
+                         mask [{:.0},{:.0},{:.0},{:.0}]",
+                        best_coverage * 100.0,
+                        value.0,
+                        value.1,
+                        value.2,
+                        value.3,
+                        rect.left * width,
+                        rect.top * height,
+                        rect.right * width,
+                        rect.bottom * height,
+                    ),
+                    None => format!(
+                        "frame {frame} {kind}: no active mask, value \
+                         [{:.0},{:.0},{:.0},{:.0}]",
+                        value.0, value.1, value.2, value.3,
+                    ),
+                });
+            }
+        }
+
+        eprintln!(
+            "[text-coverage] {} rows, {uncovered} uncovered",
+            truth.len()
+        );
+        let by_kind: Vec<String> = by_kind
+            .iter()
+            .map(|(kind, count)| format!("{kind}={count}"))
+            .collect();
+        eprintln!(
+            "[text-coverage] uncovered by kind: [{}]",
+            by_kind.join(", ")
+        );
+        let by_second: Vec<String> = by_second
+            .iter()
+            .enumerate()
+            .map(|(second, count)| format!("{second}s={count}"))
+            .collect();
+        eprintln!(
+            "[text-coverage] uncovered by second: [{}]",
+            by_second.join(", ")
+        );
+        eprintln!(
+            "[text-coverage] mean mask/value area over {covered} covered rows: {:.2}",
+            ratio_sum / covered.max(1) as f64
+        );
+        eprintln!("[text-coverage] scan: {elapsed:.2}s");
+        for detail in details {
+            eprintln!("[text-coverage] uncovered {detail}");
+        }
     }
 }

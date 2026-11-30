@@ -1651,6 +1651,14 @@ fn push_subspan(
         return Ok(());
     }
     let rect = padded(rect);
+    // A face riding the scroll past an edge can produce a rect that leaves the
+    // frame after padding, and a mask with any part outside the unit square
+    // fails validation, which aborts the export. Trim to what is still on
+    // screen; the part outside a frame cannot be visible, so trimming never
+    // uncovers.
+    let Some(rect) = clamped_to_frame(rect) else {
+        return Ok(());
+    };
     if let Some(previous) = spans.last_mut() {
         if previous.rect == rect && (start - previous.end).abs() <= 1e-9 {
             previous.end = end;
@@ -1697,6 +1705,21 @@ fn padded(rect: RedactionRect) -> RedactionRect {
         (rect.right + width * PADDING, rect.bottom + height * PADDING),
     )
     .unwrap_or(rect)
+}
+
+/// Trim a rect to the frame's unit square, or `None` when no part of it is on
+/// screen.
+fn clamped_to_frame(rect: RedactionRect) -> Option<RedactionRect> {
+    let left = rect.left.max(0.0);
+    let top = rect.top.max(0.0);
+    let right = rect.right.min(1.0);
+    let bottom = rect.bottom.min(1.0);
+    (left < right && top < bottom).then_some(RedactionRect {
+        left,
+        top,
+        right,
+        bottom,
+    })
 }
 
 /// Unpadded area a span built around `detection` may reach: twice the area of
@@ -1811,6 +1834,39 @@ mod tests {
             && outer.top <= inner.top + 1e-9
             && outer.right + 1e-9 >= inner.right
             && outer.bottom + 1e-9 >= inner.bottom
+    }
+
+    #[test]
+    fn a_face_span_riding_past_an_edge_is_trimmed_to_the_frame() {
+        let mut span_count = 0;
+        let mut spans = Vec::new();
+        push_subspan(
+            &mut spans,
+            0.0,
+            1.0,
+            rect(-0.2, -0.1, 0.4, 1.1),
+            2.0,
+            &mut span_count,
+        )
+        .unwrap();
+        assert_eq!(spans.len(), 1);
+        let trimmed = spans[0].rect;
+        assert!(trimmed.left >= 0.0 && trimmed.top >= 0.0, "{trimmed:?}");
+        assert!(trimmed.right <= 1.0 && trimmed.bottom <= 1.0, "{trimmed:?}");
+        assert!(covers(trimmed, rect(0.0, 0.0, 0.4, 1.0)), "{trimmed:?}");
+
+        // Entirely off screen: `padded` falls back to the raw rect here, and
+        // the clamp still drops the span instead of storing an invalid one.
+        push_subspan(
+            &mut spans,
+            1.0,
+            2.0,
+            rect(0.2, -0.5, 0.6, -0.1),
+            2.0,
+            &mut span_count,
+        )
+        .unwrap();
+        assert_eq!(spans.len(), 1);
     }
 
     /// Build the three stride tensors for a test: one cell at (`row`,
