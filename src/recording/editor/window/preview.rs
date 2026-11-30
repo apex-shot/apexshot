@@ -341,6 +341,7 @@ fn build_preview_inner(
         let last_wallpaper = Rc::new(RefCell::new(String::new()));
         let last_gradient = Rc::new(RefCell::new(String::new()));
         let last_margins = Rc::new(RefCell::new((i32::MIN, 0, 0, 0)));
+        let mask_clock = RefCell::new(MaskClockAnchor::default());
         glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
             let playing = media_tick.is_playing();
             // The stream presents a frame every 1/60 s while the transport
@@ -400,8 +401,14 @@ fn build_preview_inner(
             // Mask rects follow the frame the picture shows, not the transport
             // tick's playhead sample. Paused and scrubbing frames keep the
             // playhead path (`None`).
-            let displayed_source_t =
-                mask_lookup_time(playing, seeking, media_timestamp_us, playhead);
+            let displayed_source_t = mask_lookup_time(
+                playing,
+                seeking,
+                media_timestamp_us,
+                playhead,
+                &mut mask_clock.borrow_mut(),
+                Instant::now(),
+            );
             preview_playing_tick.set(playing);
             if !redact_armed || playing {
                 redact_drag_start_tick.take();
@@ -1611,23 +1618,85 @@ fn reveal_is_pending(state: &VideoEditState) -> bool {
         .is_some_and(|revealed| Instant::now() < revealed)
 }
 
+/// The media clock's last reported timestamp and when it arrived.
+///
+/// The stream reports a new timestamp ten times a second while the picture
+/// presents a frame every 1/60 s, so the tick advances the clock itself
+/// between reports. Otherwise masks freeze for about six frames and then jump,
+/// which leaves scrolling text misplaced by up to 120 px in a fast scroll.
+struct MaskClockAnchor {
+    anchor: Option<(f64, Instant)>,
+    last_output: f64,
+}
+
+impl Default for MaskClockAnchor {
+    fn default() -> Self {
+        Self {
+            anchor: None,
+            last_output: f64::NEG_INFINITY,
+        }
+    }
+}
+
+impl MaskClockAnchor {
+    fn clear(&mut self) {
+        self.anchor = None;
+        self.last_output = f64::NEG_INFINITY;
+    }
+
+    fn advance(&mut self, media_t: f64, now: Instant) -> f64 {
+        let elapsed = match self.anchor {
+            Some((anchor_ts, at)) if anchor_ts == media_t => (now - at).as_secs_f64(),
+            _ => {
+                self.anchor = Some((media_t, now));
+                0.0
+            }
+        };
+        let out = extrapolated_media_time(media_t, elapsed, self.last_output);
+        self.last_output = out;
+        out
+    }
+}
+
+/// How far past its last report the mask clock may run, so a stalled stream
+/// never runs ahead indefinitely.
+const MASK_CLOCK_MAX_LEAD_SECONDS: f64 = 0.15;
+
+/// One presented frame at 60 Hz. A smaller step back is clock jitter, a larger
+/// one is a seek or a loop.
+const MASK_CLOCK_FRAME_SECONDS: f64 = 1.0 / 60.0;
+
+fn extrapolated_media_time(anchor_ts_s: f64, elapsed_s: f64, last_output_s: f64) -> f64 {
+    let target = anchor_ts_s + elapsed_s.clamp(0.0, MASK_CLOCK_MAX_LEAD_SECONDS);
+    if last_output_s - target > MASK_CLOCK_FRAME_SECONDS {
+        target
+    } else {
+        target.max(last_output_s)
+    }
+}
+
 /// The source time a redaction mask should be looked up at.
 ///
 /// The transport advances the playhead 20 times a second, but the media stream
-/// presents a frame every 1/60 s. During playback the stream's own timestamp
-/// is the frame on screen, so masks looked up there follow scrolling content
-/// instead of trailing it by up to three frames. Paused frames, a settling
+/// presents a frame every 1/60 s. During playback the stream's own timestamp is
+/// the frame on screen, advanced between its ten-per-second reports so masks
+/// follow scrolling content instead of trailing it. Paused frames, a settling
 /// seek, and a stream that has not reported a timestamp keep the playhead.
 fn mask_lookup_time(
     playing: bool,
     seeking: bool,
     media_timestamp_us: i64,
     playhead_source_t: f64,
+    anchor: &mut MaskClockAnchor,
+    now: Instant,
 ) -> f64 {
-    if !playing {
+    let Some(media_t) =
+        usable_media_timestamp_seconds(media_timestamp_us, seeking).filter(|_| playing)
+    else {
+        anchor.clear();
         return playhead_source_t;
-    }
-    usable_media_timestamp_seconds(media_timestamp_us, seeking).unwrap_or(playhead_source_t)
+    };
+    anchor.advance(media_t, now)
 }
 
 fn redaction_mask_time(state: &VideoEditState, source_t: f64) -> Option<f64> {
@@ -2730,12 +2799,45 @@ mod tests {
     #[test]
     fn mask_lookup_follows_the_media_clock_only_for_a_live_frame() {
         use super::*;
+        let now = Instant::now();
+        let mut anchor = MaskClockAnchor::default();
         // During playback the stream clock is the frame on screen.
-        assert_eq!(mask_lookup_time(true, false, 1_500_000, 1.2), 1.5);
+        assert_eq!(
+            mask_lookup_time(true, false, 1_500_000, 1.2, &mut anchor, now),
+            1.5
+        );
         // Paused and while a seek settles, the playhead is the visible frame.
-        assert_eq!(mask_lookup_time(false, false, 1_500_000, 1.2), 1.2);
-        assert_eq!(mask_lookup_time(true, true, 1_500_000, 1.2), 1.2);
+        assert_eq!(
+            mask_lookup_time(false, false, 1_500_000, 1.2, &mut anchor, now),
+            1.2
+        );
+        assert_eq!(
+            mask_lookup_time(true, true, 1_500_000, 1.2, &mut anchor, now),
+            1.2
+        );
         // A stream with no frame yet reports a negative timestamp.
-        assert_eq!(mask_lookup_time(true, false, -1, 1.2), 1.2);
+        assert_eq!(
+            mask_lookup_time(true, false, -1, 1.2, &mut anchor, now),
+            1.2
+        );
+    }
+
+    #[test]
+    fn mask_clock_extrapolates_between_stream_reports() {
+        use super::*;
+        let anchor = 10.0;
+        // A fresh report shows its own frame.
+        assert_eq!(
+            extrapolated_media_time(anchor, 0.0, f64::NEG_INFINITY),
+            anchor
+        );
+        // Between reports the clock advances with real time.
+        assert_eq!(extrapolated_media_time(anchor, 0.05, anchor), 10.05);
+        // A stalled stream runs no further than the lead cap.
+        assert_eq!(extrapolated_media_time(anchor, 1.0, 10.1), 10.15);
+        // A step back inside one frame holds the clock so it never stutters.
+        assert_eq!(extrapolated_media_time(anchor, 0.0, 10.01), 10.01);
+        // A jump further back is a seek or a loop, so the new anchor wins.
+        assert_eq!(extrapolated_media_time(anchor, 0.0, 10.5), anchor);
     }
 }
