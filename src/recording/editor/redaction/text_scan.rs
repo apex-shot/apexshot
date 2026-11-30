@@ -8,7 +8,7 @@
 //! recording fast.
 
 use super::motion::ScrollMotion;
-use super::scanner::{frame_align_spans, ScanGate};
+use super::scanner::{frame_align_spans, scan_core_count, ScanGate};
 use super::sensitive::find_sensitive_detailed;
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
@@ -113,6 +113,23 @@ const LINE_KEY_HEIGHT: u32 = 16;
 const LINE_KEY_MAX_WIDTH: u32 = 512;
 /// Clear the line cache once it holds this many entries.
 const LINE_CACHE_LIMIT: usize = 4096;
+/// Extra frame either side of the newly exposed strip read during a scroll,
+/// as a fraction of the frame height. A line straddling the strip's edge is
+/// then recognized whole instead of clipped, and one that only partly entered
+/// on the previous sample gets a second chance on this one.
+const STRIP_MARGIN: f64 = 0.06;
+/// Longest the scan goes without reading a whole frame, in video seconds. A
+/// strip read only sees what just scrolled in, so anything that changed where
+/// the page already was is caught within this window.
+const FULL_READ_SECONDS: f64 = 0.5;
+/// Smallest measured shift worth reusing the previous sample's result for.
+/// Below it the page did not really move, and a whole-frame read is cheaper
+/// than a margin that large.
+const MIN_REUSE_SHIFT: f64 = 0.0015;
+/// Slack added to a rect shifted by the measured scroll. The scroll estimate
+/// snaps to its own analysis grid, so a shifted match can sit a few pixels off
+/// the value; the slack keeps the value's rows inside the mask.
+const SHIFT_SLACK: f64 = 0.006;
 
 /// The bundled PP-OCRv6 tiny detector (Apache-2.0; see the asset README).
 const DETECTION_MODEL: &[u8] =
@@ -209,6 +226,9 @@ struct TextTimings {
     cache_misses: usize,
     /// Lines actually fed to the recognition model (misses minus skipped).
     recognized: usize,
+    /// Samples read only as the newly exposed strip, reusing the previous
+    /// sample's matches shifted by the measured scroll.
+    strip_reads: usize,
 }
 
 impl TextTimings {
@@ -223,6 +243,7 @@ impl TextTimings {
         self.cache_hits += frame.cache_hits;
         self.cache_misses += frame.cache_misses;
         self.recognized += frame.recognized;
+        self.strip_reads += frame.strip_reads;
     }
 }
 
@@ -281,7 +302,8 @@ pub(crate) fn scan_text(
         .filter(|step| step.is_finite() && *step > 0.0)
         .unwrap_or_else(|| 1.0 / metadata.export_frame_rate());
     let engine = Arc::new(
-        PpOcrEngine::load().context("text scanning could not load the bundled text models")?,
+        PpOcrEngine::load(text_inference_pool(gate))
+            .context("text scanning could not load the bundled text models")?,
     );
     let workers = text_worker_count();
     // `round=up` hands back the frame at or just after each label time. The
@@ -369,7 +391,7 @@ pub(crate) fn scan_text(
         "[apexshot-redact] text pass: {} samples in {:.1}s \
          (decode {:.1}s, detection {:.1}s, fingerprint {:.1}s, recognition {:.1}s, \
          matching {:.1}s, tracking {:.1}s, publish {:.1}s; {} lines, cache {} hits/{} misses, \
-         {} skipped, {} recognized, {workers} workers)",
+         {} skipped, {} recognized, {} strip reads, {workers} workers)",
         outcome.frames,
         started.elapsed().as_secs_f64(),
         timings.decode,
@@ -384,6 +406,7 @@ pub(crate) fn scan_text(
         timings.cache_misses,
         timings.skipped,
         timings.recognized,
+        timings.strip_reads,
     );
     Ok(outcome.masks)
 }
@@ -405,10 +428,135 @@ struct ScanOutcome {
     frames: usize,
 }
 
+/// How a sample is read when the previous sample's matches can be shifted onto
+/// it: the measured frame-to-frame shift and the frame region that needs a
+/// fresh detection, in pixels.
+#[derive(Clone, Copy)]
+struct StripRead {
+    shift: (f64, f64),
+    region: (u32, u32, u32, u32),
+}
+
+/// The previous sample's matches, kept so a strip read can shift them onto the
+/// next sample instead of re-recognizing text that only moved.
+#[derive(Default)]
+struct StripState {
+    index: Option<usize>,
+    rects: Vec<RedactionRect>,
+}
+
+/// Plan how each 10 fps sample should be read. When the motion pass measured a
+/// confident pure scroll between two consecutive samples, the previous
+/// sample's matches can be shifted onto this one and only the newly exposed
+/// strip read. A cut or a weak estimate forces a whole-frame read, and so does
+/// the [`FULL_READ_SECONDS`] cadence, so content that changes in place is never
+/// missed for longer than that.
+fn build_strip_plan(
+    motion: Option<&ScrollMotion>,
+    width: u32,
+    height: u32,
+    duration: f64,
+) -> Vec<Option<StripRead>> {
+    let samples = (duration * SAMPLE_RATE).ceil() as usize + 2;
+    let mut plan = vec![None; samples];
+    let Some(motion) = motion else {
+        return plan;
+    };
+    let full_read_every = (FULL_READ_SECONDS * SAMPLE_RATE).round().max(1.0) as usize;
+    let mut last_full = 0usize;
+    for index in 1..samples {
+        if index - last_full >= full_read_every {
+            last_full = index;
+            continue;
+        }
+        let from = (index - 1) as f64 / SAMPLE_RATE;
+        let to = index as f64 / SAMPLE_RATE;
+        let Some(shift) = motion.displacement(from, to) else {
+            last_full = index;
+            continue;
+        };
+        if shift.0.abs().max(shift.1.abs()) < MIN_REUSE_SHIFT {
+            last_full = index;
+            continue;
+        }
+        let (dx, dy) = (shift.0 * f64::from(width), shift.1 * f64::from(height));
+        let margin = (STRIP_MARGIN * f64::from(height)).max(1.0);
+        let (mut left, mut top, mut right, mut bottom) =
+            (0.0_f64, 0.0_f64, f64::from(width), f64::from(height));
+        if dx.abs() >= 0.5 && dy.abs() >= 0.5 {
+            // Moving on both axes leaves no narrow strip to read.
+            last_full = index;
+            continue;
+        } else if dy.abs() >= 0.5 {
+            // Read one more sample's worth on the old-content side. A line
+            // caught in the exposed band is then still inside the next
+            // sample's crop, so a clipped or garbled first read gets a clean
+            // second one instead of leaving only a fragment behind.
+            if dy > 0.0 {
+                bottom = 2.0 * dy;
+            } else {
+                top = f64::from(height) + 2.0 * dy;
+            }
+        } else if dx.abs() >= 0.5 {
+            if dx > 0.0 {
+                right = 2.0 * dx;
+            } else {
+                left = f64::from(width) + 2.0 * dx;
+            }
+        } else {
+            last_full = index;
+            continue;
+        }
+        top = (top - margin).max(0.0);
+        bottom = (bottom + margin).min(f64::from(height));
+        left = (left - margin).max(0.0);
+        right = (right + margin).min(f64::from(width));
+        if right - left < 1.0 || bottom - top < 1.0 {
+            last_full = index;
+            continue;
+        }
+        plan[index] = Some(StripRead {
+            shift,
+            region: (left as u32, top as u32, right as u32, bottom as u32),
+        });
+    }
+    plan
+}
+
+/// The previous sample's result when it can be shifted onto `index`. Only the
+/// immediate previous sample is valid: a skipped sample has no result at all.
+fn shiftable_previous(
+    index: usize,
+    plan: &[Option<StripRead>],
+    state: &Mutex<StripState>,
+) -> Option<(StripRead, Vec<RedactionRect>)> {
+    let strip = (*plan.get(index)?)?;
+    let previous = index.checked_sub(1)?;
+    let state = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    (state.index == Some(previous)).then(|| (strip, state.rects.clone()))
+}
+
+/// Remember this sample's matches for the next strip read. Out-of-order worker
+/// results never replace a newer sample.
+fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[RedactionRect]) {
+    let mut state = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.index.map_or(true, |last| index > last) {
+        state.index = Some(index);
+        state.rects = rects.to_vec();
+    }
+}
+
 /// One sampled frame's recognition output, produced on a worker thread.
 struct FrameResult {
     rects: Vec<RedactionRect>,
     timings: TextTimings,
+    /// Whether the sample reused the previous sample's matches shifted by the
+    /// measured scroll and read only the newly exposed strip.
+    reused: bool,
 }
 
 /// A decoded sample waiting for its recognition result and its turn to be
@@ -432,7 +580,13 @@ struct TextPool {
 }
 
 impl TextPool {
-    fn new(engine: Arc<PpOcrEngine>, workers: usize, width: u32, height: u32) -> Self {
+    fn new(
+        engine: Arc<PpOcrEngine>,
+        workers: usize,
+        width: u32,
+        height: u32,
+        plan: Arc<Vec<Option<StripRead>>>,
+    ) -> Self {
         let (job_tx, job_rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(workers.max(1));
         let job_rx = Arc::new(Mutex::new(job_rx));
         let (result_tx, results) = mpsc::channel();
@@ -440,12 +594,15 @@ impl TextPool {
         // reuse a line another worker already paid for. Two frames may miss
         // the same line concurrently and pay twice, which only costs time.
         let cache = Arc::new(Mutex::new(LineCache::default()));
+        let strip_state = Arc::new(Mutex::new(StripState::default()));
         let mut handles = Vec::with_capacity(workers.max(1));
         for _ in 0..workers.max(1) {
             let engine = engine.clone();
             let job_rx = job_rx.clone();
             let result_tx = result_tx.clone();
             let cache = cache.clone();
+            let plan = plan.clone();
+            let strip_state = strip_state.clone();
             handles.push(std::thread::spawn(move || {
                 loop {
                     let job = {
@@ -457,6 +614,8 @@ impl TextPool {
                     let Ok((index, rgb)) = job else { break };
                     let mut timings = TextTimings::default();
                     let time = index as f64 / SAMPLE_RATE;
+                    let reuse = shiftable_previous(index, &plan, &strip_state);
+                    let reused = reuse.is_some();
                     let result = recognize_private(
                         &engine,
                         &rgb,
@@ -465,8 +624,18 @@ impl TextPool {
                         time,
                         &cache,
                         &mut timings,
+                        reuse
+                            .as_ref()
+                            .map(|(strip, previous)| (strip, previous.as_slice())),
                     )
-                    .map(|rects| FrameResult { rects, timings });
+                    .map(|(rects, remembered)| {
+                        store_strip_result(&strip_state, index, &remembered);
+                        FrameResult {
+                            rects,
+                            timings,
+                            reused,
+                        }
+                    });
                     if result_tx.send((index, result)).is_err() {
                         break;
                     }
@@ -578,7 +747,11 @@ impl TextScanState<'_> {
         let mut fresh: Vec<RedactionRect> = Vec::new();
         if sample.submitted {
             let result = result.expect("a submitted sample has a recognition result");
-            self.timings.merge(result.timings);
+            let mut timings = result.timings;
+            if result.reused {
+                timings.strip_reads = 1;
+            }
+            self.timings.merge(timings);
             let previous = &self.last_matches;
             fresh = result
                 .rects
@@ -660,7 +833,8 @@ fn scan_frames(
     timings: &mut TextTimings,
 ) -> anyhow::Result<ScanOutcome> {
     let frame_len = width as usize * height as usize * 3;
-    let pool = TextPool::new(engine.clone(), workers, width, height);
+    let plan = Arc::new(build_strip_plan(motion, width, height, duration));
+    let pool = TextPool::new(engine.clone(), workers, width, height, plan);
     let mut state = TextScanState {
         width,
         height,
@@ -863,12 +1037,25 @@ struct PpOcrEngine {
     recognition: rten::Model,
     /// CTC blank, one label per dictionary line, then a space.
     chars: Vec<String>,
+    /// Where inference runs. The default is the model library's global pool;
+    /// a combined scan overrides it with the text pass's own bounded pool.
+    run_options: rten::RunOptions,
+}
+
+/// The text pass's inference pool for a combined scan: the half of the cores
+/// the face pass does not take. A lone text pass keeps the default pool.
+fn text_inference_pool(gate: Option<&ScanGate>) -> Option<Arc<rten::ThreadPool>> {
+    gate.map(|_| {
+        let threads = (scan_core_count() / 2).max(1);
+        eprintln!("[apexshot-redact] text pass: {threads} inference threads");
+        Arc::new(rten::ThreadPool::with_num_threads(threads))
+    })
 }
 
 impl PpOcrEngine {
     /// Load the bundled models and dictionary. Nothing is downloaded: the
     /// files are compiled into the binary and loaded from static slices.
-    fn load() -> anyhow::Result<Self> {
+    fn load(pool: Option<Arc<rten::ThreadPool>>) -> anyhow::Result<Self> {
         let detection = rten::Model::load_static_slice(DETECTION_MODEL)
             .context("could not load the bundled text detection model")?;
         let recognition = rten::Model::load_static_slice(RECOGNITION_MODEL)
@@ -876,10 +1063,12 @@ impl PpOcrEngine {
         let mut chars = vec![String::new()];
         chars.extend(RECOGNITION_DICT.lines().map(str::to_string));
         chars.push(" ".to_string());
+        let run_options = rten::RunOptions::default().with_thread_pool(pool);
         Ok(Self {
             detection,
             recognition,
             chars,
+            run_options,
         })
     }
 
@@ -920,7 +1109,7 @@ impl PpOcrEngine {
         let tensor = Tensor::from_data(&[1usize, 3, new_height, new_width], input);
         let output = self
             .detection
-            .run_one(tensor.into(), None)
+            .run_one(tensor.into(), Some(self.run_options.clone()))
             .context("text detection model failed")?;
         let output: Tensor = output
             .try_into()
@@ -1058,7 +1247,7 @@ impl PpOcrEngine {
             let tensor = Tensor::from_data(&[group.len(), 3, REC_HEIGHT, max_width], input);
             let output = self
                 .recognition
-                .run_one(tensor.into(), None)
+                .run_one(tensor.into(), Some(self.run_options.clone()))
                 .context("text recognition model failed")?;
             let output: Tensor = output
                 .try_into()
@@ -1212,16 +1401,72 @@ fn recognize_private(
     time: f64,
     cache: &Mutex<LineCache>,
     timings: &mut TextTimings,
-) -> anyhow::Result<Vec<RedactionRect>> {
+    reuse: Option<(&StripRead, &[RedactionRect])>,
+) -> anyhow::Result<(Vec<RedactionRect>, Vec<RedactionRect>)> {
     let detection_started = Instant::now();
-    let detected = engine
-        .detect(rgb, width, height)
-        .context("text detection failed while scanning")?;
+    let detected = match reuse {
+        Some((strip, _)) => {
+            // Read only the frame region the scroll exposed. The detector sees
+            // the same pixel scale as it would on the whole frame whenever the
+            // strip is full width, so a line is found exactly where it was.
+            let (left, top, right, bottom) = strip.region;
+            let row_bytes = width as usize * 3;
+            let left = (left as usize).min(width as usize);
+            let right = (right as usize).min(width as usize);
+            let mut top = (top as usize).min(height as usize);
+            let mut bottom = (bottom as usize).min(height as usize);
+            // The detector rounds its input to a fixed grid. Growing the crop
+            // until that rounded height matches the whole frame's scale keeps
+            // a short band from being stretched, which garbles long values.
+            let full_scale = (DETECT_SIDE as f64 / f64::from(width.max(height))).min(1.0);
+            if full_scale < 1.0 && bottom > top {
+                let rows = bottom - top;
+                let wanted = ((rows as f64 * full_scale).round().max(1.0) as usize)
+                    .div_ceil(DETECT_GRID)
+                    * DETECT_GRID;
+                let needed = ((wanted as f64 / full_scale).round() as usize).max(rows);
+                let grown_bottom = (bottom + needed - rows).min(height as usize);
+                bottom = grown_bottom;
+                if grown_bottom - top < needed {
+                    top = bottom.saturating_sub(needed);
+                }
+            }
+            let sub_width = right.saturating_sub(left);
+            let sub_height = bottom.saturating_sub(top);
+            anyhow::ensure!(
+                sub_width > 0 && sub_height > 0,
+                "the text strip read lies outside the frame"
+            );
+            let sub_rgb = if left == 0 && right == width as usize {
+                std::borrow::Cow::Borrowed(&rgb[top * row_bytes..bottom * row_bytes])
+            } else {
+                let mut buffer = Vec::with_capacity(sub_width * sub_height * 3);
+                for row in top..bottom {
+                    let start = row * row_bytes + left * 3;
+                    buffer.extend_from_slice(&rgb[start..start + sub_width * 3]);
+                }
+                std::borrow::Cow::Owned(buffer)
+            };
+            engine
+                .detect(sub_rgb.as_ref(), sub_width as u32, sub_height as u32)
+                .context("text detection failed while scanning")?
+                .into_iter()
+                .map(|(box_left, box_top, box_right, box_bottom)| {
+                    (
+                        box_left + left as i32,
+                        box_top + top as i32,
+                        box_right + left as i32,
+                        box_bottom + top as i32,
+                    )
+                })
+                .collect()
+        }
+        None => engine
+            .detect(rgb, width, height)
+            .context("text detection failed while scanning")?,
+    };
     let lines = PpOcrEngine::merge_lines(detected);
     timings.detection += detection_started.elapsed().as_secs_f64();
-    if lines.is_empty() {
-        return Ok(Vec::new());
-    }
     timings.lines += lines.len();
 
     // Fingerprint every line first, then recognize only the cache misses. A
@@ -1301,7 +1546,49 @@ fn recognize_private(
             }
         }
     }
-    Ok(rects)
+    if let Some((strip, previous)) = reuse {
+        // Text that was already recognized only moved with the page. Shift its
+        // matches onto this sample and merge the strip's fresh ones into them,
+        // so a value whose line is read again never ends up with two masks or
+        // a mask narrower than either read.
+        let (dx, dy) = strip.shift;
+        let mut remembered: Vec<RedactionRect> = Vec::with_capacity(previous.len() + rects.len());
+        for rect in previous {
+            let moved = RedactionRect {
+                left: rect.left + dx,
+                top: rect.top + dy,
+                right: rect.right + dx,
+                bottom: rect.bottom + dy,
+            };
+            if let Some(moved) = clamped_to_frame(moved) {
+                remembered.push(moved);
+            }
+        }
+        for rect in rects {
+            match remembered
+                .iter()
+                .position(|earlier| iou(*earlier, rect) >= TRACK_IOU)
+            {
+                Some(index) => remembered[index] = bounding_union(remembered[index], rect),
+                None => remembered.push(rect),
+            }
+        }
+        // The scroll estimate snaps to its own analysis grid, so the output
+        // rects get a little slack. The undilated rects are what gets
+        // remembered, so repeated reuse cannot grow a mask every sample.
+        let emitted = remembered
+            .iter()
+            .map(|rect| RedactionRect {
+                left: rect.left - SHIFT_SLACK,
+                top: rect.top - SHIFT_SLACK,
+                right: rect.right + SHIFT_SLACK,
+                bottom: rect.bottom + SHIFT_SLACK,
+            })
+            .filter_map(clamped_to_frame)
+            .collect();
+        return Ok((emitted, remembered));
+    }
+    Ok((rects.clone(), rects))
 }
 
 /// Whether a line is wide enough to contain any target the matchers recognize.
@@ -2936,7 +3223,7 @@ mod tests {
             eprintln!("[gt] manifest missing at {}", manifest.display());
             return;
         }
-        let engine = PpOcrEngine::load().expect("load the bundled text models");
+        let engine = PpOcrEngine::load(None).expect("load the bundled text models");
         let manifest = std::fs::read_to_string(&manifest).expect("read the ground-truth manifest");
         let debug = std::env::var_os("APEXSHOT_REDACT_DEBUG")
             .is_some_and(|value| value != "0" && !value.is_empty());

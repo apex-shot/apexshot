@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// The face model's expected long side and the decode cap for the face pass.
@@ -131,6 +131,12 @@ impl ScanGate {
         self.state.lock().unwrap().text_count
     }
 
+    /// Whether the text pass has finished, so the face pass may use the whole
+    /// CPU instead of only its half.
+    pub(super) fn text_finished(&self) -> bool {
+        self.state.lock().unwrap().text_done
+    }
+
     /// The text pass is done, so the face pass stops waiting for it.
     pub(super) fn finish_text(&self) {
         let mut state = self.state.lock().unwrap();
@@ -181,6 +187,33 @@ impl ScanGate {
             })
             .collect()
     }
+}
+
+/// Cores the scan may use, respecting the process's CPU affinity so a pinned
+/// run sees the same count as the hardware it is allowed to touch.
+pub(super) fn scan_core_count() -> usize {
+    std::thread::available_parallelism().map_or(1, |count| count.get())
+}
+
+/// The inference pools for the face pass in a combined scan. Before the text
+/// pass finishes the face pass owns half the cores, so the two passes' model
+/// work no longer spreads over every core at once. Once the text pass is done
+/// the face pass switches to a pool sized for the whole CPU instead of leaving
+/// the text pass's half idle. A lone face pass keeps the model library's
+/// default pool.
+fn face_pools(gate: Option<&ScanGate>) -> Option<(Arc<rten::ThreadPool>, Arc<rten::ThreadPool>)> {
+    gate.map(|_| {
+        let cores = scan_core_count();
+        let threads = cores.div_ceil(2).max(1);
+        eprintln!(
+            "[apexshot-redact] face pass: {threads} inference threads \
+             ({cores} once the text pass is done)"
+        );
+        (
+            Arc::new(rten::ThreadPool::with_num_threads(threads)),
+            Arc::new(rten::ThreadPool::with_num_threads(cores.max(1))),
+        )
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -328,6 +361,12 @@ fn scan_faces_and_text(
     motion: Option<&ScrollMotion>,
     progress: &mut impl FnMut(f64, &[ScanHit], Option<ScanFrame>),
 ) -> anyhow::Result<(Vec<RedactionMask>, Vec<RedactionMask>, Option<String>)> {
+    // Two cores leave no share to split: overlapping the passes only makes each
+    // one queue behind the other's threads, so run them in turn, each with the
+    // whole CPU.
+    if scan_core_count() <= 2 {
+        return scan_faces_after_text(path, duration, cancel, motion, progress);
+    }
     let gate = std::sync::Arc::new(ScanGate::new());
     let (sender, receiver) = std::sync::mpsc::channel::<ScanMessage>();
     std::thread::scope(|scope| {
@@ -413,6 +452,44 @@ fn scan_faces_and_text(
     })
 }
 
+/// The combined scan on a machine too small to overlap the passes: the text
+/// pass runs first and the face pass follows, each on the default full pool.
+fn scan_faces_after_text(
+    path: &Path,
+    duration: f64,
+    cancel: &AtomicBool,
+    motion: Option<&ScrollMotion>,
+    progress: &mut impl FnMut(f64, &[ScanHit], Option<ScanFrame>),
+) -> anyhow::Result<(Vec<RedactionMask>, Vec<RedactionMask>, Option<String>)> {
+    let mut warning = None;
+    let text_masks = match text_scan::scan_text(
+        path,
+        duration,
+        cancel,
+        None,
+        motion,
+        false,
+        |fraction, hits, _| progress(fraction * 0.5, hits, None),
+    ) {
+        Ok(masks) => masks,
+        Err(error) if !cancel.load(Ordering::Relaxed) => {
+            warning = Some(error.to_string());
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
+    let face_masks = scan_faces_with_hits(
+        path,
+        duration,
+        cancel,
+        None,
+        motion,
+        None,
+        |fraction, hits, frame| progress(0.5 + fraction * 0.5, hits, frame),
+    )?;
+    Ok((face_masks, text_masks, warning))
+}
+
 /// Face scanning with the live hit stream the combined scan needs. The model
 /// is loaded only for the scan; frames never leave the machine or touch disk.
 fn scan_faces_with_hits(
@@ -437,6 +514,9 @@ fn scan_faces_with_hits(
         .context("could not read the video dimensions for face scanning")?;
     let mut detector =
         load_face_detector_with_long_side(metadata.width, metadata.height, scan_long_side())?;
+    if let Some((pool, full_pool)) = face_pools(gate) {
+        detector = detector.with_thread_pools(pool, full_pool);
+    }
     let (frame_width, frame_height) = (detector.frame_width, detector.frame_height);
     let decode_fps = source_frame_rate(metadata.frame_rate);
     eprintln!(
@@ -644,6 +724,9 @@ fn scan_frames(
             timings.tracking += tracking_started.elapsed().as_secs_f64();
             let start = index * frame_bytes;
             let rgb = &chunk[start..start + frame_bytes];
+            // The text pass running out means its half of the cores is free;
+            // the rest of the face work takes the whole CPU.
+            detector.set_whole_cpu(gate.is_some_and(ScanGate::text_finished));
             let detections = detector.detect(rgb)?;
             if let Some(capture) = capture.as_deref_mut() {
                 capture.push((
@@ -753,6 +836,13 @@ struct FaceDetector {
     frame_width: u32,
     frame_height: u32,
     input: NdTensor<f32, 4>,
+    /// Where inference runs. The default is the model library's global pool;
+    /// a combined scan overrides it with the face pass's own bounded pool.
+    run_options: rten::RunOptions,
+    /// Pool used once the text pass has finished and the whole CPU is free.
+    full_run_options: rten::RunOptions,
+    /// Whether this inference should use the whole-CPU pool.
+    use_full_pool: bool,
     inferences: usize,
     timings: DetectTimings,
 }
@@ -781,9 +871,29 @@ impl FaceDetector {
             frame_width,
             frame_height,
             input,
+            run_options: rten::RunOptions::default(),
+            full_run_options: rten::RunOptions::default(),
+            use_full_pool: false,
             inferences: 0,
             timings: DetectTimings::default(),
         }
+    }
+
+    /// Run inference on the face pass's share of the cores while the text pass
+    /// runs, and on `full` once the text pass has finished.
+    fn with_thread_pools(
+        mut self,
+        pool: Arc<rten::ThreadPool>,
+        full: Arc<rten::ThreadPool>,
+    ) -> Self {
+        self.run_options = rten::RunOptions::default().with_thread_pool(Some(pool));
+        self.full_run_options = rten::RunOptions::default().with_thread_pool(Some(full));
+        self
+    }
+
+    /// Select the whole-CPU pool for the next inference.
+    fn set_whole_cpu(&mut self, whole_cpu: bool) {
+        self.use_full_pool = whole_cpu;
     }
 
     fn input_width(&self) -> usize {
@@ -812,12 +922,17 @@ impl FaceDetector {
         self.timings.preprocess += started.elapsed().as_secs_f64();
 
         let started = Instant::now();
+        let run_options = if self.use_full_pool {
+            self.full_run_options.clone()
+        } else {
+            self.run_options.clone()
+        };
         let [cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32] = self
             .model
             .run_n(
                 vec![(self.input_id, self.input.view().into())],
                 self.output_ids,
-                None,
+                Some(run_options),
             )
             .context("face detection inference failed")?;
         self.inferences += 1;
