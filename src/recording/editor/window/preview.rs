@@ -4,9 +4,9 @@ use super::{crop_dialog, footer};
 use crate::recording::editor::click_effect::ease_out_cubic;
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
-    float_crop_rect, format_timecode, source_to_zoomed_point, view_to_source,
-    zoom_camera_transform, ClickEffect, CursorSettings, EditorTool, VideoBackground,
-    VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
+    float_crop_rect, format_timecode, source_to_zoomed_point, usable_media_timestamp_seconds,
+    view_to_source, zoom_camera_transform, ClickEffect, CursorSettings, EditorTool,
+    VideoBackground, VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
 };
 use crate::recording::editor::redaction::{
     match_scan_boxes, scan_found_label, scan_readout_time, RedactionKind, RedactionMask,
@@ -343,6 +343,11 @@ fn build_preview_inner(
         let last_margins = Rc::new(RefCell::new((i32::MIN, 0, 0, 0)));
         glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
             let playing = media_tick.is_playing();
+            // The stream presents a frame every 1/60 s while the transport
+            // samples the playhead 20 times a second, so the media's own
+            // timestamp is the frame the picture is showing.
+            let seeking = media_tick.is_seeking();
+            let media_timestamp_us = media_tick.timestamp();
             let (
                 dims,
                 video,
@@ -392,6 +397,11 @@ fn build_preview_inner(
                         && s.has_source_video(),
                 )
             };
+            // Mask rects follow the frame the picture shows, not the transport
+            // tick's playhead sample. Paused and scrubbing frames keep the
+            // playhead path (`None`).
+            let displayed_source_t =
+                mask_lookup_time(playing, seeking, media_timestamp_us, playhead);
             preview_playing_tick.set(playing);
             if !redact_armed || playing {
                 redact_drag_start_tick.take();
@@ -461,6 +471,7 @@ fn build_preview_inner(
                 &last_zoom_css,
                 clock_now,
                 playhead,
+                playing.then_some(displayed_source_t),
                 placing,
             );
             apply_preview_background(
@@ -1317,6 +1328,7 @@ fn apply_preview_view(
     last_css: &RefCell<String>,
     timeline_t: f64,
     source_t: f64,
+    displayed_source_t: Option<f64>,
     placing: bool,
 ) {
     picture.set_hexpand(true);
@@ -1337,7 +1349,17 @@ fn apply_preview_view(
         let state = state.lock().unwrap();
         let views = preview_blur_views(&state, timeline_t, source_t, placing);
         let view = views[0];
-        let mask_time = redaction_mask_time(&state, source_t);
+        // The stream clock only replaces the playhead while it still lands
+        // inside the segment the playhead is playing; a settling seek can
+        // leave the timestamp in the segment it is leaving.
+        let mask_source_t = displayed_source_t
+            .filter(|t| {
+                state
+                    .active_redaction_segment()
+                    .is_some_and(|(start, end)| *t >= start - 1e-6 && *t <= end + 1e-6)
+            })
+            .unwrap_or(source_t);
+        let mask_time = redaction_mask_time(&state, mask_source_t);
         let redaction_rects: Vec<RedactionRect> = if state.video_hidden || reveal_is_pending(&state)
         {
             Vec::new()
@@ -1587,6 +1609,25 @@ fn reveal_is_pending(state: &VideoEditState) -> bool {
         .redact
         .revealed_at
         .is_some_and(|revealed| Instant::now() < revealed)
+}
+
+/// The source time a redaction mask should be looked up at.
+///
+/// The transport advances the playhead 20 times a second, but the media stream
+/// presents a frame every 1/60 s. During playback the stream's own timestamp
+/// is the frame on screen, so masks looked up there follow scrolling content
+/// instead of trailing it by up to three frames. Paused frames, a settling
+/// seek, and a stream that has not reported a timestamp keep the playhead.
+fn mask_lookup_time(
+    playing: bool,
+    seeking: bool,
+    media_timestamp_us: i64,
+    playhead_source_t: f64,
+) -> f64 {
+    if !playing {
+        return playhead_source_t;
+    }
+    usable_media_timestamp_seconds(media_timestamp_us, seeking).unwrap_or(playhead_source_t)
 }
 
 fn redaction_mask_time(state: &VideoEditState, source_t: f64) -> Option<f64> {
@@ -2684,5 +2725,17 @@ mod tests {
             ),
             "no fill must still paint the video-play-area scene behind the video"
         );
+    }
+
+    #[test]
+    fn mask_lookup_follows_the_media_clock_only_for_a_live_frame() {
+        use super::*;
+        // During playback the stream clock is the frame on screen.
+        assert_eq!(mask_lookup_time(true, false, 1_500_000, 1.2), 1.5);
+        // Paused and while a seek settles, the playhead is the visible frame.
+        assert_eq!(mask_lookup_time(false, false, 1_500_000, 1.2), 1.2);
+        assert_eq!(mask_lookup_time(true, true, 1_500_000, 1.2), 1.2);
+        // A stream with no frame yet reports a negative timestamp.
+        assert_eq!(mask_lookup_time(true, false, -1, 1.2), 1.2);
     }
 }
