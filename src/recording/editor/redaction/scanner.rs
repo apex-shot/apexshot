@@ -138,15 +138,48 @@ impl ScanGate {
         self.wake.notify_all();
     }
 
-    /// The text boxes within the attach window of a published face frame. The
-    /// hits arrive in source-time order, so the window is a binary search.
-    fn text_hits_near(&self, time: f64) -> Vec<ScanHit> {
+    /// The text boxes to draw on a published face frame at `time`. Only the
+    /// single text sample nearest the frame is used: while the page moves the
+    /// pass samples at 10 fps, so drawing every hit in the window would stack
+    /// five boxes at five scroll positions over the same value. Each hit's
+    /// rect is moved by the measured scroll from its sample time to the frame
+    /// and trimmed to the frame; a hit that has left the frame is dropped.
+    /// The hits arrive in source-time order, so the window is a binary search.
+    fn text_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
         let state = self.state.lock().unwrap();
         let low = time - SCAN_TEXT_ATTACH_SECONDS - 1e-9;
         let high = time + SCAN_TEXT_ATTACH_SECONDS + 1e-9;
         let start = state.text_hits.partition_point(|hit| hit.time < low);
         let end = state.text_hits.partition_point(|hit| hit.time <= high);
-        state.text_hits[start..end].to_vec()
+        let window = &state.text_hits[start..end];
+        let Some(nearest) = window
+            .iter()
+            .map(|hit| hit.time)
+            .min_by(|a, b| (*a - time).abs().total_cmp(&(*b - time).abs()))
+        else {
+            return Vec::new();
+        };
+        // Every hit from one sample shares its exact time.
+        window
+            .iter()
+            .filter(|hit| (hit.time - nearest).abs() <= 1e-12)
+            .filter_map(|hit| {
+                let rect = match motion.and_then(|motion| motion.displacement(hit.time, time)) {
+                    Some((dx, dy)) => RedactionRect {
+                        left: hit.rect.left + dx,
+                        top: hit.rect.top + dy,
+                        right: hit.rect.right + dx,
+                        bottom: hit.rect.bottom + dy,
+                    },
+                    None => hit.rect,
+                };
+                clamped_to_frame(rect).map(|rect| ScanHit {
+                    time: hit.time,
+                    kind: hit.kind,
+                    rect,
+                })
+            })
+            .collect()
     }
 }
 
@@ -647,7 +680,7 @@ fn scan_frames(
                     hits.iter().map(|hit| (hit.kind, hit.rect)).collect();
                 if let Some(gate) = gate {
                     boxes.extend(
-                        gate.text_hits_near(t)
+                        gate.text_hits_near(t, motion)
                             .into_iter()
                             .map(|hit| (hit.kind, hit.rect)),
                     );
@@ -1467,8 +1500,9 @@ fn dilated(rect: RedactionRect, shift: (f64, f64)) -> RedactionRect {
 /// frame at both ends. `sendcmd` compares a command time with frame
 /// timestamps, so a span that switches inside a frame can land on the wrong
 /// side of it; frame boundaries plus a one-frame margin keep every frame the
-/// detection covers masked.
-fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64) {
+/// detection covers masked. Shared with the text pass, whose sample times do
+/// not sit on frame boundaries.
+pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64) {
     if spans.is_empty() || !(frame_step > 0.0) || !frame_step.is_finite() {
         return;
     }
@@ -2049,6 +2083,56 @@ mod tests {
         };
         assert!(covers(at(0.0).rect, padded(first.rect)));
         assert!(covers(at(0.2).rect, padded(second.rect)));
+    }
+
+    #[test]
+    fn text_boxes_come_from_the_nearest_sample_only() {
+        let gate = ScanGate::new();
+        let early = [ScanHit {
+            time: 1.0,
+            kind: RedactionKind::Text,
+            rect: rect(0.10, 0.30, 0.30, 0.35),
+        }];
+        let late = [ScanHit {
+            time: 1.1,
+            kind: RedactionKind::Text,
+            rect: rect(0.10, 0.50, 0.30, 0.55),
+        }];
+        gate.text_sampled(1.0, &early, 1);
+        gate.text_sampled(1.1, &late, 2);
+        // Two samples inside the attach window, but only the nearer one is
+        // drawn: the stale box at the other scroll position never appears.
+        let near = gate.text_hits_near(1.06, None);
+        assert_eq!(near.len(), 1, "one sample's boxes, not both");
+        assert!((near[0].time - 1.1).abs() < 1e-9);
+        assert_eq!(near[0].rect, late[0].rect);
+        let near = gate.text_hits_near(1.04, None);
+        assert_eq!(near.len(), 1);
+        assert!((near[0].time - 1.0).abs() < 1e-9);
+        assert_eq!(near[0].rect, early[0].rect);
+
+        // The drawn box follows the measured scroll from the sample to the
+        // frame, so it sits over the value instead of where it was found.
+        let steps: Vec<_> = std::iter::once(motion::MotionStep::default())
+            .chain(std::iter::repeat(motion::MotionStep {
+                shift: (0.0, -0.01),
+                region: None,
+                confidence: 0.9,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            }))
+            .take(120)
+            .collect();
+        let motion = ScrollMotion::from_steps(1.0 / 60.0, steps);
+        let moved = gate.text_hits_near(1.06, Some(&motion));
+        assert_eq!(moved.len(), 1);
+        assert!(
+            moved[0].rect.top > late[0].rect.top,
+            "the box rides back down the page: {:?} vs {:?}",
+            moved[0].rect,
+            late[0].rect
+        );
     }
 
     #[test]

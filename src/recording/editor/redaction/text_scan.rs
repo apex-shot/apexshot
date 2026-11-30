@@ -8,7 +8,7 @@
 //! recording fast.
 
 use super::motion::ScrollMotion;
-use super::scanner::ScanGate;
+use super::scanner::{frame_align_spans, ScanGate};
 use super::sensitive::find_sensitive_detailed;
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
@@ -102,8 +102,6 @@ const MAX_SPANS: usize = 200_000;
 /// Longest a text track can go without a match and still be followed: two
 /// samples, so a value recognized on alternate samples keeps one track.
 const MAX_MISS_SECONDS: f64 = STEP * 2.0;
-/// Moving text gets one sub-span per video frame (1/30 s), like the face pass.
-const SUB_STEP: f64 = 1.0 / 30.0;
 /// Center-distance match limit, in multiples of the detection's larger side.
 const MATCH_DISTANCE_SIDES: f64 = 1.2;
 const MIN_SIZE_RATIO: f64 = 0.6;
@@ -274,6 +272,14 @@ pub(crate) fn scan_text(
     let metadata = crate::recording::editor::ffmpeg::probe_metadata(path)
         .context("could not read the video dimensions for text scanning")?;
     let (width, height) = scaled_dimensions(metadata.width, metadata.height);
+    // Spans are one native source frame each, so the export's half-frame
+    // activation always lands on the frame whose rect the span carries. The
+    // measured scroll knows the source rate; the metadata rate is the
+    // fallback when the scroll pass found no motion to ride.
+    let frame_step = motion
+        .map(ScrollMotion::frame_step)
+        .filter(|step| step.is_finite() && *step > 0.0)
+        .unwrap_or_else(|| 1.0 / metadata.export_frame_rate());
     let engine = Arc::new(
         PpOcrEngine::load().context("text scanning could not load the bundled text models")?,
     );
@@ -329,6 +335,7 @@ pub(crate) fn scan_text(
         width,
         height,
         duration,
+        frame_step,
         cancel,
         gate,
         motion,
@@ -532,6 +539,7 @@ struct TextScanState<'a> {
     cancel: &'a AtomicBool,
     gate: Option<&'a ScanGate>,
     motion: Option<&'a ScrollMotion>,
+    frame_step: f64,
     publish_frames: bool,
     tracks: Vec<TextTrack>,
     masks: Vec<RedactionMask>,
@@ -557,6 +565,7 @@ impl TextScanState<'_> {
             t,
             self.duration,
             self.motion,
+            self.frame_step,
             &mut self.masks,
             &mut self.span_count,
         )?;
@@ -642,6 +651,7 @@ fn scan_frames(
     width: u32,
     height: u32,
     duration: f64,
+    frame_step: f64,
     cancel: &AtomicBool,
     gate: Option<&ScanGate>,
     motion: Option<&ScrollMotion>,
@@ -658,6 +668,7 @@ fn scan_frames(
         cancel,
         gate,
         motion,
+        frame_step,
         publish_frames,
         tracks: Vec::new(),
         masks: Vec::new(),
@@ -768,7 +779,14 @@ fn scan_frames(
     }
 
     for track in state.tracks.drain(..) {
-        finalize_track(track, duration, motion, &mut state.masks, &mut state.span_count)?;
+        finalize_track(
+            track,
+            duration,
+            motion,
+            frame_step,
+            &mut state.masks,
+            &mut state.span_count,
+        )?;
     }
     *timings = state.timings;
 
@@ -1380,7 +1398,12 @@ fn place_match(
     left = left.clamp(line_left - pad, line_right + pad);
     right = right.clamp(line_left - pad, line_right + pad);
     let top = bounds.1 + matched.top - PADDING_PX;
-    let bottom = bounds.1 + matched.bottom + PADDING_PX;
+    // The detector's line box ends at the glyph ink, while the laid-out box
+    // runs to the font's descent a pixel below a run of digits or capitals.
+    // One extra pixel at the bottom keeps a value's last laid-out row inside
+    // its mask: the export draws one span per frame, so it has no neighbouring
+    // rect to make up the shortfall.
+    let bottom = bounds.1 + matched.bottom + PADDING_PX + 1;
     normalized_rect(left, top, right, bottom, width, height)
 }
 
@@ -1613,6 +1636,7 @@ fn finalize_expired_tracks(
     time: f64,
     duration: f64,
     motion: Option<&ScrollMotion>,
+    frame_step: f64,
     masks: &mut Vec<RedactionMask>,
     span_count: &mut usize,
 ) -> anyhow::Result<usize> {
@@ -1627,7 +1651,7 @@ fn finalize_expired_tracks(
     for track in tracks.drain(..) {
         if time - track.last_time() > MAX_MISS_SECONDS + 1e-9 {
             retired += 1;
-            finalize_track(track, duration, motion, masks, span_count)?;
+            finalize_track(track, duration, motion, frame_step, masks, span_count)?;
         } else {
             active.push(track);
         }
@@ -1640,10 +1664,11 @@ fn finalize_track(
     track: TextTrack,
     duration: f64,
     motion: Option<&ScrollMotion>,
+    frame_step: f64,
     masks: &mut Vec<RedactionMask>,
     span_count: &mut usize,
 ) -> anyhow::Result<()> {
-    let spans = track_spans(&track, duration, motion, span_count)?;
+    let spans = track_spans(&track, duration, motion, frame_step, span_count)?;
     if !spans.is_empty() {
         masks.push(RedactionMask {
             kind: RedactionKind::Text,
@@ -1653,13 +1678,6 @@ fn finalize_track(
     Ok(())
 }
 
-/// Frame-rate step used for spans while the page scrolls.
-fn span_step(motion: Option<&ScrollMotion>) -> f64 {
-    motion.map_or(SUB_STEP, |motion| {
-        motion.frame_step().clamp(1.0 / 120.0, 1.0 / 30.0)
-    })
-}
-
 /// Build ordered, non-overlapping spans for one track. Between detections the
 /// value rides the measured scroll when the interval is confidently moving,
 /// otherwise it is interpolated as before. The track is extended backward and
@@ -1667,11 +1685,15 @@ fn span_step(motion: Option<&ScrollMotion>) -> f64 {
 /// still and two while it moves (or until the value leaves the frame, a cut
 /// arrives, or the page has been still for long enough), so a value that
 /// scrolls in or out between samples stays covered. A track still alive when
-/// the recording ends holds its last rect to the duration.
+/// the recording ends holds its last rect to the duration. Every span is one
+/// native source frame and carries that frame's rect, then the spans are
+/// snapped to the frame grid like the face pass so the export's half-frame
+/// activation never switches to the next span inside a frame.
 fn track_spans(
     track: &TextTrack,
     duration: f64,
     motion: Option<&ScrollMotion>,
+    frame_step: f64,
     span_count: &mut usize,
 ) -> anyhow::Result<Vec<RedactionSpan>> {
     let mut spans = Vec::new();
@@ -1707,12 +1729,27 @@ fn track_spans(
         let propagated = motion
             .filter(|motion| motion.has_scroll(pair[0].time, pair[1].time))
             .map(|motion| {
-                propagated_subspans(&mut spans, &pair[0], &pair[1], motion, duration, span_count)
+                propagated_subspans(
+                    &mut spans,
+                    &pair[0],
+                    &pair[1],
+                    motion,
+                    duration,
+                    frame_step,
+                    span_count,
+                )
             })
             .transpose()?
             .unwrap_or(false);
         if !propagated {
-            interpolated_subspans(&mut spans, &pair[0], &pair[1], duration, span_count)?;
+            interpolated_subspans(
+                &mut spans,
+                &pair[0],
+                &pair[1],
+                duration,
+                frame_step,
+                span_count,
+            )?;
         }
     }
 
@@ -1758,6 +1795,10 @@ fn track_spans(
             push_subspan(&mut spans, tail_end, duration, rect, duration, span_count)?;
         }
     }
+    // Align to whole source frames with the face pass's one-frame margin, so
+    // the export's half-frame activation lands on the frame whose rect is in
+    // the span.
+    frame_align_spans(&mut spans, duration, frame_step);
     Ok(spans)
 }
 
@@ -1770,13 +1811,17 @@ fn propagated_subspans(
     b: &TextDetection,
     motion: &ScrollMotion,
     duration: f64,
+    frame_step: f64,
     span_count: &mut usize,
 ) -> anyhow::Result<bool> {
     let gap = b.time - a.time;
     if gap <= 1e-9 {
         return Ok(true);
     }
-    let steps = ((gap / span_step(Some(motion))).ceil() as usize).max(1);
+    // One sub-span per source frame, like the face pass: a sub-frame step
+    // makes frame snapping round a boundary up and drift the later spans off
+    // the frames their detections belong to.
+    let steps = ((gap / frame_step.max(1e-6)).round() as usize).max(1);
     let mut pending = Vec::with_capacity(steps);
     for step in 0..steps {
         let from = step as f64 / steps as f64;
@@ -1815,13 +1860,15 @@ fn interpolated_subspans(
     a: &TextDetection,
     b: &TextDetection,
     duration: f64,
+    frame_step: f64,
     span_count: &mut usize,
 ) -> anyhow::Result<()> {
     let gap = b.time - a.time;
     if gap <= 1e-9 {
         return Ok(());
     }
-    let steps = ((gap / SUB_STEP).ceil() as usize).max(1);
+    // One sub-span per source frame, matching the propagated path.
+    let steps = ((gap / frame_step.max(1e-6)).round() as usize).max(1);
     for step in 0..steps {
         let from = step as f64 / steps as f64;
         let to = (step + 1) as f64 / steps as f64;
@@ -2313,7 +2360,8 @@ mod tests {
         let second = text_detection(0.5, text_rect(0.50, 0.40, 0.70, 0.45));
         let scrolling = text_track(vec![first, second]);
         let mut span_count = 0;
-        let spans = track_spans(&scrolling, 2.0, None, &mut span_count).unwrap();
+        let frame_step = 1.0 / TEXT_CLIP_FPS;
+        let spans = track_spans(&scrolling, 2.0, None, frame_step, &mut span_count).unwrap();
         assert!(!spans.is_empty());
         for span in &spans {
             assert!(span.start < span.end);
@@ -2392,11 +2440,14 @@ mod tests {
             text_detection(1.0, rect),
         ]);
         let mut span_count = 0;
-        let spans = track_spans(&still, 2.0, None, &mut span_count).unwrap();
+        let frame_step = 1.0 / TEXT_CLIP_FPS;
+        let spans = track_spans(&still, 2.0, None, frame_step, &mut span_count).unwrap();
         assert_eq!(spans.len(), 1, "an unchanged value is one continuous span");
         assert_eq!(spans[0].rect, rect);
         assert!((spans[0].start - 0.0).abs() < 1e-9);
-        assert!((spans[0].end - 1.5).abs() < 1e-9);
+        // The still tail ends one sample after the last detection, plus the
+        // one-frame margin that keeps the boundary frame covered.
+        assert!((spans[0].end - (1.5 + frame_step)).abs() < 1e-9);
     }
 
     #[test]
@@ -2405,15 +2456,16 @@ mod tests {
         let second = text_detection(1.5, text_rect(0.20, 0.40, 0.40, 0.45));
         let scrolling = text_track(vec![first, second]);
         let mut span_count = 0;
-        let spans = track_spans(&scrolling, 3.0, None, &mut span_count).unwrap();
+        let frame_step = 1.0 / TEXT_CLIP_FPS;
+        let spans = track_spans(&scrolling, 3.0, None, frame_step, &mut span_count).unwrap();
         let lead = spans.first().expect("a lead span");
-        assert!((lead.start - 0.5).abs() < 1e-9);
+        assert!((lead.start - (0.5 - frame_step)).abs() < 1e-9);
         assert!(
             lead.rect.left < first.rect.left,
             "the lead extrapolates against the velocity"
         );
         let tail = spans.last().expect("a tail span");
-        assert!((tail.end - 2.0).abs() < 1e-9);
+        assert!((tail.end - (2.0 + frame_step)).abs() < 1e-9);
         assert!(
             tail.rect.right > second.rect.right,
             "the tail extrapolates with the velocity"
@@ -2439,7 +2491,7 @@ mod tests {
         let rect = text_rect(0.10, 0.40, 0.30, 0.45);
         let alive = text_track(vec![text_detection(4.7, rect)]);
         let mut span_count = 0;
-        let spans = track_spans(&alive, 5.0, Some(&motion), &mut span_count).unwrap();
+        let spans = track_spans(&alive, 5.0, Some(&motion), 1.0 / 60.0, &mut span_count).unwrap();
         let tail = spans.last().expect("a tail span");
         assert!((tail.end - 5.0).abs() < 1e-9, "{tail:?}");
         assert!(covers(tail.rect, rect));
@@ -2465,7 +2517,7 @@ mod tests {
         )]);
         missed.last_miss = Some(4.8);
         let mut span_count = 0;
-        let spans = track_spans(&missed, 5.0, Some(&motion), &mut span_count).unwrap();
+        let spans = track_spans(&missed, 5.0, Some(&motion), 1.0 / 60.0, &mut span_count).unwrap();
         let tail = spans.last().expect("a tail span");
         assert!(tail.end < 4.95, "a missed value must not be held: {tail:?}");
     }
@@ -2506,7 +2558,16 @@ mod tests {
         )])];
         let mut masks = Vec::new();
         let mut span_count = 0;
-        finalize_expired_tracks(&mut tracks, 1.5, 2.0, None, &mut masks, &mut span_count).unwrap();
+        finalize_expired_tracks(
+            &mut tracks,
+            1.5,
+            2.0,
+            None,
+            1.0 / 60.0,
+            &mut masks,
+            &mut span_count,
+        )
+        .unwrap();
         assert!(tracks.is_empty());
         assert_eq!(masks.len(), 1);
         assert_eq!(masks[0].kind, RedactionKind::Text);
@@ -3599,6 +3660,46 @@ mod tests {
             masks.iter().map(|mask| mask.spans.len()).sum::<usize>()
         );
 
+        // Every span must sit on the native frame grid: the export switches a
+        // span on half a frame early, which is only safe on frame boundaries.
+        let frame_step = 1.0 / TEXT_CLIP_FPS;
+        let mut span_total = 0usize;
+        let mut misaligned = 0usize;
+        for mask in &masks {
+            for span in &mask.spans {
+                span_total += 1;
+                let start_frames = span.start / frame_step;
+                let end_frames = span.end / frame_step;
+                if (start_frames - start_frames.round()).abs() > 1e-6
+                    || (end_frames - end_frames.round()).abs() > 1e-6
+                {
+                    misaligned += 1;
+                }
+            }
+        }
+        eprintln!("[text-coverage] misaligned spans: {misaligned} of {span_total}");
+
+        // The export switches each mask's drawbox on half a frame before a
+        // span's start and off half a frame after its end, and each mask
+        // follows its own spans. A span that carries another frame's rect
+        // leaks even when `rect_at` credits the frame, so emulate the export
+        // exactly: the latest activation at or before the frame time, among
+        // the spans still deactivated after it.
+        let half_frame = 0.5 / TEXT_CLIP_FPS;
+        let export_rect_at = |mask: &RedactionMask, time: f64| -> Option<RedactionRect> {
+            let mut chosen: Option<(f64, RedactionRect)> = None;
+            for span in &mask.spans {
+                let activation = span.start - half_frame;
+                if activation > time || span.end + half_frame <= time {
+                    continue;
+                }
+                if chosen.map_or(true, |(latest, _)| activation > latest) {
+                    chosen = Some((activation, span.rect));
+                }
+            }
+            chosen.map(|(_, rect)| rect)
+        };
+
         // Fraction of `value` covered by one normalized rect, in frame pixels.
         let coverage = |rect: RedactionRect, value: (f64, f64, f64, f64)| {
             let (left, top) = (rect.left * width, rect.top * height);
@@ -3626,12 +3727,14 @@ mod tests {
         };
 
         let mut uncovered = 0usize;
+        let mut export_uncovered = 0usize;
         let mut skipped = 0usize;
         let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
         let mut by_second = vec![0usize; duration.ceil().max(1.0) as usize];
         let mut ratio_sum = 0.0_f64;
         let mut covered = 0usize;
         let mut details: Vec<String> = Vec::new();
+        let mut export_details: Vec<String> = Vec::new();
         for (frame, kind, value) in &truth {
             let Some(value) = clip_to_frame(*value) else {
                 skipped += 1;
@@ -3648,6 +3751,44 @@ mod tests {
                 if fraction > best_coverage {
                     best_coverage = fraction;
                     best_mask = Some(rect);
+                }
+            }
+            // The point the export actually draws for this frame.
+            let mut export_coverage = 0.0_f64;
+            let mut export_mask: Option<RedactionRect> = None;
+            for mask in &masks {
+                let Some(rect) = export_rect_at(mask, time) else {
+                    continue;
+                };
+                let fraction = coverage(rect, value);
+                if fraction > export_coverage {
+                    export_coverage = fraction;
+                    export_mask = Some(rect);
+                }
+            }
+            if export_coverage < 0.98 {
+                export_uncovered += 1;
+                if export_details.len() < 20 {
+                    export_details.push(match export_mask {
+                        Some(rect) => format!(
+                            "frame {frame} {kind}: {:.1}% covered, value \
+                             [{:.0},{:.0},{:.0},{:.0}] mask [{:.0},{:.0},{:.0},{:.0}]",
+                            export_coverage * 100.0,
+                            value.0,
+                            value.1,
+                            value.2,
+                            value.3,
+                            rect.left * width,
+                            rect.top * height,
+                            rect.right * width,
+                            rect.bottom * height,
+                        ),
+                        None => format!(
+                            "frame {frame} {kind}: no active mask, value \
+                             [{:.0},{:.0},{:.0},{:.0}]",
+                            value.0, value.1, value.2, value.3,
+                        ),
+                    });
                 }
             }
             if best_coverage >= 0.98 {
@@ -3695,6 +3836,10 @@ mod tests {
             "[text-coverage] {} rows ({skipped} skipped outside the frame), {uncovered} uncovered",
             truth.len()
         );
+        eprintln!(
+            "[text-coverage] export-emulated uncovered: {export_uncovered} of {} rows",
+            truth.len()
+        );
         let by_kind: Vec<String> = by_kind
             .iter()
             .map(|(kind, count)| format!("{kind}={count}"))
@@ -3717,6 +3862,9 @@ mod tests {
             ratio_sum / covered.max(1) as f64
         );
         eprintln!("[text-coverage] scan: {elapsed:.2}s");
+        for detail in export_details {
+            eprintln!("[text-coverage] export-uncovered {detail}");
+        }
         for detail in details {
             eprintln!("[text-coverage] uncovered {detail}");
         }
