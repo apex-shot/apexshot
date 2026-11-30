@@ -35,6 +35,12 @@ const MAX_SHIFT_X: f64 = 0.10;
 const MIN_PROPAGATION_CONFIDENCE: f64 = 0.25;
 /// A move smaller than this is not a scroll.
 const MIN_SCROLL_SHIFT: f64 = 0.0015;
+/// How far from a frame, in seconds, the moving steps that define its scroll
+/// viewport are searched.
+const VIEWPORT_SECONDS: f64 = 0.5;
+/// The scroll viewport is grown by this fraction of the frame on every side,
+/// so a rect sitting on the edge of the changed pixels is not trimmed.
+const VIEWPORT_MARGIN: f64 = 0.015;
 /// How long a track may be extended along the scroll, in seconds.
 const MAX_LEAD_SECONDS: f64 = 1.5;
 /// The text pass recognizes a moving page once per 0.1 s sample, so a value can
@@ -224,6 +230,73 @@ impl ScrollMotion {
     pub(crate) fn has_scroll(&self, from: f64, to: f64) -> bool {
         self.displacement(from, to)
             .is_some_and(|(dx, dy)| dx.abs().max(dy.abs()) >= MIN_SCROLL_SHIFT)
+    }
+
+    /// The part of the frame that carries the scrolling content around `time`.
+    ///
+    /// Fixed UI never changes while the page scrolls, so the union of the
+    /// changed pixels of the surrounding moving steps covers the page content
+    /// and not the bars, headers, or footers around it. The union grows over
+    /// the whole run of adjacent moving steps, so it also covers the strips a
+    /// fast scroll exposes one frame at a time. `None` when no confident
+    /// scroll surrounds `time`, and then callers must leave their rects alone.
+    pub(crate) fn viewport_at(&self, time: f64) -> Option<RedactionRect> {
+        if self.steps.is_empty() || !(self.frame_step > 0.0) {
+            return None;
+        }
+        let half = (VIEWPORT_SECONDS / self.frame_step).ceil() as isize;
+        let centre = (time / self.frame_step).round() as isize;
+        let first = (centre - half).max(0) as usize;
+        let last = ((centre + half) as usize).min(self.steps.len() - 1);
+        // The nearest moving step at or after the frame seeds the run; a frame
+        // in a pause just before the scroll starts uses the last step before
+        // it.
+        let mut seed = None;
+        for index in first..=last {
+            if self.step_shows_scroll(index) {
+                seed = Some(index);
+                if index as isize >= centre {
+                    break;
+                }
+            }
+        }
+        let seed = seed?;
+        let mut union = self.steps[seed].region?;
+        let mut index = seed;
+        while index > 0 && self.step_shows_scroll(index - 1) {
+            index -= 1;
+            if let Some(region) = self.steps[index].region {
+                union = bounding_union(union, region);
+            }
+        }
+        let mut index = seed;
+        while index + 1 < self.steps.len() && self.step_shows_scroll(index + 1) {
+            index += 1;
+            if let Some(region) = self.steps[index].region {
+                union = bounding_union(union, region);
+            }
+        }
+        RedactionRect::from_corners(
+            (
+                (union.left - VIEWPORT_MARGIN).max(0.0),
+                (union.top - VIEWPORT_MARGIN).max(0.0),
+            ),
+            (
+                (union.right + VIEWPORT_MARGIN).min(1.0),
+                (union.bottom + VIEWPORT_MARGIN).min(1.0),
+            ),
+        )
+    }
+
+    /// Whether a step carries a confident scroll and the changed pixels that
+    /// show where it happened.
+    fn step_shows_scroll(&self, index: usize) -> bool {
+        self.steps.get(index).is_some_and(|step| {
+            step.moving
+                && !step.cut
+                && step.confidence >= MIN_PROPAGATION_CONFIDENCE
+                && step.region.is_some()
+        })
     }
 
     fn step_allows(&self, index: usize) -> bool {
@@ -818,6 +891,14 @@ pub(crate) fn rectangles_intersect(a: RedactionRect, b: RedactionRect) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 }
 
+/// The shared part of two rects, or `None` when they do not meet.
+pub(crate) fn overlap(a: RedactionRect, b: RedactionRect) -> Option<RedactionRect> {
+    RedactionRect::from_corners(
+        (a.left.max(b.left), a.top.max(b.top)),
+        (a.right.min(b.right), a.bottom.min(b.bottom)),
+    )
+}
+
 pub(crate) fn bounding_union(a: RedactionRect, b: RedactionRect) -> RedactionRect {
     RedactionRect {
         left: a.left.min(b.left),
@@ -962,6 +1043,77 @@ mod tests {
         assert!(still_motion
             .lead_spans(rect(0.2, 0.5, 0.4, 0.7), 0.0, 1.0, true)
             .is_empty());
+    }
+
+    #[test]
+    fn the_scroll_viewport_excludes_the_static_header_and_sidebars() {
+        let scrolling = MotionStep {
+            shift: (0.0, -0.02),
+            region: Some(rect(0.1, 0.2, 0.9, 0.95)),
+            confidence: 0.9,
+            cut: false,
+            moving: true,
+            still_seconds: 0.0,
+        };
+        let mut steps = vec![MotionStep::default()];
+        steps.extend(std::iter::repeat(MotionStep::default()).take(60));
+        steps.extend(std::iter::repeat(scrolling).take(30));
+        let scroller = motion(steps);
+        // Inside the scroll run the viewport is the changed area plus margin.
+        let viewport = scroller
+            .viewport_at(70.0 / 60.0)
+            .expect("a scrolling viewport");
+        assert!((viewport.left - (0.1 - VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((viewport.top - (0.2 - VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((viewport.right - (0.9 + VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((viewport.bottom - (0.95 + VIEWPORT_MARGIN)).abs() < 1e-9);
+        // A hold with no scroll in reach leaves the frame as it is.
+        assert!(scroller.viewport_at(0.0).is_none());
+
+        // A single-frame jump scroll still defines the viewport around it, so
+        // a mask riding the jump is trimmed to the page that moved.
+        let jump = motion(vec![
+            MotionStep::default(),
+            MotionStep::default(),
+            MotionStep {
+                shift: (0.0, -0.2),
+                region: Some(rect(0.2, 0.1, 0.8, 0.9)),
+                confidence: 0.9,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            },
+            MotionStep::default(),
+        ]);
+        let jumped = jump.viewport_at(3.0 / 60.0).expect("a jump viewport");
+        assert!((jumped.top - (0.1 - VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((jumped.bottom - (0.9 + VIEWPORT_MARGIN)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_cut_ends_the_scroll_viewport_run() {
+        let mut cut = step((0.0, -0.02));
+        cut.cut = true;
+        let mut before = step((0.0, -0.02));
+        before.region = Some(rect(0.1, 0.2, 0.9, 0.95));
+        let mut after = step((0.0, -0.02));
+        after.region = Some(rect(0.0, 0.4, 0.8, 0.95));
+        let mut steps = vec![MotionStep::default()];
+        steps.extend(std::iter::repeat(before).take(30));
+        steps.push(cut);
+        steps.extend(std::iter::repeat(after).take(30));
+        let motion = motion(steps);
+        let before_viewport = motion
+            .viewport_at(15.0 / 60.0)
+            .expect("a viewport before the cut");
+        assert!((before_viewport.left - (0.1 - VIEWPORT_MARGIN)).abs() < 1e-9);
+        assert!((before_viewport.right - (0.9 + VIEWPORT_MARGIN)).abs() < 1e-9);
+        // The run on the far side of the cut starts at that side's own
+        // changed area, not the other side's.
+        let after_viewport = motion
+            .viewport_at(46.0 / 60.0)
+            .expect("a viewport after the cut");
+        assert!((after_viewport.left - 0.0).abs() < 1e-9);
     }
 
     #[test]

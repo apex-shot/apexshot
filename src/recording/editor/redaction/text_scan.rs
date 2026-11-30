@@ -8,7 +8,7 @@
 //! recording fast.
 
 use super::motion::ScrollMotion;
-use super::scanner::{frame_align_spans, scan_core_count, ScanGate};
+use super::scanner::{clipped_to_viewport, frame_align_spans, scan_core_count, ScanGate};
 use super::sensitive::find_sensitive_detailed;
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
@@ -2008,7 +2008,18 @@ fn track_spans(
             bounding_union(extrapolated(first.rect, lead_velocity, -STEP), first.rect),
         ));
     }
-    for (start, end, rect) in lead {
+    let lead_len = lead.len();
+    for (index, (start, end, rect)) in lead.into_iter().enumerate() {
+        // The span that reaches the detection stays whole; the earlier ones
+        // only cover the part of the value inside the scrolling content.
+        let rect = if index + 1 == lead_len {
+            Some(rect)
+        } else {
+            clipped_to_viewport(motion, rect, (start + end) * 0.5)
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
     }
 
@@ -2058,7 +2069,18 @@ fn track_spans(
             bounding_union(last.rect, extrapolated(last.rect, tail_velocity, STEP)),
         ));
     }
-    for (start, end, rect) in tail {
+    for (index, (start, end, rect)) in tail.into_iter().enumerate() {
+        // The first tail span holds the detection frame and stays whole; the
+        // rest only cover the part of the value still inside the scrolling
+        // content.
+        let rect = if index == 0 {
+            Some(rect)
+        } else {
+            clipped_to_viewport(motion, rect, (start + end) * 0.5)
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
     }
 
@@ -2079,7 +2101,16 @@ fn track_spans(
             None => Some(last.rect),
         };
         if let Some(rect) = held {
-            push_subspan(&mut spans, tail_end, duration, rect, duration, span_count)?;
+            // The detection frame itself is always visible; a held span that
+            // starts after it only covers what is still inside the page.
+            let rect = if tail_end <= last.time + 1e-9 {
+                Some(rect)
+            } else {
+                clipped_to_viewport(motion, rect, (tail_end + duration) * 0.5)
+            };
+            if let Some(rect) = rect {
+                push_subspan(&mut spans, tail_end, duration, rect, duration, span_count)?;
+            }
         }
     }
     // Align to whole source frames with the face pass's one-frame margin, so
@@ -2127,14 +2158,21 @@ fn propagated_subspans(
         ) else {
             return Ok(false);
         };
-        pending.push((
-            start_time,
-            end_time,
-            bounding_union(
-                bounding_union(a_start, b_start),
-                bounding_union(a_end, b_end),
-            ),
-        ));
+        let rect = bounding_union(
+            bounding_union(a_start, b_start),
+            bounding_union(a_end, b_end),
+        );
+        // The first and last sub-spans hold a real detection; the ones between
+        // them only cover the part of the value inside the scrolling content.
+        let rect = if step == 0 || step + 1 == steps {
+            Some(rect)
+        } else {
+            clipped_to_viewport(Some(motion), rect, (start_time + end_time) * 0.5)
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
+        pending.push((start_time, end_time, rect));
     }
     for (start, end, rect) in pending {
         push_subspan(spans, start, end, rect, duration, span_count)?;

@@ -1495,12 +1495,24 @@ fn track_spans(
             ),
         ));
     }
-    for (start, end, rect) in lead {
+    let lead_len = lead.len();
+    for (index, (start, end, rect)) in lead.into_iter().enumerate() {
         let dilation = motion_dilation(motion, start, end);
         let rect = bounding_union(
             capped_area(dilated(rect, dilation), first_cap),
             first.rect,
         );
+        // The span that reaches the detection stays whole: a detected face is
+        // visible, so its own frame's box stands. The earlier ones only cover
+        // the part of the face that is inside the scrolling content.
+        let rect = if index + 1 == lead_len {
+            Some(rect)
+        } else {
+            clipped_to_viewport(motion, rect, (start + end) * 0.5)
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
     }
 
@@ -1565,12 +1577,23 @@ fn track_spans(
             bounding_union(last.rect, extrapolated(last.rect, tail_velocity, STEP)),
         ));
     }
-    for (start, end, rect) in tail {
+    for (index, (start, end, rect)) in tail.into_iter().enumerate() {
         let dilation = motion_dilation(motion, start, end);
         let rect = bounding_union(
             capped_area(dilated(rect, dilation), last_cap),
             last.rect,
         );
+        // The first tail span holds the detection frame and stays whole; the
+        // rest only cover the part of the face still inside the scrolling
+        // content, so a face that scrolls under fixed UI is not masked there.
+        let rect = if index == 0 {
+            Some(rect)
+        } else {
+            clipped_to_viewport(motion, rect, (start + end) * 0.5)
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
     }
     // Snap to source frame boundaries and give the track one extra frame at
@@ -1589,6 +1612,26 @@ fn still_slot(time: f64) -> i64 {
 /// Per-frame displacement magnitude for dilating a mask over an interval.
 fn motion_dilation(motion: Option<&ScrollMotion>, from: f64, to: f64) -> (f64, f64) {
     motion.map_or((0.0, 0.0), |motion| motion.max_step_shift(from, to))
+}
+
+/// Trim a scroll-propagated rect to the scrolling content visible at `time`.
+///
+/// A rect that rides the measured scroll can cover fixed UI above or below the
+/// page, or the empty area past the end of the page, while the face itself is
+/// still hidden there. The viewport is where the page's pixels actually moved,
+/// so clipping to it keeps the part of the face that is on screen and drops
+/// the rest. `None` when no part of the rect sits on scrolling content, so the
+/// caller drops the span; without a confident scroll around `time` the rect is
+/// returned unchanged, because there is nothing to clip it to.
+pub(super) fn clipped_to_viewport(
+    motion: Option<&ScrollMotion>,
+    rect: RedactionRect,
+    time: f64,
+) -> Option<RedactionRect> {
+    match motion.and_then(|motion| motion.viewport_at(time)) {
+        Some(viewport) => motion::overlap(rect, viewport),
+        None => Some(rect),
+    }
 }
 
 /// Per-frame displacement of a face between two detections: its own motion,
@@ -1616,7 +1659,9 @@ fn dilated(rect: RedactionRect, shift: (f64, f64)) -> RedactionRect {
 /// timestamps, so a span that switches inside a frame can land on the wrong
 /// side of it; frame boundaries plus a one-frame margin keep every frame the
 /// detection covers masked. Shared with the text pass, whose sample times do
-/// not sit on frame boundaries.
+/// not sit on frame boundaries. Spans that are not adjacent keep their gap: a
+/// span dropped because none of its rect lands on scrolling content must stay
+/// uncovered, or it would be drawn over the fixed UI it was dropped for.
 pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64) {
     if spans.is_empty() || !(frame_step > 0.0) || !frame_step.is_finite() {
         return;
@@ -1625,21 +1670,31 @@ pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, f
     let frame_ceil = |time: f64| (time / frame_step - 1e-9).ceil() * frame_step;
 
     let mut aligned: Vec<RedactionSpan> = Vec::with_capacity(spans.len());
-    let mut cursor = (frame_floor(spans[0].start) - frame_step).max(0.0);
+    let mut previous_end: Option<f64> = None;
     for span in spans.drain(..) {
-        if cursor >= duration {
+        if previous_end.is_some_and(|end| end >= duration) {
             break;
         }
-        let end = frame_ceil(span.end).max(cursor + frame_step).min(duration);
-        if end <= cursor {
+        let start = frame_floor(span.start);
+        // The first span reaches one frame back, and a span after a gap starts
+        // on its own frame; adjacent spans continue at the previous end.
+        let start = match previous_end {
+            Some(end) => start.max(end),
+            None => (start - frame_step).max(0.0),
+        };
+        if start >= duration {
+            break;
+        }
+        let end = frame_ceil(span.end).max(start + frame_step).min(duration);
+        if end <= start {
             continue;
         }
         aligned.push(RedactionSpan {
-            start: cursor,
+            start,
             end,
             rect: span.rect,
         });
-        cursor = end;
+        previous_end = Some(end);
     }
     if let Some(last) = aligned.last_mut() {
         last.end = (last.end + frame_step).min(duration);
@@ -1710,21 +1765,29 @@ fn propagated_subspans(
         if step + 1 == steps {
             guaranteed = bounding_union(guaranteed, b.rect);
         }
-        pending.push((
-            start_time,
-            end_time,
-            capped_between(
-                dilated(
-                    bounding_union(
-                        bounding_union(a_start, b_start),
-                        bounding_union(a_end, b_end),
-                    ),
-                    dilation,
+        let rect = capped_between(
+            dilated(
+                bounding_union(
+                    bounding_union(a_start, b_start),
+                    bounding_union(a_end, b_end),
                 ),
-                max_area,
-                guaranteed,
+                dilation,
             ),
-        ));
+            max_area,
+            guaranteed,
+        );
+        // The first and last sub-spans hold a real detection; the ones
+        // between them only cover the part of the face still inside the
+        // scrolling content.
+        let rect = if step == 0 || step + 1 == steps {
+            Some(rect)
+        } else {
+            clipped_to_viewport(Some(motion), rect, (start_time + end_time) * 0.5)
+        };
+        let Some(rect) = rect else {
+            continue;
+        };
+        pending.push((start_time, end_time, rect));
     }
     for (start, end, rect) in pending {
         push_subspan(spans, start, end, rect, duration, span_count)?;
@@ -2710,6 +2773,26 @@ mod tests {
         let mut window_ratios: Vec<f64> = Vec::new();
         let mut worst: Vec<(f64, usize, usize, Vec<RedactionRect>)> = Vec::new();
         let mut uncovered_frames: Vec<(f64, usize)> = Vec::new();
+        // The clip's whole-clip changed-pixel box: the area the scrolling
+        // content occupies across the recording. Fixed UI never changes, so it
+        // stays outside. Mask area that lands outside it sits over UI that
+        // does not scroll with the page, which is exactly what a face riding
+        // the scroll must not cover. Reported both against that independent
+        // box and against the per-frame viewport the masks are clipped to.
+        let mut clip_region: Option<RedactionRect> = None;
+        for index in 0..=((duration * native_fps).ceil() as usize) {
+            let Some(step) = motion.step_at(index as f64 / native_fps) else {
+                continue;
+            };
+            let Some(region) = step.region else {
+                continue;
+            };
+            clip_region = Some(clip_region.map_or(region, |seen| bounding_union(seen, region)));
+        }
+        say!("[validate] clip scroll region: {clip_region:?}");
+        let mut outside_total = 0.0_f64;
+        let mut viewport_outside_total = 0.0_f64;
+        let mut mask_frames = 0usize;
         let mut index = 0usize;
         loop {
             match read_frame(&mut stdout, &mut rgb, &cancel).expect("read validation frame") {
@@ -2720,6 +2803,29 @@ mod tests {
             index += 1;
             if t >= duration {
                 break;
+            }
+            // Mask area on each native frame that lands off the scrolling
+            // content, whether it is over fixed UI or past the page.
+            let mut mask_frame_outside = 0.0_f64;
+            let mut mask_frame_viewport_outside = 0.0_f64;
+            let mut active_masks = 0usize;
+            for mask in &masks {
+                let Some(rect) = mask.rect_at(t) else {
+                    continue;
+                };
+                active_masks += 1;
+                let area = rect_area(rect);
+                if let Some(region) = clip_region {
+                    mask_frame_outside += area - intersection_area(rect, region);
+                }
+                if let Some(viewport) = motion.viewport_at(t) {
+                    mask_frame_viewport_outside += area - intersection_area(rect, viewport);
+                }
+            }
+            if active_masks > 0 {
+                outside_total += mask_frame_outside;
+                viewport_outside_total += mask_frame_viewport_outside;
+                mask_frames += 1;
             }
             // Every native frame of the whole clip: slowing playback to single
             // frames must not reveal anything.
@@ -2900,6 +3006,13 @@ mod tests {
             ratios.iter().copied().fold(0.0, f64::max),
             mean(&window_ratios),
             percentile(&window_ratios, 95),
+        );
+        say!(
+            "[validate] mask area outside the clip's scroll region: {outside_total:.2} total, \
+             {:.3} mean over {mask_frames} frames with a mask; outside the per-frame viewport: \
+             {viewport_outside_total:.2} total, {:.3} mean",
+            outside_total / mask_frames.max(1) as f64,
+            viewport_outside_total / mask_frames.max(1) as f64,
         );
         say!(
             "[validate] before/after: the previous export is the evidence contact sheet; \
