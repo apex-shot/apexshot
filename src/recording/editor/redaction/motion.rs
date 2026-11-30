@@ -40,6 +40,11 @@ const MAX_LEAD_SECONDS: f64 = 1.5;
 /// The text pass recognizes a moving page once per 0.1 s sample, so a value can
 /// be on screen for almost a whole interval before a sample sees it.
 const TEXT_SAMPLE_SECONDS: f64 = 0.1;
+/// Samples a text track's lead and tail reach while the page moves. One sample
+/// interval was not enough: a value entering the frame mid-interval can wait a
+/// whole interval for a detection, and the next sample can still miss it while
+/// it is on screen.
+const TEXT_MOVING_LEAD_SAMPLES: f64 = 2.0;
 /// A still period longer than this ends the scroll, so lead extension stops.
 const STILL_STOP_SECONDS: f64 = 0.3;
 
@@ -275,7 +280,7 @@ impl ScrollMotion {
     /// extension therefore rides the measured scroll without requiring the rect
     /// to intersect each step's changed-pixel region: during a uniform fast
     /// scroll that region collapses onto the newly exposed edge strip, which a
-    /// value entering mid-frame never touches. The one-interval cap keeps the
+    /// value entering mid-frame never touches. The two-interval cap keeps the
     /// mask from growing without limit; `still_seconds` bounds it while the
     /// page is not moving.
     pub(crate) fn lead_spans_unregioned(
@@ -287,7 +292,7 @@ impl ScrollMotion {
         still_seconds: f64,
     ) -> Vec<(f64, f64, RedactionRect)> {
         let seconds = if self.is_moving(time, TEXT_SAMPLE_SECONDS) {
-            TEXT_SAMPLE_SECONDS
+            TEXT_SAMPLE_SECONDS * TEXT_MOVING_LEAD_SAMPLES
         } else {
             still_seconds
         };
@@ -995,9 +1000,9 @@ mod tests {
         let time = 1.0;
         // The face extension stops at once because the region never meets it.
         assert!(motion.lead_spans(value, time, 2.0, false).is_empty());
-        // A text track rides the scroll for one 0.1 s sample interval.
+        // A text track rides the scroll for two 0.1 s sample intervals.
         let spans = motion.lead_spans_unregioned(value, time, 2.0, false, 0.5);
-        assert_eq!(spans.len(), 6);
+        assert_eq!(spans.len(), 12);
         assert!(spans.last().unwrap().2.bottom > value.bottom);
     }
 }

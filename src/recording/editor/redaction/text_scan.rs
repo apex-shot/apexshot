@@ -139,6 +139,10 @@ struct TextDetection {
 /// cover moves with it instead of freezing on one sample.
 struct TextTrack {
     detections: Vec<TextDetection>,
+    /// Latest processed sample that was taken and did not detect this value.
+    /// A track may be held to the recording's end only when it was not missed
+    /// after its last detection; a missed value has left the screen.
+    last_miss: Option<f64>,
 }
 
 /// A sensitive character run found in one recognized line, in pixels relative
@@ -1590,8 +1594,15 @@ fn update_tracks(
         } else {
             tracks.push(TextTrack {
                 detections: vec![TextDetection { time, rect }],
+                last_miss: None,
             });
             claimed.push(true);
+        }
+    }
+    // A track this sample did not match was taken and missed the value.
+    for (index, track) in tracks.iter_mut().enumerate() {
+        if !claimed[index] {
+            track.last_miss = Some(time);
         }
     }
 }
@@ -1652,9 +1663,11 @@ fn span_step(motion: Option<&ScrollMotion>) -> f64 {
 /// Build ordered, non-overlapping spans for one track. Between detections the
 /// value rides the measured scroll when the interval is confidently moving,
 /// otherwise it is interpolated as before. The track is extended backward and
-/// forward along the scroll by one text sample interval (or until the value
-/// leaves the frame, a cut arrives, or the page has been still for long
-/// enough), so a value that scrolls in or out between samples stays covered.
+/// forward along the scroll by one text sample interval while the page is
+/// still and two while it moves (or until the value leaves the frame, a cut
+/// arrives, or the page has been still for long enough), so a value that
+/// scrolls in or out between samples stays covered. A track still alive when
+/// the recording ends holds its last rect to the duration.
 fn track_spans(
     track: &TextTrack,
     duration: f64,
@@ -1723,6 +1736,27 @@ fn track_spans(
     }
     for (start, end, rect) in tail {
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
+    }
+
+    // A track whose last detection is close to the recording's end and that
+    // was never missed afterwards is still on screen when the video stops: the
+    // still-page tail stops after a few quiet frames, so hold the value to the
+    // duration. It follows the measured scroll when the page still moves and
+    // holds the last rect when it does not. A cut or an uncertain estimate
+    // yields no propagation, and a value that has already left the frame is
+    // not extended.
+    let tail_end = spans.last().map_or(last.time, |span| span.end);
+    if tail_end < duration - 1e-9
+        && duration - last.time <= STEP + 1e-9
+        && track.last_miss.map_or(true, |missed| missed <= last.time + 1e-9)
+    {
+        let held = match motion {
+            Some(motion) => motion.propagate(last.rect, last.time, duration),
+            None => Some(last.rect),
+        };
+        if let Some(rect) = held {
+            push_subspan(&mut spans, tail_end, duration, rect, duration, span_count)?;
+        }
     }
     Ok(spans)
 }
@@ -2206,7 +2240,10 @@ mod tests {
     }
 
     fn text_track(detections: Vec<TextDetection>) -> TextTrack {
-        TextTrack { detections }
+        TextTrack {
+            detections,
+            last_miss: None,
+        }
     }
 
     fn covers(outer: RedactionRect, inner: RedactionRect) -> bool {
@@ -2381,6 +2418,56 @@ mod tests {
             tail.rect.right > second.rect.right,
             "the tail extrapolates with the velocity"
         );
+    }
+
+    #[test]
+    fn a_track_alive_at_the_end_holds_its_rect_to_the_duration() {
+        // A page still measured as moving keeps the tail at two sample
+        // intervals, which stops short of the recording's last frame.
+        let steps: Vec<_> = std::iter::once(super::super::motion::MotionStep::default())
+            .chain(std::iter::repeat(super::super::motion::MotionStep {
+                shift: (0.0, 0.0),
+                region: Some(text_rect(0.0, 0.0, 1.0, 1.0)),
+                confidence: 0.9,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            }))
+            .take(360)
+            .collect();
+        let motion = super::super::motion::ScrollMotion::from_steps(1.0 / 60.0, steps);
+        let rect = text_rect(0.10, 0.40, 0.30, 0.45);
+        let alive = text_track(vec![text_detection(4.7, rect)]);
+        let mut span_count = 0;
+        let spans = track_spans(&alive, 5.0, Some(&motion), &mut span_count).unwrap();
+        let tail = spans.last().expect("a tail span");
+        assert!((tail.end - 5.0).abs() < 1e-9, "{tail:?}");
+        assert!(covers(tail.rect, rect));
+    }
+
+    #[test]
+    fn a_track_missed_after_its_last_detection_is_not_held_to_the_end() {
+        let steps: Vec<_> = std::iter::once(super::super::motion::MotionStep::default())
+            .chain(std::iter::repeat(super::super::motion::MotionStep {
+                shift: (0.0, 0.0),
+                region: Some(text_rect(0.0, 0.0, 1.0, 1.0)),
+                confidence: 0.9,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            }))
+            .take(360)
+            .collect();
+        let motion = super::super::motion::ScrollMotion::from_steps(1.0 / 60.0, steps);
+        let mut missed = text_track(vec![text_detection(
+            4.7,
+            text_rect(0.10, 0.40, 0.30, 0.45),
+        )]);
+        missed.last_miss = Some(4.8);
+        let mut span_count = 0;
+        let spans = track_spans(&missed, 5.0, Some(&motion), &mut span_count).unwrap();
+        let tail = spans.last().expect("a tail span");
+        assert!(tail.end < 4.95, "a missed value must not be held: {tail:?}");
     }
 
     #[test]
