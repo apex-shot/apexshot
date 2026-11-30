@@ -8,7 +8,7 @@ use crate::recording::editor::sound::MicPreset;
 use gtk4::{
     gdk, glib, prelude::*, Align, Box as GtkBox, Button, DrawingArea, EventControllerMotion,
     FileChooserAction, FileChooserNative, FileFilter, GestureClick, GestureDrag, Grid, Image,
-    Justification, Label, MediaFile, Orientation, Overlay, PolicyType, ResponseType, Revealer,
+    Justification, Label, MediaStream, Orientation, Overlay, PolicyType, ResponseType, Revealer,
     RevealerTransitionType, ScrolledWindow, Switch, ToggleButton, Widget, Window,
 };
 use std::cell::{Cell, RefCell};
@@ -65,7 +65,7 @@ pub(super) struct ToolSidebar {
 
 pub(super) fn build_tool_sidebar(
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) -> ToolSidebar {

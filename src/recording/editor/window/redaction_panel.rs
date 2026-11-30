@@ -9,7 +9,7 @@ use crate::recording::editor::redaction::{
 };
 use gtk4::{
     glib, prelude::*, Align, Box as GtkBox, Button, EventControllerScroll,
-    EventControllerScrollFlags, Image, Label, MediaFile, Orientation, PolicyType, PropagationPhase,
+    EventControllerScrollFlags, Image, Label, MediaStream, Orientation, PolicyType, PropagationPhase,
     Scale, ScrolledWindow, ToggleButton,
 };
 use std::cell::{Cell, RefCell};
@@ -62,7 +62,7 @@ type RowsKey = (PathBuf, u64, Arc<()>, Option<Vec<usize>>, RedactionKindFilter);
 
 pub(super) fn build_redaction_panel(
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) -> ToolSidebar {
@@ -658,7 +658,7 @@ fn rebuild_rows(
     remove_buttons: &Rc<RefCell<Vec<Button>>>,
     snapshots: &[RowSnapshot],
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) {
@@ -745,7 +745,7 @@ fn rebuild_rows(
 
 pub(super) fn select_redaction(
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     index: usize,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
@@ -776,7 +776,7 @@ pub(super) fn select_redaction(
 /// current.
 pub(super) fn select_redaction_group(
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     group: RedactionGroup,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,

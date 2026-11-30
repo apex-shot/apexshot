@@ -4,9 +4,9 @@ use super::{crop_dialog, footer};
 use crate::recording::editor::click_effect::ease_out_cubic;
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
-    float_crop_rect, format_timecode, source_to_zoomed_point, usable_media_timestamp_seconds,
-    view_to_source, zoom_camera_transform, ClickEffect, CursorSettings, EditorTool,
-    VideoBackground, VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
+    float_crop_rect, format_timecode, source_to_zoomed_point, view_to_source,
+    zoom_camera_transform, ClickEffect, CursorSettings, EditorTool, VideoBackground,
+    VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
 };
 use crate::recording::editor::redaction::{
     match_scan_boxes, scan_found_label, scan_readout_time, RedactionKind, RedactionMask,
@@ -19,7 +19,7 @@ use crate::settings::ui_support::align_popover_to_trigger;
 use gtk4::{
     gdk, glib, prelude::*, Align, ApplicationWindow, AspectFrame, Box as GtkBox, Button,
     CssProvider, DrawingArea, EventControllerMotion, GestureClick, GestureDrag, Image, Label,
-    MediaFile, Orientation, Overlay, Picture, Popover, Separator,
+    MediaStream, Orientation, Overlay, Picture, Popover, Separator,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -32,26 +32,26 @@ use crate::i18n::t;
 pub(super) fn build_preview(
     state: Arc<Mutex<VideoEditState>>,
     estimate_label: Label,
-) -> (GtkBox, MediaFile, Button) {
+) -> (GtkBox, MediaStream, Button) {
     build_preview_inner(state, estimate_label, None, true, Rc::new(|| {}))
 }
 
 pub(super) fn build_preview_with_media(
     state: Arc<Mutex<VideoEditState>>,
     estimate_label: Label,
-    media: Option<MediaFile>,
+    media: Option<MediaStream>,
     on_change: Rc<dyn Fn()>,
-) -> (GtkBox, MediaFile, Button) {
+) -> (GtkBox, MediaStream, Button) {
     build_preview_inner(state, estimate_label, media, false, on_change)
 }
 
 fn build_preview_inner(
     state: Arc<Mutex<VideoEditState>>,
     estimate_label: Label,
-    media: Option<MediaFile>,
+    media: Option<MediaStream>,
     show_player_bar: bool,
     on_change: Rc<dyn Fn()>,
-) -> (GtkBox, MediaFile, Button) {
+) -> (GtkBox, MediaStream, Button) {
     let (path, has_video) = {
         let state = state.lock().unwrap();
         (
@@ -72,7 +72,8 @@ fn build_preview_inner(
     workspace.set_halign(Align::Fill);
     workspace.set_valign(Align::Fill);
 
-    let media = media.unwrap_or_else(|| MediaFile::for_filename(path));
+    let media =
+        media.unwrap_or_else(|| super::frame_stream::open_preview_stream(Some(path.as_path())));
     media.set_loop(false);
 
     let picture = Picture::for_paintable(&media);
@@ -341,7 +342,7 @@ fn build_preview_inner(
         let last_wallpaper = Rc::new(RefCell::new(String::new()));
         let last_gradient = Rc::new(RefCell::new(String::new()));
         let last_margins = Rc::new(RefCell::new((i32::MIN, 0, 0, 0)));
-        let mask_clock = RefCell::new(MaskClockAnchor::default());
+        let mask_state = state.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
             let playing = media_tick.is_playing();
             // The stream presents a frame every 1/60 s while the transport
@@ -401,14 +402,7 @@ fn build_preview_inner(
             // Mask rects follow the frame the picture shows, not the transport
             // tick's playhead sample. Paused and scrubbing frames keep the
             // playhead path (`None`).
-            let displayed_source_t = mask_lookup_time(
-                playing,
-                seeking,
-                media_timestamp_us,
-                playhead,
-                &mut mask_clock.borrow_mut(),
-                Instant::now(),
-            );
+            let displayed_source_t = mask_lookup_time(playing, seeking, media_timestamp_us);
             preview_playing_tick.set(playing);
             if !redact_armed || playing {
                 redact_drag_start_tick.take();
@@ -478,7 +472,7 @@ fn build_preview_inner(
                 &last_zoom_css,
                 clock_now,
                 playhead,
-                playing.then_some(displayed_source_t),
+                displayed_source_t,
                 placing,
             );
             apply_preview_background(
@@ -495,6 +489,25 @@ fn build_preview_inner(
             camera_cursor.queue_draw();
             redaction_layer_tick.queue_draw();
             glib::ControlFlow::Continue
+        });
+        media.connect_notify_local(Some("timestamp"), {
+            let state = mask_state;
+            let redaction_layer = redaction_layer.clone();
+            let media = media.clone();
+            move |_, _| {
+                if !media.is_playing() || media.is_seeking() {
+                    return;
+                }
+                let timestamp_us = media.timestamp();
+                if timestamp_us < 0 {
+                    return;
+                }
+                refresh_redaction_frame(
+                    &state,
+                    &redaction_layer,
+                    timestamp_us as f64 / 1_000_000.0,
+                );
+            }
         });
     }
 
@@ -1352,39 +1365,12 @@ fn apply_preview_view(
     if clip_w < 2.0 || clip_h < 2.0 {
         return;
     }
-    let (view, src_w, src_h, samples, ripple, redaction_rects, look, revealed_at) = {
+    let (view, src_w, src_h, samples, ripple, redaction_frame) = {
         let state = state.lock().unwrap();
         let views = preview_blur_views(&state, timeline_t, source_t, placing);
         let view = views[0];
-        // The stream clock only replaces the playhead while it still lands
-        // inside the segment the playhead is playing; a settling seek can
-        // leave the timestamp in the segment it is leaving.
-        let mask_source_t = displayed_source_t
-            .filter(|t| {
-                state
-                    .active_redaction_segment()
-                    .is_some_and(|(start, end)| *t >= start - 1e-6 && *t <= end + 1e-6)
-            })
-            .unwrap_or(source_t);
-        let mask_time = redaction_mask_time(&state, mask_source_t);
-        let redaction_rects: Vec<RedactionRect> = if state.video_hidden || reveal_is_pending(&state)
-        {
-            Vec::new()
-        } else {
-            mask_time
-                .map(|mask_time| {
-                    state
-                        .redactions
-                        .iter()
-                        .filter(|mask| {
-                            !kind_replaced_by_scan(state.redact.scan_targets, mask.kind)
-                        })
-                        .filter_map(|mask| mask.rect_at(mask_time))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let ripple = if redaction_rects.is_empty() {
+        let redaction_frame = build_redaction_frame(&state, view, source_t, displayed_source_t);
+        let ripple = if redaction_frame.is_none() {
             preview_ripple_frame(&state, view, source_t)
         } else {
             None
@@ -1395,24 +1381,11 @@ fn apply_preview_view(
             state.metadata.height.max(1) as f64,
             views.into_iter().skip(1).collect::<Vec<_>>(),
             ripple,
-            redaction_rects,
-            state.redaction_look,
-            state.redact.revealed_at,
+            redaction_frame,
         )
     };
     squircle.set_ripple_frame(ripple);
-    redaction_layer.set_frame(if redaction_rects.is_empty() {
-        None
-    } else {
-        Some(PreviewRedactionFrame {
-            rects: redaction_rects,
-            look,
-            view,
-            src_w,
-            src_h,
-            revealed_at,
-        })
-    });
+    redaction_layer.set_frame(redaction_frame);
     let (tx, ty, sx, sy) = zoom_camera_transform(view, src_w, src_h, clip_w, clip_h);
     let relative_samples: Vec<_> = samples
         .into_iter()
@@ -1442,6 +1415,94 @@ fn apply_preview_view(
         provider.load_from_data(&video_css);
         last_css.replace(video_css);
     }
+}
+
+/// The masks for one frame, in the same camera space as the picture.
+///
+/// `displayed_source_t` is the stream's own frame timestamp while the preview
+/// plays; `None` means the playhead is the visible frame (paused or
+/// scrubbing). The stream time only replaces the playhead while it still lands
+/// inside the segment the playhead is playing — a settling seek can leave the
+/// timestamp in the segment it is leaving.
+fn build_redaction_frame(
+    state: &VideoEditState,
+    view: (f64, f64, f64, f64),
+    source_t: f64,
+    displayed_source_t: Option<f64>,
+) -> Option<PreviewRedactionFrame> {
+    let stream_t = displayed_source_t.filter(|t| {
+        state
+            .active_redaction_segment()
+            .is_some_and(|(start, end)| *t >= start - 1e-6 && *t <= end + 1e-6)
+    });
+    let mask_source_t = stream_t.unwrap_or(source_t);
+    let mask_time = redaction_mask_time(state, mask_source_t);
+    // Masks are frame-grid spans, but the stream's timestamp is quantized to
+    // whole microseconds, so a frame can sit up to 1 µs before its span
+    // boundary. Nudge the lookup by that microsecond: a smaller amount would
+    // still land in the frame before it, and a broader step (a quarter frame)
+    // could step past the arbitrary end of a hand-drawn span. At an exact
+    // boundary `rect_at` deliberately covers the spans on both sides; the
+    // nudge also moves off that boundary so the span starting there wins.
+    let lookup_time = match (stream_t, mask_time) {
+        (Some(_), Some(time)) if time >= mask_source_t => Some(time + 1e-6),
+        (_, time) => time,
+    };
+    let rects: Vec<RedactionRect> = if state.video_hidden || reveal_is_pending(state) {
+        Vec::new()
+    } else {
+        lookup_time
+            .map(|time| {
+                state
+                    .redactions
+                    .iter()
+                    .filter(|mask| !kind_replaced_by_scan(state.redact.scan_targets, mask.kind))
+                    .filter_map(|mask| mask.rect_at(time))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if rects.is_empty() {
+        return None;
+    }
+    Some(PreviewRedactionFrame {
+        rects,
+        look: state.redaction_look,
+        view,
+        src_w: state.metadata.width.max(1) as f64,
+        src_h: state.metadata.height.max(1) as f64,
+        revealed_at: state.redact.revealed_at,
+    })
+}
+
+/// Redraw the redaction layer for the frame the stream just presented.
+///
+/// The stream updates its timestamp, invalidates the picture, and notifies in
+/// one main-loop step, so the mask is set before GTK draws that frame: the
+/// picture and its mask reach the screen together instead of the mask trailing
+/// scrolling content by the stream's report interval.
+fn refresh_redaction_frame(
+    state: &Arc<Mutex<VideoEditState>>,
+    layer: &RedactionLayer,
+    displayed_source_t: f64,
+) {
+    let frame = {
+        let state = state.lock().unwrap();
+        let views = preview_blur_views(
+            &state,
+            state.playhead_seconds,
+            state.source_playhead(),
+            false,
+        );
+        build_redaction_frame(
+            &state,
+            views[0],
+            state.source_playhead(),
+            Some(displayed_source_t),
+        )
+    };
+    layer.set_frame(frame);
+    layer.queue_draw();
 }
 
 fn preview_ripple_frame(
@@ -1618,85 +1679,18 @@ fn reveal_is_pending(state: &VideoEditState) -> bool {
         .is_some_and(|revealed| Instant::now() < revealed)
 }
 
-/// The media clock's last reported timestamp and when it arrived.
+/// The stream frame's source time, when it is the frame on screen.
 ///
-/// The stream reports a new timestamp ten times a second while the picture
-/// presents a frame every 1/60 s, so the tick advances the clock itself
-/// between reports. Otherwise masks freeze for about six frames and then jump,
-/// which leaves scrolling text misplaced by up to 120 px in a fast scroll.
-struct MaskClockAnchor {
-    anchor: Option<(f64, Instant)>,
-    last_output: f64,
-}
-
-impl Default for MaskClockAnchor {
-    fn default() -> Self {
-        Self {
-            anchor: None,
-            last_output: f64::NEG_INFINITY,
-        }
+/// The transport advances the playhead 20 times a second, but this stream
+/// updates its timestamp for every presented frame. During playback that
+/// timestamp is the frame on screen, so masks follow scrolling content exactly
+/// instead of trailing it. Paused frames, a settling seek, and a stream that
+/// has not reported a timestamp keep the playhead (`None`).
+fn mask_lookup_time(playing: bool, seeking: bool, media_timestamp_us: i64) -> Option<f64> {
+    if !playing || seeking || media_timestamp_us < 0 {
+        return None;
     }
-}
-
-impl MaskClockAnchor {
-    fn clear(&mut self) {
-        self.anchor = None;
-        self.last_output = f64::NEG_INFINITY;
-    }
-
-    fn advance(&mut self, media_t: f64, now: Instant) -> f64 {
-        let elapsed = match self.anchor {
-            Some((anchor_ts, at)) if anchor_ts == media_t => (now - at).as_secs_f64(),
-            _ => {
-                self.anchor = Some((media_t, now));
-                0.0
-            }
-        };
-        let out = extrapolated_media_time(media_t, elapsed, self.last_output);
-        self.last_output = out;
-        out
-    }
-}
-
-/// How far past its last report the mask clock may run, so a stalled stream
-/// never runs ahead indefinitely.
-const MASK_CLOCK_MAX_LEAD_SECONDS: f64 = 0.15;
-
-/// One presented frame at 60 Hz. A smaller step back is clock jitter, a larger
-/// one is a seek or a loop.
-const MASK_CLOCK_FRAME_SECONDS: f64 = 1.0 / 60.0;
-
-fn extrapolated_media_time(anchor_ts_s: f64, elapsed_s: f64, last_output_s: f64) -> f64 {
-    let target = anchor_ts_s + elapsed_s.clamp(0.0, MASK_CLOCK_MAX_LEAD_SECONDS);
-    if last_output_s - target > MASK_CLOCK_FRAME_SECONDS {
-        target
-    } else {
-        target.max(last_output_s)
-    }
-}
-
-/// The source time a redaction mask should be looked up at.
-///
-/// The transport advances the playhead 20 times a second, but the media stream
-/// presents a frame every 1/60 s. During playback the stream's own timestamp is
-/// the frame on screen, advanced between its ten-per-second reports so masks
-/// follow scrolling content instead of trailing it. Paused frames, a settling
-/// seek, and a stream that has not reported a timestamp keep the playhead.
-fn mask_lookup_time(
-    playing: bool,
-    seeking: bool,
-    media_timestamp_us: i64,
-    playhead_source_t: f64,
-    anchor: &mut MaskClockAnchor,
-    now: Instant,
-) -> f64 {
-    let Some(media_t) =
-        usable_media_timestamp_seconds(media_timestamp_us, seeking).filter(|_| playing)
-    else {
-        anchor.clear();
-        return playhead_source_t;
-    };
-    anchor.advance(media_t, now)
+    Some(media_timestamp_us as f64 / 1_000_000.0)
 }
 
 fn redaction_mask_time(state: &VideoEditState, source_t: f64) -> Option<f64> {
@@ -2799,45 +2793,12 @@ mod tests {
     #[test]
     fn mask_lookup_follows_the_media_clock_only_for_a_live_frame() {
         use super::*;
-        let now = Instant::now();
-        let mut anchor = MaskClockAnchor::default();
         // During playback the stream clock is the frame on screen.
-        assert_eq!(
-            mask_lookup_time(true, false, 1_500_000, 1.2, &mut anchor, now),
-            1.5
-        );
+        assert_eq!(mask_lookup_time(true, false, 1_500_000), Some(1.5));
         // Paused and while a seek settles, the playhead is the visible frame.
-        assert_eq!(
-            mask_lookup_time(false, false, 1_500_000, 1.2, &mut anchor, now),
-            1.2
-        );
-        assert_eq!(
-            mask_lookup_time(true, true, 1_500_000, 1.2, &mut anchor, now),
-            1.2
-        );
+        assert_eq!(mask_lookup_time(false, false, 1_500_000), None);
+        assert_eq!(mask_lookup_time(true, true, 1_500_000), None);
         // A stream with no frame yet reports a negative timestamp.
-        assert_eq!(
-            mask_lookup_time(true, false, -1, 1.2, &mut anchor, now),
-            1.2
-        );
-    }
-
-    #[test]
-    fn mask_clock_extrapolates_between_stream_reports() {
-        use super::*;
-        let anchor = 10.0;
-        // A fresh report shows its own frame.
-        assert_eq!(
-            extrapolated_media_time(anchor, 0.0, f64::NEG_INFINITY),
-            anchor
-        );
-        // Between reports the clock advances with real time.
-        assert_eq!(extrapolated_media_time(anchor, 0.05, anchor), 10.05);
-        // A stalled stream runs no further than the lead cap.
-        assert_eq!(extrapolated_media_time(anchor, 1.0, 10.1), 10.15);
-        // A step back inside one frame holds the clock so it never stutters.
-        assert_eq!(extrapolated_media_time(anchor, 0.0, 10.01), 10.01);
-        // A jump further back is a seek or a loop, so the new anchor wins.
-        assert_eq!(extrapolated_media_time(anchor, 0.0, 10.5), anchor);
+        assert_eq!(mask_lookup_time(true, false, -1), None);
     }
 }

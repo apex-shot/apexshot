@@ -2,7 +2,7 @@ use crate::recording::editor::redaction::RedactionGroup;
 
 pub fn toggle_playback(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -51,7 +51,7 @@ pub fn toggle_playback(
 }
 
 pub fn pause_playback(
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -95,7 +95,7 @@ fn drive_sound(state: &Arc<Mutex<VideoEditState>>, sound: &Rc<SoundSync>, playin
 /// Mute the video stream, which carries no sound of its own while the sound
 /// player runs: the composition's sound has every clip's mute, the music and
 /// the clicks in it, none of which the video stream knows about.
-fn set_video_muted(media_file: &MediaFile, sound: &Rc<SoundSync>, muted: bool) {
+fn set_video_muted(media_file: &MediaStream, sound: &Rc<SoundSync>, muted: bool) {
     if sound.available() {
         media_file.set_muted(true);
         return;
@@ -115,7 +115,7 @@ pub fn set_play_icon(button: &Button, icon_name: &str) {
 
 pub fn nudge_playhead(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     delta: f64,
     redraw: &Rc<dyn Fn()>,
 ) {
@@ -134,7 +134,7 @@ pub fn nudge_playhead(
 
 pub fn tick_playback(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -312,7 +312,7 @@ pub fn tick_playback(
 
 fn stop_playback_at_end(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -344,7 +344,7 @@ fn stop_playback_at_end(
 
 fn seek_to_reconciled_playhead(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
 ) {
     let source = {
         let mut guard = state.lock().unwrap();
@@ -397,7 +397,7 @@ pub fn bind_board_hover(
 pub fn bind_playhead_drag(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     redraw: Rc<dyn Fn()>,
 ) {
     let drag = GestureDrag::new();
@@ -439,7 +439,7 @@ pub fn bind_playhead_drag(
 pub fn bind_video_clip(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     hover: Rc<Cell<Option<usize>>>,
     set_band_hover: Rc<dyn Fn(bool)>,
     dragging: Rc<Cell<Option<usize>>>,
@@ -695,7 +695,7 @@ pub fn bind_video_clip(
 pub fn bind_zoom_track(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     hover: Rc<Cell<Option<usize>>>,
     hover_time: Rc<Cell<Option<f64>>>,
     set_band_hover: Rc<dyn Fn(bool)>,
@@ -1044,7 +1044,7 @@ fn redaction_scan_running(state: &VideoEditState) -> bool {
 pub fn bind_redaction_lane(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     pause: Rc<dyn Fn()>,
     redraw: Rc<dyn Fn()>,
     lanes: LaneControls,

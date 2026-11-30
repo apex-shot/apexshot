@@ -11,6 +11,7 @@ mod export_flow;
 mod export_options;
 #[allow(dead_code)]
 mod footer;
+mod frame_stream;
 #[allow(dead_code)]
 mod inspector;
 #[allow(dead_code)]
@@ -38,7 +39,7 @@ use super::ui_support::install_recording_editor_css;
 use gtk4::{
     gdk, gio, glib, prelude::*, Align, Application, ApplicationWindow, Box as GtkBox, Button,
     DropTarget, EventControllerKey, FileChooserAction, FileChooserNative, FileFilter, GestureClick,
-    Label, MediaFile, Orientation, Overlay, Popover, ResponseType, Widget,
+    Label, MediaStream, Orientation, Overlay, Popover, ResponseType, Widget,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -215,8 +216,10 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let state = state.unwrap_or_else(|| Arc::new(Mutex::new(placeholder_edit_state())));
     let filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(Vec::new()));
     let media = Rc::new(RefCell::new(match &initial_video {
-        InitialVideo::AsyncLoad(path) => Some(MediaFile::for_filename(path)),
-        InitialVideo::None => Some(MediaFile::new()),
+        InitialVideo::AsyncLoad(path) => {
+            Some(frame_stream::open_preview_stream(Some(path.as_path())))
+        }
+        InitialVideo::None => Some(frame_stream::open_preview_stream(None)),
     }));
     // The composition's own sound, played beside the muted video stream.
     let sound = Rc::new(sound_player::SoundSync::new());
@@ -683,7 +686,7 @@ fn wire_close_persist(
 fn load_preview_video(
     path: PathBuf,
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     filmstrip: &Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     window: &ApplicationWindow,
     ping: &Rc<dyn Fn()>,
@@ -712,7 +715,7 @@ fn load_preview_video(
     spawn_filmstrip_job(metadata, filmstrip.clone(), state.clone(), ping.clone());
     let has_mouse_data = state.lock().unwrap().supports_auto_zoom();
     if let Some(player) = media.borrow().as_ref() {
-        player.set_file(Some(&gio::File::for_path(&path)));
+        frame_stream::set_stream_path(player, Some(path.as_path()));
     }
     ping();
     if !has_mouse_data {
@@ -803,7 +806,7 @@ impl OpenVideoChooser {
 fn show_open_preview_video(
     window: &ApplicationWindow,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     ping: Rc<dyn Fn()>,
     open_video_chooser: OpenVideoChooser,

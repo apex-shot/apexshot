@@ -195,7 +195,7 @@ pub fn zoom_clip_at(state: &VideoEditState, width: f64, x: f64) -> Option<usize>
 
 pub fn seek_to_x(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     width: f64,
     x: f64,
 ) {

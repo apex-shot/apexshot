@@ -5,7 +5,7 @@ const LANE_GAP: f64 = 8.0;
 
 pub fn build_timeline_card(
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     sound: Rc<SoundSync>,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     on_change: Rc<dyn Fn()>,

@@ -1,8 +1,8 @@
 use crate::recording::editor::model::VideoEditState;
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, AspectFrame, Box as GtkBox, Button, DrawingArea,
-    EventControllerMotion, GestureClick, GestureDrag, Image, Label, MediaFile, Orientation,
-    Overlay, Picture, Window,
+    EventControllerMotion, GestureClick, GestureDrag, Image, Label, Orientation, Overlay, Picture,
+    Window,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -107,7 +107,7 @@ pub(super) fn show_crop(
     // Selection rect in source pixels.
     let selection: Rc<RefCell<(f64, f64, f64, f64)>> = Rc::new(RefCell::new(initial));
 
-    let media = MediaFile::for_filename(path);
+    let media = super::frame_stream::open_preview_stream(Some(path.as_path()));
     media.set_muted(true);
     media.set_loop(true);
     let picture = Picture::for_paintable(&media);
