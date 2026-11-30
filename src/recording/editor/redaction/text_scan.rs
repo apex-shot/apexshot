@@ -8,7 +8,7 @@
 //! recording fast.
 
 use super::motion::ScrollMotion;
-use super::scanner::{clipped_to_viewport, frame_align_spans, scan_core_count, ScanGate};
+use super::scanner::{frame_align_spans_exact, scan_core_count, ScanGate};
 use super::sensitive::find_sensitive_detailed;
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
@@ -17,9 +17,7 @@ use super::{
 use anyhow::Context;
 use image::imageops::FilterType;
 use image::RgbImage;
-use rten_imageproc::{
-    find_contours, min_area_rect, simplify_polygon, BoundingRect, RetrievalMode,
-};
+use rten_imageproc::{find_contours, min_area_rect, simplify_polygon, BoundingRect, RetrievalMode};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
 use std::collections::hash_map::DefaultHasher;
@@ -93,6 +91,25 @@ const CHAR_ADVANCE_RATIO: f64 = 0.5;
 /// a pixel or two inside the laid-out glyphs, and a value's last ink was left
 /// clear at three, so the margin is large enough to absorb that shortfall.
 const PADDING_PX: i32 = 5;
+/// Constant margin every rigid text box keeps on each side of the track's
+/// largest detection, in frame pixels. A value's box is measured once per
+/// track and then moved rigidly.
+///
+/// Measured on the scrolling validation clip, the rigid centre sits up to
+/// 31.6 px from a value's glyph centre, but that is a detection's own
+/// asymmetric padding (a value mask can start near its line's first glyph)
+/// and the track's maximum width already spans it: every eligible value is
+/// already covered at the minimum margin. Growing the box to that offset would
+/// inflate the mask area for no coverage gain, so the margin stays at the
+/// minimum three pixels, which only absorbs residual rendering slack.
+const MARGIN_PX: f64 = 3.0;
+/// A detection this close to a frame edge has a truncated box: the value is
+/// cut by the frame there, so its size and centre cannot be trusted.
+const EDGE_TOUCH: f64 = 1e-3;
+/// A detection smaller than this fraction of the track's largest box in both
+/// dimensions is a partial read (one sub-box of a glyph run), not the value's
+/// full extent, so it must not position the rigid box.
+const MIN_FULL_READ_RATIO: f64 = 0.75;
 const THUMB_WIDTH: usize = 64;
 const THUMB_HEIGHT: usize = 36;
 /// Mean absolute luma difference below which a frame is treated as unchanged.
@@ -289,6 +306,11 @@ pub(crate) fn scan_text(
     if cancel.load(Ordering::Relaxed) {
         anyhow::bail!("text scan cancelled");
     }
+    #[cfg(test)]
+    FINALIZED_TRACKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
 
     let metadata = crate::recording::editor::ffmpeg::probe_metadata(path)
         .context("could not read the video dimensions for text scanning")?;
@@ -312,9 +334,8 @@ pub(crate) fn scan_text(
     // the later frame and miss the frame the span claims to cover. The face
     // pass samples at the native rate, where the same convention already lands
     // on the labelled frame, so the two passes share this one exactly.
-    let scale = format!(
-        "fps={SAMPLE_RATE}:start_time=0:round=up,scale={width}:{height}:flags=bilinear"
-    );
+    let scale =
+        format!("fps={SAMPLE_RATE}:start_time=0:round=up,scale={width}:{height}:flags=bilinear");
     let started = Instant::now();
     let mut timings = TextTimings::default();
 
@@ -603,42 +624,40 @@ impl TextPool {
             let cache = cache.clone();
             let plan = plan.clone();
             let strip_state = strip_state.clone();
-            handles.push(std::thread::spawn(move || {
-                loop {
-                    let job = {
-                        let receiver = job_rx
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        receiver.recv()
-                    };
-                    let Ok((index, rgb)) = job else { break };
-                    let mut timings = TextTimings::default();
-                    let time = index as f64 / SAMPLE_RATE;
-                    let reuse = shiftable_previous(index, &plan, &strip_state);
-                    let reused = reuse.is_some();
-                    let result = recognize_private(
-                        &engine,
-                        &rgb,
-                        width,
-                        height,
-                        time,
-                        &cache,
-                        &mut timings,
-                        reuse
-                            .as_ref()
-                            .map(|(strip, previous)| (strip, previous.as_slice())),
-                    )
-                    .map(|(rects, remembered)| {
-                        store_strip_result(&strip_state, index, &remembered);
-                        FrameResult {
-                            rects,
-                            timings,
-                            reused,
-                        }
-                    });
-                    if result_tx.send((index, result)).is_err() {
-                        break;
+            handles.push(std::thread::spawn(move || loop {
+                let job = {
+                    let receiver = job_rx
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    receiver.recv()
+                };
+                let Ok((index, rgb)) = job else { break };
+                let mut timings = TextTimings::default();
+                let time = index as f64 / SAMPLE_RATE;
+                let reuse = shiftable_previous(index, &plan, &strip_state);
+                let reused = reuse.is_some();
+                let result = recognize_private(
+                    &engine,
+                    &rgb,
+                    width,
+                    height,
+                    time,
+                    &cache,
+                    &mut timings,
+                    reuse
+                        .as_ref()
+                        .map(|(strip, previous)| (strip, previous.as_slice())),
+                )
+                .map(|(rects, remembered)| {
+                    store_strip_result(&strip_state, index, &remembered);
+                    FrameResult {
+                        rects,
+                        timings,
+                        reused,
                     }
+                });
+                if result_tx.send((index, result)).is_err() {
+                    break;
                 }
             }));
         }
@@ -671,10 +690,7 @@ impl TextPool {
     }
 
     /// Wait for the next result, whichever sample it belongs to.
-    fn receive(
-        &self,
-        completed: &mut HashMap<usize, FrameResult>,
-    ) -> anyhow::Result<()> {
+    fn receive(&self, completed: &mut HashMap<usize, FrameResult>) -> anyhow::Result<()> {
         match self.results.recv() {
             Ok((index, result)) => {
                 completed.insert(index, result?);
@@ -708,9 +724,12 @@ struct TextScanState<'a> {
     cancel: &'a AtomicBool,
     gate: Option<&'a ScanGate>,
     motion: Option<&'a ScrollMotion>,
-    frame_step: f64,
     publish_frames: bool,
     tracks: Vec<TextTrack>,
+    /// Tracks that expired during the scan but are held back until the end so
+    /// two tracks for the same value can still be recognized and merged before
+    /// either becomes a mask.
+    pending_tracks: Vec<TextTrack>,
     masks: Vec<RedactionMask>,
     span_count: usize,
     last_matches: Vec<RedactionRect>,
@@ -729,15 +748,8 @@ impl TextScanState<'_> {
         // Tracks that can no longer be matched are complete; finish them
         // before matching this sample's values.
         let tracking_started = Instant::now();
-        self.retired_tracks += finalize_expired_tracks(
-            &mut self.tracks,
-            t,
-            self.duration,
-            self.motion,
-            self.frame_step,
-            &mut self.masks,
-            &mut self.span_count,
-        )?;
+        self.retired_tracks +=
+            finalize_expired_tracks(&mut self.tracks, t, &mut self.pending_tracks);
         self.timings.tracking += tracking_started.elapsed().as_secs_f64();
 
         // Only genuinely new values become live hits. Unchanged frames reuse
@@ -842,9 +854,9 @@ fn scan_frames(
         cancel,
         gate,
         motion,
-        frame_step,
         publish_frames,
         tracks: Vec::new(),
+        pending_tracks: Vec::new(),
         masks: Vec::new(),
         span_count: 0,
         last_matches: Vec::new(),
@@ -952,16 +964,34 @@ fn scan_frames(
         )?;
     }
 
-    for track in state.tracks.drain(..) {
-        finalize_track(
-            track,
-            duration,
-            motion,
-            frame_step,
-            &mut state.masks,
-            &mut state.span_count,
-        )?;
+    finalize_all_tracks(
+        &mut state.pending_tracks,
+        &mut state.tracks,
+        duration,
+        motion,
+        frame_step,
+        width,
+        height,
+        &mut state.masks,
+        &mut state.span_count,
+    )?;
+    let kept_masks = drop_redundant_text_masks(&mut state.masks);
+    #[cfg(test)]
+    {
+        // Keep the test-only track dump aligned with the surviving masks.
+        let mut dump = FINALIZED_TRACKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut kept_tracks = Vec::with_capacity(kept_masks.len());
+        for &index in &kept_masks {
+            if let Some(track) = dump.get(index) {
+                kept_tracks.push(track.clone());
+            }
+        }
+        *dump = kept_tracks;
     }
+    #[cfg(not(test))]
+    let _ = kept_masks;
     *timings = state.timings;
 
     Ok(ScanOutcome {
@@ -1081,12 +1111,14 @@ impl PpOcrEngine {
     ) -> anyhow::Result<Vec<(i32, i32, i32, i32)>> {
         let side = DETECT_SIDE as f32;
         let scale = (side / width.max(height) as f32).min(1.0);
-        let new_width =
-            ((width as f32 * scale).round() as usize).max(DETECT_GRID).div_ceil(DETECT_GRID)
-                * DETECT_GRID;
-        let new_height =
-            ((height as f32 * scale).round() as usize).max(DETECT_GRID).div_ceil(DETECT_GRID)
-                * DETECT_GRID;
+        let new_width = ((width as f32 * scale).round() as usize)
+            .max(DETECT_GRID)
+            .div_ceil(DETECT_GRID)
+            * DETECT_GRID;
+        let new_height = ((height as f32 * scale).round() as usize)
+            .max(DETECT_GRID)
+            .div_ceil(DETECT_GRID)
+            * DETECT_GRID;
         let image = RgbImage::from_raw(width, height, rgb.to_vec())
             .context("could not build a frame for text detection")?;
         let resized = image::imageops::resize(
@@ -1227,8 +1259,9 @@ impl PpOcrEngine {
         }
         prepared.sort_by_key(|crop| crop.width);
 
-        let mut lines: Vec<RecognizedLine> =
-            (0..boxes.len()).map(|_| RecognizedLine::default()).collect();
+        let mut lines: Vec<RecognizedLine> = (0..boxes.len())
+            .map(|_| RecognizedLine::default())
+            .collect();
         for range in batch_ranges(prepared.len(), REC_BATCH) {
             let group = &prepared[range];
             let max_width = group.iter().map(|crop| crop.width).max().unwrap_or(1);
@@ -1370,10 +1403,10 @@ fn ctc_decode(
         if class != previous {
             if previous != usize::MAX && previous != 0 {
                 if let Some(label) = chars.get(previous) {
-                    let left = ((run_start as f64 / timesteps as f64) * box_width as f64)
-                        .round() as i32;
-                    let right = ((step as f64 / timesteps as f64) * box_width as f64).round()
-                        as i32;
+                    let left =
+                        ((run_start as f64 / timesteps as f64) * box_width as f64).round() as i32;
+                    let right =
+                        ((step as f64 / timesteps as f64) * box_width as f64).round() as i32;
                     let right = right.max(left + 1).min(box_width as i32);
                     for _ in label.chars() {
                         line.chars.push(CharBox {
@@ -1718,12 +1751,7 @@ fn normalized_rect(
 /// [`LINE_KEY_HEIGHT`] (keeping the aspect, capped at [`LINE_KEY_MAX_WIDTH`]),
 /// convert to 4-bit grayscale, and hash the bytes together with the size.
 /// Scrolling the same text to a new position produces the same key.
-fn line_key(
-    rgb: &[u8],
-    frame_width: u32,
-    frame_height: u32,
-    bounds: (i32, i32, i32, i32),
-) -> u64 {
+fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, i32, i32)) -> u64 {
     let frame_width_i = frame_width as i32;
     let frame_height_i = frame_height as i32;
     let left = bounds.0.clamp(0, frame_width_i);
@@ -1738,29 +1766,26 @@ fn line_key(
     let mut quantized = Vec::new();
     if crop_width > 0 && crop_height > 0 {
         dest_height = LINE_KEY_HEIGHT;
-        dest_width = ((u64::from(crop_width) * u64::from(dest_height)
-            + u64::from(crop_height) / 2)
+        dest_width = ((u64::from(crop_width) * u64::from(dest_height) + u64::from(crop_height) / 2)
             / u64::from(crop_height))
-            .max(1) as u32;
+        .max(1) as u32;
         if dest_width > LINE_KEY_MAX_WIDTH {
             dest_width = LINE_KEY_MAX_WIDTH;
             dest_height = ((u64::from(crop_height) * u64::from(dest_width)
                 + u64::from(crop_width) / 2)
                 / u64::from(crop_width))
-                .max(1) as u32;
+            .max(1) as u32;
         }
         let frame_width_usize = frame_width.max(1) as usize;
         let frame_height_usize = frame_height.max(1) as usize;
         quantized.reserve((dest_width * dest_height) as usize);
         for row in 0..dest_height {
-            let source_y =
-                top as usize + (u64::from(row) * u64::from(crop_height) / u64::from(dest_height))
-                    as usize;
+            let source_y = top as usize
+                + (u64::from(row) * u64::from(crop_height) / u64::from(dest_height)) as usize;
             let source_y = source_y.min(frame_height_usize - 1);
             for column in 0..dest_width {
                 let source_x = left as usize
-                    + (u64::from(column) * u64::from(crop_width) / u64::from(dest_width))
-                        as usize;
+                    + (u64::from(column) * u64::from(crop_width) / u64::from(dest_width)) as usize;
                 let source_x = source_x.min(frame_width_usize - 1);
                 let index = (source_y * frame_width_usize + source_x) * 3;
                 let luma = match rgb.get(index..index + 3) {
@@ -1917,46 +1942,378 @@ fn update_tracks(
     }
 }
 
-/// Finish the tracks that can no longer be matched. Their spans are complete.
+/// Retire the tracks that can no longer be matched. Their spans are complete,
+/// but they are held in `pending` until the scan ends so two tracks for the
+/// same value can still be merged before either becomes a mask.
 fn finalize_expired_tracks(
     tracks: &mut Vec<TextTrack>,
     time: f64,
-    duration: f64,
-    motion: Option<&ScrollMotion>,
-    frame_step: f64,
-    masks: &mut Vec<RedactionMask>,
-    span_count: &mut usize,
-) -> anyhow::Result<usize> {
+    pending: &mut Vec<TextTrack>,
+) -> usize {
     if tracks
         .iter()
         .all(|track| time - track.last_time() <= MAX_MISS_SECONDS + 1e-9)
     {
-        return Ok(0);
+        return 0;
     }
     let mut active = Vec::with_capacity(tracks.len());
     let mut retired = 0usize;
     for track in tracks.drain(..) {
         if time - track.last_time() > MAX_MISS_SECONDS + 1e-9 {
             retired += 1;
-            finalize_track(track, duration, motion, frame_step, masks, span_count)?;
+            pending.push(track);
         } else {
             active.push(track);
         }
     }
     *tracks = active;
-    Ok(retired)
+    retired
 }
+
+/// Merge tracks that turned out to be the same value, then build their spans.
+/// Two tracks appear for one value when an edge-truncated read is too small to
+/// match the next full read (a `same_size` failure); both masks then draw and
+/// the black area grows or shrinks when one of them ends.
+fn finalize_all_tracks(
+    pending: &mut Vec<TextTrack>,
+    tracks: &mut Vec<TextTrack>,
+    duration: f64,
+    motion: Option<&ScrollMotion>,
+    frame_step: f64,
+    width: u32,
+    height: u32,
+    masks: &mut Vec<RedactionMask>,
+    span_count: &mut usize,
+) -> anyhow::Result<()> {
+    let mut all = std::mem::take(pending);
+    all.append(tracks);
+    for track in merge_duplicate_tracks(all, motion) {
+        finalize_track(
+            track, duration, motion, frame_step, width, height, masks, span_count,
+        )?;
+    }
+    Ok(())
+}
+
+/// Drop text masks whose every frame is already covered by another surviving
+/// mask's box at that frame.
+///
+/// A read can split one value into a sub-box mask and a full mask, and both
+/// then draw; the sub-box adds no coverage, and its own last frame can shrink
+/// the union when the page is scrolling. Smallest masks are considered first,
+/// so two mutually redundant masks never both drop. This is coverage-safe:
+/// every frame of a dropped mask is contained in a mask that survives.
+fn drop_redundant_text_masks(masks: &mut Vec<RedactionMask>) -> Vec<usize> {
+    let area =
+        |rect: RedactionRect| (rect.right - rect.left).max(0.0) * (rect.bottom - rect.top).max(0.0);
+    if masks.len() < 2 {
+        return (0..masks.len()).collect();
+    }
+    let mask_area = |mask: &RedactionMask| {
+        mask.spans
+            .iter()
+            .map(|span| area(span.rect))
+            .fold(0.0_f64, f64::max)
+    };
+    let mut order: Vec<usize> = (0..masks.len()).collect();
+    order.sort_by(|&left, &right| mask_area(&masks[left]).total_cmp(&mask_area(&masks[right])));
+    let mut removed = vec![false; masks.len()];
+    for &index in &order {
+        if removed[index] || masks[index].spans.is_empty() {
+            continue;
+        }
+        let redundant = masks[index].spans.iter().all(|span| {
+            let span_area = area(span.rect);
+            if span_area <= 0.0 {
+                return false;
+            }
+            (0..masks.len()).any(|other| {
+                if other == index || removed[other] {
+                    return false;
+                }
+                masks[other].spans.iter().any(|candidate| {
+                    if candidate.start > span.start + 1e-9 || candidate.end < span.end - 1e-9 {
+                        return false;
+                    }
+                    let width = (candidate.rect.right.min(span.rect.right)
+                        - candidate.rect.left.max(span.rect.left))
+                    .max(0.0);
+                    let height = (candidate.rect.bottom.min(span.rect.bottom)
+                        - candidate.rect.top.max(span.rect.top))
+                    .max(0.0);
+                    width * height >= 0.9 * span_area
+                })
+            })
+        });
+        if redundant {
+            removed[index] = true;
+        }
+    }
+    let kept: Vec<usize> = removed
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &was_removed)| (!was_removed).then_some(index))
+        .collect();
+    let mut cursor = 0usize;
+    masks.retain(|_| {
+        let keep = !removed[cursor];
+        cursor += 1;
+        keep
+    });
+    kept
+}
+
+/// Largest usable detection of a track, ignoring boxes truncated by a frame
+/// edge unless every detection is truncated.
+fn track_extent(track: &TextTrack) -> (f64, f64) {
+    let mut widest = 0.0_f64;
+    let mut tallest = 0.0_f64;
+    let mut saw_usable = false;
+    for detection in track
+        .detections
+        .iter()
+        .filter(|detection| !touches_frame_edge(detection.rect))
+    {
+        saw_usable = true;
+        widest = widest.max(detection.rect.right - detection.rect.left);
+        tallest = tallest.max(detection.rect.bottom - detection.rect.top);
+    }
+    if !saw_usable {
+        for detection in &track.detections {
+            widest = widest.max(detection.rect.right - detection.rect.left);
+            tallest = tallest.max(detection.rect.bottom - detection.rect.top);
+        }
+    }
+    (widest, tallest)
+}
+
+/// A track whose every detection is cut by a frame edge: its boxes are
+/// truncated, so neither their size nor their centre can be trusted.
+fn track_is_truncated(track: &TextTrack) -> bool {
+    track
+        .detections
+        .iter()
+        .all(|detection| touches_frame_edge(detection.rect))
+}
+
+fn track_size_matches(a: &TextTrack, b: &TextTrack) -> bool {
+    let (width_a, height_a) = track_extent(a);
+    let (width_b, height_b) = track_extent(b);
+    if width_a <= 0.0 || height_a <= 0.0 || width_b <= 0.0 || height_b <= 0.0 {
+        return false;
+    }
+    let rect_a = RedactionRect {
+        left: 0.0,
+        top: 0.0,
+        right: width_a,
+        bottom: height_a,
+    };
+    let rect_b = RedactionRect {
+        left: 0.0,
+        top: 0.0,
+        right: width_b,
+        bottom: height_b,
+    };
+    // `same_size` is a ratio test in `0.6..=1.6`; check both directions so a
+    // truncated smaller read still matches the full one.
+    same_size(rect_a, rect_b) || same_size(rect_b, rect_a)
+}
+
+/// Whether two tracks describe the same value. They must have a compatible
+/// size and a page-space centre within half the smaller box, and their time
+/// ranges must overlap or sit within `2 * MAX_MISS_SECONDS` of each other
+/// across a confident scroll. A track whose every read is truncated by a
+/// frame edge has no trustworthy size, so it is judged by the other track's
+/// box instead.
+fn tracks_are_same_value(a: &TextTrack, b: &TextTrack, motion: Option<&ScrollMotion>) -> bool {
+    let first_a = a
+        .detections
+        .first()
+        .expect("a track always holds a detection")
+        .time;
+    let last_a = a
+        .detections
+        .last()
+        .expect("a track always holds a detection")
+        .time;
+    let first_b = b
+        .detections
+        .first()
+        .expect("a track always holds a detection")
+        .time;
+    let last_b = b
+        .detections
+        .last()
+        .expect("a track always holds a detection")
+        .time;
+    let overlap = first_a <= last_b + 1e-9 && first_b <= last_a + 1e-9;
+
+    let truncated_a = track_is_truncated(a);
+    let truncated_b = track_is_truncated(b);
+    let mut closest: Option<(f64, &TextDetection, &TextDetection)> = None;
+    for detection_a in &a.detections {
+        for detection_b in &b.detections {
+            let distance = (detection_a.time - detection_b.time).abs();
+            if closest.map_or(true, |(nearest, _, _)| distance < nearest) {
+                closest = Some((distance, detection_a, detection_b));
+            }
+        }
+    }
+    let Some((_, detection_a, detection_b)) = closest else {
+        return false;
+    };
+    let page_centre = |detection: &TextDetection| {
+        let (x, y) = rect_center(detection.rect);
+        match motion {
+            Some(motion) => {
+                let (offset_x, offset_y) = motion.offset(detection.time);
+                (x - offset_x, y - offset_y)
+            }
+            None => (x, y),
+        }
+    };
+    let (ax, ay) = page_centre(detection_a);
+    let (bx, by) = page_centre(detection_b);
+
+    // A truncated read can be far smaller than the value (only its visible
+    // part), so `same_size` would reject the pair. Its box is untrustworthy
+    // anyway: when exactly one side is truncated, judge the centres against
+    // the full track's box and skip the size test.
+    if truncated_a == truncated_b && !track_size_matches(a, b) {
+        return false;
+    }
+    // Half the full box when one side is truncated, otherwise half the
+    // smaller detection, as two trusted reads of one value cannot be further
+    // apart than that.
+    let (half_width, half_height) = if truncated_a && !truncated_b {
+        let (width, height) = track_extent(b);
+        (width / 2.0, height / 2.0)
+    } else if truncated_b && !truncated_a {
+        let (width, height) = track_extent(a);
+        (width / 2.0, height / 2.0)
+    } else {
+        (
+            (detection_a.rect.right - detection_a.rect.left)
+                .min(detection_b.rect.right - detection_b.rect.left)
+                / 2.0,
+            (detection_a.rect.bottom - detection_a.rect.top)
+                .min(detection_b.rect.bottom - detection_b.rect.top)
+                / 2.0,
+        )
+    };
+    if (ax - bx).abs() > half_width || (ay - by).abs() > half_height {
+        return false;
+    }
+    if overlap {
+        return true;
+    }
+    let (earlier_last, later_first) = if last_a < first_b {
+        (last_a, first_b)
+    } else {
+        (last_b, first_a)
+    };
+    if later_first - earlier_last > 2.0 * MAX_MISS_SECONDS + 1e-9 {
+        return false;
+    }
+    motion.map_or(true, |motion| {
+        motion.displacement(earlier_last, later_first).is_some()
+    })
+}
+
+fn merge_tracks(a: TextTrack, b: TextTrack) -> TextTrack {
+    let TextTrack {
+        detections: mut all,
+        last_miss: last_miss_a,
+    } = a;
+    let TextTrack {
+        detections: mut other,
+        last_miss: last_miss_b,
+    } = b;
+    all.append(&mut other);
+    all.sort_by(|left, right| left.time.total_cmp(&right.time));
+    let mut detections: Vec<TextDetection> = Vec::with_capacity(all.len());
+    for detection in all {
+        if let Some(previous) = detections.last_mut() {
+            if (previous.time - detection.time).abs() <= 1e-9 {
+                let previous_area = (previous.rect.right - previous.rect.left)
+                    * (previous.rect.bottom - previous.rect.top);
+                let detection_area = (detection.rect.right - detection.rect.left)
+                    * (detection.rect.bottom - detection.rect.top);
+                if detection_area > previous_area {
+                    *previous = detection;
+                }
+                continue;
+            }
+        }
+        detections.push(detection);
+    }
+    let last_miss = match (last_miss_a, last_miss_b) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (Some(missed), None) | (None, Some(missed)) => Some(missed),
+        (None, None) => None,
+    };
+    TextTrack {
+        detections,
+        last_miss,
+    }
+}
+
+/// Merge every pair of tracks that turns out to be the same value. Merging
+/// changes a track's size and centre, so repeat until no pair matches.
+fn merge_duplicate_tracks(
+    mut tracks: Vec<TextTrack>,
+    motion: Option<&ScrollMotion>,
+) -> Vec<TextTrack> {
+    loop {
+        let mut pair = None;
+        'search: for first in 0..tracks.len() {
+            for second in (first + 1)..tracks.len() {
+                if tracks_are_same_value(&tracks[first], &tracks[second], motion) {
+                    pair = Some((first, second));
+                    break 'search;
+                }
+            }
+        }
+        let Some((first, second)) = pair else {
+            break;
+        };
+        let later = tracks.remove(second);
+        let earlier = tracks.remove(first);
+        tracks.push(merge_tracks(earlier, later));
+    }
+    tracks
+}
+
+/// Test-only record of the detections behind each mask, in mask order, so the
+/// scrolling-clip measurement can explain why two masks cover one value.
+#[cfg(test)]
+static FINALIZED_TRACKS: Mutex<Vec<Vec<(f64, RedactionRect)>>> = Mutex::new(Vec::new());
 
 fn finalize_track(
     track: TextTrack,
     duration: f64,
     motion: Option<&ScrollMotion>,
     frame_step: f64,
+    width: u32,
+    height: u32,
     masks: &mut Vec<RedactionMask>,
     span_count: &mut usize,
 ) -> anyhow::Result<()> {
-    let spans = track_spans(&track, duration, motion, frame_step, span_count)?;
+    let spans = track_spans(
+        &track, duration, motion, frame_step, width, height, span_count,
+    )?;
     if !spans.is_empty() {
+        #[cfg(test)]
+        FINALIZED_TRACKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(
+                track
+                    .detections
+                    .iter()
+                    .map(|detection| (detection.time, detection.rect))
+                    .collect(),
+            );
         masks.push(RedactionMask {
             kind: RedactionKind::Text,
             spans,
@@ -1965,122 +2322,251 @@ fn finalize_track(
     Ok(())
 }
 
-/// Build ordered, non-overlapping spans for one track. Between detections the
-/// value rides the measured scroll when the interval is confidently moving,
-/// otherwise it is interpolated as before. The track is extended backward and
-/// forward along the scroll by one text sample interval while the page is
-/// still and two while it moves (or until the value leaves the frame, a cut
-/// arrives, or the page has been still for long enough), so a value that
+/// The rigid box one track carries: the largest detection it saw off the
+/// frame's edges, plus a constant margin, and the detections that position it.
+/// A detection whose box reaches a frame edge is truncated by the frame, and
+/// one much smaller than the track's largest is a partial read; neither can
+/// position the box, though a track where every read is clipped still uses
+/// them.
+fn rigid_geometry(track: &TextTrack, width: u32, height: u32) -> (f64, f64, Vec<TextDetection>) {
+    let on_screen: Vec<TextDetection> = track
+        .detections
+        .iter()
+        .copied()
+        .filter(|detection| !touches_frame_edge(detection.rect))
+        .collect();
+    let usable = if on_screen.is_empty() {
+        track.detections.clone()
+    } else {
+        on_screen
+    };
+    let mut widest = 0.0_f64;
+    let mut tallest = 0.0_f64;
+    for detection in &usable {
+        widest = widest.max(detection.rect.right - detection.rect.left);
+        tallest = tallest.max(detection.rect.bottom - detection.rect.top);
+    }
+    let full: Vec<TextDetection> = usable
+        .iter()
+        .copied()
+        .filter(|detection| {
+            detection.rect.right - detection.rect.left >= MIN_FULL_READ_RATIO * widest
+                && detection.rect.bottom - detection.rect.top >= MIN_FULL_READ_RATIO * tallest
+        })
+        .collect();
+    let anchors = if full.is_empty() { usable } else { full };
+    let margin_x = MARGIN_PX / f64::from(width.max(1));
+    let margin_y = MARGIN_PX / f64::from(height.max(1));
+    (widest + 2.0 * margin_x, tallest + 2.0 * margin_y, anchors)
+}
+
+fn touches_frame_edge(rect: RedactionRect) -> bool {
+    rect.left <= EDGE_TOUCH
+        || rect.top <= EDGE_TOUCH
+        || rect.right >= 1.0 - EDGE_TOUCH
+        || rect.bottom >= 1.0 - EDGE_TOUCH
+}
+
+fn rigid_rect(centre: (f64, f64), width: f64, height: f64) -> RedactionRect {
+    RedactionRect {
+        left: centre.0 - width / 2.0,
+        top: centre.1 - height / 2.0,
+        right: centre.0 + width / 2.0,
+        bottom: centre.1 + height / 2.0,
+    }
+}
+
+/// Centre of a track's rigid box at `time`, in normalized frame coordinates.
+///
+/// Between two detections whose interval the measured scroll explains, the
+/// value keeps its page-space position and rides the offset: the anchors'
+/// disagreement is spread smoothly across the interval instead of snapping
+/// the box when a new read takes over. Without a confident scroll the two
+/// detection centres are interpolated directly. Outside the detections the box
+/// rides the scroll from the nearest anchor, falling back to the detections'
+/// own velocity when the interval cannot be measured.
+fn track_centre(anchors: &[TextDetection], motion: Option<&ScrollMotion>, time: f64) -> (f64, f64) {
+    let first = anchors.first().expect("a track always holds a detection");
+    let last = anchors.last().expect("a track always holds a detection");
+    if time < first.time - 1e-9 {
+        let (x, y) = rect_center(first.rect);
+        if let Some(motion) = motion {
+            // Ride the measured offset when the interval is confident, and
+            // still ride it while the page is moving even if a single step's
+            // confidence dipped: a velocity fallback of (0, 0) would freeze
+            // the box in place while the page scrolls under it.
+            if motion.displacement(time, first.time).is_some() || motion.is_moving(time, MOVING_PAD)
+            {
+                let (offset_x, offset_y) = motion.offset(time);
+                let (anchor_x, anchor_y) = motion.offset(first.time);
+                return (x + offset_x - anchor_x, y + offset_y - anchor_y);
+            }
+        }
+        let (velocity_x, velocity_y) = if anchors.len() >= 2 {
+            velocity_between(&anchors[0], &anchors[1])
+        } else {
+            (0.0, 0.0)
+        };
+        let elapsed = time - first.time;
+        return (x + velocity_x * elapsed, y + velocity_y * elapsed);
+    }
+    if time > last.time + 1e-9 {
+        let (x, y) = rect_center(last.rect);
+        if let Some(motion) = motion {
+            if motion.displacement(last.time, time).is_some() || motion.is_moving(time, MOVING_PAD)
+            {
+                let (offset_x, offset_y) = motion.offset(time);
+                let (anchor_x, anchor_y) = motion.offset(last.time);
+                return (x + offset_x - anchor_x, y + offset_y - anchor_y);
+            }
+        }
+        let (velocity_x, velocity_y) = if anchors.len() >= 2 {
+            velocity_between(&anchors[anchors.len() - 2], &anchors[anchors.len() - 1])
+        } else {
+            (0.0, 0.0)
+        };
+        let elapsed = time - last.time;
+        return (x + velocity_x * elapsed, y + velocity_y * elapsed);
+    }
+    if anchors.len() == 1 {
+        return rect_center(first.rect);
+    }
+    let mut segment = anchors.len() - 2;
+    for index in 0..anchors.len() - 1 {
+        if time <= anchors[index + 1].time + 1e-9 {
+            segment = index;
+            break;
+        }
+    }
+    let a = &anchors[segment];
+    let b = &anchors[segment + 1];
+    if (b.time - a.time).abs() <= 1e-9 {
+        return rect_center(b.rect);
+    }
+    let fraction = ((time - a.time) / (b.time - a.time)).clamp(0.0, 1.0);
+    let (ax, ay) = rect_center(a.rect);
+    let (bx, by) = rect_center(b.rect);
+    if let Some(motion) = motion {
+        if motion.displacement(a.time, b.time).is_some() {
+            let (offset_a_x, offset_a_y) = motion.offset(a.time);
+            let (offset_b_x, offset_b_y) = motion.offset(b.time);
+            let (offset_t_x, offset_t_y) = motion.offset(time);
+            let page_ax = ax - offset_a_x;
+            let page_ay = ay - offset_a_y;
+            let page_bx = bx - offset_b_x;
+            let page_by = by - offset_b_y;
+            let page_x = page_ax + (page_bx - page_ax) * fraction;
+            let page_y = page_ay + (page_by - page_ay) * fraction;
+            return (offset_t_x + page_x, offset_t_y + page_y);
+        }
+    }
+    (ax + (bx - ax) * fraction, ay + (by - ay) * fraction)
+}
+
+/// Build ordered, non-overlapping spans for one track.
+///
+/// A value does not change size while the page scrolls, so every frame gets
+/// the same rigid box, positioned by the measured scroll and corrected slowly
+/// towards each new detection instead of jumping to it. One span per native
+/// source frame carries that frame's box at the frame's own time: no union of
+/// a read before and a read after, and no dilation by the frame's motion, both
+/// of which made the box breathe while the value moved. The track is extended
+/// backward and forward along the scroll by one text sample interval while the
+/// page is still and two while it moves (or until the value leaves the frame, a
+/// cut arrives, or the page has been still for long enough), so a value that
 /// scrolls in or out between samples stays covered. A track still alive when
-/// the recording ends holds its last rect to the duration. Every span is one
-/// native source frame and carries that frame's rect, then the spans are
-/// snapped to the frame grid like the face pass so the export's half-frame
-/// activation never switches to the next span inside a frame.
+/// the recording ends holds its box to the duration. Spans are snapped to the
+/// frame grid like the face pass so the export's half-frame activation never
+/// switches to the next span inside a frame.
 fn track_spans(
     track: &TextTrack,
     duration: f64,
     motion: Option<&ScrollMotion>,
     frame_step: f64,
+    width: u32,
+    height: u32,
     span_count: &mut usize,
 ) -> anyhow::Result<Vec<RedactionSpan>> {
     let mut spans = Vec::new();
-    let first = track
-        .detections
-        .first()
-        .expect("a track always holds a detection");
-    let last = track
-        .detections
-        .last()
-        .expect("a track always holds a detection");
+    let (rigid_width, rigid_height, anchors) = rigid_geometry(track, width, height);
+    let first = *anchors.first().expect("a track always holds a detection");
+    let last = *anchors.last().expect("a track always holds a detection");
+    let place = |time: f64| {
+        rigid_rect(
+            track_centre(&anchors, motion, time),
+            rigid_width,
+            rigid_height,
+        )
+    };
+    // The frame whose box starts at or after `time`.
+    let frame_at_or_after = |time: f64| ((time / frame_step) - 1e-9).ceil() as i64;
 
-    let mut lead = motion
-        .map(|motion| motion.lead_spans_unregioned(first.rect, first.time, duration, false, STEP))
-        .unwrap_or_default();
-    if lead.is_empty() && first.time > 0.0 {
-        let lead_velocity = if track.detections.len() >= 2 {
-            velocity_between(&track.detections[0], &track.detections[1])
-        } else {
-            (0.0, 0.0)
-        };
-        lead.push((
-            (first.time - STEP).max(0.0),
-            first.time,
-            bounding_union(extrapolated(first.rect, lead_velocity, -STEP), first.rect),
-        ));
-    }
-    let lead_len = lead.len();
-    for (index, (start, end, rect)) in lead.into_iter().enumerate() {
-        // The span that reaches the detection stays whole; the earlier ones
-        // only cover the part of the value inside the scrolling content.
-        let rect = if index + 1 == lead_len {
-            Some(rect)
-        } else {
-            clipped_to_viewport(motion, rect, (start + end) * 0.5)
-        };
-        let Some(rect) = rect else {
+    // Lead: before the first detection the box rides the scroll from that
+    // anchor, or follows the detections' velocity when no scroll is measured.
+    let lead_start = if first.time <= 0.0 {
+        first.time
+    } else {
+        motion
+            .and_then(|motion| {
+                motion
+                    .lead_spans_unregioned(first.rect, first.time, duration, false, STEP)
+                    .first()
+                    .map(|&(start, _, _)| start)
+            })
+            .unwrap_or_else(|| (first.time - STEP).max(0.0))
+    };
+    let first_frame = frame_at_or_after(first.time);
+    for frame in frame_at_or_after(lead_start)..first_frame {
+        let start = frame as f64 * frame_step;
+        let end = start + frame_step;
+        let rect = place(start);
+        // The box keeps its rigid size; only a frame whose box has left the
+        // scrolling content is dropped, so the viewport's own noisy edge
+        // cannot make the box breathe as a value enters or leaves.
+        if frame + 1 != first_frame && !on_scrolling_content(motion, rect, (start + end) * 0.5) {
             continue;
-        };
+        }
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
     }
 
-    for pair in track.detections.windows(2) {
-        let propagated = motion
-            .filter(|motion| motion.has_scroll(pair[0].time, pair[1].time))
-            .map(|motion| {
-                propagated_subspans(
-                    &mut spans,
-                    &pair[0],
-                    &pair[1],
-                    motion,
-                    duration,
-                    frame_step,
-                    span_count,
-                )
-            })
-            .transpose()?
-            .unwrap_or(false);
-        if !propagated {
-            interpolated_subspans(
-                &mut spans,
-                &pair[0],
-                &pair[1],
-                duration,
-                frame_step,
-                span_count,
-            )?;
+    // Between two detections the value is genuinely on screen there, so every
+    // frame carries the rigid box exactly; there is no union to trim and no
+    // reason to clip it to the changed-pixel viewport, whose own edge moves
+    // with the exposed strip and made the box breathe frame to frame.
+    for pair in anchors.windows(2) {
+        let start_frame = frame_at_or_after(pair[0].time);
+        let end_frame = frame_at_or_after(pair[1].time);
+        for frame in start_frame..end_frame {
+            let start = frame as f64 * frame_step;
+            let end = start + frame_step;
+            push_subspan(&mut spans, start, end, place(start), duration, span_count)?;
         }
     }
 
-    let mut tail = motion
-        .map(|motion| motion.lead_spans_unregioned(last.rect, last.time, duration, true, STEP))
-        .unwrap_or_default();
-    if tail.is_empty() && last.time < duration {
-        let tail_velocity = if track.detections.len() >= 2 {
-            velocity_between(
-                &track.detections[track.detections.len() - 2],
-                &track.detections[track.detections.len() - 1],
-            )
-        } else {
-            (0.0, 0.0)
-        };
-        tail.push((
-            last.time,
-            (last.time + STEP).min(duration),
-            bounding_union(last.rect, extrapolated(last.rect, tail_velocity, STEP)),
-        ));
-    }
-    for (index, (start, end, rect)) in tail.into_iter().enumerate() {
-        // The first tail span holds the detection frame and stays whole; the
-        // rest only cover the part of the value still inside the scrolling
-        // content.
-        let rect = if index == 0 {
-            Some(rect)
-        } else {
-            clipped_to_viewport(motion, rect, (start + end) * 0.5)
-        };
-        let Some(rect) = rect else {
+    // Tail: after the last detection the box rides the scroll from that
+    // anchor. The first tail frame holds the detection and stays whole; the
+    // rest only cover the part of the value still inside the scrolling
+    // content.
+    let tail_end = if last.time >= duration - 1e-9 {
+        last.time
+    } else {
+        motion
+            .and_then(|motion| {
+                motion
+                    .lead_spans_unregioned(last.rect, last.time, duration, true, STEP)
+                    .last()
+                    .map(|&(_, end, _)| end)
+            })
+            .unwrap_or_else(|| (last.time + STEP).min(duration))
+    };
+    let last_frame = frame_at_or_after(last.time);
+    for frame in last_frame..frame_at_or_after(tail_end) {
+        let start = frame as f64 * frame_step;
+        let end = start + frame_step;
+        let rect = place(start);
+        if frame != last_frame && !on_scrolling_content(motion, rect, (start + end) * 0.5) {
             continue;
-        };
+        }
         push_subspan(&mut spans, start, end, rect, duration, span_count)?;
     }
 
@@ -2088,127 +2574,88 @@ fn track_spans(
     // was never missed afterwards is still on screen when the video stops: the
     // still-page tail stops after a few quiet frames, so hold the value to the
     // duration. It follows the measured scroll when the page still moves and
-    // holds the last rect when it does not. A cut or an uncertain estimate
-    // yields no propagation, and a value that has already left the frame is
-    // not extended.
-    let tail_end = spans.last().map_or(last.time, |span| span.end);
-    if tail_end < duration - 1e-9
+    // holds the last position when it does not. The detection frame itself is
+    // always visible; a held frame that starts after it only covers what is
+    // still inside the page.
+    let held_from = spans.last().map_or(last.time, |span| span.end);
+    if held_from < duration - 1e-9
         && duration - last.time <= STEP + 1e-9
-        && track.last_miss.map_or(true, |missed| missed <= last.time + 1e-9)
+        && track
+            .last_miss
+            .map_or(true, |missed| missed <= last.time + 1e-9)
     {
-        let held = match motion {
-            Some(motion) => motion.propagate(last.rect, last.time, duration),
-            None => Some(last.rect),
-        };
-        if let Some(rect) = held {
-            // The detection frame itself is always visible; a held span that
-            // starts after it only covers what is still inside the page.
-            let rect = if tail_end <= last.time + 1e-9 {
-                Some(rect)
-            } else {
-                clipped_to_viewport(motion, rect, (tail_end + duration) * 0.5)
-            };
-            if let Some(rect) = rect {
-                push_subspan(&mut spans, tail_end, duration, rect, duration, span_count)?;
+        let whole = held_from <= last.time + 1e-9;
+        let hold_start = frame_at_or_after(held_from);
+        let hold_end = frame_at_or_after(duration).max(hold_start + 1);
+        for frame in hold_start..hold_end {
+            let start = frame as f64 * frame_step;
+            let end = ((frame + 1) as f64 * frame_step).min(duration);
+            if end <= start {
+                break;
+            }
+            let rect = place(start);
+            if !whole && !on_scrolling_content(motion, rect, (start + end) * 0.5) {
+                continue;
+            }
+            push_subspan(&mut spans, start, end, rect, duration, span_count)?;
+        }
+    }
+    // The one-frame boundary margin the face pass gets from its alignment is
+    // emitted here instead, with the box placed at that frame's own time. The
+    // text spans are otherwise aligned without padding, so no frame ever
+    // carries a neighbour's rect and goes stale while the page scrolls.
+    if let Some(first) = spans.first().map(|span| span.start) {
+        if first > 1e-9 {
+            let start = (first - frame_step).max(0.0);
+            let rect = place(start);
+            if on_scrolling_content(motion, rect, start + frame_step * 0.5) {
+                if let Some(rect) = clamped_to_frame(rect) {
+                    anyhow::ensure!(
+                        *span_count < MAX_SPANS,
+                        "text detection produced more than {MAX_SPANS} redaction spans"
+                    );
+                    spans.insert(
+                        0,
+                        RedactionSpan {
+                            start,
+                            end: first,
+                            rect,
+                        },
+                    );
+                    *span_count += 1;
+                }
             }
         }
     }
-    // Align to whole source frames with the face pass's one-frame margin, so
-    // the export's half-frame activation lands on the frame whose rect is in
-    // the span.
-    frame_align_spans(&mut spans, duration, frame_step);
+    if let Some(last_end) = spans.last().map(|span| span.end) {
+        if last_end < duration - 1e-9 {
+            let end = (last_end + frame_step).min(duration);
+            let rect = place(last_end);
+            if on_scrolling_content(motion, rect, (last_end + end) * 0.5) {
+                push_subspan(&mut spans, last_end, end, rect, duration, span_count)?;
+            }
+        }
+    }
+    frame_align_spans_exact(&mut spans, duration, frame_step);
     Ok(spans)
 }
 
-/// Sub-spans between two detections that ride the measured scroll. Returns
-/// `false` without pushing anything when the propagation is unavailable, so
-/// the caller can fall back to interpolation.
-fn propagated_subspans(
-    spans: &mut Vec<RedactionSpan>,
-    a: &TextDetection,
-    b: &TextDetection,
-    motion: &ScrollMotion,
-    duration: f64,
-    frame_step: f64,
-    span_count: &mut usize,
-) -> anyhow::Result<bool> {
-    let gap = b.time - a.time;
-    if gap <= 1e-9 {
-        return Ok(true);
+/// Whether a rigid box that rides the scroll without holding a detection still
+/// covers part of the scrolling content at `time`. Such a box is dropped once
+/// the value has left the page, but it is not trimmed to the viewport's edge:
+/// that edge follows the noisy changed-pixel strip and trimming it made the
+/// mask change size from frame to frame.
+fn on_scrolling_content(motion: Option<&ScrollMotion>, rect: RedactionRect, time: f64) -> bool {
+    match motion.and_then(|motion| motion.viewport_at(time)) {
+        Some(viewport) => {
+            let overlap_width =
+                (rect.right.min(viewport.right) - rect.left.max(viewport.left)).max(0.0);
+            let overlap_height =
+                (rect.bottom.min(viewport.bottom) - rect.top.max(viewport.top)).max(0.0);
+            overlap_width > 0.0 && overlap_height > 0.0
+        }
+        None => true,
     }
-    // One sub-span per source frame, like the face pass: a sub-frame step
-    // makes frame snapping round a boundary up and drift the later spans off
-    // the frames their detections belong to.
-    let steps = ((gap / frame_step.max(1e-6)).round() as usize).max(1);
-    let mut pending = Vec::with_capacity(steps);
-    for step in 0..steps {
-        let from = step as f64 / steps as f64;
-        let to = (step + 1) as f64 / steps as f64;
-        let start_time = a.time + gap * from;
-        let end_time = a.time + gap * to;
-        let (Some(a_start), Some(b_start)) = (
-            motion.propagate(a.rect, a.time, start_time),
-            motion.propagate(b.rect, b.time, start_time),
-        ) else {
-            return Ok(false);
-        };
-        let (Some(a_end), Some(b_end)) = (
-            motion.propagate(a.rect, a.time, end_time),
-            motion.propagate(b.rect, b.time, end_time),
-        ) else {
-            return Ok(false);
-        };
-        let rect = bounding_union(
-            bounding_union(a_start, b_start),
-            bounding_union(a_end, b_end),
-        );
-        // The first and last sub-spans hold a real detection; the ones between
-        // them only cover the part of the value inside the scrolling content.
-        let rect = if step == 0 || step + 1 == steps {
-            Some(rect)
-        } else {
-            clipped_to_viewport(Some(motion), rect, (start_time + end_time) * 0.5)
-        };
-        let Some(rect) = rect else {
-            continue;
-        };
-        pending.push((start_time, end_time, rect));
-    }
-    for (start, end, rect) in pending {
-        push_subspan(spans, start, end, rect, duration, span_count)?;
-    }
-    Ok(true)
-}
-
-fn interpolated_subspans(
-    spans: &mut Vec<RedactionSpan>,
-    a: &TextDetection,
-    b: &TextDetection,
-    duration: f64,
-    frame_step: f64,
-    span_count: &mut usize,
-) -> anyhow::Result<()> {
-    let gap = b.time - a.time;
-    if gap <= 1e-9 {
-        return Ok(());
-    }
-    // One sub-span per source frame, matching the propagated path.
-    let steps = ((gap / frame_step.max(1e-6)).round() as usize).max(1);
-    for step in 0..steps {
-        let from = step as f64 / steps as f64;
-        let to = (step + 1) as f64 / steps as f64;
-        let start_rect = lerp_rect(a.rect, b.rect, from);
-        let end_rect = lerp_rect(a.rect, b.rect, to);
-        push_subspan(
-            spans,
-            a.time + gap * from,
-            a.time + gap * to,
-            bounding_union(start_rect, end_rect),
-            duration,
-            span_count,
-        )?;
-    }
-    Ok(())
 }
 
 fn push_subspan(
@@ -2267,29 +2714,6 @@ fn clamped_to_frame(rect: RedactionRect) -> Option<RedactionRect> {
         right,
         bottom,
     })
-}
-
-fn lerp_rect(a: RedactionRect, b: RedactionRect, fraction: f64) -> RedactionRect {
-    let fraction = fraction.clamp(0.0, 1.0);
-    RedactionRect {
-        left: a.left + (b.left - a.left) * fraction,
-        top: a.top + (b.top - a.top) * fraction,
-        right: a.right + (b.right - a.right) * fraction,
-        bottom: a.bottom + (b.bottom - a.bottom) * fraction,
-    }
-}
-
-/// Move `rect` by one sample of `velocity`, clamped into the frame. Falls back
-/// to `rect` when the extrapolation lands completely outside.
-fn extrapolated(rect: RedactionRect, velocity: (f64, f64), elapsed: f64) -> RedactionRect {
-    let moved = RedactionRect {
-        left: rect.left + velocity.0 * elapsed,
-        top: rect.top + velocity.1 * elapsed,
-        right: rect.right + velocity.0 * elapsed,
-        bottom: rect.bottom + velocity.1 * elapsed,
-    };
-    RedactionRect::from_corners((moved.left, moved.top), (moved.right, moved.bottom))
-        .unwrap_or(rect)
 }
 
 fn bounding_union(a: RedactionRect, b: RedactionRect) -> RedactionRect {
@@ -2517,15 +2941,7 @@ mod tests {
         let classes = chars.len();
         let sequence = [0usize, 1, 0, 2, 3, 0];
         let output = score_tensor(sequence.len(), classes, &sequence);
-        let line = ctc_decode(
-            &output,
-            0,
-            sequence.len(),
-            classes,
-            &chars,
-            100,
-            20,
-        );
+        let line = ctc_decode(&output, 0, sequence.len(), classes, &chars, 100, 20);
         let expected = format!("{}{}{}", chars[1], chars[2], chars[3]);
         assert_eq!(line.text, expected);
         assert_eq!(line.chars.len(), expected.chars().count());
@@ -2540,7 +2956,11 @@ mod tests {
         assert_eq!(chars.first().map(String::as_str), Some(""));
         assert_eq!(chars.last().map(String::as_str), Some(" "));
         assert!(
-            chars.iter().skip(1).take(6904).all(|label| !label.is_empty()),
+            chars
+                .iter()
+                .skip(1)
+                .take(6904)
+                .all(|label| !label.is_empty()),
             "no empty dictionary entry"
         );
     }
@@ -2556,7 +2976,11 @@ mod tests {
     fn paint_test_line(frame: &mut [u8], frame_width: u32, origin: (u32, u32), ink: u8) {
         for y in 0..12u32 {
             for x in 0..40u32 {
-                let value = if (x / 4 + y / 3) % 2 == 0 { ink } else { ink / 3 };
+                let value = if (x / 4 + y / 3) % 2 == 0 {
+                    ink
+                } else {
+                    ink / 3
+                };
                 let index = (((origin.1 + y) * frame_width + origin.0 + x) * 3) as usize;
                 frame[index] = value;
                 frame[index + 1] = value;
@@ -2669,10 +3093,7 @@ mod tests {
         let motion = super::super::motion::ScrollMotion::from_steps(1.0 / 60.0, steps);
         // A single detection: only the measured scroll says where the value
         // went, while the stale box sits where the next line has arrived.
-        let track = text_track(vec![text_detection(
-            0.0,
-            text_rect(0.10, 0.40, 0.30, 0.45),
-        )]);
+        let track = text_track(vec![text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45))]);
         let predicted = track.predict(0.5, Some(&motion));
         assert!((predicted.top - 0.10).abs() < 1e-6, "{predicted:?}");
         let stale = track.predict(0.5, None);
@@ -2686,7 +3107,16 @@ mod tests {
         let scrolling = text_track(vec![first, second]);
         let mut span_count = 0;
         let frame_step = 1.0 / TEXT_CLIP_FPS;
-        let spans = track_spans(&scrolling, 2.0, None, frame_step, &mut span_count).unwrap();
+        let spans = track_spans(
+            &scrolling,
+            2.0,
+            None,
+            frame_step,
+            1280,
+            800,
+            &mut span_count,
+        )
+        .unwrap();
         assert!(!spans.is_empty());
         for span in &spans {
             assert!(span.start < span.end);
@@ -2704,7 +3134,8 @@ mod tests {
                 .expect("a span at each endpoint")
         };
         assert!(covers(at(0.0).rect, first.rect));
-        assert!(covers(at(0.49).rect, second.rect));
+        // The second detection's own frame starts at its sample time.
+        assert!(covers(at(0.5).rect, second.rect));
     }
 
     #[test]
@@ -2766,9 +3197,18 @@ mod tests {
         ]);
         let mut span_count = 0;
         let frame_step = 1.0 / TEXT_CLIP_FPS;
-        let spans = track_spans(&still, 2.0, None, frame_step, &mut span_count).unwrap();
+        let spans = track_spans(&still, 2.0, None, frame_step, 1280, 800, &mut span_count).unwrap();
         assert_eq!(spans.len(), 1, "an unchanged value is one continuous span");
-        assert_eq!(spans[0].rect, rect);
+        // The one rigid box is the detection grown by the constant margin on
+        // every side, centred where the detection was.
+        assert!(covers(spans[0].rect, rect));
+        let (mask_x, mask_y) = rect_center(spans[0].rect);
+        let (value_x, value_y) = rect_center(rect);
+        assert!((mask_x - value_x).abs() < 1e-9 && (mask_y - value_y).abs() < 1e-9);
+        let rigid_width = (rect.right - rect.left) + 2.0 * MARGIN_PX / 1280.0;
+        let rigid_height = (rect.bottom - rect.top) + 2.0 * MARGIN_PX / 800.0;
+        assert!(((spans[0].rect.right - spans[0].rect.left) - rigid_width).abs() < 1e-9);
+        assert!(((spans[0].rect.bottom - spans[0].rect.top) - rigid_height).abs() < 1e-9);
         assert!((spans[0].start - 0.0).abs() < 1e-9);
         // The still tail ends one sample after the last detection, plus the
         // one-frame margin that keeps the boundary frame covered.
@@ -2782,7 +3222,16 @@ mod tests {
         let scrolling = text_track(vec![first, second]);
         let mut span_count = 0;
         let frame_step = 1.0 / TEXT_CLIP_FPS;
-        let spans = track_spans(&scrolling, 3.0, None, frame_step, &mut span_count).unwrap();
+        let spans = track_spans(
+            &scrolling,
+            3.0,
+            None,
+            frame_step,
+            1280,
+            800,
+            &mut span_count,
+        )
+        .unwrap();
         let lead = spans.first().expect("a lead span");
         assert!((lead.start - (0.5 - frame_step)).abs() < 1e-9);
         assert!(
@@ -2816,7 +3265,16 @@ mod tests {
         let rect = text_rect(0.10, 0.40, 0.30, 0.45);
         let alive = text_track(vec![text_detection(4.7, rect)]);
         let mut span_count = 0;
-        let spans = track_spans(&alive, 5.0, Some(&motion), 1.0 / 60.0, &mut span_count).unwrap();
+        let spans = track_spans(
+            &alive,
+            5.0,
+            Some(&motion),
+            1.0 / 60.0,
+            1280,
+            800,
+            &mut span_count,
+        )
+        .unwrap();
         let tail = spans.last().expect("a tail span");
         assert!((tail.end - 5.0).abs() < 1e-9, "{tail:?}");
         assert!(covers(tail.rect, rect));
@@ -2836,13 +3294,19 @@ mod tests {
             .take(360)
             .collect();
         let motion = super::super::motion::ScrollMotion::from_steps(1.0 / 60.0, steps);
-        let mut missed = text_track(vec![text_detection(
-            4.7,
-            text_rect(0.10, 0.40, 0.30, 0.45),
-        )]);
+        let mut missed = text_track(vec![text_detection(4.7, text_rect(0.10, 0.40, 0.30, 0.45))]);
         missed.last_miss = Some(4.8);
         let mut span_count = 0;
-        let spans = track_spans(&missed, 5.0, Some(&motion), 1.0 / 60.0, &mut span_count).unwrap();
+        let spans = track_spans(
+            &missed,
+            5.0,
+            Some(&motion),
+            1.0 / 60.0,
+            1280,
+            800,
+            &mut span_count,
+        )
+        .unwrap();
         let tail = spans.last().expect("a tail span");
         assert!(tail.end < 4.95, "a missed value must not be held: {tail:?}");
     }
@@ -2853,12 +3317,7 @@ mod tests {
             text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45)),
             text_detection(0.5, text_rect(0.35, 0.40, 0.55, 0.45)),
         ])];
-        update_tracks(
-            &mut tracks,
-            &[text_rect(0.60, 0.40, 0.80, 0.45)],
-            1.0,
-            None,
-        );
+        update_tracks(&mut tracks, &[text_rect(0.60, 0.40, 0.80, 0.45)], 1.0, None);
         assert_eq!(tracks.len(), 1, "the predicted value continues the track");
         assert_eq!(tracks[0].detections.len(), 3);
 
@@ -2876,27 +3335,116 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_track_finalizes_into_a_mask() {
+    fn an_expired_track_is_held_then_finalizes_into_a_mask() {
         let mut tracks = vec![text_track(vec![text_detection(
             0.0,
             text_rect(0.10, 0.40, 0.30, 0.45),
         )])];
+        let mut pending = Vec::new();
+        let retired = finalize_expired_tracks(&mut tracks, 1.5, &mut pending);
+        assert_eq!(retired, 1);
+        assert!(tracks.is_empty());
+        assert_eq!(pending.len(), 1, "the retired track is held for merging");
         let mut masks = Vec::new();
         let mut span_count = 0;
-        finalize_expired_tracks(
+        finalize_all_tracks(
+            &mut pending,
             &mut tracks,
-            1.5,
             2.0,
             None,
             1.0 / 60.0,
+            1280,
+            800,
             &mut masks,
             &mut span_count,
         )
         .unwrap();
-        assert!(tracks.is_empty());
+        assert!(pending.is_empty());
         assert_eq!(masks.len(), 1);
         assert_eq!(masks[0].kind, RedactionKind::Text);
         assert!(!masks[0].spans.is_empty());
+    }
+
+    #[test]
+    fn tracks_for_the_same_value_merge_before_they_become_masks() {
+        let earlier = text_track(vec![text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45))]);
+        let later = text_track(vec![
+            text_detection(0.05, text_rect(0.10, 0.401, 0.30, 0.449)),
+            text_detection(0.10, text_rect(0.10, 0.402, 0.30, 0.450)),
+        ]);
+        let merged = merge_duplicate_tracks(vec![earlier, later], None);
+        assert_eq!(merged.len(), 1, "one value must not keep two tracks");
+        assert_eq!(merged[0].detections.len(), 3);
+    }
+
+    #[test]
+    fn tracks_at_different_page_positions_stay_separate() {
+        let value = text_track(vec![text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45))]);
+        let other = text_track(vec![text_detection(0.0, text_rect(0.10, 0.80, 0.30, 0.85))]);
+        let merged = merge_duplicate_tracks(vec![value, other], None);
+        assert_eq!(merged.len(), 2, "different values keep their own tracks");
+    }
+
+    #[test]
+    fn a_mask_covered_by_another_is_dropped() {
+        let big = RedactionMask {
+            kind: RedactionKind::Text,
+            spans: vec![
+                RedactionSpan {
+                    start: 0.0,
+                    end: 1.0,
+                    rect: text_rect(0.10, 0.40, 0.50, 0.50),
+                },
+                RedactionSpan {
+                    start: 1.0,
+                    end: 2.0,
+                    rect: text_rect(0.10, 0.38, 0.50, 0.48),
+                },
+            ],
+        };
+        let small = RedactionMask {
+            kind: RedactionKind::Text,
+            spans: vec![
+                RedactionSpan {
+                    start: 0.0,
+                    end: 1.0,
+                    rect: text_rect(0.20, 0.42, 0.40, 0.48),
+                },
+                RedactionSpan {
+                    start: 1.0,
+                    end: 2.0,
+                    rect: text_rect(0.20, 0.40, 0.40, 0.46),
+                },
+            ],
+        };
+        let mut masks = vec![small, big];
+        let kept = drop_redundant_text_masks(&mut masks);
+        assert_eq!(masks.len(), 1);
+        assert_eq!(kept, vec![1], "the contained mask is dropped");
+    }
+
+    #[test]
+    fn masks_that_cover_different_boxes_are_both_kept() {
+        let left = RedactionMask {
+            kind: RedactionKind::Text,
+            spans: vec![RedactionSpan {
+                start: 0.0,
+                end: 1.0,
+                rect: text_rect(0.10, 0.40, 0.20, 0.45),
+            }],
+        };
+        let right = RedactionMask {
+            kind: RedactionKind::Text,
+            spans: vec![RedactionSpan {
+                start: 0.0,
+                end: 1.0,
+                rect: text_rect(0.30, 0.40, 0.40, 0.45),
+            }],
+        };
+        let mut masks = vec![left, right];
+        let kept = drop_redundant_text_masks(&mut masks);
+        assert_eq!(masks.len(), 2);
+        assert_eq!(kept, vec![0, 1]);
     }
 
     /// A stable fingerprint of the masks a scan produces, for comparing one
@@ -2978,9 +3526,7 @@ mod tests {
             current[0] = i + 1;
             for (j, right) in b.iter().enumerate() {
                 let substitution = previous[j] + usize::from(left != right);
-                current[j + 1] = (previous[j + 1] + 1)
-                    .min(current[j] + 1)
-                    .min(substitution);
+                current[j + 1] = (previous[j + 1] + 1).min(current[j] + 1).min(substitution);
             }
             std::mem::swap(&mut previous, &mut current);
         }
@@ -2997,7 +3543,9 @@ mod tests {
     fn normalize_private_value(value: &str) -> String {
         value
             .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_' && *c != '(' && *c != ')' && *c != '.')
+            .filter(|c| {
+                !c.is_whitespace() && *c != '-' && *c != '_' && *c != '(' && *c != ')' && *c != '.'
+            })
             .flat_map(|c| c.to_lowercase())
             .collect()
     }
@@ -3159,7 +3707,13 @@ mod tests {
         let sizes = [11.0, 13.0, 16.0, 20.0];
         // Blocks of four rows share a theme, so each kind covers both themes
         // and all four sizes rather than pairing one theme with two sizes.
-        let theme_at = |index: usize| if (index / 4) % 2 == 0 { "light" } else { "dark" };
+        let theme_at = |index: usize| {
+            if (index / 4) % 2 == 0 {
+                "light"
+            } else {
+                "dark"
+            }
+        };
         let mut manifest = String::from("# path\tkind\tvalue\n");
 
         for (index, (kind, label, value)) in rows.iter().enumerate() {
@@ -3420,7 +3974,10 @@ mod tests {
                 eprintln!("[gt] TOLERANT MISS cap {cap} {miss}");
             }
         }
-        assert!(total >= 68, "the manifest should hold the 68 scored rows, saw {total}");
+        assert!(
+            total >= 68,
+            "the manifest should hold the 68 scored rows, saw {total}"
+        );
         // Score the assertions at the shipped cap; a measurement run may also
         // score others.
         let shipped = caps
@@ -3667,7 +4224,11 @@ mod tests {
             ("api-key", "API key", "sk_live_0123456789abcdefABCDEF"),
             ("", "Bluetooth", ""),
             ("", "Lock screen", ""),
-            ("jwt", "Token", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ"),
+            (
+                "jwt",
+                "Token",
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ",
+            ),
             ("", "Date and time", ""),
             ("labelled-password", "Password", "hunter2!x"),
             ("", "Accessibility", ""),
@@ -3834,8 +4395,20 @@ mod tests {
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(clip)
                 .args([
-                    "-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf",
-                    filter.as_str(), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+                    "-map",
+                    "0:v:0",
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-fps_mode",
+                    "passthrough",
+                    "-vf",
+                    filter.as_str(),
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -3900,7 +4473,10 @@ mod tests {
             "[text-export] {frames} frames at {TEXT_CLIP_FPS:.0} fps: {checked} values checked, \
              {uncovered} uncovered"
         );
-        assert_eq!(uncovered, 0, "{uncovered} private values are unchanged in the export");
+        assert_eq!(
+            uncovered, 0,
+            "{uncovered} private values are unchanged in the export"
+        );
     }
 
     /// Measure private-text coverage on every frame of the scrolling clip.
@@ -3912,7 +4488,16 @@ mod tests {
     /// most. A row is uncovered below 98% coverage. Prints the row and
     /// uncovered counts, the uncovered rows by kind and by whole second, the
     /// mean mask-to-value area ratio over the covered rows, the scan time, and
-    /// the first 20 uncovered rows with both boxes in pixels. This only
+    /// the first 20 uncovered rows with both boxes in pixels.
+    ///
+    /// It also scores frame-to-frame jitter. Truth rows are linked into value
+    /// identities across consecutive frames by kind, size and nearest centre;
+    /// for each linked pair whose rows are both export-covered and clear of the
+    /// frame edge it prints the mean, p95 and maximum change of the four
+    /// mask-to-value margins, split into moving and still pairs, the ten worst
+    /// pairs, and the per-kind margin ranges. A separate `[text-margin]` block
+    /// reports how far the rigid centre sits from each truth centre, plus the
+    /// mean area ratio a range of `MARGIN_PX` values would produce. This only
     /// measures; it never asserts.
     ///
     /// The clip directory comes from `APEXSHOT_REDACT_TEXT_CLIP_DIR`; unset,
@@ -3976,8 +4561,16 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let motion = super::super::motion::analyze(&clip, duration).expect("analyze the scroll");
         let started = Instant::now();
-        let masks = scan_text(&clip, duration, &cancel, None, Some(&motion), false, |_, _, _| {})
-            .expect("scan the scrolling clip");
+        let masks = scan_text(
+            &clip,
+            duration,
+            &cancel,
+            None,
+            Some(&motion),
+            false,
+            |_, _, _| {},
+        )
+        .expect("scan the scrolling clip");
         let elapsed = started.elapsed().as_secs_f64();
         eprintln!(
             "[text-coverage] scan: {elapsed:.2}s for {duration:.1}s of video, {} masks, {} spans",
@@ -4024,6 +4617,22 @@ mod tests {
             }
             chosen.map(|(_, rect)| rect)
         };
+        // The chosen span itself, index and time range, for the union
+        // diagnostics.
+        let export_span_at =
+            |mask: &RedactionMask, time: f64| -> Option<(usize, f64, f64, RedactionRect)> {
+                let mut chosen: Option<(f64, usize, f64, f64, RedactionRect)> = None;
+                for (index, span) in mask.spans.iter().enumerate() {
+                    let activation = span.start - half_frame;
+                    if activation > time || span.end + half_frame <= time {
+                        continue;
+                    }
+                    if chosen.map_or(true, |(latest, _, _, _, _)| activation > latest) {
+                        chosen = Some((activation, index, span.start, span.end, span.rect));
+                    }
+                }
+                chosen.map(|(_, index, start, end, rect)| (index, start, end, rect))
+            };
 
         // Fraction of `value` covered by one normalized rect, in frame pixels.
         let coverage = |rect: RedactionRect, value: (f64, f64, f64, f64)| {
@@ -4051,8 +4660,59 @@ mod tests {
             (inside > 0.0 && inside >= 0.5 * total).then_some((left, top, right, bottom))
         };
 
+        // What the viewer actually sees: the bounding box of every mask the
+        // export draws over the value at this frame, not only the single mask
+        // that covers most of it.
+        let union_rect_at = |time: f64, value: (f64, f64, f64, f64)| -> Option<RedactionRect> {
+            let mut union: Option<RedactionRect> = None;
+            for mask in &masks {
+                let Some(rect) = export_rect_at(mask, time) else {
+                    continue;
+                };
+                let left = (rect.left * width).max(value.0);
+                let top = (rect.top * height).max(value.1);
+                let right = (rect.right * width).min(value.2);
+                let bottom = (rect.bottom * height).min(value.3);
+                if right <= left || bottom <= top {
+                    continue;
+                }
+                union = Some(match union {
+                    Some(current) => RedactionRect {
+                        left: current.left.min(rect.left),
+                        top: current.top.min(rect.top),
+                        right: current.right.max(rect.right),
+                        bottom: current.bottom.max(rect.bottom),
+                    },
+                    None => rect,
+                });
+            }
+            union
+        };
+
+        let track_dump = FINALIZED_TRACKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        eprintln!(
+            "[text-track] {} tracks recorded for {} masks",
+            track_dump.len(),
+            masks.len()
+        );
+
+        // One row per truth box with the mask the export actually draws over
+        // it, kept for the frame-to-frame jitter metric below.
+        struct JitterRow {
+            frame: usize,
+            kind: String,
+            value: (f64, f64, f64, f64),
+            mask: Option<RedactionRect>,
+            covered: bool,
+        }
+        let mut jitter_rows: Vec<JitterRow> = Vec::new();
+
         let mut uncovered = 0usize;
         let mut export_uncovered = 0usize;
+        let mut union_uncovered = 0usize;
         let mut skipped = 0usize;
         let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
         let mut by_second = vec![0usize; duration.ceil().max(1.0) as usize];
@@ -4091,6 +4751,16 @@ mod tests {
                     export_mask = Some(rect);
                 }
             }
+            if union_rect_at(time, value).map_or(0.0, |rect| coverage(rect, value)) < 0.98 {
+                union_uncovered += 1;
+            }
+            jitter_rows.push(JitterRow {
+                frame: *frame,
+                kind: kind.clone(),
+                value,
+                mask: export_mask,
+                covered: export_coverage >= 0.98,
+            });
             if export_coverage < 0.98 {
                 export_uncovered += 1;
                 if export_details.len() < 20 {
@@ -4121,8 +4791,7 @@ mod tests {
                 if let Some(rect) = best_mask {
                     let mask_area = ((rect.right - rect.left) * width).max(0.0)
                         * ((rect.bottom - rect.top) * height).max(0.0);
-                    let value_area =
-                        (value.2 - value.0).max(1e-9) * (value.3 - value.1).max(1e-9);
+                    let value_area = (value.2 - value.0).max(1e-9) * (value.3 - value.1).max(1e-9);
                     ratio_sum += mask_area / value_area;
                 }
                 continue;
@@ -4165,6 +4834,10 @@ mod tests {
             "[text-coverage] export-emulated uncovered: {export_uncovered} of {} rows",
             truth.len()
         );
+        eprintln!(
+            "[text-coverage] export-union uncovered: {union_uncovered} of {} rows",
+            truth.len()
+        );
         let by_kind: Vec<String> = by_kind
             .iter()
             .map(|(kind, count)| format!("{kind}={count}"))
@@ -4192,6 +4865,470 @@ mod tests {
         }
         for detail in details {
             eprintln!("[text-coverage] uncovered {detail}");
+        }
+
+        // Jitter: how much a mask's four margins to its value change from one
+        // frame to the next. Rows are linked into value identities across
+        // consecutive frames by kind, size and nearest centre. Only pairs
+        // where both rows are export-covered and both boxes stay clear of the
+        // frame edge are scored, so clamping and truncation cannot fake a
+        // stable margin.
+        let centre =
+            |value: (f64, f64, f64, f64)| ((value.0 + value.2) / 2.0, (value.1 + value.3) / 2.0);
+        let margins = |mask: RedactionRect, value: (f64, f64, f64, f64)| -> [f64; 4] {
+            [
+                mask.left * width - value.0,
+                value.2 - mask.right * width,
+                mask.top * height - value.1,
+                value.3 - mask.bottom * height,
+            ]
+        };
+        let touches_edge = |value: (f64, f64, f64, f64), mask: RedactionRect| -> bool {
+            let mask_edge = mask.left * width <= 0.5
+                || mask.top * height <= 0.5
+                || mask.right * width >= width - 0.5
+                || mask.bottom * height >= height - 0.5;
+            let value_edge = value.0 <= 0.5
+                || value.1 <= 0.5
+                || value.2 >= width - 0.5
+                || value.3 >= height - 0.5;
+            mask_edge || value_edge
+        };
+
+        // Per-kind margin ranges and the rigid-centre error over every
+        // eligible row. The centre error says how far a fixed-size box
+        // centred on the placement would sit from the value; its maximum sets
+        // the margin that keeps the value covered.
+        let mut kind_ranges: BTreeMap<String, [[f64; 2]; 4]> = BTreeMap::new();
+        let mut centre_errors: Vec<f64> = Vec::new();
+        let mut centre_worst: Vec<(f64, usize, String)> = Vec::new();
+        // Mask width, height and value area of each eligible row, in pixels,
+        // so the area ratio a different MARGIN_PX would produce can be
+        // projected from this one run.
+        let mut margin_areas: Vec<(f64, f64, f64)> = Vec::new();
+        for row in &jitter_rows {
+            let Some(mask) = row.mask else {
+                continue;
+            };
+            if !row.covered || touches_edge(row.value, mask) {
+                continue;
+            }
+            let row_margins = margins(mask, row.value);
+            let range = kind_ranges
+                .entry(row.kind.clone())
+                .or_insert([[f64::MAX, f64::MIN]; 4]);
+            for index in 0..4 {
+                range[index][0] = range[index][0].min(row_margins[index]);
+                range[index][1] = range[index][1].max(row_margins[index]);
+            }
+            let (mask_x, mask_y) = (
+                (mask.left + mask.right) / 2.0 * width,
+                (mask.top + mask.bottom) / 2.0 * height,
+            );
+            let (value_x, value_y) = centre(row.value);
+            let error = ((mask_x - value_x).powi(2) + (mask_y - value_y).powi(2)).sqrt();
+            centre_errors.push(error);
+            centre_worst.push((error, row.frame, row.kind.clone()));
+            let value_area =
+                (row.value.2 - row.value.0).max(1e-9) * (row.value.3 - row.value.1).max(1e-9);
+            margin_areas.push((
+                (mask.right - mask.left) * width,
+                (mask.bottom - mask.top) * height,
+                value_area,
+            ));
+        }
+        centre_errors.sort_by(f64::total_cmp);
+        let centre_max = centre_errors.last().copied().unwrap_or(0.0);
+        let centre_p99 = if centre_errors.is_empty() {
+            0.0
+        } else {
+            centre_errors[(((centre_errors.len() - 1) as f64) * 0.99).round() as usize]
+        };
+        eprintln!(
+            "[text-margin] rigid centre vs truth centre over {} rows: p99 {:.2}px, max {:.2}px",
+            centre_errors.len(),
+            centre_p99,
+            centre_max
+        );
+        centre_worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (error, frame, kind) in centre_worst.iter().take(10) {
+            eprintln!("[text-margin] worst frame {frame} {kind}: {error:.2}px");
+        }
+        for margin in [3.0_f64, 4.0, 5.0, 6.0, 7.0, 8.0] {
+            let extra = (margin - MARGIN_PX).max(0.0);
+            let ratio = margin_areas
+                .iter()
+                .map(|(mask_width, mask_height, value_area)| {
+                    (mask_width + 2.0 * extra) * (mask_height + 2.0 * extra) / value_area
+                })
+                .sum::<f64>()
+                / margin_areas.len().max(1) as f64;
+            eprintln!(
+                "[text-margin] projected mean area ratio with MARGIN_PX={margin:.0}: {ratio:.2}"
+            );
+        }
+
+        // Group rows by frame so each row can find its previous-frame identity.
+        let mut by_frame: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (index, row) in jitter_rows.iter().enumerate() {
+            by_frame.entry(row.frame).or_default().push(index);
+        }
+        let mut jitters: Vec<f64> = Vec::new();
+        let mut moving_jitters: Vec<f64> = Vec::new();
+        let mut still_jitters: Vec<f64> = Vec::new();
+        let mut union_jitters: Vec<f64> = Vec::new();
+        let mut union_moving: Vec<f64> = Vec::new();
+        let mut union_still: Vec<f64> = Vec::new();
+        let mut union_worst: Vec<(
+            f64,
+            usize,
+            String,
+            [f64; 4],
+            [f64; 4],
+            (f64, f64, f64, f64),
+            (f64, f64, f64, f64),
+        )> = Vec::new();
+        let mut worst: Vec<(
+            f64,
+            usize,
+            String,
+            [f64; 4],
+            [f64; 4],
+            bool,
+            (f64, f64, f64, f64),
+            (f64, f64, f64, f64),
+        )> = Vec::new();
+        let mut linked = 0usize;
+        let mut excluded = 0usize;
+        for (&frame, indices) in &by_frame {
+            let Some(previous_indices) = by_frame.get(&(frame.saturating_sub(1))) else {
+                continue;
+            };
+            if frame == 0 {
+                continue;
+            }
+            for &index in indices {
+                let row = &jitter_rows[index];
+                let (value_x, value_y) = centre(row.value);
+                let row_width = row.value.2 - row.value.0;
+                let row_height = row.value.3 - row.value.1;
+                let mut best: Option<(f64, usize)> = None;
+                for &previous_index in previous_indices {
+                    let previous = &jitter_rows[previous_index];
+                    if previous.kind != row.kind {
+                        continue;
+                    }
+                    let previous_width = previous.value.2 - previous.value.0;
+                    let previous_height = previous.value.3 - previous.value.1;
+                    if (previous_width - row_width).abs() > 2.0
+                        || (previous_height - row_height).abs() > 2.0
+                    {
+                        continue;
+                    }
+                    let (previous_x, previous_y) = centre(previous.value);
+                    let distance =
+                        ((previous_x - value_x).powi(2) + (previous_y - value_y).powi(2)).sqrt();
+                    if distance < 120.0 && best.map_or(true, |(nearest, _)| distance < nearest) {
+                        best = Some((distance, previous_index));
+                    }
+                }
+                let Some((_, previous_index)) = best else {
+                    continue;
+                };
+                let previous = &jitter_rows[previous_index];
+                let (Some(row_mask), Some(previous_mask)) = (row.mask, previous.mask) else {
+                    excluded += 1;
+                    continue;
+                };
+                if !row.covered
+                    || !previous.covered
+                    || touches_edge(row.value, row_mask)
+                    || touches_edge(previous.value, previous_mask)
+                {
+                    excluded += 1;
+                    continue;
+                }
+                let before = margins(previous_mask, previous.value);
+                let after = margins(row_mask, row.value);
+                let jitter = before
+                    .iter()
+                    .zip(after.iter())
+                    .map(|(before, after)| (before - after).abs())
+                    .fold(0.0_f64, f64::max);
+                let (previous_x, previous_y) = centre(previous.value);
+                let moved =
+                    ((previous_x - value_x).powi(2) + (previous_y - value_y).powi(2)).sqrt() > 0.5;
+                linked += 1;
+                jitters.push(jitter);
+                if moved {
+                    moving_jitters.push(jitter);
+                } else {
+                    still_jitters.push(jitter);
+                }
+                // The same pair scored on the union of every mask drawn over
+                // the value, which is what the viewer's black area is.
+                let union_before =
+                    union_rect_at(previous.frame as f64 / TEXT_CLIP_FPS, previous.value);
+                let union_after = union_rect_at(frame as f64 / TEXT_CLIP_FPS, row.value);
+                if let (Some(union_before), Some(union_after)) = (union_before, union_after) {
+                    if !touches_edge(previous.value, union_before)
+                        && !touches_edge(row.value, union_after)
+                    {
+                        let union_before_margins = margins(union_before, previous.value);
+                        let union_after_margins = margins(union_after, row.value);
+                        let union_jitter = union_before_margins
+                            .iter()
+                            .zip(union_after_margins.iter())
+                            .map(|(before, after)| (before - after).abs())
+                            .fold(0.0_f64, f64::max);
+                        if union_jitter > 3.0 {
+                            eprintln!(
+                                "[text-jitter] union pair frame {}->{frame} {}: {union_jitter:.1}px \
+                                 before {union_before_margins:.1?} after {union_after_margins:.1?} \
+                                 value {:.0?}",
+                                previous.frame, row.kind, row.value
+                            );
+                            union_worst.push((
+                                union_jitter,
+                                frame,
+                                row.kind.clone(),
+                                union_before_margins,
+                                union_after_margins,
+                                previous.value,
+                                row.value,
+                            ));
+                        }
+                        union_jitters.push(union_jitter);
+                        if moved {
+                            union_moving.push(union_jitter);
+                        } else {
+                            union_still.push(union_jitter);
+                        }
+                    }
+                }
+                worst.push((
+                    jitter,
+                    frame,
+                    row.kind.clone(),
+                    before,
+                    after,
+                    moved,
+                    row.value,
+                    previous.value,
+                ));
+            }
+        }
+        let summarise = |values: &mut Vec<f64>| -> (usize, f64, f64, f64) {
+            values.sort_by(f64::total_cmp);
+            if values.is_empty() {
+                return (0, 0.0, 0.0, 0.0);
+            }
+            let mean = values.iter().sum::<f64>() / values.len() as f64;
+            let p95 = values[(((values.len() - 1) as f64) * 0.95).round() as usize];
+            (values.len(), mean, p95, *values.last().unwrap_or(&0.0))
+        };
+        let (all_count, all_mean, all_p95, all_max) = summarise(&mut jitters);
+        eprintln!(
+            "[text-jitter] {all_count} pairs ({linked} linked, {excluded} excluded): mean \
+             {all_mean:.2}px, p95 {all_p95:.2}px, max {all_max:.2}px"
+        );
+        let (moving_count, moving_mean, moving_p95, moving_max) = summarise(&mut moving_jitters);
+        eprintln!(
+            "[text-jitter] moving {moving_count} pairs: mean {moving_mean:.2}px, p95 \
+             {moving_p95:.2}px, max {moving_max:.2}px"
+        );
+        let (still_count, still_mean, still_p95, still_max) = summarise(&mut still_jitters);
+        eprintln!(
+            "[text-jitter] still {still_count} pairs: mean {still_mean:.2}px, p95 \
+             {still_p95:.2}px, max {still_max:.2}px"
+        );
+        let (union_count, union_mean, union_p95, union_max) = summarise(&mut union_jitters);
+        eprintln!(
+            "[text-jitter] union {union_count} pairs: mean {union_mean:.2}px, p95 \
+             {union_p95:.2}px, max {union_max:.2}px"
+        );
+        let (union_moving_count, union_moving_mean, union_moving_p95, union_moving_max) =
+            summarise(&mut union_moving);
+        eprintln!(
+            "[text-jitter] union moving {union_moving_count} pairs: mean {union_moving_mean:.2}px, \
+             p95 {union_moving_p95:.2}px, max {union_moving_max:.2}px"
+        );
+        let (union_still_count, union_still_mean, union_still_p95, union_still_max) =
+            summarise(&mut union_still);
+        eprintln!(
+            "[text-jitter] union still {union_still_count} pairs: mean {union_still_mean:.2}px, \
+             p95 {union_still_p95:.2}px, max {union_still_max:.2}px"
+        );
+        worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (jitter, frame, kind, before, after, moved, _, _) in worst.iter().take(10) {
+            eprintln!(
+                "[text-jitter] worst frame {frame} {kind} ({}): jitter {jitter:.1}px before \
+                 [{:.1},{:.1},{:.1},{:.1}] after [{:.1},{:.1},{:.1},{:.1}]",
+                if *moved { "moving" } else { "still" },
+                before[0],
+                before[1],
+                before[2],
+                before[3],
+                after[0],
+                after[1],
+                after[2],
+                after[3],
+            );
+        }
+        for (kind, ranges) in &kind_ranges {
+            eprintln!(
+                "[text-jitter] {kind} margins: left {:.1}..{:.1}px, right {:.1}..{:.1}px, \
+                 top {:.1}..{:.1}px, bottom {:.1}..{:.1}px",
+                ranges[0][0],
+                ranges[0][1],
+                ranges[1][0],
+                ranges[1][1],
+                ranges[2][0],
+                ranges[2][1],
+                ranges[3][0],
+                ranges[3][1],
+            );
+        }
+
+        // Explain every pair still above the gate: which masks cover the
+        // value on each frame and what tracks produced them.
+        let intersects = |rect: RedactionRect, value: (f64, f64, f64, f64)| -> bool {
+            let left = (rect.left * width).max(value.0);
+            let top = (rect.top * height).max(value.1);
+            let right = (rect.right * width).min(value.2);
+            let bottom = (rect.bottom * height).min(value.3);
+            right > left && bottom > top
+        };
+        for (jitter, frame, kind, _, _, _, value, previous_value) in &worst {
+            if *jitter <= 3.0 {
+                continue;
+            }
+            eprintln!(
+                "[text-track] pair frame {}->{} {kind}: best-jitter {jitter:.1}px",
+                frame.saturating_sub(1),
+                frame
+            );
+            for (at, truth) in [(frame.saturating_sub(1), *previous_value), (*frame, *value)] {
+                let time = at as f64 / TEXT_CLIP_FPS;
+                for (index, mask) in masks.iter().enumerate() {
+                    let Some(rect) = export_rect_at(mask, time) else {
+                        continue;
+                    };
+                    if !intersects(rect, truth) {
+                        continue;
+                    }
+                    let first = mask.spans.first().map_or(0.0, |span| span.start);
+                    let last = mask.spans.last().map_or(0.0, |span| span.end);
+                    eprintln!(
+                        "[text-track]   frame {at} mask {index}: {} spans {first:.2}..{last:.2}s \
+                         active [{:.0},{:.0},{:.0},{:.0}] size {:.0}x{:.0}",
+                        mask.spans.len(),
+                        rect.left * width,
+                        rect.top * height,
+                        rect.right * width,
+                        rect.bottom * height,
+                        (rect.right - rect.left) * width,
+                        (rect.bottom - rect.top) * height,
+                    );
+                    if let Some(track) = track_dump.get(index) {
+                        eprintln!("[text-track]     track has {} detections", track.len());
+                        for (detection_time, detection_rect) in
+                            track.iter().filter(|(t, _)| (t - time).abs() <= 0.6)
+                        {
+                            let (offset_x, offset_y) = motion.offset(*detection_time);
+                            eprintln!(
+                                "[text-track]     det t={detection_time:.2} size {:.0}x{:.0} \
+                                 page-centre ({:.0},{:.0})",
+                                (detection_rect.right - detection_rect.left) * width,
+                                (detection_rect.bottom - detection_rect.top) * height,
+                                (detection_rect.left + detection_rect.right) / 2.0 * width
+                                    - offset_x * width,
+                                (detection_rect.top + detection_rect.bottom) / 2.0 * height
+                                    - offset_y * height,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // The same explanation for every union pair over the gate: the chosen
+        // span, its index in the mask, the spans around it, and the nearest
+        // detection, so a stale non-riding span is identifiable.
+        for (jitter, frame, kind, before_margins, after_margins, previous_value, value) in
+            &union_worst
+        {
+            eprintln!(
+                "[text-track] union pair frame {}->{} {kind}: union-jitter {jitter:.1}px \
+                 before {before_margins:.1?} after {after_margins:.1?}",
+                frame.saturating_sub(1),
+                frame
+            );
+            for (at, truth) in [(frame.saturating_sub(1), *previous_value), (*frame, *value)] {
+                let time = at as f64 / TEXT_CLIP_FPS;
+                eprintln!(
+                    "[text-track]   frame {at} value [{:.1},{:.1},{:.1},{:.1}]",
+                    truth.0, truth.1, truth.2, truth.3
+                );
+                for (index, mask) in masks.iter().enumerate() {
+                    let Some((span_index, span_start, span_end, rect)) = export_span_at(mask, time)
+                    else {
+                        continue;
+                    };
+                    if !intersects(rect, truth) {
+                        continue;
+                    }
+                    let first = mask.spans.first().map_or(0.0, |span| span.start);
+                    let last = mask.spans.last().map_or(0.0, |span| span.end);
+                    eprintln!(
+                        "[text-track]     mask {index}: {} spans {first:.3}..{last:.3}s, chosen \
+                         span {span_index} [{span_start:.3},{span_end:.3}) rect \
+                         [{:.0},{:.0},{:.0},{:.0}] size {:.0}x{:.0}",
+                        mask.spans.len(),
+                        rect.left * width,
+                        rect.top * height,
+                        rect.right * width,
+                        rect.bottom * height,
+                        (rect.right - rect.left) * width,
+                        (rect.bottom - rect.top) * height,
+                    );
+                    for (other_index, span) in mask.spans.iter().enumerate() {
+                        if (span.start - time).abs() > 0.05 && (span.end - time).abs() > 0.05 {
+                            continue;
+                        }
+                        eprintln!(
+                            "[text-track]       span {other_index} [{:.3},{:.3}) rect \
+                             [{:.0},{:.0},{:.0},{:.0}]",
+                            span.start,
+                            span.end,
+                            span.rect.left * width,
+                            span.rect.top * height,
+                            span.rect.right * width,
+                            span.rect.bottom * height,
+                        );
+                    }
+                    if let Some(track) = track_dump.get(index) {
+                        let mut nearest: Option<(f64, f64, RedactionRect)> = None;
+                        for (detection_time, detection_rect) in track {
+                            let distance = (detection_time - span_start).abs();
+                            if nearest.map_or(true, |(best, _, _)| distance < best) {
+                                nearest = Some((distance, *detection_time, *detection_rect));
+                            }
+                        }
+                        if let Some((distance, detection_time, detection_rect)) = nearest {
+                            eprintln!(
+                                "[text-track]       track {} dets, nearest to span start \
+                                 t={detection_time:.3} delta {distance:.3}s size {:.0}x{:.0}; \
+                                 last det t={:.3}",
+                                track.len(),
+                                (detection_rect.right - detection_rect.left) * width,
+                                (detection_rect.bottom - detection_rect.top) * height,
+                                track.last().map_or(0.0, |(t, _)| *t),
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

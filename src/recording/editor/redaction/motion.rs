@@ -103,6 +103,13 @@ impl ScrollMotion {
         self.frame_step
     }
 
+    /// Cumulative scroll offset at `time`, normalized. The text pass turns a
+    /// value's detection centres into page-space anchors with it, so a rigid
+    /// box can ride the measured scroll between detections.
+    pub(crate) fn offset(&self, time: f64) -> (f64, f64) {
+        self.offset_at(time)
+    }
+
     /// Whether the page is scrolling within `pad` seconds of `time`. The face
     /// pass samples densely inside these ranges and sparsely outside them.
     pub(crate) fn is_moving(&self, time: f64, pad: f64) -> bool {
@@ -1138,15 +1145,17 @@ mod tests {
     fn a_text_lead_rides_the_scroll_past_an_unrelated_edge_region() {
         let mut steps = vec![MotionStep::default()];
         // A uniform fast scroll only changes the newly exposed edge strip.
-        steps.extend(std::iter::repeat(MotionStep {
-            shift: (0.0, -0.01),
-            region: Some(rect(0.0, 0.95, 1.0, 1.0)),
-            confidence: 0.9,
-            cut: false,
-            moving: true,
-            still_seconds: 0.0,
-        })
-        .take(60));
+        steps.extend(
+            std::iter::repeat(MotionStep {
+                shift: (0.0, -0.01),
+                region: Some(rect(0.0, 0.95, 1.0, 1.0)),
+                confidence: 0.9,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            })
+            .take(60),
+        );
         let motion = motion(steps);
         let value = rect(0.2, 0.6, 0.4, 0.8);
         let time = 1.0;

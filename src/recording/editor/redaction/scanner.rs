@@ -788,7 +788,14 @@ fn scan_frames(
 
     for track in tracks.drain(..) {
         let spans_started = Instant::now();
-        finalize_track(track, duration, motion, frame_step, &mut masks, &mut span_count)?;
+        finalize_track(
+            track,
+            duration,
+            motion,
+            frame_step,
+            &mut masks,
+            &mut span_count,
+        )?;
         timings.spans += spans_started.elapsed().as_secs_f64();
     }
     Ok(ScanOutcome {
@@ -858,12 +865,7 @@ impl FaceDetector {
         let frame_width = frame_width.max(1);
         let frame_height = frame_height.max(1);
         let (input_width, input_height) = model_input_dimensions(frame_width, frame_height);
-        let input = NdTensor::<f32, 4>::zeros([
-            1,
-            3,
-            input_height as usize,
-            input_width as usize,
-        ]);
+        let input = NdTensor::<f32, 4>::zeros([1, 3, input_height as usize, input_width as usize]);
         Self {
             model,
             input_id,
@@ -1475,9 +1477,7 @@ fn track_spans(
     let last_cap = span_area_cap(last.rect);
 
     let mut lead = motion
-        .map(|motion| {
-            motion.lead_spans_capped(first.rect, first.time, duration, false, first_cap)
-        })
+        .map(|motion| motion.lead_spans_capped(first.rect, first.time, duration, false, first_cap))
         .unwrap_or_default();
     if lead.is_empty() && first.time > 0.0 {
         // No scroll to ride (or a still page): keep the existing one-step lead.
@@ -1489,19 +1489,13 @@ fn track_spans(
         lead.push((
             (first.time - STEP).max(0.0),
             first.time,
-            bounding_union(
-                extrapolated(first.rect, lead_velocity, -STEP),
-                first.rect,
-            ),
+            bounding_union(extrapolated(first.rect, lead_velocity, -STEP), first.rect),
         ));
     }
     let lead_len = lead.len();
     for (index, (start, end, rect)) in lead.into_iter().enumerate() {
         let dilation = motion_dilation(motion, start, end);
-        let rect = bounding_union(
-            capped_area(dilated(rect, dilation), first_cap),
-            first.rect,
-        );
+        let rect = bounding_union(capped_area(dilated(rect, dilation), first_cap), first.rect);
         // The span that reaches the detection stays whole: a detected face is
         // visible, so its own frame's box stands. The earlier ones only cover
         // the part of the face that is inside the scrolling content.
@@ -1526,33 +1520,23 @@ fn track_spans(
         // covered between samples too. The 2x area cap below bounds it.
         let page_shift = motion_dilation(motion, pair[0].time, pair[1].time);
         let face_shift = face_frame_shift(&pair[0], &pair[1], frame_step);
-        let dilation = (page_shift.0.max(face_shift.0), page_shift.1.max(face_shift.1));
+        let dilation = (
+            page_shift.0.max(face_shift.0),
+            page_shift.1.max(face_shift.1),
+        );
         let propagated = motion
             .filter(|motion| motion.has_scroll(pair[0].time, pair[1].time))
             .map(|motion| {
                 propagated_subspans(
-                    &mut spans,
-                    &pair[0],
-                    &pair[1],
-                    motion,
-                    duration,
-                    frame_step,
-                    dilation,
-                    pair_cap,
-                    span_count,
+                    &mut spans, &pair[0], &pair[1], motion, duration, frame_step, dilation,
+                    pair_cap, span_count,
                 )
             })
             .transpose()?
             .unwrap_or(false);
         if !propagated {
             interpolated_subspans(
-                &mut spans,
-                &pair[0],
-                &pair[1],
-                duration,
-                frame_step,
-                dilation,
-                pair_cap,
+                &mut spans, &pair[0], &pair[1], duration, frame_step, dilation, pair_cap,
                 span_count,
             )?;
         }
@@ -1579,10 +1563,7 @@ fn track_spans(
     }
     for (index, (start, end, rect)) in tail.into_iter().enumerate() {
         let dilation = motion_dilation(motion, start, end);
-        let rect = bounding_union(
-            capped_area(dilated(rect, dilation), last_cap),
-            last.rect,
-        );
+        let rect = bounding_union(capped_area(dilated(rect, dilation), last_cap), last.rect);
         // The first tail span holds the detection frame and stays whole; the
         // rest only cover the part of the face still inside the scrolling
         // content, so a face that scrolls under fixed UI is not masked there.
@@ -1654,15 +1635,35 @@ fn dilated(rect: RedactionRect, shift: (f64, f64)) -> RedactionRect {
     .unwrap_or(rect)
 }
 
-/// Snap every span to whole source frames and extend the track by one extra
-/// frame at both ends. `sendcmd` compares a command time with frame
-/// timestamps, so a span that switches inside a frame can land on the wrong
-/// side of it; frame boundaries plus a one-frame margin keep every frame the
-/// detection covers masked. Shared with the text pass, whose sample times do
-/// not sit on frame boundaries. Spans that are not adjacent keep their gap: a
-/// span dropped because none of its rect lands on scrolling content must stay
-/// uncovered, or it would be drawn over the fixed UI it was dropped for.
+/// Snap every span to whole source frames. `sendcmd` compares a command time
+/// with frame timestamps, so a span that switches inside a frame can land on
+/// the wrong side of it; spans are floored to frame boundaries so that cannot
+/// happen. Spans that are not adjacent keep their gap: a span dropped because
+/// none of its rect lands on scrolling content must stay uncovered, or it
+/// would be drawn over the fixed UI it was dropped for.
+///
+/// This variant also extends the track by one extra frame at both ends,
+/// copying its neighbour's rect, for the face pass whose spans carry one
+/// detection's rect over an interval. [`frame_align_spans_exact`] does not: the
+/// text pass emits those frames itself with the rigid box placed at their own
+/// time.
 pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64) {
+    frame_align(spans, duration, frame_step, true);
+}
+
+/// Align to frame boundaries without adding the end frames. The text pass
+/// already emits those frames with the rigid box placed at their own time, so
+/// copying a neighbour's rect here would draw a stale box while the page
+/// scrolls.
+pub(super) fn frame_align_spans_exact(
+    spans: &mut Vec<RedactionSpan>,
+    duration: f64,
+    frame_step: f64,
+) {
+    frame_align(spans, duration, frame_step, false);
+}
+
+fn frame_align(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64, pad_ends: bool) {
     if spans.is_empty() || !(frame_step > 0.0) || !frame_step.is_finite() {
         return;
     }
@@ -1676,11 +1677,13 @@ pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, f
             break;
         }
         let start = frame_floor(span.start);
-        // The first span reaches one frame back, and a span after a gap starts
-        // on its own frame; adjacent spans continue at the previous end.
+        // The first span reaches one frame back unless the caller already
+        // emitted that frame, and a span after a gap starts on its own frame;
+        // adjacent spans continue at the previous end.
         let start = match previous_end {
             Some(end) => start.max(end),
-            None => (start - frame_step).max(0.0),
+            None if pad_ends => (start - frame_step).max(0.0),
+            None => start,
         };
         if start >= duration {
             break;
@@ -1696,8 +1699,10 @@ pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, f
         });
         previous_end = Some(end);
     }
-    if let Some(last) = aligned.last_mut() {
-        last.end = (last.end + frame_step).min(duration);
+    if pad_ends {
+        if let Some(last) = aligned.last_mut() {
+            last.end = (last.end + frame_step).min(duration);
+        }
     }
     *spans = aligned;
 }
@@ -2087,11 +2092,7 @@ mod tests {
         rows: usize,
         columns: usize,
         cells: &[(usize, usize, f32, f32, [f32; 4])],
-    ) -> (
-        NdTensor<f32, 3>,
-        NdTensor<f32, 3>,
-        NdTensor<f32, 3>,
-    ) {
+    ) -> (NdTensor<f32, 3>, NdTensor<f32, 3>, NdTensor<f32, 3>) {
         let n = rows * columns;
         let mut cls = NdTensor::<f32, 3>::zeros([1, n, 1]);
         let mut obj = NdTensor::<f32, 3>::zeros([1, n, 1]);
@@ -2117,18 +2118,8 @@ mod tests {
             &[(2, 3, 0.9, 0.9, [0.5, 0.5, 0.1f32.ln(), 0.2f32.ln()])],
         );
         let mut candidates = Vec::new();
-        collect_yunet_candidates(
-            &cls,
-            &obj,
-            &bbox,
-            8,
-            rows,
-            columns,
-            40,
-            32,
-            &mut candidates,
-        )
-        .unwrap();
+        collect_yunet_candidates(&cls, &obj, &bbox, 8, rows, columns, 40, 32, &mut candidates)
+            .unwrap();
         assert_eq!(candidates.len(), 1);
         let detection = candidates[0];
         assert!((f64::from(detection.score) - 0.9).abs() < 1e-6);
@@ -2174,9 +2165,8 @@ mod tests {
         let obj = NdTensor::<f32, 3>::zeros([1, 3, 1]);
         let bbox = NdTensor::<f32, 3>::zeros([1, 3, 4]);
         let mut candidates = Vec::new();
-        let error =
-            collect_yunet_candidates(&cls, &obj, &bbox, 8, 2, 2, 32, 32, &mut candidates)
-                .unwrap_err();
+        let error = collect_yunet_candidates(&cls, &obj, &bbox, 8, 2, 2, 32, 32, &mut candidates)
+            .unwrap_err();
         assert!(error.to_string().contains("class shape"));
         let cls = NdTensor::<f32, 3>::zeros([1, 4, 1]);
         let obj = NdTensor::<f32, 3>::zeros([1, 4, 1]);
@@ -2241,8 +2231,7 @@ mod tests {
         let second = detection(0.2, rect(0.50, 0.40, 0.70, 0.60), 0.9);
         let face_track = track(vec![first, second]);
         let mut span_count = 0;
-        let spans =
-            track_spans(&face_track, 1.0, None, 1.0 / 30.0, &mut span_count).unwrap();
+        let spans = track_spans(&face_track, 1.0, None, 1.0 / 30.0, &mut span_count).unwrap();
         assert!(!spans.is_empty());
         for span in &spans {
             assert!(span.start < span.end);
@@ -2598,8 +2587,8 @@ mod tests {
         assert!(probed.is_empty(), "the fallback must not keep bad spans");
 
         let mut span_count = 0;
-        let spans = track_spans(&face_track, 1.0, Some(&scroll), 1.0 / 60.0, &mut span_count)
-            .unwrap();
+        let spans =
+            track_spans(&face_track, 1.0, Some(&scroll), 1.0 / 60.0, &mut span_count).unwrap();
         assert!(!spans.is_empty());
         // No span balloons past twice the pair's own detection box: the cap
         // still bounds stray propagation, but never below the real detections.
@@ -2697,7 +2686,11 @@ mod tests {
                 notable += 1;
                 say!(
                     "[validate] motion t={t:.3} shift=({:.4},{:.4}) conf={:.2} cut={} moving={}",
-                    step.shift.0, step.shift.1, step.confidence, step.cut, step.moving
+                    step.shift.0,
+                    step.shift.1,
+                    step.confidence,
+                    step.cut,
+                    step.moving
                 );
             }
         }
@@ -2731,12 +2724,9 @@ mod tests {
         // Ground truth always runs at the shipped long side, whatever the
         // scan's test-only override asks for, so the scan is compared against
         // the same detector it must match.
-        let mut detector = load_face_detector_with_long_side(
-            metadata.width,
-            metadata.height,
-            MODEL_LONG_SIDE,
-        )
-        .expect("load the face detector");
+        let mut detector =
+            load_face_detector_with_long_side(metadata.width, metadata.height, MODEL_LONG_SIDE)
+                .expect("load the face detector");
         let (frame_width, frame_height) = (detector.frame_width, detector.frame_height);
         let filter = format!(
             "fps={native_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear"
@@ -2956,7 +2946,9 @@ mod tests {
                         active += 1;
                         say!(
                             "[diag]    mask {mask_index} span [{:.4},{:.4}) rect {:?}",
-                            span.start, span.end, span.rect
+                            span.start,
+                            span.end,
+                            span.rect
                         );
                     }
                 }
@@ -3064,8 +3056,20 @@ mod tests {
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(export)
             .args([
-                "-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf",
-                filter.as_str(), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-fps_mode",
+                "passthrough",
+                "-vf",
+                filter.as_str(),
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -3163,8 +3167,20 @@ mod tests {
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(clip)
                 .args([
-                    "-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf",
-                    filter.as_str(), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+                    "-map",
+                    "0:v:0",
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-fps_mode",
+                    "passthrough",
+                    "-vf",
+                    filter.as_str(),
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -3226,7 +3242,9 @@ mod tests {
                     let (ay, by) = (y0 + (y1 - y0) / 4, y0 + (y1 - y0) * 3 / 4);
                     let luma = |x: usize, y: usize| {
                         let at = (y * width as usize + x) * 3;
-                        rgb[at] as f64 * 0.299 + rgb[at + 1] as f64 * 0.587 + rgb[at + 2] as f64 * 0.114
+                        rgb[at] as f64 * 0.299
+                            + rgb[at + 1] as f64 * 0.587
+                            + rgb[at + 2] as f64 * 0.114
                     };
                     let mut energy = 0.0;
                     for y in ay..by.saturating_sub(1) {
@@ -3254,6 +3272,9 @@ mod tests {
             "[export] {frames} frames at {native_fps:.3} fps: {faces} source faces, \
              {uncovered} uncovered (cell diff < {threshold}), weakest cell {weakest:.2}"
         );
-        assert_eq!(uncovered, 0, "{uncovered} faces are unchanged in the export");
+        assert_eq!(
+            uncovered, 0,
+            "{uncovered} faces are unchanged in the export"
+        );
     }
 }
