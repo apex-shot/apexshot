@@ -45,11 +45,8 @@ fn cached_model_path(url: &str) -> PathBuf {
     model_cache_dir().join(filename)
 }
 
-/// Download a model from URL to cache if not already present.
-///
-/// `pub(crate)` so other on-device readers share this single cache and
-/// download path instead of growing a second copy.
-pub(crate) fn ensure_model_cached(url: &str) -> anyhow::Result<PathBuf> {
+/// Download a model from URL to cache if not already present
+fn ensure_model_cached(url: &str) -> anyhow::Result<PathBuf> {
     let cache_path = cached_model_path(url);
 
     if cache_path.exists() {
@@ -78,34 +75,6 @@ pub(crate) fn ensure_model_cached(url: &str) -> anyhow::Result<PathBuf> {
 
     eprintln!("[apexshot-ocr] Model cached to {}", cache_path.display());
     Ok(cache_path)
-}
-
-/// Load a standalone OCR engine that shares the cached screenshot models.
-///
-/// Video text scanning keeps its own engine for the duration of one scan so
-/// the models are released afterwards. The cache/download path is the same one
-/// screenshot OCR uses; nothing here fetches a second copy.
-pub(crate) fn load_shared_ocr_engine() -> anyhow::Result<OcrEngine> {
-    let detection_path =
-        ensure_model_cached(DETECTION_MODEL_URL).context("Failed to cache detection model")?;
-    let recognition_path =
-        ensure_model_cached(RECOGNITION_MODEL_URL).context("Failed to cache recognition model")?;
-
-    let detection_model =
-        rten::Model::load_file(&detection_path).context("Failed to load detection model")?;
-    let recognition_model =
-        rten::Model::load_file(&recognition_path).context("Failed to load recognition model")?;
-
-    OcrEngine::new(OcrEngineParams {
-        detection_model: Some(detection_model),
-        recognition_model: Some(recognition_model),
-        // Narrow beam: private values are usually short and the scan reads
-        // many frames, so recognition speed matters more than the last few
-        // percent of accuracy the screenshot OCR's wide beam buys.
-        decode_method: DecodeMethod::BeamSearch { width: 10 },
-        ..Default::default()
-    })
-    .context("Failed to initialize OCR engine")
 }
 
 /// Global OCR engine instance (lazy-initialized)

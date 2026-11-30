@@ -1707,6 +1707,27 @@ fn iou(a: RedactionRect, b: RedactionRect) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// The validation clip, provided by `APEXSHOT_REDACT_CLIP`. The ignored
+    /// validators return early when it is unset.
+    fn validation_clip() -> Option<PathBuf> {
+        match std::env::var_os("APEXSHOT_REDACT_CLIP") {
+            Some(path) => Some(PathBuf::from(path)),
+            None => {
+                eprintln!("[measure] set APEXSHOT_REDACT_CLIP to the validation clip");
+                None
+            }
+        }
+    }
+
+    /// Per-run output for the ignored validators' reports:
+    /// `apexshot-redact/` under the system temp directory.
+    fn scratch_dir() -> PathBuf {
+        let directory = std::env::temp_dir().join("apexshot-redact");
+        std::fs::create_dir_all(&directory).expect("create the redaction scratch directory");
+        directory
+    }
 
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> RedactionRect {
         RedactionRect {
@@ -1929,16 +1950,18 @@ mod tests {
         assert!(track_confirmed(&pair));
     }
 
-    /// Measure the real face pass on the maintainer's clip, headless. Ignored
-    /// by default because it needs the clip and spends seconds decoding it.
+    /// Measure the real face pass on the validation clip, headless. Ignored
+    /// by default because it spends seconds decoding the clip. The clip comes
+    /// from `APEXSHOT_REDACT_CLIP`; unset, the test prints a hint and returns.
     /// Run with:
-    /// `cargo test --release --lib redaction -- --ignored measure_faces_only_on_clip --nocapture`
+    /// `APEXSHOT_REDACT_CLIP=<clip> cargo test --release --lib redaction -- --ignored measure_faces_only_on_clip --nocapture`
     #[test]
     #[ignore = "measures the face pass on a local clip"]
     fn measure_faces_only_on_clip() {
-        let clip = Path::new(
-            "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/face-research/redact-test.mp4",
-        );
+        let Some(clip) = validation_clip() else {
+            return;
+        };
+        let clip = clip.as_path();
         if !clip.exists() {
             eprintln!("[measure] clip missing at {}", clip.display());
             return;
@@ -1976,16 +1999,18 @@ mod tests {
     /// Validate scroll-compensated masks on the clip without the GUI. For the
     /// 1.8–3.0 s scroll window it compares the masks against the face
     /// detections and against detections propagated forward/backward with the
-    /// measured scroll. Ignored by default.
-    /// `cargo test --release --lib scroll_mask_coverage -- --ignored --nocapture`
+    /// measured scroll. Ignored by default. The clip comes from
+    /// `APEXSHOT_REDACT_CLIP`; unset, the test prints a hint and returns.
+    /// `APEXSHOT_REDACT_CLIP=<clip> cargo test --release --lib scroll_mask_coverage -- --ignored --nocapture`
     #[test]
     #[ignore = "measures scroll-mask coverage on a local clip"]
     fn measure_scroll_mask_coverage_on_clip() {
         use super::super::motion;
 
-        let clip = Path::new(
-            "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/face-research/redact-test.mp4",
-        );
+        let Some(clip) = validation_clip() else {
+            return;
+        };
+        let clip = clip.as_path();
         if !clip.exists() {
             eprintln!("[measure] clip missing at {}", clip.display());
             return;
@@ -2229,8 +2254,10 @@ mod tests {
     /// least 0.6 that no mask active on that exact frame covers to 90%, list
     /// the frames that remain, and report the mask-to-face area ratio. The
     /// 3.5–8.0 s reversal and layout-jump window is reported separately.
-    /// Ignored by default.
-    /// `cargo test --release --lib validate_scroll_coverage_on_clip -- --ignored --nocapture`
+    /// Ignored by default. The clip comes from `APEXSHOT_REDACT_CLIP` and the
+    /// report is written to `apexshot-redact/validate.log` under the system
+    /// temp directory; unset, the test prints a hint and returns.
+    /// `APEXSHOT_REDACT_CLIP=<clip> cargo test --release --lib validate_scroll_coverage_on_clip -- --ignored --nocapture`
     #[test]
     #[ignore = "validates scroll coverage on a local clip"]
     fn validate_scroll_coverage_on_clip() {
@@ -2238,7 +2265,7 @@ mod tests {
 
         const EVIDENCE_START: f64 = 3.5;
         const EVIDENCE_END: f64 = 8.0;
-        const LOG_PATH: &str = "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/validate.log";
+        let log_path = scratch_dir().join("validate.log");
 
         // Every validator line goes to stderr and to the log file, so the
         // full report survives even when the harness truncates the run.
@@ -2252,12 +2279,15 @@ mod tests {
             }};
         }
 
-        let clip = Path::new(
-            "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/face-research/redact-test.mp4",
-        );
+        let Some(clip) = validation_clip() else {
+            say!("[validate] set APEXSHOT_REDACT_CLIP to the validation clip");
+            let _ = std::fs::write(&log_path, &report);
+            return;
+        };
+        let clip = clip.as_path();
         if !clip.exists() {
             say!("[validate] clip missing at {}", clip.display());
-            let _ = std::fs::write(LOG_PATH, &report);
+            let _ = std::fs::write(&log_path, &report);
             return;
         }
         let metadata = crate::recording::editor::ffmpeg::probe_metadata(clip)
@@ -2553,8 +2583,8 @@ mod tests {
             "[validate] before/after: the previous export is the evidence contact sheet; \
              a second build of the old code does not fit the test budget"
         );
-        if let Err(error) = std::fs::write(LOG_PATH, &report) {
-            eprintln!("[validate] could not write {LOG_PATH}: {error}");
+        if let Err(error) = std::fs::write(&log_path, &report) {
+            eprintln!("[validate] could not write {}: {error}", log_path.display());
         }
         assert!(total > 0, "validation found no detections on the clip");
         assert_eq!(

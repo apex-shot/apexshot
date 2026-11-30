@@ -1928,10 +1928,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes the review PNGs and both 2x2 grid composites to the scratchpad cards directory"]
+    #[ignore = "writes the review PNGs and both 2x2 grid composites under the apexshot-redact temp directory"]
     fn write_sample_pngs_for_review() {
-        let directory = "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/cards";
-        std::fs::create_dir_all(directory).expect("create the review directory");
+        let directory = std::env::temp_dir().join("apexshot-redact").join("cards");
+        std::fs::create_dir_all(&directory).expect("create the review directory");
+        let directory = directory.display().to_string();
 
         for (light, theme) in [(false, "dark"), (true, "light")] {
             for mode in RedactionMode::ALL {
@@ -1940,7 +1941,7 @@ mod tests {
                 let path = format!("{directory}/{}-{theme}.png", mode.slug());
                 save_surface_png(&surface, &path);
             }
-            write_grid_png(light, directory);
+            write_grid_png(light, &directory);
         }
     }
 

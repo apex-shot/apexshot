@@ -1853,6 +1853,31 @@ fn read_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// The validation clip, provided by `APEXSHOT_REDACT_CLIP`. The ignored
+    /// measurements return early when it is unset.
+    fn validation_clip() -> Option<PathBuf> {
+        match std::env::var_os("APEXSHOT_REDACT_CLIP") {
+            Some(path) => Some(PathBuf::from(path)),
+            None => {
+                eprintln!("[measure] set APEXSHOT_REDACT_CLIP to the validation clip");
+                None
+            }
+        }
+    }
+
+    /// The ground-truth directory, provided by `APEXSHOT_REDACT_GT_DIR`. It
+    /// holds `manifest.tsv` and the rendered frames.
+    fn ground_truth_dir() -> Option<PathBuf> {
+        match std::env::var_os("APEXSHOT_REDACT_GT_DIR") {
+            Some(path) => Some(PathBuf::from(path)),
+            None => {
+                eprintln!("[gt] set APEXSHOT_REDACT_GT_DIR to the ground-truth directory");
+                None
+            }
+        }
+    }
 
     #[test]
     fn scaling_keeps_small_frames_and_caps_large_ones() {
@@ -2196,12 +2221,6 @@ mod tests {
         assert!(!masks[0].spans.is_empty());
     }
 
-    fn clip_path() -> &'static Path {
-        Path::new(
-            "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/face-research/redact-test.mp4",
-        )
-    }
-
     /// A stable fingerprint of the masks a scan produces, for comparing one
     /// build's result with another's: `(masks, spans, rounded coordinates)`.
     fn mask_fingerprint(masks: &[RedactionMask]) -> (usize, usize, u64) {
@@ -2226,14 +2245,19 @@ mod tests {
         (masks.len(), spans, hasher.finish())
     }
 
-    /// Measure the text pass alone on the maintainer's clip, serial first and
+    /// Measure the text pass alone on the validation clip, serial first and
     /// then with the frame pool, printing both breakdowns and the mask count.
     /// The clip holds no private text, so both runs must produce no masks.
-    /// `cargo test --release --lib text_scan::tests::measure_text_only_on_clip -- --ignored --nocapture`
+    /// The clip comes from `APEXSHOT_REDACT_CLIP`; unset, the test prints a
+    /// hint and returns.
+    /// `APEXSHOT_REDACT_CLIP=<clip> cargo test --release --lib text_scan::tests::measure_text_only_on_clip -- --ignored --nocapture`
     #[test]
     #[ignore = "measures the text pass on a local clip"]
     fn measure_text_only_on_clip() {
-        let clip = clip_path();
+        let Some(clip) = validation_clip() else {
+            return;
+        };
+        let clip = clip.as_path();
         if !clip.exists() {
             eprintln!("[measure] clip missing at {}", clip.display());
             return;
@@ -2265,12 +2289,6 @@ mod tests {
         assert_eq!(pipelined_masks, 0, "the clip has no private text to mask");
     }
 
-    fn gt_manifest_path() -> &'static Path {
-        Path::new(
-            "/tmp/claude-1000/-home-codegoddy-Desktop-apexshot/ebd9bc83-e6a8-4a4d-912d-b2f70d586dec/scratchpad/text-research/gt/manifest.tsv",
-        )
-    }
-
     /// The harness comparison's normalization: drop separators, lowercase.
     fn normalize_private_value(value: &str) -> String {
         value
@@ -2287,22 +2305,256 @@ mod tests {
             .collect()
     }
 
-    /// Ground-truth recall over the report's synthetic set, scored with the
-    /// app's own matchers: 68 scored rows (the two bare-password rows carry no
-    /// label and are expected misses) and 7 real clip frames (no private text,
-    /// so any span there is a false positive). Ignored because it needs the
-    /// local rendered frames.
-    /// `cargo test --release --lib text_scan::tests::ground_truth_recall -- --ignored --nocapture`
+    /// Render one 1280x800 ground-truth frame with the given lines. The first
+    /// line is the screen title; the rest are ordinary rows at `size` pixels.
+    fn render_ground_truth_frame(path: &Path, theme: &str, size: f64, lines: &[String]) {
+        use gtk4::{cairo, pango};
+
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1280, 800)
+            .expect("create the ground-truth surface");
+        let light = theme == "light";
+        {
+            let cr = cairo::Context::new(&surface).expect("create the ground-truth context");
+            if light {
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+            } else {
+                cr.set_source_rgb(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0);
+            }
+            cr.paint().expect("paint the ground-truth background");
+            if light {
+                cr.set_source_rgb(0.12, 0.12, 0.12);
+            } else {
+                cr.set_source_rgb(0.90, 0.90, 0.90);
+            }
+            let context = pangocairo::functions::create_context(&cr);
+            let mut y = 96.0;
+            for (index, line) in lines.iter().enumerate() {
+                let point_size = if index == 0 { size * 1.5 } else { size };
+                let layout = pango::Layout::new(&context);
+                let mut description = pango::FontDescription::new();
+                description.set_family("Sans");
+                description.set_absolute_size(point_size * f64::from(pango::SCALE));
+                if index == 0 {
+                    description.set_weight(pango::Weight::Bold);
+                }
+                layout.set_font_description(Some(&description));
+                layout.set_text(line);
+                cr.move_to(80.0, y);
+                pangocairo::functions::show_layout(&cr, &layout);
+                y += if index == 0 { size * 2.4 } else { size * 2.0 };
+            }
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let (width, height) = (surface.width() as u32, surface.height() as u32);
+        let image = {
+            let data = surface.data().expect("read the ground-truth surface");
+            crate::capture::editor::render::cairo_argb_to_rgba_image(width, height, stride, &data)
+        };
+        image.save(path).expect("write the ground-truth PNG");
+    }
+
+    /// Render the synthetic private-text ground-truth set and its manifest
+    /// into `APEXSHOT_REDACT_GT_DIR`: 68 scored rows (one private value per
+    /// frame), two `bare-password` rows, and seven clip frames whose value
+    /// column is empty. Values are fixed, frames are 1280x800, and every kind
+    /// spans a light and a dark theme and 11, 13, 16 and 20 px "Sans" text, so
+    /// a rerun reproduces the same set. Ignored because it writes files; when
+    /// `APEXSHOT_REDACT_GT_DIR` is unset it prints a hint and returns. Run
+    /// with:
+    /// `APEXSHOT_REDACT_GT_DIR=<dir> cargo test --release --lib generate_ground_truth_set -- --ignored --nocapture`
+    #[test]
+    #[ignore = "writes the rendered ground-truth frames and manifest"]
+    fn generate_ground_truth_set() {
+        let Some(directory) = ground_truth_dir() else {
+            return;
+        };
+        std::fs::create_dir_all(&directory).expect("create the ground-truth directory");
+
+        // One fixed value per scored row, grouped by kind. The order is stable
+        // so the theme and size cycles below reproduce the same files.
+        let rows: &[(&str, &str, &str)] = &[
+            ("email", "Email", "jane.doe@example.com"),
+            ("email", "Email", "alex.smith+tag@example.co.uk"),
+            ("email", "Email", "maria.garcia@example.org"),
+            ("email", "Email", "sam.wilson@example.net"),
+            ("email", "Email", "priya.patel@example.io"),
+            ("email", "Email", "leo.martin@example.dev"),
+            ("email", "Email", "hana.sato@example.com"),
+            ("email", "Email", "noah.brown@example.edu"),
+            ("phone", "Phone", "+44 20 7946 0958"),
+            ("phone", "Phone", "+49 30 123456"),
+            ("phone", "Phone", "+33 1 42 68 53 00"),
+            ("phone", "Phone", "+41 44 668 18 00"),
+            ("phone", "Phone", "(415) 555-0132"),
+            ("phone", "Phone", "(212) 555-0177"),
+            ("phone", "Phone", "(650) 555-0199"),
+            ("phone", "Phone", "305-555-0148"),
+            ("card", "Card", "4111 1111 1111 1111"),
+            ("card", "Card", "5555 5555 5555 4444"),
+            ("card", "Card", "3782 822463 10005"),
+            ("card", "Card", "6011 1111 1111 1117"),
+            ("card", "Card", "4242 4242 4242 4242"),
+            ("card", "Card", "4000 0566 5566 5556"),
+            ("card", "Card", "4012 8888 8888 1881"),
+            ("card", "Card", "5105 1051 0510 5100"),
+            ("iban", "IBAN", "GB82 WEST 1234 5698 7654 32"),
+            ("iban", "IBAN", "DE89 3704 0044 0532 0130 00"),
+            ("iban", "IBAN", "FR14 2004 1010 0505 0001 3M02 606"),
+            ("iban", "IBAN", "NL91 ABNA 0417 1643 00"),
+            ("iban", "IBAN", "ES91 2100 0418 4502 0005 1332"),
+            ("iban", "IBAN", "IT60 X054 2811 1010 0000 0123 456"),
+            ("iban", "IBAN", "CH93 0076 2011 6238 5295 7"),
+            ("ipv4", "Server", "192.168.1.20"),
+            ("ipv4", "Server", "10.0.0.42"),
+            ("ipv4", "Server", "172.16.5.9"),
+            ("ipv4", "Server", "203.0.113.77"),
+            ("ipv4", "Server", "198.51.100.6"),
+            ("ipv4", "Server", "192.0.2.146"),
+            ("ipv4", "Server", "10.20.30.40"),
+            ("ipv6", "Address", "2001:db8:85a3:0:0:8a2e:370:7334"),
+            ("ipv6", "Address", "fe80:0:0:0:1c2b:3d4e:5f60:7a8b"),
+            ("ipv6", "Address", "2001:db8:0:0:0:ff00:42:8329"),
+            ("ipv6", "Address", "2001:4860:4860:0:0:0:0:8888"),
+            ("ipv6", "Address", "fd00:0:0:0:0:0:dead:beef"),
+            ("ipv6", "Address", "fe80:0:0:0:0:0:0:1"),
+            ("ipv6", "Address", "2001:db8:0:0:0:1:2:3"),
+            ("api-key", "API key", "ghp_0123456789abcdefghijABCDEFGHIJ"),
+            ("api-key", "API key", "sk_live_0123456789abcdefABCDEF"),
+            ("api-key", "API key", "sk_test_0123456789abcdefABCDEF"),
+            ("api-key", "API key", "AKIAIOSFODNN7EXAMPLE"),
+            ("api-key", "API key", "glpat-0123456789abcdefghij"),
+            ("api-key", "API key", "xoxb-123456789012-123456789012-abcdefghijklmnop"),
+            ("api-key", "API key", "AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI"),
+            ("api-key", "API key", "pk_live_0123456789abcdefABCDEF"),
+            ("jwt", "Token", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ"),
+            ("jwt", "Token", "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJleGFtcGxlIn0.c2lnbmF0dXJlVGVzdA"),
+            ("jwt", "Token", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc1"),
+            (
+                "jwt",
+                "Token",
+                "eyJhbGciOiJIUzUxMiJ9.eyJzY29wZSI6InJlYWQifQ.sflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            ),
+            (
+                "jwt",
+                "Token",
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            ),
+            ("jwt", "Token", "eyJhbGciOiJub25lIn0.eyJhZG1pbiI6dHJ1ZX0.abc123"),
+            ("jwt", "Token", "eyJpc3MiOiJleGFtcGxlIn0.eyJhdWQiOiJ4In0.sigA1"),
+            ("labelled-password", "Password", "hunter2!x"),
+            ("labelled-password", "Password", "correct-horse-9"),
+            ("labelled-password", "Password", "Tr0ub4dor&3"),
+            ("labelled-password", "Password", "s3cret-Pass"),
+            ("labelled-password", "Password", "P@ssw0rd-2026"),
+            ("labelled-password", "Password", "n7Kq2mPz!"),
+            ("labelled-password", "Password", "blueOrchid#42"),
+            ("labelled-password", "Password", "Fx9-Lunar-77"),
+        ];
+
+        let sizes = [11.0, 13.0, 16.0, 20.0];
+        // Blocks of four rows share a theme, so each kind covers both themes
+        // and all four sizes rather than pairing one theme with two sizes.
+        let theme_at = |index: usize| if (index / 4) % 2 == 0 { "light" } else { "dark" };
+        let mut manifest = String::from("# path\tkind\tvalue\n");
+
+        for (index, (kind, label, value)) in rows.iter().enumerate() {
+            let theme = theme_at(index);
+            let size = sizes[index % sizes.len()];
+            let file = format!("{kind}-{index:02}-{}-{theme}.png", size as u32);
+            let path = directory.join(file);
+            let mut lines: Vec<String> = [
+                "Settings",
+                "Account",
+                "Privacy",
+                "Notifications",
+                "Version 4.1.2",
+                "Updated 12 November 2026",
+            ]
+            .iter()
+            .map(|line| (*line).to_string())
+            .collect();
+            if label.is_empty() {
+                lines.push((*value).to_string());
+            } else {
+                lines.push(format!("{label}: {value}"));
+            }
+            render_ground_truth_frame(&path, theme, size, &lines);
+            manifest.push_str(&format!("{}\t{kind}\t{value}\n", path.display()));
+        }
+
+        // Two passwords with no label: the matchers cannot tell them from an
+        // ordinary word, so they are expected misses and stay out of the
+        // recall denominator.
+        for (offset, value) in ["x7Kq9mPz!", "Vb3-Night-Owl"].iter().enumerate() {
+            let index = rows.len() + offset;
+            let theme = theme_at(index);
+            let size = sizes[index % sizes.len()];
+            let file = format!("bare-password-{index:02}-{}-{theme}.png", size as u32);
+            let path = directory.join(file);
+            let lines: Vec<String> = ["Settings", "Account", "Version 4.1.2", *value]
+                .iter()
+                .map(|line| (*line).to_string())
+                .collect();
+            render_ground_truth_frame(&path, theme, size, &lines);
+            manifest.push_str(&format!("{}\tbare-password\t{value}\n", path.display()));
+        }
+
+        // Seven clip frames with no private text: menus, plain sentences, a
+        // version number and a time. Any span found on one is a false positive.
+        let clip_lines = [
+            "Settings",
+            "Account",
+            "Privacy",
+            "Notifications",
+            "Connected devices",
+            "Automatic updates are on",
+            "Version 4.1.2",
+            "Last synced at 10:45",
+            "Language: English",
+            "Region: Europe",
+        ];
+        for offset in 0..7 {
+            let index = rows.len() + 2 + offset;
+            let theme = theme_at(index);
+            let size = sizes[index % sizes.len()];
+            let file = format!("clip-{index:02}-{}-{theme}.png", size as u32);
+            let path = directory.join(file);
+            let lines: Vec<String> = clip_lines.iter().map(|line| (*line).to_string()).collect();
+            render_ground_truth_frame(&path, theme, size, &lines);
+            manifest.push_str(&format!("{}\tclip\t\n", path.display()));
+        }
+
+        let manifest_path = directory.join("manifest.tsv");
+        std::fs::write(&manifest_path, manifest).expect("write the ground-truth manifest");
+        eprintln!(
+            "[gt] wrote {} frames and {} to {}",
+            rows.len() + 2 + 7,
+            manifest_path.display(),
+            directory.display()
+        );
+    }
+
+    /// Ground-truth recall over the synthetic set, scored with the app's own
+    /// matchers: 68 scored rows (the two bare-password rows carry no label and
+    /// are expected misses) and 7 clip frames (no private text, so any span
+    /// there is a false positive). Ignored because it needs the rendered
+    /// frames. `APEXSHOT_REDACT_GT_DIR` selects the directory holding
+    /// `manifest.tsv`; unset, the test prints a hint and returns.
+    /// `APEXSHOT_REDACT_GT_DIR=<dir> cargo test --release --lib text_scan::tests::ground_truth_recall -- --ignored --nocapture`
     #[test]
     #[ignore = "needs the local ground-truth manifest and rendered frames"]
     fn ground_truth_recall_on_the_synthetic_set() {
-        let manifest = gt_manifest_path();
+        let Some(directory) = ground_truth_dir() else {
+            return;
+        };
+        let manifest = directory.join("manifest.tsv");
         if !manifest.exists() {
             eprintln!("[gt] manifest missing at {}", manifest.display());
             return;
         }
         let engine = PpOcrEngine::load().expect("load the bundled text models");
-        let manifest = std::fs::read_to_string(manifest).expect("read the ground-truth manifest");
+        let manifest = std::fs::read_to_string(&manifest).expect("read the ground-truth manifest");
         let debug = std::env::var_os("APEXSHOT_REDACT_DEBUG")
             .is_some_and(|value| value != "0" && !value.is_empty());
         // Measurement runs can score several caps in one pass with
@@ -2469,13 +2721,18 @@ mod tests {
         );
     }
 
-    /// Measure a combined face and text scan on the clip. Ignored by default.
-    /// `cargo test --release --lib text_scan::tests::measure_combined_on_clip -- --ignored --nocapture`
+    /// Measure a combined face and text scan on the validation clip. Ignored
+    /// by default. The clip comes from `APEXSHOT_REDACT_CLIP`; unset, the test
+    /// prints a hint and returns.
+    /// `APEXSHOT_REDACT_CLIP=<clip> cargo test --release --lib text_scan::tests::measure_combined_on_clip -- --ignored --nocapture`
     #[test]
     #[ignore = "measures the combined scan on a local clip"]
     fn measure_combined_on_clip() {
         use crate::recording::editor::redaction::scan_redactions;
-        let clip = clip_path();
+        let Some(clip) = validation_clip() else {
+            return;
+        };
+        let clip = clip.as_path();
         if !clip.exists() {
             eprintln!("[measure] clip missing at {}", clip.display());
             return;

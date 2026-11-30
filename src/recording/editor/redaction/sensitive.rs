@@ -868,27 +868,27 @@ mod tests {
 
     #[test]
     fn finds_handles_but_not_email_local_parts() {
-        assert!(masked_with("ping @codegoddy now", handles())
+        assert!(masked_with("ping @sample_user now", handles())
             .iter()
-            .any(|value| value == "@codegoddy"));
+            .any(|value| value == "@sample_user"));
         let email_values = masked_with("user@handle.example", handles());
         assert!(!email_values.iter().any(|value| value == "@handle"));
     }
 
     #[test]
     fn handles_are_opt_in() {
-        for text in ["@mkbhd", "youtube.com/@mkbhd"] {
+        for text in ["@sample_channel", "video.example.com/@sample_channel"] {
             assert!(
                 masked(text).is_empty(),
                 "matched {:?} by default",
                 masked(text)
             );
         }
-        for text in ["@mkbhd", "youtube.com/@mkbhd"] {
+        for text in ["@sample_channel", "video.example.com/@sample_channel"] {
             assert!(
                 masked_with(text, handles())
                     .iter()
-                    .any(|value| value == "@mkbhd"),
+                    .any(|value| value == "@sample_channel"),
                 "expected a handle match in {text:?}"
             );
         }
@@ -897,7 +897,7 @@ mod tests {
     #[test]
     fn ignores_public_query_state_in_status_bars() {
         let text =
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&pp=ygUQbWFycXVlcyBicm93bmxlZQ%3D%3D";
+            "https://www.video.example.com/watch?v=dQw4w9WgXcQ&pp=ygUQbWFycXVlcyBicm93bmxlZQ%3D%3D";
         assert!(masked(text).is_empty(), "matched {:?}", masked(text));
     }
 
@@ -906,7 +906,7 @@ mod tests {
         // Exact lines the text pass produced on the observed clip: OCR read
         // `https` as `httos`, `u` as `v`, and every `=` as `-`.
         for text in [
-            "httos://www.youtube.com/watch?v-2reQut8WNGc&pp-ygUQbWFycXVicyBicm93bmx1Z0%3D%3D",
+            "httos://www.video.example.com/watch?v-2reQut8WNGc&pp-ygUQbWFycXVicyBicm93bmx1Z0%3D%3D",
             "httos://www.voutube.com/watch?v-2reQut8WNGc&pp-ygUQbWFycXVIcyBicm93bmxlZ0%3D%3D",
             "https://www.voutube.com/watch?v-2reQut8WNGc&pp-ygUQbWFycXVlcyBicm93bmx1Z0%3D%3D",
             "https://www.voutube.com/watch?v-a6Die8aVFn0&bo-yqUQbWFycXVicyBicm93bmxIZ0%3D%3D",
