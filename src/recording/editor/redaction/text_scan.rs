@@ -599,7 +599,7 @@ impl TextScanState<'_> {
             .map(|rect| (RedactionKind::Text, *rect))
             .collect();
         let tracking_started = Instant::now();
-        update_tracks(&mut self.tracks, &self.last_matches, t);
+        update_tracks(&mut self.tracks, &self.last_matches, t, self.motion);
         self.timings.tracking += tracking_started.elapsed().as_secs_f64();
         // Distinct matched values, not detections: a value followed across
         // samples counts once, including tracks that have already ended.
@@ -1476,12 +1476,24 @@ impl TextTrack {
             .map_or(f64::NEG_INFINITY, |detection| detection.time)
     }
 
-    /// Constant-velocity prediction from the track's last two detections.
-    fn predict(&self, time: f64) -> RedactionRect {
+    /// Prediction for matching. While the measured scroll is known it carries
+    /// the rect from the track's last detection. A fast scroll moves a whole
+    /// value between samples, so the stale box would sit where the next line
+    /// has already arrived and that line would steal the track. Otherwise fall
+    /// back to constant velocity from the last two detections.
+    fn predict(&self, time: f64, motion: Option<&ScrollMotion>) -> RedactionRect {
         let last = self
             .detections
             .last()
             .expect("a track always holds a detection");
+        if let Some((dx, dy)) = motion.and_then(|motion| motion.displacement(last.time, time)) {
+            return RedactionRect {
+                left: last.rect.left + dx,
+                top: last.rect.top + dy,
+                right: last.rect.right + dx,
+                bottom: last.rect.bottom + dy,
+            };
+        }
         if self.detections.len() < 2 {
             return last.rect;
         }
@@ -1553,7 +1565,12 @@ fn match_quality(predicted: RedactionRect, detection: RedactionRect) -> Option<f
 /// Greedily assign detections to the best unclaimed track, or start a new one.
 /// A track is matched by its predicted rect, so a value that scrolled between
 /// samples keeps the same mask instead of starting a second one.
-fn update_tracks(tracks: &mut Vec<TextTrack>, rects: &[RedactionRect], time: f64) {
+fn update_tracks(
+    tracks: &mut Vec<TextTrack>,
+    rects: &[RedactionRect],
+    time: f64,
+    motion: Option<&ScrollMotion>,
+) {
     let mut claimed = vec![false; tracks.len()];
     for &rect in rects {
         let mut best: Option<(usize, f64)> = None;
@@ -1561,7 +1578,7 @@ fn update_tracks(tracks: &mut Vec<TextTrack>, rects: &[RedactionRect], time: f64
             if claimed[index] || time - track.last_time() > MAX_MISS_SECONDS + 1e-9 {
                 continue;
             }
-            if let Some(quality) = match_quality(track.predict(time), rect) {
+            if let Some(quality) = match_quality(track.predict(time, motion), rect) {
                 if best.map_or(true, |(_, best_quality)| quality > best_quality) {
                     best = Some((index, quality));
                 }
@@ -1635,8 +1652,9 @@ fn span_step(motion: Option<&ScrollMotion>) -> f64 {
 /// Build ordered, non-overlapping spans for one track. Between detections the
 /// value rides the measured scroll when the interval is confidently moving,
 /// otherwise it is interpolated as before. The track is extended backward and
-/// forward along the scroll until the value leaves the frame, a cut arrives, or
-/// the page has been still for long enough.
+/// forward along the scroll by one text sample interval (or until the value
+/// leaves the frame, a cut arrives, or the page has been still for long
+/// enough), so a value that scrolls in or out between samples stays covered.
 fn track_spans(
     track: &TextTrack,
     duration: f64,
@@ -1654,7 +1672,7 @@ fn track_spans(
         .expect("a track always holds a detection");
 
     let mut lead = motion
-        .map(|motion| motion.lead_spans(first.rect, first.time, duration, false))
+        .map(|motion| motion.lead_spans_unregioned(first.rect, first.time, duration, false, STEP))
         .unwrap_or_default();
     if lead.is_empty() && first.time > 0.0 {
         let lead_velocity = if track.detections.len() >= 2 {
@@ -1686,7 +1704,7 @@ fn track_spans(
     }
 
     let mut tail = motion
-        .map(|motion| motion.lead_spans(last.rect, last.time, duration, true))
+        .map(|motion| motion.lead_spans_unregioned(last.rect, last.time, duration, true, STEP))
         .unwrap_or_default();
     if tail.is_empty() && last.time < duration {
         let tail_velocity = if track.detections.len() >= 2 {
@@ -2212,7 +2230,7 @@ mod tests {
             text_detection(0.0, first),
             text_detection(0.5, second),
         ]);
-        let predicted = scrolling.predict(1.0);
+        let predicted = scrolling.predict(1.0, None);
         let third = text_rect(
             second.left + 1.5 * side,
             second.top,
@@ -2224,6 +2242,32 @@ mod tests {
             "prediction {predicted:?} vs {third:?}"
         );
         assert!(match_quality(predicted, third).is_some());
+    }
+
+    #[test]
+    fn a_scrolling_prediction_rides_the_measured_scroll() {
+        let steps: Vec<_> = std::iter::once(super::super::motion::MotionStep::default())
+            .chain(std::iter::repeat(super::super::motion::MotionStep {
+                shift: (0.0, -0.01),
+                region: None,
+                confidence: 0.9,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            }))
+            .take(60)
+            .collect();
+        let motion = super::super::motion::ScrollMotion::from_steps(1.0 / 60.0, steps);
+        // A single detection: only the measured scroll says where the value
+        // went, while the stale box sits where the next line has arrived.
+        let track = text_track(vec![text_detection(
+            0.0,
+            text_rect(0.10, 0.40, 0.30, 0.45),
+        )]);
+        let predicted = track.predict(0.5, Some(&motion));
+        assert!((predicted.top - 0.10).abs() < 1e-6, "{predicted:?}");
+        let stale = track.predict(0.5, None);
+        assert!((stale.top - 0.40).abs() < 1e-9, "{stale:?}");
     }
 
     #[test]
@@ -2345,7 +2389,12 @@ mod tests {
             text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45)),
             text_detection(0.5, text_rect(0.35, 0.40, 0.55, 0.45)),
         ])];
-        update_tracks(&mut tracks, &[text_rect(0.60, 0.40, 0.80, 0.45)], 1.0);
+        update_tracks(
+            &mut tracks,
+            &[text_rect(0.60, 0.40, 0.80, 0.45)],
+            1.0,
+            None,
+        );
         assert_eq!(tracks.len(), 1, "the predicted value continues the track");
         assert_eq!(tracks[0].detections.len(), 3);
 
@@ -2353,7 +2402,12 @@ mod tests {
             0.0,
             text_rect(0.10, 0.10, 0.30, 0.20),
         )])];
-        update_tracks(&mut separate, &[text_rect(0.70, 0.70, 0.90, 0.80)], 0.5);
+        update_tracks(
+            &mut separate,
+            &[text_rect(0.70, 0.70, 0.90, 0.80)],
+            0.5,
+            None,
+        );
         assert_eq!(separate.len(), 2, "a distant value starts its own track");
     }
 
@@ -3472,13 +3526,30 @@ mod tests {
             }
         };
 
+        // A truth box can sit a pixel or two outside the frame, while masks are
+        // rightly clamped to it, so compare only the part of the value that is
+        // on screen. A row with less than half its box inside the frame cannot
+        // be judged this way and is skipped.
+        let clip_to_frame = |value: (f64, f64, f64, f64)| -> Option<(f64, f64, f64, f64)> {
+            let (left, top) = (value.0.max(0.0), value.1.max(0.0));
+            let (right, bottom) = (value.2.min(width), value.3.min(height));
+            let inside = (right - left).max(0.0) * (bottom - top).max(0.0);
+            let total = (value.2 - value.0).max(1e-9) * (value.3 - value.1).max(1e-9);
+            (inside > 0.0 && inside >= 0.5 * total).then_some((left, top, right, bottom))
+        };
+
         let mut uncovered = 0usize;
+        let mut skipped = 0usize;
         let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
         let mut by_second = vec![0usize; duration.ceil().max(1.0) as usize];
         let mut ratio_sum = 0.0_f64;
         let mut covered = 0usize;
         let mut details: Vec<String> = Vec::new();
         for (frame, kind, value) in &truth {
+            let Some(value) = clip_to_frame(*value) else {
+                skipped += 1;
+                continue;
+            };
             let time = *frame as f64 / TEXT_CLIP_FPS;
             let mut best_coverage = 0.0_f64;
             let mut best_mask: Option<RedactionRect> = None;
@@ -3486,7 +3557,7 @@ mod tests {
                 let Some(rect) = mask.rect_at(time) else {
                     continue;
                 };
-                let fraction = coverage(rect, *value);
+                let fraction = coverage(rect, value);
                 if fraction > best_coverage {
                     best_coverage = fraction;
                     best_mask = Some(rect);
@@ -3534,7 +3605,7 @@ mod tests {
         }
 
         eprintln!(
-            "[text-coverage] {} rows, {uncovered} uncovered",
+            "[text-coverage] {} rows ({skipped} skipped outside the frame), {uncovered} uncovered",
             truth.len()
         );
         let by_kind: Vec<String> = by_kind

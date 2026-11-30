@@ -37,6 +37,9 @@ const MIN_PROPAGATION_CONFIDENCE: f64 = 0.25;
 const MIN_SCROLL_SHIFT: f64 = 0.0015;
 /// How long a track may be extended along the scroll, in seconds.
 const MAX_LEAD_SECONDS: f64 = 1.5;
+/// The text pass recognizes a moving page once per 0.1 s sample, so a value can
+/// be on screen for almost a whole interval before a sample sees it.
+const TEXT_SAMPLE_SECONDS: f64 = 0.1;
 /// A still period longer than this ends the scroll, so lead extension stops.
 const STILL_STOP_SECONDS: f64 = 0.3;
 
@@ -253,6 +256,66 @@ impl ScrollMotion {
         forward: bool,
         max_area: f64,
     ) -> Vec<(f64, f64, RedactionRect)> {
+        self.extend_spans(
+            rect,
+            time,
+            duration,
+            forward,
+            LeadLimits {
+                seconds: MAX_LEAD_SECONDS,
+                region_gated: true,
+                max_area,
+            },
+        )
+    }
+
+    /// Lead or tail for a text track. Text is recognized once per sample rather
+    /// than on every frame, so a value can be on screen for almost a whole
+    /// interval before a sample sees it, and likewise after the last one. The
+    /// extension therefore rides the measured scroll without requiring the rect
+    /// to intersect each step's changed-pixel region: during a uniform fast
+    /// scroll that region collapses onto the newly exposed edge strip, which a
+    /// value entering mid-frame never touches. The one-interval cap keeps the
+    /// mask from growing without limit; `still_seconds` bounds it while the
+    /// page is not moving.
+    pub(crate) fn lead_spans_unregioned(
+        &self,
+        rect: RedactionRect,
+        time: f64,
+        duration: f64,
+        forward: bool,
+        still_seconds: f64,
+    ) -> Vec<(f64, f64, RedactionRect)> {
+        let seconds = if self.is_moving(time, TEXT_SAMPLE_SECONDS) {
+            TEXT_SAMPLE_SECONDS
+        } else {
+            still_seconds
+        };
+        self.extend_spans(
+            rect,
+            time,
+            duration,
+            forward,
+            LeadLimits {
+                seconds,
+                region_gated: false,
+                max_area: f64::INFINITY,
+            },
+        )
+    }
+
+    /// Shared implementation for [`Self::lead_spans_capped`] and
+    /// [`Self::lead_spans_unregioned`]. `limits.region_gated` keeps the face
+    /// pass from following motion the changed pixels do not corroborate; text
+    /// tracks skip that gate and rely on the interval cap instead.
+    fn extend_spans(
+        &self,
+        rect: RedactionRect,
+        time: f64,
+        duration: f64,
+        forward: bool,
+        limits: LeadLimits,
+    ) -> Vec<(f64, f64, RedactionRect)> {
         let mut spans = Vec::new();
         let mut current = rect;
         let mut at = time;
@@ -261,7 +324,7 @@ impl ScrollMotion {
         if forward {
             index += 1;
         }
-        while elapsed + self.frame_step <= MAX_LEAD_SECONDS + 1e-9 {
+        while elapsed + self.frame_step <= limits.seconds + 1e-9 {
             if forward {
                 if index as usize >= self.steps.len() || at + self.frame_step > duration + 1e-9 {
                     break;
@@ -271,9 +334,11 @@ impl ScrollMotion {
                     break;
                 }
                 let step = self.steps[step_index];
-                if let Some(region) = step.region {
-                    if !rectangles_intersect(current, region) {
-                        break;
+                if limits.region_gated {
+                    if let Some(region) = step.region {
+                        if !rectangles_intersect(current, region) {
+                            break;
+                        }
                     }
                 }
                 let moved = shift_rect(current, step.shift.0, step.shift.1);
@@ -281,7 +346,7 @@ impl ScrollMotion {
                     break;
                 }
                 let union = bounding_union(current, moved);
-                if rect_area(union) > max_area + 1e-12 {
+                if rect_area(union) > limits.max_area + 1e-12 {
                     break;
                 }
                 let next = (at + self.frame_step).min(duration);
@@ -302,13 +367,15 @@ impl ScrollMotion {
                 if !visible(moved) {
                     break;
                 }
-                if let Some(region) = step.region {
-                    if !rectangles_intersect(moved, region) {
-                        break;
+                if limits.region_gated {
+                    if let Some(region) = step.region {
+                        if !rectangles_intersect(moved, region) {
+                            break;
+                        }
                     }
                 }
                 let union = bounding_union(moved, current);
-                if rect_area(union) > max_area + 1e-12 {
+                if rect_area(union) > limits.max_area + 1e-12 {
                     break;
                 }
                 let previous = (at - self.frame_step).max(0.0);
@@ -322,6 +389,16 @@ impl ScrollMotion {
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         spans
     }
+}
+
+/// How far and how loosely a lead extension may follow the scroll.
+struct LeadLimits {
+    /// Longest extension along the scroll, in seconds.
+    seconds: f64,
+    /// Whether a step's changed-pixel region must overlap the rect.
+    region_gated: bool,
+    /// Largest the next span's union may grow, in normalized area.
+    max_area: f64,
 }
 
 /// One measured frame-to-frame transition, in pixels, before normalizing.
@@ -898,5 +975,29 @@ mod tests {
         let union = bounding_union(at_end, backward);
         assert!(union.top <= at_end.top && union.top <= backward.top);
         assert!(union.bottom >= at_end.bottom && union.bottom >= backward.bottom);
+    }
+
+    #[test]
+    fn a_text_lead_rides_the_scroll_past_an_unrelated_edge_region() {
+        let mut steps = vec![MotionStep::default()];
+        // A uniform fast scroll only changes the newly exposed edge strip.
+        steps.extend(std::iter::repeat(MotionStep {
+            shift: (0.0, -0.01),
+            region: Some(rect(0.0, 0.95, 1.0, 1.0)),
+            confidence: 0.9,
+            cut: false,
+            moving: true,
+            still_seconds: 0.0,
+        })
+        .take(60));
+        let motion = motion(steps);
+        let value = rect(0.2, 0.6, 0.4, 0.8);
+        let time = 1.0;
+        // The face extension stops at once because the region never meets it.
+        assert!(motion.lead_spans(value, time, 2.0, false).is_empty());
+        // A text track rides the scroll for one 0.1 s sample interval.
+        let spans = motion.lead_spans_unregioned(value, time, 2.0, false, 0.5);
+        assert_eq!(spans.len(), 6);
+        assert!(spans.last().unwrap().2.bottom > value.bottom);
     }
 }
