@@ -1,0 +1,103 @@
+            /* One type scale for every Settings page, in px:
+               15  page and section headings
+               14  base text, sidebar nav, row titles
+               13  hints, secondary text, button labels
+               11  pills and other small tags
+               The window sets its own base so a page never inherits the
+               desktop's font size. */
+
+            .editor-root.linux-settings {
+                font-size: 14px;
+            }
+
+            /* Row titles carry no class of their own, so they take the 14px
+               base above; descriptive labels step back to 13. */
+            .editor-root.linux-settings .settings-table-row label.dim-label,
+            .editor-root.linux-settings label.dim-label,
+            .editor-root.linux-settings .settings-table-row label.settings-sub-option,
+            .editor-root.linux-settings .settings-sub-option,
+            .editor-root.linux-settings .settings-table-row label.settings-sub-option-hint,
+            .editor-root.linux-settings .settings-sub-option-hint,
+            .editor-root.linux-settings .shortcut-row-status {
+                font-size: 13px;
+                font-weight: 400;
+            }
+
+            /* Page buttons share one height, one side padding and one label
+               size. Shapes that already define their own geometry keep it: the
+               sidebar save button, dropdown triggers, window controls, the
+               sidebar refresh, text links, chips, pills and shortcut keycaps. */
+            .editor-root.linux-settings button:not(.settings-select):not(.settings-save-btn):not(.settings-action-button):not(.shortcuts-record-btn):not(.history-header-refresh):not(.about-link-button):not(.settings-account-chip):not(.settings-save-error-retry):not(.filename-tag-pill):not(.recording-editor-traffic-btn):not(.recent-captures-wm-btn):not(.history-action-btn) {
+                min-height: 30px;
+                padding-left: 14px;
+                padding-right: 14px;
+                font-size: 13px;
+            }
+
+            .editor-root.linux-settings button:not(.settings-select):not(.settings-save-btn):not(.settings-action-button):not(.shortcuts-record-btn):not(.history-header-refresh):not(.about-link-button):not(.settings-account-chip):not(.settings-save-error-retry):not(.filename-tag-pill):not(.recording-editor-traffic-btn):not(.recent-captures-wm-btn):not(.history-action-btn) label {
+                font-size: 13px;
+            }
+
+            .editor-root.linux-settings .shortcuts-record-btn label {
+                font-size: 13px;
+                font-weight: 500;
+            }
+
+            .editor-root.linux-settings .settings-save-error-retry {
+                font-size: 13px;
+            }
+
+            /* Switch: a 30x16 track with a 16px white thumb, in both themes. */
+            .editor-root.linux-settings switch {
+                min-width: 30px;
+                min-height: 16px;
+                padding: 2px;
+                border-radius: 999px;
+                border: none;
+                box-shadow: none;
+                background-image: none;
+                background-color: rgba(255, 255, 255, 0.16);
+            }
+
+            .editor-root.linux-settings switch:checked {
+                background-color: #ff670d;
+            }
+
+            .editor-root.linux-settings switch:disabled {
+                background-color: rgba(255, 255, 255, 0.07);
+            }
+
+            .editor-root.linux-settings switch > slider {
+                min-width: 16px;
+                min-height: 16px;
+                margin: 0;
+                border-radius: 999px;
+                border: none;
+                box-shadow: none;
+                background-image: none;
+                background-color: #ffffff;
+            }
+
+            .editor-root.linux-settings switch:disabled > slider {
+                background-color: rgba(255, 255, 255, 0.45);
+            }
+
+            .editor-root.linux-settings switch > image {
+                opacity: 0;
+            }
+
+            .editor-root.linux-settings.editor-theme-light switch {
+                background-color: rgba(17, 24, 39, 0.18);
+            }
+
+            .editor-root.linux-settings.editor-theme-light switch:checked {
+                background-color: #ff670d;
+            }
+
+            .editor-root.linux-settings.editor-theme-light switch:disabled {
+                background-color: rgba(17, 24, 39, 0.07);
+            }
+
+            .editor-root.linux-settings.editor-theme-light switch:disabled > slider {
+                background-color: rgba(17, 24, 39, 0.35);
+            }

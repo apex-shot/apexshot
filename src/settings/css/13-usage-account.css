@@ -1,11 +1,11 @@
             .settings-scale-readout {
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 500;
                 opacity: 0.55;
             }
 
             .usage-status {
-                font-size: 12px;
+                font-size: 13px;
                 opacity: 0.6;
             }
 
@@ -67,17 +67,17 @@
                 border: 1px solid rgba(255, 166, 112, 0.26);
                 color: #fff3eb;
                 border-radius: 50%;
-                font-size: 12px;
+                font-size: 14px;
                 font-weight: 700;
             }
 
             .settings-account-name {
-                font-size: 12px;
+                font-size: 14px;
                 font-weight: 600;
             }
 
             .settings-account-detail {
-                font-size: 11px;
+                font-size: 13px;
                 opacity: 0.6;
             }
 

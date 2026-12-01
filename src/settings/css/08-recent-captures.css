@@ -4,7 +4,7 @@
             }
 
             .recent-captures-toolbar-status {
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 400;
                 opacity: 0.5;
             }
@@ -136,14 +136,14 @@
             }
 
             .recent-captures-card-timestamp {
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 500;
                 color: #ff670d;
                 margin-top: 4px;
             }
 
             .recent-captures-card-meta {
-                font-size: 12px;
+                font-size: 13px;
                 opacity: 0.6;
                 margin-top: 2px;
             }
@@ -173,7 +173,7 @@
                 border: 1px solid alpha(white, 0.1);
                 border-radius: 6px;
                 padding: 6px 14px;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 600;
                 color: white;
                 transition: all 0.2s;

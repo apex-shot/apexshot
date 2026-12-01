@@ -16,6 +16,7 @@ const SETTINGS_CSS: &str = concat!(
     include_str!("css/12-select-menu.css"),
     include_str!("css/13-usage-account.css"),
     include_str!("css/14-studio.css"),
+    include_str!("css/15-type-scale.css"),
 );
 
 pub fn install_settings_css() {

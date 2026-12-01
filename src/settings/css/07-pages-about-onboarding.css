@@ -74,7 +74,7 @@
             }
 
             .about-support-copy {
-                font-size: 12px;
+                font-size: 13px;
                 line-height: 1.45;
                 opacity: 0.58;
             }
@@ -243,7 +243,7 @@
 
             .editor-root.onboarding-root .onboarding-action-note {
                 color: #83807b;
-                font-size: 12px;
+                font-size: 13px;
             }
 
             /* Setup is a form, not another Settings page: no nested tables or cards. */
@@ -299,13 +299,13 @@
                 color: #ff8a4c;
                 border-radius: 999px;
                 padding: 3px 12px;
-                font-size: 12px;
+                font-size: 11px;
                 font-weight: 600;
             }
 
             .editor-root.onboarding-root .onboarding-hotkey-table .shortcut-capture-plus {
                 color: rgba(243, 240, 236, 0.42);
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 500;
                 margin-top: 0;
             }
@@ -318,7 +318,7 @@
                 border-radius: 5px;
                 box-shadow: none;
                 padding: 4px 7px;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 500;
             }
 
@@ -674,13 +674,13 @@
                 border: 1px solid rgba(255,166,112,0.26);
                 color: #fff3eb;
                 border-radius: 50%;
-                font-size: 16px;
+                font-size: 14px;
                 font-weight: 700;
             }
 
             .cloud-user-name {
                 font-weight: bold;
-                font-size: 16px;
+                font-size: 14px;
             }
 
             .cloud-user-email {
