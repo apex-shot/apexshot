@@ -1479,6 +1479,10 @@ fn track_spans(
     let mut lead = motion
         .map(|motion| motion.lead_spans_capped(first.rect, first.time, duration, false, first_cap))
         .unwrap_or_default();
+    // Spans built by the scroll already ride each frame at its own position;
+    // dilating them by the same frame's shift is what made the box breathe
+    // while the page moved.
+    let lead_rides_scroll = !lead.is_empty();
     if lead.is_empty() && first.time > 0.0 {
         // No scroll to ride (or a still page): keep the existing one-step lead.
         let lead_velocity = if track.detections.len() >= 2 {
@@ -1494,7 +1498,11 @@ fn track_spans(
     }
     let lead_len = lead.len();
     for (index, (start, end, rect)) in lead.into_iter().enumerate() {
-        let dilation = motion_dilation(motion, start, end);
+        let dilation = if lead_rides_scroll {
+            (0.0, 0.0)
+        } else {
+            motion_dilation(motion, start, end)
+        };
         let rect = bounding_union(capped_area(dilated(rect, dilation), first_cap), first.rect);
         // The span that reaches the detection stays whole: a detected face is
         // visible, so its own frame's box stands. The earlier ones only cover
@@ -1528,8 +1536,7 @@ fn track_spans(
             .filter(|motion| motion.has_scroll(pair[0].time, pair[1].time))
             .map(|motion| {
                 propagated_subspans(
-                    &mut spans, &pair[0], &pair[1], motion, duration, frame_step, dilation,
-                    pair_cap, span_count,
+                    &mut spans, &pair[0], &pair[1], motion, duration, frame_step, span_count,
                 )
             })
             .transpose()?
@@ -1545,6 +1552,7 @@ fn track_spans(
     let mut tail = motion
         .map(|motion| motion.lead_spans_capped(last.rect, last.time, duration, true, last_cap))
         .unwrap_or_default();
+    let tail_rides_scroll = !tail.is_empty();
     if tail.is_empty() && last.time < duration {
         // No scroll to ride (or a still page): keep the existing one-step tail.
         let tail_velocity = if track.detections.len() >= 2 {
@@ -1562,7 +1570,11 @@ fn track_spans(
         ));
     }
     for (index, (start, end, rect)) in tail.into_iter().enumerate() {
-        let dilation = motion_dilation(motion, start, end);
+        let dilation = if tail_rides_scroll {
+            (0.0, 0.0)
+        } else {
+            motion_dilation(motion, start, end)
+        };
         let rect = bounding_union(capped_area(dilated(rect, dilation), last_cap), last.rect);
         // The first tail span holds the detection frame and stays whole; the
         // rest only cover the part of the face still inside the scrolling
@@ -1710,7 +1722,14 @@ fn frame_align(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64, p
 /// Sub-spans between two detections that ride the measured scroll. Returns
 /// `false` without pushing anything when the propagation is unavailable or
 /// disagrees with the next detection, so the caller can fall back to
-/// interpolation. Every span is capped at `max_area`.
+/// interpolation.
+///
+/// The face rides one rigid box per source frame: its size is interpolated
+/// between the two detections (a face may resize slowly) and its centre keeps
+/// its page-space position, riding the measured offset. Unioning both ends'
+/// predictions and dilating by the frame's shift, as this path used to, made
+/// the box breathe with the scroll speed; the recorded detections already
+/// describe where the face is on each frame between them.
 fn propagated_subspans(
     spans: &mut Vec<RedactionSpan>,
     a: &Detection,
@@ -1718,8 +1737,6 @@ fn propagated_subspans(
     motion: &ScrollMotion,
     duration: f64,
     frame_step: f64,
-    dilation: (f64, f64),
-    max_area: f64,
     span_count: &mut usize,
 ) -> anyhow::Result<bool> {
     let gap = b.time - a.time;
@@ -1736,6 +1753,21 @@ fn propagated_subspans(
     if iou(predicted_next, b.rect) < DETECTION_TRUST_IOU {
         return Ok(false);
     }
+    // Both detections in page space: the face does not move on the page while
+    // the page scrolls, so a frame's centre is the measured offset plus the
+    // page-space position interpolated between the two detections.
+    let (a_centre_x, a_centre_y) = rect_center(a.rect);
+    let (b_centre_x, b_centre_y) = rect_center(b.rect);
+    let (a_offset_x, a_offset_y) = motion.offset(a.time);
+    let (b_offset_x, b_offset_y) = motion.offset(b.time);
+    let page_ax = a_centre_x - a_offset_x;
+    let page_ay = a_centre_y - a_offset_y;
+    let page_bx = b_centre_x - b_offset_x;
+    let page_by = b_centre_y - b_offset_y;
+    let width_a = a.rect.right - a.rect.left;
+    let height_a = a.rect.bottom - a.rect.top;
+    let width_b = b.rect.right - b.rect.left;
+    let height_b = b.rect.bottom - b.rect.top;
     // One sub-span per source frame: a sub-frame step makes frame snapping
     // round a half-frame boundary up, drifting the later spans off the frames
     // their detections belong to.
@@ -1746,41 +1778,19 @@ fn propagated_subspans(
         let to = (step + 1) as f64 / steps as f64;
         let start_time = a.time + gap * from;
         let end_time = a.time + gap * to;
-        let (Some(a_start), Some(b_start)) = (
-            motion.propagate(a.rect, a.time, start_time),
-            motion.propagate(b.rect, b.time, start_time),
-        ) else {
-            return Ok(false);
-        };
-        let (Some(a_end), Some(b_end)) = (
-            motion.propagate(a.rect, a.time, end_time),
-            motion.propagate(b.rect, b.time, end_time),
-        ) else {
-            return Ok(false);
-        };
-        // Both ends' predictions are unioned: the propagated previous
-        // detection leads and the corrected next detection catches drift.
-        // The guarantee is this frame's own predictions, plus the real
-        // detection at the range's first and last span, not the union of both
-        // detections, which would turn a fast scroll into the swept band.
-        let mut guaranteed = bounding_union(a_start, b_start);
-        if step == 0 {
-            guaranteed = bounding_union(guaranteed, a.rect);
-        }
-        if step + 1 == steps {
-            guaranteed = bounding_union(guaranteed, b.rect);
-        }
-        let rect = capped_between(
-            dilated(
-                bounding_union(
-                    bounding_union(a_start, b_start),
-                    bounding_union(a_end, b_end),
-                ),
-                dilation,
-            ),
-            max_area,
-            guaranteed,
+        let (offset_x, offset_y) = motion.offset(start_time);
+        let centre = (
+            offset_x + page_ax + (page_bx - page_ax) * from,
+            offset_y + page_ay + (page_by - page_ay) * from,
         );
+        let width = width_a + (width_b - width_a) * from;
+        let height = height_a + (height_b - height_a) * from;
+        let rect = RedactionRect {
+            left: centre.0 - width / 2.0,
+            top: centre.1 - height / 2.0,
+            right: centre.0 + width / 2.0,
+            bottom: centre.1 + height / 2.0,
+        };
         // The first and last sub-spans hold a real detection; the ones
         // between them only cover the part of the face still inside the
         // scrolling content.
@@ -2566,7 +2576,6 @@ mod tests {
         let second = detection(0.1, rect(0.40, 0.20, 0.50, 0.30), 0.9);
         let face_track = track(vec![first, second]);
 
-        let pair_cap = span_area_cap(first.rect).max(span_area_cap(second.rect));
         let mut probed: Vec<RedactionSpan> = Vec::new();
         let mut probed_count = 0;
         let propagated = propagated_subspans(
@@ -2576,8 +2585,6 @@ mod tests {
             &scroll,
             1.0,
             1.0 / 60.0,
-            (0.0, 0.0),
-            pair_cap,
             &mut probed_count,
         )
         .unwrap();
@@ -2802,6 +2809,15 @@ mod tests {
         let mut outside_total = 0.0_f64;
         let mut viewport_outside_total = 0.0_f64;
         let mut mask_frames = 0usize;
+        // Face-mask jitter: link the detector's truth faces across consecutive
+        // native frames and measure how far the mask edges around a face move
+        // relative to its own edges. A rigid box keeps those margins steady
+        // while the page scrolls; a union of predictions makes them breathe
+        // with the scroll speed.
+        let mut previous_truth: Option<(f64, Vec<(RedactionRect, [f64; 4])>)> = None;
+        let mut scrolling_jitter: Vec<f64> = Vec::new();
+        let mut still_jitter: Vec<f64> = Vec::new();
+        let mut worst_jitter: Vec<(f64, f64, RedactionRect)> = Vec::new();
         let mut index = 0usize;
         loop {
             match read_frame(&mut stdout, &mut rgb, &cancel).expect("read validation frame") {
@@ -2841,6 +2857,9 @@ mod tests {
             let in_window = (EVIDENCE_START..=EVIDENCE_END).contains(&t);
             let detections = detector.detect(&rgb).expect("validate detection");
             if detections.is_empty() {
+                // A detection-free frame breaks the link: jitter is measured
+                // between faces seen on consecutive frames.
+                previous_truth = None;
                 continue;
             }
             let mut frame_total = 0usize;
@@ -2882,6 +2901,87 @@ mod tests {
                     }
                 }
             }
+            // Margin of the union of every mask intersecting this face, in
+            // source pixels: mask edge minus face edge on each side.
+            let truth: Vec<(RedactionRect, [f64; 4])> = detections
+                .iter()
+                .filter_map(|detection| {
+                    let face = detection.rect;
+                    let mut cover: Option<RedactionRect> = None;
+                    for mask in &masks {
+                        if let Some(rect) = mask.rect_at(t) {
+                            if intersection_area(rect, face) > 0.0 {
+                                cover = Some(cover.map_or(rect, |seen| bounding_union(seen, rect)));
+                            }
+                        }
+                    }
+                    cover.map(|cover| {
+                        (
+                            face,
+                            [
+                                (cover.left - face.left) * f64::from(metadata.width),
+                                (cover.top - face.top) * f64::from(metadata.height),
+                                (cover.right - face.right) * f64::from(metadata.width),
+                                (cover.bottom - face.bottom) * f64::from(metadata.height),
+                            ],
+                        )
+                    })
+                })
+                .collect();
+            if let Some((previous_time, previous)) = &previous_truth {
+                // Only a face present on the preceding native frame is the
+                // same face; one that reappears after a gap is a fresh track.
+                if (t - previous_time).abs() <= 1.5 / native_fps {
+                    let mut candidates: Vec<(f64, usize, usize)> = Vec::new();
+                    for (current_index, (face, _)) in truth.iter().enumerate() {
+                        let (face_x, face_y) = rect_center(*face);
+                        let face_width = face.right - face.left;
+                        let face_height = face.bottom - face.top;
+                        for (previous_index, (other, _)) in previous.iter().enumerate() {
+                            let ratio_width =
+                                face_width.max(1e-9) / (other.right - other.left).max(1e-9);
+                            let ratio_height =
+                                face_height.max(1e-9) / (other.bottom - other.top).max(1e-9);
+                            if !(MIN_SIZE_RATIO..=MAX_SIZE_RATIO).contains(&ratio_width)
+                                || !(MIN_SIZE_RATIO..=MAX_SIZE_RATIO).contains(&ratio_height)
+                            {
+                                continue;
+                            }
+                            let (other_x, other_y) = rect_center(*other);
+                            let distance =
+                                ((face_x - other_x).powi(2) + (face_y - other_y).powi(2)).sqrt();
+                            if distance > MATCH_DISTANCE_SIDES * face_width.max(face_height) {
+                                continue;
+                            }
+                            candidates.push((distance, current_index, previous_index));
+                        }
+                    }
+                    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut used_current = vec![false; truth.len()];
+                    let mut used_previous = vec![false; previous.len()];
+                    for (_, current_index, previous_index) in candidates {
+                        if used_current[current_index] || used_previous[previous_index] {
+                            continue;
+                        }
+                        used_current[current_index] = true;
+                        used_previous[previous_index] = true;
+                        let (face, margins) = &truth[current_index];
+                        let (_, previous_margins) = &previous[previous_index];
+                        let jitter = (0..4)
+                            .map(|side| (margins[side] - previous_margins[side]).abs())
+                            .fold(0.0_f64, f64::max);
+                        let scrolling =
+                            motion.is_moving(t, 0.0) || motion.is_moving(*previous_time, 0.0);
+                        if scrolling {
+                            scrolling_jitter.push(jitter);
+                        } else {
+                            still_jitter.push(jitter);
+                        }
+                        worst_jitter.push((t, jitter, *face));
+                    }
+                }
+            }
+            previous_truth = Some((t, truth));
             let frame_uncovered = frame_total - frame_covered;
             if frame_total > 0 {
                 worst.push((t, frame_uncovered, frame_total, uncovered_rects));
@@ -3019,6 +3119,22 @@ mod tests {
             mean(&window_ratios),
             percentile(&window_ratios, 95),
         );
+        let mut jitter_line = |label: &str, values: &[f64]| {
+            say!(
+                "[validate] mask jitter {label}: {} pairs, mean {:.3} px, p95 {:.3} px, \
+                 max {:.3} px",
+                values.len(),
+                mean(values),
+                percentile(values, 95),
+                values.iter().copied().fold(0.0, f64::max),
+            );
+        };
+        jitter_line("scrolling frames", &scrolling_jitter);
+        jitter_line("still frames", &still_jitter);
+        worst_jitter.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (t, jitter, face) in worst_jitter.iter().take(10) {
+            say!("[validate] jitter worst t={t:.3} change={jitter:.2} px face={face:?}");
+        }
         say!(
             "[validate] mask area outside the clip's scroll region: {outside_total:.2} total, \
              {:.3} mean over {mask_frames} frames with a mask; outside the per-frame viewport: \
