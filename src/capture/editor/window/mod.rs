@@ -534,6 +534,7 @@ fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathB
 
     let root_overlay = Overlay::new();
     root_overlay.add_css_class("editor-root");
+    root_overlay.add_css_class("image-editor-root");
     if prefers_dark_glass_theme() {
         root_overlay.add_css_class("editor-theme-dark");
     } else {
@@ -2629,6 +2630,7 @@ fn setup_editor_window_full(
     // Keep window-wide transient UI above the editor layout.
     let root_overlay = Overlay::new();
     root_overlay.add_css_class("editor-root");
+    root_overlay.add_css_class("image-editor-root");
     root_overlay.add_css_class(if prefers_dark {
         "editor-theme-dark"
     } else {
