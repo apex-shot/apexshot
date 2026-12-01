@@ -5657,6 +5657,9 @@ msgstr "Nombrar capturas con IA"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "Un modelo pequeño en este PC lee el título de la ventana y el texto en pantalla y escribe un nombre más claro. No se sube nada."
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "Se ejecuta en este PC. No se sube nada."
+
 msgid "How names change"
 msgstr "Cómo cambian los nombres"
 
@@ -5665,6 +5668,9 @@ msgstr "Ejemplos"
 
 msgid "From your own screenshots"
 msgstr "De tus propias capturas"
+
+msgid "Recent names"
+msgstr "Nombres recientes"
 
 msgid "Model"
 msgstr "Modelo"
@@ -5680,6 +5686,9 @@ msgstr "Mejor"
 
 msgid "Ready"
 msgstr "Listo"
+
+msgid "Ready · {}"
+msgstr "Listo · {}"
 
 msgid "Test speed"
 msgstr "Probar velocidad"

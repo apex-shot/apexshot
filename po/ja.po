@@ -5554,6 +5554,9 @@ msgstr "AI でスクリーンショットに名前を付ける"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "この PC 上の小さなモデルがウィンドウのタイトルと画面上のテキストを読み、わかりやすい名前を付けます。何もアップロードされません。"
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "この PC 上で動作します。何もアップロードされません。"
+
 msgid "How names change"
 msgstr "名前の変わり方"
 
@@ -5562,6 +5565,9 @@ msgstr "例"
 
 msgid "From your own screenshots"
 msgstr "自分のスクリーンショットから"
+
+msgid "Recent names"
+msgstr "最近の名前"
 
 msgid "Model"
 msgstr "モデル"
@@ -5577,6 +5583,9 @@ msgstr "高品質"
 
 msgid "Ready"
 msgstr "準備完了"
+
+msgid "Ready · {}"
+msgstr "準備完了 · {}"
 
 msgid "Test speed"
 msgstr "速度をテスト"

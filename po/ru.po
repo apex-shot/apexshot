@@ -5639,6 +5639,9 @@ msgstr "Называть снимки с помощью ИИ"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "Небольшая модель на этом ПК читает заголовок окна и текст на экране и подбирает понятное имя. Ничего не отправляется в сеть."
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "Работает на этом ПК. Ничего не отправляется в сеть."
+
 msgid "How names change"
 msgstr "Как меняются имена"
 
@@ -5647,6 +5650,9 @@ msgstr "Примеры"
 
 msgid "From your own screenshots"
 msgstr "Из ваших снимков"
+
+msgid "Recent names"
+msgstr "Недавние имена"
 
 msgid "Model"
 msgstr "Модель"
@@ -5662,6 +5668,9 @@ msgstr "Точная"
 
 msgid "Ready"
 msgstr "Готово"
+
+msgid "Ready · {}"
+msgstr "Готово · {}"
 
 msgid "Test speed"
 msgstr "Проверить скорость"

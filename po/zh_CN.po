@@ -5546,6 +5546,9 @@ msgstr "用 AI 命名截图"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "此 PC 上的小型模型会读取窗口标题和屏幕上的文字，生成更清晰的名称。不会上传任何内容。"
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "在此 PC 上运行。不会上传任何内容。"
+
 msgid "How names change"
 msgstr "名称如何变化"
 
@@ -5554,6 +5557,9 @@ msgstr "示例"
 
 msgid "From your own screenshots"
 msgstr "来自你自己的截图"
+
+msgid "Recent names"
+msgstr "最近的名称"
 
 msgid "Model"
 msgstr "模型"
@@ -5569,6 +5575,9 @@ msgstr "更佳"
 
 msgid "Ready"
 msgstr "已就绪"
+
+msgid "Ready · {}"
+msgstr "已就绪 · {}"
 
 msgid "Test speed"
 msgstr "测试速度"

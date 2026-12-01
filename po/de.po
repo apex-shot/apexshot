@@ -5659,6 +5659,9 @@ msgstr "Screenshots mit KI benennen"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "Ein kleines Modell auf diesem PC liest Fenstertitel und Text auf dem Bildschirm und schreibt einen klareren Namen. Nichts wird hochgeladen."
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "Läuft auf diesem PC. Nichts wird hochgeladen."
+
 msgid "How names change"
 msgstr "So ändern sich Namen"
 
@@ -5667,6 +5670,9 @@ msgstr "Beispiele"
 
 msgid "From your own screenshots"
 msgstr "Aus deinen eigenen Screenshots"
+
+msgid "Recent names"
+msgstr "Neueste Namen"
 
 msgid "Model"
 msgstr "Modell"
@@ -5682,6 +5688,9 @@ msgstr "Besser"
 
 msgid "Ready"
 msgstr "Bereit"
+
+msgid "Ready · {}"
+msgstr "Bereit · {}"
 
 msgid "Test speed"
 msgstr "Tempo testen"
