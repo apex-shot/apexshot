@@ -565,7 +565,7 @@
 
             .recording-editor-mic-tile-summary {
                 color: alpha(white, 0.42);
-                font-size: 10px;
+                font-size: 11px;
             }
 
             button.recording-editor-mic-tile:checked .recording-editor-mic-tile-label {
@@ -621,7 +621,7 @@
 
             .recording-editor-motion-preset-hint {
                 color: alpha(white, 0.42);
-                font-size: 10px;
+                font-size: 11px;
             }
 
             button.recording-editor-motion-preset:checked .recording-editor-motion-preset-label {

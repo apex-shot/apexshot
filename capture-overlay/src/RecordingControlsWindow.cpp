@@ -356,6 +356,11 @@ void RecordingControlsWindow::setupUi()
 
     connect(m_menuButton, &QPushButton::clicked, this, [this]() {
         QMenu menu(this);
+        // Popups otherwise inherit the application size; 13px keeps the label
+        // in the same tier as the rest of the condensed UI.
+        QFont menuFont = menu.font();
+        menuFont.setPixelSize(13);
+        menu.setFont(menuFont);
         menu.addAction(QStringLiteral("ApexShot recording controls"))->setEnabled(false);
         menu.exec(m_menuButton->mapToGlobal(QPoint(0, m_menuButton->height() + 6)));
     });

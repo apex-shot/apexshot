@@ -45,6 +45,12 @@ double aspectRatioForIndex(int index)
 static void showWebScrollCaptureInfo(QWidget* parent)
 {
     QMessageBox messageBox(parent);
+    // The application font already carries 14px, and neither the overlay nor
+    // the application sets a stylesheet, so nothing overrides it. Pinning it
+    // here keeps the body text at 14px if either of those changes.
+    QFont dialogFont = messageBox.font();
+    dialogFont.setPixelSize(14);
+    messageBox.setFont(dialogFont);
     messageBox.setWindowTitle(QStringLiteral("ApexShot - Webpage scroll capture"));
     messageBox.setIcon(QMessageBox::Information);
     messageBox.setText(QStringLiteral("Scroll capture is available on webpages through the browser extension."));
