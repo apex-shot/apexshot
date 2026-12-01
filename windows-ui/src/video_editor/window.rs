@@ -469,14 +469,18 @@ fn build_title_bar(
     let export_button = Button::new();
     export_button.set_has_frame(false);
     export_button.add_css_class("recording-editor-primary-button");
-    // The shared primary action's 5px padding and the theme's 34px minimum
-    // height do not fit the Windows caption bar, which is 32px at 100%: the
-    // button would overhang the window edge. Cap the height for that bar only.
+    // The Linux title Export is a 92 by 32 pill with 16px side padding and a
+    // 6px radius. The Windows caption bar is only 32px at 100%, so the pill
+    // keeps the Linux width, side padding and radius but stands 28px tall,
+    // which leaves a 2px gap above and below it inside the bar.
     let export_provider = CssProvider::new();
     export_provider.load_from_data(&format!(
-        ".video-editor-title-export {{ min-height: 0; padding: {}px {}px; }}",
-        (3.0 * scale).round() as i32,
-        (12.0 * scale).round() as i32
+        "button.video-editor-title-export {{ min-height: {}px; min-width: {}px; \
+         padding: 0 {}px; border-radius: {}px; }}",
+        (28.0 * scale).round() as i32,
+        (92.0 * scale).round() as i32,
+        (16.0 * scale).round() as i32,
+        (6.0 * scale).round() as i32
     ));
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
