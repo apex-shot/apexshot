@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::config::{resolve_cloud_backend_url, AppConfig};
+use crate::ocr::DetectedTextRegion;
 
 #[allow(unused_imports)]
 pub(crate) use super::auth::{refresh_access_token, RefreshError};
@@ -162,6 +163,14 @@ fn upload_file_with_token(
 
     let content_type = guess_content_type(&filename);
 
+    // Reading the text runs beside the network upload, so it is usually ready
+    // by the time Cloud confirms the file.
+    let text_thread = if content_type.starts_with("image/") {
+        start_upload_text_ocr(&file_bytes, &config.adv_ocr_language)
+    } else {
+        None
+    };
+
     let create_body = serde_json::json!({
         "upload_protocol_version": 2,
         "filename": filename,
@@ -216,9 +225,101 @@ fn upload_file_with_token(
         },
     }
 
+    // The upload is confirmed, so Cloud can index the screenshot's text. A
+    // failed upload returns above and only drops the handle.
+    send_uploaded_text(&backend_url, token, &session.id, text_thread);
+
     Ok(UploadResult {
         share_url: normalize_share_url(&session.share_url, &backend_url)?,
     })
+}
+
+/// Lowest Tesseract confidence (0-100) a line needs before Cloud indexes it.
+const MIN_UPLOAD_TEXT_CONFIDENCE: i32 = 60;
+
+/// Most characters of a screenshot's text sent to Cloud.
+const MAX_UPLOAD_TEXT_CHARS: usize = 20_000;
+
+/// Start reading an uploaded image's text on a background thread.
+///
+/// Returns the thread's text handle, or None when the thread cannot start.
+/// Builds without the Tesseract feature yield an empty list, so the thread
+/// simply finishes without text.
+fn start_upload_text_ocr(
+    bytes: &[u8],
+    language: &str,
+) -> Option<std::thread::JoinHandle<Option<String>>> {
+    let bytes = bytes.to_vec();
+    let language = language.to_string();
+    std::thread::Builder::new()
+        .name("cloud-upload-ocr".to_string())
+        .spawn(move || {
+            let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            let regions = crate::ocr::extract_text_lines_for_naming(&image, &language).ok()?;
+            upload_text_from_regions(regions)
+        })
+        .ok()
+}
+
+/// Join the reader thread and send its text to Cloud.
+fn send_uploaded_text(
+    backend_url: &str,
+    token: &str,
+    upload_id: &str,
+    thread: Option<std::thread::JoinHandle<Option<String>>>,
+) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let Ok(Some(text)) = thread.join() else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    send_upload_text(backend_url, token, upload_id, &text);
+}
+
+/// Send a screenshot's text to Cloud so its search can find the file.
+///
+/// Older services reject the field, so a failure is only noted and never
+/// reaches the upload result.
+fn send_upload_text(backend_url: &str, token: &str, upload_id: &str, text: &str) {
+    let body = serde_json::json!({ "ocr_text": text }).to_string();
+    let result = ureq::patch(&format!("{backend_url}/v1/uploads/{upload_id}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Content-Type", "application/json")
+        .send_string(&body);
+    if let Err(error) = result {
+        eprintln!("[cloud] Cloud did not accept the screenshot text: {error}");
+    }
+}
+
+/// Turn OCR regions into the plain text Cloud indexes: lines it is confident
+/// about, in reading order, capped at `MAX_UPLOAD_TEXT_CHARS`. None when no
+/// usable line is left.
+fn upload_text_from_regions(regions: Vec<DetectedTextRegion>) -> Option<String> {
+    let mut lines: Vec<DetectedTextRegion> = regions
+        .into_iter()
+        .filter(|region| {
+            region.confidence >= MIN_UPLOAD_TEXT_CONFIDENCE && !region.text.trim().is_empty()
+        })
+        .collect();
+    lines.sort_by_key(|region| (region.bounds.y, region.bounds.x));
+
+    let text = lines
+        .iter()
+        .map(|region| region.text.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        return None;
+    }
+    if text.chars().count() > MAX_UPLOAD_TEXT_CHARS {
+        return Some(text.chars().take(MAX_UPLOAD_TEXT_CHARS).collect());
+    }
+    Some(text)
 }
 
 fn map_upload_http_error(error: ureq::Error) -> UploadError {
@@ -384,6 +485,19 @@ fn is_backend_local_upload_url(upload_url: &str, backend_url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_region(text: &str, x: i32, y: i32, confidence: i32) -> DetectedTextRegion {
+        DetectedTextRegion {
+            bounds: crate::ocr::BoundingBox {
+                x,
+                y,
+                width: 40,
+                height: 12,
+            },
+            text: text.to_string(),
+            confidence,
+        }
+    }
 
     fn make_status_error(code: u16, body: &str) -> ureq::Error {
         ureq::is_test(true);
@@ -643,5 +757,53 @@ mod tests {
         let error = map_upload_http_error(make_status_error(500, "upstream HTML response"));
 
         assert_eq!(error.to_string(), "Upload request failed: HTTP 500");
+    }
+
+    #[test]
+    fn upload_text_drops_doubtful_and_blank_lines() {
+        let text = upload_text_from_regions(vec![
+            text_region("TOM Bil QCc", 10, 50, 31),
+            text_region("   ", 10, 30, 95),
+            text_region("Settings", 10, 10, 92),
+            text_region("General", 10, 30, 60),
+        ])
+        .unwrap();
+
+        assert_eq!(text, "Settings\nGeneral");
+    }
+
+    #[test]
+    fn upload_text_orders_lines_by_position() {
+        let text = upload_text_from_regions(vec![
+            text_region("second row", 10, 40, 90),
+            text_region("right", 120, 10, 90),
+            text_region("left", 10, 10, 90),
+        ])
+        .unwrap();
+
+        assert_eq!(text, "left\nright\nsecond row");
+    }
+
+    #[test]
+    fn upload_text_is_none_without_usable_lines() {
+        assert_eq!(upload_text_from_regions(Vec::new()), None);
+        assert_eq!(
+            upload_text_from_regions(vec![
+                text_region("", 0, 0, 90),
+                text_region("  ", 0, 20, 90),
+                text_region("faint", 0, 40, 12),
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn upload_text_caps_long_text_on_a_char_boundary() {
+        // Three bytes per character, so a byte-wise cut would split one.
+        let long = "\u{65e5}".repeat(MAX_UPLOAD_TEXT_CHARS);
+        let text = upload_text_from_regions(vec![text_region(&long, 0, 0, 90)]).unwrap();
+
+        assert_eq!(text.chars().count(), MAX_UPLOAD_TEXT_CHARS);
+        assert!(text.chars().all(|ch| ch == '\u{65e5}'));
     }
 }
