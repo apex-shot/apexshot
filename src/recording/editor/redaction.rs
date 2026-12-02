@@ -1133,7 +1133,8 @@ impl super::model::VideoEditState {
     pub(crate) fn validate_redactions(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.redactions.iter().all(RedactionMask::is_valid),
-            "Invalid redaction mask. Remove or replace it before exporting."
+            "{}",
+            crate::i18n::t("Invalid redaction mask. Remove or replace it before exporting.")
         );
         Ok(())
     }

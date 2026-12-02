@@ -5912,3 +5912,27 @@ msgstr "1 {kind}"
 msgid "{count} {kind}"
 msgstr "{count} {kind}"
 
+msgid "Everything"
+msgstr "الكل"
+
+msgid "Private text"
+msgstr "النص الخاص"
+
+msgid "Find faces and private text automatically"
+msgstr "البحث عن الوجوه والنصوص الخاصة تلقائيًا"
+
+msgid "Find faces"
+msgstr "البحث عن الوجوه"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "البحث عن عناوين البريد الإلكتروني والأرقام والمفاتيح وغيرها من النصوص الخاصة"
+
+msgid "Drag a box over anything to hide it"
+msgstr "اسحب مربعًا فوق أي شيء لإخفائه"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "قناع إخفاء غير صالح. أزله أو استبدله قبل التصدير."
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "فشل فحص النص الخاص، لذا أُخفيت الوجوه فقط."
+

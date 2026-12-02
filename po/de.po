@@ -5992,3 +5992,27 @@ msgstr "1 {kind}"
 msgid "{count} {kind}"
 msgstr "{count} {kind}"
 
+msgid "Everything"
+msgstr "Alles"
+
+msgid "Private text"
+msgstr "Private Texte"
+
+msgid "Find faces and private text automatically"
+msgstr "Gesichter und private Texte automatisch finden"
+
+msgid "Find faces"
+msgstr "Gesichter finden"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "E-Mail-Adressen, Nummern, Schlüssel und andere private Texte finden"
+
+msgid "Drag a box over anything to hide it"
+msgstr "Ziehe einen Rahmen über alles, was verborgen werden soll"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "Ungültige Zensurmaske. Entferne oder ersetze sie vor dem Export."
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "Der Scan nach privaten Texten ist fehlgeschlagen, daher wurden nur Gesichter maskiert."
+

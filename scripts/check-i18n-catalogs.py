@@ -237,6 +237,14 @@ def registered_messages() -> list[str]:
         "A, B, C, D...",
         "a, b, c, d...",
         "i, ii, iii, iv...",
+        "Everything",
+        "Faces",
+        "Private text",
+        "Draw a mask",
+        "Find faces and private text automatically",
+        "Find faces",
+        "Find emails, numbers, keys and other private text",
+        "Drag a box over anything to hide it",
     ]
     found.update(extra)
     return sorted(found)

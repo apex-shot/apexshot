@@ -574,9 +574,9 @@ pub(super) fn build_redaction_panel(
                         format!(
                             "{} {}",
                             t("Review the detected masks before exporting."),
-                            warning
+                            t("The private text scan failed, so only faces were masked.")
                         ),
-                        None,
+                        Some(warning.clone()),
                     ),
                     RedactionNotice::Failed(error) => {
                         (t("Scan failed. Try again."), Some(error.clone()))

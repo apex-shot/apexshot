@@ -5983,3 +5983,27 @@ msgstr "1 {kind}"
 msgid "{count} {kind}"
 msgstr "{count} {kind}"
 
+msgid "Everything"
+msgstr "Tudo"
+
+msgid "Private text"
+msgstr "Texto privado"
+
+msgid "Find faces and private text automatically"
+msgstr "Encontrar rostos e texto privado automaticamente"
+
+msgid "Find faces"
+msgstr "Encontrar rostos"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "Encontrar e-mails, números, chaves e outros textos privados"
+
+msgid "Drag a box over anything to hide it"
+msgstr "Arraste uma caixa sobre o que quiser ocultar"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "Máscara de censura inválida. Remova ou substitua antes de exportar."
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "O escaneamento de texto privado falhou, então só os rostos foram cobertos."
+

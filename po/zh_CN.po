@@ -5879,3 +5879,27 @@ msgstr "1 个{kind}"
 msgid "{count} {kind}"
 msgstr "{count} 个{kind}"
 
+msgid "Everything"
+msgstr "全部"
+
+msgid "Private text"
+msgstr "隐私文本"
+
+msgid "Find faces and private text automatically"
+msgstr "自动查找人脸和隐私文本"
+
+msgid "Find faces"
+msgstr "查找人脸"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "查找邮箱、号码、密钥等隐私文本"
+
+msgid "Drag a box over anything to hide it"
+msgstr "拖出方框遮住任何内容"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "遮挡蒙版无效。请在导出前删除或替换。"
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "隐私文本扫描失败，因此仅遮挡了人脸。"
+

@@ -5887,3 +5887,27 @@ msgstr "1 件の{kind}"
 msgid "{count} {kind}"
 msgstr "{count} 件の{kind}"
 
+msgid "Everything"
+msgstr "すべて"
+
+msgid "Private text"
+msgstr "プライベートなテキスト"
+
+msgid "Find faces and private text automatically"
+msgstr "顔とプライベートなテキストを自動で検出"
+
+msgid "Find faces"
+msgstr "顔を検出"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "メールアドレス、番号、キーなどのプライベートなテキストを検出"
+
+msgid "Drag a box over anything to hide it"
+msgstr "隠したい部分をドラッグして囲みます"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "無効な秘匿マスクがあります。書き出す前に削除するか置き換えてください。"
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "プライベートなテキストのスキャンに失敗したため、顔のみマスクしました。"
+
