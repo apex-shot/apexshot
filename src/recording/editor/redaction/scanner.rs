@@ -44,6 +44,22 @@ const TRACK_IOU: f64 = 0.15;
 /// face elsewhere; that copy is a new track, not a continuation.
 const MATCH_CENTER_SIDES: f64 = 0.5;
 const PADDING: f64 = 0.12;
+/// Consecutive detections whose page-space centres differ by more than this
+/// fraction of the face's larger side are two views, not one box: the interval
+/// interpolates instead of sharing a page-space rectangle.
+const PAGE_BOX_CENTER_SIDES: f64 = 0.08;
+/// Largest relative width or height difference between the two detections that
+/// may share one page-space box.
+const PAGE_BOX_SIZE_RATIO: f64 = 0.18;
+/// How far a page-space box may grow past the median detection it is built
+/// from. A capped detection falls back to its own rect for its own frame.
+const PAGE_BOX_CAP: f64 = 1.35;
+/// Largest per-frame move a fallback lead or tail allows, as a fraction of the
+/// face's larger side; a faster link is treated as implausible and held still.
+const FALLBACK_MAX_FRAME_SIDES: f64 = 0.5;
+/// How far the face's own page-space motion may dilate a frame between sparse
+/// samples, as a fraction of its larger side.
+const FACE_MOVE_DILATION_SIDES: f64 = 0.15;
 const MAX_FACES_PER_FRAME: usize = 64;
 const MAX_SPANS: usize = 100_000;
 /// Longest a track can go without a detection and still be matched.
@@ -327,6 +343,7 @@ pub(crate) fn scan_redactions(
             None,
             motion,
             None,
+            None,
             |fraction, hits, frame| {
                 progress(fraction, hits, frame);
             },
@@ -379,6 +396,7 @@ fn scan_faces_and_text(
                 cancel,
                 Some(face_gate.as_ref()),
                 motion,
+                None,
                 None,
                 |fraction, hits, frame| {
                     let _ = face_sender.send(ScanMessage::Face {
@@ -485,6 +503,7 @@ fn scan_faces_after_text(
         None,
         motion,
         None,
+        None,
         |fraction, hits, frame| progress(0.5 + fraction * 0.5, hits, frame),
     )?;
     Ok((face_masks, text_masks, warning))
@@ -499,6 +518,7 @@ fn scan_faces_with_hits(
     gate: Option<&ScanGate>,
     motion: Option<&ScrollMotion>,
     mut capture: Option<&mut Vec<(f64, Vec<RedactionRect>)>>,
+    mut mask_sizes: Option<&mut Vec<(f64, f64)>>,
     progress: impl FnMut(f64, &[ScanHit], Option<ScanFrame>),
 ) -> anyhow::Result<Vec<RedactionMask>> {
     let mut progress = progress;
@@ -570,6 +590,7 @@ fn scan_faces_with_hits(
         gate,
         motion,
         capture.as_deref_mut(),
+        mask_sizes.as_deref_mut(),
         &mut progress,
     );
 
@@ -624,8 +645,10 @@ fn scan_frames(
     gate: Option<&ScanGate>,
     motion: Option<&ScrollMotion>,
     mut capture: Option<&mut Vec<(f64, Vec<RedactionRect>)>>,
+    mask_sizes: Option<&mut Vec<(f64, f64)>>,
     progress: &mut impl FnMut(f64, &[ScanHit], Option<ScanFrame>),
 ) -> anyhow::Result<ScanOutcome> {
+    let mut mask_sizes = mask_sizes;
     let frame_bytes = detector.frame_width as usize * detector.frame_height as usize * 3;
     let frames_per_chunk = (READAHEAD_BYTES / frame_bytes.max(1)).clamp(1, MAX_READAHEAD_FRAMES);
     let mut chunk = vec![0u8; frame_bytes * frames_per_chunk];
@@ -720,6 +743,7 @@ fn scan_frames(
                 frame_step,
                 &mut masks,
                 &mut span_count,
+                mask_sizes.as_deref_mut(),
             )?;
             timings.tracking += tracking_started.elapsed().as_secs_f64();
             let start = index * frame_bytes;
@@ -795,6 +819,7 @@ fn scan_frames(
             frame_step,
             &mut masks,
             &mut span_count,
+            mask_sizes.as_deref_mut(),
         )?;
         timings.spans += spans_started.elapsed().as_secs_f64();
     }
@@ -1391,6 +1416,8 @@ fn update_tracks(
 }
 
 /// Turn one finished track into a mask when the confirmation rule allows it.
+/// `sizes`, when given, receives the padded median detection size of each mask
+/// pushed, in the same order, for the validator's stretch metric.
 fn finalize_track(
     track: Track,
     duration: f64,
@@ -1398,18 +1425,40 @@ fn finalize_track(
     frame_step: f64,
     masks: &mut Vec<RedactionMask>,
     span_count: &mut usize,
+    sizes: Option<&mut Vec<(f64, f64)>>,
 ) -> anyhow::Result<()> {
     if !track_confirmed(&track) {
         return Ok(());
     }
     let spans = track_spans(&track, duration, motion, frame_step, span_count)?;
     if !spans.is_empty() {
+        if let Some(sizes) = sizes {
+            sizes.push(track_reference_size(&track));
+        }
         masks.push(RedactionMask {
             kind: RedactionKind::Face,
             spans,
         });
     }
     Ok(())
+}
+
+/// Largest padded width and height among a track's detections: the box a span
+/// of that track may legitimately reach. A span bigger than this is stretched:
+/// it grew past every face the track ever saw.
+fn track_reference_size(track: &Track) -> (f64, f64) {
+    let largest = |values: Vec<f64>| values.into_iter().fold(0.0_f64, f64::max);
+    let widths: Vec<f64> = track
+        .detections
+        .iter()
+        .map(|detection| (detection.rect.right - detection.rect.left) * (1.0 + 2.0 * PADDING))
+        .collect();
+    let heights: Vec<f64> = track
+        .detections
+        .iter()
+        .map(|detection| (detection.rect.bottom - detection.rect.top) * (1.0 + 2.0 * PADDING))
+        .collect();
+    (largest(widths), largest(heights))
 }
 
 /// Move tracks that have missed the matching window out of the active list and
@@ -1422,6 +1471,7 @@ fn finalize_expired_tracks(
     frame_step: f64,
     masks: &mut Vec<RedactionMask>,
     span_count: &mut usize,
+    mut sizes: Option<&mut Vec<(f64, f64)>>,
 ) -> anyhow::Result<usize> {
     if tracks
         .iter()
@@ -1436,7 +1486,15 @@ fn finalize_expired_tracks(
             if track_confirmed(&track) {
                 retired += 1;
             }
-            finalize_track(track, duration, motion, frame_step, masks, span_count)?;
+            finalize_track(
+                track,
+                duration,
+                motion,
+                frame_step,
+                masks,
+                span_count,
+                sizes.as_deref_mut(),
+            )?;
         } else {
             active.push(track);
         }
@@ -1452,11 +1510,18 @@ fn track_confirmed(track: &Track) -> bool {
     !track.detections.is_empty()
 }
 
-/// Build ordered, non-overlapping spans for one track. Between detections the
-/// rect rides the measured scroll when the interval is confidently moving,
-/// otherwise it is interpolated as before. The track is extended backward and
-/// forward along the scroll until the face leaves the frame, a cut arrives, or
-/// the page has been still for long enough.
+/// Build ordered, non-overlapping spans for one track.
+///
+/// Every span covers exactly one native frame and carries the rect at the
+/// frame it starts on; rects of different times are never unioned. Between
+/// detections the box is one page-space rectangle drawn at each frame's
+/// measured offset when the scroll is confidently measured and the detections
+/// agree on the page; otherwise the position interpolates between them. The
+/// track is extended backward and forward along the scroll until the face
+/// leaves the frame, a cut arrives, or the page has been still for long
+/// enough. Lead, tail and in-between frames are trimmed to the scrolling
+/// content after padding, so a face revealed at the edge of the viewport
+/// grows instead of stretching into a column.
 fn track_spans(
     track: &Track,
     duration: f64,
@@ -1476,85 +1541,48 @@ fn track_spans(
     let first_cap = span_area_cap(first.rect);
     let last_cap = span_area_cap(last.rect);
 
+    // Lead: strictly the frames before the first detection frame.
     let mut lead = motion
         .map(|motion| motion.lead_spans_capped(first.rect, first.time, duration, false, first_cap))
         .unwrap_or_default();
-    // Spans built by the scroll already ride each frame at its own position;
-    // dilating them by the same frame's shift is what made the box breathe
-    // while the page moved.
-    let lead_rides_scroll = !lead.is_empty();
     if lead.is_empty() && first.time > 0.0 {
-        // No scroll to ride (or a still page): keep the existing one-step lead.
         let lead_velocity = if track.detections.len() >= 2 {
             velocity_between(&track.detections[0], &track.detections[1])
         } else {
             (0.0, 0.0)
         };
-        lead.push((
-            (first.time - STEP).max(0.0),
+        lead = fallback_extension(
+            first.rect,
             first.time,
-            bounding_union(extrapolated(first.rect, lead_velocity, -STEP), first.rect),
-        ));
+            duration,
+            frame_step,
+            motion,
+            false,
+            lead_velocity,
+        );
     }
-    let lead_len = lead.len();
-    for (index, (start, end, rect)) in lead.into_iter().enumerate() {
-        let dilation = if lead_rides_scroll {
-            (0.0, 0.0)
-        } else {
-            motion_dilation(motion, start, end)
-        };
-        let rect = bounding_union(capped_area(dilated(rect, dilation), first_cap), first.rect);
-        // The span that reaches the detection stays whole: a detected face is
-        // visible, so its own frame's box stands. The earlier ones only cover
-        // the part of the face that is inside the scrolling content.
-        let rect = if index + 1 == lead_len {
-            Some(rect)
-        } else {
-            clipped_to_viewport(motion, rect, (start + end) * 0.5)
-        };
-        let Some(rect) = rect else {
-            continue;
-        };
-        push_subspan(&mut spans, start, end, rect, duration, span_count)?;
+    for (start, end, rect) in lead {
+        let rect = capped_area(rect, first_cap);
+        let viewport = span_viewport(motion, start, end);
+        push_subspan(&mut spans, start, end, rect, viewport, duration, span_count)?;
     }
 
     for pair in track.detections.windows(2) {
-        // The larger neighbouring detection sets the area budget: a span may
-        // never grow past twice its padded area, which is what turns a bad
-        // motion estimate into a rectangle over half the page.
-        let pair_cap = span_area_cap(pair[0].rect).max(span_area_cap(pair[1].rect));
-        // Dilate by the page's per-frame shift and by the face's own movement
-        // between the detections, so a face moving inside a playing video is
-        // covered between samples too. The 2x area cap below bounds it.
-        let page_shift = motion_dilation(motion, pair[0].time, pair[1].time);
-        let face_shift = face_frame_shift(&pair[0], &pair[1], frame_step);
-        let dilation = (
-            page_shift.0.max(face_shift.0),
-            page_shift.1.max(face_shift.1),
-        );
-        let propagated = motion
-            .filter(|motion| motion.has_scroll(pair[0].time, pair[1].time))
-            .map(|motion| {
-                propagated_subspans(
-                    &mut spans, &pair[0], &pair[1], motion, duration, frame_step, span_count,
-                )
-            })
-            .transpose()?
-            .unwrap_or(false);
-        if !propagated {
-            interpolated_subspans(
-                &mut spans, &pair[0], &pair[1], duration, frame_step, dilation, pair_cap,
-                span_count,
+        let page_constant = page_constant_subspans(
+            &mut spans, &pair[0], &pair[1], motion, duration, frame_step, span_count,
+        )?;
+        if !page_constant {
+            gap_subspans(
+                &mut spans, &pair[0], &pair[1], motion, duration, frame_step, span_count,
             )?;
         }
     }
 
+    // Tail: the last detection frame, then the frames that follow it.
     let mut tail = motion
         .map(|motion| motion.lead_spans_capped(last.rect, last.time, duration, true, last_cap))
         .unwrap_or_default();
-    let tail_rides_scroll = !tail.is_empty();
     if tail.is_empty() && last.time < duration {
-        // No scroll to ride (or a still page): keep the existing one-step tail.
         let tail_velocity = if track.detections.len() >= 2 {
             velocity_between(
                 &track.detections[track.detections.len() - 2],
@@ -1563,35 +1591,31 @@ fn track_spans(
         } else {
             (0.0, 0.0)
         };
-        tail.push((
+        tail = fallback_extension(
+            last.rect,
             last.time,
-            (last.time + STEP).min(duration),
-            bounding_union(last.rect, extrapolated(last.rect, tail_velocity, STEP)),
-        ));
+            duration,
+            frame_step,
+            motion,
+            true,
+            tail_velocity,
+        );
     }
     for (index, (start, end, rect)) in tail.into_iter().enumerate() {
-        let dilation = if tail_rides_scroll {
-            (0.0, 0.0)
-        } else {
-            motion_dilation(motion, start, end)
-        };
-        let rect = bounding_union(capped_area(dilated(rect, dilation), last_cap), last.rect);
+        let rect = capped_area(rect, last_cap);
         // The first tail span holds the detection frame and stays whole; the
         // rest only cover the part of the face still inside the scrolling
         // content, so a face that scrolls under fixed UI is not masked there.
-        let rect = if index == 0 {
-            Some(rect)
+        let viewport = if index == 0 {
+            None
         } else {
-            clipped_to_viewport(motion, rect, (start + end) * 0.5)
+            span_viewport(motion, start, end)
         };
-        let Some(rect) = rect else {
-            continue;
-        };
-        push_subspan(&mut spans, start, end, rect, duration, span_count)?;
+        push_subspan(&mut spans, start, end, rect, viewport, duration, span_count)?;
     }
-    // Snap to source frame boundaries and give the track one extra frame at
-    // both ends, so no frame on the edge of a span can slip through unmasked.
-    frame_align_spans(&mut spans, duration, frame_step);
+    // Snap to source frame boundaries, then emit the one-frame margins at each
+    // end at their own positions rather than copying a neighbour's stale rect.
+    align_face_spans(&mut spans, duration, frame_step, motion);
     Ok(spans)
 }
 
@@ -1602,40 +1626,24 @@ fn still_slot(time: f64) -> i64 {
     (time / STEP + 1e-6).floor() as i64
 }
 
-/// Per-frame displacement magnitude for dilating a mask over an interval.
-fn motion_dilation(motion: Option<&ScrollMotion>, from: f64, to: f64) -> (f64, f64) {
-    motion.map_or((0.0, 0.0), |motion| motion.max_step_shift(from, to))
-}
-
-/// Trim a scroll-propagated rect to the scrolling content visible at `time`.
+/// The scrolling content visible while a span covering `start..end` is drawn.
 ///
 /// A rect that rides the measured scroll can cover fixed UI above or below the
 /// page, or the empty area past the end of the page, while the face itself is
-/// still hidden there. The viewport is where the page's pixels actually moved,
-/// so clipping to it keeps the part of the face that is on screen and drops
-/// the rest. `None` when no part of the rect sits on scrolling content, so the
-/// caller drops the span; without a confident scroll around `time` the rect is
-/// returned unchanged, because there is nothing to clip it to.
-pub(super) fn clipped_to_viewport(
-    motion: Option<&ScrollMotion>,
-    rect: RedactionRect,
-    time: f64,
-) -> Option<RedactionRect> {
-    match motion.and_then(|motion| motion.viewport_at(time)) {
-        Some(viewport) => motion::overlap(rect, viewport),
-        None => Some(rect),
-    }
+/// still hidden there. The viewport is where the page's pixels actually
+/// moved, so clipping to it keeps the part of the face that is on screen and
+/// drops the rest. `None` when the page is not moving at the span or no
+/// confident scroll surrounds it; a face that is genuinely visible while the
+/// page holds still must not be trimmed away, and the caller then leaves the
+/// rect alone.
+fn span_viewport(motion: Option<&ScrollMotion>, start: f64, end: f64) -> Option<RedactionRect> {
+    let time = (start + end) * 0.5;
+    let motion = motion.filter(|motion| motion.is_moving(time, 0.0))?;
+    motion.viewport_at(time)
 }
 
-/// Per-frame displacement of a face between two detections: its own motion,
-/// including motion inside a playing video, expressed per native frame.
-fn face_frame_shift(a: &Detection, b: &Detection, frame_step: f64) -> (f64, f64) {
-    let (velocity_x, velocity_y) = velocity_between(a, b);
-    (velocity_x.abs() * frame_step, velocity_y.abs() * frame_step)
-}
-
-/// Expand `rect` by `shift` on all four sides, so a face blurred along the
-/// scroll between two frames stays inside the mask.
+/// Expand `rect` by `shift` on all four sides, so a face blurred between two
+/// samples stays inside the mask.
 fn dilated(rect: RedactionRect, shift: (f64, f64)) -> RedactionRect {
     if shift.0 <= 0.0 && shift.1 <= 0.0 {
         return rect;
@@ -1647,35 +1655,21 @@ fn dilated(rect: RedactionRect, shift: (f64, f64)) -> RedactionRect {
     .unwrap_or(rect)
 }
 
-/// Snap every span to whole source frames. `sendcmd` compares a command time
+/// Align every span to whole source frames. `sendcmd` compares a command time
 /// with frame timestamps, so a span that switches inside a frame can land on
 /// the wrong side of it; spans are floored to frame boundaries so that cannot
 /// happen. Spans that are not adjacent keep their gap: a span dropped because
 /// none of its rect lands on scrolling content must stay uncovered, or it
 /// would be drawn over the fixed UI it was dropped for.
 ///
-/// This variant also extends the track by one extra frame at both ends,
-/// copying its neighbour's rect, for the face pass whose spans carry one
-/// detection's rect over an interval. [`frame_align_spans_exact`] does not: the
-/// text pass emits those frames itself with the rigid box placed at their own
-/// time.
-pub(super) fn frame_align_spans(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64) {
-    frame_align(spans, duration, frame_step, true);
-}
-
-/// Align to frame boundaries without adding the end frames. The text pass
-/// already emits those frames with the rigid box placed at their own time, so
-/// copying a neighbour's rect here would draw a stale box while the page
+/// This does not add end frames; both passes emit those themselves at their
+/// own times, so no frame ever carries a neighbour's stale rect while the page
 /// scrolls.
 pub(super) fn frame_align_spans_exact(
     spans: &mut Vec<RedactionSpan>,
     duration: f64,
     frame_step: f64,
 ) {
-    frame_align(spans, duration, frame_step, false);
-}
-
-fn frame_align(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64, pad_ends: bool) {
     if spans.is_empty() || !(frame_step > 0.0) || !frame_step.is_finite() {
         return;
     }
@@ -1689,12 +1683,10 @@ fn frame_align(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64, p
             break;
         }
         let start = frame_floor(span.start);
-        // The first span reaches one frame back unless the caller already
-        // emitted that frame, and a span after a gap starts on its own frame;
-        // adjacent spans continue at the previous end.
+        // A span after a gap starts on its own frame; adjacent spans continue
+        // at the previous end.
         let start = match previous_end {
             Some(end) => start.max(end),
-            None if pad_ends => (start - frame_step).max(0.0),
             None => start,
         };
         if start >= duration {
@@ -1711,30 +1703,25 @@ fn frame_align(spans: &mut Vec<RedactionSpan>, duration: f64, frame_step: f64, p
         });
         previous_end = Some(end);
     }
-    if pad_ends {
-        if let Some(last) = aligned.last_mut() {
-            last.end = (last.end + frame_step).min(duration);
-        }
-    }
     *spans = aligned;
 }
 
-/// Sub-spans between two detections that ride the measured scroll. Returns
-/// `false` without pushing anything when the propagation is unavailable or
-/// disagrees with the next detection, so the caller can fall back to
-/// interpolation.
+/// Sub-spans between two detections whose page-space positions agree.
 ///
-/// The face rides one rigid box per source frame: its size is interpolated
-/// between the two detections (a face may resize slowly) and its centre keeps
-/// its page-space position, riding the measured offset. Unioning both ends'
-/// predictions and dilating by the frame's shift, as this path used to, made
-/// the box breathe with the scroll speed; the recorded detections already
-/// describe where the face is on each frame between them.
-fn propagated_subspans(
+/// The face does not move on the page while the page scrolls, so the two
+/// detections describe one page-space rectangle: their union in page space,
+/// drawn at every frame's measured offset. The box therefore has one constant
+/// size for the whole interval and covers both detections. Returns `false`
+/// without pushing anything when the scroll is not confidently measured, the
+/// measured propagation does not land on the next detection, or the two
+/// detections disagree on the page (a face moving inside a playing video), so
+/// the caller interpolates instead. A page-space box that capping shrinks past
+/// a detection falls back to that detection's own rect for its own frame.
+fn page_constant_subspans(
     spans: &mut Vec<RedactionSpan>,
     a: &Detection,
     b: &Detection,
-    motion: &ScrollMotion,
+    motion: Option<&ScrollMotion>,
     duration: f64,
     frame_step: f64,
     span_count: &mut usize,
@@ -1743,117 +1730,345 @@ fn propagated_subspans(
     if gap <= 1e-9 {
         return Ok(true);
     }
+    let Some(motion) = motion else {
+        return Ok(false);
+    };
+    if !motion.has_scroll(a.time, b.time) {
+        return Ok(false);
+    }
     // Trust the detections: if riding the measured scroll from the previous
     // detection does not land on the next one, the estimate is wrong for this
-    // track. Interpolating two real detections is accurate; unioning two wrong
-    // predictions is what produced the giant rectangles.
+    // track. Unioning two wrong predictions is what produced giant rectangles.
     let Some(predicted_next) = motion.propagate(a.rect, a.time, b.time) else {
         return Ok(false);
     };
     if iou(predicted_next, b.rect) < DETECTION_TRUST_IOU {
         return Ok(false);
     }
-    // Both detections in page space: the face does not move on the page while
-    // the page scrolls, so a frame's centre is the measured offset plus the
-    // page-space position interpolated between the two detections.
-    let (a_centre_x, a_centre_y) = rect_center(a.rect);
-    let (b_centre_x, b_centre_y) = rect_center(b.rect);
     let (a_offset_x, a_offset_y) = motion.offset(a.time);
     let (b_offset_x, b_offset_y) = motion.offset(b.time);
-    let page_ax = a_centre_x - a_offset_x;
-    let page_ay = a_centre_y - a_offset_y;
-    let page_bx = b_centre_x - b_offset_x;
-    let page_by = b_centre_y - b_offset_y;
+    let page_a = motion::shift_rect(a.rect, -a_offset_x, -a_offset_y);
+    let page_b = motion::shift_rect(b.rect, -b_offset_x, -b_offset_y);
     let width_a = a.rect.right - a.rect.left;
     let height_a = a.rect.bottom - a.rect.top;
     let width_b = b.rect.right - b.rect.left;
     let height_b = b.rect.bottom - b.rect.top;
+    let median_width = (width_a + width_b) / 2.0;
+    let median_height = (height_a + height_b) / 2.0;
+    // A face that moved on the page between the detections is two views, not
+    // one box; a run splits there instead of stretching its union over both.
+    let (page_ax, page_ay) = rect_center(page_a);
+    let (page_bx, page_by) = rect_center(page_b);
+    let sides = median_width.max(median_height).max(1e-9);
+    let centre_distance = ((page_ax - page_bx).powi(2) + (page_ay - page_by).powi(2)).sqrt();
+    if centre_distance > PAGE_BOX_CENTER_SIDES * sides {
+        return Ok(false);
+    }
+    let size_ratio = |first: f64, second: f64| first.max(second) / first.min(second).max(1e-9);
+    if size_ratio(width_a, width_b) > 1.0 + PAGE_BOX_SIZE_RATIO
+        || size_ratio(height_a, height_b) > 1.0 + PAGE_BOX_SIZE_RATIO
+    {
+        return Ok(false);
+    }
+    // One page-space box, capped relative to the median detection so an
+    // outlier cannot inflate it.
+    let page_box = capped_dimensions(
+        bounding_union(page_a, page_b),
+        median_width * PAGE_BOX_CAP,
+        median_height * PAGE_BOX_CAP,
+    );
     // One sub-span per source frame: a sub-frame step makes frame snapping
     // round a half-frame boundary up, drifting the later spans off the frames
     // their detections belong to.
     let steps = ((gap / frame_step.max(1e-6)).round() as usize).max(1);
-    let mut pending = Vec::with_capacity(steps);
     for step in 0..steps {
         let from = step as f64 / steps as f64;
         let to = (step + 1) as f64 / steps as f64;
         let start_time = a.time + gap * from;
         let end_time = a.time + gap * to;
         let (offset_x, offset_y) = motion.offset(start_time);
-        let centre = (
-            offset_x + page_ax + (page_bx - page_ax) * from,
-            offset_y + page_ay + (page_by - page_ay) * from,
-        );
-        let width = width_a + (width_b - width_a) * from;
-        let height = height_a + (height_b - height_a) * from;
-        let rect = RedactionRect {
-            left: centre.0 - width / 2.0,
-            top: centre.1 - height / 2.0,
-            right: centre.0 + width / 2.0,
-            bottom: centre.1 + height / 2.0,
-        };
-        // The first and last sub-spans hold a real detection; the ones
-        // between them only cover the part of the face still inside the
-        // scrolling content.
-        let rect = if step == 0 || step + 1 == steps {
-            Some(rect)
+        let mut rect = motion::shift_rect(page_box, offset_x, offset_y);
+        let detection_frame = step == 0;
+        if detection_frame && !rect_covers(rect, a.rect) {
+            // The cap clipped the detection out; its own frame keeps its own
+            // rect and no other frame does.
+            rect = a.rect;
+        }
+        let viewport = if detection_frame {
+            None
         } else {
-            clipped_to_viewport(Some(motion), rect, (start_time + end_time) * 0.5)
+            span_viewport(Some(motion), start_time, end_time)
         };
-        let Some(rect) = rect else {
-            continue;
-        };
-        pending.push((start_time, end_time, rect));
-    }
-    for (start, end, rect) in pending {
-        push_subspan(spans, start, end, rect, duration, span_count)?;
+        push_subspan(
+            spans, start_time, end_time, rect, viewport, duration, span_count,
+        )?;
     }
     Ok(true)
 }
 
-fn interpolated_subspans(
+/// Sub-spans between two detections with no confidently measured scroll
+/// between them. A one-frame gap uses each detection's own rect for its own
+/// frame, with no union and no dilation: the spans sit on the native frame
+/// grid, so there is nothing to cover between them. A multi-frame gap
+/// interpolates the position per frame with a size of at least the larger
+/// detection and a small dilation for the face's own movement, never for the
+/// page shift (sampling is sparse only while the page is still).
+fn gap_subspans(
     spans: &mut Vec<RedactionSpan>,
     a: &Detection,
     b: &Detection,
+    motion: Option<&ScrollMotion>,
     duration: f64,
     frame_step: f64,
-    dilation: (f64, f64),
-    max_area: f64,
     span_count: &mut usize,
 ) -> anyhow::Result<()> {
     let gap = b.time - a.time;
     if gap <= 1e-9 {
         return Ok(());
     }
-    // One sub-span per source frame, matching the propagated path.
     let steps = ((gap / frame_step.max(1e-6)).round() as usize).max(1);
+    let (centre_ax, centre_ay) = rect_center(a.rect);
+    let (centre_bx, centre_by) = rect_center(b.rect);
+    let width = (a.rect.right - a.rect.left).max(b.rect.right - b.rect.left);
+    let height = (a.rect.bottom - a.rect.top).max(b.rect.bottom - b.rect.top);
+    let dilation = face_page_frame_shift(a, b, motion, frame_step);
     for step in 0..steps {
         let from = step as f64 / steps as f64;
         let to = (step + 1) as f64 / steps as f64;
-        let start_rect = lerp_rect(a.rect, b.rect, from);
-        let end_rect = lerp_rect(a.rect, b.rect, to);
-        // The guarantee is the frame's own interpolated positions, plus the
-        // real detection at the range's first and last span.
-        let mut guaranteed = bounding_union(start_rect, end_rect);
-        if step == 0 {
-            guaranteed = bounding_union(guaranteed, a.rect);
-        }
-        if step + 1 == steps {
-            guaranteed = bounding_union(guaranteed, b.rect);
-        }
+        let start_time = a.time + gap * from;
+        let end_time = a.time + gap * to;
+        let detection_frame = step == 0;
+        let rect = if detection_frame {
+            a.rect
+        } else {
+            let centre = (
+                centre_ax + (centre_bx - centre_ax) * from,
+                centre_ay + (centre_by - centre_ay) * from,
+            );
+            let rect = RedactionRect {
+                left: centre.0 - width / 2.0,
+                top: centre.1 - height / 2.0,
+                right: centre.0 + width / 2.0,
+                bottom: centre.1 + height / 2.0,
+            };
+            dilated(rect, dilation)
+        };
+        let viewport = if detection_frame {
+            None
+        } else {
+            span_viewport(motion, start_time, end_time)
+        };
         push_subspan(
-            spans,
-            a.time + gap * from,
-            a.time + gap * to,
-            capped_between(
-                dilated(bounding_union(start_rect, end_rect), dilation),
-                max_area,
-                guaranteed,
-            ),
-            duration,
-            span_count,
+            spans, start_time, end_time, rect, viewport, duration, span_count,
         )?;
     }
     Ok(())
+}
+
+/// The face's own page-space motion between two detections, per native frame,
+/// capped so the dilation for sparse samples cannot stretch a box. The page
+/// shift the face rides is removed, so a fast scroll contributes nothing.
+fn face_page_frame_shift(
+    a: &Detection,
+    b: &Detection,
+    motion: Option<&ScrollMotion>,
+    frame_step: f64,
+) -> (f64, f64) {
+    let frames = ((b.time - a.time) / frame_step.max(1e-6)).max(1.0);
+    let (a_x, a_y) = rect_center(a.rect);
+    let (b_x, b_y) = rect_center(b.rect);
+    let (page_ax, page_ay) = match motion {
+        Some(motion) => {
+            let (offset_x, offset_y) = motion.offset(a.time);
+            (a_x - offset_x, a_y - offset_y)
+        }
+        None => (a_x, a_y),
+    };
+    let (page_bx, page_by) = match motion {
+        Some(motion) => {
+            let (offset_x, offset_y) = motion.offset(b.time);
+            (b_x - offset_x, b_y - offset_y)
+        }
+        None => (b_x, b_y),
+    };
+    let sides = (a.rect.right - a.rect.left)
+        .max(a.rect.bottom - a.rect.top)
+        .max(b.rect.right - b.rect.left)
+        .max(b.rect.bottom - b.rect.top)
+        .max(1e-9);
+    let limit = FACE_MOVE_DILATION_SIDES * sides;
+    (
+        ((page_bx - page_ax) / frames).abs().min(limit),
+        ((page_by - page_ay) / frames).abs().min(limit),
+    )
+}
+
+/// Lead or tail frames for a track the measured scroll cannot extend. One rect
+/// per native frame moves along the detection's velocity when the per-frame
+/// move is plausible, and stays at the detection's position otherwise. The
+/// rectangle is never unioned across the window, so a wrong velocity can only
+/// misplace a frame, never stretch one into a column. While sampling is dense
+/// (the page is moving) the window is one or two frames.
+fn fallback_extension(
+    rect: RedactionRect,
+    time: f64,
+    duration: f64,
+    frame_step: f64,
+    motion: Option<&ScrollMotion>,
+    forward: bool,
+    velocity: (f64, f64),
+) -> Vec<(f64, f64, RedactionRect)> {
+    let frames = if motion
+        .is_some_and(|motion| motion.is_moving(time, MOVING_RANGE_PAD_FRAMES * frame_step))
+    {
+        2
+    } else {
+        (STEP / frame_step.max(1e-6)).round().max(1.0) as usize
+    };
+    let velocity = if fallback_velocity_is_plausible(velocity, rect, frame_step) {
+        velocity
+    } else {
+        (0.0, 0.0)
+    };
+    let detection_frame = (time / frame_step.max(1e-6)).round() as i64;
+    let mut spans = Vec::with_capacity(frames);
+    if forward {
+        for frame in detection_frame..detection_frame + frames as i64 {
+            let start = frame as f64 * frame_step;
+            if start >= duration - 1e-9 {
+                break;
+            }
+            let end = (start + frame_step).min(duration);
+            let elapsed = start - time;
+            let rect = motion::shift_rect(rect, velocity.0 * elapsed, velocity.1 * elapsed);
+            spans.push((start, end, rect));
+        }
+    } else {
+        for frame in (detection_frame - frames as i64).max(0)..detection_frame {
+            let start = frame as f64 * frame_step;
+            let end = (start + frame_step).min(time);
+            if end <= start {
+                continue;
+            }
+            let elapsed = start - time;
+            let rect = motion::shift_rect(rect, velocity.0 * elapsed, velocity.1 * elapsed);
+            spans.push((start, end, rect));
+        }
+    }
+    spans
+}
+
+/// Whether a fallback's per-frame move is small enough to be a real face path
+/// rather than a mislinked track; an implausible velocity keeps the rect still.
+fn fallback_velocity_is_plausible(
+    velocity: (f64, f64),
+    rect: RedactionRect,
+    frame_step: f64,
+) -> bool {
+    let sides = (rect.right - rect.left)
+        .max(rect.bottom - rect.top)
+        .max(1e-9);
+    velocity.0.abs().max(velocity.1.abs()) * frame_step <= FALLBACK_MAX_FRAME_SIDES * sides
+}
+
+/// Snap the face spans to the frame grid, then add the one-frame margin at
+/// each end at its own position. Copying a neighbour's rect into that margin
+/// would draw a stale box while the page scrolls, and could place it over a
+/// spot the face has not reached.
+fn align_face_spans(
+    spans: &mut Vec<RedactionSpan>,
+    duration: f64,
+    frame_step: f64,
+    motion: Option<&ScrollMotion>,
+) {
+    frame_align_spans_exact(spans, duration, frame_step);
+    let Some(first) = spans.first().copied() else {
+        return;
+    };
+    if first.start > 1e-9 {
+        let start = (first.start - frame_step).max(0.0);
+        if start < first.start {
+            let rect = placed_at(first.rect, first.start, start, motion);
+            if let Some(rect) = clipped(rect, span_viewport(motion, start, first.start)) {
+                spans.insert(
+                    0,
+                    RedactionSpan {
+                        start,
+                        end: first.start,
+                        rect,
+                    },
+                );
+            }
+        }
+    }
+    if let Some(last) = spans.last().copied() {
+        if last.end < duration - 1e-9 {
+            let end = (last.end + frame_step).min(duration);
+            if end > last.end {
+                let rect = placed_at(last.rect, last.start, last.end, motion);
+                if let Some(rect) = clipped(rect, span_viewport(motion, last.end, end)) {
+                    spans.push(RedactionSpan {
+                        start: last.end,
+                        end,
+                        rect,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The same box moved from `from` to `to` along the measured scroll. Without a
+/// confident displacement the box stays where it was.
+fn placed_at(
+    rect: RedactionRect,
+    from: f64,
+    to: f64,
+    motion: Option<&ScrollMotion>,
+) -> RedactionRect {
+    match motion.and_then(|motion| motion.displacement(from, to)) {
+        Some((dx, dy)) => motion::shift_rect(rect, dx, dy),
+        None => rect,
+    }
+}
+
+/// Pad a rect, trim it to the scrolling content, then to the frame. Padding
+/// comes before the viewport clip so the clip is the last word: a box may not
+/// reach past the page even by its padding. `None` when nothing of it remains.
+fn padded_clipped(rect: RedactionRect, viewport: Option<RedactionRect>) -> Option<RedactionRect> {
+    clipped(padded(rect), viewport)
+}
+
+/// Trim an already padded rect to the scrolling content, then to the frame.
+fn clipped(rect: RedactionRect, viewport: Option<RedactionRect>) -> Option<RedactionRect> {
+    let rect = match viewport {
+        Some(viewport) => motion::overlap(rect, viewport)?,
+        None => rect,
+    };
+    clamped_to_frame(rect)
+}
+
+/// Whether `outer` contains `inner`, allowing a ulp of rounding.
+fn rect_covers(outer: RedactionRect, inner: RedactionRect) -> bool {
+    outer.left <= inner.left + 1e-9
+        && outer.top <= inner.top + 1e-9
+        && outer.right + 1e-9 >= inner.right
+        && outer.bottom + 1e-9 >= inner.bottom
+}
+
+/// Shrink `rect` around its centre to at most `max_width` by `max_height`,
+/// keeping each dimension's centre, so a capped page-space box stays over the
+/// face it belongs to.
+fn capped_dimensions(rect: RedactionRect, max_width: f64, max_height: f64) -> RedactionRect {
+    let (centre_x, centre_y) = rect_center(rect);
+    let width = (rect.right - rect.left).min(max_width).max(1e-9);
+    let height = (rect.bottom - rect.top).min(max_height).max(1e-9);
+    RedactionRect {
+        left: centre_x - width / 2.0,
+        top: centre_y - height / 2.0,
+        right: centre_x + width / 2.0,
+        bottom: centre_y + height / 2.0,
+    }
 }
 
 fn push_subspan(
@@ -1861,6 +2076,7 @@ fn push_subspan(
     start: f64,
     end: f64,
     rect: RedactionRect,
+    viewport: Option<RedactionRect>,
     duration: f64,
     span_count: &mut usize,
 ) -> anyhow::Result<()> {
@@ -1877,13 +2093,10 @@ fn push_subspan(
     if end <= start {
         return Ok(());
     }
-    let rect = padded(rect);
-    // A face riding the scroll past an edge can produce a rect that leaves the
-    // frame after padding, and a mask with any part outside the unit square
-    // fails validation, which aborts the export. Trim to what is still on
-    // screen; the part outside a frame cannot be visible, so trimming never
-    // uncovers.
-    let Some(rect) = clamped_to_frame(rect) else {
+    // Padding first, then the viewport clip, then the frame: the box may not
+    // reach past the scrolling content even by its padding, and a rect that
+    // leaves the unit square would fail mask validation and abort the export.
+    let Some(rect) = padded_clipped(rect, viewport) else {
         return Ok(());
     };
     if let Some(previous) = spans.last_mut() {
@@ -1899,29 +2112,6 @@ fn push_subspan(
     spans.push(RedactionSpan { start, end, rect });
     *span_count += 1;
     Ok(())
-}
-
-fn lerp_rect(a: RedactionRect, b: RedactionRect, fraction: f64) -> RedactionRect {
-    let fraction = fraction.clamp(0.0, 1.0);
-    RedactionRect {
-        left: a.left + (b.left - a.left) * fraction,
-        top: a.top + (b.top - a.top) * fraction,
-        right: a.right + (b.right - a.right) * fraction,
-        bottom: a.bottom + (b.bottom - a.bottom) * fraction,
-    }
-}
-
-/// Move `rect` by one sample of `velocity`, clamped into the frame. Falls back
-/// to `rect` when the extrapolation lands completely outside.
-fn extrapolated(rect: RedactionRect, velocity: (f64, f64), elapsed: f64) -> RedactionRect {
-    let moved = RedactionRect {
-        left: rect.left + velocity.0 * elapsed,
-        top: rect.top + velocity.1 * elapsed,
-        right: rect.right + velocity.0 * elapsed,
-        bottom: rect.bottom + velocity.1 * elapsed,
-    };
-    RedactionRect::from_corners((moved.left, moved.top), (moved.right, moved.bottom))
-        .unwrap_or(rect)
 }
 
 fn padded(rect: RedactionRect) -> RedactionRect {
@@ -1954,19 +2144,6 @@ fn clamped_to_frame(rect: RedactionRect) -> Option<RedactionRect> {
 /// stored span.
 fn span_area_cap(detection: RedactionRect) -> f64 {
     2.0 * rect_area(padded(detection)) / PADDED_AREA_FACTOR
-}
-
-/// Cap a span: the 2x area rule bounds stray propagation, but the span must
-/// always contain the per-frame coverage the caller proved. That guarantee is
-/// the frame's own predicted positions, plus the real detection at a range's
-/// first and last span, not the union of both detections, which would make a
-/// fast scroll's every per-frame mask the whole swept band. On a large
-/// single-frame jump the cap would otherwise shrink the span around its centre
-/// and slice off the detection at its edge, which is exactly the face a
-/// slowed-down frame would reveal.
-fn capped_between(rect: RedactionRect, max_area: f64, guaranteed: RedactionRect) -> RedactionRect {
-    let capped = capped_area(rect, max_area.max(rect_area(guaranteed)));
-    bounding_union(capped, guaranteed)
 }
 
 /// Shrink `rect` around its centre until its area is at most `max_area`,
@@ -2072,6 +2249,7 @@ mod tests {
             0.0,
             1.0,
             rect(-0.2, -0.1, 0.4, 1.1),
+            None,
             2.0,
             &mut span_count,
         )
@@ -2089,6 +2267,7 @@ mod tests {
             1.0,
             2.0,
             rect(0.2, -0.5, 0.6, -0.1),
+            None,
             2.0,
             &mut span_count,
         )
@@ -2359,6 +2538,7 @@ mod tests {
             None,
             Some(&motion),
             None,
+            None,
             |_, _, _| {},
         )
         .expect("scan the measurement clip");
@@ -2407,6 +2587,7 @@ mod tests {
             None,
             Some(&motion),
             Some(&mut detections),
+            None,
             |_, _, _| {},
         )
         .expect("scan the measurement clip");
@@ -2578,18 +2759,18 @@ mod tests {
 
         let mut probed: Vec<RedactionSpan> = Vec::new();
         let mut probed_count = 0;
-        let propagated = propagated_subspans(
+        let page_constant = page_constant_subspans(
             &mut probed,
             &first,
             &second,
-            &scroll,
+            Some(&scroll),
             1.0,
             1.0 / 60.0,
             &mut probed_count,
         )
         .unwrap();
         assert!(
-            !propagated,
+            !page_constant,
             "a propagation that misses the next detection must fall back"
         );
         assert!(probed.is_empty(), "the fallback must not keep bad spans");
@@ -2622,6 +2803,181 @@ mod tests {
             "the pair must cover the detection it interpolates to: {:?}",
             at_second.rect
         );
+    }
+
+    /// A measured scroll moving `shift` per native frame, optionally with a
+    /// classified viewport and a chosen confidence.
+    fn scroll(
+        shift: (f64, f64),
+        frames: usize,
+        viewport: Option<RedactionRect>,
+        confidence: f64,
+    ) -> ScrollMotion {
+        let steps: Vec<motion::MotionStep> = std::iter::once(motion::MotionStep::default())
+            .chain(std::iter::repeat(motion::MotionStep {
+                shift,
+                region: None,
+                viewport,
+                confidence,
+                cut: false,
+                moving: true,
+                still_seconds: 0.0,
+            }))
+            .take(frames)
+            .collect();
+        ScrollMotion::from_steps(1.0 / 60.0, steps)
+    }
+
+    fn span_at(spans: &[RedactionSpan], time: f64) -> Option<&RedactionSpan> {
+        spans
+            .iter()
+            .find(|span| span.start <= time + 1e-9 && time < span.end - 1e-9)
+    }
+
+    #[test]
+    fn a_face_entering_the_viewport_grows_then_rides_at_a_constant_size() {
+        // A 1200 px frame: the face is 60 px tall (0.05) and starts below the
+        // page, at top 1.2. The page scrolls 0.01 per frame, so the face's top
+        // reaches the viewport bottom (0.95) at frame 25 and is fully inside
+        // (with padding) at frame 31.
+        let scroll = scroll((0.0, -0.01), 200, Some(rect(0.0, 0.0, 1.0, 0.95)), 0.9);
+        let face = |top: f64| rect(0.50, top, 0.54, top + 0.05);
+        let first = detection(40.0 / 60.0, face(0.80), 0.9);
+        let second = detection(45.0 / 60.0, face(0.75), 0.9);
+        let mut span_count = 0;
+        let spans = track_spans(
+            &track(vec![first, second]),
+            2.5,
+            Some(&scroll),
+            1.0 / 60.0,
+            &mut span_count,
+        )
+        .unwrap();
+
+        // Nothing is drawn before the face reaches the viewing area, apart
+        // from at most its padding touching the edge on that first frame.
+        let first_drawn = spans.first().expect("some spans").start;
+        assert!(
+            first_drawn >= 23.0 / 60.0 - 1e-9,
+            "a mask appears before the face reaches the viewport: {first_drawn}"
+        );
+        let first_height = spans[0].rect.bottom - spans[0].rect.top;
+        assert!(
+            first_height <= 1.5 / 1200.0,
+            "the first early mask is face-sized, not a padded sliver: {first_height}"
+        );
+
+        // The revealed height grows one frame at a time, never stretching.
+        let mut previous_height = 0.0;
+        for frame in 25..31 {
+            let span = span_at(&spans, frame as f64 / 60.0)
+                .unwrap_or_else(|| panic!("a span at entry frame {frame}"));
+            let height = span.rect.bottom - span.rect.top;
+            assert!(
+                height > previous_height,
+                "entry heights must grow: frame {frame} {height} <= {previous_height}"
+            );
+            previous_height = height;
+        }
+
+        // Fully inside, the box keeps one size and its top follows the page
+        // offset to within 1 px of the 1200 px frame.
+        let full_height = {
+            let span = span_at(&spans, 35.0 / 60.0).expect("a span once fully inside");
+            span.rect.bottom - span.rect.top
+        };
+        assert!(full_height > 0.0);
+        for frame in 32..60 {
+            let span = span_at(&spans, frame as f64 / 60.0)
+                .unwrap_or_else(|| panic!("a span at frame {frame}"));
+            let height = span.rect.bottom - span.rect.top;
+            assert!(
+                (height - full_height).abs() < 1e-9,
+                "the box stretched while riding: frame {frame} {height} vs {full_height}"
+            );
+            let expected_top = 1.2 - 0.01 * frame as f64 - 0.05 * PADDING;
+            assert!(
+                (span.rect.top * 1200.0 - expected_top * 1200.0).abs() <= 1.0,
+                "frame {frame} top {} px, expected {} px",
+                span.rect.top * 1200.0,
+                expected_top * 1200.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_face_leaving_through_the_top_shrinks_and_stops_at_the_edge() {
+        // The page scrolls up 0.01 per frame from a face at top 0.2. The
+        // viewport starts at 0.05 (a fixed header), so the face is trimmed
+        // from frame 15 and gone once its padded bottom passes 0.05.
+        let scroll = scroll((0.0, -0.01), 200, Some(rect(0.0, 0.05, 1.0, 1.0)), 0.9);
+        let face = |top: f64| rect(0.50, top, 0.54, top + 0.05);
+        let first = detection(0.0, face(0.20), 0.9);
+        let second = detection(5.0 / 60.0, face(0.15), 0.9);
+        let mut span_count = 0;
+        let spans = track_spans(
+            &track(vec![first, second]),
+            2.5,
+            Some(&scroll),
+            1.0 / 60.0,
+            &mut span_count,
+        )
+        .unwrap();
+
+        let mut previous_height = f64::MAX;
+        for frame in 16..20 {
+            let span = span_at(&spans, frame as f64 / 60.0)
+                .unwrap_or_else(|| panic!("a span while leaving at frame {frame}"));
+            let height = span.rect.bottom - span.rect.top;
+            assert!(
+                height < previous_height,
+                "heights must shrink at the top edge: frame {frame} {height} >= {previous_height}"
+            );
+            previous_height = height;
+        }
+        let left = 23.0 / 60.0;
+        assert!(
+            spans.iter().all(|span| span.start < left - 1e-9),
+            "a mask is still drawn after the face left the viewport"
+        );
+        // Every span stays as small as the face itself; none carries a long
+        // union of the exit path.
+        let padded_height = 0.05 * (1.0 + 2.0 * PADDING);
+        for span in &spans {
+            let height = span.rect.bottom - span.rect.top;
+            assert!(
+                height <= padded_height + 1e-9,
+                "an exiting span stretched to {height} (face {padded_height})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fast_unconfident_scroll_never_stretches_a_box() {
+        // The page jumps 0.05 per frame but the estimate is not confident, so
+        // the two detections six frames apart interpolate. The page shift must
+        // not dilate the box: it stays at the detection's own size.
+        let scroll = scroll((0.0, -0.05), 200, Some(rect(0.0, 0.0, 1.0, 1.0)), 0.1);
+        let face = |top: f64| rect(0.40, top, 0.50, top + 0.10);
+        let first = detection(0.0, face(0.60), 0.9);
+        let second = detection(6.0 / 60.0, face(0.30), 0.9);
+        let mut span_count = 0;
+        let spans = track_spans(
+            &track(vec![first, second]),
+            1.0,
+            Some(&scroll),
+            1.0 / 60.0,
+            &mut span_count,
+        )
+        .unwrap();
+        let detection_height = 0.10 * (1.0 + 2.0 * PADDING);
+        for span in &spans {
+            let height = span.rect.bottom - span.rect.top;
+            assert!(
+                height <= 1.35 * detection_height,
+                "a fast scroll stretched a span to {height}, over 1.35x {detection_height}"
+            );
+        }
     }
 
     /// Validate the adaptive face pass against the detector at the native
@@ -2728,6 +3084,8 @@ mod tests {
         // Capture the scanner's own detections per inferred frame, so a worst
         // frame can be compared against what YuNet saw in the scan pass.
         let mut scanner_detections: Vec<(f64, Vec<RedactionRect>)> = Vec::new();
+        // Padded largest detection size of each mask returned, in order.
+        let mut mask_sizes: Vec<(f64, f64)> = Vec::new();
         let scan_started = Instant::now();
         let masks = scan_faces_with_hits(
             clip,
@@ -2736,6 +3094,7 @@ mod tests {
             None,
             Some(&motion),
             Some(&mut scanner_detections),
+            Some(&mut mask_sizes),
             |_, _, _| {},
         )
         .expect("scan the validation clip");
@@ -2818,17 +3177,23 @@ mod tests {
         let mut scrolling_jitter: Vec<f64> = Vec::new();
         let mut still_jitter: Vec<f64> = Vec::new();
         let mut worst_jitter: Vec<(f64, f64, RedactionRect)> = Vec::new();
+        // Ground-truth faces per native frame, kept for the stretch and
+        // early/late metrics computed against the exported masks afterwards.
+        let mut truth_frames: Vec<(usize, Vec<RedactionRect>)> = Vec::new();
+        let mut processed_frames = 0usize;
         let mut index = 0usize;
         loop {
             match read_frame(&mut stdout, &mut rgb, &cancel).expect("read validation frame") {
                 FrameRead::EndBeforeFrame => break,
                 FrameRead::Frame => {}
             }
-            let t = index as f64 / native_fps;
+            let frame_index = index;
+            let t = frame_index as f64 / native_fps;
             index += 1;
             if t >= duration {
                 break;
             }
+            processed_frames += 1;
             // Mask area on each native frame that lands off the scrolling
             // content, whether it is over fixed UI or past the page.
             let mut mask_frame_outside = 0.0_f64;
@@ -2862,6 +3227,10 @@ mod tests {
                 previous_truth = None;
                 continue;
             }
+            truth_frames.push((
+                frame_index,
+                detections.iter().map(|detection| detection.rect).collect(),
+            ));
             let mut frame_total = 0usize;
             let mut frame_covered = 0usize;
             let mut uncovered_rects: Vec<RedactionRect> = Vec::new();
@@ -3016,6 +3385,143 @@ mod tests {
             let index = (sorted.len() * percent / 100).min(sorted.len() - 1);
             sorted[index]
         };
+
+        // Stretch and early/late metrics, computed against the same masks the
+        // export draws. Each mask's active span is one span-frame; its height
+        // and width are compared with that mask's largest padded detection
+        // size, stored by the scan when the mask was built. A mask-frame that
+        // overlaps no ground-truth face within two frames is early or late and
+        // is counted separately.
+        let mut span_height_ratios: Vec<f64> = Vec::new();
+        let mut span_width_ratios: Vec<f64> = Vec::new();
+        let mut span_over = 0usize;
+        let mut span_frames = 0usize;
+        let mut span_checked = 0usize;
+        let mut span_worst = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, None, 0usize);
+        let mut early_late_moving = 0usize;
+        let mut early_late_still = 0usize;
+        let mut early_late_worst: Vec<(f64, bool)> = Vec::new();
+        for frame_index in 0..processed_frames {
+            let t = frame_index as f64 / native_fps;
+            let nearest = truth_frames
+                .iter()
+                .filter(|(index, _)| (*index as isize - frame_index as isize).abs() <= 2)
+                .min_by_key(|(index, _)| (*index as isize - frame_index as isize).abs());
+            let nearest_faces: &[RedactionRect] =
+                nearest.map_or(&[], |(_, faces)| faces.as_slice());
+            let moving = motion.is_moving(t, 0.0);
+            for (mask_index, mask) in masks.iter().enumerate() {
+                let Some(span) = mask
+                    .spans
+                    .iter()
+                    .find(|span| span.start <= t + 1e-9 && t < span.end - 1e-9)
+                else {
+                    continue;
+                };
+                span_frames += 1;
+                // A mask whose box overlaps no ground-truth face within two
+                // frames is early or late, whichever way the page moved, and
+                // is reported separately from the stretch measurement.
+                let touches_truth = nearest_faces
+                    .iter()
+                    .any(|face| intersection_area(span.rect, *face) > 0.0);
+                if !touches_truth {
+                    if moving {
+                        early_late_moving += 1;
+                    } else {
+                        early_late_still += 1;
+                    }
+                    early_late_worst.push((t, moving));
+                }
+                // A span is stretched when it grows past the face its track
+                // describes: the largest padded detection of this mask, stored
+                // by the scan in mask order. A face that legitimately resizes
+                // during the clip keeps that frame's box within the reference;
+                // only a box past every detection is a stretch.
+                let (reference_width, reference_height) =
+                    mask_sizes.get(mask_index).copied().unwrap_or((0.0, 0.0));
+                if reference_height <= 0.0 || reference_width <= 0.0 {
+                    continue;
+                }
+                span_checked += 1;
+                let height_ratio = (span.rect.bottom - span.rect.top) / reference_height;
+                let width_ratio = (span.rect.right - span.rect.left) / reference_width;
+                span_height_ratios.push(height_ratio);
+                span_width_ratios.push(width_ratio);
+                let ratio = height_ratio.max(width_ratio);
+                if ratio > 1.35 {
+                    span_over += 1;
+                }
+                if ratio > span_worst.0 {
+                    span_worst = (
+                        ratio,
+                        t,
+                        height_ratio,
+                        width_ratio,
+                        Some(span.rect),
+                        mask_index,
+                    );
+                }
+            }
+        }
+        say!(
+            "[validate] span stretch: {span_over}/{span_checked} checked span-frames over 1.35x \
+             ({span_frames} span-frames, {} early/late); \
+             height p95 {:.2}, max {:.2}; width p95 {:.2}, max {:.2}",
+            early_late_moving + early_late_still,
+            percentile(&span_height_ratios, 95),
+            span_height_ratios.iter().copied().fold(0.0, f64::max),
+            percentile(&span_width_ratios, 95),
+            span_width_ratios.iter().copied().fold(0.0, f64::max),
+        );
+        say!(
+            "[validate] worst stretch t={:.3}: height {:.2}x, width {:.2}x rect {:?}",
+            span_worst.1,
+            span_worst.2,
+            span_worst.3,
+            span_worst.4
+        );
+        if let Some(rect) = span_worst.4 {
+            let worst_time = span_worst.1;
+            let worst_frame = (worst_time * native_fps).round() as usize;
+            say!(
+                "[diag] worst stretch mask {} at t={worst_time:.3} rect {rect:?}",
+                span_worst.5
+            );
+            for (time, faces) in truth_frames
+                .iter()
+                .filter(|(index, _)| (*index as isize - worst_frame as isize).abs() <= 2)
+            {
+                for face in faces {
+                    say!(
+                        "[diag]  truth t={:.4} face {face:?} h={:.4} w={:.4}",
+                        *time,
+                        face.bottom - face.top,
+                        face.right - face.left
+                    );
+                }
+            }
+            for (time, faces) in scanner_detections
+                .iter()
+                .filter(|(time, _)| (*time - worst_time).abs() <= 2.0 / native_fps + 1e-9)
+            {
+                for face in faces {
+                    say!(
+                        "[diag]  scan t={time:.4} detection {face:?} h={:.4} w={:.4}",
+                        face.bottom - face.top,
+                        face.right - face.left
+                    );
+                }
+            }
+        }
+        say!(
+            "[validate] mask-frames overlapping no truth face within 2 frames: \
+             {early_late_moving} moving, {early_late_still} still"
+        );
+        early_late_worst.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (t, moving) in early_late_worst.iter().take(8) {
+            say!("[validate] early/late t={t:.3} moving={moving}");
+        }
         worst.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.total_cmp(&b.0)));
         for (t, uncovered, count, _) in worst.iter().take(8) {
             say!("[validate] worst t={t:.3} uncovered={uncovered}/{count}");
@@ -3157,9 +3663,17 @@ mod tests {
             total - covered
         );
         assert!(
-            mean(&ratios) <= 3.2,
+            mean(&ratios) <= 1.86,
             "mean mask/face area {:.2} suggests ballooning",
             mean(&ratios)
+        );
+        assert!(
+            span_worst.0 < 1.6,
+            "worst span stretched {:.2}x at t={:.3} (height {:.2}x, width {:.2}x)",
+            span_worst.0,
+            span_worst.1,
+            span_worst.2,
+            span_worst.3
         );
     }
 

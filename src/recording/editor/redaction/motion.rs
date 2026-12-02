@@ -175,6 +175,8 @@ impl ScrollMotion {
     fn transitions_between(&self, from: f64, to: f64) -> std::ops::RangeInclusive<usize> {
         let (low, high) = if from <= to { (from, to) } else { (to, from) };
         if self.steps.is_empty() {
+            // Deliberately empty: there is no transition to visit.
+            #[allow(clippy::reversed_empty_ranges)]
             return 1..=0;
         }
         let first = ((low / self.frame_step).floor() as isize + 1).max(1) as usize;
@@ -364,6 +366,11 @@ impl ScrollMotion {
     /// [`Self::lead_spans`] that also stops as soon as the next propagated span
     /// would exceed `max_area` square normalized units, so an uncertain motion
     /// estimate cannot grow a mask into a large rectangle.
+    ///
+    /// Each span carries only the rect at the frame it starts on, never the
+    /// union of that frame and the next: spans sit on the native frame grid,
+    /// and a union over two frames is what stretched a face mask into a column
+    /// while the page scrolled.
     pub(crate) fn lead_spans_capped(
         &self,
         rect: RedactionRect,
@@ -381,6 +388,7 @@ impl ScrollMotion {
                 seconds: MAX_LEAD_SECONDS,
                 region_gated: true,
                 max_area,
+                union_spans: false,
             },
         )
     }
@@ -416,6 +424,7 @@ impl ScrollMotion {
                 seconds,
                 region_gated: false,
                 max_area: f64::INFINITY,
+                union_spans: true,
             },
         )
     }
@@ -466,7 +475,9 @@ impl ScrollMotion {
                     break;
                 }
                 let next = (at + self.frame_step).min(duration);
-                spans.push((at, next, union));
+                // A span covers exactly the frame it starts on, so it carries
+                // that frame's rect. The union is only the growth test.
+                spans.push((at, next, if limits.union_spans { union } else { current }));
                 current = moved;
                 at = next;
                 index += 1;
@@ -495,7 +506,9 @@ impl ScrollMotion {
                     break;
                 }
                 let previous = (at - self.frame_step).max(0.0);
-                spans.push((previous, at, union));
+                // The span covers `previous..at`, so it carries the rect at
+                // `previous` (never the union with the later frame).
+                spans.push((previous, at, if limits.union_spans { union } else { moved }));
                 current = moved;
                 at = previous;
                 index -= 1;
@@ -515,6 +528,10 @@ struct LeadLimits {
     region_gated: bool,
     /// Largest the next span's union may grow, in normalized area.
     max_area: f64,
+    /// Whether each span carries the union of its own frame and the next. The
+    /// text pass keeps its historical union; the face pass carries only the
+    /// rect at the frame the span starts on.
+    union_spans: bool,
 }
 
 /// One measured frame-to-frame transition, in pixels, before normalizing.
@@ -1140,6 +1157,9 @@ pub(crate) fn rectangles_intersect(a: RedactionRect, b: RedactionRect) -> bool {
 
 /// The shared part of two rects, or `None` when they do not meet.
 pub(crate) fn overlap(a: RedactionRect, b: RedactionRect) -> Option<RedactionRect> {
+    if a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top {
+        return None;
+    }
     RedactionRect::from_corners(
         (a.left.max(b.left), a.top.max(b.top)),
         (a.right.min(b.right), a.bottom.min(b.bottom)),
