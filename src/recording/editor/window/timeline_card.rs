@@ -14,7 +14,7 @@ use gtk4::glib;
 use gtk4::{
     prelude::*, Adjustment, Align, Box as GtkBox, Button, DrawingArea, EventControllerMotion,
     EventControllerScroll, EventControllerScrollFlags, GestureClick, GestureDrag, Image, Label,
-    MediaStream, Orientation, Overlay, Popover, PositionType, Scale, Scrollbar, Separator, Widget,
+    MediaStream, Orientation, Overlay, Popover, PositionType, Scale, Scrollbar, Widget,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

@@ -1415,21 +1415,4 @@
                 background: #ff670d;
             }
 
-            /* The Redact menu separates its scan actions from the manual mask
-             * with the same hairline the rest of the editor uses. */
-            .recording-editor-root
-                popover.recording-editor-clip-menu-popover
-                separator.recording-editor-redact-menu-separator {
-                min-height: 1px;
-                margin: 4px 6px;
-                background: alpha(white, 0.08);
-                border: none;
-            }
-
-            .recording-editor-root.editor-theme-light
-                popover.recording-editor-clip-menu-popover
-                separator.recording-editor-redact-menu-separator {
-                background: alpha(#111827, 0.10);
-            }
-
 

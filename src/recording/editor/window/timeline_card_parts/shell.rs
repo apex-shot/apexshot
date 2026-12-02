@@ -1358,7 +1358,6 @@ fn show_redact_menu(
         ),
     ));
 
-    card.append(&redact_menu_separator());
     let draw_state = state.clone();
     let draw_change = on_change.clone();
     let draw_pause = pause.clone();
@@ -1415,14 +1414,6 @@ fn redact_menu_row(icon: &str, label: &str, popover: &Popover, action: Rc<dyn Fn
         popover.popdown();
     });
     button
-}
-
-fn redact_menu_separator() -> Separator {
-    let separator = Separator::new(Orientation::Horizontal);
-    separator.add_css_class("recording-editor-redact-menu-separator");
-    separator.set_margin_top(4);
-    separator.set_margin_bottom(4);
-    separator
 }
 
 /// The scan-head and settle clock the redaction lane reads while it animates.
