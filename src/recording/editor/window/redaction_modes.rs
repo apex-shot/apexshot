@@ -321,10 +321,16 @@ fn build_card(mode: RedactionMode, on_pick: Rc<dyn Fn(RedactionMode)>) -> Card {
     let column = GtkBox::new(Orientation::Vertical, 6);
     column.set_halign(Align::Fill);
     column.append(&area);
-    let caption = Label::new(Some(&t(mode.caption())));
+    let caption_text = t(mode.caption());
+    let caption = Label::new(Some(&caption_text));
     caption.add_css_class("recording-editor-redaction-card-label");
     caption.set_xalign(0.5);
     caption.set_justify(gtk4::Justification::Center);
+    // A translated caption must not set the card's minimum width; the full
+    // wording stays available from the label's tooltip.
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    caption.set_max_width_chars(1);
+    caption.set_tooltip_text(Some(&caption_text));
     column.append(&caption);
     button.set_child(Some(&column));
 

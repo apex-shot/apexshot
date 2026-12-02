@@ -1,4 +1,4 @@
-use super::tool_sidebar::{sidebar_section, PausePlayback, ToolSidebar};
+use super::tool_sidebar::{sidebar_section, PausePlayback, ToolSidebar, TOOL_SIDEBAR_WIDTH};
 use crate::capture::editor::window::icon_names;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::{EditorTool, VideoEditState};
@@ -77,6 +77,8 @@ pub(super) fn build_redaction_panel(
     let title = Label::new(Some(&t("Redact")));
     title.add_css_class("recording-editor-zoom-title");
     title.set_xalign(0.0);
+    title.set_wrap(true);
+    title.set_wrap_mode(gtk4::pango::WrapMode::Word);
     title.set_hexpand(true);
     header.append(&title);
 
@@ -90,6 +92,7 @@ pub(super) fn build_redaction_panel(
     )));
     description.add_css_class("recording-editor-zoom-hint");
     description.set_wrap(true);
+    description.set_wrap_mode(gtk4::pango::WrapMode::Word);
     description.set_xalign(0.0);
     description.set_max_width_chars(34);
     section.body.append(&description);
@@ -132,9 +135,14 @@ pub(super) fn build_redaction_panel(
     let scan_status = Label::new(Some(&t("Scanning…")));
     scan_status.add_css_class("recording-editor-zoom-hint");
     scan_status.set_xalign(0.0);
+    scan_status.set_wrap(true);
+    // The status wraps beside the cancel button, so its text never sets the
+    // panel's minimum width.
+    scan_status.set_wrap_mode(gtk4::pango::WrapMode::Word);
     scan_status.set_hexpand(true);
     let cancel_scan = Button::with_label(&t("Cancel scan"));
     cancel_scan.add_css_class("recording-editor-zoom-reset");
+    cancel_scan.set_valign(Align::Center);
     scan_row.append(&scan_status);
     scan_row.append(&cancel_scan);
     scan_row.set_visible(false);
@@ -143,12 +151,13 @@ pub(super) fn build_redaction_panel(
     let notice = Label::new(None);
     notice.add_css_class("recording-editor-zoom-hint");
     notice.set_wrap(true);
+    notice.set_wrap_mode(gtk4::pango::WrapMode::Word);
     notice.set_xalign(0.0);
     notice.set_max_width_chars(34);
     notice.set_visible(false);
     section.body.append(&notice);
 
-    let undo = Button::with_label(&t("Undo mask change"));
+    let undo = caption_button(&t("Undo mask change"));
     undo.add_css_class("recording-editor-zoom-reset");
     undo.set_halign(Align::Start);
     section.body.append(&undo);
@@ -158,6 +167,7 @@ pub(super) fn build_redaction_panel(
     )));
     empty.add_css_class("recording-editor-zoom-hint");
     empty.set_wrap(true);
+    empty.set_wrap_mode(gtk4::pango::WrapMode::Word);
     empty.set_xalign(0.0);
     empty.set_max_width_chars(34);
     section.body.append(&empty);
@@ -219,8 +229,10 @@ pub(super) fn build_redaction_panel(
     let group_label = Label::new(None);
     group_label.add_css_class("recording-editor-zoom-hint");
     group_label.set_xalign(0.0);
+    group_label.set_wrap(true);
+    group_label.set_wrap_mode(gtk4::pango::WrapMode::Word);
     group_label.set_hexpand(true);
-    let show_all = Button::with_label(&t("Show all"));
+    let show_all = caption_button(&t("Show all"));
     show_all.add_css_class("recording-editor-zoom-reset");
     show_all.set_has_frame(false);
     show_all.set_valign(Align::Center);
@@ -239,6 +251,7 @@ pub(super) fn build_redaction_panel(
     group_counts.add_css_class("recording-editor-zoom-hint");
     group_counts.set_xalign(0.0);
     group_counts.set_wrap(true);
+    group_counts.set_wrap_mode(gtk4::pango::WrapMode::Word);
     group_header.append(&group_counts);
     section.body.append(&group_header);
 
@@ -249,9 +262,11 @@ pub(super) fn build_redaction_panel(
     let range_row = GtkBox::new(Orientation::Horizontal, 8);
     range_row.set_hexpand(true);
     range_row.set_homogeneous(true);
-    let start_at = Button::with_label(&t("Start at playhead"));
+    let start_at_text = t("Start at playhead");
+    let end_at_text = t("End at playhead");
+    let start_at = caption_button(&start_at_text);
     start_at.add_css_class("recording-editor-zoom-mode-btn");
-    let end_at = Button::with_label(&t("End at playhead"));
+    let end_at = caption_button(&end_at_text);
     end_at.add_css_class("recording-editor-zoom-mode-btn");
     range_row.append(&start_at);
     range_row.append(&end_at);
@@ -261,7 +276,10 @@ pub(super) fn build_redaction_panel(
     body.append(&section.root);
     let scroll = ScrolledWindow::new();
     scroll.add_css_class("recording-editor-zoom-scroll");
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    // External, not Never: Never passes the content's natural width up, so the
+    // sidebar grew whenever a wider row appeared. The content fills the
+    // sidebar instead; a test keeps its minimum width inside it.
+    scroll.set_policy(PolicyType::External, PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.set_child(Some(&body));
@@ -336,6 +354,8 @@ pub(super) fn build_redaction_panel(
         let range_row = range_row.clone();
         let start_at = start_at.clone();
         let end_at = end_at.clone();
+        let start_at_text = start_at_text.clone();
+        let end_at_text = end_at_text.clone();
         let refreshing = refreshing.clone();
         Rc::new(move || {
             if refreshing.replace(true) {
@@ -469,6 +489,23 @@ pub(super) fn build_redaction_panel(
 
             if let Some(range) = &snapshot.range {
                 range_row.set_visible(true);
+                // Two full captions share the row only while they fit. Their
+                // labels ellipsize, so the minimum width is safe either way;
+                // this keeps the English wording readable rather than clipped
+                // when a longer translation forces them to stack.
+                // The row is homogeneous, so the wider caption sizes both.
+                let widest = pango_text_width(&range_row, &start_at_text)
+                    .max(pango_text_width(&range_row, &end_at_text))
+                    + MODE_BUTTON_PADDING;
+                let needed = 2.0 * widest + f64::from(range_row.spacing());
+                let wanted = if needed <= content_width(&kind_filter) {
+                    Orientation::Horizontal
+                } else {
+                    Orientation::Vertical
+                };
+                if range_row.orientation() != wanted {
+                    range_row.set_orientation(wanted);
+                }
                 let start_valid = manual_interval_valid(
                     range.playhead,
                     range.end,
@@ -674,6 +711,8 @@ fn rebuild_rows(
         copy.set_valign(Align::Center);
         let title = Label::new(Some(&row.title));
         title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_wrap_mode(gtk4::pango::WrapMode::Word);
         copy.append(&title);
         if !row.range.is_empty() {
             let range = Label::new(Some(&row.range));
@@ -1132,6 +1171,8 @@ pub(super) fn build_redaction_style_controls(
     let label = Label::new(Some(&t("Style")));
     label.add_css_class("recording-editor-redact-style-label");
     label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::Word);
     root.append(&label);
 
     let modes = GtkBox::new(Orientation::Horizontal, 0);
@@ -1153,6 +1194,8 @@ pub(super) fn build_redaction_style_controls(
     let strength_label = Label::new(Some(&t("Strength")));
     strength_label.add_css_class("recording-editor-zoom-hint");
     strength_label.set_xalign(0.0);
+    strength_label.set_wrap(true);
+    strength_label.set_wrap_mode(gtk4::pango::WrapMode::Word);
     let strength = Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.05);
     strength.add_css_class("recording-editor-redact-strength");
     strength.set_hexpand(true);
@@ -1230,8 +1273,45 @@ pub(super) fn build_redaction_style_controls(
     }
 }
 
+/// A mode button's total horizontal padding in the shared CSS.
+const MODE_BUTTON_PADDING: f64 = 12.0;
+
+/// The width a full-width row gets inside the panel: its allocation, or before
+/// the first one the sidebar less the body and section padding.
+fn content_width(row: &GtkBox) -> f64 {
+    let width = f64::from(row.allocated_width());
+    if width > 1.0 {
+        width
+    } else {
+        f64::from(TOOL_SIDEBAR_WIDTH) - 28.0 - 24.0
+    }
+}
+
+/// A button caption that shrinks to an ellipsis instead of setting a minimum
+/// width from its text. The full wording stays in the tooltip.
+fn caption_label(text: &str) -> Label {
+    let label = Label::new(Some(text));
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    label.set_xalign(0.5);
+    label
+}
+
+fn caption_button(text: &str) -> Button {
+    let button = Button::new();
+    button.set_child(Some(&caption_label(text)));
+    button.set_tooltip_text(Some(text));
+    button
+}
+
+fn caption_toggle(text: &str) -> ToggleButton {
+    let button = ToggleButton::new();
+    button.set_child(Some(&caption_label(text)));
+    button.set_tooltip_text(Some(text));
+    button
+}
+
 fn style_toggle(label: &str) -> ToggleButton {
-    let button = ToggleButton::with_label(label);
+    let button = caption_toggle(label);
     button.add_css_class("recording-editor-zoom-mode-btn");
     button.set_hexpand(true);
     button.set_has_frame(false);
@@ -1250,15 +1330,10 @@ fn kind_index(kind: RedactionKind) -> usize {
 /// Show a kind filter's count only when the segmented row can hold the wider
 /// labels; otherwise fall back to the bare kind name.
 fn kind_filter_counts_fit(filter: &GtkBox, segments: &[(&str, usize, bool)]) -> bool {
-    let available = {
-        let width = f64::from(filter.allocated_width());
-        if width > 1.0 {
-            width
-        } else {
-            300.0
-        }
-    } - 6.0;
-    let mut needed = 0.0;
+    let available = content_width(filter) - 6.0;
+    // The segments share the row equally, so the widest one decides.
+    let mut widest = 0.0f64;
+    let mut shown = 0usize;
     for (label, count, can_count) in segments {
         if *can_count && *count == 0 {
             continue;
@@ -1268,9 +1343,10 @@ fn kind_filter_counts_fit(filter: &GtkBox, segments: &[(&str, usize, bool)]) -> 
         } else {
             (*label).to_string()
         };
-        needed += pango_text_width(filter, &text) + 12.0;
+        widest = widest.max(pango_text_width(filter, &text) + MODE_BUTTON_PADDING);
+        shown += 1;
     }
-    needed <= available
+    widest * shown as f64 <= available
 }
 
 fn set_kind_filter_label(button: &ToggleButton, label: &str, count: usize, show_count: bool) {
@@ -1279,8 +1355,18 @@ fn set_kind_filter_label(button: &ToggleButton, label: &str, count: usize, show_
     } else {
         label.to_string()
     };
-    if button.label().as_deref() != Some(text.as_str()) {
-        button.set_label(&text);
+    // The caption was built as a child label with an ellipsis, so update that
+    // label rather than `set_label`, which would replace it and drop the
+    // ellipsis.
+    let Some(child) = button.child() else {
+        return;
+    };
+    let Ok(caption) = child.downcast::<Label>() else {
+        return;
+    };
+    if caption.text() != text.as_str() {
+        caption.set_text(&text);
+        button.set_tooltip_text(Some(&text));
     }
 }
 
@@ -1346,4 +1432,187 @@ fn nearest_scrolled_window(widget: &gtk4::Widget) -> Option<ScrolledWindow> {
         current = parent.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::editor::model::VideoMetadata;
+    use crate::recording::editor::redaction::{RedactionMask, RedactionRect, RedactionSpan};
+
+    fn metadata() -> VideoMetadata {
+        VideoMetadata {
+            path: PathBuf::from("/tmp/redaction-panel-test.mp4"),
+            duration_seconds: 10.0,
+            width: 1920,
+            height: 1080,
+            file_size_bytes: 1024,
+            has_audio: false,
+            frame_rate: 30.0,
+        }
+    }
+
+    fn state() -> Arc<Mutex<VideoEditState>> {
+        Arc::new(Mutex::new(VideoEditState::new(metadata())))
+    }
+
+    fn mask(kind: RedactionKind, start: f64, end: f64) -> RedactionMask {
+        RedactionMask {
+            kind,
+            spans: vec![RedactionSpan {
+                start,
+                end,
+                rect: RedactionRect {
+                    left: 0.1,
+                    top: 0.1,
+                    right: 0.4,
+                    bottom: 0.4,
+                },
+            }],
+        }
+    }
+
+    fn pump_events(iterations: usize) {
+        let context = glib::MainContext::default();
+        for _ in 0..iterations {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn every_redaction_state_fits_the_sidebar_width() {
+        let Some(widths) = crate::test_support::with_gtk(|| {
+            crate::recording::editor::ui_support::install_recording_editor_css();
+
+            let window = gtk4::Window::new();
+            window.set_default_size(TOOL_SIDEBAR_WIDTH, 800);
+            let shell = GtkBox::new(Orientation::Horizontal, 0);
+            // The section's card padding is scoped to the tools column, so the
+            // measured layout has to carry that ancestor class.
+            shell.add_css_class("recording-editor-tools-column");
+            window.set_child(Some(&shell));
+            window.present();
+
+            let mut results = Vec::new();
+            let mut measure = |name: &'static str, state: Arc<Mutex<VideoEditState>>| {
+                while let Some(child) = shell.first_child() {
+                    shell.remove(&child);
+                }
+                let panel = build_redaction_panel(
+                    state,
+                    Rc::new(RefCell::new(None)),
+                    Rc::new(|| {}),
+                    Rc::new(|| {}),
+                );
+                (panel.refresh)();
+                shell.append(&panel.widget);
+                // The section opens through a 120 ms revealer; while it slides
+                // in, its child contributes no size, so give the animation
+                // time before measuring the settled layout.
+                pump_events(25);
+                (panel.refresh)();
+                pump_events(2);
+                // The panel must not ask for more than the sidebar even when
+                // the window has room to give, and its content must fit the
+                // width it is then handed.
+                let (_, natural, _, _) = panel.widget.measure(Orientation::Horizontal, -1);
+                let content = panel
+                    .widget
+                    .last_child()
+                    .and_downcast::<ScrolledWindow>()
+                    .and_then(|scroll| scroll.child())
+                    .and_then(|viewport| viewport.first_child())
+                    .expect("the panel scrolls its body");
+                let (minimum, _, _, _) = content.measure(Orientation::Horizontal, -1);
+                eprintln!("{name}: panel natural {natural}px, content minimum {minimum}px");
+                results.push((name, natural, minimum));
+            };
+
+            let idle = state();
+            measure("idle", idle);
+
+            let scanning = state();
+            scanning.lock().unwrap().redact.scan_targets = Some(ScanTargets {
+                faces: true,
+                text: true,
+            });
+            measure("scanning for faces and private text", scanning);
+
+            let masks = state();
+            {
+                let mut guard = masks.lock().unwrap();
+                for _ in 0..500 {
+                    guard
+                        .redactions
+                        .push(mask(RedactionKind::Face, 1.0, 2.0));
+                }
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Text, 1.0, 2.0));
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Manual, 1.0, 2.0));
+                // Only the text mask is listed, so the row set stays small
+                // while every segment carries a large count.
+                guard.redact.mask_filter = RedactionKindFilter::Text;
+            }
+            measure("large kind counts", masks);
+
+            let grouped = state();
+            {
+                let mut guard = grouped.lock().unwrap();
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Face, 1.0, 2.0));
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Text, 1.0, 2.0));
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Manual, 1.0, 2.0));
+                guard.redact.selected_group = Some((1.0, 2.0));
+            }
+            measure("selected group", grouped);
+
+            let manual = state();
+            {
+                let mut guard = manual.lock().unwrap();
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Face, 1.0, 2.0));
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Text, 1.0, 2.0));
+                guard
+                    .redactions
+                    .push(mask(RedactionKind::Manual, 1.0, 2.0));
+                guard.redact.selected = Some(2);
+            }
+            measure("selected manual mask", manual);
+
+            let notice = state();
+            notice.lock().unwrap().redact.notice =
+                Some(RedactionNotice::ReadyWithWarning(format!(
+                    "{} A deliberately long warning that has to wrap inside the sidebar instead of widening it.",
+                    "Review the detected masks before exporting."
+                )));
+            measure("long notice", notice);
+
+            window.destroy();
+            results
+        }) else {
+            eprintln!("skipping: no display available");
+            return;
+        };
+
+        for (name, natural, minimum) in widths {
+            assert!(
+                natural <= TOOL_SIDEBAR_WIDTH && minimum <= TOOL_SIDEBAR_WIDTH,
+                "{name}: the panel asks for {natural}px and its content needs {minimum}px, over the {TOOL_SIDEBAR_WIDTH}px sidebar"
+            );
+        }
+    }
 }
