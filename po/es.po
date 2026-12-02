@@ -6014,3 +6014,6 @@ msgstr "Máscara de censura no válida. Quítala o sustitúyela antes de exporta
 msgid "The private text scan failed, so only faces were masked."
 msgstr "El escaneo de texto privado falló, así que solo se cubrieron los rostros."
 
+msgid "Scan again"
+msgstr "Volver a escanear"
+

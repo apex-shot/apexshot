@@ -6007,3 +6007,6 @@ msgstr "Máscara de censura inválida. Remova ou substitua antes de exportar."
 msgid "The private text scan failed, so only faces were masked."
 msgstr "O escaneamento de texto privado falhou, então só os rostos foram cobertos."
 
+msgid "Scan again"
+msgstr "Escanear novamente"
+

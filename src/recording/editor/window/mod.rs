@@ -655,6 +655,7 @@ fn wire_close_persist(
                         let mut guard = state.lock().unwrap();
                         guard.redact.cancel_scan();
                         guard.redact.scan_targets = None;
+                        guard.redact.scan_requested = None;
                     }
                     persist_video_session(&mut state.lock().unwrap());
                     close_after_export.set(true);
@@ -677,6 +678,7 @@ fn wire_close_persist(
             let mut guard = state.lock().unwrap();
             guard.redact.cancel_scan();
             guard.redact.scan_targets = None;
+            guard.redact.scan_requested = None;
         }
         persist_video_session(&mut state.lock().unwrap());
         glib::Propagation::Proceed

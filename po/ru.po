@@ -5996,3 +5996,6 @@ msgstr "Недопустимая маска скрытия. Удалите ил�
 msgid "The private text scan failed, so only faces were masked."
 msgstr "Сканирование приватного текста не удалось, поэтому скрыты только лица."
 
+msgid "Scan again"
+msgstr "Сканировать снова"
+

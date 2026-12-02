@@ -3,9 +3,9 @@ use crate::capture::editor::window::icon_names;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::{EditorTool, VideoEditState};
 use crate::recording::editor::redaction::{
-    redaction_group_kind_phrase, redaction_group_timecode, scan_redactions, RedactionGroup,
-    RedactionKind, RedactionKindFilter, RedactionNotice, RedactionStyle, ScanEnd, ScanFrame,
-    ScanHit, ScanTargets, SCAN_DONE_FADE_SECONDS, SCAN_DONE_HOLD_SECONDS,
+    redaction_group_kind_phrase, redaction_group_timecode, remaining_scan_targets, scan_redactions,
+    RedactionGroup, RedactionKind, RedactionKindFilter, RedactionNotice, RedactionStyle, ScanEnd,
+    ScanFrame, ScanHit, ScanTargets, SCAN_DONE_FADE_SECONDS, SCAN_DONE_HOLD_SECONDS,
 };
 use gtk4::{
     glib, prelude::*, Align, Box as GtkBox, Button, EventControllerScroll,
@@ -23,6 +23,10 @@ struct PanelSnapshot {
     has_video: bool,
     scanning: bool,
     scan_targets: Option<ScanTargets>,
+    /// Detectors the running scan was asked for, which the busy card follows.
+    scan_requested: Option<ScanTargets>,
+    /// Detectors whose scan has finished in this session.
+    scanned: ScanTargets,
     drawing: bool,
     can_undo: bool,
     selected: Option<usize>,
@@ -140,7 +144,7 @@ pub(super) fn build_redaction_panel(
                     return;
                 }
             };
-            start_redaction_scan(
+            request_redaction_scan(
                 state.clone(),
                 on_change.clone(),
                 pause_playback.clone(),
@@ -168,14 +172,46 @@ pub(super) fn build_redaction_panel(
     scan_row.set_visible(false);
     section.body.append(&scan_row);
 
+    let notice_row = GtkBox::new(Orientation::Horizontal, 8);
+    notice_row.set_hexpand(true);
     let notice = Label::new(None);
     notice.add_css_class("recording-editor-zoom-hint");
     notice.set_wrap(true);
     notice.set_wrap_mode(gtk4::pango::WrapMode::Word);
     notice.set_xalign(0.0);
     notice.set_max_width_chars(34);
+    notice.set_hexpand(true);
     notice.set_visible(false);
-    section.body.append(&notice);
+    // A finished scan can be run again on demand; the button sits beside the
+    // notice so a repeat scan costs one click without widening the panel.
+    let scan_again = Button::with_label(&t("Scan again"));
+    scan_again.add_css_class("recording-editor-zoom-reset");
+    scan_again.set_valign(Align::Center);
+    scan_again.set_visible(false);
+    scan_again.connect_clicked({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        let pause_playback = pause_playback.clone();
+        move |_| {
+            let targets = {
+                let guard = state.lock().unwrap();
+                if !guard.has_source_video() || redaction_scanning(&guard) {
+                    return;
+                }
+                guard.redact.scanned
+            };
+            start_redaction_scan(
+                state.clone(),
+                on_change.clone(),
+                pause_playback.clone(),
+                targets,
+                targets,
+            );
+        }
+    });
+    notice_row.append(&notice);
+    notice_row.append(&scan_again);
+    section.body.append(&notice_row);
 
     let undo = caption_button(&t("Undo mask change"));
     undo.add_css_class("recording-editor-zoom-reset");
@@ -427,7 +463,7 @@ pub(super) fn build_redaction_panel(
                 use super::redaction_modes::RedactionMode;
                 let busy =
                     snapshot
-                        .scan_targets
+                        .scan_requested
                         .map(|targets| match (targets.faces, targets.text) {
                             (true, true) => RedactionMode::Everything,
                             (true, false) => RedactionMode::Faces,
@@ -591,6 +627,12 @@ pub(super) fn build_redaction_panel(
                 notice.set_visible(false);
                 notice.set_tooltip_text(None);
             }
+            scan_again.set_visible(
+                !snapshot.scanning
+                    && !snapshot.drawing
+                    && snapshot.has_video
+                    && (snapshot.scanned.faces || snapshot.scanned.text),
+            );
             refreshing.set(false);
         }) as Rc<dyn Fn()>
     };
@@ -699,6 +741,8 @@ fn panel_snapshot(state: &Arc<Mutex<VideoEditState>>) -> PanelSnapshot {
         has_video: guard.has_source_video(),
         scanning: redaction_scanning(&guard),
         scan_targets: guard.redact.scan_targets,
+        scan_requested: guard.redact.scan_requested,
+        scanned: guard.redact.scanned,
         drawing: guard.redact.drawing,
         can_undo: guard.redact.can_undo(),
         selected: guard.redact.selected,
@@ -947,15 +991,79 @@ fn adjust_manual_boundary(
     }
 }
 
+/// The list filter a mode card stands for: the masks of the kinds its scan
+/// covers.
+fn scan_result_filter(targets: ScanTargets) -> RedactionKindFilter {
+    match (targets.faces, targets.text) {
+        (true, false) => RedactionKindFilter::Face,
+        (false, true) => RedactionKindFilter::Text,
+        _ => RedactionKindFilter::All,
+    }
+}
+
+/// Start a redaction scan from either the toolbar or the sidebar, reusing the
+/// masks a finished scan already produced. Only the requested kinds that have
+/// not been scanned yet run; when every requested kind is done, the request
+/// just filters the list instead of scanning the video again.
+pub(super) fn request_redaction_scan(
+    state: Arc<Mutex<VideoEditState>>,
+    on_change: Rc<dyn Fn()>,
+    pause_playback: PausePlayback,
+    targets: ScanTargets,
+) {
+    let remaining = {
+        let mut guard = state.lock().unwrap();
+        if !guard.has_source_video() || redaction_scanning(&guard) {
+            return;
+        }
+        let remaining = remaining_scan_targets(targets, guard.redact.scanned);
+        // The list follows the card the user picked, whether its masks come
+        // from a finished scan or from the one about to start.
+        let filter = scan_result_filter(targets);
+        guard.redact.mask_filter = filter;
+        guard.redact.selected_group = None;
+        if let Some(index) = guard.redact.selected {
+            if guard
+                .redactions
+                .get(index)
+                .is_some_and(|mask| !filter.includes(mask.kind))
+            {
+                guard.redact.selected = None;
+            }
+        }
+        if remaining.is_none() {
+            guard.redact.drawing = false;
+            let has_masks = guard.redactions.iter().any(|mask| match mask.kind {
+                RedactionKind::Face => targets.faces,
+                RedactionKind::Text => targets.text,
+                RedactionKind::Manual => false,
+            });
+            if !has_masks {
+                guard.redact.notice = Some(RedactionNotice::Empty);
+            }
+        }
+        remaining
+    };
+    match remaining {
+        Some(remaining) => {
+            start_redaction_scan(state, on_change, pause_playback, remaining, targets);
+        }
+        None => on_change(),
+    }
+}
+
 /// Start a redaction scan from either the toolbar or the sidebar. The worker
 /// reports progress and hits through a channel, and one poll loop owns every
 /// write back into the session so a scan started from either place behaves the
-/// same and stays cancellable.
+/// same and stays cancellable. `targets` may be narrower than `requested` when
+/// the rest of the request was already scanned; the busy card follows
+/// `requested` while the status line follows `targets`.
 pub(super) fn start_redaction_scan(
     state: Arc<Mutex<VideoEditState>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
     targets: ScanTargets,
+    requested: ScanTargets,
 ) {
     let (path, duration, cancel) = {
         let mut guard = state.lock().unwrap();
@@ -965,6 +1073,7 @@ pub(super) fn start_redaction_scan(
         let cancel = Arc::new(AtomicBool::new(false));
         guard.redact.scan = Some(cancel.clone());
         guard.redact.scan_targets = Some(targets);
+        guard.redact.scan_requested = Some(requested);
         guard.redact.scan_fraction = 0.0;
         guard.redact.scan_hits.clear();
         guard.redact.scan_frame = None;
@@ -1065,11 +1174,18 @@ pub(super) fn start_redaction_scan(
                         let ended = Instant::now();
                         guard.redact.scan = None;
                         guard.redact.scan_targets = None;
+                        guard.redact.scan_requested = None;
                         guard.redact.scan_fraction = 1.0;
                         match result {
                             Ok(report) => {
                                 let empty = report.masks.is_empty();
+                                let text_failed = report.warning.is_some();
                                 guard.apply_scan_result(targets, report.masks);
+                                // A failed text pass still keeps the faces it
+                                // found, so only the face scan counts as
+                                // finished and the text scan stays available.
+                                guard.redact.scanned.faces |= targets.faces;
+                                guard.redact.scanned.text |= targets.text && !text_failed;
                                 guard.redact.notice = Some(match (empty, report.warning) {
                                     (true, Some(warning)) => RedactionNotice::Failed(warning),
                                     (false, Some(warning)) => {
@@ -1129,6 +1245,7 @@ pub(super) fn start_redaction_scan(
                     {
                         guard.redact.scan = None;
                         guard.redact.scan_targets = None;
+                        guard.redact.scan_requested = None;
                         guard.redact.notice =
                             Some(RedactionNotice::Failed(t("Scan did not finish")));
                         guard.redact.scan_end = Some(ScanEnd {
@@ -1149,6 +1266,7 @@ pub(super) fn cancel_redaction_scan(state: Arc<Mutex<VideoEditState>>, on_change
         let mut guard = state.lock().unwrap();
         guard.redact.cancel_scan();
         guard.redact.scan_targets = None;
+        guard.redact.scan_requested = None;
         guard.redact.notice = Some(RedactionNotice::Cancelled);
     }
     on_change();
@@ -1562,10 +1680,17 @@ mod tests {
             measure("idle", idle);
 
             let scanning = state();
-            scanning.lock().unwrap().redact.scan_targets = Some(ScanTargets {
-                faces: true,
-                text: true,
-            });
+            {
+                let mut guard = scanning.lock().unwrap();
+                guard.redact.scan_requested = Some(ScanTargets {
+                    faces: true,
+                    text: true,
+                });
+                guard.redact.scan_targets = Some(ScanTargets {
+                    faces: true,
+                    text: true,
+                });
+            }
             measure("scanning for faces and private text", scanning);
 
             let masks = state();

@@ -1289,7 +1289,7 @@ fn redact_scan_action(
             guard.set_add_zoom_tool(false);
             guard.redact.drawing = false;
         }
-        super::super::redaction_panel::start_redaction_scan(
+        super::super::redaction_panel::request_redaction_scan(
             state.clone(),
             on_change.clone(),
             pause.clone(),

@@ -5903,3 +5903,6 @@ msgstr "遮挡蒙版无效。请在导出前删除或替换。"
 msgid "The private text scan failed, so only faces were masked."
 msgstr "隐私文本扫描失败，因此仅遮挡了人脸。"
 
+msgid "Scan again"
+msgstr "重新扫描"
+

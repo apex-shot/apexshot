@@ -108,10 +108,23 @@ impl RedactionLook {
 }
 
 /// The detectors a scan runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScanTargets {
     pub faces: bool,
     pub text: bool,
+}
+
+/// The kinds of a scan request whose scan has not finished yet, `None` when
+/// every requested kind is already scanned and its masks can be reused.
+pub(crate) fn remaining_scan_targets(
+    targets: ScanTargets,
+    scanned: ScanTargets,
+) -> Option<ScanTargets> {
+    let remaining = ScanTargets {
+        faces: targets.faces && !scanned.faces,
+        text: targets.text && !scanned.text,
+    };
+    (remaining.faces || remaining.text).then_some(remaining)
 }
 
 /// One detection reported while a scan runs. `time` is source seconds and
@@ -919,6 +932,13 @@ pub(crate) struct RedactionSession {
     pub source: std::sync::Arc<()>,
     /// Detectors of the scan in flight, `None` when no scan is running.
     pub scan_targets: Option<ScanTargets>,
+    /// Detectors the scan in flight was asked for, which may be wider than
+    /// `scan_targets` when the rest of the request was already scanned. Drives
+    /// the busy card so it matches the choice the user made.
+    pub scan_requested: Option<ScanTargets>,
+    /// Detectors whose scan has finished in this session, so a repeat request
+    /// reuses their masks instead of scanning the video again.
+    pub scanned: ScanTargets,
     /// Combined progress of the scan in flight, `0..=1`.
     pub scan_fraction: f64,
     /// Hits accumulated by the scan in flight; cleared when a scan starts.
@@ -934,11 +954,15 @@ pub(crate) struct RedactionSession {
     previous: Option<RedactionSnapshot>,
 }
 
-/// Masks and look captured before a redaction edit, so undo restores both.
+/// Masks, look, and finished scans captured before a redaction edit, so undo
+/// restores all three.
 #[derive(Clone, Debug)]
 struct RedactionSnapshot {
     masks: Vec<RedactionMask>,
     look: RedactionLook,
+    /// Undoing a scan makes its kinds unscanned again, so the next request for
+    /// them runs the scan instead of reusing masks the user just discarded.
+    scanned: ScanTargets,
 }
 
 /// The redaction panel's latest scan outcome.
@@ -963,6 +987,8 @@ impl Default for RedactionSession {
             notice: None,
             source: std::sync::Arc::new(()),
             scan_targets: None,
+            scan_requested: None,
+            scanned: ScanTargets::default(),
             scan_fraction: 0.0,
             scan_hits: Vec::new(),
             scan_frame: None,
@@ -998,6 +1024,7 @@ impl super::model::VideoEditState {
         self.redact.previous = Some(RedactionSnapshot {
             masks: self.redactions.clone(),
             look: self.redaction_look,
+            scanned: self.redact.scanned,
         });
         self.redact.revision = self.redact.revision.wrapping_add(1);
     }
@@ -1006,6 +1033,7 @@ impl super::model::VideoEditState {
         if let Some(previous) = self.redact.previous.take() {
             self.redactions = previous.masks;
             self.redaction_look = previous.look;
+            self.redact.scanned = previous.scanned;
             self.redact.selected = None;
             self.redact.selected_group = None;
             self.redact.notice = None;
@@ -1257,6 +1285,84 @@ mod tests {
         let kinds: Vec<_> = state.redactions.iter().map(|mask| mask.kind).collect();
         assert_eq!(kinds, [RedactionKind::Manual, RedactionKind::Text]);
         assert_eq!(state.redact.selected, None);
+    }
+
+    #[test]
+    fn nothing_scanned_keeps_every_requested_kind() {
+        let requested = ScanTargets {
+            faces: true,
+            text: true,
+        };
+
+        assert_eq!(
+            remaining_scan_targets(requested, ScanTargets::default()),
+            Some(requested)
+        );
+    }
+
+    #[test]
+    fn a_finished_scan_leaves_nothing_to_scan() {
+        let scanned = ScanTargets {
+            faces: true,
+            text: true,
+        };
+
+        for requested in [
+            ScanTargets {
+                faces: true,
+                text: false,
+            },
+            ScanTargets {
+                faces: false,
+                text: true,
+            },
+            ScanTargets {
+                faces: true,
+                text: true,
+            },
+        ] {
+            assert_eq!(remaining_scan_targets(requested, scanned), None);
+        }
+    }
+
+    #[test]
+    fn a_partially_scanned_request_keeps_the_unscanned_kind() {
+        let scanned = ScanTargets {
+            faces: true,
+            text: false,
+        };
+
+        assert_eq!(
+            remaining_scan_targets(
+                ScanTargets {
+                    faces: true,
+                    text: true,
+                },
+                scanned,
+            ),
+            Some(ScanTargets {
+                faces: false,
+                text: true,
+            })
+        );
+    }
+
+    #[test]
+    fn undo_restores_the_scanned_record() {
+        let mut state = state();
+        state.redact.scanned.faces = true;
+        state.record_redaction_edit();
+        state.redact.scanned.text = true;
+
+        state.undo_redaction_edit();
+
+        assert_eq!(
+            state.redact.scanned,
+            ScanTargets {
+                faces: true,
+                text: false,
+            }
+        );
     }
 
     #[test]

@@ -5911,3 +5911,6 @@ msgstr "無効な秘匿マスクがあります。書き出す前に削除する
 msgid "The private text scan failed, so only faces were masked."
 msgstr "プライベートなテキストのスキャンに失敗したため、顔のみマスクしました。"
 
+msgid "Scan again"
+msgstr "再スキャン"
+

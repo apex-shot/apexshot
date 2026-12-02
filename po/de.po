@@ -6016,3 +6016,6 @@ msgstr "Ungültige Zensurmaske. Entferne oder ersetze sie vor dem Export."
 msgid "The private text scan failed, so only faces were masked."
 msgstr "Der Scan nach privaten Texten ist fehlgeschlagen, daher wurden nur Gesichter maskiert."
 
+msgid "Scan again"
+msgstr "Erneut scannen"
+
