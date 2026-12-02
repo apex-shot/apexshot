@@ -99,6 +99,7 @@ dependencies = [
  "pretty_assertions",
  "qrcode",
  "rayon",
+ "regex",
  "relm4-icons",
  "relm4-icons-build",
  "rqrr",

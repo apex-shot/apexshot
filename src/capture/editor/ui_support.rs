@@ -273,6 +273,7 @@ const EDITOR_CSS: &str = concat!(
     include_str!("css/13-text-modal.css"),
     include_str!("css/14-upscale-preview.css"),
     include_str!("css/15-toolbar-controls.css"),
+    include_str!("css/17-type-scale.css"),
     include_str!("css/16-menus.css"),
 );
 

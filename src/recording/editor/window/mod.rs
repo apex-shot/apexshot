@@ -11,6 +11,7 @@ mod export_flow;
 mod export_options;
 #[allow(dead_code)]
 mod footer;
+mod frame_stream;
 #[allow(dead_code)]
 mod inspector;
 #[allow(dead_code)]
@@ -20,6 +21,9 @@ mod presets_popover;
 mod preview;
 #[allow(dead_code)]
 mod rail;
+mod redaction_layer;
+mod redaction_modes;
+mod redaction_panel;
 mod sound_player;
 mod squircle_clip;
 mod timeline_card;
@@ -35,7 +39,7 @@ use super::ui_support::install_recording_editor_css;
 use gtk4::{
     gdk, gio, glib, prelude::*, Align, Application, ApplicationWindow, Box as GtkBox, Button,
     DropTarget, EventControllerKey, FileChooserAction, FileChooserNative, FileFilter, GestureClick,
-    Label, MediaFile, Orientation, Overlay, Popover, ResponseType, Widget,
+    Label, MediaStream, Orientation, Overlay, Popover, ResponseType, Widget,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -212,8 +216,10 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let state = state.unwrap_or_else(|| Arc::new(Mutex::new(placeholder_edit_state())));
     let filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(Vec::new()));
     let media = Rc::new(RefCell::new(match &initial_video {
-        InitialVideo::AsyncLoad(path) => Some(MediaFile::for_filename(path)),
-        InitialVideo::None => Some(MediaFile::new()),
+        InitialVideo::AsyncLoad(path) => {
+            Some(frame_stream::open_preview_stream(Some(path.as_path())))
+        }
+        InitialVideo::None => Some(frame_stream::open_preview_stream(None)),
     }));
     // The composition's own sound, played beside the muted video stream.
     let sound = Rc::new(sound_player::SoundSync::new());
@@ -254,15 +260,19 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         let exporting = exporting.clone();
         let estimate_label = estimate_label.clone();
         Rc::new(move || {
-            let (name, has_video) = {
+            let (name, has_video, scanning) = {
                 let state = state.lock().unwrap();
-                (state.title.clone(), state.has_source_video())
+                (
+                    state.title.clone(),
+                    state.has_source_video(),
+                    state.redact.scan.is_some() || state.redact.scan_targets.is_some(),
+                )
             };
             title_label.set_text(&name);
             title_label.set_tooltip_text(Some(&name));
             let enabled = has_video && !exporting.get();
+            export_btn.set_sensitive(enabled && !scanning);
             presets_btn.set_sensitive(enabled);
-            export_btn.set_sensitive(enabled);
             footer::update_estimate(&estimate_label, &state, false);
             if let Some(paint) = paint_slot.borrow().clone() {
                 paint();
@@ -313,8 +323,12 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
             }
         }) as Rc<dyn Fn()>
     };
-    let sidebar =
-        tool_sidebar::build_tool_sidebar(state.clone(), ping.clone(), sidebar_pause_playback);
+    let sidebar = tool_sidebar::build_tool_sidebar(
+        state.clone(),
+        media.clone(),
+        ping.clone(),
+        sidebar_pause_playback,
+    );
 
     let tools_column = GtkBox::new(Orientation::Vertical, 0);
     tools_column.add_css_class("recording-editor-tools-column");
@@ -487,12 +501,19 @@ fn build_zoom_history_keys(
         if export_flow_active.get() {
             return glib::Propagation::Stop;
         }
-        // Escape puts the Add zoom tool away from anywhere in the editor; the
-        // armed tool is a gesture waiting for a click, and the key is its
-        // usual way out.
+        // Escape puts the armed Add zoom or Draw mask tool away from anywhere
+        // in the editor; either one is a gesture waiting for a click, and the
+        // key is its usual way out.
         if key == gdk::Key::Escape {
-            let changed = state.lock().unwrap().set_add_zoom_tool(false);
-            if changed {
+            let (zoom_changed, redact_drawing) = {
+                let mut guard = state.lock().unwrap();
+                let redact_drawing = guard.redact.drawing;
+                if redact_drawing {
+                    guard.redact.drawing = false;
+                }
+                (guard.set_add_zoom_tool(false), redact_drawing)
+            };
+            if zoom_changed || redact_drawing {
                 ping();
                 return glib::Propagation::Stop;
             }
@@ -504,7 +525,18 @@ fn build_zoom_history_keys(
         let changed = {
             let mut guard = state.lock().unwrap();
             match action {
-                ZoomHistoryKey::Undo => guard.undo_zoom_edit(),
+                ZoomHistoryKey::Undo => {
+                    if guard.selected_tool == EditorTool::Redact && guard.redact.can_undo() {
+                        if guard.redact.scan.is_some() {
+                            false
+                        } else {
+                            guard.undo_redaction_edit();
+                            true
+                        }
+                    } else {
+                        guard.undo_zoom_edit()
+                    }
+                }
                 ZoomHistoryKey::Redo => guard.redo_zoom_edit(),
             }
         };
@@ -619,6 +651,12 @@ fn wire_close_persist(
                 let window = window.clone();
                 move || {
                     export_cancellation.store(true, Ordering::Release);
+                    {
+                        let mut guard = state.lock().unwrap();
+                        guard.redact.cancel_scan();
+                        guard.redact.scan_targets = None;
+                        guard.redact.scan_requested = None;
+                    }
                     persist_video_session(&mut state.lock().unwrap());
                     close_after_export.set(true);
                     let window = window.clone();
@@ -636,6 +674,12 @@ fn wire_close_persist(
             });
             return glib::Propagation::Stop;
         }
+        {
+            let mut guard = state.lock().unwrap();
+            guard.redact.cancel_scan();
+            guard.redact.scan_targets = None;
+            guard.redact.scan_requested = None;
+        }
         persist_video_session(&mut state.lock().unwrap());
         glib::Propagation::Proceed
     });
@@ -644,7 +688,7 @@ fn wire_close_persist(
 fn load_preview_video(
     path: PathBuf,
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     filmstrip: &Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     window: &ApplicationWindow,
     ping: &Rc<dyn Fn()>,
@@ -664,12 +708,16 @@ fn load_preview_video(
         crate::config::load_config().rec_video_auto_zoom_on_import,
         has_saved_project,
     );
-    *state.lock().unwrap() = next;
+    {
+        let mut guard = state.lock().unwrap();
+        guard.redact.cancel_scan();
+        *guard = next;
+    }
     filmstrip.borrow_mut().clear();
     spawn_filmstrip_job(metadata, filmstrip.clone(), state.clone(), ping.clone());
     let has_mouse_data = state.lock().unwrap().supports_auto_zoom();
     if let Some(player) = media.borrow().as_ref() {
-        player.set_file(Some(&gio::File::for_path(&path)));
+        frame_stream::set_stream_path(player, Some(path.as_path()));
     }
     ping();
     if !has_mouse_data {
@@ -760,7 +808,7 @@ impl OpenVideoChooser {
 fn show_open_preview_video(
     window: &ApplicationWindow,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     ping: Rc<dyn Fn()>,
     open_video_chooser: OpenVideoChooser,
@@ -1261,7 +1309,7 @@ mod tests {
             &production[start..start + 1 + end]
         };
         let replace = loader
-            .find("*state.lock().unwrap() = next;")
+            .find("*guard = next;")
             .expect("the loader must replace the edit state");
         let refresh = loader
             .find("ping();")

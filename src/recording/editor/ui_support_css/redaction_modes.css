@@ -1,0 +1,58 @@
+            /* ── Redaction mode cards ──
+             *
+             * Each tile is a full-bleed Cairo render (see redaction_modes.rs),
+             * so this sheet owns no box: the button is bare, the picture is
+             * clipped to its rounded corners in Cairo, and the caption sits
+             * below the tile. Hover, the selection ring and the focus ring are
+             * painted with the sample; the sheet only owns type and dimming.
+             */
+
+            .recording-editor-redaction-modes {
+                margin: 2px 0 4px 0;
+            }
+
+            button.recording-editor-redaction-card {
+                min-width: 0;
+                min-height: 0;
+                padding: 0;
+                border: none;
+                border-radius: 10px;
+                background: transparent;
+                box-shadow: none;
+                outline: none;
+                -gtk-icon-shadow: none;
+            }
+
+            button.recording-editor-redaction-card:hover,
+            button.recording-editor-redaction-card:active,
+            button.recording-editor-redaction-card:checked,
+            button.recording-editor-redaction-card:focus {
+                border: none;
+                background: transparent;
+                box-shadow: none;
+                outline: none;
+            }
+
+            button.recording-editor-redaction-card:disabled {
+                opacity: 0.5;
+            }
+
+            /* The caption is a sibling below the tile, never inside it. */
+            .recording-editor-redaction-card-label {
+                color: alpha(white, 0.60);
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            button.recording-editor-redaction-card-active .recording-editor-redaction-card-label {
+                color: alpha(white, 0.95);
+            }
+
+            /* ── Light theme ── */
+            .editor-theme-light .recording-editor-redaction-card-label {
+                color: alpha(#1d2129, 0.60);
+            }
+
+            .editor-theme-light button.recording-editor-redaction-card-active .recording-editor-redaction-card-label {
+                color: alpha(#1d2129, 0.95);
+            }

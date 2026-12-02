@@ -43,20 +43,24 @@
                 font-size: 12px;
             }
 
+            /* The one switch shape the app uses: a 30x16 track with a 16px
+             * thumb, so the padding brings the painted pill to 34x20. */
             switch.recording-editor-zoom-switch {
-                min-width: 32px;
-                min-height: 18px;
+                min-width: 30px;
+                min-height: 16px;
+                padding: 2px;
                 background: alpha(white, 0.12);
                 border: none;
                 border-radius: 999px;
             }
 
             switch.recording-editor-zoom-switch slider {
-                min-width: 14px;
-                min-height: 14px;
-                margin: 2px;
+                min-width: 16px;
+                min-height: 16px;
+                margin: 0;
                 background: #e8e4e0;
                 border: none;
+                border-radius: 999px;
                 box-shadow: none;
             }
 
@@ -439,4 +443,20 @@
 
             .editor-theme-light.recording-editor-root .recording-editor-timeline-zoom-bar {
                 background: alpha(#111827, 0.38);
+            }
+
+            .editor-theme-light .recording-editor-redact-style-label {
+                color: alpha(#1d2129, 0.45);
+            }
+
+            .editor-theme-light scale.recording-editor-redact-strength trough {
+                background: alpha(#111827, 0.14);
+            }
+
+            .editor-theme-light scale.recording-editor-redact-strength highlight {
+                background: #ff670d;
+            }
+
+            .editor-theme-light scale.recording-editor-redact-strength slider {
+                background: #ffffff;
             }

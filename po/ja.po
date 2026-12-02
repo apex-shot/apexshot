@@ -5554,6 +5554,9 @@ msgstr "AI でスクリーンショットに名前を付ける"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "この PC 上の小さなモデルがウィンドウのタイトルと画面上のテキストを読み、わかりやすい名前を付けます。何もアップロードされません。"
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "この PC 上で動作します。何もアップロードされません。"
+
 msgid "How names change"
 msgstr "名前の変わり方"
 
@@ -5562,6 +5565,9 @@ msgstr "例"
 
 msgid "From your own screenshots"
 msgstr "自分のスクリーンショットから"
+
+msgid "Recent names"
+msgstr "最近の名前"
 
 msgid "Model"
 msgstr "モデル"
@@ -5577,6 +5583,9 @@ msgstr "高品質"
 
 msgid "Ready"
 msgstr "準備完了"
+
+msgid "Ready · {}"
+msgstr "準備完了 · {}"
 
 msgid "Test speed"
 msgstr "速度をテスト"
@@ -5748,3 +5757,160 @@ msgstr "ブラックフライデー：Studioが50%オフ"
 
 msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
 msgstr "11月30日まで、39ドルが19.50ドル。Motion書き出し、アップスケール、Studioスタイル、AIによる名前。"
+
+msgid "Redact"
+msgstr "秘匿"
+
+msgid "Scans run on this device. Review the video before sharing."
+msgstr "スキャンはこの端末で実行されます。共有する前に動画を確認してください。"
+
+msgid "Redaction masks"
+msgstr "秘匿マスク"
+
+msgid "Redaction strength"
+msgstr "秘匿の強さ"
+
+msgid "Start at playhead"
+msgstr "再生位置から開始"
+
+msgid "End at playhead"
+msgstr "再生位置で終了"
+
+msgid "All"
+msgstr "すべて"
+
+msgid "Faces"
+msgstr "顔"
+
+msgid "Drawn"
+msgstr "手描き"
+
+msgid "Draw a mask"
+msgstr "マスクを描く"
+
+msgid "Scan for faces"
+msgstr "顔をスキャン"
+
+msgid "Scan for faces and private text"
+msgstr "顔とプライベートなテキストをスキャン"
+
+msgid "Scan for private text"
+msgstr "プライベートなテキストをスキャン"
+
+msgid "Scanning"
+msgstr "スキャン中"
+
+msgid "Scanning…"
+msgstr "スキャン中…"
+
+msgid "Scanning {percent}%"
+msgstr "スキャン中 {percent}%"
+
+msgid "Scanning for faces…"
+msgstr "顔をスキャン中…"
+
+msgid "Scanning for private text…"
+msgstr "プライベートなテキストをスキャン中…"
+
+msgid "Scanning for faces and private text…"
+msgstr "顔とプライベートなテキストをスキャン中…"
+
+msgid "Cancel scan"
+msgstr "スキャン中止"
+
+msgid "Scan cancelled."
+msgstr "スキャンを中止しました。"
+
+msgid "Nothing private found. Draw a mask for anything the scan missed."
+msgstr "プライベートな内容は見つかりませんでした。スキャンで見つからなかった箇所にはマスクを描画してください。"
+
+msgid "Review the detected masks before exporting."
+msgstr "書き出す前に検出されたマスクを確認してください。"
+
+msgid "Scan failed. Try again."
+msgstr "スキャンに失敗しました。もう一度お試しください。"
+
+msgid "Scan did not finish"
+msgstr "スキャンが完了しませんでした"
+
+msgid "No masks yet. Scan for private content or draw a mask."
+msgstr "マスクはまだありません。プライベートな内容をスキャンするか、マスクを描画します。"
+
+msgid "Undo mask change"
+msgstr "マスクの変更を元に戻す"
+
+msgid "Show all"
+msgstr "すべて表示"
+
+msgid "Group"
+msgstr "グループ"
+
+msgid "Face {number}"
+msgstr "顔 {number}"
+
+msgid "Text {number}"
+msgstr "テキスト {number}"
+
+msgid "Mask {number}"
+msgstr "マスク {number}"
+
+msgid "Remove mask"
+msgstr "マスクを削除"
+
+msgid "Drag over the area you want to cover. Esc cancels."
+msgstr "隠したい範囲をドラッグで囲みます。Esc でキャンセル。"
+
+msgid "Solid"
+msgstr "単色"
+
+msgid "face"
+msgstr "顔"
+
+msgid "faces"
+msgstr "顔"
+
+msgid "mask"
+msgstr "マスク"
+
+msgid "masks"
+msgstr "マスク"
+
+msgid "text"
+msgstr "テキスト"
+
+msgid "texts"
+msgstr "テキスト"
+
+msgid "1 {kind}"
+msgstr "1 件の{kind}"
+
+msgid "{count} {kind}"
+msgstr "{count} 件の{kind}"
+
+msgid "Everything"
+msgstr "すべて"
+
+msgid "Private text"
+msgstr "プライベートなテキスト"
+
+msgid "Find faces and private text automatically"
+msgstr "顔とプライベートなテキストを自動で検出"
+
+msgid "Find faces"
+msgstr "顔を検出"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "メールアドレス、番号、キーなどのプライベートなテキストを検出"
+
+msgid "Drag a box over anything to hide it"
+msgstr "隠したい部分をドラッグして囲みます"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "無効な秘匿マスクがあります。書き出す前に削除するか置き換えてください。"
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "プライベートなテキストのスキャンに失敗したため、顔のみマスクしました。"
+
+msgid "Scan again"
+msgstr "再スキャン"
+

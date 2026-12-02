@@ -5670,6 +5670,9 @@ msgstr "Nommer les captures avec l'IA"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "Un petit modèle sur ce PC lit le titre de la fenêtre et le texte à l'écran, puis écrit un nom plus clair. Rien n'est envoyé."
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "S'exécute sur ce PC. Rien n'est envoyé."
+
 msgid "How names change"
 msgstr "Comment les noms changent"
 
@@ -5678,6 +5681,9 @@ msgstr "Exemples"
 
 msgid "From your own screenshots"
 msgstr "Depuis vos propres captures"
+
+msgid "Recent names"
+msgstr "Noms récents"
 
 msgid "Model"
 msgstr "Modèle"
@@ -5693,6 +5699,9 @@ msgstr "Meilleur"
 
 msgid "Ready"
 msgstr "Prêt"
+
+msgid "Ready · {}"
+msgstr "Prêt · {}"
 
 msgid "Test speed"
 msgstr "Tester la vitesse"
@@ -5864,3 +5873,160 @@ msgstr "Black Friday : Studio à -50 %"
 
 msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
 msgstr "19,50 $ au lieu de 39 $, jusqu’au 30 novembre. Export Motion, agrandissement, styles Studio et noms par IA."
+
+msgid "Redact"
+msgstr "Masquer"
+
+msgid "Scans run on this device. Review the video before sharing."
+msgstr "L’analyse s’exécute sur cet appareil. Vérifiez la vidéo avant de la partager."
+
+msgid "Redaction masks"
+msgstr "Masques de censure"
+
+msgid "Redaction strength"
+msgstr "Intensité de la censure"
+
+msgid "Start at playhead"
+msgstr "Début à la tête de lecture"
+
+msgid "End at playhead"
+msgstr "Fin à la tête de lecture"
+
+msgid "All"
+msgstr "Tout"
+
+msgid "Faces"
+msgstr "Visages"
+
+msgid "Drawn"
+msgstr "Dessinés"
+
+msgid "Draw a mask"
+msgstr "Dessiner un masque"
+
+msgid "Scan for faces"
+msgstr "Analyser les visages"
+
+msgid "Scan for faces and private text"
+msgstr "Analyser les visages et le texte privé"
+
+msgid "Scan for private text"
+msgstr "Analyser le texte privé"
+
+msgid "Scanning"
+msgstr "Analyse"
+
+msgid "Scanning…"
+msgstr "Analyse…"
+
+msgid "Scanning {percent}%"
+msgstr "Analyse {percent} %"
+
+msgid "Scanning for faces…"
+msgstr "Analyse des visages…"
+
+msgid "Scanning for private text…"
+msgstr "Analyse du texte privé…"
+
+msgid "Scanning for faces and private text…"
+msgstr "Analyse des visages et du texte privé…"
+
+msgid "Cancel scan"
+msgstr "Annuler l’analyse"
+
+msgid "Scan cancelled."
+msgstr "Analyse annulée."
+
+msgid "Nothing private found. Draw a mask for anything the scan missed."
+msgstr "Aucun contenu privé trouvé. Dessinez un masque pour tout ce que l’analyse n’a pas détecté."
+
+msgid "Review the detected masks before exporting."
+msgstr "Vérifiez les masques détectés avant d’exporter."
+
+msgid "Scan failed. Try again."
+msgstr "L’analyse a échoué. Réessayez."
+
+msgid "Scan did not finish"
+msgstr "L’analyse ne s’est pas terminée"
+
+msgid "No masks yet. Scan for private content or draw a mask."
+msgstr "Aucun masque pour l’instant. Analysez le contenu privé ou dessinez un masque."
+
+msgid "Undo mask change"
+msgstr "Annuler la modification du masque"
+
+msgid "Show all"
+msgstr "Tout afficher"
+
+msgid "Group"
+msgstr "Groupe"
+
+msgid "Face {number}"
+msgstr "Visage {number}"
+
+msgid "Text {number}"
+msgstr "Texte {number}"
+
+msgid "Mask {number}"
+msgstr "Masque {number}"
+
+msgid "Remove mask"
+msgstr "Supprimer le masque"
+
+msgid "Drag over the area you want to cover. Esc cancels."
+msgstr "Glissez sur la zone à couvrir. Échap annule."
+
+msgid "Solid"
+msgstr "Uni"
+
+msgid "face"
+msgstr "visage"
+
+msgid "faces"
+msgstr "visages"
+
+msgid "mask"
+msgstr "masque"
+
+msgid "masks"
+msgstr "masques"
+
+msgid "text"
+msgstr "texte"
+
+msgid "texts"
+msgstr "textes"
+
+msgid "1 {kind}"
+msgstr "1 {kind}"
+
+msgid "{count} {kind}"
+msgstr "{count} {kind}"
+
+msgid "Everything"
+msgstr "Tout"
+
+msgid "Private text"
+msgstr "Texte privé"
+
+msgid "Find faces and private text automatically"
+msgstr "Trouver automatiquement les visages et le texte privé"
+
+msgid "Find faces"
+msgstr "Trouver les visages"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "Trouver les e-mails, numéros, clés et autres textes privés"
+
+msgid "Drag a box over anything to hide it"
+msgstr "Faites glisser un cadre sur ce que vous voulez masquer"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "Masque non valide. Supprimez-le ou remplacez-le avant d’exporter."
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "L’analyse du texte privé a échoué : seuls les visages ont été masqués."
+
+msgid "Scan again"
+msgstr "Analyser à nouveau"
+

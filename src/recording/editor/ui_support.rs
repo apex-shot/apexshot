@@ -12,6 +12,7 @@ const RECORDING_EDITOR_CSS: &str = concat!(
     include_str!("ui_support_css/08.css"),
     include_str!("ui_support_css/09.css"),
     include_str!("ui_support_css/10.css"),
+    include_str!("ui_support_css/redaction_modes.css"),
     include_str!("../../capture/editor/css/16-menus.css"),
 );
 

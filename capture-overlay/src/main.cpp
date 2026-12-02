@@ -736,6 +736,13 @@ int main(int argc, char* argv[])
     {
         QFont overlayFont = app.font();
         overlayFont.setFamily(QStringLiteral("DM Sans"));
+        // Pin the base size too: Qt otherwise leaves it at the desktop's
+        // preferred point size, so dialogs and popups inherit whatever the
+        // system picks. Widgets that set their own pixel size are unaffected.
+        // Windows keeps its system size, which its own dialogs are laid out for.
+#if !defined(Q_OS_WIN)
+        overlayFont.setPixelSize(14);
+#endif
         app.setFont(overlayFont);
     }
     app.setApplicationName("ApexShot Capture");

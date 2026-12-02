@@ -1090,6 +1090,7 @@
             }
 
             .recording-editor-presets-card .rep-empty-hint {
+                font-size: 13px;
                 margin-top: 4px;
             }
 
@@ -1234,6 +1235,7 @@
 
             .recording-editor-presets-card .rep-error {
                 color: #f2555a;
+                font-size: 13px;
             }
 
             .recording-editor-presets-card .rep-toggle-card {
@@ -1253,11 +1255,11 @@
                 font-size: 12px;
             }
 
-            /* The export modal's switch, scaled into this card. */
+            /* The export modal's switch, at the app's one switch shape. */
             .recording-editor-presets-card switch.recording-editor-export-switch {
-                min-width: 36px;
-                min-height: 20px;
-                padding: 0;
+                min-width: 30px;
+                min-height: 16px;
+                padding: 2px;
                 background: alpha(white, 0.14);
                 background-image: none;
                 border: none;
@@ -1268,7 +1270,7 @@
             .recording-editor-presets-card switch.recording-editor-export-switch slider {
                 min-width: 16px;
                 min-height: 16px;
-                margin: 2px;
+                margin: 0;
                 background: #ffffff;
                 background-image: none;
                 border: none;
@@ -1412,3 +1414,5 @@
             .editor-theme-light .recording-editor-presets-card switch.recording-editor-export-switch:checked {
                 background: #ff670d;
             }
+
+

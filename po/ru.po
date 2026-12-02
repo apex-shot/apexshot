@@ -5639,6 +5639,9 @@ msgstr "Называть снимки с помощью ИИ"
 msgid "A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded."
 msgstr "Небольшая модель на этом ПК читает заголовок окна и текст на экране и подбирает понятное имя. Ничего не отправляется в сеть."
 
+msgid "Runs on this PC. Nothing is uploaded."
+msgstr "Работает на этом ПК. Ничего не отправляется в сеть."
+
 msgid "How names change"
 msgstr "Как меняются имена"
 
@@ -5647,6 +5650,9 @@ msgstr "Примеры"
 
 msgid "From your own screenshots"
 msgstr "Из ваших снимков"
+
+msgid "Recent names"
+msgstr "Недавние имена"
 
 msgid "Model"
 msgstr "Модель"
@@ -5662,6 +5668,9 @@ msgstr "Точная"
 
 msgid "Ready"
 msgstr "Готово"
+
+msgid "Ready · {}"
+msgstr "Готово · {}"
 
 msgid "Test speed"
 msgstr "Проверить скорость"
@@ -5833,3 +5842,160 @@ msgstr "Чёрная пятница: Studio со скидкой 50%"
 
 msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
 msgstr "19,50 $ вместо 39 $, до 30 ноября. Экспорт Motion, увеличение, стили Studio и имена от ИИ."
+
+msgid "Redact"
+msgstr "Скрытие"
+
+msgid "Scans run on this device. Review the video before sharing."
+msgstr "Сканирование выполняется на этом устройстве. Проверьте видео перед публикацией."
+
+msgid "Redaction masks"
+msgstr "Маски скрытия"
+
+msgid "Redaction strength"
+msgstr "Сила скрытия"
+
+msgid "Start at playhead"
+msgstr "Начать с курсора"
+
+msgid "End at playhead"
+msgstr "Закончить на курсоре"
+
+msgid "All"
+msgstr "Все"
+
+msgid "Faces"
+msgstr "Лица"
+
+msgid "Drawn"
+msgstr "Ручные"
+
+msgid "Draw a mask"
+msgstr "Нарисовать маску"
+
+msgid "Scan for faces"
+msgstr "Сканировать лица"
+
+msgid "Scan for faces and private text"
+msgstr "Сканировать лица и приватный текст"
+
+msgid "Scan for private text"
+msgstr "Сканировать приватный текст"
+
+msgid "Scanning"
+msgstr "Сканирование"
+
+msgid "Scanning…"
+msgstr "Сканирование…"
+
+msgid "Scanning {percent}%"
+msgstr "Сканирование {percent} %"
+
+msgid "Scanning for faces…"
+msgstr "Сканируем лица…"
+
+msgid "Scanning for private text…"
+msgstr "Сканируем приватный текст…"
+
+msgid "Scanning for faces and private text…"
+msgstr "Сканируем лица и приватный текст…"
+
+msgid "Cancel scan"
+msgstr "Отменить сканирование"
+
+msgid "Scan cancelled."
+msgstr "Сканирование отменено."
+
+msgid "Nothing private found. Draw a mask for anything the scan missed."
+msgstr "Приватного содержимого не найдено. Нарисуйте маску для того, что пропустило сканирование."
+
+msgid "Review the detected masks before exporting."
+msgstr "Проверьте найденные маски перед экспортом."
+
+msgid "Scan failed. Try again."
+msgstr "Сканирование не удалось. Повторите попытку."
+
+msgid "Scan did not finish"
+msgstr "Сканирование не завершено"
+
+msgid "No masks yet. Scan for private content or draw a mask."
+msgstr "Масок пока нет. Просканируйте приватное содержимое или нарисуйте маску."
+
+msgid "Undo mask change"
+msgstr "Отменить изменение маски"
+
+msgid "Show all"
+msgstr "Показать все"
+
+msgid "Group"
+msgstr "Группа"
+
+msgid "Face {number}"
+msgstr "Лицо {number}"
+
+msgid "Text {number}"
+msgstr "Текст {number}"
+
+msgid "Mask {number}"
+msgstr "Маска {number}"
+
+msgid "Remove mask"
+msgstr "Удалить маску"
+
+msgid "Drag over the area you want to cover. Esc cancels."
+msgstr "Обведите область, которую нужно скрыть. Esc отменяет."
+
+msgid "Solid"
+msgstr "Сплошной"
+
+msgid "face"
+msgstr "лицо"
+
+msgid "faces"
+msgstr "лиц"
+
+msgid "mask"
+msgstr "маска"
+
+msgid "masks"
+msgstr "масок"
+
+msgid "text"
+msgstr "текст"
+
+msgid "texts"
+msgstr "текстов"
+
+msgid "1 {kind}"
+msgstr "1 {kind}"
+
+msgid "{count} {kind}"
+msgstr "{count} {kind}"
+
+msgid "Everything"
+msgstr "Всё"
+
+msgid "Private text"
+msgstr "Приватный текст"
+
+msgid "Find faces and private text automatically"
+msgstr "Автоматически находить лица и приватный текст"
+
+msgid "Find faces"
+msgstr "Находить лица"
+
+msgid "Find emails, numbers, keys and other private text"
+msgstr "Находить адреса почты, номера, ключи и другой приватный текст"
+
+msgid "Drag a box over anything to hide it"
+msgstr "Обведите рамкой то, что нужно скрыть"
+
+msgid "Invalid redaction mask. Remove or replace it before exporting."
+msgstr "Недопустимая маска скрытия. Удалите или замените её перед экспортом."
+
+msgid "The private text scan failed, so only faces were masked."
+msgstr "Сканирование приватного текста не удалось, поэтому скрыты только лица."
+
+msgid "Scan again"
+msgstr "Сканировать снова"
+

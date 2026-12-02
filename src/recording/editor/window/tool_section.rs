@@ -81,7 +81,10 @@ pub(super) fn build_tool_section(
         let cursor = cursor.clone();
         let clips = clips.clone();
         Rc::new(move || {
-            let tool = state.lock().unwrap().selected_tool;
+            let (tool, _has_video) = {
+                let guard = state.lock().unwrap();
+                (guard.selected_tool, guard.has_source_video())
+            };
             // Timeline has its own icon; the other two go inactive while a
             // timeline selection drives the panel below.
             background.set_active(tool == EditorTool::Background);

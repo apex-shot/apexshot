@@ -100,7 +100,7 @@ fn render(root: &GtkBox, flash: Option<String>) {
 
     root.append(&group_title(&t("What's included")));
     let frame = table_frame();
-    included_rows(&frame, status);
+    included_rows(&frame);
     root.append(&frame);
 
     root.append(&group_title(&t("License")));
@@ -287,8 +287,8 @@ fn with_dither_field(row: GtkBox) -> Overlay {
     overlay
 }
 
-/// The AI naming controls: the switch, how names change, the model choice,
-/// its install state, and the free-trial countdown.
+/// The AI naming controls: the switch, a few recent names, the model and
+/// whether it is installed, and the free-trial countdown.
 fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     let config = load_config();
     let tier = tier_from_setting(&config.organizer_ai_model);
@@ -307,7 +307,7 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     } else if locked {
         t("Your free AI names are used. Upgrade to Studio to keep them.")
     } else {
-        t("A small model on this PC reads the window title and on-screen text and writes a clearer name. Nothing is uploaded.")
+        t("Runs on this PC. Nothing is uploaded.")
     };
     row.append(&row_text_with_badge(
         &t("Name screenshots with AI"),
@@ -333,19 +333,15 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     let examples = GtkBox::new(Orientation::Vertical, 6);
     examples.set_hexpand(true);
     examples.set_valign(Align::Center);
-    let title = Label::new(Some(&t("How names change")));
-    title.add_css_class("settings-sub-option-hint");
-    title.set_xalign(0.0);
-    examples.append(&title);
     let own = example_pairs();
     let from_own = !own.is_empty();
     let pairs = if from_own { own } else { sample_pairs() };
-    let origin = if from_own {
-        t("From your own screenshots")
+    let heading = if from_own {
+        t("Recent names")
     } else {
         t("Examples")
     };
-    let source = Label::new(Some(&origin));
+    let source = Label::new(Some(&heading));
     source.add_css_class("settings-sub-option-hint");
     source.set_xalign(0.0);
     examples.append(&source);
@@ -355,30 +351,24 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     row.append(&examples);
     frame.append(&row);
 
-    // The model, and whether this PC runs it fast enough.
-    let row = table_row();
-    let size = size_text(spec.bytes);
-    let hint = match recommend().tier {
-        Some(_) => t_args(
-            "Recommended for this PC: {} ({})",
-            &[spec.detail, size.as_str()],
-        ),
-        None => t("AI names need at least 8 GB of memory, 4 processor cores, and AVX2."),
-    };
-    row.append(&row_text(&t("Model"), Some(&hint)));
-    frame.append(&row);
+    // A PC that cannot run the model keeps the requirement note, because the
+    // row below only appears once there is a model to describe.
+    if !supported {
+        let row = table_row();
+        let hint = t("AI names need at least 8 GB of memory, 4 processor cores, and AVX2.");
+        row.append(&row_text(&t("Model"), Some(&hint)));
+        frame.append(&row);
+    }
     if !supported && !is_installed(tier) {
         return;
     }
 
-    // The chosen model: ready to use, or a one-time download.
+    // The chosen model, named in the row itself: ready to use, or a one-time
+    // download.
     let row = table_row();
     if is_installed(tier) {
-        let name = format!("{} · {}", t(spec.label), spec.detail);
-        let text = row_text(
-            &t("Ready"),
-            Some(&t_args("{} model on this PC", &[name.as_str()])),
-        );
+        let size = size_text(spec.bytes);
+        let text = row_text(spec.detail, Some(&t_args("Ready · {}", &[size.as_str()])));
         let result = Label::new(None);
         result.add_css_class("settings-sub-option-hint");
         result.set_xalign(0.0);
@@ -471,7 +461,7 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     } else {
         let size = size_text(spec.bytes);
         let hint = t_args("{} · downloads once, then works offline", &[size.as_str()]);
-        let text = row_text(&t("Download"), Some(&hint));
+        let text = row_text(spec.detail, Some(&hint));
         let feedback = Label::new(None);
         feedback.add_css_class("settings-sub-option-hint");
         feedback.set_xalign(0.0);
@@ -513,68 +503,59 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     }
 }
 
-/// Studio's features, each with a pill for whether it is on this device.
-fn included_rows(frame: &GtkBox, status: StudioStatus) {
-    let active = matches!(status, StudioStatus::Active { .. });
+/// Studio's features, each with its title and the description kept on the
+/// row's tooltip.
+fn included_rows(frame: &GtkBox) {
     feature_row(
         frame,
-        active,
         &t("AI names"),
         &t("Clearer screenshot names from a small model on this PC."),
         true,
     );
     feature_row(
         frame,
-        active,
         &t("Motion export"),
         &t("Animated titles, timing, and Motion video export in the editors."),
         false,
     );
     feature_row(
         frame,
-        active,
         &t("Upscale"),
         &t("Sharpen small captures with offline neural upscaling."),
         false,
     );
     feature_row(
         frame,
-        active,
         &t("Studio styles"),
         &t("Frame styles, scene shadows, and presentation transforms."),
         false,
     );
     feature_row(
         frame,
-        active,
         &t("Advanced zoom camera"),
         &t("Instant zooms and fine camera control in the video editor."),
         false,
     );
 }
 
-fn feature_row(frame: &GtkBox, active: bool, title: &str, hint: &str, beta: bool) {
+/// One feature with its title, an optional Beta tag, and its description on
+/// the row's tooltip, so the list stays a single line per feature.
+fn feature_row(frame: &GtkBox, title: &str, hint: &str, beta: bool) {
     let row = table_row();
-    row.append(&row_text_with_badge(title, Some(hint), beta));
-    let pill_text = if active { t("Active") } else { t("Studio") };
-    let pill = Label::new(Some(&pill_text));
-    pill.add_css_class("studio-pill");
-    pill.add_css_class(if active {
-        "studio-pill-active"
-    } else {
-        "studio-pill-neutral"
-    });
-    pill.set_valign(Align::Center);
-    row.append(&pill);
+    row.append(&row_text_with_badge(title, None, beta));
+    row.set_tooltip_text(Some(hint));
     frame.append(&row);
 }
 
-/// One free name, an arrow, and the AI name that replaces it.
+/// One free name, an arrow, and the AI name that replaces it. Both names stay
+/// on the one line, shortened if needed; the row's tooltip holds them whole.
 fn example_line(free: &str, ai: &str) -> GtkBox {
     let line = GtkBox::new(Orientation::Horizontal, 8);
     let before = Label::new(Some(free));
     before.add_css_class("studio-example-free");
     before.set_xalign(0.0);
+    before.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    before.set_max_width_chars(24);
     line.append(&before);
     let arrow = Label::new(Some("→"));
     arrow.add_css_class("settings-sub-option-hint");
@@ -582,8 +563,11 @@ fn example_line(free: &str, ai: &str) -> GtkBox {
     let after = Label::new(Some(ai));
     after.add_css_class("studio-example-ai");
     after.set_xalign(0.0);
-    after.set_wrap(true);
+    after.set_wrap(false);
+    after.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    after.set_hexpand(true);
     line.append(&after);
+    line.set_tooltip_text(Some(&format!("{free} → {ai}")));
     line
 }
 

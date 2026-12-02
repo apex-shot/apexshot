@@ -89,6 +89,10 @@ impl VideoEditState {
 
     /// True when quality/dimensions/zoom/pad require a re-encode (stream-copy cannot apply them).
     pub fn needs_reencode(&self) -> bool {
+        // Stream copy can include keyframe pre-roll from outside a kept segment.
+        if !self.redactions.is_empty() {
+            return true;
+        }
         if self.crop.is_some() {
             return true;
         }

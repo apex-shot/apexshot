@@ -101,6 +101,8 @@ for snd in assets/sounds/*.ogg; do
 done
 
 install -Dm0644 assets/upscaling/LICENSE %{buildroot}%{_licensedir}/%{name}/upscaling.LICENSE
+install -Dm0644 assets/face-redaction/LICENSE %{buildroot}%{_licensedir}/%{name}/face-redaction.LICENSE
+install -Dm0644 assets/text-redaction/LICENSE %{buildroot}%{_licensedir}/%{name}/text-redaction.LICENSE
 install -Dm0644 assets/upscaling/README.md %{buildroot}%{_docdir}/%{name}/upscaling.md
 
 if [ -d target/locale ]; then
@@ -130,6 +132,8 @@ fi
 %files
 %license LICENSE
 %license %{_licensedir}/%{name}/upscaling.LICENSE
+%license %{_licensedir}/%{name}/face-redaction.LICENSE
+%license %{_licensedir}/%{name}/text-redaction.LICENSE
 %doc README.md
 %doc %{_docdir}/%{name}/upscaling.md
 %{_bindir}/apexshot

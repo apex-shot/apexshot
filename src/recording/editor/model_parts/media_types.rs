@@ -114,6 +114,11 @@ pub struct VideoEditState {
     pub audio_removed: bool,
     pub zoom_locked: bool,
     pub zoom_hidden: bool,
+    /// Source-time masks applied to exported video.
+    pub redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    /// Appearance shared by every redaction mask: pixelate, blur, or solid.
+    pub redaction_look: crate::recording::editor::redaction::RedactionLook,
+    pub(crate) redact: crate::recording::editor::redaction::RedactionSession,
     /// Whether the automatic zoom pass has run for this recording. Persisted
     /// on its own, apart from `zoom_clips`, so a user who rejected every
     /// suggestion — or disabled generation — is not asked again on reopen.

@@ -1,6 +1,8 @@
+use crate::recording::editor::redaction::RedactionGroup;
+
 pub fn toggle_playback(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -49,7 +51,7 @@ pub fn toggle_playback(
 }
 
 pub fn pause_playback(
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -93,7 +95,7 @@ fn drive_sound(state: &Arc<Mutex<VideoEditState>>, sound: &Rc<SoundSync>, playin
 /// Mute the video stream, which carries no sound of its own while the sound
 /// player runs: the composition's sound has every clip's mute, the music and
 /// the clicks in it, none of which the video stream knows about.
-fn set_video_muted(media_file: &MediaFile, sound: &Rc<SoundSync>, muted: bool) {
+fn set_video_muted(media_file: &MediaStream, sound: &Rc<SoundSync>, muted: bool) {
     if sound.available() {
         media_file.set_muted(true);
         return;
@@ -113,7 +115,7 @@ pub fn set_play_icon(button: &Button, icon_name: &str) {
 
 pub fn nudge_playhead(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     delta: f64,
     redraw: &Rc<dyn Fn()>,
 ) {
@@ -132,7 +134,7 @@ pub fn nudge_playhead(
 
 pub fn tick_playback(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -310,7 +312,7 @@ pub fn tick_playback(
 
 fn stop_playback_at_end(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
     sound: &Rc<SoundSync>,
     playing: &Rc<Cell<bool>>,
     play_button: &Button,
@@ -342,7 +344,7 @@ fn stop_playback_at_end(
 
 fn seek_to_reconciled_playhead(
     state: &Arc<Mutex<VideoEditState>>,
-    media: &Rc<RefCell<Option<MediaFile>>>,
+    media: &Rc<RefCell<Option<MediaStream>>>,
 ) {
     let source = {
         let mut guard = state.lock().unwrap();
@@ -395,7 +397,7 @@ pub fn bind_board_hover(
 pub fn bind_playhead_drag(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     redraw: Rc<dyn Fn()>,
 ) {
     let drag = GestureDrag::new();
@@ -437,7 +439,7 @@ pub fn bind_playhead_drag(
 pub fn bind_video_clip(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     hover: Rc<Cell<Option<usize>>>,
     set_band_hover: Rc<dyn Fn(bool)>,
     dragging: Rc<Cell<Option<usize>>>,
@@ -609,7 +611,7 @@ pub fn bind_video_clip(
         {
             let state = state.clone();
             let set_band_hover = set_band_hover.clone();
-            Rc::new(move |width, x| {
+            Rc::new(move |width, x, _| {
                 let guard = state.lock().unwrap();
                 let hit = video_hit(&guard, width, x);
                 if near_playhead(&guard, width, x) && !is_video_resize_hit(&guard, &hit) {
@@ -693,7 +695,7 @@ pub fn bind_video_clip(
 pub fn bind_zoom_track(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     hover: Rc<Cell<Option<usize>>>,
     hover_time: Rc<Cell<Option<f64>>>,
     set_band_hover: Rc<dyn Fn(bool)>,
@@ -889,7 +891,7 @@ pub fn bind_zoom_track(
             let state = state.clone();
             let set_band_hover = set_band_hover.clone();
             let lanes = lanes.clone();
-            Rc::new(move |width, x| {
+            Rc::new(move |width, x, _| {
                 // A resting lane shows no grips and offers no resize cursor.
                 if !lanes.is_open(TimelineLane::Zoom) {
                     return (TrackCursor::None, None, None);
@@ -1010,9 +1012,400 @@ pub fn bind_sound_lane(
     area.add_controller(click);
 }
 
+/// A redaction-lane drag: seeking, or trimming one edge of a time group.
+#[derive(Clone)]
+enum RedactionDrag {
+    Edge {
+        /// The masks as they were when the drag began. Every update rebuilds
+        /// from this snapshot, so a mask removed by an earlier update cannot
+        /// shift the indices the rest of the drag uses.
+        base: Rc<Vec<RedactionMask>>,
+        masks: Vec<usize>,
+        is_start: bool,
+    },
+    Seek,
+}
+
+/// What a press on the open Redact lane found under the pointer.
+enum RedactionHit {
+    Mask(usize),
+    Group(RedactionGroup),
+}
+
+fn redaction_scan_running(state: &VideoEditState) -> bool {
+    state.redact.scan.is_some() || state.redact.scan_targets.is_some()
+}
+
+/// A press on the thin Redact lane opens it and selects the mask under the
+/// pointer; on the open lane it selects the time group under it, opens the
+/// Redact panel and seeks to the group's start. Dragging a group's edge trims
+/// every mask in it, and Delete or BackSpace removes the group. Selection stays
+/// available while a scan runs; trimming and deleting do not.
+pub fn bind_redaction_lane(
+    area: &DrawingArea,
+    state: Arc<Mutex<VideoEditState>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
+    pause: Rc<dyn Fn()>,
+    redraw: Rc<dyn Fn()>,
+    lanes: LaneControls,
+    hover: Rc<Cell<Option<usize>>>,
+) {
+    let click = GestureClick::new();
+    click.set_button(1);
+    // A press on a resting lane only opens it: the drag that may follow must
+    // not trim a mask the thin strip never showed.
+    let resting_press = Rc::new(Cell::new(false));
+    click.connect_pressed({
+        let state = state.clone();
+        let media = media.clone();
+        let pause = pause.clone();
+        let redraw = redraw.clone();
+        let lanes = lanes.clone();
+        let resting_press = resting_press.clone();
+        move |gesture, _, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            widget.grab_focus();
+            let width = widget.allocated_width().max(1) as f64;
+            let height = widget.allocated_height().max(1) as f64;
+            let resting = !lanes.is_open(TimelineLane::Redact);
+            resting_press.set(resting);
+            let hit = {
+                let guard = state.lock().unwrap();
+                if resting {
+                    redaction_mask_at(&guard, width, x).map(RedactionHit::Mask)
+                } else {
+                    redaction_group_at(&guard, width, height, x, y)
+                        .map(RedactionHit::Group)
+                }
+            };
+            if resting {
+                lanes.open(TimelineLane::Redact);
+            }
+            match hit {
+                Some(RedactionHit::Mask(index)) => {
+                    // A mask picked from the resting strip is not one of a
+                    // filtered group, so the sidebar goes back to every mask.
+                    state.lock().unwrap().redact.selected_group = None;
+                    crate::recording::editor::window::redaction_panel::select_redaction(
+                        state.clone(),
+                        media.clone(),
+                        index,
+                        redraw.clone(),
+                        pause.clone(),
+                    );
+                }
+                Some(RedactionHit::Group(group)) => {
+                    crate::recording::editor::window::redaction_panel::select_redaction_group(
+                        state.clone(),
+                        media.clone(),
+                        group,
+                        redraw.clone(),
+                        pause.clone(),
+                    );
+                }
+                None => redraw(),
+            }
+        }
+    });
+    area.add_controller(click);
+
+    let drag_kind = Rc::new(RefCell::new(None::<RedactionDrag>));
+    let drag = GestureDrag::new();
+    drag.set_button(1);
+    drag.connect_drag_begin({
+        let state = state.clone();
+        let drag_kind = drag_kind.clone();
+        let resting_press = resting_press.clone();
+        let lanes = lanes.clone();
+        move |gesture, x, y| {
+            let kind = if resting_press.replace(false) {
+                None
+            } else if let Some(widget) = gesture.widget() {
+                let width = widget.allocated_width().max(1) as f64;
+                let height = widget.allocated_height().max(1) as f64;
+                let mut guard = state.lock().unwrap();
+                if !lanes.is_open(TimelineLane::Redact) || redaction_scan_running(&guard) {
+                    None
+                } else if near_playhead(&guard, width, x) {
+                    Some(RedactionDrag::Seek)
+                } else if let Some((group, is_start)) =
+                    redaction_group_edge_at(&guard, width, height, x, y)
+                {
+                    // One undo step for the whole drag, taken before the first
+                    // boundary moves. The base snapshot lets every update
+                    // rebuild the group without shifted indices.
+                    guard.record_redaction_edit();
+                    guard.redact.selected_group = Some((group.start, group.end));
+                    guard.redact.selected = group.masks.iter().copied().min();
+                    guard.redact.notice = None;
+                    let base = Rc::new(guard.redactions.clone());
+                    Some(RedactionDrag::Edge {
+                        base,
+                        masks: group.masks,
+                        is_start,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            *drag_kind.borrow_mut() = kind;
+        }
+    });
+    drag.connect_drag_update({
+        let state = state.clone();
+        let media = media.clone();
+        let drag_kind = drag_kind.clone();
+        let redraw = redraw.clone();
+        move |gesture, offset_x, _| {
+            let Some((start_x, _)) = gesture.start_point() else {
+                return;
+            };
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            let width = widget.allocated_width().max(1) as f64;
+            let kind = drag_kind.borrow();
+            match kind.as_ref() {
+                Some(RedactionDrag::Seek) => {
+                    seek_to_x(&state, &media, width, start_x + offset_x);
+                }
+                Some(RedactionDrag::Edge {
+                    base,
+                    masks,
+                    is_start,
+                }) => {
+                    let mut guard = state.lock().unwrap();
+                    if !redaction_scan_running(&guard) {
+                        let composition = snap_timeline_to_playhead(
+                            &guard,
+                            width,
+                            x_to_timeline(&guard, width, start_x + offset_x),
+                        );
+                        if let Some(source) = composition_time_to_source(&guard, composition) {
+                            guard.redactions = (**base).clone();
+                            let edge = if *is_start {
+                                crate::recording::editor::redaction::MaskEdge::Start
+                            } else {
+                                crate::recording::editor::redaction::MaskEdge::End
+                            };
+                            let min_length = 1.0 / guard.metadata.export_frame_rate();
+                            guard.trim_redaction_group(masks, edge, source, min_length);
+                            select_trimmed_group(&mut guard, composition, *is_start);
+                        }
+                    }
+                }
+                None => {}
+            }
+            redraw();
+        }
+    });
+    drag.connect_drag_end({
+        let redraw = redraw.clone();
+        move |_, _, _| redraw()
+    });
+    area.add_controller(drag);
+
+    let area_for_hit = area.clone();
+    let no_band_hover: Rc<dyn Fn(bool)> = Rc::new(|_| {});
+    bind_track_cursor(
+        area,
+        {
+            let state = state.clone();
+            let lanes = lanes.clone();
+            Rc::new(move |width, x, y| {
+                // A resting lane shows no grips and offers no resize cursor.
+                if !lanes.is_open(TimelineLane::Redact) {
+                    return (TrackCursor::None, None, None);
+                }
+                let guard = state.lock().unwrap();
+                // Editing is off while a scan runs, so a pointer there is not
+                // over a handle.
+                if redaction_scan_running(&guard) {
+                    return (TrackCursor::None, None, None);
+                }
+                if near_playhead(&guard, width, x) {
+                    return (TrackCursor::Playhead, None, None);
+                }
+                let height = area_for_hit.allocated_height().max(1) as f64;
+                match redaction_group_hit_at(&guard, width, height, x, y) {
+                    Some((ordinal, _, pill)) => {
+                        let kind = match clip_edge_at(x, pill.x0, pill.x0 + pill.draw_width()) {
+                            Some(true) => TrackCursor::ResizeStart,
+                            Some(false) => TrackCursor::ResizeEnd,
+                            None => TrackCursor::Grab,
+                        };
+                        (kind, Some(ordinal), None)
+                    }
+                    None => (TrackCursor::None, None, None),
+                }
+            })
+        },
+        hover,
+        Rc::new(Cell::new(None)),
+        no_band_hover,
+    );
+
+    // Delete and BackSpace remove the selected group while the lane is open,
+    // or the selected mask when no group is selected. The lane takes focus on
+    // press, so the keys do not fire while a text entry or the sidebar has it.
+    let keys = gtk4::EventControllerKey::new();
+    keys.connect_key_pressed({
+        let state = state.clone();
+        let lanes = lanes.clone();
+        let redraw = redraw.clone();
+        move |_, key, _, _| {
+            if !matches!(key, gdk::Key::Delete | gdk::Key::BackSpace)
+                || !lanes.is_open(TimelineLane::Redact)
+            {
+                return glib::Propagation::Proceed;
+            }
+            let changed = {
+                let mut guard = state.lock().unwrap();
+                if redaction_scan_running(&guard) {
+                    false
+                } else {
+                    let group = guard.redact.selected_group.and_then(|(start, end)| {
+                        redaction_mask_groups(&guard)
+                            .into_iter()
+                            .find(|group| group.matches(start, end))
+                    });
+                    if let Some(group) = group {
+                        guard.record_redaction_edit();
+                        let removed = guard.delete_redaction_group(&group.masks);
+                        guard.redact.selected = None;
+                        guard.redact.selected_group = None;
+                        guard.redact.notice = None;
+                        removed
+                    } else if let Some(index) = guard
+                        .redact
+                        .selected
+                        .filter(|&index| index < guard.redactions.len())
+                    {
+                        guard.record_redaction_edit();
+                        guard.redactions.remove(index);
+                        guard.redact.selected = None;
+                        guard.redact.notice = None;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed {
+                redraw();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        }
+    });
+    area.add_controller(keys);
+    area.set_focusable(true);
+}
+
+/// Keep the lane selection on the group the trimmed boundary left behind, or
+/// clear it when the drag removed every mask in the group.
+fn select_trimmed_group(state: &mut VideoEditState, boundary: f64, is_start: bool) {
+    let groups = redaction_mask_groups(state);
+    let group = if is_start {
+        groups.iter().find(|group| group.end > boundary + 1e-6)
+    } else {
+        groups.iter().rev().find(|group| group.start < boundary - 1e-6)
+    };
+    match group {
+        Some(group) => {
+            state.redact.selected_group = Some((group.start, group.end));
+            state.redact.selected = group.masks.iter().copied().min();
+        }
+        None => {
+            state.redact.selected_group = None;
+            state.redact.selected = None;
+        }
+    }
+}
+
+/// The topmost group under a point, with its ordinal and pill. The ordinal is
+/// the hover token the painter compares against its own group order.
+fn redaction_group_hit_at(
+    state: &VideoEditState,
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+) -> Option<(usize, RedactionGroup, RedactionPill)> {
+    let groups = redaction_mask_groups(state);
+    let pills = redaction_group_pills(&groups, state, width, height);
+    groups
+        .into_iter()
+        .zip(pills)
+        .enumerate()
+        .rev()
+        .find(|(_, (_, pill))| {
+            let right = pill.x0 + pill.draw_width();
+            x >= pill.x0 && x <= right && y >= pill.y && y <= pill.y + pill.h
+        })
+        .map(|(ordinal, (group, pill))| (ordinal, group, pill))
+}
+
+/// The group under a point in the open lane. Groups replaced by a running scan
+/// are not drawn, so a click cannot land on one.
+fn redaction_group_at(
+    state: &VideoEditState,
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+) -> Option<RedactionGroup> {
+    redaction_group_hit_at(state, width, height, x, y).map(|(_, group, _)| group)
+}
+
+fn redaction_group_edge_at(
+    state: &VideoEditState,
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+) -> Option<(RedactionGroup, bool)> {
+    let groups = redaction_mask_groups(state);
+    let pills = redaction_group_pills(&groups, state, width, height);
+    groups
+        .into_iter()
+        .zip(pills)
+        .rev()
+        .find_map(|(group, pill)| {
+            if y < pill.y || y > pill.y + pill.h {
+                return None;
+            }
+            clip_edge_at(x, pill.x0, pill.x0 + pill.draw_width())
+                .map(|is_start| (group, is_start))
+        })
+}
+
+fn redaction_mask_at(state: &VideoEditState, width: f64, x: f64) -> Option<usize> {
+    state
+        .redactions
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, mask)| {
+            redaction_intervals(state, mask)
+                .into_iter()
+                .any(|(start, end)| {
+                    let start_x = state.time_to_x(start, width);
+                    let end_x = state.time_to_x(end, width).max(start_x + 4.0);
+                    x >= start_x && x <= end_x
+                })
+                .then_some(index)
+        })
+}
+
 pub fn bind_track_cursor(
     area: &DrawingArea,
-    hit: Rc<dyn Fn(f64, f64) -> (TrackCursor, Option<usize>, Option<f64>)>,
+    hit: Rc<dyn Fn(f64, f64, f64) -> (TrackCursor, Option<usize>, Option<f64>)>,
     hover: Rc<Cell<Option<usize>>>,
     hover_time: Rc<Cell<Option<f64>>>,
     set_band_hover: Rc<dyn Fn(bool)>,
@@ -1022,12 +1415,12 @@ pub fn bind_track_cursor(
         let hover = hover.clone();
         let hover_time = hover_time.clone();
         let area = area.clone();
-        move |controller, x, _| {
+        move |controller, x, y| {
             let Some(widget) = controller.widget() else {
                 return;
             };
             let width = widget.allocated_width().max(1) as f64;
-            let (kind, index, time) = hit(width, x);
+            let (kind, index, time) = hit(width, x, y);
             hover.set(index);
             hover_time.set(time);
             area.queue_draw();

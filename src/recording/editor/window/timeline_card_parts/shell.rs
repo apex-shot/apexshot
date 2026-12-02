@@ -5,7 +5,7 @@ const LANE_GAP: f64 = 8.0;
 
 pub fn build_timeline_card(
     state: Arc<Mutex<VideoEditState>>,
-    media: Rc<RefCell<Option<MediaFile>>>,
+    media: Rc<RefCell<Option<MediaStream>>>,
     sound: Rc<SoundSync>,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     on_change: Rc<dyn Fn()>,
@@ -57,6 +57,7 @@ pub fn build_timeline_card(
         &t("Detect"),
         &t("Detect automatic zooms from recorded clicks"),
     );
+    let redact = RedactToolControl::new();
     let analyzing = Rc::new(Cell::new(false));
 
     let zoom_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 10.0);
@@ -116,6 +117,7 @@ pub fn build_timeline_card(
     left.append(&zoom);
     left.append(&split);
     left.append(&detect);
+    left.append(&redact.button);
 
     let center = GtkBox::new(Orientation::Horizontal, 8);
     center.add_css_class("recording-editor-timeline-transport");
@@ -271,9 +273,80 @@ pub fn build_timeline_card(
         }
     });
 
+    let redaction_anim = Rc::new(RedactionLaneRuntime::default());
+    let hovered_redaction = Rc::new(Cell::new(None::<usize>));
+    let redaction_track = DrawingArea::new();
+    redaction_track.add_css_class("recording-editor-card-redaction-track");
+    redaction_track.set_hexpand(true);
+    redaction_track.set_tooltip_text(Some(&t("Redaction masks")));
+    redaction_track.set_size_request(-1, LANE_THIN_HEIGHT as i32);
+    redaction_track.set_visible(false);
+    redaction_track.set_draw_func({
+        let state = state.clone();
+        let redaction_anim = redaction_anim.clone();
+        let lanes_state = lanes_state.clone();
+        let hovered_redaction = hovered_redaction.clone();
+        move |area, cr, width, height| {
+            let guard = state.lock().unwrap();
+            let scanning = scan_in_progress(&guard);
+            if !guard.has_active_redactions() && !scanning {
+                return;
+            }
+            let progress = lanes_state.borrow().progress()[TimelineLane::Redact.index()];
+            let segments = redaction_anim.segments.borrow();
+            let settle = if scanning {
+                None
+            } else {
+                redaction_anim.settle_at.get().map(|start| {
+                    let elapsed = Instant::now()
+                        .saturating_duration_since(start)
+                        .as_secs_f64();
+                    crate::recording::editor::click_effect::ease_out_cubic(
+                        (elapsed / REDACTION_SETTLE_SECONDS).clamp(0.0, 1.0),
+                    )
+                })
+            };
+            let anim = RedactionLaneAnim {
+                scan_fraction: scanning.then_some(guard.redact.scan_fraction),
+                scan_targets: guard.redact.scan_targets,
+                segments: segments.as_slice(),
+                settle,
+                animations: animations_enabled(),
+            };
+            let light = widget_is_light(area);
+            // Hover grips belong to the open lane, and never to a scan: the
+            // lane is not editable while one runs.
+            let hovered = if scanning {
+                None
+            } else {
+                hovered_redaction.get()
+            };
+            draw_fading_lane(
+                cr,
+                width,
+                height,
+                progress,
+                &|cr: &gtk4::cairo::Context, width: i32, height: i32| {
+                    draw_redaction_open_lane(
+                        &guard,
+                        hovered,
+                        light,
+                        cr,
+                        width,
+                        height,
+                        Some(&anim),
+                    )
+                },
+                &|cr: &gtk4::cairo::Context, width: i32, height: i32| {
+                    draw_redaction_lane(&guard, light, cr, width, height, Some(&anim))
+                },
+            );
+        }
+    });
+
     // The frosted extend region is one layer over the video lane and every
-    // secondary row, so it spans the video, Zoom and Sound lanes (and the gaps
-    // between them) instead of stopping at the video lane's seam.
+    // secondary row, so it spans the video, Zoom, Sound and Redact lanes (and
+    // the gaps between them) instead of stopping at the video lane's seam.
     let extend_layer = DrawingArea::new();
     extend_layer.add_css_class("recording-editor-card-extend");
     extend_layer.set_hexpand(true);
@@ -317,6 +390,7 @@ pub fn build_timeline_card(
     lanes.append(&video_track);
     lanes.append(&zoom_track);
     lanes.append(&sound_track);
+    lanes.append(&redaction_track);
 
     let lane_overlay = Overlay::new();
     lane_overlay.set_hexpand(true);
@@ -341,22 +415,35 @@ pub fn build_timeline_card(
     // appear or vanish halfway through a repaint. The lanes ease on the frame
     // clock only while they move: the callback ends once they all arrive, so
     // an idle timeline costs no frames.
-    let present = Rc::new(Cell::new([true, false]));
+    let present = Rc::new(Cell::new([true, false, false]));
     let sync_lanes: Rc<dyn Fn()> = {
         let state = state.clone();
         let lanes_state = lanes_state.clone();
         let tracks = tracks.clone();
         let zoom_track = zoom_track.clone();
         let sound_track = sound_track.clone();
+        let redaction_track = redaction_track.clone();
         let present = present.clone();
         let running = Rc::new(Cell::new(false));
         Rc::new(move || {
-            let (shown, selection) = {
+            let (shown, selection, redaction_selection) = {
                 let guard = state.lock().unwrap();
-                ([true, guard.has_audio_track()], guard.selected_zoom)
+                (
+                    [
+                        true,
+                        guard.has_audio_track(),
+                        guard.has_active_redactions() || scan_in_progress(&guard),
+                    ],
+                    guard.selected_zoom,
+                    guard.redact.selected,
+                )
             };
             present.set(shown);
-            let rows = [(&zoom_track, shown[0]), (&sound_track, shown[1])];
+            let rows = [
+                (&zoom_track, shown[0]),
+                (&sound_track, shown[1]),
+                (&redaction_track, shown[2]),
+            ];
             for (track, exists) in rows {
                 // Only on change: a `set_visible` re-measures the card, and
                 // this runs on every repaint.
@@ -367,10 +454,11 @@ pub fn build_timeline_card(
             let (heights, moving) = {
                 let mut lanes = lanes_state.borrow_mut();
                 lanes.follow_selection(selection);
+                lanes.follow_redaction_selection(redaction_selection);
                 lanes.retain_present(shown);
                 (lanes.heights(shown), !lanes.settled())
             };
-            apply_lane_heights(&zoom_track, &sound_track, heights);
+            apply_lane_heights(&zoom_track, &sound_track, &redaction_track, heights);
             if !moving || running.replace(true) {
                 return;
             }
@@ -378,6 +466,7 @@ pub fn build_timeline_card(
             let present = present.clone();
             let zoom_track = zoom_track.clone();
             let sound_track = sound_track.clone();
+            let redaction_track = redaction_track.clone();
             let running = running.clone();
             let last = Cell::new(None::<i64>);
             tracks.add_tick_callback(move |_, clock| {
@@ -392,9 +481,10 @@ pub fn build_timeline_card(
                     let moving = lanes.step(dt);
                     (lanes.heights(present.get()), moving)
                 };
-                apply_lane_heights(&zoom_track, &sound_track, heights);
+                apply_lane_heights(&zoom_track, &sound_track, &redaction_track, heights);
                 zoom_track.queue_draw();
                 sound_track.queue_draw();
+                redaction_track.queue_draw();
                 if moving {
                     glib::ControlFlow::Continue
                 } else {
@@ -491,12 +581,15 @@ pub fn build_timeline_card(
         let video_track = video_track.clone();
         let zoom_track = zoom_track.clone();
         let sound_track = sound_track.clone();
+        let redaction_track = redaction_track.clone();
         let extend_layer = extend_layer.clone();
         let playhead = playhead.clone();
         let playhead_clock = playhead_clock.clone();
         let duration_clock = duration_clock.clone();
         let zoom = zoom.clone();
         let detect = detect.clone();
+        let redact = redact.clone();
+        let redaction_anim = redaction_anim.clone();
         let analyzing = analyzing.clone();
         let state = state.clone();
         let scroll_adj = scroll_adj.clone();
@@ -508,11 +601,17 @@ pub fn build_timeline_card(
             // new clip the tool row just placed — brings its lane forward.
             sync_lanes();
             kick_peaks();
-            {
+            let animate = {
                 let guard = state.lock().unwrap();
                 playhead_clock.set_text(&format_clock(guard.playhead_seconds));
                 duration_clock.set_text(&format_clock(guard.content_end_seconds()));
                 sync_scroll_adj(&scroll_adj, &guard, &scroll_syncing);
+                zoom.set_sensitive(
+                    guard.has_source_video()
+                        && !(guard.selected_tool
+                            == crate::recording::editor::model::EditorTool::Redact
+                            && guard.redact.drawing),
+                );
                 if guard.add_zoom_tool {
                     zoom.add_css_class("recording-editor-timeline-tool-active");
                 } else {
@@ -521,12 +620,35 @@ pub fn build_timeline_card(
                 detect.set_sensitive(
                     guard.has_source_video() && !guard.zoom_locked && !analyzing.get(),
                 );
+                let scanning = scan_in_progress(&guard);
+                let fraction = guard.redact.scan_fraction;
+                redact.set_scanning(scanning, fraction);
+                redact.button.set_sensitive(guard.has_source_video());
+                let settle_active = redaction_anim.settle_at.get().is_some_and(|start| {
+                    start.elapsed().as_secs_f64() < REDACTION_SETTLE_SECONDS
+                });
+                let animate = scanning
+                    || settle_active
+                    || !redaction_anim.segments.borrow().is_empty();
+                animate
+            };
+            if animate {
+                let control = redact.clone();
+                drive_redaction_animation(
+                    &redaction_track,
+                    state.clone(),
+                    redaction_anim.clone(),
+                    Rc::new(move |scanning, fraction| {
+                        control.set_scanning(scanning, fraction);
+                    }),
+                );
             }
             ruler.queue_draw();
             extend_layer.queue_draw();
             video_track.queue_draw();
             zoom_track.queue_draw();
             sound_track.queue_draw();
+            redaction_track.queue_draw();
             playhead.queue_draw();
         })
     };
@@ -549,6 +671,28 @@ pub fn build_timeline_card(
             pause_playback(&media, &sound, &playing, &play_button, &paint);
         })
     };
+
+    redact.button.connect_clicked({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        let pause = pause.clone();
+        let redraw = redraw.clone();
+        move |button| {
+            let scanning = scan_in_progress(&state.lock().unwrap());
+            if scanning {
+                super::super::redaction_panel::cancel_redaction_scan(
+                    state.clone(),
+                    on_change.clone(),
+                );
+                redraw();
+                return;
+            }
+            if !state.lock().unwrap().has_source_video() {
+                return;
+            }
+            show_redact_menu(button, state.clone(), on_change.clone(), pause.clone());
+        }
+    });
 
     scroll_adj.connect_value_changed({
         let state = state.clone();
@@ -595,6 +739,11 @@ pub fn build_timeline_card(
         move |_| {
             let (changed, armed) = {
                 let mut guard = state.lock().unwrap();
+                if guard.selected_tool == crate::recording::editor::model::EditorTool::Redact
+                    && guard.redact.drawing
+                {
+                    return;
+                }
                 let armed = !guard.add_zoom_tool;
                 let changed = guard.set_add_zoom_tool(armed);
                 (changed, guard.add_zoom_tool)
@@ -813,6 +962,15 @@ pub fn build_timeline_card(
         lane_controls.clone(),
         redraw.clone(),
     );
+    bind_redaction_lane(
+        &redaction_track,
+        state.clone(),
+        media.clone(),
+        pause.clone(),
+        redraw.clone(),
+        lane_controls.clone(),
+        hovered_redaction.clone(),
+    );
     // Presence, the open lane and the starting heights all come from this
     // first pass, so the card is laid out right before its first frame.
     sync_lanes();
@@ -860,10 +1018,16 @@ pub fn build_timeline_card(
 /// Give each secondary lane its whole-pixel height, resizing only the lanes
 /// whose height actually changed: a `set_size_request` re-measures the card,
 /// and this runs once per frame of the ease.
-fn apply_lane_heights(zoom_track: &DrawingArea, sound_track: &DrawingArea, heights: [i32; 2]) {
+fn apply_lane_heights(
+    zoom_track: &DrawingArea,
+    sound_track: &DrawingArea,
+    redaction_track: &DrawingArea,
+    heights: [i32; 3],
+) {
     for (track, height) in [
         (zoom_track, heights[TimelineLane::Zoom.index()]),
         (sound_track, heights[TimelineLane::Sound.index()]),
+        (redaction_track, heights[TimelineLane::Redact.index()]),
     ] {
         if track.height_request() != height {
             track.set_size_request(-1, height);
@@ -985,6 +1149,402 @@ fn place_zoom_level_bar(track: &GtkBox, bar: &GtkBox, fraction: f64) -> bool {
         moved = true;
     }
     moved
+}
+
+/// A redaction scan runs while either the session's cancel token or the
+/// target set it was started with is still present.
+fn scan_in_progress(state: &VideoEditState) -> bool {
+    state.redact.scan.is_some() || state.redact.scan_targets.is_some()
+}
+
+/// The Redact control in the timeline toolbar: the icon becomes a progress
+/// ring while a scan runs, the label carries the percentage, and the chevron
+/// becomes the cancel cross.
+#[derive(Clone)]
+struct RedactToolControl {
+    button: Button,
+    icon: Image,
+    ring: DrawingArea,
+    ring_fraction: Rc<Cell<f64>>,
+    label: Label,
+    chevron: Image,
+    scanning: Rc<Cell<bool>>,
+}
+
+impl RedactToolControl {
+    fn new() -> Self {
+        let button = Button::new();
+        button.add_css_class("recording-editor-timeline-tool");
+        button.add_css_class("recording-editor-timeline-redact");
+        button.set_has_frame(false);
+        button.set_tooltip_text(Some(&t("Redact")));
+
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        let icon = Image::from_icon_name(icon_names::custom::BLUR_ALT_SYMBOLIC);
+        icon.set_pixel_size(18);
+
+        let ring_fraction = Rc::new(Cell::new(0.0_f64));
+        let ring = DrawingArea::new();
+        ring.add_css_class("recording-editor-timeline-scan-ring");
+        ring.set_size_request(14, 14);
+        ring.set_valign(Align::Center);
+        ring.set_visible(false);
+        ring.set_draw_func({
+            let ring_fraction = ring_fraction.clone();
+            move |_, cr, width, height| {
+                let size = width.min(height).max(1) as f64;
+                let center = size / 2.0;
+                let radius = (center - 1.5).max(1.0);
+                cr.set_line_width(2.0);
+                cr.set_line_cap(gtk4::cairo::LineCap::Round);
+                cr.arc(center, center, radius, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(0.95, 0.43, 0.15, 0.22);
+                let _ = cr.stroke();
+                let fraction = ring_fraction.get().clamp(0.0, 1.0);
+                if fraction > 0.001 {
+                    cr.arc(
+                        center,
+                        center,
+                        radius,
+                        -std::f64::consts::FRAC_PI_2,
+                        -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * fraction,
+                    );
+                    cr.set_source_rgba(1.0, 0.58, 0.28, 0.95);
+                    let _ = cr.stroke();
+                }
+            }
+        });
+
+        let label = Label::new(Some(&t("Redact")));
+        let chevron = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
+        chevron.set_pixel_size(12);
+        chevron.add_css_class("recording-editor-timeline-tool-chevron");
+        row.append(&icon);
+        row.append(&ring);
+        row.append(&label);
+        row.append(&chevron);
+        button.set_child(Some(&row));
+
+        Self {
+            button,
+            icon,
+            ring,
+            ring_fraction,
+            label,
+            chevron,
+            scanning: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn set_scanning(&self, scanning: bool, fraction: f64) {
+        if self.scanning.get() != scanning {
+            self.scanning.set(scanning);
+            self.icon.set_visible(!scanning);
+            self.ring.set_visible(scanning);
+            self.chevron.set_icon_name(Some(if scanning {
+                "window-close-symbolic"
+            } else {
+                icon_names::CHEVRON_DOWN_REGULAR
+            }));
+            let tooltip = if scanning {
+                t("Cancel scan")
+            } else {
+                t("Redact")
+            };
+            self.button.set_tooltip_text(Some(&tooltip));
+        }
+        if scanning {
+            let percent = (fraction.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let text = tfmt("Scanning {percent}%", &[("percent", &percent.to_string())]);
+            if self.label.text() != text.as_str() {
+                self.label.set_text(&text);
+            }
+            self.ring_fraction.set(fraction.clamp(0.0, 1.0));
+            self.ring.queue_draw();
+        } else {
+            let idle = t("Redact");
+            if self.label.text() != idle.as_str() {
+                self.label.set_text(&idle);
+            }
+            self.ring_fraction.set(0.0);
+        }
+    }
+}
+
+/// One scan action: enter the Redact panel, then start the shared scan worker
+/// with the requested targets.
+fn redact_scan_action(
+    state: Arc<Mutex<VideoEditState>>,
+    on_change: Rc<dyn Fn()>,
+    pause: Rc<dyn Fn()>,
+    targets: ScanTargets,
+) -> Rc<dyn Fn()> {
+    Rc::new(move || {
+        {
+            let mut guard = state.lock().unwrap();
+            if !guard.has_source_video() {
+                return;
+            }
+            guard.selected_tool = crate::recording::editor::model::EditorTool::Redact;
+            guard.set_add_zoom_tool(false);
+            guard.redact.drawing = false;
+        }
+        super::super::redaction_panel::request_redaction_scan(
+            state.clone(),
+            on_change.clone(),
+            pause.clone(),
+            targets,
+        );
+    })
+}
+
+fn show_redact_menu(
+    anchor: &Button,
+    state: Arc<Mutex<VideoEditState>>,
+    on_change: Rc<dyn Fn()>,
+    pause: Rc<dyn Fn()>,
+) {
+    let popover = Popover::new();
+    popover.add_css_class("recording-editor-clip-menu-popover");
+    popover.set_parent(anchor);
+    popover.set_has_arrow(false);
+    popover.set_autohide(true);
+    popover.set_position(PositionType::Top);
+
+    let card = GtkBox::new(Orientation::Vertical, 2);
+    card.add_css_class("recording-editor-clip-menu");
+    card.set_size_request(236, -1);
+
+    card.append(&redact_menu_row(
+        icon_names::custom::SEARCH,
+        &t("Scan for faces and private text"),
+        &popover,
+        redact_scan_action(
+            state.clone(),
+            on_change.clone(),
+            pause.clone(),
+            ScanTargets {
+                faces: true,
+                text: true,
+            },
+        ),
+    ));
+    card.append(&redact_menu_row(
+        icon_names::EYE_REGULAR,
+        &t("Scan for faces"),
+        &popover,
+        redact_scan_action(
+            state.clone(),
+            on_change.clone(),
+            pause.clone(),
+            ScanTargets {
+                faces: true,
+                text: false,
+            },
+        ),
+    ));
+    card.append(&redact_menu_row(
+        icon_names::TEXT_T_REGULAR,
+        &t("Scan for private text"),
+        &popover,
+        redact_scan_action(
+            state.clone(),
+            on_change.clone(),
+            pause.clone(),
+            ScanTargets {
+                faces: false,
+                text: true,
+            },
+        ),
+    ));
+
+    let draw_state = state.clone();
+    let draw_change = on_change.clone();
+    let draw_pause = pause.clone();
+    card.append(&redact_menu_row(
+        icon_names::DRAW_LINE,
+        &t("Draw a mask"),
+        &popover,
+        Rc::new(move || {
+            draw_pause();
+            {
+                let mut guard = draw_state.lock().unwrap();
+                if !guard.has_source_video() {
+                    return;
+                }
+                guard.selected_tool = crate::recording::editor::model::EditorTool::Redact;
+                guard.set_add_zoom_tool(false);
+                guard.redact.drawing = true;
+                guard.redact.notice = None;
+            }
+            draw_change();
+        }),
+    ));
+
+    popover.set_child(Some(&card));
+    let width = anchor.allocated_width().max(1);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(width / 2, 0, 1, 1)));
+    popover.connect_closed(|popover| {
+        popover.unparent();
+    });
+    popover.popup();
+}
+
+fn redact_menu_row(icon: &str, label: &str, popover: &Popover, action: Rc<dyn Fn()>) -> Button {
+    let button = Button::new();
+    button.add_css_class("recording-editor-clip-menu-row");
+    button.set_has_frame(false);
+    button.set_focus_on_click(false);
+    button.set_size_request(-1, 32);
+
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    row.add_css_class("recording-editor-clip-menu-row-inner");
+    let icon = Image::from_icon_name(icon);
+    icon.set_pixel_size(15);
+    let label = Label::new(Some(label));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    row.append(&icon);
+    row.append(&label);
+    button.set_child(Some(&row));
+
+    let popover = popover.clone();
+    button.connect_clicked(move |_| {
+        (action)();
+        popover.popdown();
+    });
+    button
+}
+
+/// The scan-head and settle clock the redaction lane reads while it animates.
+#[derive(Default)]
+struct RedactionLaneRuntime {
+    running: Cell<bool>,
+    seen: Cell<usize>,
+    segments: RefCell<Vec<RedactionLaneSegment>>,
+    settle_at: Cell<Option<Instant>>,
+}
+
+/// One frame-clock loop for the redaction lane: it accumulates scan hits into
+/// growing bars and ends itself once the scan and the final settle are over.
+fn drive_redaction_animation(
+    track: &DrawingArea,
+    state: Arc<Mutex<VideoEditState>>,
+    runtime: Rc<RedactionLaneRuntime>,
+    on_frame: Rc<dyn Fn(bool, f64)>,
+) {
+    if runtime.running.replace(true) {
+        return;
+    }
+    let track = track.clone();
+    track.add_tick_callback(move |track, _clock| {
+        let now = Instant::now();
+        let (scanning, fraction, hit_count, restart, placements, restore_immediately) = {
+            let guard = state.lock().unwrap();
+            let hit_count = guard.redact.scan_hits.len();
+            // A new scan clears the session's hits, which resets the lane.
+            let restart = hit_count < runtime.seen.get();
+            let start_index = if restart {
+                0
+            } else {
+                runtime.seen.get().min(hit_count)
+            };
+            // Each hit lands on a composition interval: the sample itself plus
+            // the detector's half-interval, so a fresh bar has a visible width
+            // that matches the span the finished mask will cover.
+            let placements: Vec<(RedactionKind, Option<(f64, f64)>)> = guard
+                .redact
+                .scan_hits
+                .get(start_index..)
+                .unwrap_or(&[])
+                .iter()
+                .map(|hit| {
+                    let lead = match hit.kind {
+                        RedactionKind::Text => 0.5,
+                        RedactionKind::Face => 0.125,
+                        RedactionKind::Manual => 0.0,
+                    };
+                    let start = redaction_hit_composition(&guard, hit.time);
+                    let end = redaction_hit_composition(&guard, hit.time + lead);
+                    (
+                        hit.kind,
+                        start.map(|start| (start, end.unwrap_or(start).max(start))),
+                    )
+                })
+                .collect();
+            let scanning = scan_in_progress(&guard);
+            // A cancelled or failed scan leaves the previous masks untouched
+            // in the model, so the lane puts them straight back: replaying the
+            // live bars would look like a scan that never finished.
+            let restore_immediately = !scanning
+                && matches!(
+                    guard.redact.notice.as_ref(),
+                    Some(crate::recording::editor::redaction::RedactionNotice::Cancelled)
+                        | Some(crate::recording::editor::redaction::RedactionNotice::Failed(_))
+                );
+            (
+                scanning,
+                guard.redact.scan_fraction,
+                hit_count,
+                restart,
+                placements,
+                restore_immediately,
+            )
+        };
+
+        if restart {
+            runtime.segments.borrow_mut().clear();
+            runtime.seen.set(0);
+        }
+        {
+            let mut segments = runtime.segments.borrow_mut();
+            for (kind, placement) in placements {
+                let Some((start, end)) = placement else {
+                    continue;
+                };
+                let mut extended = false;
+                if let Some(segment) = segments
+                    .iter_mut()
+                    .rev()
+                    .find(|segment| segment.kind() == kind)
+                {
+                    if start <= segment.end() + 0.6 {
+                        segment.extend(end, now);
+                        extended = true;
+                    }
+                }
+                if !extended {
+                    segments.push(RedactionLaneSegment::new(start, end, kind, now));
+                }
+            }
+            runtime.seen.set(hit_count);
+        }
+
+        if scanning {
+            runtime.settle_at.set(None);
+        } else if restore_immediately {
+            // The masks were never removed from the model, so they are already
+            // drawn again; the live bars are the only thing to take away.
+            runtime.segments.borrow_mut().clear();
+            runtime.settle_at.set(None);
+        } else if runtime.settle_at.get().is_none() && !runtime.segments.borrow().is_empty() {
+            runtime.settle_at.set(Some(now));
+        }
+
+        on_frame(scanning, fraction);
+        track.queue_draw();
+        let settle_active = runtime.settle_at.get().is_some_and(|start| {
+            now.saturating_duration_since(start).as_secs_f64() < REDACTION_SETTLE_SECONDS
+        });
+        if scanning || settle_active {
+            glib::ControlFlow::Continue
+        } else {
+            runtime.segments.borrow_mut().clear();
+            runtime.settle_at.set(None);
+            runtime.running.set(false);
+            glib::ControlFlow::Break
+        }
+    });
 }
 
 #[cfg(test)]

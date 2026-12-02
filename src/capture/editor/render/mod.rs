@@ -22,6 +22,7 @@ pub use background_blur::{
 };
 pub use effects::{
     apply_blackout_rect, apply_blur_rect, apply_censor_rect, apply_focus_rect, apply_hybrid_blur,
+    hybrid_blur_radius_passes,
 };
 pub use noise::{apply_background_noise, paint_background_noise};
 #[allow(unused_imports)]

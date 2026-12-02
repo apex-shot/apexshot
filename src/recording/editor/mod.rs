@@ -16,6 +16,7 @@ pub mod model;
 pub mod presets;
 pub mod project;
 pub mod recording_id;
+pub(crate) mod redaction;
 pub(crate) mod ripple_preview;
 pub mod sidecar;
 pub mod sound;

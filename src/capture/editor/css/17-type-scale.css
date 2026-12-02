@@ -1,0 +1,113 @@
+            /* One type scale for this editor, in px:
+               15  empty-state heading
+               14  base text, menu rows, inspector rows
+               13  toolbar trigger labels, hints, button labels, toggles
+               12  tooltips
+               This sheet is installed display-wide and also loads inside the
+               video editor's process, where it outranks that editor's own
+               sheet, so every rule below is scoped to the image editor's
+               root class and never matches another editor. */
+
+            .editor-root.image-editor-root {
+                font-size: 14px;
+            }
+
+            /* The toolbar triggers carry a short value inside a 22-28px
+               button, next to 12-13px sub-bar text. */
+            .editor-root.image-editor-root .editor-number-options-label,
+            .editor-root.image-editor-root .editor-text-size-label,
+            .editor-root.image-editor-root .editor-font-family-label {
+                font-size: 13px;
+            }
+
+            /* The sub-bar's numeric field. */
+            .editor-root.image-editor-root entry.editor-subbar-entry {
+                font-size: 13px;
+            }
+
+            /* The empty state borrows the shared banner class names; their
+               sizes belong to this editor. */
+            .editor-root.image-editor-root .recording-editor-empty-title {
+                font-size: 15px;
+                font-weight: 600;
+            }
+
+            .editor-root.image-editor-root .recording-editor-empty-hint {
+                font-size: 13px;
+            }
+
+            /* Buttons take one label size across the sidebars, the colours
+               panel and the crop bar, whose own text is already 13px. The
+               filled primary actions keep their existing 12px emphasis. */
+            .editor-root.image-editor-root button.editor-sidebar-action-button,
+            .editor-root.image-editor-root button.editor-colors-panel-action-button,
+            .editor-root.image-editor-root button.editor-crop-cancel {
+                font-size: 13px;
+            }
+
+            /* Toggles: a 16px indicator in both themes, matching the app's
+               switches and checkboxes. */
+            .editor-root.image-editor-root checkbutton check {
+                min-width: 16px;
+                min-height: 16px;
+                background-image: none;
+                background-color: alpha(white, 0.06);
+                border: 1px solid alpha(white, 0.16);
+                color: #ffffff;
+                box-shadow: none;
+            }
+
+            .editor-root.image-editor-root checkbutton check:hover {
+                border-color: alpha(white, 0.28);
+                background-color: alpha(white, 0.10);
+            }
+
+            .editor-root.image-editor-root checkbutton:checked check,
+            .editor-root.image-editor-root checkbutton check:checked {
+                background-color: #ff670d;
+                border-color: #ff670d;
+                color: #ffffff;
+            }
+
+            .editor-root.image-editor-root checkbutton:disabled check {
+                background-color: alpha(white, 0.03);
+                border-color: alpha(white, 0.10);
+                color: alpha(white, 0.35);
+            }
+
+            .editor-root.image-editor-root checkbutton label {
+                font-size: 13px;
+            }
+
+            .editor-root.image-editor-root.editor-theme-light checkbutton check {
+                background-color: #ffffff;
+                border-color: alpha(#111827, 0.28);
+                color: #ffffff;
+            }
+
+            .editor-root.image-editor-root.editor-theme-light checkbutton check:hover {
+                border-color: alpha(#111827, 0.42);
+                background-color: #f8fafc;
+            }
+
+            .editor-root.image-editor-root.editor-theme-light checkbutton:checked check,
+            .editor-root.image-editor-root.editor-theme-light checkbutton check:checked {
+                background-color: #ff670d;
+                border-color: #cf530b;
+                color: #ffffff;
+            }
+
+            .editor-root.image-editor-root.editor-theme-light checkbutton:disabled check {
+                background-color: alpha(#111827, 0.04);
+                border-color: alpha(#111827, 0.12);
+                color: alpha(#17202a, 0.35);
+            }
+
+            /* Tooltips are their own surface, outside the editor roots. This
+               sheet is installed display-wide in both editors, so the rule
+               also covers the video editor and its crop dialog. */
+            tooltip,
+            tooltip label {
+                font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                font-size: 12px;
+            }

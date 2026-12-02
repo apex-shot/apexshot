@@ -1,0 +1,89 @@
+            /* Type scale for the windows that share this sheet but are not the
+               Settings page: History, plus the tooltips any of these windows
+               open. The values match Settings: 14px base text, 13px button
+               labels, 12px tooltips and one switch shape. Every block is
+               scoped to the window that owns it, so onboarding and the update
+               window keep their own type. */
+
+            .editor-root.history-root {
+                font-size: 14px;
+            }
+
+            /* Page buttons share one height, one side padding and one label
+               size. The shapes that already define their own geometry keep it:
+               the header refresh, action-menu rows, capture cards, the
+               primary/secondary call-to-action buttons, icon and window
+               controls, filename tags and account chips. */
+            .editor-root.history-root button:not(.history-header-refresh):not(.history-action-btn):not(.recent-captures-card):not(.recent-captures-primary-button):not(.recent-captures-secondary-button):not(.recent-captures-refresh-button):not(.recent-captures-icon-btn):not(.recent-captures-wm-btn):not(.recording-editor-traffic-btn):not(.filename-tag-pill):not(.settings-account-chip):not(.settings-save-btn):not(.settings-select):not(.settings-action-button):not(.settings-save-error-retry) {
+                min-height: 30px;
+                padding-left: 14px;
+                padding-right: 14px;
+                font-size: 13px;
+            }
+
+            .editor-root.history-root button:not(.history-header-refresh):not(.history-action-btn):not(.recent-captures-card):not(.recent-captures-primary-button):not(.recent-captures-secondary-button):not(.recent-captures-refresh-button):not(.recent-captures-icon-btn):not(.recent-captures-wm-btn):not(.recording-editor-traffic-btn):not(.filename-tag-pill):not(.settings-account-chip):not(.settings-save-btn):not(.settings-select):not(.settings-action-button):not(.settings-save-error-retry) label {
+                font-size: 13px;
+            }
+
+            /* Switch: a 30x16 track with a 16px white thumb, in both themes. */
+            .editor-root.history-root switch {
+                min-width: 30px;
+                min-height: 16px;
+                padding: 2px;
+                border-radius: 999px;
+                border: none;
+                box-shadow: none;
+                background-image: none;
+                background-color: rgba(255, 255, 255, 0.16);
+            }
+
+            .editor-root.history-root switch:checked {
+                background-color: #ff670d;
+            }
+
+            .editor-root.history-root switch:disabled {
+                background-color: rgba(255, 255, 255, 0.07);
+            }
+
+            .editor-root.history-root switch > slider {
+                min-width: 16px;
+                min-height: 16px;
+                margin: 0;
+                border-radius: 999px;
+                border: none;
+                box-shadow: none;
+                background-image: none;
+                background-color: #ffffff;
+            }
+
+            .editor-root.history-root switch:disabled > slider {
+                background-color: rgba(255, 255, 255, 0.45);
+            }
+
+            .editor-root.history-root switch > image {
+                opacity: 0;
+            }
+
+            .editor-root.history-root.editor-theme-light switch {
+                background-color: rgba(17, 24, 39, 0.18);
+            }
+
+            .editor-root.history-root.editor-theme-light switch:checked {
+                background-color: #ff670d;
+            }
+
+            .editor-root.history-root.editor-theme-light switch:disabled {
+                background-color: rgba(17, 24, 39, 0.07);
+            }
+
+            .editor-root.history-root.editor-theme-light switch:disabled > slider {
+                background-color: rgba(17, 24, 39, 0.35);
+            }
+
+            /* A tooltip is its own toplevel, so it names its own type rather
+               than inheriting whichever window opened it. */
+            tooltip,
+            tooltip label {
+                font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                font-size: 12px;
+            }

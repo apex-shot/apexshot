@@ -30,6 +30,7 @@
             /* Outside the scrolled body so a disabled export's explanation stays
                visible above the buttons. */
             .recording-editor-export-options-card .recording-editor-export-availability {
+                font-size: 13px;
                 margin-bottom: 14px;
             }
 
@@ -82,6 +83,7 @@
             }
 
             .recording-editor-export-segment-title {
+                font-size: 13px;
                 font-weight: 600;
             }
 
@@ -99,13 +101,14 @@
             }
 
             .recording-editor-export-toggle-title {
+                font-size: 13px;
                 font-weight: 500;
             }
 
             .recording-editor-export-options-card switch.recording-editor-export-switch {
-                min-width: 36px;
-                min-height: 20px;
-                padding: 0;
+                min-width: 30px;
+                min-height: 16px;
+                padding: 2px;
                 background: alpha(white, 0.14);
                 background-image: none;
                 border: none;
@@ -116,7 +119,7 @@
             .recording-editor-export-options-card switch.recording-editor-export-switch slider {
                 min-width: 16px;
                 min-height: 16px;
-                margin: 2px;
+                margin: 0;
                 background: #ffffff;
                 background-image: none;
                 border: none;
@@ -564,7 +567,7 @@
 
             .recording-editor-tools-column .video-editor-section-title {
                 color: rgba(255, 255, 255, 0.46);
-                font-size: 10px;
+                font-size: 11px;
                 font-weight: 600;
                 letter-spacing: 0.6px;
                 margin-top: 4px;
@@ -613,7 +616,7 @@
                 background: rgba(255, 103, 13, 0.16);
                 border-radius: 999px;
                 padding: 1px 7px;
-                font-size: 9px;
+                font-size: 11px;
                 font-weight: 700;
                 letter-spacing: 0.5px;
             }

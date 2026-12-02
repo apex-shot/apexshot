@@ -1,7 +1,11 @@
+            /* The capture dialog is its own toplevel, so it names its own type
+               instead of inheriting the desktop's from the window behind it. */
             .shortcut-capture-dialog {
                 background: #1a1a1a;
                 border-radius: 12px;
                 border: 1px solid alpha(white, 0.08);
+                font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                font-size: 14px;
             }
 
             .shortcut-capture-dialog .titlebar {
@@ -13,7 +17,7 @@
             }
 
             .shortcut-capture-title {
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 600;
                 color: white;
             }
@@ -25,7 +29,7 @@
             }
 
             .shortcut-capture-hint {
-                font-size: 11px;
+                font-size: 13px;
                 color: rgba(255,255,255,0.45);
                 line-height: 1.35;
                 margin-top: 10px;
@@ -57,7 +61,7 @@
 
             .shortcut-capture-plus {
                 color: rgba(255,255,255,0.45);
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 700;
                 margin-top: 5px;
             }
@@ -73,7 +77,7 @@
                 min-width: 0;
                 padding: 2px 14px;
                 font-weight: 600;
-                font-size: 12px;
+                font-size: 13px;
                 border: none;
                 border-radius: 6px;
                 outline: none;
@@ -108,7 +112,7 @@
                 border: none;
                 border-radius: 6px;
                 padding: 4px 12px;
-                font-size: 12px;
+                font-size: 13px;
                 color: rgba(255,255,255,0.78);
             }
 

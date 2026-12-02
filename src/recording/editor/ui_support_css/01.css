@@ -15,6 +15,9 @@
                 padding: 0;
                 color: #F1F1F3;
                 font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                /* The window sets its own base so an unclassed label never
+                 * inherits the desktop's font size. */
+                font-size: 14px;
                 min-width: 900px;
                 min-height: 640px;
                 /* One chrome surface for the whole window; only the video

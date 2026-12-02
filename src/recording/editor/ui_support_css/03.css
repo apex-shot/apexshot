@@ -68,7 +68,7 @@
 
             .recording-editor-time-label {
                 color: alpha(white, 0.45);
-                font-size: 10px;
+                font-size: 11px;
             }
 
             /* ── Panels ── */
@@ -101,7 +101,7 @@
 
             .recording-editor-convert-hint {
                 color: alpha(#f0a07a, 0.85);
-                font-size: 10px;
+                font-size: 11px;
                 font-weight: 500;
                 margin-bottom: 6px;
             }
@@ -146,7 +146,7 @@
 
             .recording-editor-dropdown-arrow {
                 color: alpha(white, 0.45);
-                font-size: 10px;
+                font-size: 11px;
             }
 
             popover.recording-editor-dropdown-popover,
@@ -199,12 +199,16 @@
                 box-shadow: none;
             }
 
+            /* The rows are a step up from the dropdown items' 12px. The label
+               carries no class, and the shared menu sheet has it inherit the
+               button's size, so the size belongs on the row itself. */
             button.recording-editor-aspect-item {
                 min-height: 26px;
                 padding: 0 8px;
                 border-radius: 0;
                 border: none;
                 outline: none;
+                font-size: 13px;
             }
 
             .recording-editor-aspect-item-icon {

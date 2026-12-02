@@ -108,6 +108,14 @@
                 default_width: 900px;
             }
 
+            /* The crop dialog is its own toplevel, so it does not sit under
+               .recording-editor-root: it takes the editor family and the 14px
+               base here rather than reading at the desktop's font size. */
+            .recording-editor-crop-dialog {
+                font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                font-size: 14px;
+            }
+
             .recording-editor-dialog.recording-editor-crop-dialog {
                 background: #111111;
                 border-radius: 14px;
@@ -190,7 +198,7 @@
                 min-height: 36px;
                 padding: 0 16px;
                 border-radius: 8px;
-                font-size: 14px;
+                font-size: 13px;
                 transition: none;
                 animation: none;
                 box-shadow: none;
@@ -217,7 +225,11 @@
                 transition: none;
             }
 
+            /* Both footer actions carry the 13px button-label size; the
+               12px rule on .recording-editor-primary-button label stays for
+               the editor's other primary buttons. */
             .recording-editor-crop-dialog .recording-editor-primary-button label {
+                font-size: 13px;
                 font-weight: 600;
                 background: none;
                 color: white;
@@ -254,6 +266,7 @@
             }
 
             .recording-editor-crop-dialog .recording-editor-secondary-button label {
+                font-size: 13px;
                 font-weight: 500;
                 background: none;
                 color: #f1f1f3;

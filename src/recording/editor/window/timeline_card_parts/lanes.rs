@@ -4,11 +4,12 @@ pub enum TimelineLane {
     #[default]
     Zoom,
     Sound,
+    Redact,
 }
 
 impl TimelineLane {
     /// Every lane, in stacking order.
-    pub const ALL: [Self; 2] = [Self::Zoom, Self::Sound];
+    pub const ALL: [Self; 3] = [Self::Zoom, Self::Sound, Self::Redact];
 
     /// The lane's slot in the stack, which is also its slot in the per-lane
     /// arrays.
@@ -16,6 +17,7 @@ impl TimelineLane {
         match self {
             Self::Zoom => 0,
             Self::Sound => 1,
+            Self::Redact => 2,
         }
     }
 }
@@ -25,23 +27,28 @@ pub const LANE_OPEN_HEIGHT: f64 = 42.0;
 pub const LANE_THIN_HEIGHT: f64 = 18.0;
 
 /// Which secondary lane is open (drawn at full height) and how far each lane
-/// is through its ease. Progress is `[zoom, sound]`, 0 resting .. 1 open, and
-/// always sums to one expanded lane, so the stack keeps one height while the
-/// lanes trade it.
+/// is through its ease. Progress is `[zoom, sound, redact]`, 0 resting .. 1
+/// open, and always sums to one expanded lane, so the stack keeps one height
+/// while the lanes trade it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimelineLanes {
     open: TimelineLane,
-    progress: [f64; 2],
-    /// The selection last seen, so a new selection brings its lane forward.
+    progress: [f64; 3],
+    /// The zoom selection last seen, so a new selection brings its lane
+    /// forward.
     seen_selection: Option<usize>,
+    /// The redaction selection last seen, so picking a mask in the sidebar
+    /// brings the Redact lane forward.
+    seen_redaction: Option<usize>,
 }
 
 impl Default for TimelineLanes {
     fn default() -> Self {
         Self {
             open: TimelineLane::default(),
-            progress: [1.0, 0.0],
+            progress: [1.0, 0.0, 0.0],
             seen_selection: None,
+            seen_redaction: None,
         }
     }
 }
@@ -61,7 +68,7 @@ impl TimelineLanes {
 
     /// Fall back to the Zoom lane when the open one is no longer present.
     /// Returns whether the open lane changed.
-    pub fn retain_present(&mut self, present: [bool; 2]) -> bool {
+    pub fn retain_present(&mut self, present: [bool; 3]) -> bool {
         if present[self.open.index()] {
             return false;
         }
@@ -80,8 +87,20 @@ impl TimelineLanes {
         }
     }
 
-    fn targets(&self) -> [f64; 2] {
-        let mut targets = [0.0; 2];
+    /// A newly selected mask opens the Redact lane, so a mask picked from the
+    /// sidebar list is in view the way a selected zoom is.
+    pub fn follow_redaction_selection(&mut self, redaction: Option<usize>) {
+        if self.seen_redaction == redaction {
+            return;
+        }
+        self.seen_redaction = redaction;
+        if redaction.is_some() {
+            self.open(TimelineLane::Redact);
+        }
+    }
+
+    fn targets(&self) -> [f64; 3] {
+        let mut targets = [0.0; 3];
         for lane in TimelineLane::ALL {
             targets[lane.index()] = f64::from(u8::from(self.is_open(lane)));
         }
@@ -89,7 +108,7 @@ impl TimelineLanes {
     }
 
     /// How far each lane is drawn toward full height, 0 resting .. 1 open.
-    pub fn progress(&self) -> [f64; 2] {
+    pub fn progress(&self) -> [f64; 3] {
         self.progress
     }
 
@@ -105,12 +124,12 @@ impl TimelineLanes {
         let amount = 1.0 - (-dt.max(0.0) / 0.045).exp();
         let targets = self.targets();
         let mut next = self.progress;
-        for index in 0..2 {
+        for index in 0..3 {
             next[index] += (targets[index] - next[index]) * amount;
         }
         // Snap only once every lane has arrived: snapping one early would
         // break their sum, which is what keeps the stack's height fixed.
-        let arrived = (0..2).all(|index| (targets[index] - next[index]).abs() < 0.002);
+        let arrived = (0..3).all(|index| (targets[index] - next[index]).abs() < 0.002);
         self.progress = if arrived { targets } else { next };
         !arrived
     }
@@ -126,9 +145,9 @@ impl TimelineLanes {
     /// the rounded running totals, so a pixel one lane loses to rounding the
     /// next one gains. Rounding each lane on its own made the total wobble by
     /// a pixel a frame, and the preview above resized with it.
-    pub fn heights(&self, present: [bool; 2]) -> [i32; 2] {
-        let mut heights = [0; 2];
-        let shown: Vec<usize> = (0..2).filter(|&index| present[index]).collect();
+    pub fn heights(&self, present: [bool; 3]) -> [i32; 3] {
+        let mut heights = [0; 3];
+        let shown: Vec<usize> = (0..3).filter(|&index| present[index]).collect();
         // The resting total: one lane full and the rest thin, in whole pixels.
         // Pinning the sum to it keeps a total that lands on half a pixel from
         // flipping between frames on floating-point noise.
@@ -147,7 +166,7 @@ impl TimelineLanes {
             heights[index] = rounded - placed;
             placed = rounded;
         }
-        for index in 0..2 {
+        for index in 0..3 {
             if !present[index] {
                 heights[index] = Self::height_exact(self.progress[index]).round() as i32;
             }
@@ -195,7 +214,7 @@ mod tests {
             .filter(|&&lane| lanes.is_open(lane))
             .count();
         assert_eq!(open, 1);
-        assert_eq!(lanes.progress(), [1.0, 0.0]);
+        assert_eq!(lanes.progress(), [1.0, 0.0, 0.0]);
         assert!(lanes.settled());
     }
 
@@ -221,6 +240,27 @@ mod tests {
     }
 
     #[test]
+    fn a_new_redaction_selection_opens_the_redact_lane() {
+        let mut lanes = TimelineLanes::default();
+        lanes.follow_redaction_selection(Some(0));
+        assert!(lanes.is_open(TimelineLane::Redact));
+
+        // The same mask seen again must not drag the stack back.
+        lanes.open(TimelineLane::Zoom);
+        lanes.follow_redaction_selection(Some(0));
+        assert!(lanes.is_open(TimelineLane::Zoom));
+
+        // A different mask does.
+        lanes.follow_redaction_selection(Some(1));
+        assert!(lanes.is_open(TimelineLane::Redact));
+
+        // Clearing the mask selection changes nothing.
+        lanes.open(TimelineLane::Sound);
+        lanes.follow_redaction_selection(None);
+        assert!(lanes.is_open(TimelineLane::Sound));
+    }
+
+    #[test]
     fn the_ease_reaches_its_targets_and_settles() {
         let mut lanes = TimelineLanes::default();
         lanes.open(TimelineLane::Sound);
@@ -230,27 +270,41 @@ mod tests {
             steps += 1;
             assert!(steps < 200, "the ease must arrive rather than asymptote");
         }
-        assert_eq!(lanes.progress(), [0.0, 1.0]);
+        assert_eq!(lanes.progress(), [0.0, 1.0, 0.0]);
         assert!(lanes.settled());
         assert!(!lanes.step(0.016), "a settled stack costs no frames");
+
+        // The Redact lane eases the same way out of the same stack.
+        lanes.open(TimelineLane::Redact);
+        let mut steps = 0;
+        while lanes.step(0.016) {
+            steps += 1;
+            assert!(steps < 200, "the ease must arrive rather than asymptote");
+        }
+        assert_eq!(lanes.progress(), [0.0, 0.0, 1.0]);
     }
 
     #[test]
     fn the_lane_stack_keeps_one_height_while_the_lanes_trade() {
-        for present in [[true, false], [true, true]] {
+        for present in [
+            [true, false, false],
+            [true, true, false],
+            [true, true, true],
+            [true, false, true],
+        ] {
             let shown = present.iter().filter(|&&visible| visible).count();
             let total = LANE_OPEN_HEIGHT.round() as i32
                 + LANE_THIN_HEIGHT.round() as i32 * (shown as i32 - 1);
             let mut lanes = TimelineLanes::default();
-            lanes.open(TimelineLane::Sound);
+            lanes.open(TimelineLane::Redact);
             loop {
                 let heights = lanes.heights(present);
-                let sum: i32 = (0..2)
+                let sum: i32 = (0..3)
                     .filter(|&index| present[index])
                     .map(|index| heights[index])
                     .sum();
                 assert_eq!(sum, total, "present {present:?} wobbled to {heights:?}");
-                for index in 0..2 {
+                for index in 0..3 {
                     if present[index] {
                         assert!(heights[index] >= LANE_THIN_HEIGHT.round() as i32);
                         assert!(heights[index] <= LANE_OPEN_HEIGHT.round() as i32);
@@ -267,14 +321,19 @@ mod tests {
     fn an_open_lane_that_goes_away_falls_back_to_zoom() {
         let mut lanes = TimelineLanes::default();
         lanes.open(TimelineLane::Sound);
-        assert!(lanes.retain_present([true, false]));
+        assert!(lanes.retain_present([true, false, false]));
         assert!(lanes.is_open(TimelineLane::Zoom));
-        assert!(!lanes.retain_present([true, false]));
+        assert!(!lanes.retain_present([true, false, false]));
 
         // A lane that is still there stays open.
         lanes.open(TimelineLane::Sound);
-        assert!(!lanes.retain_present([true, true]));
+        assert!(!lanes.retain_present([true, true, false]));
         assert!(lanes.is_open(TimelineLane::Sound));
+
+        // The Redact lane falls back the same way when its last mask goes.
+        lanes.open(TimelineLane::Redact);
+        assert!(lanes.retain_present([true, true, false]));
+        assert!(lanes.is_open(TimelineLane::Zoom));
     }
 
     #[test]
@@ -284,6 +343,8 @@ mod tests {
         assert!(controls.is_open(TimelineLane::Zoom));
         controls.open(TimelineLane::Sound);
         assert!(controls.is_open(TimelineLane::Sound));
-        assert!(lanes.borrow().is_open(TimelineLane::Sound));
+        controls.open(TimelineLane::Redact);
+        assert!(controls.is_open(TimelineLane::Redact));
+        assert!(lanes.borrow().is_open(TimelineLane::Redact));
     }
 }

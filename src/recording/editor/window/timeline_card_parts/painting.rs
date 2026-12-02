@@ -1,3 +1,8 @@
+use crate::recording::editor::redaction::{
+    group_redaction_ranges, redaction_group_duration_label, redaction_group_kind_phrase,
+    RedactionGroup,
+};
+
 pub fn widget_is_light(widget: &impl gtk4::prelude::IsA<Widget>) -> bool {
     let mut current = Some(widget.clone().upcast::<Widget>());
     while let Some(node) = current {
@@ -731,19 +736,23 @@ pub fn draw_thin_lane(
     width: i32,
     height: i32,
 ) {
+    draw_thin_lane_bars(state, label, bars, cr, width, height);
+    draw_lane_label(label, light, cr, width, height, false);
+}
+
+/// The bars of a thin lane. Their left ends fade out under the label so the
+/// name always has a clear background.
+fn draw_thin_lane_bars(
+    state: &VideoEditState,
+    label: &str,
+    bars: &[(f64, f64, (f64, f64, f64, f64))],
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+) {
     let w = width.max(1) as f64;
     let h = height.max(1) as f64;
-    cr.select_font_face(
-        crate::typography::UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Bold,
-    );
-    cr.set_font_size(12.0);
-    let extents = cr.text_extents(label).ok();
-    let text_w = extents.map_or(40.0, |extents| extents.x_advance());
-    let text_h = extents.map_or(9.0, |extents| extents.height());
-    let label_x = 6.0;
-    let label_end = label_x + text_w;
+    let label_end = 6.0 + lane_label_width(cr, label);
     let fade_end = label_end + 40.0;
 
     let bar_h = (h - 4.0).max(3.0);
@@ -763,9 +772,55 @@ pub fn draw_thin_lane(
         }
         let _ = cr.fill();
     }
+}
+
+/// Width the lane label's text needs at its 12 px bold face.
+fn lane_label_width(cr: &gtk4::cairo::Context, label: &str) -> f64 {
+    cr.select_font_face(
+        crate::typography::UI_FONT_FAMILY,
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Bold,
+    );
+    cr.set_font_size(12.0);
+    cr.text_extents(label)
+        .ok()
+        .map_or(40.0, |extents| extents.x_advance())
+}
+
+/// The lane's name, drawn last so nothing paints over it. With `backdrop`, a
+/// small pill of the lane surface sits behind it for lanes whose content runs
+/// the full width instead of fading under the name.
+fn draw_lane_label(
+    label: &str,
+    light: bool,
+    cr: &gtk4::cairo::Context,
+    _width: i32,
+    height: i32,
+    backdrop: bool,
+) {
+    let h = height.max(1) as f64;
+    let text_w = lane_label_width(cr, label);
+    let text_h = cr
+        .text_extents(label)
+        .ok()
+        .map_or(9.0, |extents| extents.height());
+    if backdrop {
+        let pad_x = 3.0;
+        let pad_y = 2.0;
+        let pill_w = text_w + pad_x * 2.0;
+        let pill_h = (text_h + pad_y * 2.0).min(h);
+        let pill_y = (h - pill_h) / 2.0;
+        rounded_rect(cr, 6.0 - pad_x, pill_y, pill_w, pill_h, pill_h / 2.0);
+        if light {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+        } else {
+            cr.set_source_rgba(0.059, 0.059, 0.059, 0.92);
+        }
+        let _ = cr.fill();
+    }
     let ink = if light { 0.0 } else { 1.0 };
     cr.set_source_rgba(ink, ink, ink, 0.6);
-    cr.move_to(label_x, (h + text_h) / 2.0);
+    cr.move_to(6.0, (h + text_h) / 2.0);
     let _ = cr.show_text(label);
 }
 
@@ -807,6 +862,608 @@ pub fn draw_thin_sound_lane(
         })
         .collect();
     draw_thin_lane(state, &t("Sound"), &bars, light, cr, width, height);
+}
+
+/// One growing stretch of live scan hits, in composition time. The right edge
+/// eases from `previous_end` to `end` after each new hit, so a bar appears by
+/// growing instead of popping in a picket fence of ticks.
+#[derive(Clone, Copy)]
+pub struct RedactionLaneSegment {
+    start: f64,
+    end: f64,
+    kind: RedactionKind,
+    previous_end: f64,
+    extended_at: std::time::Instant,
+}
+
+/// How long a live bar takes to reach a newly discovered end.
+const REDACTION_BAR_GROW_SECONDS: f64 = 0.300;
+/// How long the live bars and the final masks cross-fade in place at the end.
+pub const REDACTION_SETTLE_SECONDS: f64 = 0.200;
+
+impl RedactionLaneSegment {
+    /// A newly born bar grows its right edge from `start` to `end`.
+    pub fn new(start: f64, end: f64, kind: RedactionKind, now: std::time::Instant) -> Self {
+        Self {
+            start,
+            end: end.max(start),
+            kind,
+            previous_end: start,
+            extended_at: now,
+        }
+    }
+
+    /// Extend the bar to `end`, animating from whatever edge is on screen so a
+    /// hit arriving mid-grow does not make the bar jump.
+    pub fn extend(&mut self, end: f64, now: std::time::Instant) {
+        let end = end.max(self.end).max(self.start);
+        if end <= self.end {
+            return;
+        }
+        self.previous_end = self.displayed_end(now);
+        self.end = end;
+        self.extended_at = now;
+    }
+
+    /// Where the right edge is this frame.
+    pub fn displayed_end(&self, now: std::time::Instant) -> f64 {
+        let elapsed = now.saturating_duration_since(self.extended_at).as_secs_f64();
+        let progress = (elapsed / REDACTION_BAR_GROW_SECONDS).clamp(0.0, 1.0);
+        self.previous_end
+            + (self.end - self.previous_end)
+                * crate::recording::editor::click_effect::ease_out_cubic(progress)
+    }
+
+    pub fn start(&self) -> f64 {
+        self.start
+    }
+
+    pub fn end(&self) -> f64 {
+        self.end
+    }
+
+    pub fn kind(&self) -> RedactionKind {
+        self.kind
+    }
+}
+
+/// What the redaction lane animates this frame.
+#[derive(Clone, Copy)]
+pub struct RedactionLaneAnim<'a> {
+    pub scan_fraction: Option<f64>,
+    /// Detectors of the scan in flight. Their masks are about to be replaced,
+    /// so the lane hides them while the live bars are built.
+    pub scan_targets: Option<ScanTargets>,
+    pub segments: &'a [RedactionLaneSegment],
+    /// Eased `0..=1` cross-fade from live bars to final masks. `None` while
+    /// scanning and while the lane rests.
+    pub settle: Option<f64>,
+    pub animations: bool,
+}
+
+pub fn animations_enabled() -> bool {
+    gtk4::Settings::default().map_or(true, |settings| settings.is_gtk_enable_animations())
+}
+
+/// The redaction lane's colour per kind: warm orange for faces, a coral twin
+/// for private text, and a neutral warm grey for masks drawn by hand.
+fn redaction_tone(kind: RedactionKind, light: bool) -> (f64, f64, f64) {
+    match kind {
+        RedactionKind::Face => {
+            if light {
+                (0.86, 0.32, 0.05)
+            } else {
+                (0.95, 0.43, 0.15)
+            }
+        }
+        RedactionKind::Text => {
+            if light {
+                (0.82, 0.20, 0.34)
+            } else {
+                (0.98, 0.42, 0.48)
+            }
+        }
+        RedactionKind::Manual => {
+            if light {
+                (0.45, 0.42, 0.37)
+            } else {
+                (0.66, 0.62, 0.56)
+            }
+        }
+    }
+}
+
+/// Composition-time intervals for one mask, with adjacent spans merged so
+/// per-frame tracking does not draw as a row of seams.
+pub fn redaction_intervals(state: &VideoEditState, mask: &RedactionMask) -> Vec<(f64, f64)> {
+    let mut intervals = Vec::<(f64, f64)>::new();
+    for (segment, composition, start, end) in state.placed_segment_slots() {
+        let speed = state.segment_speed(segment);
+        let first = mask.spans.partition_point(|span| span.end <= start);
+        for span in mask.spans[first..]
+            .iter()
+            .take_while(|span| span.start < end)
+        {
+            let source_start = span.start.max(start);
+            let source_end = span.end.min(end);
+            if source_end <= source_start {
+                continue;
+            }
+            intervals.push((
+                composition + (source_start - start) / speed,
+                composition + (source_end - start) / speed,
+            ));
+        }
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 + 1e-6 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+/// Map a source time onto the composition, or `None` when that footage was
+/// cut away.
+fn source_time_to_composition(state: &VideoEditState, source_t: f64) -> Option<f64> {
+    for (segment, composition, start, end) in state.placed_segment_slots() {
+        if source_t >= start - 1e-6 && source_t <= end + 1e-6 {
+            let clamped = source_t.clamp(start, end);
+            return Some(composition + (clamped - start) / state.segment_speed(segment));
+        }
+    }
+    None
+}
+
+/// Composition time for a source time a scan hit landed on, or `None` when
+/// that footage was cut away. Live lane bars are accumulated in composition
+/// time, so the 0.6 s merge window matches what the lane shows.
+pub fn redaction_hit_composition(state: &VideoEditState, source_t: f64) -> Option<f64> {
+    source_time_to_composition(state, source_t)
+}
+
+/// Source time under a composition time, or `None` when that position falls
+/// in a cut gap between placed segments. The inverse of the projection the
+/// lane draws, so a pill edge dragged on the timeline trims the source span
+/// that edge came from.
+pub fn composition_time_to_source(state: &VideoEditState, composition_t: f64) -> Option<f64> {
+    if !composition_t.is_finite() {
+        return None;
+    }
+    for (segment, composition, start, end) in state.placed_segment_slots() {
+        let speed = state.segment_speed(segment).max(1e-6);
+        let duration = (end - start) / speed;
+        if composition_t >= composition - 1e-6 && composition_t <= composition + duration + 1e-6 {
+            let clamped = composition_t.clamp(composition, composition + duration);
+            return Some(start + (clamped - composition) * speed);
+        }
+    }
+    None
+}
+
+/// The lane-wide alphas at this frame: how opaque the live scan bars are and
+/// how opaque the masks the finished scan replaced are. They cross-fade over
+/// [`REDACTION_SETTLE_SECONDS`].
+fn redaction_lane_alphas(anim: Option<&RedactionLaneAnim<'_>>) -> (f64, f64) {
+    let animations = anim.map_or(true, |anim| anim.animations);
+    match anim.and_then(|anim| anim.settle) {
+        Some(progress) if animations => {
+            let progress = progress.clamp(0.0, 1.0);
+            (1.0 - progress, progress)
+        }
+        Some(_) => (0.0, 1.0),
+        None => (1.0, 1.0),
+    }
+}
+
+/// The alpha one mask draws at this frame, or `None` while a scan replaces its
+/// kind. Only the kinds the finished scan replaced cross-fade in place:
+/// hand-drawn masks and detectors that were not scanned stay exactly as they
+/// were while the new bars settle.
+fn redaction_mask_draw_alpha(
+    state: &VideoEditState,
+    mask: &RedactionMask,
+    mask_index: usize,
+    anim: Option<&RedactionLaneAnim<'_>>,
+    mask_alpha: f64,
+) -> Option<f64> {
+    let replaced_by_scan = anim
+        .and_then(|anim| anim.scan_targets)
+        .is_some_and(|targets| match mask.kind {
+            RedactionKind::Face => targets.faces,
+            RedactionKind::Text => targets.text,
+            RedactionKind::Manual => false,
+        });
+    if replaced_by_scan {
+        return None;
+    }
+    let selected = state.redact.selected == Some(mask_index);
+    let base_alpha = if selected { 0.95 } else { 0.60 };
+    let settling_kind = anim.is_some_and(|anim| {
+        anim.segments
+            .iter()
+            .any(|segment| segment.kind() == mask.kind)
+    });
+    Some(if mask.kind == RedactionKind::Manual || !settling_kind {
+        base_alpha
+    } else {
+        base_alpha * mask_alpha
+    })
+}
+
+/// Where the scan head sits for `fraction` of the source.
+fn redaction_scan_head_x(state: &VideoEditState, fraction: f64, width: f64) -> f64 {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let source_t = state.metadata.duration_seconds.max(0.0) * fraction;
+    source_time_to_composition(state, source_t)
+        .map(|composition| state.time_to_x(composition, width))
+        .unwrap_or(width * fraction)
+}
+
+/// The redaction lane: source-time spans projected into composition time.
+/// While a scan runs, its head reveals the masks that are not part of the scan
+/// and the live bars found so far, all drawn in the finished lane's style.
+pub fn draw_redaction_lane(
+    state: &VideoEditState,
+    light: bool,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+    anim: Option<&RedactionLaneAnim<'_>>,
+) {
+    let w = width.max(1) as f64;
+    let h = height.max(1) as f64;
+    let now = std::time::Instant::now();
+    // While a scan runs the head bounds everything the lane draws, so the
+    // masks already in the lane grow in behind the live bars instead of
+    // showing whole to the right of it.
+    let scan_head = anim.and_then(|anim| {
+        anim.scan_fraction
+            .map(|fraction| redaction_scan_head_x(state, fraction, w))
+    });
+
+    let (live_alpha, mask_alpha) = redaction_lane_alphas(anim);
+
+    let mut bars = Vec::new();
+    for (mask_index, mask) in state.redactions.iter().enumerate() {
+        let Some(alpha) =
+            redaction_mask_draw_alpha(state, mask, mask_index, anim, mask_alpha)
+        else {
+            continue;
+        };
+        if alpha <= 0.001 {
+            continue;
+        }
+        let (r, g, b) = redaction_tone(mask.kind, light);
+        bars.extend(
+            redaction_intervals(state, mask)
+                .into_iter()
+                .map(|(start, end)| (start, end, (r, g, b, alpha))),
+        );
+    }
+
+    // Live bars: each hit extends its kind's open bar or starts a new one, and
+    // the right edge grows with the same ease the finished lane uses, so a
+    // scan shows the real masks appearing without a later rebuild. They are
+    // drawn by the same routine below, so they match the finished bars.
+    if live_alpha > 0.001 {
+        if let Some(anim) = anim {
+            for segment in anim.segments {
+                let (r, g, b) = redaction_tone(segment.kind(), light);
+                bars.push((
+                    segment.start(),
+                    segment.displayed_end(now),
+                    (r, g, b, 0.60 * live_alpha),
+                ));
+            }
+        }
+    }
+
+    // One clipped pass draws every bar exactly as the finished lane does.
+    // While a scan runs the head bounds all of it, so the masks already in
+    // the lane grow in from the left together with the live bars and nothing
+    // shows to the right of the head.
+    if let Some(head) = scan_head {
+        cr.save();
+        cr.rectangle(0.0, 0.0, head.max(0.0), h);
+        cr.clip();
+    }
+    draw_thin_lane_bars(state, &t("Redact"), &bars, cr, width, height);
+    if scan_head.is_some() {
+        cr.restore();
+    }
+
+    // The label is painted last, on a pill of the lane surface, so neither the
+    // bars nor the live segments can sit on top of it.
+    draw_lane_label(&t("Redact"), light, cr, width, height, true);
+}
+
+/// The narrowest a pill is drawn, so a group too short to read still has a
+/// grab area, matching the open Zoom lane's clips.
+const REDACTION_PILL_MIN_WIDTH: f64 = 22.0;
+/// The open lane's one row sits inset from the lane's edges so the pill reads
+/// with the same breathing room as the open Zoom clips.
+const REDACTION_PILL_PAD: f64 = 7.0;
+
+/// One group pill in the open Redact lane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedactionPill {
+    pub x0: f64,
+    pub x1: f64,
+    pub y: f64,
+    pub h: f64,
+}
+
+impl RedactionPill {
+    /// The width the pill is drawn at, including the minimum grab width.
+    pub fn draw_width(&self) -> f64 {
+        (self.x1 - self.x0).max(REDACTION_PILL_MIN_WIDTH)
+    }
+}
+
+/// The open lane's mask groups, in composition-time order. Masks the running
+/// scan is about to replace are left out, exactly as the painter hides them,
+/// so interaction lands on the group it drew.
+pub(crate) fn redaction_mask_groups(state: &VideoEditState) -> Vec<RedactionGroup> {
+    let mut ranges = Vec::new();
+    for (index, mask) in state.redactions.iter().enumerate() {
+        if redaction_kind_is_replaced_by_scan(state, mask.kind) {
+            continue;
+        }
+        for (start, end) in redaction_intervals(state, mask) {
+            ranges.push((Some(index), mask.kind, start, end));
+        }
+    }
+    group_redaction_ranges(&ranges)
+}
+
+fn redaction_kind_is_replaced_by_scan(state: &VideoEditState, kind: RedactionKind) -> bool {
+    state.redact.scan_targets.is_some_and(|targets| match kind {
+        RedactionKind::Face => targets.faces,
+        RedactionKind::Text => targets.text,
+        RedactionKind::Manual => false,
+    })
+}
+
+/// Lay the groups out as one row of pills spanning the lane's height.
+pub(crate) fn redaction_group_pills(
+    groups: &[RedactionGroup],
+    state: &VideoEditState,
+    width: f64,
+    height: f64,
+) -> Vec<RedactionPill> {
+    let h = (height - 2.0 * REDACTION_PILL_PAD).max(6.0);
+    groups
+        .iter()
+        .map(|group| RedactionPill {
+            x0: state.time_to_x(group.start, width),
+            x1: state.time_to_x(group.end, width),
+            y: REDACTION_PILL_PAD,
+            h,
+        })
+        .collect()
+}
+
+/// The open lane's pill colours: the thin lane's kind hue as the body, a
+/// darker ring in the light theme and white in the dark one, like the open
+/// Zoom lane's clips.
+fn redaction_pill_tone(
+    (r, g, b): (f64, f64, f64),
+    alpha: f64,
+    light: bool,
+    selected: bool,
+    hovered: bool,
+    faint: bool,
+) -> ClipTone {
+    let (er, eg, eb) = if light {
+        (r * 0.52, g * 0.52, b * 0.52)
+    } else {
+        (1.0, 1.0, 1.0)
+    };
+    let fill = if faint {
+        alpha * 0.62
+    } else if hovered && !selected {
+        alpha.max(0.72)
+    } else {
+        alpha
+    };
+    ClipTone {
+        fill: (r, g, b, fill.clamp(0.0, 1.0)),
+        edge: (er, eg, eb, 0.95),
+        handle: (er, eg, eb, if faint { 0.40 } else { 0.95 }),
+    }
+}
+
+/// The open Redact lane: one row of time groups, each pill in the hue of its
+/// majority kind. A mixed group carries the minority kind as a thin stripe
+/// along its bottom edge. While a scan runs the head reveals the pills exactly
+/// as it reveals the thin lane's bars, and the live hits form groups of their
+/// own until the finished masks replace them.
+pub fn draw_redaction_open_lane(
+    state: &VideoEditState,
+    hovered: Option<usize>,
+    light: bool,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+    anim: Option<&RedactionLaneAnim<'_>>,
+) {
+    let w = width.max(1) as f64;
+    let h = height.max(1) as f64;
+    let now = std::time::Instant::now();
+    let scan_head = anim.and_then(|anim| {
+        anim.scan_fraction
+            .map(|fraction| redaction_scan_head_x(state, fraction, w))
+    });
+    let (live_alpha, mask_alpha) = redaction_lane_alphas(anim);
+    let alphas: Vec<Option<f64>> = state
+        .redactions
+        .iter()
+        .enumerate()
+        .map(|(index, mask)| redaction_mask_draw_alpha(state, mask, index, anim, mask_alpha))
+        .collect();
+    let selected_group = state.redact.selected_group;
+    let groups = redaction_mask_groups(state);
+    let pills = redaction_group_pills(&groups, state, w, h);
+
+    let mut live_ranges = Vec::new();
+    if let Some(anim) = anim {
+        for segment in anim.segments {
+            live_ranges.push((
+                None,
+                segment.kind(),
+                segment.start(),
+                segment.displayed_end(now),
+            ));
+        }
+    }
+    let live_groups = group_redaction_ranges(&live_ranges);
+    let live_pills = redaction_group_pills(&live_groups, state, w, h);
+
+    cr.select_font_face(
+        crate::typography::UI_FONT_FAMILY,
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Normal,
+    );
+    cr.set_font_size(11.0);
+    let (ascent, descent) = cr
+        .font_extents()
+        .map_or((8.5, 2.5), |extents| (extents.ascent(), extents.descent()));
+    let font = (ascent, descent);
+
+    // While a scan runs the head bounds everything the lane draws, so the
+    // masks already in the lane grow in from the left with the live pills.
+    if let Some(head) = scan_head {
+        cr.save();
+        cr.rectangle(0.0, 0.0, head.max(0.0), h);
+        cr.clip();
+    }
+
+    for (ordinal, (group, pill)) in groups.iter().zip(&pills).enumerate() {
+        let alpha = group
+            .masks
+            .iter()
+            .filter_map(|index| alphas.get(*index).copied().flatten())
+            .fold(0.0_f64, f64::max);
+        if alpha <= 0.001 {
+            continue;
+        }
+        let selected = selected_group.is_some_and(|(start, end)| group.matches(start, end));
+        let hovered = hovered == Some(ordinal);
+        let faint = selected_group.is_some() && !selected;
+        draw_redaction_group_pill(
+            cr, group, pill, alpha, light, selected, hovered, faint, font,
+        );
+    }
+
+    if live_alpha > 0.001 {
+        for (group, pill) in live_groups.iter().zip(&live_pills) {
+            draw_redaction_group_pill(
+                cr,
+                group,
+                pill,
+                0.60 * live_alpha,
+                light,
+                false,
+                false,
+                false,
+                font,
+            );
+        }
+    }
+
+    if scan_head.is_some() {
+        cr.restore();
+    }
+}
+
+/// One group pill: body, selected ring, minority stripe and, when it fits, the
+/// group label.
+fn draw_redaction_group_pill(
+    cr: &gtk4::cairo::Context,
+    group: &RedactionGroup,
+    pill: &RedactionPill,
+    alpha: f64,
+    light: bool,
+    selected: bool,
+    hovered: bool,
+    faint: bool,
+    font: (f64, f64),
+) {
+    let majority = group.majority_kind().unwrap_or(RedactionKind::Manual);
+    let (r, g, b) = redaction_tone(majority, light);
+    let tone = redaction_pill_tone((r, g, b), alpha, light, selected, hovered, faint);
+    let pill_w = pill.draw_width();
+    // The open lane is still growing during the height ease; a grip or a
+    // label needs the pill to be tall enough to hold it.
+    let tall_enough = pill.h >= 10.0;
+    draw_translucent_clip(
+        cr,
+        pill.x0,
+        pill.y,
+        pill_w,
+        pill.h,
+        tone,
+        tall_enough && (selected || hovered),
+    );
+    if selected {
+        rounded_rect(
+            cr,
+            pill.x0 + 0.5,
+            pill.y + 0.5,
+            (pill_w - 1.0).max(0.0),
+            (pill.h - 1.0).max(0.0),
+            4.5,
+        );
+        cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+    }
+    if let Some(minority) = group.minority_kind() {
+        let (mr, mg, mb) = redaction_tone(minority, light);
+        cr.save();
+        rounded_rect(cr, pill.x0, pill.y, pill_w, pill.h, 5.0);
+        cr.clip();
+        cr.rectangle(pill.x0, pill.y + pill.h - 2.0, pill_w, 2.0);
+        cr.set_source_rgba(mr, mg, mb, tone.fill.3);
+        let _ = cr.fill();
+        cr.restore();
+    }
+    if group.masks.is_empty() || !tall_enough {
+        return;
+    }
+    let Some(label) = redaction_group_fit_label(cr, group, pill_w) else {
+        return;
+    };
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+    let baseline = pill.y + (pill.h - (font.0 + font.1)) / 2.0 + font.0;
+    cr.move_to(pill.x0 + 14.0, baseline);
+    let _ = cr.show_text(&label);
+}
+
+/// The most detailed group label that fits the pill, or a shorter one without
+/// the duration when the whole label would not fit.
+fn redaction_group_fit_label(
+    cr: &gtk4::cairo::Context,
+    group: &RedactionGroup,
+    pill_width: f64,
+) -> Option<String> {
+    let phrase = redaction_group_kind_phrase(group);
+    let full = format!(
+        "{} · {}",
+        phrase,
+        redaction_group_duration_label(group.duration())
+    );
+    [full, phrase].into_iter().find(|label| {
+        let text_w = text_width(cr, label);
+        pill_width > text_w + 24.0
+    })
 }
 
 /// The sound lane's colours: the pill, the waveform inside it and the ring a

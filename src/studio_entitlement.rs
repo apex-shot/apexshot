@@ -42,6 +42,8 @@ pub struct StudioCapabilities {
     pub keystroke_captions: bool,
     /// The camera person cut out of the webcam and set on the screen.
     pub camera_cutout: bool,
+    /// Opaque source-time masks baked into a recording.
+    pub video_redaction: bool,
 }
 
 impl StudioCapabilities {
@@ -53,6 +55,7 @@ impl StudioCapabilities {
             || self.studio_style
             || self.keystroke_captions
             || self.camera_cutout
+            || self.video_redaction
     }
 }
 
@@ -483,8 +486,12 @@ pub fn capabilities_for_image_style(
 
 #[cfg(not(target_os = "windows"))]
 pub fn capabilities_for_video(state: &VideoEditState) -> StudioCapabilities {
+    let video_redaction = state.has_active_redactions();
     if state.zoom_hidden {
-        return StudioCapabilities::default();
+        return StudioCapabilities {
+            video_redaction,
+            ..StudioCapabilities::default()
+        };
     }
 
     let zoom_clips = state
@@ -519,6 +526,7 @@ pub fn capabilities_for_video(state: &VideoEditState) -> StudioCapabilities {
 
     StudioCapabilities {
         advanced_zoom: visible_zooms.iter().any(|clip| clip.instant) || nondefault_camera,
+        video_redaction,
         ..StudioCapabilities::default()
     }
 }
@@ -1608,6 +1616,45 @@ mod tests {
         state.video_hidden = false;
         state.segments_kept[0] = false;
         assert!(!capabilities_for_video(&state).requires_studio());
+    }
+
+    fn redaction_mask(start: f64, end: f64) -> crate::recording::editor::redaction::RedactionMask {
+        crate::recording::editor::redaction::RedactionMask {
+            kind: crate::recording::editor::redaction::RedactionKind::Manual,
+            spans: vec![crate::recording::editor::redaction::RedactionSpan {
+                start,
+                end,
+                rect: crate::recording::editor::redaction::RedactionRect {
+                    left: 0.25,
+                    top: 0.25,
+                    right: 0.75,
+                    bottom: 0.75,
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn redaction_gates_export_even_when_zooms_are_hidden() {
+        let mut state = video_state();
+        state.zoom_hidden = true;
+        state.redactions.push(redaction_mask(1.0, 2.0));
+
+        let capabilities = capabilities_for_video(&state);
+        assert!(capabilities.video_redaction);
+        assert!(!capabilities.advanced_zoom);
+        assert!(capabilities.requires_studio());
+    }
+
+    #[test]
+    fn redaction_in_a_removed_segment_does_not_gate_export() {
+        let mut state = video_state();
+        state.redactions.push(redaction_mask(1.0, 2.0));
+        state.segments_kept[0] = false;
+
+        let capabilities = capabilities_for_video(&state);
+        assert!(!capabilities.video_redaction);
+        assert!(!capabilities.requires_studio());
     }
 
     #[test]

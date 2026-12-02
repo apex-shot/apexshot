@@ -65,7 +65,10 @@ void CaptureOverlay::drawDropdownPopup(QPainter& p, const QRectF& anchorRect,
         }
 
         p.setPen(selectedIndex == i ? QColor(255, 236, 220) : Qt::white);
-        p.setFont(QFont("Sans", 10, selectedIndex == i ? QFont::Bold : QFont::Normal));
+        QFont itemFont(QStringLiteral("Sans"));
+        itemFont.setPixelSize(13);
+        itemFont.setBold(selectedIndex == i);
+        p.setFont(itemFont);
         p.drawText(QRectF(textX, itemRect.y(), itemRect.right() - textX - 10, itemRect.height()),
                    Qt::AlignLeft | Qt::AlignVCenter, options[i]);
 
