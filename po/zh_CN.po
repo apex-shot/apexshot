@@ -3120,8 +3120,8 @@ msgstr "许可证已保存。此版本不在所含更新的覆盖范围内；请
 msgid "I have a license"
 msgstr "我已有许可证"
 
-msgid "$39 once"
-msgstr "一次性 $39"
+msgid "$12 once"
+msgstr "一次性 $12"
 
 msgid "12 months of updates"
 msgstr "12 个月更新"
@@ -3225,8 +3225,8 @@ msgstr "在背景中倾斜、旋转并定位静态图像。"
 msgid "Unlock ApexShot Studio"
 msgstr "解锁 ApexShot Studio"
 
-msgid "Upgrade to Studio — $39 once"
-msgstr "升级到 Studio — 一次性支付 39 美元"
+msgid "Upgrade to Studio — $12 once"
+msgstr "升级到 Studio — 一次性支付 12 美元"
 
 msgid "Your license includes updates through an earlier release. Versions it covers keep working offline."
 msgstr "你的许可证包含截至较早版本的更新。其覆盖的版本可继续离线使用。"
@@ -3412,8 +3412,8 @@ msgstr "此系统上不可用"
 msgid "This license belongs to another device"
 msgstr "此许可证属于另一台设备"
 
-msgid "Upgrade to Studio — $39 with 12 months of updates"
-msgstr "升级到 Studio — 39 美元，含 12 个月更新"
+msgid "Upgrade to Studio — $12 with 12 months of updates"
+msgstr "升级到 Studio — 12 美元，含 12 个月更新"
 
 msgid "Shadow softness"
 msgstr "阴影柔和度"
@@ -5663,8 +5663,8 @@ msgstr "你的免费 AI 命名次数已用完"
 msgid "New screenshots are named from the window title again. Here is what AI names did for yours:"
 msgstr "新截图将重新按窗口标题命名。以下是 AI 命名为你的截图生成的名字："
 
-msgid "$39 once · also includes Motion export, Upscale, and Studio styles"
-msgstr "39 美元一次性付费 · 还包含 Motion 导出、放大和 Studio 样式"
+msgid "$12 once · also includes Motion export, Upscale, and Studio styles"
+msgstr "12 美元一次性付费 · 还包含 Motion 导出、放大和 Studio 样式"
 
 msgid "Want clearer screenshot names?"
 msgstr "想要更清晰的截图名称吗？"
@@ -5690,8 +5690,8 @@ msgstr "免费试用已结束。新截图将恢复使用窗口标题命名。"
 msgid "Keep AI names"
 msgstr "继续使用 AI 命名"
 
-msgid "$39 once. Studio also includes Motion export, Upscale, and Studio styles."
-msgstr "一次性 39 美元。Studio 还包含 Motion 导出、放大和 Studio 样式。"
+msgid "$12 once. Studio also includes Motion export, Upscale, and Studio styles."
+msgstr "一次性 12 美元。Studio 还包含 Motion 导出、放大和 Studio 样式。"
 
 msgid "Your free AI names are used. Upgrade to Studio to keep them."
 msgstr "免费 AI 命名已用完。升级到 Studio 即可继续使用。"
@@ -5743,12 +5743,6 @@ msgstr "AI 命名（测试版）"
 
 msgid "A small model on your computer writes clearer names. Nothing is uploaded."
 msgstr "电脑上的小模型会写出更清晰的名称。不会上传任何内容。"
-
-msgid "Black Friday: Studio is 50% off"
-msgstr "黑色星期五：Studio 5 折"
-
-msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
-msgstr "11 月 30 日前，19.50 美元，原价 39 美元。包含 Motion 导出、放大、Studio 样式和 AI 命名。"
 
 msgid "Redact"
 msgstr "遮挡"

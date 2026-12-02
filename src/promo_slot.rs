@@ -1,6 +1,6 @@
 //! The one promo-window slot, shared by every window that advertises
-//! something: the Black Friday card, the Cloud copy invitation, the AI names
-//! cards, and the What's new window.
+//! something: the Cloud copy invitation, the AI names cards, and the What's new
+//! window.
 //!
 //! Those windows must never be on screen together. Each one claims the slot
 //! before it builds its window and holds the returned guard until it closes; a
@@ -20,8 +20,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// The day's Black Friday offer card.
-pub const KIND_BLACK_FRIDAY: &str = "black_friday";
 /// The "Copied. Want a link instead?" invitation after a copied capture.
 pub const KIND_CLOUD_INVITE: &str = "cloud_invite";
 /// Either AI names card: the trial ran out, or the feature is worth a try.
@@ -268,7 +266,7 @@ mod tests {
     #[test]
     fn a_claim_holds_the_slot_and_its_release_frees_it() {
         let dir = scratch_dir("claim");
-        let guard = try_claim_in(&dir, KIND_BLACK_FRIDAY).unwrap();
+        let guard = try_claim_in(&dir, KIND_CLOUD_INVITE).unwrap();
         assert!(!is_free_in(&dir));
         assert!(try_claim_in(&dir, KIND_AI_NAMES).is_none());
         drop(guard);
@@ -306,14 +304,14 @@ mod tests {
         let dir = scratch_dir("live");
         write_lock(&dir, process::id(), now_secs());
         assert!(!is_free_in(&dir));
-        assert!(try_claim_in(&dir, KIND_BLACK_FRIDAY).is_none());
+        assert!(try_claim_in(&dir, KIND_WHATS_NEW).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_guard_leaves_a_lock_that_belongs_to_another_process() {
         let dir = scratch_dir("other");
-        let guard = try_claim_in(&dir, KIND_BLACK_FRIDAY).unwrap();
+        let guard = try_claim_in(&dir, KIND_CLOUD_INVITE).unwrap();
         // Pretend another window took the slot over while this one was open.
         write_lock(&dir, process::id().wrapping_add(1), now_secs());
         drop(guard);

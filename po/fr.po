@@ -3182,8 +3182,8 @@ msgstr "Licence enregistrée. Cette version n’est pas couverte par les mises �
 msgid "I have a license"
 msgstr "J’ai une licence"
 
-msgid "$39 once"
-msgstr "39 $ en une fois"
+msgid "$12 once"
+msgstr "12 $ en une fois"
 
 msgid "12 months of updates"
 msgstr "12 mois de mises à jour"
@@ -3287,8 +3287,8 @@ msgstr "Inclinez, faites pivoter et positionnez une image fixe dans son arrière
 msgid "Unlock ApexShot Studio"
 msgstr "Déverrouiller ApexShot Studio"
 
-msgid "Upgrade to Studio — $39 once"
-msgstr "Passer à Studio — 39 $ en paiement unique"
+msgid "Upgrade to Studio — $12 once"
+msgstr "Passer à Studio — 12 $ en paiement unique"
 
 msgid "Your license includes updates through an earlier release. Versions it covers keep working offline."
 msgstr "Votre licence inclut les mises à jour jusqu’à une version antérieure. Les versions qu’elle couvre continuent de fonctionner hors ligne."
@@ -3495,8 +3495,8 @@ msgstr "Indisponible sur ce système"
 msgid "This license belongs to another device"
 msgstr "Cette licence appartient à un autre appareil"
 
-msgid "Upgrade to Studio — $39 with 12 months of updates"
-msgstr "Passer à Studio — 39 $ avec 12 mois de mises à jour"
+msgid "Upgrade to Studio — $12 with 12 months of updates"
+msgstr "Passer à Studio — 12 $ avec 12 mois de mises à jour"
 
 msgid "Shadow softness"
 msgstr "Douceur de l’ombre"
@@ -5787,8 +5787,8 @@ msgstr "Vos noms IA gratuits sont épuisés"
 msgid "New screenshots are named from the window title again. Here is what AI names did for yours:"
 msgstr "Les nouvelles captures sont de nouveau nommées d'après le titre de la fenêtre. Voici ce que les noms IA ont fait pour les vôtres :"
 
-msgid "$39 once · also includes Motion export, Upscale, and Studio styles"
-msgstr "39 $ une fois · inclut aussi l'export Motion, l'Upscale et les styles Studio"
+msgid "$12 once · also includes Motion export, Upscale, and Studio styles"
+msgstr "12 $ une fois · inclut aussi l'export Motion, l'Upscale et les styles Studio"
 
 msgid "Want clearer screenshot names?"
 msgstr "Envie de noms de captures plus clairs ?"
@@ -5814,8 +5814,8 @@ msgstr "C’était l’essai gratuit. Les nouvelles captures reprennent le titre
 msgid "Keep AI names"
 msgstr "Garder les noms IA"
 
-msgid "$39 once. Studio also includes Motion export, Upscale, and Studio styles."
-msgstr "39 $ une seule fois. Studio comprend aussi l’export Motion, l’agrandissement et les styles Studio."
+msgid "$12 once. Studio also includes Motion export, Upscale, and Studio styles."
+msgstr "12 $ une seule fois. Studio comprend aussi l’export Motion, l’agrandissement et les styles Studio."
 
 msgid "Your free AI names are used. Upgrade to Studio to keep them."
 msgstr "Vos noms IA gratuits sont épuisés. Passez à Studio pour les garder."
@@ -5867,12 +5867,6 @@ msgstr "Noms par IA (Bêta)"
 
 msgid "A small model on your computer writes clearer names. Nothing is uploaded."
 msgstr "Un petit modèle sur votre ordinateur rédige des noms plus clairs. Rien n’est envoyé."
-
-msgid "Black Friday: Studio is 50% off"
-msgstr "Black Friday : Studio à -50 %"
-
-msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
-msgstr "19,50 $ au lieu de 39 $, jusqu’au 30 novembre. Export Motion, agrandissement, styles Studio et noms par IA."
 
 msgid "Redact"
 msgstr "Masquer"

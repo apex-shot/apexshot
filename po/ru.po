@@ -3168,8 +3168,8 @@ msgstr "Лицензия сохранена. Эта сборка не входи
 msgid "I have a license"
 msgstr "У меня есть лицензия"
 
-msgid "$39 once"
-msgstr "39 $ единоразово"
+msgid "$12 once"
+msgstr "12 $ единоразово"
 
 msgid "12 months of updates"
 msgstr "12 месяцев обновлений"
@@ -3273,8 +3273,8 @@ msgstr "Наклоняйте, поворачивайте и размещайте
 msgid "Unlock ApexShot Studio"
 msgstr "Разблокировать ApexShot Studio"
 
-msgid "Upgrade to Studio — $39 once"
-msgstr "Перейти на Studio — 39 $ единовременно"
+msgid "Upgrade to Studio — $12 once"
+msgstr "Перейти на Studio — 12 $ единовременно"
 
 msgid "Your license includes updates through an earlier release. Versions it covers keep working offline."
 msgstr "Ваша лицензия включает обновления до более ранней версии. Охваченные ею версии продолжают работать офлайн."
@@ -3477,8 +3477,8 @@ msgstr "Недоступно в этой системе"
 msgid "This license belongs to another device"
 msgstr "Эта лицензия принадлежит другому устройству"
 
-msgid "Upgrade to Studio — $39 with 12 months of updates"
-msgstr "Перейти на Studio — 39 $ с обновлениями на 12 месяцев"
+msgid "Upgrade to Studio — $12 with 12 months of updates"
+msgstr "Перейти на Studio — 12 $ с обновлениями на 12 месяцев"
 
 msgid "Shadow softness"
 msgstr "Мягкость тени"
@@ -5756,8 +5756,8 @@ msgstr "Бесплатные имена с ИИ закончились"
 msgid "New screenshots are named from the window title again. Here is what AI names did for yours:"
 msgstr "Новые снимки снова называются по заголовку окна. Вот что имена с ИИ сделали для ваших:"
 
-msgid "$39 once · also includes Motion export, Upscale, and Studio styles"
-msgstr "39 $ один раз · также включает экспорт Motion, Upscale и стили Studio"
+msgid "$12 once · also includes Motion export, Upscale, and Studio styles"
+msgstr "12 $ один раз · также включает экспорт Motion, Upscale и стили Studio"
 
 msgid "Want clearer screenshot names?"
 msgstr "Хотите более понятные имена снимков?"
@@ -5783,8 +5783,8 @@ msgstr "Пробный период закончился. Новые скрин�
 msgid "Keep AI names"
 msgstr "Оставить имена от ИИ"
 
-msgid "$39 once. Studio also includes Motion export, Upscale, and Studio styles."
-msgstr "39 $ один раз. В Studio также есть экспорт Motion, увеличение и стили Studio."
+msgid "$12 once. Studio also includes Motion export, Upscale, and Studio styles."
+msgstr "12 $ один раз. В Studio также есть экспорт Motion, увеличение и стили Studio."
 
 msgid "Your free AI names are used. Upgrade to Studio to keep them."
 msgstr "Бесплатные имена от ИИ закончились. Перейдите на Studio, чтобы сохранить их."
@@ -5836,12 +5836,6 @@ msgstr "Имена от ИИ (бета)"
 
 msgid "A small model on your computer writes clearer names. Nothing is uploaded."
 msgstr "Небольшая модель на вашем компьютере пишет более понятные имена. Ничего не загружается."
-
-msgid "Black Friday: Studio is 50% off"
-msgstr "Чёрная пятница: Studio со скидкой 50%"
-
-msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
-msgstr "19,50 $ вместо 39 $, до 30 ноября. Экспорт Motion, увеличение, стили Studio и имена от ИИ."
 
 msgid "Redact"
 msgstr "Скрытие"

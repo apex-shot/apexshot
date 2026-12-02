@@ -60,18 +60,7 @@ fn main() {
     if outcome.ai_named && !apexshot_settings::studio_entitlement::studio_unlocked() {
         apexshot_settings::ai_names::consume_trial();
     }
-    let ai_card_shown = show_ai_names_card(&outcome, &config, &index_path);
-    // The AI names card is the more useful one after a capture; the Black
-    // Friday card only takes the shared promo slot when no AI card showed and
-    // nothing else (the Cloud invitation) is already up. The card records the
-    // day itself once it opens, so losing the slot costs nothing. Both are
-    // their own windows, so neither delays the path.
-    if !ai_card_shown
-        && apexshot_settings::black_friday_card_due()
-        && apexshot_settings::promo_slot::is_free()
-    {
-        spawn_black_friday_card();
-    }
+    show_ai_names_card(&outcome, &config, &index_path);
     println!("{}", display_path(&outcome.path));
 }
 
@@ -143,27 +132,6 @@ fn spawn_card(kind: apexshot_settings::ai_names::CardKind) {
     let settings = exe.with_file_name("apexshot-settings.exe");
     let mut command = Command::new(settings);
     command.args(["--ai-names-card", kind.arg()]);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let _ = command.spawn();
-}
-
-/// Start the Black Friday card in the Settings process; a failure leaves the
-/// path untouched.
-fn spawn_black_friday_card() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let settings = exe.with_file_name("apexshot-settings.exe");
-    let mut command = Command::new(settings);
-    command.arg("--black-friday-card");
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

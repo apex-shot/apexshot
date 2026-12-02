@@ -3182,8 +3182,8 @@ msgstr "Lizenz gespeichert. Dieser Build ist nicht von den enthaltenen Updates a
 msgid "I have a license"
 msgstr "Ich habe eine Lizenz"
 
-msgid "$39 once"
-msgstr "Einmalig 39 $"
+msgid "$12 once"
+msgstr "Einmalig 12 $"
 
 msgid "12 months of updates"
 msgstr "12 Monate Updates"
@@ -3287,8 +3287,8 @@ msgstr "Neige, drehe und positioniere ein Standbild innerhalb seines Hintergrund
 msgid "Unlock ApexShot Studio"
 msgstr "ApexShot Studio freischalten"
 
-msgid "Upgrade to Studio — $39 once"
-msgstr "Auf Studio upgraden — einmalig 39 $"
+msgid "Upgrade to Studio — $12 once"
+msgstr "Auf Studio upgraden — einmalig 12 $"
 
 msgid "Your license includes updates through an earlier release. Versions it covers keep working offline."
 msgstr "Deine Lizenz enthält Updates bis zu einer früheren Version. Versionen, die sie abdeckt, funktionieren weiterhin offline."
@@ -3493,8 +3493,8 @@ msgstr "Auf diesem System nicht verfügbar"
 msgid "This license belongs to another device"
 msgstr "Diese Lizenz gehört zu einem anderen Gerät"
 
-msgid "Upgrade to Studio — $39 with 12 months of updates"
-msgstr "Auf Studio upgraden — 39 $ inklusive 12 Monaten Updates"
+msgid "Upgrade to Studio — $12 with 12 months of updates"
+msgstr "Auf Studio upgraden — 12 $ inklusive 12 Monaten Updates"
 
 msgid "Shadow softness"
 msgstr "Schattenweichheit"
@@ -5776,8 +5776,8 @@ msgstr "Deine kostenlosen KI-Namen sind aufgebraucht"
 msgid "New screenshots are named from the window title again. Here is what AI names did for yours:"
 msgstr "Neue Screenshots werden wieder nach dem Fenstertitel benannt. Das haben KI-Namen für deine Screenshots getan:"
 
-msgid "$39 once · also includes Motion export, Upscale, and Studio styles"
-msgstr "39 $ einmalig · inklusive Motion-Export, Upscale und Studio-Stilen"
+msgid "$12 once · also includes Motion export, Upscale, and Studio styles"
+msgstr "12 $ einmalig · inklusive Motion-Export, Upscale und Studio-Stilen"
 
 msgid "Want clearer screenshot names?"
 msgstr "Klarere Screenshot-Namen?"
@@ -5803,8 +5803,8 @@ msgstr "Das war die kostenlose Testphase. Neue Screenshots werden wieder nach de
 msgid "Keep AI names"
 msgstr "KI-Namen behalten"
 
-msgid "$39 once. Studio also includes Motion export, Upscale, and Studio styles."
-msgstr "Einmalig 39 $. Studio enthält außerdem Motion-Export, Hochskalieren und Studio-Stile."
+msgid "$12 once. Studio also includes Motion export, Upscale, and Studio styles."
+msgstr "Einmalig 12 $. Studio enthält außerdem Motion-Export, Hochskalieren und Studio-Stile."
 
 msgid "Your free AI names are used. Upgrade to Studio to keep them."
 msgstr "Deine kostenlosen KI-Namen sind aufgebraucht. Mit Studio behältst du sie."
@@ -5856,12 +5856,6 @@ msgstr "KI-Namen (Beta)"
 
 msgid "A small model on your computer writes clearer names. Nothing is uploaded."
 msgstr "Ein kleines Modell auf deinem Computer schreibt klarere Namen. Es wird nichts hochgeladen."
-
-msgid "Black Friday: Studio is 50% off"
-msgstr "Black Friday: Studio 50 % günstiger"
-
-msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
-msgstr "19,50 $ statt 39 $, bis zum 30. November. Motion-Export, Hochskalieren, Studio-Stile und KI-Namen."
 
 msgid "Redact"
 msgstr "Zensieren"

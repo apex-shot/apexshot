@@ -10,7 +10,7 @@ exports that do not use a new Studio capability. Free use stays local-first:
 no account, subscription, network connection, recording interruption, or
 watermark is required.
 
-The official desktop build offers optional **ApexShot Studio for US$39, including
+The official desktop build offers optional **ApexShot Studio for US$12, including
 12 months of updates**. It adds Motion video export and its animated titles/timing
 tools, offline neural upscaling for small captures, non-default static presentation
 transforms, and the genuinely new advanced zoom-camera controls. A build whose

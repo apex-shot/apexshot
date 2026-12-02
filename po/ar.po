@@ -3138,8 +3138,8 @@ msgstr "تم حفظ الترخيص. هذا الإصدار غير مشمول با
 msgid "I have a license"
 msgstr "لدي ترخيص"
 
-msgid "$39 once"
-msgstr "39 دولارًا لمرة واحدة"
+msgid "$12 once"
+msgstr "12 دولارًا لمرة واحدة"
 
 msgid "12 months of updates"
 msgstr "تحديثات لمدة 12 شهرًا"
@@ -3243,8 +3243,8 @@ msgstr "أمِل لقطة ثابتة وأدرها وضعها داخل خلفيت
 msgid "Unlock ApexShot Studio"
 msgstr "افتح ApexShot Studio"
 
-msgid "Upgrade to Studio — $39 once"
-msgstr "الترقية إلى Studio — 39 دولارًا لمرة واحدة"
+msgid "Upgrade to Studio — $12 once"
+msgstr "الترقية إلى Studio — 12 دولارًا لمرة واحدة"
 
 msgid "Your license includes updates through an earlier release. Versions it covers keep working offline."
 msgstr "يتضمن ترخيصك تحديثات حتى إصدار أسبق. الإصدارات التي يغطيها تستمر في العمل دون اتصال."
@@ -3440,8 +3440,8 @@ msgstr "غير متاح على هذا النظام"
 msgid "This license belongs to another device"
 msgstr "هذا الترخيص يخص جهازًا آخر"
 
-msgid "Upgrade to Studio — $39 with 12 months of updates"
-msgstr "الترقية إلى Studio — 39 دولارًا مع 12 شهرًا من التحديثات"
+msgid "Upgrade to Studio — $12 with 12 months of updates"
+msgstr "الترقية إلى Studio — 12 دولارًا مع 12 شهرًا من التحديثات"
 
 msgid "Shadow softness"
 msgstr "نعومة الظل"
@@ -5696,8 +5696,8 @@ msgstr "نفدت أسماء الذكاء الاصطناعي المجانية"
 msgid "New screenshots are named from the window title again. Here is what AI names did for yours:"
 msgstr "تُسمّى اللقطات الجديدة بعنوان النافذة مرة أخرى. هذا ما فعله الذكاء الاصطناعي بأسمائها:"
 
-msgid "$39 once · also includes Motion export, Upscale, and Studio styles"
-msgstr "39 دولارًا مرة واحدة · يشمل أيضًا تصدير Motion ورفع الدقة وأنماط Studio"
+msgid "$12 once · also includes Motion export, Upscale, and Studio styles"
+msgstr "12 دولارًا مرة واحدة · يشمل أيضًا تصدير Motion ورفع الدقة وأنماط Studio"
 
 msgid "Want clearer screenshot names?"
 msgstr "هل تريد أسماء لقطات أوضح؟"
@@ -5723,8 +5723,8 @@ msgstr "كانت هذه الفترة التجريبية المجانية. ستع
 msgid "Keep AI names"
 msgstr "الاحتفاظ بأسماء الذكاء الاصطناعي"
 
-msgid "$39 once. Studio also includes Motion export, Upscale, and Studio styles."
-msgstr "39 دولارًا مرة واحدة. يتضمن Studio أيضًا تصدير Motion والتكبير وأنماط Studio."
+msgid "$12 once. Studio also includes Motion export, Upscale, and Studio styles."
+msgstr "12 دولارًا مرة واحدة. يتضمن Studio أيضًا تصدير Motion والتكبير وأنماط Studio."
 
 msgid "Your free AI names are used. Upgrade to Studio to keep them."
 msgstr "استُخدمت أسماء الذكاء الاصطناعي المجانية. قم بالترقية إلى Studio للاحتفاظ بها."
@@ -5776,12 +5776,6 @@ msgstr "أسماء بالذكاء الاصطناعي (تجريبي)"
 
 msgid "A small model on your computer writes clearer names. Nothing is uploaded."
 msgstr "نموذج صغير على حاسوبك يكتب أسماء أوضح. لا يُرفع أي شيء."
-
-msgid "Black Friday: Studio is 50% off"
-msgstr "الجمعة السوداء: خصم 50% على Studio"
-
-msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
-msgstr "19.50 دولارًا بدلًا من 39 دولارًا، حتى 30 نوفمبر. تصدير Motion والتكبير وأنماط Studio وأسماء الذكاء الاصطناعي."
 
 msgid "Redact"
 msgstr "إخفاء"

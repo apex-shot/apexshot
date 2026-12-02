@@ -3125,8 +3125,8 @@ msgstr "ライセンスを保存しました。このビルドは含まれるア
 msgid "I have a license"
 msgstr "ライセンスを持っています"
 
-msgid "$39 once"
-msgstr "買い切り $39"
+msgid "$12 once"
+msgstr "買い切り $12"
 
 msgid "12 months of updates"
 msgstr "12か月分のアップデート"
@@ -3230,8 +3230,8 @@ msgstr "静止画を背景の中で傾け、回転し、配置できます。"
 msgid "Unlock ApexShot Studio"
 msgstr "ApexShot Studioをアンロック"
 
-msgid "Upgrade to Studio — $39 once"
-msgstr "Studio にアップグレード — 39ドル（買い切り）"
+msgid "Upgrade to Studio — $12 once"
+msgstr "Studio にアップグレード — 12ドル（買い切り）"
 
 msgid "Your license includes updates through an earlier release. Versions it covers keep working offline."
 msgstr "ライセンスには以前のリリースまでのアップデートが含まれています。対象のバージョンはオフラインで使い続けられます。"
@@ -3420,8 +3420,8 @@ msgstr "このシステムでは利用できません"
 msgid "This license belongs to another device"
 msgstr "このライセンスは別のデバイスのものです"
 
-msgid "Upgrade to Studio — $39 with 12 months of updates"
-msgstr "Studio にアップグレード — 39 ドル（12 か月のアップデート付き）"
+msgid "Upgrade to Studio — $12 with 12 months of updates"
+msgstr "Studio にアップグレード — 12 ドル（12 か月のアップデート付き）"
 
 msgid "Shadow softness"
 msgstr "影のやわらかさ"
@@ -5671,8 +5671,8 @@ msgstr "無料の AI ネームを使い切りました"
 msgid "New screenshots are named from the window title again. Here is what AI names did for yours:"
 msgstr "新しいスクリーンショットは再びウィンドウタイトルから名前が付きます。AI ネームがあなたのスクリーンショットに付けた名前はこちらです:"
 
-msgid "$39 once · also includes Motion export, Upscale, and Studio styles"
-msgstr "39 ドルの買い切り · Motion 書き出し、アップスケール、Studio スタイルも含まれます"
+msgid "$12 once · also includes Motion export, Upscale, and Studio styles"
+msgstr "12 ドルの買い切り · Motion 書き出し、アップスケール、Studio スタイルも含まれます"
 
 msgid "Want clearer screenshot names?"
 msgstr "スクリーンショットの名前をもっと分かりやすくしますか？"
@@ -5698,8 +5698,8 @@ msgstr "無料トライアルはここまでです。新しいスクリーンシ
 msgid "Keep AI names"
 msgstr "AIによる名前を使い続ける"
 
-msgid "$39 once. Studio also includes Motion export, Upscale, and Studio styles."
-msgstr "一回払い39ドル。Studioには、Motion書き出し、アップスケール、Studioスタイルも含まれます。"
+msgid "$12 once. Studio also includes Motion export, Upscale, and Studio styles."
+msgstr "一回払い12ドル。Studioには、Motion書き出し、アップスケール、Studioスタイルも含まれます。"
 
 msgid "Your free AI names are used. Upgrade to Studio to keep them."
 msgstr "無料のAI命名を使い切りました。引き続き使うにはStudioにアップグレードしてください。"
@@ -5751,12 +5751,6 @@ msgstr "AIによる名前（ベータ）"
 
 msgid "A small model on your computer writes clearer names. Nothing is uploaded."
 msgstr "PC上の小さなモデルが、よりわかりやすい名前を付けます。何もアップロードされません。"
-
-msgid "Black Friday: Studio is 50% off"
-msgstr "ブラックフライデー：Studioが50%オフ"
-
-msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
-msgstr "11月30日まで、39ドルが19.50ドル。Motion書き出し、アップスケール、Studioスタイル、AIによる名前。"
 
 msgid "Redact"
 msgstr "秘匿"
