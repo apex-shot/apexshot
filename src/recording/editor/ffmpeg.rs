@@ -4746,7 +4746,9 @@ mod tests {
 
         let bright =
             |pixel: (u8, u8, u8)| u16::from(pixel.0) + u16::from(pixel.1) + u16::from(pixel.2);
-        for time in [0.0, 0.75] {
+        // The mask holds for one frame past its end on purpose, so output 0.75
+        // stays covered and the frame after it is the first clear one.
+        for time in [0.0, 0.875] {
             let pixel = pixel_at(&output_path, time, 16, 16);
             assert!(
                 bright(pixel) > 3 * 180,

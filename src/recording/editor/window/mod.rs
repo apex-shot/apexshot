@@ -1307,7 +1307,7 @@ mod tests {
             &production[start..start + 1 + end]
         };
         let replace = loader
-            .find("*state.lock().unwrap() = next;")
+            .find("*guard = next;")
             .expect("the loader must replace the edit state");
         let refresh = loader
             .find("ping();")
