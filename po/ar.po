@@ -5782,3 +5782,133 @@ msgstr "الجمعة السوداء: خصم 50% على Studio"
 
 msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
 msgstr "19.50 دولارًا بدلًا من 39 دولارًا، حتى 30 نوفمبر. تصدير Motion والتكبير وأنماط Studio وأسماء الذكاء الاصطناعي."
+
+msgid "Redact"
+msgstr "إخفاء"
+
+msgid "Scans run on this device. Review the video before sharing."
+msgstr "يتم الفحص على هذا الجهاز. راجع الفيديو قبل المشاركة."
+
+msgid "Redaction masks"
+msgstr "أقنعة الإخفاء"
+
+msgid "Redaction strength"
+msgstr "قوة الإخفاء"
+
+msgid "Start at playhead"
+msgstr "البدء عند رأس التشغيل"
+
+msgid "End at playhead"
+msgstr "الانتهاء عند رأس التشغيل"
+
+msgid "All"
+msgstr "الكل"
+
+msgid "Faces"
+msgstr "الوجوه"
+
+msgid "Drawn"
+msgstr "مرسوم"
+
+msgid "Draw a mask"
+msgstr "رسم قناع"
+
+msgid "Scan for faces"
+msgstr "فحص الوجوه"
+
+msgid "Scan for faces and private text"
+msgstr "فحص الوجوه والنص الخاص"
+
+msgid "Scan for private text"
+msgstr "فحص النص الخاص"
+
+msgid "Scanning"
+msgstr "الفحص"
+
+msgid "Scanning…"
+msgstr "جارٍ الفحص…"
+
+msgid "Scanning {percent}%"
+msgstr "جارٍ الفحص {percent}%"
+
+msgid "Scanning for faces…"
+msgstr "جارٍ فحص الوجوه…"
+
+msgid "Scanning for private text…"
+msgstr "جارٍ فحص النص الخاص…"
+
+msgid "Scanning for faces and private text…"
+msgstr "جارٍ فحص الوجوه والنص الخاص…"
+
+msgid "Cancel scan"
+msgstr "إلغاء الفحص"
+
+msgid "Scan cancelled."
+msgstr "تم إلغاء الفحص."
+
+msgid "Nothing private found. Draw a mask for anything the scan missed."
+msgstr "لم يُعثر على محتوى خاص. ارسم قناعًا لأي شيء فات الفحص."
+
+msgid "Review the detected masks before exporting."
+msgstr "راجع الأقنعة المكتشفة قبل التصدير."
+
+msgid "Scan failed. Try again."
+msgstr "فشل الفحص. حاول مجددًا."
+
+msgid "Scan did not finish"
+msgstr "لم يكتمل الفحص"
+
+msgid "No masks yet. Scan for private content or draw a mask."
+msgstr "لا توجد أقنعة بعد. افحص المحتوى الخاص أو ارسم قناعًا."
+
+msgid "Undo mask change"
+msgstr "تراجع عن تغيير القناع"
+
+msgid "Show all"
+msgstr "عرض الكل"
+
+msgid "Group"
+msgstr "المجموعة"
+
+msgid "Face {number}"
+msgstr "الوجه {number}"
+
+msgid "Text {number}"
+msgstr "النص {number}"
+
+msgid "Mask {number}"
+msgstr "القناع {number}"
+
+msgid "Remove mask"
+msgstr "إزالة القناع"
+
+msgid "Drag over the area you want to cover. Esc cancels."
+msgstr "اسحب فوق المنطقة التي تريد تغطيتها. يلغي Esc العملية."
+
+msgid "Solid"
+msgstr "لون صلب"
+
+msgid "face"
+msgstr "وجه"
+
+msgid "faces"
+msgstr "وجوه"
+
+msgid "mask"
+msgstr "قناع"
+
+msgid "masks"
+msgstr "أقنعة"
+
+msgid "text"
+msgstr "نص"
+
+msgid "texts"
+msgstr "نصوص"
+
+msgid "1 {kind}"
+msgstr "1 {kind}"
+
+msgid "{count} {kind}"
+msgstr "{count} {kind}"
+

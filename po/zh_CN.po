@@ -5749,3 +5749,133 @@ msgstr "黑色星期五：Studio 5 折"
 
 msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
 msgstr "11 月 30 日前，19.50 美元，原价 39 美元。包含 Motion 导出、放大、Studio 样式和 AI 命名。"
+
+msgid "Redact"
+msgstr "遮挡"
+
+msgid "Scans run on this device. Review the video before sharing."
+msgstr "扫描在此设备上进行。分享前请检查视频。"
+
+msgid "Redaction masks"
+msgstr "遮挡蒙版"
+
+msgid "Redaction strength"
+msgstr "遮挡强度"
+
+msgid "Start at playhead"
+msgstr "从播放头开始"
+
+msgid "End at playhead"
+msgstr "在播放头结束"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Faces"
+msgstr "人脸"
+
+msgid "Drawn"
+msgstr "手绘"
+
+msgid "Draw a mask"
+msgstr "绘制蒙版"
+
+msgid "Scan for faces"
+msgstr "扫描人脸"
+
+msgid "Scan for faces and private text"
+msgstr "扫描人脸和隐私文本"
+
+msgid "Scan for private text"
+msgstr "扫描隐私文本"
+
+msgid "Scanning"
+msgstr "扫描"
+
+msgid "Scanning…"
+msgstr "正在扫描…"
+
+msgid "Scanning {percent}%"
+msgstr "正在扫描 {percent}%"
+
+msgid "Scanning for faces…"
+msgstr "正在扫描人脸…"
+
+msgid "Scanning for private text…"
+msgstr "正在扫描隐私文本…"
+
+msgid "Scanning for faces and private text…"
+msgstr "正在扫描人脸和隐私文本…"
+
+msgid "Cancel scan"
+msgstr "取消扫描"
+
+msgid "Scan cancelled."
+msgstr "扫描已取消。"
+
+msgid "Nothing private found. Draw a mask for anything the scan missed."
+msgstr "未发现隐私内容。如扫描有遗漏，可手动绘制蒙版。"
+
+msgid "Review the detected masks before exporting."
+msgstr "导出前请检查检测到的蒙版。"
+
+msgid "Scan failed. Try again."
+msgstr "扫描失败。请重试。"
+
+msgid "Scan did not finish"
+msgstr "扫描未完成"
+
+msgid "No masks yet. Scan for private content or draw a mask."
+msgstr "还没有蒙版。扫描隐私内容或绘制蒙版。"
+
+msgid "Undo mask change"
+msgstr "撤销蒙版更改"
+
+msgid "Show all"
+msgstr "显示全部"
+
+msgid "Group"
+msgstr "分组"
+
+msgid "Face {number}"
+msgstr "人脸 {number}"
+
+msgid "Text {number}"
+msgstr "文本 {number}"
+
+msgid "Mask {number}"
+msgstr "蒙版 {number}"
+
+msgid "Remove mask"
+msgstr "移除蒙版"
+
+msgid "Drag over the area you want to cover. Esc cancels."
+msgstr "在要遮挡的区域上拖动。按 Esc 取消。"
+
+msgid "Solid"
+msgstr "实心"
+
+msgid "face"
+msgstr "人脸"
+
+msgid "faces"
+msgstr "人脸"
+
+msgid "mask"
+msgstr "蒙版"
+
+msgid "masks"
+msgstr "蒙版"
+
+msgid "text"
+msgstr "文本"
+
+msgid "texts"
+msgstr "文本"
+
+msgid "1 {kind}"
+msgstr "1 个{kind}"
+
+msgid "{count} {kind}"
+msgstr "{count} 个{kind}"
+

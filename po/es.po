@@ -5860,3 +5860,133 @@ msgstr "Black Friday: Studio con 50 % de descuento"
 
 msgid "$19.50 instead of $39, until November 30. Motion export, Upscale, Studio styles, and AI names."
 msgstr "19,50 $ en vez de 39 $, hasta el 30 de noviembre. Exportación Motion, escalado, estilos de Studio y nombres con IA."
+
+msgid "Redact"
+msgstr "Censurar"
+
+msgid "Scans run on this device. Review the video before sharing."
+msgstr "El escaneo se ejecuta en este dispositivo. Revisa el vídeo antes de compartirlo."
+
+msgid "Redaction masks"
+msgstr "Máscaras de censura"
+
+msgid "Redaction strength"
+msgstr "Intensidad de la censura"
+
+msgid "Start at playhead"
+msgstr "Iniciar en el cabezal"
+
+msgid "End at playhead"
+msgstr "Terminar en el cabezal"
+
+msgid "All"
+msgstr "Todo"
+
+msgid "Faces"
+msgstr "Rostros"
+
+msgid "Drawn"
+msgstr "Dibujadas"
+
+msgid "Draw a mask"
+msgstr "Dibujar máscara"
+
+msgid "Scan for faces"
+msgstr "Escanear rostros"
+
+msgid "Scan for faces and private text"
+msgstr "Escanear rostros y texto privado"
+
+msgid "Scan for private text"
+msgstr "Escanear texto privado"
+
+msgid "Scanning"
+msgstr "Escaneo"
+
+msgid "Scanning…"
+msgstr "Escaneando…"
+
+msgid "Scanning {percent}%"
+msgstr "Escaneando {percent} %"
+
+msgid "Scanning for faces…"
+msgstr "Escaneando rostros…"
+
+msgid "Scanning for private text…"
+msgstr "Escaneando texto privado…"
+
+msgid "Scanning for faces and private text…"
+msgstr "Escaneando rostros y texto privado…"
+
+msgid "Cancel scan"
+msgstr "Cancelar escaneo"
+
+msgid "Scan cancelled."
+msgstr "Escaneo cancelado."
+
+msgid "Nothing private found. Draw a mask for anything the scan missed."
+msgstr "No se encontró nada privado. Dibuja una máscara para lo que el escaneo no detectó."
+
+msgid "Review the detected masks before exporting."
+msgstr "Revisa las máscaras detectadas antes de exportar."
+
+msgid "Scan failed. Try again."
+msgstr "El escaneo falló. Inténtalo de nuevo."
+
+msgid "Scan did not finish"
+msgstr "El escaneo no terminó"
+
+msgid "No masks yet. Scan for private content or draw a mask."
+msgstr "Aún no hay máscaras. Escanea contenido privado o dibuja una máscara."
+
+msgid "Undo mask change"
+msgstr "Deshacer cambio de máscara"
+
+msgid "Show all"
+msgstr "Mostrar todo"
+
+msgid "Group"
+msgstr "Grupo"
+
+msgid "Face {number}"
+msgstr "Rostro {number}"
+
+msgid "Text {number}"
+msgstr "Texto {number}"
+
+msgid "Mask {number}"
+msgstr "Máscara {number}"
+
+msgid "Remove mask"
+msgstr "Eliminar máscara"
+
+msgid "Drag over the area you want to cover. Esc cancels."
+msgstr "Arrastra sobre la zona que quieras cubrir. Esc cancela."
+
+msgid "Solid"
+msgstr "Sólido"
+
+msgid "face"
+msgstr "rostro"
+
+msgid "faces"
+msgstr "rostros"
+
+msgid "mask"
+msgstr "máscara"
+
+msgid "masks"
+msgstr "máscaras"
+
+msgid "text"
+msgstr "texto"
+
+msgid "texts"
+msgstr "textos"
+
+msgid "1 {kind}"
+msgstr "1 {kind}"
+
+msgid "{count} {kind}"
+msgstr "{count} {kind}"
+
