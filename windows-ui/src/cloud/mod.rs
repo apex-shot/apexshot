@@ -41,6 +41,8 @@ pub mod upgrade;
 #[rustfmt::skip]
 pub mod upload;
 
+pub mod upload_text;
+
 #[path = "../../../src/cloud/usage.rs"]
 #[rustfmt::skip]
 pub mod usage;

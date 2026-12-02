@@ -162,6 +162,14 @@ fn upload_file_with_token(
 
     let content_type = guess_content_type(&filename);
 
+    // Reading the text runs beside the network upload, so it is usually ready
+    // by the time Cloud confirms the file.
+    let text_thread = if content_type.starts_with("image/") {
+        super::upload_text::start(&file_bytes, &config.adv_ocr_language)
+    } else {
+        None
+    };
+
     let create_body = serde_json::json!({
         "upload_protocol_version": 2,
         "filename": filename,
@@ -216,9 +224,48 @@ fn upload_file_with_token(
         },
     }
 
+    // The upload is confirmed, so Cloud can index the screenshot's text. A
+    // failed upload returns above and only drops the handle.
+    send_uploaded_text(&backend_url, token, &session.id, text_thread);
+
     Ok(UploadResult {
         share_url: normalize_share_url(&session.share_url, &backend_url)?,
     })
+}
+
+/// Join the reader thread and send its text to Cloud.
+fn send_uploaded_text(
+    backend_url: &str,
+    token: &str,
+    upload_id: &str,
+    thread: Option<std::thread::JoinHandle<Option<String>>>,
+) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let Ok(Some(text)) = thread.join() else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    send_upload_text(backend_url, token, upload_id, &text);
+}
+
+/// Send a screenshot's text to Cloud so its search can find the file.
+///
+/// Older services reject the field, so a failure is only noted and never
+/// reaches the upload result.
+fn send_upload_text(backend_url: &str, token: &str, upload_id: &str, text: &str) {
+    let body = serde_json::json!({ "ocr_text": text }).to_string();
+    let result = ureq::patch(&format!("{backend_url}/v1/uploads/{upload_id}"))
+        .timeout(std::time::Duration::from_secs(5))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Content-Type", "application/json")
+        .send_string(&body);
+    if let Err(error) = result {
+        eprintln!("[cloud] Cloud did not accept the screenshot text: {error}");
+    }
 }
 
 fn map_upload_http_error(error: ureq::Error) -> UploadError {

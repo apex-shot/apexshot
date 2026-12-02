@@ -7,5 +7,6 @@ pub mod listing;
 pub mod sign_in;
 pub mod upgrade;
 pub mod upload;
+pub(crate) mod upload_text;
 pub mod usage;
 pub mod xbackbone;
