@@ -70,6 +70,17 @@ const TEXT_SAMPLE_SECONDS: f64 = 0.1;
 const TEXT_MOVING_LEAD_SAMPLES: f64 = 2.0;
 /// A still period longer than this ends the scroll, so lead extension stops.
 const STILL_STOP_SECONDS: f64 = 0.3;
+/// How far the estimated page edge is pushed outward, past the classified
+/// boundary. The classification works on cells of the analysis grid, so a
+/// boundary can sit up to one cell inside the true edge; a quarter cell keeps the
+/// page from cutting into real content by more than a few source pixels.
+const PAGE_EDGE_MARGIN_X: f64 = 0.25 / ANALYSIS_WIDTH as f64;
+const PAGE_EDGE_MARGIN_Y: f64 = 0.25 / 160.0;
+/// Confident moving steps a stretch needs before its page can be estimated.
+const PAGE_MIN_EVIDENCE: usize = 3;
+/// Largest spread between the 5th and 95th percentile of one edge before the
+/// steps are considered to disagree and the page is left unclipped.
+const PAGE_MAX_SPREAD: f64 = 0.32;
 
 /// The measured transition into one frame.
 #[derive(Clone, Copy, Debug, Default)]
@@ -81,6 +92,12 @@ pub(crate) struct MotionStep {
     /// Bounding box of the content that actually scrolled, normalized,
     /// `None` when no row scrolled or the estimate was not confident.
     pub(crate) viewport: Option<RedactionRect>,
+    /// The whole page this step's scroll happened on, normalized: the
+    /// scrolling content plus the static page furniture beside it (sidebars,
+    /// scrollbars), with uniform bands below the page excluded. Used only to
+    /// estimate one steady page per stretch; the text pass keeps
+    /// [`ScrollMotion::viewport_at`].
+    pub(crate) page_view: Option<RedactionRect>,
     /// How much better the shifted match is than no shift, `0..=1`.
     pub(crate) confidence: f64,
     /// Whether the content changed too much to be explained as a scroll.
@@ -97,6 +114,9 @@ pub(crate) struct ScrollMotion {
     frame_step: f64,
     steps: Vec<MotionStep>,
     cumulative: Vec<(f64, f64)>,
+    /// One steady page rect per step, shared by every frame of the stretch
+    /// between cuts. `None` when the stretch has no reliable evidence.
+    pages: Vec<Option<RedactionRect>>,
 }
 
 impl ScrollMotion {
@@ -111,10 +131,12 @@ impl ScrollMotion {
             sum.1 += step.shift.1;
             cumulative.push(sum);
         }
+        let pages = pages_for_steps(&steps);
         Self {
             frame_step,
             steps,
             cumulative,
+            pages,
         }
     }
 
@@ -128,6 +150,20 @@ impl ScrollMotion {
     /// box can ride the measured scroll between detections.
     pub(crate) fn offset(&self, time: f64) -> (f64, f64) {
         self.offset_at(time)
+    }
+
+    /// The steady page rect of the stretch around `time`, or `None` when that
+    /// stretch has no reliable evidence of a page. Every frame of a stretch,
+    /// including pauses inside it and before the next cut, shares one rect, so
+    /// a face mask clipped to it keeps a constant size as the page scrolls.
+    pub(crate) fn page_at(&self, time: f64) -> Option<RedactionRect> {
+        if self.steps.is_empty() || !(self.frame_step > 0.0) {
+            return None;
+        }
+        let index = (time / self.frame_step)
+            .round()
+            .clamp(0.0, (self.pages.len() - 1) as f64) as usize;
+        self.pages.get(index).copied().flatten()
     }
 
     /// Whether the page is scrolling within `pad` seconds of `time`. The face
@@ -542,6 +578,7 @@ struct FrameEstimate {
     confidence: f64,
     region: Option<(u32, u32, u32, u32)>,
     viewport: Option<(u32, u32, u32, u32)>,
+    page_view: Option<(u32, u32, u32, u32)>,
     still: bool,
     cut: bool,
 }
@@ -674,6 +711,14 @@ pub(crate) fn analyze(path: &Path, duration: f64) -> anyhow::Result<ScrollMotion
                     right: f64::from(right) / f64::from(width),
                     bottom: f64::from(bottom) / f64::from(height),
                 }),
+            page_view: measured
+                .page_view
+                .map(|(left, top, right, bottom)| RedactionRect {
+                    left: f64::from(left) / f64::from(width),
+                    top: f64::from(top) / f64::from(height),
+                    right: f64::from(right) / f64::from(width),
+                    bottom: f64::from(bottom) / f64::from(height),
+                }),
             confidence: measured.confidence,
             cut,
             moving: is_scrolling,
@@ -692,6 +737,7 @@ pub(crate) fn analyze(path: &Path, duration: f64) -> anyhow::Result<ScrollMotion
         sum.1 += step.shift.1;
         cumulative.push(sum);
     }
+    let pages = pages_for_steps(&steps);
     eprintln!(
         "[apexshot-redact] motion pass: {} frames in {:.1}s (decode {:.1}s, estimate {:.1}s, \
          {moving} moving, {cuts} cuts, {width}x{height} gray)",
@@ -704,6 +750,7 @@ pub(crate) fn analyze(path: &Path, duration: f64) -> anyhow::Result<ScrollMotion
         frame_step,
         steps,
         cumulative,
+        pages,
     })
 }
 
@@ -741,6 +788,7 @@ fn estimate_translation(
             confidence: 1.0,
             region: None,
             viewport: None,
+            page_view: None,
             still: true,
             cut: false,
         };
@@ -768,6 +816,7 @@ fn estimate_translation(
             confidence: 1.0,
             region: None,
             viewport: None,
+            page_view: None,
             still: true,
             cut: false,
         };
@@ -819,10 +868,10 @@ fn estimate_translation(
     let still = best_dx == 0 && best_dy == 0;
     // Only a confident, non-cut scroll tells the page apart from the fixed UI
     // around it; anything weaker falls back to the changed-pixel box.
-    let viewport = if still || cut || confidence < MIN_PROPAGATION_CONFIDENCE {
-        None
+    let (viewport, page_view) = if still || cut || confidence < MIN_PROPAGATION_CONFIDENCE {
+        (None, None)
     } else {
-        classify_viewport(previous, current, width, height, best_dx, best_dy)
+        classify_viewports(previous, current, width, height, best_dx, best_dy)
     };
     FrameEstimate {
         dx: best_dx,
@@ -830,6 +879,7 @@ fn estimate_translation(
         confidence,
         region: Some(region),
         viewport,
+        page_view,
         still,
         cut,
     }
@@ -847,7 +897,8 @@ enum AxisClass {
     Ambiguous,
 }
 
-/// The area of `current` that carries content matching the shifted frame.
+/// The area of `current` that carries content matching the shifted frame,
+/// together with the whole page that content sits on.
 ///
 /// A row (or column) of the page has a large error against its own place in
 /// the previous frame and a small one against the place the measured shift
@@ -859,16 +910,16 @@ enum AxisClass {
 /// band of the page look textured. Vertical bounds come from the rows without
 /// a horizontal span costing nothing, and without a scrolling row there is no
 /// confident vertical scroll at all.
-fn classify_viewport(
+fn classify_viewports(
     previous: &[u8],
     current: &[u8],
     width: usize,
     height: usize,
     dx: i32,
     dy: i32,
-) -> Option<(u32, u32, u32, u32)> {
+) -> (Option<(u32, u32, u32, u32)>, Option<(u32, u32, u32, u32)>) {
     if width < 8 || height < 8 || (dx == 0 && dy == 0) {
-        return None;
+        return (None, None);
     }
     let mut column_texture = vec![0u32; width];
     let mut column_static = vec![0u32; width];
@@ -917,7 +968,7 @@ fn classify_viewport(
     // the rows from the first pass are already measured over that span.
     let (left, right) = axis_bounds(&columns).unwrap_or((0, width));
     if left >= right {
-        return None;
+        return (None, None);
     }
     if left > 0 || right < width {
         row_texture.fill(0);
@@ -953,9 +1004,12 @@ fn classify_viewport(
         &row_shifted,
         &row_shifted_count,
     );
-    let (top, bottom) = axis_bounds(&rows)?;
+    let (top, bottom) = match axis_bounds(&rows) {
+        Some(bounds) => bounds,
+        None => return (None, None),
+    };
     if top >= bottom {
-        return None;
+        return (None, None);
     }
     let width_fraction = (right - left) as f64 / width as f64;
     let height_fraction = (bottom - top) as f64 / height as f64;
@@ -963,9 +1017,155 @@ fn classify_viewport(
         || height_fraction < CLASSIFY_MIN_PAGE
         || width_fraction * height_fraction < CLASSIFY_MIN_PAGE_AREA
     {
+        return (None, None);
+    }
+    let page = page_bounds(&columns, &rows, left, right, top, width, height);
+    (
+        Some((left as u32, top as u32, right as u32, bottom as u32)),
+        page,
+    )
+}
+
+/// The whole page the scrolling rows belong to, in analysis cells.
+///
+/// Horizontally the page includes the fixed furniture directly beside the
+/// scrolling content (a sidebar on the left, a scrollbar on the right), so the
+/// page is not cut off at the content edge. Vertically it stops at the last
+/// row that actually scrolled: the uniform bands below the page are
+/// ambiguous, and keeping them was what let a mask spill down into a dock.
+fn page_bounds(
+    columns: &[AxisClass],
+    rows: &[AxisClass],
+    left: usize,
+    right: usize,
+    top: usize,
+    width: usize,
+    height: usize,
+) -> Option<(u32, u32, u32, u32)> {
+    let mut page_left = left;
+    while page_left > 0 && columns[page_left - 1] == AxisClass::Static {
+        page_left -= 1;
+    }
+    // One flat band against the page is ambiguous: it may be the page's own
+    // margin. Include it so the page does not stop a cell short of its edge.
+    if page_left > 0 && columns[page_left - 1] == AxisClass::Ambiguous {
+        page_left -= 1;
+    }
+    let mut page_right = right;
+    while page_right < width && columns[page_right] == AxisClass::Static {
+        page_right += 1;
+    }
+    if page_right < width && columns[page_right] == AxisClass::Ambiguous {
+        page_right += 1;
+    }
+    let last_scrolling = rows
+        .iter()
+        .rposition(|class| *class == AxisClass::Scrolling)?;
+    let mut page_top = top;
+    if page_top > 0 && rows[page_top - 1] == AxisClass::Ambiguous {
+        page_top -= 1;
+    }
+    // The bottom stops at the last row that scrolled. A uniform band below it
+    // is as likely to be the dock or desktop as the page's own margin, and
+    // including it made masks spill; the upper-percentile vote already errs
+    // toward the larger page when a transient overlay hides the last rows.
+    let page_bottom = last_scrolling + 1;
+    if page_left >= page_right || page_top >= page_bottom || page_bottom > height {
         return None;
     }
-    Some((left as u32, top as u32, right as u32, bottom as u32))
+    Some((
+        page_left as u32,
+        page_top as u32,
+        page_right as u32,
+        page_bottom as u32,
+    ))
+}
+
+/// One steady page rect for every frame of each stretch between cuts.
+fn pages_for_steps(steps: &[MotionStep]) -> Vec<Option<RedactionRect>> {
+    let mut pages = vec![None; steps.len()];
+    let mut start = 0usize;
+    while start < steps.len() {
+        let mut end = start + 1;
+        while end < steps.len() && !steps[end].cut {
+            end += 1;
+        }
+        let rect = page_rect_for(&steps[start..end]);
+        for page in &mut pages[start..end] {
+            *page = rect;
+        }
+        start = end;
+    }
+    pages
+}
+
+/// The weighted per-edge vote that turns a stretch's per-step page
+/// classifications into one rect. Each step votes with its displacement, so a
+/// long clean scroll outweighs a step that barely moved. The median of each
+/// edge is used rather than a union, so one misclassified step cannot stretch
+/// the page, and the edges are then pushed a fraction of a cell outward so a
+/// boundary that sat inside the true page does not cut into it.
+fn page_rect_for(steps: &[MotionStep]) -> Option<RedactionRect> {
+    let mut edges: [Vec<(f64, f64)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for step in steps {
+        if !step.moving || step.cut || step.confidence < MIN_PROPAGATION_CONFIDENCE {
+            continue;
+        }
+        let Some(page) = step.page_view else {
+            continue;
+        };
+        let weight = step.shift.0.abs().max(step.shift.1.abs()).max(1e-6);
+        for (index, value) in [page.left, page.top, page.right, page.bottom]
+            .into_iter()
+            .enumerate()
+        {
+            edges[index].push((value, weight));
+        }
+    }
+    if edges[0].len() < PAGE_MIN_EVIDENCE {
+        return None;
+    }
+    let percentile = |index: usize, percent: f64| weighted_percentile(&edges[index], percent);
+    let spread = (0..4)
+        .map(|index| percentile(index, 95.0) - percentile(index, 5.0))
+        .fold(0.0_f64, f64::max);
+    if spread > PAGE_MAX_SPREAD {
+        return None;
+    }
+    let left = percentile(0, 10.0) - PAGE_EDGE_MARGIN_X;
+    let top = percentile(1, 50.0) - PAGE_EDGE_MARGIN_Y;
+    // The bottom of the page is the direction a transient overlay (a status
+    // bar or a toolbar over the last rows) hides, so take the upper end of the
+    // evidence rather than its middle. The right edge gets the same treatment
+    // because its scrollbar and margin sit beyond the scrolling content.
+    let right = percentile(2, 90.0) + PAGE_EDGE_MARGIN_X;
+    let bottom = percentile(3, 90.0) + PAGE_EDGE_MARGIN_Y;
+    RedactionRect::from_corners(
+        (left.max(0.0), top.max(0.0)),
+        (right.min(1.0), bottom.min(1.0)),
+    )
+}
+
+/// Weighted percentile of `values` (`value`, `weight`), linear at the crossing.
+fn weighted_percentile(values: &[(f64, f64)], percent: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = sorted.iter().map(|(_, weight)| weight.max(0.0)).sum();
+    if total <= 0.0 {
+        return sorted[sorted.len() / 2].0;
+    }
+    let target = total * percent / 100.0;
+    let mut accumulated = 0.0;
+    for (value, weight) in &sorted {
+        accumulated += weight.max(0.0);
+        if accumulated >= target {
+            return *value;
+        }
+    }
+    sorted[sorted.len() - 1].0
 }
 
 /// Classify every row or column from its texture and its aligned and shifted
@@ -1329,6 +1529,7 @@ mod tests {
             shift,
             region: Some(rect(0.0, 0.0, 1.0, 1.0)),
             viewport: None,
+            page_view: None,
             confidence: 0.9,
             cut: false,
             moving: true,
@@ -1399,6 +1600,7 @@ mod tests {
             shift: (0.0, -0.02),
             region: Some(rect(0.1, 0.2, 0.9, 0.95)),
             viewport: None,
+            page_view: None,
             confidence: 0.9,
             cut: false,
             moving: true,
@@ -1428,6 +1630,7 @@ mod tests {
                 shift: (0.0, -0.2),
                 region: Some(rect(0.2, 0.1, 0.8, 0.9)),
                 viewport: None,
+                page_view: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
@@ -1509,6 +1712,7 @@ mod tests {
                 shift: (0.0, -0.01),
                 region: Some(rect(0.0, 0.95, 1.0, 1.0)),
                 viewport: None,
+                page_view: None,
                 confidence: 0.9,
                 cut: false,
                 moving: true,
