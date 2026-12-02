@@ -5907,7 +5907,7 @@ msgid "Scan cancelled."
 msgstr "Сканирование отменено."
 
 msgid "Nothing private found. Draw a mask for anything the scan missed."
-msgstr "Приватного содержимого не найдено. Нарисуйте маску для того, что пропустил скан."
+msgstr "Приватного содержимого не найдено. Нарисуйте маску для того, что пропустило сканирование."
 
 msgid "Review the detected masks before exporting."
 msgstr "Проверьте найденные маски перед экспортом."

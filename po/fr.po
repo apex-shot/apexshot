@@ -5938,7 +5938,7 @@ msgid "Scan cancelled."
 msgstr "Analyse annulée."
 
 msgid "Nothing private found. Draw a mask for anything the scan missed."
-msgstr "Aucun contenu privé trouvé. Dessinez un masque pour ce que l’analyse a manqué."
+msgstr "Aucun contenu privé trouvé. Dessinez un masque pour tout ce que l’analyse n’a pas détecté."
 
 msgid "Review the detected masks before exporting."
 msgstr "Vérifiez les masques détectés avant d’exporter."
