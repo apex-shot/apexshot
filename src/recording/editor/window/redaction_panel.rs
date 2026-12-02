@@ -9,8 +9,8 @@ use crate::recording::editor::redaction::{
 };
 use gtk4::{
     glib, prelude::*, Align, Box as GtkBox, Button, EventControllerScroll,
-    EventControllerScrollFlags, Image, Label, MediaStream, Orientation, PolicyType, PropagationPhase,
-    Scale, ScrolledWindow, ToggleButton,
+    EventControllerScrollFlags, Image, Label, MediaStream, Orientation, PolicyType,
+    PropagationPhase, Scale, ScrolledWindow, ToggleButton,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -58,7 +58,13 @@ struct RangeSnapshot {
 
 /// What the built mask rows depend on: the document, its edit revision, the
 /// session, and both filters.
-type RowsKey = (PathBuf, u64, Arc<()>, Option<Vec<usize>>, RedactionKindFilter);
+type RowsKey = (
+    PathBuf,
+    u64,
+    Arc<()>,
+    Option<Vec<usize>>,
+    RedactionKindFilter,
+);
 
 pub(super) fn build_redaction_panel(
     state: Arc<Mutex<VideoEditState>>,
@@ -107,9 +113,18 @@ pub(super) fn build_redaction_panel(
         Rc::new(move |mode| {
             use super::redaction_modes::RedactionMode;
             let targets = match mode {
-                RedactionMode::Everything => ScanTargets { faces: true, text: true },
-                RedactionMode::Faces => ScanTargets { faces: true, text: false },
-                RedactionMode::PrivateText => ScanTargets { faces: false, text: true },
+                RedactionMode::Everything => ScanTargets {
+                    faces: true,
+                    text: true,
+                },
+                RedactionMode::Faces => ScanTargets {
+                    faces: true,
+                    text: false,
+                },
+                RedactionMode::PrivateText => ScanTargets {
+                    faces: false,
+                    text: true,
+                },
                 RedactionMode::Draw => {
                     pause_playback();
                     {
@@ -125,7 +140,12 @@ pub(super) fn build_redaction_panel(
                     return;
                 }
             };
-            start_redaction_scan(state.clone(), on_change.clone(), pause_playback.clone(), targets);
+            start_redaction_scan(
+                state.clone(),
+                on_change.clone(),
+                pause_playback.clone(),
+                targets,
+            );
         })
     });
     section.body.append(&mode_cards.widget);
@@ -405,13 +425,20 @@ pub(super) fn build_redaction_panel(
 
             {
                 use super::redaction_modes::RedactionMode;
-                let busy = snapshot.scan_targets.map(|targets| match (targets.faces, targets.text) {
-                    (true, true) => RedactionMode::Everything,
-                    (true, false) => RedactionMode::Faces,
-                    _ => RedactionMode::PrivateText,
-                });
+                let busy =
+                    snapshot
+                        .scan_targets
+                        .map(|targets| match (targets.faces, targets.text) {
+                            (true, true) => RedactionMode::Everything,
+                            (true, false) => RedactionMode::Faces,
+                            _ => RedactionMode::PrivateText,
+                        });
                 set_mode_busy(busy);
-                set_mode_active(if snapshot.drawing { Some(RedactionMode::Draw) } else { busy });
+                set_mode_active(if snapshot.drawing {
+                    Some(RedactionMode::Draw)
+                } else {
+                    busy
+                });
                 set_modes_sensitive(snapshot.has_video && !snapshot.scanning);
             }
             cancel_scan.set_sensitive(snapshot.scanning);
@@ -1545,16 +1572,10 @@ mod tests {
             {
                 let mut guard = masks.lock().unwrap();
                 for _ in 0..500 {
-                    guard
-                        .redactions
-                        .push(mask(RedactionKind::Face, 1.0, 2.0));
+                    guard.redactions.push(mask(RedactionKind::Face, 1.0, 2.0));
                 }
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Text, 1.0, 2.0));
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Manual, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Text, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Manual, 1.0, 2.0));
                 // Only the text mask is listed, so the row set stays small
                 // while every segment carries a large count.
                 guard.redact.mask_filter = RedactionKindFilter::Text;
@@ -1564,15 +1585,9 @@ mod tests {
             let grouped = state();
             {
                 let mut guard = grouped.lock().unwrap();
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Face, 1.0, 2.0));
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Text, 1.0, 2.0));
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Manual, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Face, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Text, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Manual, 1.0, 2.0));
                 guard.redact.selected_group = Some((1.0, 2.0));
             }
             measure("selected group", grouped);
@@ -1580,15 +1595,9 @@ mod tests {
             let manual = state();
             {
                 let mut guard = manual.lock().unwrap();
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Face, 1.0, 2.0));
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Text, 1.0, 2.0));
-                guard
-                    .redactions
-                    .push(mask(RedactionKind::Manual, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Face, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Text, 1.0, 2.0));
+                guard.redactions.push(mask(RedactionKind::Manual, 1.0, 2.0));
                 guard.redact.selected = Some(2);
             }
             measure("selected manual mask", manual);

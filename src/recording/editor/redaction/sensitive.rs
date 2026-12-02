@@ -587,9 +587,7 @@ fn url_value_context(text: &str, start: usize, end: usize) -> Option<bool> {
         let name = &token[..dash];
         if !name.is_empty()
             && name.len() <= 24
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             return Some(secret_parameter(name));
         }
@@ -911,7 +909,11 @@ mod tests {
             "https://www.voutube.com/watch?v-2reQut8WNGc&pp-ygUQbWFycXVlcyBicm93bmx1Z0%3D%3D",
             "https://www.voutube.com/watch?v-a6Die8aVFn0&bo-yqUQbWFycXVicyBicm93bmxIZ0%3D%3D",
         ] {
-            assert!(masked(text).is_empty(), "matched {:?} in {text:?}", masked(text));
+            assert!(
+                masked(text).is_empty(),
+                "matched {:?} in {text:?}",
+                masked(text)
+            );
         }
     }
 

@@ -1959,7 +1959,8 @@ mod tests {
             .expect("create the copy surface");
         {
             let cr = cairo::Context::new(&copy).expect("copy context");
-            cr.set_source_surface(surface, 0.0, 0.0).expect("copy source");
+            cr.set_source_surface(surface, 0.0, 0.0)
+                .expect("copy source");
             cr.paint().expect("copy paint");
         }
         copy.flush();

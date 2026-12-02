@@ -1286,8 +1286,7 @@ fn build_redacted_or_standard_convert_args(
         .scratch
         .get_or_insert_with(|| ScratchDir::new("redaction", start));
     let path = scratch.path.join("redaction.cmd");
-    let (script, boxes) =
-        redaction_filter(&masks, start, end, state.metadata.export_frame_rate());
+    let (script, boxes) = redaction_filter(&masks, start, end, state.metadata.export_frame_rate());
     std::fs::write(&path, script).context("could not prepare video redaction filters")?;
     let cover = redaction_cover_graph(
         state.redaction_look,
@@ -4489,7 +4488,10 @@ mod tests {
             .lines()
             .filter_map(|line| {
                 let (time, rest) = line.split_once(' ')?;
-                Some((time.parse::<f64>().ok()?, rest.trim_end_matches(';').to_string()))
+                Some((
+                    time.parse::<f64>().ok()?,
+                    rest.trim_end_matches(';').to_string(),
+                ))
             })
             .collect();
         assert!(!commands.is_empty(), "no commands in script: {script}");

@@ -518,8 +518,7 @@ pub(crate) fn trim_redaction_mask(
     let mut spans = Vec::with_capacity(mask.spans.len());
     match edge {
         MaskEdge::Start => {
-            let new_start =
-                source_t.clamp(0.0, (last.end - min_length).max(first.start));
+            let new_start = source_t.clamp(0.0, (last.end - min_length).max(first.start));
             for span in &mask.spans {
                 if span.end <= new_start + 1e-9 {
                     continue;
@@ -752,9 +751,7 @@ fn split_long_group(
                 add_group_member(&mut subgroup, mask, kind);
             }
         }
-        if subgroup.masks.is_empty()
-            && subgroup.faces + subgroup.texts + subgroup.manuals == 0
-        {
+        if subgroup.masks.is_empty() && subgroup.faces + subgroup.texts + subgroup.manuals == 0 {
             continue;
         }
         out.push(subgroup);
@@ -770,10 +767,8 @@ fn quietest_split(
     window_end: f64,
     ranges: &[(Option<usize>, RedactionKind, f64, f64)],
 ) -> f64 {
-    let first =
-        (((window_start - anchor) / REDACTION_GROUP_SAMPLE_SECONDS) - 1e-9).ceil() as i64;
-    let last =
-        (((window_end - anchor) / REDACTION_GROUP_SAMPLE_SECONDS) + 1e-9).floor() as i64;
+    let first = (((window_start - anchor) / REDACTION_GROUP_SAMPLE_SECONDS) - 1e-9).ceil() as i64;
+    let last = (((window_end - anchor) / REDACTION_GROUP_SAMPLE_SECONDS) + 1e-9).floor() as i64;
     let mut best = window_end;
     let mut best_count = usize::MAX;
     let mut best_turnover = 0usize;
@@ -787,8 +782,7 @@ fn quietest_split(
         let count = active_mask_count(ranges, sample, &mut seen);
         let turnover = turnover_count(ranges, sample, &mut seen);
         // Strict comparisons keep the earliest sample on a full tie.
-        if !found || count < best_count || (count == best_count && turnover > best_turnover)
-        {
+        if !found || count < best_count || (count == best_count && turnover > best_turnover) {
             best = sample;
             best_count = count;
             best_turnover = turnover;
@@ -1389,24 +1383,42 @@ mod tests {
 
         let start = trim_redaction_mask(&mask, MaskEdge::Start, 4.0, FRAME)
             .expect("a start drag inside the span trims it");
-        assert_eq!(spans(&RedactionMask { kind: mask.kind, spans: start }), [(4.0, 6.0)]);
+        assert_eq!(
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: start
+            }),
+            [(4.0, 6.0)]
+        );
 
         let end = trim_redaction_mask(&mask, MaskEdge::End, 3.0, FRAME)
             .expect("an end drag inside the span trims it");
-        assert_eq!(spans(&RedactionMask { kind: mask.kind, spans: end }), [(2.0, 3.0)]);
+        assert_eq!(
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: end
+            }),
+            [(2.0, 3.0)]
+        );
 
         // An edge dragged past the other one stops one frame short instead of
         // crossing it.
         let crossed_start = trim_redaction_mask(&mask, MaskEdge::Start, 9.0, FRAME)
             .expect("the start clamps to the opposite edge");
         assert_eq!(
-            spans(&RedactionMask { kind: mask.kind, spans: crossed_start }),
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: crossed_start
+            }),
             [(6.0 - FRAME, 6.0)]
         );
         let crossed_end = trim_redaction_mask(&mask, MaskEdge::End, 0.0, FRAME)
             .expect("the end clamps to the opposite edge");
         assert_eq!(
-            spans(&RedactionMask { kind: mask.kind, spans: crossed_end }),
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: crossed_end
+            }),
             [(2.0, 2.0 + FRAME)]
         );
 
@@ -1420,33 +1432,57 @@ mod tests {
         let mask = RedactionMask {
             kind: RedactionKind::Face,
             spans: vec![
-                RedactionSpan { start: 1.0, end: 2.0, rect: rect() },
-                RedactionSpan { start: 4.0, end: 5.0, rect: rect() },
-                RedactionSpan { start: 7.0, end: 8.0, rect: rect() },
+                RedactionSpan {
+                    start: 1.0,
+                    end: 2.0,
+                    rect: rect(),
+                },
+                RedactionSpan {
+                    start: 4.0,
+                    end: 5.0,
+                    rect: rect(),
+                },
+                RedactionSpan {
+                    start: 7.0,
+                    end: 8.0,
+                    rect: rect(),
+                },
             ],
         };
 
         let start = trim_redaction_mask(&mask, MaskEdge::Start, 1.5, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: mask.kind, spans: start }),
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: start
+            }),
             [(1.5, 2.0), (4.0, 5.0), (7.0, 8.0)]
         );
 
         let start = trim_redaction_mask(&mask, MaskEdge::Start, 4.5, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: mask.kind, spans: start }),
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: start
+            }),
             [(4.5, 5.0), (7.0, 8.0)]
         );
 
         let end = trim_redaction_mask(&mask, MaskEdge::End, 7.5, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: mask.kind, spans: end }),
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: end
+            }),
             [(1.0, 2.0), (4.0, 5.0), (7.0, 7.5)]
         );
 
         let end = trim_redaction_mask(&mask, MaskEdge::End, 4.2, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: mask.kind, spans: end }),
+            spans(&RedactionMask {
+                kind: mask.kind,
+                spans: end
+            }),
             [(1.0, 2.0), (4.0, 4.2)]
         );
 
@@ -1461,20 +1497,29 @@ mod tests {
 
         let clipped = trim_redaction_mask(&single, MaskEdge::End, 1.0, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: single.kind, spans: clipped }),
+            spans(&RedactionMask {
+                kind: single.kind,
+                spans: clipped
+            }),
             [(1.0, 1.0 + FRAME)]
         );
 
         let clipped = trim_redaction_mask(&single, MaskEdge::Start, 2.0, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: single.kind, spans: clipped }),
+            spans(&RedactionMask {
+                kind: single.kind,
+                spans: clipped
+            }),
             [(2.0 - FRAME, 2.0)]
         );
 
         let manual = mask(RedactionKind::Manual, 2.0, 6.0);
         let clipped = trim_redaction_mask(&manual, MaskEdge::End, 2.0, FRAME).unwrap();
         assert_eq!(
-            spans(&RedactionMask { kind: manual.kind, spans: clipped }),
+            spans(&RedactionMask {
+                kind: manual.kind,
+                spans: clipped
+            }),
             [(2.0, 2.0 + FRAME)]
         );
     }
@@ -1484,14 +1529,30 @@ mod tests {
         let mask = RedactionMask {
             kind: RedactionKind::Text,
             spans: vec![
-                RedactionSpan { start: 1.0, end: 2.0, rect: rect() },
-                RedactionSpan { start: 3.0, end: 4.0, rect: rect() },
+                RedactionSpan {
+                    start: 1.0,
+                    end: 2.0,
+                    rect: rect(),
+                },
+                RedactionSpan {
+                    start: 3.0,
+                    end: 4.0,
+                    rect: rect(),
+                },
             ],
         };
         let start = trim_redaction_mask(&mask, MaskEdge::Start, 1.5, FRAME).unwrap();
-        assert!(RedactionMask { kind: mask.kind, spans: start }.is_valid());
+        assert!(RedactionMask {
+            kind: mask.kind,
+            spans: start
+        }
+        .is_valid());
         let end = trim_redaction_mask(&mask, MaskEdge::End, 3.5, FRAME).unwrap();
-        assert!(RedactionMask { kind: mask.kind, spans: end }.is_valid());
+        assert!(RedactionMask {
+            kind: mask.kind,
+            spans: end
+        }
+        .is_valid());
     }
 
     fn group_ranges(
@@ -1533,12 +1594,7 @@ mod tests {
         assert_eq!(groups[0].majority_kind(), Some(RedactionKind::Face));
         assert_eq!(groups[0].minority_kind(), Some(RedactionKind::Text));
 
-        let manual = group_redaction_ranges(&group_ranges(&[(
-            0,
-            RedactionKind::Manual,
-            4.0,
-            5.0,
-        )]));
+        let manual = group_redaction_ranges(&group_ranges(&[(0, RedactionKind::Manual, 4.0, 5.0)]));
         assert_eq!(manual.len(), 1);
         assert_eq!(manual[0].majority_kind(), Some(RedactionKind::Manual));
         assert_eq!(manual[0].minority_kind(), None);
@@ -1574,10 +1630,7 @@ mod tests {
 
         let groups = group_redaction_ranges(&group_ranges(&entries));
         assert_eq!(groups.len(), 6);
-        for (group, expected) in groups
-            .iter()
-            .zip([0.0, 3.0, 6.0, 9.0, 12.0, 15.0])
-        {
+        for (group, expected) in groups.iter().zip([0.0, 3.0, 6.0, 9.0, 12.0, 15.0]) {
             assert!(
                 (group.start - expected).abs() < 1e-6,
                 "group starts at its turnover dip, got {} instead of {expected}",
@@ -1731,10 +1784,7 @@ mod tests {
             height,
             1.5,
             vec![(RedactionKind::Face, boxed(0.1, 0.1, 0.2, 0.2))],
-            ScanCounts {
-                faces: 3,
-                texts: 1,
-            },
+            ScanCounts { faces: 3, texts: 1 },
         )
         .expect("a complete frame builds");
         assert_eq!((frame.width, frame.height), (640, 360));

@@ -89,10 +89,8 @@ fn sample_source_pixels(
 ) -> Option<image::RgbaImage> {
     let pixel_width = (crop.2 - crop.0).round().max(1.0) as u32;
     let pixel_height = (crop.3 - crop.1).round().max(1.0) as u32;
-    let transform = gsk::Transform::new().translate(&graphene::Point::new(
-        -(crop.0 as f32),
-        -(crop.1 as f32),
-    ));
+    let transform =
+        gsk::Transform::new().translate(&graphene::Point::new(-(crop.0 as f32), -(crop.1 as f32)));
     let cropped: gsk::RenderNode = gsk::TransformNode::new(node, &transform).upcast();
     let viewport = graphene::Rect::new(0.0, 0.0, pixel_width as f32, pixel_height as f32);
     let source_texture = renderer.render_texture(&cropped, Some(&viewport));
@@ -187,9 +185,7 @@ mod imp {
             };
 
             let device_scale = f64::from(widget.scale_factor().max(1));
-            let block = (frame.look.block_fraction() * frame.src_w)
-                .round()
-                .max(1.0);
+            let block = (frame.look.block_fraction() * frame.src_w).round().max(1.0);
 
             for rect in &frame.rects {
                 // The cover the fallback paints when the style pass cannot
@@ -245,13 +241,8 @@ mod imp {
                             &glib::Bytes::from_owned(image.into_raw()),
                             image_width as usize * 4,
                         );
-                        let texture_bounds = source_crop_bounds(
-                            crop,
-                            frame.view,
-                            width,
-                            height,
-                            device_scale,
-                        );
+                        let texture_bounds =
+                            source_crop_bounds(crop, frame.view, width, height, device_scale);
                         snapshot.append_scaled_texture(
                             &texture,
                             gsk::ScalingFilter::Linear,
@@ -294,13 +285,8 @@ mod imp {
                             &glib::Bytes::from_owned(image.into_raw()),
                             image_width as usize * 4,
                         );
-                        let texture_bounds = source_crop_bounds(
-                            crop,
-                            frame.view,
-                            width,
-                            height,
-                            device_scale,
-                        );
+                        let texture_bounds =
+                            source_crop_bounds(crop, frame.view, width, height, device_scale);
                         snapshot.append_scaled_texture(
                             &texture,
                             gsk::ScalingFilter::Nearest,
