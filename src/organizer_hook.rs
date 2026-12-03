@@ -4,6 +4,10 @@
 //! thread, and the saved path is handed back after at most 3 seconds.
 //! A capture that misses that window is still indexed, but never renamed after
 //! its path went out, so every caller keeps a valid file.
+//!
+//! Naming happens once, before anything uses the file: when AI names are on,
+//! the model gets at most 2.5 s to add a topic to the window title, so the
+//! clipboard, an upload, and the editor all see the final name.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -11,7 +15,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use apexshot_organizer::organize::{
-    organize_capture, organize_capture_with_ai, parse_name_style, OrganizeRequest, OrganizeSettings,
+    ai_stem_for, organize_capture, organize_capture_with_stem, parse_name_style, OrganizeRequest,
+    OrganizeSettings,
 };
 use apexshot_organizer::{OcrPage, TextLine};
 use image::RgbaImage;
@@ -25,25 +30,18 @@ use crate::ocr::DetectedTextRegion;
 /// How long a capture waits for its name before its saved path goes out.
 const ORGANIZER_WAIT: Duration = Duration::from_millis(3000);
 
-/// The result of the rule-based pass, kept so a background AI refine can
-/// reuse the OCR page and window context it already collected.
+/// How long the model gets to add a topic to the window title.
+const AI_NAME_BUDGET: Duration = Duration::from_millis(2500);
+
+/// The result of the naming pass.
 pub struct Organized {
-    /// Where the capture lives after the rule-based name.
+    /// Where the capture lives after naming.
     pub path: PathBuf,
-    /// The request the first pass built; None when the path went out before
-    /// the worker finished collecting, or when nothing was organized.
-    pub request: Option<OrganizeRequest>,
-    /// True when the rule-based pass renamed the file.
+    /// True when the pass renamed the file.
     pub renamed: bool,
     /// False when the capture was skipped (an excluded app).
     pub indexed: bool,
-}
-
-/// The result of a background AI refine.
-pub struct AiRefineOutcome {
-    /// Where the capture lives afterwards; the rule-based path on failure.
-    pub path: PathBuf,
-    /// True when the model chose the current name.
+    /// True when the name includes the model's topic.
     pub ai_named: bool,
 }
 
@@ -68,9 +66,9 @@ pub fn organize_saved_capture_gated(
 ) -> Organized {
     let unchanged = |path: PathBuf| Organized {
         path,
-        request: None,
         renamed: false,
         indexed: false,
+        ai_named: false,
     };
     let Some(index_path) = crate::config::organizer_index_path() else {
         return unchanged(path);
@@ -131,11 +129,38 @@ pub fn organize_saved_capture_gated(
     };
     let _ = decision_tx.send(());
 
-    // The caller's card may have already shown this path, so ask it here, just
-    // before the organizer decides on a name.
+    // One naming decision before anything uses the file: when AI names are on,
+    // the model adds a topic to the window title and gets at most
+    // AI_NAME_BUDGET to answer. The daemon started the server at capture time,
+    // so this only waits for it and never starts one.
+    let ai_started = Instant::now();
+    let mut ai_stem = None;
+    if config.organizer_auto_name && crate::ai_names::ai_allowed(config) && may_rename() {
+        let deadline = Instant::now() + AI_NAME_BUDGET;
+        let tier = crate::ai_names::tier_from_setting(&config.organizer_ai_model);
+        if let Some(base_url) = crate::ai_names::running_server(tier, deadline) {
+            let namer = crate::ai_names::Namer { base_url, deadline };
+            ai_stem = ai_stem_for(&request, &settings, chrono::Local::now(), &namer);
+        }
+    }
+    let ai_elapsed = ai_started.elapsed().as_millis();
+
+    // The caller's card may have been used while the model answered, so ask it
+    // again, just before the organizer decides on a name.
     let settings = effective_settings(settings, may_rename());
-    let outcome = organize_capture(&request, &settings, &index_path, chrono::Local::now());
+    let outcome = organize_capture_with_stem(
+        &request,
+        &settings,
+        &index_path,
+        chrono::Local::now(),
+        ai_stem,
+    );
     let elapsed = started.elapsed().as_millis();
+    let ai_note = if outcome.ai_named {
+        format!("ai name in {ai_elapsed} ms")
+    } else {
+        format!("no ai name after {ai_elapsed} ms")
+    };
     if !outcome.path.exists() {
         eprintln!(
             "[organizer] {} kept its name: the organizer chose {} but that file is missing",
@@ -150,101 +175,27 @@ pub fn organize_saved_capture_gated(
     }
     if outcome.renamed {
         eprintln!(
-            "[organizer] {} -> {} in {} ms",
+            "[organizer] {} -> {} in {} ms ({ai_note})",
             original.display(),
             outcome.path.display(),
             elapsed
         );
     } else {
         eprintln!(
-            "[organizer] {} kept its name in {} ms",
+            "[organizer] {} kept its name in {} ms ({ai_note})",
             original.display(),
             elapsed
         );
     }
-    Organized {
-        path: outcome.path,
-        request: Some(request),
-        renamed: outcome.renamed,
-        indexed: outcome.indexed,
-    }
-}
-
-/// Refine a rule-based name with the local model, in the background.
-///
-/// `request` carries the OCR page and window context the first pass collected;
-/// `path` is where that pass left the file. The two deadlines mirror the
-/// shipped runtime: the server gets 8 s to be ready and the whole refine is
-/// bounded at 12 s, so a slow machine keeps the rule-based name.
-///
-/// `may_rename` is the caller's gate: the Quick Access card may have used the
-/// path while the rule-based name was settling, and a file the card already
-/// shows must not move again. It is asked once on entry and once more after
-/// the server is up, right before the model may rename anything. When it says
-/// no, the capture is left exactly as the first pass indexed it.
-pub fn refine_name_with_ai(
-    path: PathBuf,
-    mut request: OrganizeRequest,
-    config: &AppConfig,
-    may_rename: &dyn Fn() -> bool,
-) -> AiRefineOutcome {
-    let keep = |path: PathBuf| AiRefineOutcome {
-        path,
-        ai_named: false,
-    };
-    let Some(index_path) = crate::config::organizer_index_path() else {
-        return keep(path);
-    };
-    if !may_rename() || !config.organizer_auto_name {
-        // The path already went out, so there is nothing left to rename; the
-        // first pass has already indexed it under that path.
-        return keep(path);
-    }
-
-    request.path = path.clone();
-    request.allow_ai = true;
-
-    let started = Instant::now();
-    // This runs in the background after the capture is handed out, so it can
-    // wait for a model that is still loading instead of giving up.
-    let naming_deadline = started + Duration::from_millis(20_000);
-    let overall_deadline = started + Duration::from_millis(25_000);
-    let tier = crate::ai_names::tier_from_setting(&config.organizer_ai_model);
-    let Some(base_url) = crate::ai_names::ensure_server(tier, naming_deadline) else {
-        return keep(path);
-    };
-    // Starting the server is the slow part; the card may have been used while
-    // it warmed up, so ask again right before the rename is possible.
-    if !may_rename() {
-        return keep(path);
-    }
-    let settings = OrganizeSettings {
-        auto_name: config.organizer_auto_name,
-        style: parse_name_style(&config.organizer_name_style),
-        excluded_apps: config.organizer_excluded_apps.clone(),
-    };
-    let namer = crate::ai_names::Namer {
-        base_url,
-        deadline: overall_deadline,
-    };
-    let outcome = organize_capture_with_ai(
-        &request,
-        &settings,
-        &index_path,
-        chrono::Local::now(),
-        Some(&namer as &dyn apexshot_organizer::ai::AiNamer),
-    );
     if outcome.ai_named && !crate::studio_entitlement::studio_unlocked() {
         crate::ai_names::consume_trial();
     }
     show_ai_names_card(outcome.ai_named, outcome.renamed, config, &index_path);
-    if outcome.path.exists() {
-        AiRefineOutcome {
-            path: outcome.path,
-            ai_named: outcome.ai_named,
-        }
-    } else {
-        keep(path)
+    Organized {
+        path: outcome.path,
+        renamed: outcome.renamed,
+        indexed: outcome.indexed,
+        ai_named: outcome.ai_named,
     }
 }
 
@@ -902,23 +853,5 @@ mod tests {
         assert_eq!(gated.excluded_apps, settings.excluded_apps);
 
         assert!(effective_settings(settings, true).auto_name);
-    }
-
-    #[test]
-    fn a_used_card_keeps_the_rule_based_name() {
-        let path = std::env::temp_dir().join("apexshot-ai-refine-unused.png");
-        let request = OrganizeRequest {
-            path: path.clone(),
-            page: OcrPage::default(),
-            app: None,
-            window_title: None,
-            allow_ai: false,
-        };
-        let config = AppConfig::default();
-
-        let outcome = refine_name_with_ai(path.clone(), request, &config, &|| false);
-
-        assert_eq!(outcome.path, path);
-        assert!(!outcome.ai_named);
     }
 }

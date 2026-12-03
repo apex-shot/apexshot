@@ -84,6 +84,13 @@ pub fn suggest_name(page: &OcrPage, ctx: &CaptureContext, style: NameStyle) -> N
 
     let subject = crate::secrets::scrub(&title_subject).trim().to_string();
     if is_usable_subject(&subject) {
+        // A title that opens with a page label ("Home / X") is led by what
+        // follows the label. A bare label ("New Tab") is never usable, so the
+        // page heading below still gets its turn before the app name.
+        // "X" is a real subject even though it is one character long.
+        let subject = name_base(&subject, None)
+            .filter(|base| !base.is_empty())
+            .unwrap_or(subject);
         return suggestion(&subject, app, site, NameSource::WindowTitle, style, &day);
     }
     if let Some(heading) = best_heading(page) {
@@ -122,6 +129,25 @@ fn withheld(ctx: &CaptureContext, sensitivity: crate::Sensitivity) -> NameSugges
     }
 }
 
+/// Layout a subject for `style`: the dated prefix or the leading app name the
+/// configured style asks for.
+pub(crate) fn styled_subject(
+    subject: &str,
+    app: Option<&str>,
+    source: NameSource,
+    style: NameStyle,
+    day: &str,
+) -> String {
+    match style {
+        NameStyle::Clean => subject.to_string(),
+        NameStyle::Dated => format!("{day} {subject}"),
+        NameStyle::ByApp => match app {
+            Some(name) if source != NameSource::AppOnly => format!("{name} - {subject}"),
+            _ => subject.to_string(),
+        },
+    }
+}
+
 /// Layout the subject for `style` and sanitize it into a stem.
 fn suggestion(
     subject: &str,
@@ -131,14 +157,7 @@ fn suggestion(
     style: NameStyle,
     day: &str,
 ) -> NameSuggestion {
-    let styled = match style {
-        NameStyle::Clean => subject.to_string(),
-        NameStyle::Dated => format!("{day} {subject}"),
-        NameStyle::ByApp => match app.as_deref() {
-            Some(name) if source != NameSource::AppOnly => format!("{name} - {subject}"),
-            _ => subject.to_string(),
-        },
-    };
+    let styled = styled_subject(subject, app.as_deref(), source, style, day);
     NameSuggestion {
         stem: sanitize_stem(&styled, MAX_STEM_CHARS),
         app,
@@ -151,6 +170,92 @@ fn suggestion(
 fn is_usable_subject(subject: &str) -> bool {
     let lower = subject.to_lowercase();
     subject.chars().count() >= 2 && !GENERIC_TITLES.contains(&lower.as_str())
+}
+
+/// Page labels that say where you are, not what the capture shows.
+pub(crate) const GENERIC_PAGE_LABELS: &[&str] = &[
+    "home",
+    "inbox",
+    "feed",
+    "for you",
+    "following",
+    "explore",
+    "notifications",
+    "messages",
+    "dashboard",
+    "overview",
+    "timeline",
+    "new tab",
+    "untitled",
+    "start",
+    "desktop",
+];
+
+/// How a browser or app joins a page label and the subject it opens.
+pub(crate) const TITLE_PARTS: [&str; 6] = [" / ", " | ", " · ", " — ", " – ", " - "];
+
+/// The part of the title that should lead the name: the page subject when the
+/// title opens with a navigation label such as "Home", otherwise the subject
+/// as it is. None when no part of the title can lead a name.
+pub(crate) fn name_base(title_subject: &str, fallback: Option<&str>) -> Option<String> {
+    let parts = title_parts(title_subject);
+    let first = parts.first()?;
+    if !GENERIC_PAGE_LABELS.contains(&page_label(first).as_str()) {
+        return Some(title_subject.to_string());
+    }
+    let rest = parts[1..].join(" ");
+    if rest.is_empty() {
+        fallback.map(str::to_string)
+    } else {
+        Some(rest)
+    }
+}
+
+/// The title split on every separator around a trimmed, non-empty part.
+pub(crate) fn title_parts(title_subject: &str) -> Vec<&str> {
+    let mut parts = vec![title_subject];
+    for separator in TITLE_PARTS {
+        parts = parts
+            .into_iter()
+            .flat_map(|part| part.split(separator))
+            .collect();
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            part.trim_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '-' | '–' | '—' | '·' | '|' | '/')
+            })
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// A part lowercased with unread counts dropped, ready to compare with the
+/// generic page labels: "Inbox (4,036)" is "inbox".
+pub(crate) fn page_label(part: &str) -> String {
+    without_counts(part).trim().to_lowercase()
+}
+
+/// `text` without the "(3)" or "(4,036)" groups that only count things.
+pub(crate) fn without_counts(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let Some(close) = rest[open..].find(')').map(|at| open + at) else {
+            break;
+        };
+        let inside = &rest[open + 1..close];
+        if !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit() || c == ',') {
+            kept.push_str(&rest[..open]);
+            rest = &rest[close + 1..];
+        } else {
+            kept.push_str(&rest[..close + 1]);
+            rest = &rest[close + 1..];
+        }
+    }
+    kept.push_str(rest);
+    kept
 }
 
 /// Split a window title into its subject and the app name it ends with.
@@ -644,6 +749,54 @@ mod tests {
     }
 
     #[test]
+    fn a_generic_page_label_gives_way_to_the_subject() {
+        assert_eq!(name_base("Home / X", Some("Chrome")).as_deref(), Some("X"));
+        assert_eq!(
+            name_base("Inbox (4,036) - - Gmail", Some("Chrome")).as_deref(),
+            Some("Gmail")
+        );
+        assert_eq!(name_base("Home", Some("Chrome")).as_deref(), Some("Chrome"));
+        assert_eq!(
+            name_base("ApexShot Recording Editor", None).as_deref(),
+            Some("ApexShot Recording Editor")
+        );
+        assert_eq!(
+            name_base("arsenal - Google Search", None).as_deref(),
+            Some("arsenal - Google Search")
+        );
+    }
+
+    #[test]
+    fn suggest_name_leads_with_the_page_behind_a_generic_label() {
+        let mut ctx = context();
+        ctx.window_title = Some("Home / X - Google Chrome".to_string());
+        let named = suggest_name(&OcrPage::default(), &ctx, NameStyle::Clean);
+        assert_eq!(named.stem, "X");
+        assert_eq!(named.source, NameSource::WindowTitle);
+
+        ctx.window_title = Some("Inbox (4,036) - - Gmail - Google Chrome".to_string());
+        let named = suggest_name(&OcrPage::default(), &ctx, NameStyle::Clean);
+        assert_eq!(named.stem, "Gmail");
+
+        ctx.window_title = Some("Home - Google Chrome".to_string());
+        let named = suggest_name(&OcrPage::default(), &ctx, NameStyle::Clean);
+        assert_eq!(named.stem, "Chrome screenshot");
+        assert_eq!(named.source, NameSource::AppOnly);
+
+        ctx.window_title = Some("arsenal - Google Search - Google Chrome".to_string());
+        let named = suggest_name(&OcrPage::default(), &ctx, NameStyle::Clean);
+        assert_eq!(named.stem, "arsenal - Google Search");
+    }
+
+    #[test]
+    fn a_dated_name_keeps_the_page_subject() {
+        let mut ctx = context();
+        ctx.window_title = Some("Home / X - Google Chrome".to_string());
+        let named = suggest_name(&OcrPage::default(), &ctx, NameStyle::Dated);
+        assert_eq!(named.stem, "2026-11-27 X");
+    }
+
+    #[test]
     fn suggest_name_by_app_prefixes_app() {
         let ctx = pr_context();
         let suggestion = suggest_name(&OcrPage::default(), &ctx, NameStyle::ByApp);
@@ -660,7 +813,7 @@ mod tests {
     #[test]
     fn suggest_name_falls_back_to_heading() {
         let mut ctx = context();
-        ctx.window_title = Some("New Tab — Mozilla Firefox".to_string());
+        ctx.window_title = Some("New Tab \u{2014} Mozilla Firefox".to_string());
         let lines = [
             ("File Edit View History", 5, 14),
             ("Welcome to the project docs", 80, 40),

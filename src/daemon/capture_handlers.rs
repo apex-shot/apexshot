@@ -105,7 +105,8 @@ pub(super) fn apply_screenshot_after_capture_actions(
 /// Run the after-capture actions for a normally saved capture: the Quick Access
 /// card appears at once with the saved path, while naming, the clipboard, an
 /// auto-upload, and the editor happen on a background thread once the name is
-/// settled.
+/// settled. Naming is one pass: when AI names are on, the model's topic is part
+/// of the name before the card, the clipboard, or an upload sees the file.
 fn apply_saved_capture_after_capture_actions(
     saved_path: std::path::PathBuf,
     state: Arc<Mutex<DaemonState>>,
@@ -164,40 +165,21 @@ fn apply_saved_capture_after_capture_actions(
             crate::organizer_hook::organize_saved_capture_gated(saved_path, &config, &|| {
                 !gate.load(Ordering::Relaxed)
             });
-        let crate::organizer_hook::Organized {
-            path: final_path,
-            request,
-            renamed,
-            indexed,
-        } = organized;
+        let final_path = organized.path;
 
         if let Ok(mut guard) = state.lock() {
             guard.last_capture_path = Some(final_path.clone());
         }
 
-        // The model may refine the rule-based name after the card, the
-        // clipboard, and any upload have the path. Only a capture nothing
-        // else claims can be renamed a second time: the editor and an
-        // auto-upload both hold the file by now.
-        let will_refine = indexed
-            && request.is_some()
-            && config.organizer_auto_name
-            && crate::ai_names::ai_allowed(&config)
-            && !config.after_capture_open_annotate
-            && !crate::cloud::upload::should_auto_upload_after_capture(&config);
-
-        // Tell the card where the capture lives now. An interim line keeps it
-        // reporting a used path, because a second rename may still follow.
-        let mut card_stdin = card_stdin;
+        // Tell the card where the capture lives now. Naming is settled by this
+        // point, so the card gets one path and nothing moves afterwards.
         if let Some(stdin) = card_stdin.as_mut() {
-            let line = if will_refine { "path-interim" } else { "path" };
-            let _ = writeln!(stdin, "{line}\t{}", final_path.display());
+            let _ = writeln!(stdin, "path\t{}", final_path.display());
             let _ = stdin.flush();
         }
 
-        // These run against the rule-based path, after naming, so the card,
-        // the clipboard, and the upload all agree on where the capture is,
-        // and none of them waits for the model.
+        // These run against the settled path, so the card, the clipboard, the
+        // upload, and the editor all agree on where the capture is.
         if config.after_capture_copy_file_to_clipboard {
             if crate::cloud::upload::should_defer_text_clipboard_to_share_url(&config) {
                 if let Err(e) = crate::utils::clipboard::copy_image_to_clipboard(&final_path) {
@@ -214,31 +196,7 @@ fn apply_saved_capture_after_capture_actions(
             spawn_editor_subprocess(final_path.clone());
         }
 
-        if will_refine {
-            // The card may have used the path while the server was starting,
-            // so the gate is asked again inside the refine, right before the
-            // rename.
-            let outcome = crate::organizer_hook::refine_name_with_ai(
-                final_path,
-                request.expect("will_refine means the request was kept"),
-                &config,
-                &|| !gate.load(Ordering::Relaxed),
-            );
-            if let Ok(mut guard) = state.lock() {
-                guard.last_capture_path = Some(outcome.path.clone());
-            }
-            // A final path line stops the card's usage reports.
-            if let Some(stdin) = card_stdin.as_mut() {
-                let _ = writeln!(stdin, "path\t{}", outcome.path.display());
-                let _ = stdin.flush();
-            }
-            drop(card_stdin);
-        } else {
-            if let Some(index_path) = crate::config::organizer_index_path() {
-                crate::organizer_hook::show_ai_names_card(false, renamed, &config, &index_path);
-            }
-            drop(card_stdin);
-        }
+        drop(card_stdin);
     });
 }
 
