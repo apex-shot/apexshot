@@ -196,6 +196,9 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
                 .cursor
                 .ripple_at(frame.source_seconds, stage.source_size.get());
             stage.preview.set_ripple(ripple);
+            stage
+                .preview
+                .set_redactions(frame.redactions.clone(), frame.redaction_look, frame.fps);
             stage.cursor_layer.queue_draw();
             let Some(footage) = timeline.export_footage() else {
                 sound.stop();

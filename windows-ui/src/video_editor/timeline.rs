@@ -259,7 +259,7 @@ struct Data {
     /// tail does.
     freeze_tail: f64,
     /// Source-time redaction masks and their look, carried with the document.
-    redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
     redaction_look: crate::recording::editor::redaction::RedactionLook,
     /// Ctrl+Z and Ctrl+Shift+Z. Runtime-only: a reopened recording starts with
     /// nothing to take back.
@@ -334,7 +334,7 @@ impl Default for Data {
             typing_suggestions_resolved: Vec::new(),
             moving_segment: None,
             freeze_tail: 0.0,
-            redactions: Vec::new(),
+            redactions: Default::default(),
             redaction_look: Default::default(),
             history: EditHistory::default(),
             webcam: None,
@@ -375,7 +375,7 @@ struct EditSnapshot {
     segment_speeds: Vec<f64>,
     typing_suggestions_resolved: Vec<f64>,
     freeze_tail: f64,
-    redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
     redaction_look: crate::recording::editor::redaction::RedactionLook,
     zoom_clips: Vec<ZoomClip>,
     zoom_camera: super::zoom::ZoomCameraSettings,
@@ -1251,7 +1251,7 @@ impl Data {
             segment_speeds: self.segment_speeds.clone(),
             typing_suggestions_resolved: self.typing_suggestions_resolved.clone(),
             freeze_tail: self.freeze_tail,
-            redactions: self.redactions.clone(),
+            redactions: self.redactions.as_ref().clone(),
             redaction_look: self.redaction_look,
             zoom_clips: self.zoom_clips.iter().map(|clip| clip.to_file()).collect(),
             zoom_camera: super::project::ZoomCameraFile {
@@ -1342,12 +1342,13 @@ impl Data {
         } else {
             0.0
         };
-        self.redactions = file
-            .redactions
-            .iter()
-            .filter(|mask| mask.is_valid())
-            .cloned()
-            .collect();
+        self.redactions = std::sync::Arc::new(
+            file.redactions
+                .iter()
+                .filter(|mask| mask.is_valid())
+                .cloned()
+                .collect(),
+        );
         self.redaction_look = file.redaction_look;
         self.zoom_clips = file
             .zoom_clips
@@ -3178,7 +3179,7 @@ pub(super) struct AddZoomTool {
 }
 
 /// One tick of preview state: what the stage shows and what it outlines.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct PreviewFrame {
     pub source_seconds: f64,
     /// The composition's length, for the export size estimate.
@@ -3196,6 +3197,10 @@ pub(super) struct PreviewFrame {
     pub placement: Option<(f64, (f64, f64))>,
     /// Set while the Add zoom tool is armed and the transport is stopped.
     pub add_zoom: Option<AddZoomTool>,
+    /// The document's redaction masks and their look, covered on each decoded
+    /// frame at that frame's source time.
+    pub redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
+    pub redaction_look: crate::recording::editor::redaction::RedactionLook,
 }
 
 /// Everything the Zoom panel shows: which clip is selected, how it frames,
@@ -3418,6 +3423,8 @@ impl Timeline {
             motion_blur: data.zoom_camera.motion_blur,
             placement,
             add_zoom,
+            redactions: data.redactions.clone(),
+            redaction_look: data.redaction_look,
         }
     }
 
@@ -3460,7 +3467,7 @@ impl Timeline {
             zooms: data.zoom_clips.clone(),
             zoom_camera: data.zoom_camera,
             effects: data.effects.clone(),
-            redactions: data.redactions.clone(),
+            redactions: data.redactions.as_ref().clone(),
             redaction_look: data.redaction_look,
             source_fps: data.fps,
             cursor_hidden: data
@@ -5657,6 +5664,8 @@ pub(super) fn build(
                         motion_blur: data.zoom_camera.motion_blur,
                         placement,
                         add_zoom,
+                        redactions: data.redactions.clone(),
+                        redaction_look: data.redaction_look,
                     },
                 )
             };

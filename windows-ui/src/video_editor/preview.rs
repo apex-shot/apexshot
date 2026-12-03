@@ -5,7 +5,12 @@
 //! uses to emit raw RGBA frames on a pipe: one frame for a paused playhead and
 //! a realtime stream while the transport is playing.
 
+use crate::capture::editor::render::{apply_censor_rect, apply_hybrid_blur};
+use crate::capture::editor::types::Rect as CensorRect;
 use crate::recording::editor::ffmpeg;
+use crate::recording::editor::redaction::{
+    RedactionLook, RedactionMask, RedactionRect, RedactionStyle,
+};
 use crate::recording::editor::ripple_preview::PreviewRipple;
 use gtk4::gdk;
 use gtk4::glib;
@@ -28,6 +33,8 @@ use std::time::{Duration, Instant};
 const MAX_FRAME_EDGE: u32 = 1280;
 /// While paused, decode again once the playhead has moved a frame's worth.
 const STILL_STEP: f64 = 1.0 / 30.0;
+/// The rate `frame_command` streams at while playing, on the source clock.
+const STREAM_FPS: f64 = 30.0;
 /// How far the running stream may sit from the frame the playhead asks for
 /// before the decode is restarted there. A cut, a speed change or a moved
 /// piece moves the picture away from where the stream has decoded to, and
@@ -40,6 +47,8 @@ const HELD_STEP: f64 = 1e-6;
 
 struct Frame {
     generation: u64,
+    /// Source seconds this frame shows.
+    seconds: f64,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -95,6 +104,7 @@ struct State {
 /// The latest decoded frame, retained so effect changes can repaint without decoding.
 struct RawFrame {
     generation: u64,
+    seconds: f64,
     width: u32,
     height: u32,
     pixels: Arc<Vec<u8>>,
@@ -135,6 +145,7 @@ struct EffectJob {
     size: (u32, u32),
     pixels: Arc<Vec<u8>>,
     ripple: Option<PreviewRipple>,
+    redaction: Option<FrameRedaction>,
     trail: Option<CameraTrail>,
     card: Option<CardLayer>,
     playing: bool,
@@ -156,6 +167,15 @@ struct EffectQueue {
     stopped: AtomicBool,
 }
 
+/// The masks one frame shows, already resolved to that frame's source time.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FrameRedaction {
+    pub rects: Vec<RedactionRect>,
+    pub look: RedactionLook,
+    /// The source frame's width, which the blur amount is measured in.
+    pub source_width: u32,
+}
+
 /// The stage's decoder. `Picture` and the presentation tick live on the main
 /// thread; decoding happens on a worker thread and only raw pixels cross over.
 pub(super) struct Preview {
@@ -170,6 +190,13 @@ pub(super) struct Preview {
     generation: Rc<Cell<u64>>,
     ripple: RefCell<Option<PreviewRipple>>,
     ripple_dirty: Cell<bool>,
+    redactions: RefCell<std::sync::Arc<Vec<RedactionMask>>>,
+    redaction_look: Cell<RedactionLook>,
+    /// The source's frame rate, which a frame's time is snapped to before its
+    /// masks are looked up, so the lookup lands on the frame's own span.
+    source_fps: Cell<f64>,
+    source_width: Cell<u32>,
+    redaction_dirty: Cell<bool>,
     trail: Cell<Option<CameraTrail>>,
     trail_dirty: Cell<bool>,
     trail_playing: Cell<bool>,
@@ -208,6 +235,11 @@ impl Preview {
             generation: Rc::new(Cell::new(0)),
             ripple: RefCell::new(None),
             ripple_dirty: Cell::new(false),
+            redactions: RefCell::new(Default::default()),
+            redaction_look: Cell::new(RedactionLook::default()),
+            source_fps: Cell::new(STREAM_FPS),
+            source_width: Cell::new(0),
+            redaction_dirty: Cell::new(false),
             trail: Cell::new(None),
             trail_dirty: Cell::new(false),
             trail_playing: Cell::new(false),
@@ -233,6 +265,7 @@ impl Preview {
     /// Point the decoder at a recording. `width`/`height` are the source
     /// frame's dimensions, read from the poster the timeline already caches.
     pub fn set_document(&self, path: Option<&Path>, width: u32, height: u32) {
+        self.source_width.set(width);
         let mut state = self.state.borrow_mut();
         state.source = path.filter(|path| path.is_file()).map(Path::to_path_buf);
         let (width, height) = decode_size(width, height);
@@ -270,6 +303,46 @@ impl Preview {
         }
         *slot = ripple;
         self.ripple_dirty.set(true);
+    }
+
+    /// Set the masks every frame covers. A change while paused re-works the
+    /// frame on screen, as a ripple change does.
+    pub fn set_redactions(
+        &self,
+        masks: std::sync::Arc<Vec<RedactionMask>>,
+        look: RedactionLook,
+        source_fps: f64,
+    ) {
+        let same = std::sync::Arc::ptr_eq(&self.redactions.borrow(), &masks)
+            && self.redaction_look.get() == look
+            && self.source_fps.get() == source_fps;
+        if same {
+            return;
+        }
+        *self.redactions.borrow_mut() = masks;
+        self.redaction_look.set(look);
+        self.source_fps.set(source_fps);
+        self.redaction_dirty.set(true);
+    }
+
+    /// The masks the frame at `seconds` shows.
+    fn frame_redaction(&self, seconds: f64) -> Option<FrameRedaction> {
+        let masks = self.redactions.borrow();
+        if masks.is_empty() {
+            return None;
+        }
+        let fps = self.source_fps.get();
+        let time = if fps.is_finite() && fps > 0.0 {
+            (seconds * fps).round() / fps
+        } else {
+            seconds
+        };
+        let rects: Vec<RedactionRect> = masks.iter().filter_map(|mask| mask.rect_at(time)).collect();
+        (!rects.is_empty()).then(|| FrameRedaction {
+            rects,
+            look: self.redaction_look.get(),
+            source_width: self.source_width.get(),
+        })
     }
 
     pub fn set_trail(&self, trail: Option<CameraTrail>, card: Option<CardLayer>, playing: bool) {
@@ -445,11 +518,14 @@ impl Preview {
     /// that is already stale are dropped instead of flashing on screen.
     fn present(&self) {
         let newest = self.newest_frame();
-        let dirty = self.ripple_dirty.replace(false) | self.trail_dirty.replace(false);
+        let dirty = self.ripple_dirty.replace(false)
+            | self.trail_dirty.replace(false)
+            | self.redaction_dirty.replace(false);
         let changed = newest.is_some() || dirty;
         if let Some(frame) = newest {
             *self.raw.borrow_mut() = Some(RawFrame {
                 generation: frame.generation,
+                seconds: frame.seconds,
                 width: frame.width,
                 height: frame.height,
                 pixels: Arc::new(frame.pixels),
@@ -468,6 +544,7 @@ impl Preview {
                     size: (raw.width, raw.height),
                     pixels: raw.pixels.clone(),
                     ripple: self.ripple.borrow().clone(),
+                    redaction: self.frame_redaction(raw.seconds),
                     trail: self.trail.get(),
                     card: self.card.get(),
                     playing: self.trail_playing.get(),
@@ -607,14 +684,21 @@ fn effect_loop(queue: Arc<EffectQueue>, sender: mpsc::SyncSender<EffectFrame>) {
             }
             slot.take().unwrap()
         };
+        // Masks cover source pixels first, as the export's decoder does, so
+        // the ripple, the camera and the blur only ever see covered footage.
+        let redacted = job
+            .redaction
+            .as_ref()
+            .and_then(|redaction| redact_pixels(redaction, &job.pixels, job.size));
+        let base: &[u8] = redacted.as_deref().unwrap_or(&job.pixels);
         let warped = job
             .ripple
             .as_ref()
-            .map(|ripple| warp_frame(ripple, &job.pixels, job.size));
+            .map(|ripple| warp_frame(ripple, base, job.size));
         let pixels = warped
             .as_deref()
             .filter(|pixels| !pixels.is_empty())
-            .unwrap_or(&job.pixels);
+            .unwrap_or(base);
         // A moving card is blurred whole over the stage, so its edges smear
         // across the background too.
         if let Some(card) = job.card {
@@ -735,16 +819,21 @@ fn decode(shared: &Shared, sender: &mpsc::SyncSender<Frame>, job: Job) {
     *shared.child.lock().unwrap() = Some(child);
 
     let mut buffer = vec![0u8; frame_len];
+    let mut index: u64 = 0;
     loop {
         if stdout.read_exact(&mut buffer).is_err() {
             break;
         }
         let frame = Frame {
             generation: job.generation,
+            // A still is the requested time; a stream runs at the preview's
+            // 30 fps on the source clock, from the requested time.
+            seconds: job.seconds + index as f64 / STREAM_FPS,
             width: job.width,
             height: job.height,
             pixels: buffer.clone(),
         };
+        index += 1;
         let sent = if job.realtime {
             match sender.try_send(frame) {
                 Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
@@ -784,6 +873,83 @@ pub(super) fn warp_frame(ripple: &PreviewRipple, pixels: &[u8], size: (u32, u32)
     )
 }
 
+/// Grow a mask's crop outward to whole mosaic blocks, centred on the mask, so
+/// the block pass never ends in a strip of narrow edge blocks. Clamped to the
+/// frame, in frame pixels.
+fn grown_crop(rect: &RedactionRect, width: f64, height: f64, block: f64) -> (f64, f64, f64, f64) {
+    let left = (rect.left * width).floor().clamp(0.0, width);
+    let top = (rect.top * height).floor().clamp(0.0, height);
+    let right = (rect.right * width).ceil().clamp(left, width);
+    let bottom = (rect.bottom * height).ceil().clamp(top, height);
+    let crop_width = (right - left).max(1.0);
+    let crop_height = (bottom - top).max(1.0);
+    let grow_x = ((crop_width / block).ceil() * block - crop_width) / 2.0;
+    let grow_y = ((crop_height / block).ceil() * block - crop_height) / 2.0;
+    (
+        (left - grow_x).floor().clamp(0.0, width),
+        (top - grow_y).floor().clamp(0.0, height),
+        (right + grow_x).ceil().clamp(0.0, width),
+        (bottom + grow_y).ceil().clamp(0.0, height),
+    )
+}
+
+/// Cover one frame's masks in its RGBA pixels with the image editor's own
+/// passes: the block censor for pixelate, the hybrid blur for blur, and black
+/// for solid. The frame is a scaled-down decode, so the block follows the
+/// frame width the way the export's follows the source width, and the blur
+/// amount is scaled from source pixels to frame pixels.
+pub(super) fn redact_pixels(
+    redaction: &FrameRedaction,
+    pixels: &[u8],
+    size: (u32, u32),
+) -> Option<Vec<u8>> {
+    if redaction.rects.is_empty() {
+        return None;
+    }
+    let mut image = image::RgbaImage::from_raw(size.0, size.1, pixels.to_vec())?;
+    let width = f64::from(size.0);
+    let height = f64::from(size.1);
+    let scale = width / f64::from(redaction.source_width.max(1));
+    let block = (redaction.look.block_fraction() * width).round().max(1.0);
+    for rect in &redaction.rects {
+        match redaction.look.style {
+            RedactionStyle::Solid => {
+                let left = (rect.left * width).floor().clamp(0.0, width) as u32;
+                let top = (rect.top * height).floor().clamp(0.0, height) as u32;
+                let right = (rect.right * width).ceil().clamp(0.0, width) as u32;
+                let bottom = (rect.bottom * height).ceil().clamp(0.0, height) as u32;
+                for y in top..bottom {
+                    for x in left..right {
+                        image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+                    }
+                }
+            }
+            RedactionStyle::Pixelate | RedactionStyle::Blur => {
+                let (left, top, right, bottom) = grown_crop(rect, width, height, block);
+                let crop = CensorRect {
+                    x: left as i32,
+                    y: top as i32,
+                    width: (right - left) as i32,
+                    height: (bottom - top) as i32,
+                };
+                if crop.width <= 0 || crop.height <= 0 {
+                    continue;
+                }
+                if redaction.look.style == RedactionStyle::Pixelate {
+                    apply_censor_rect(&mut image, crop, block);
+                } else {
+                    apply_hybrid_blur(
+                        &mut image,
+                        crop,
+                        (redaction.look.blur_amount() * scale).max(1.0),
+                    );
+                }
+            }
+        }
+    }
+    Some(image.into_raw())
+}
+
 /// Decode at the source's aspect ratio, no larger than the preview box, with
 /// even dimensions so the RGBA stride is never fractional.
 fn decode_size(source_width: u32, source_height: u32) -> (u32, u32) {
@@ -800,8 +966,9 @@ fn decode_size(source_width: u32, source_height: u32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_size, warp_frame};
+    use super::{decode_size, redact_pixels, warp_frame, FrameRedaction};
     use crate::recording::editor::click_effect::{ripple_pull_px, RIPPLE_PULL_SIZE_01};
+    use crate::recording::editor::redaction::{RedactionLook, RedactionRect, RedactionStyle};
     use crate::recording::editor::ripple_preview::{PreviewRipple, PreviewRippleClick};
     use crate::video_editor::zoom;
 
@@ -850,6 +1017,7 @@ mod tests {
             size,
             pixels: std::sync::Arc::new(pixels),
             ripple: None,
+            redaction: None,
             trail: Some(((0.0, 0.0, 32.0, 4.0), (8.0, 0.0, 32.0, 4.0), 60.0, 1.0)),
             card: None,
             playing: false,
@@ -909,6 +1077,7 @@ mod tests {
                 size: source,
                 pixels: pixels.clone(),
                 ripple: None,
+                redaction: None,
                 trail: None,
                 card,
                 playing: true,
@@ -1105,5 +1274,29 @@ mod tests {
                 && (staged_pixel.1 - staged_click.1).abs() < 2.5,
             "texture pixel {texture_pixel:?} reaches {staged_pixel:?}, click reaches {staged_click:?}"
         );
+    }
+
+    #[test]
+    fn a_solid_mask_blacks_out_only_its_rect() {
+        let size = (40, 20);
+        let pixels = vec![200u8; 40 * 20 * 4];
+        let redaction = FrameRedaction {
+            rects: vec![RedactionRect { left: 0.0, top: 0.0, right: 0.5, bottom: 1.0 }],
+            look: RedactionLook { style: RedactionStyle::Solid, strength: 0.5 },
+            source_width: 80,
+        };
+        let covered = redact_pixels(&redaction, &pixels, size).expect("a covered frame");
+        assert_eq!(pixel_at(&covered, 40, 5, 10), [0, 0, 0, 255]);
+        assert_eq!(pixel_at(&covered, 40, 30, 10), [200, 200, 200, 200]);
+    }
+
+    #[test]
+    fn no_rects_leave_the_frame_alone() {
+        let redaction = FrameRedaction {
+            rects: Vec::new(),
+            look: RedactionLook::default(),
+            source_width: 80,
+        };
+        assert!(redact_pixels(&redaction, &[0u8; 16], (2, 2)).is_none());
     }
 }
