@@ -337,7 +337,8 @@ impl Preview {
         } else {
             seconds
         };
-        let rects: Vec<RedactionRect> = masks.iter().filter_map(|mask| mask.rect_at(time)).collect();
+        let rects: Vec<RedactionRect> =
+            masks.iter().filter_map(|mask| mask.rect_at(time)).collect();
         (!rects.is_empty()).then(|| FrameRedaction {
             rects,
             look: self.redaction_look.get(),
@@ -1281,8 +1282,16 @@ mod tests {
         let size = (40, 20);
         let pixels = vec![200u8; 40 * 20 * 4];
         let redaction = FrameRedaction {
-            rects: vec![RedactionRect { left: 0.0, top: 0.0, right: 0.5, bottom: 1.0 }],
-            look: RedactionLook { style: RedactionStyle::Solid, strength: 0.5 },
+            rects: vec![RedactionRect {
+                left: 0.0,
+                top: 0.0,
+                right: 0.5,
+                bottom: 1.0,
+            }],
+            look: RedactionLook {
+                style: RedactionStyle::Solid,
+                strength: 0.5,
+            },
             source_width: 80,
         };
         let covered = redact_pixels(&redaction, &pixels, size).expect("a covered frame");
