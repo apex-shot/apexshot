@@ -29,6 +29,7 @@ mod press;
 mod preview;
 mod project;
 mod rounded_clip;
+mod scan_overlay;
 pub(crate) mod side_panel;
 mod silence;
 mod sound;

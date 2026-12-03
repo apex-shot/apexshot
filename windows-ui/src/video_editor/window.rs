@@ -196,9 +196,32 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
                 .cursor
                 .ripple_at(frame.source_seconds, stage.source_size.get());
             stage.preview.set_ripple(ripple);
+            // A finished scan's masks wait for the scan frame to hold and fade
+            // before they appear on the live frame.
+            let masks = if super::scan_overlay::masks_hidden(&frame.scan) {
+                Default::default()
+            } else {
+                frame.redactions.clone()
+            };
             stage
                 .preview
-                .set_redactions(frame.redactions.clone(), frame.redaction_look, frame.fps);
+                .set_redactions(masks, frame.redaction_look, frame.fps);
+            *stage.scan_masks.borrow_mut() = frame.redactions.clone();
+            let animating = super::scan_overlay::animating(&frame.scan);
+            *stage.scan.borrow_mut() = frame.scan.clone();
+            if animating && !stage.scan_ticking.replace(true) {
+                let ticking = stage.scan_ticking.clone();
+                let scan = stage.scan.clone();
+                stage.cursor_layer.add_tick_callback(move |layer, _| {
+                    layer.queue_draw();
+                    if super::scan_overlay::animating(&scan.borrow()) {
+                        gtk4::glib::ControlFlow::Continue
+                    } else {
+                        ticking.set(false);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                });
+            }
             stage.cursor_layer.queue_draw();
             let Some(footage) = timeline.export_footage() else {
                 sound.stop();
@@ -993,6 +1016,13 @@ struct Stage {
     zoom_provider: CssProvider,
     last_zoom_transform: Rc<Cell<CameraTransform>>,
     last_zoom_css: Rc<RefCell<String>>,
+    /// The scan the preview displays, as the last frame tick reported it.
+    scan: Rc<RefCell<super::timeline::ScanView>>,
+    scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>>,
+    /// The masks the reveal brackets snap onto.
+    scan_masks: Rc<RefCell<std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>>>,
+    /// Whether the cursor layer is redrawing every frame for the scan display.
+    scan_ticking: Rc<Cell<bool>>,
 }
 
 impl Stage {
@@ -1851,6 +1881,11 @@ fn build_stage(
     let placement: Placement = Rc::new(Cell::new(None));
     let add_zoom: Rc<Cell<Option<super::timeline::AddZoomTool>>> = Rc::new(Cell::new(None));
     let add_zoom_hover: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    let scan: Rc<RefCell<super::timeline::ScanView>> = Rc::new(RefCell::new(Default::default()));
+    let scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>> =
+        Rc::new(RefCell::new(Default::default()));
+    let scan_masks: Rc<RefCell<std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>>> =
+        Rc::new(RefCell::new(Default::default()));
     cursor_layer.set_draw_func({
         let cursor = cursor.clone();
         let webcam = webcam.clone();
@@ -1861,6 +1896,9 @@ fn build_stage(
         let placement = placement.clone();
         let add_zoom = add_zoom.clone();
         let add_zoom_hover = add_zoom_hover.clone();
+        let scan = scan.clone();
+        let scan_overlay = scan_overlay.clone();
+        let scan_masks = scan_masks.clone();
         move |_, context, width, height| {
             let source = source_size.get();
             let video = source.and_then(|source| clip_video_rect(&clip, width, height, source));
@@ -1890,6 +1928,37 @@ fn build_stage(
                         source_seconds.get(),
                         source,
                         camera_view.get(),
+                    );
+                },
+            );
+            draw_in_video(
+                context,
+                video,
+                view,
+                (width, height),
+                |context, width, height| {
+                    let (Some(source), Some(camera)) = (source, camera_view.get()) else {
+                        return;
+                    };
+                    let scan = scan.borrow();
+                    super::scan_overlay::draw_scan_overlay(
+                        context,
+                        f64::from(width),
+                        f64::from(height),
+                        source,
+                        camera,
+                        &scan,
+                        &mut scan_overlay.borrow_mut(),
+                    );
+                    super::scan_overlay::draw_reveal_brackets(
+                        context,
+                        f64::from(width),
+                        f64::from(height),
+                        source,
+                        camera,
+                        &scan,
+                        &scan_masks.borrow(),
+                        source_seconds.get(),
                     );
                 },
             );
@@ -2048,6 +2117,10 @@ fn build_stage(
         zoom_provider,
         last_zoom_transform,
         last_zoom_css,
+        scan,
+        scan_overlay,
+        scan_masks,
+        scan_ticking: Rc::new(Cell::new(false)),
     };
 
     let apply_aspect: Rc<dyn Fn(FrameAspect)> = {
