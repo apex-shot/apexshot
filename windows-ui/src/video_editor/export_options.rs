@@ -524,6 +524,9 @@ mod tests {
                     crf: 20,
                     audio: Vec::new(),
                     effects: Default::default(),
+                    redactions: Vec::new(),
+                    redaction_look: crate::recording::editor::redaction::RedactionLook::default(),
+                    source_fps: 30.0,
                     cursor_hidden: false,
                 };
                 let chosen = Rc::new(Cell::new(None));

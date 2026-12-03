@@ -258,6 +258,9 @@ struct Data {
     /// is extended past the source, exactly as the source editor's freeze
     /// tail does.
     freeze_tail: f64,
+    /// Source-time redaction masks and their look, carried with the document.
+    redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    redaction_look: crate::recording::editor::redaction::RedactionLook,
     /// Ctrl+Z and Ctrl+Shift+Z. Runtime-only: a reopened recording starts with
     /// nothing to take back.
     history: EditHistory<EditSnapshot>,
@@ -331,6 +334,8 @@ impl Default for Data {
             typing_suggestions_resolved: Vec::new(),
             moving_segment: None,
             freeze_tail: 0.0,
+            redactions: Vec::new(),
+            redaction_look: Default::default(),
             history: EditHistory::default(),
             webcam: None,
             background: None,
@@ -370,6 +375,8 @@ struct EditSnapshot {
     segment_speeds: Vec<f64>,
     typing_suggestions_resolved: Vec<f64>,
     freeze_tail: f64,
+    redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    redaction_look: crate::recording::editor::redaction::RedactionLook,
     zoom_clips: Vec<ZoomClip>,
     zoom_camera: super::zoom::ZoomCameraSettings,
     effects: super::project::EffectsSettings,
@@ -983,6 +990,8 @@ impl Data {
             segment_speeds: self.segment_speeds.clone(),
             typing_suggestions_resolved: self.typing_suggestions_resolved.clone(),
             freeze_tail: self.freeze_tail,
+            redactions: self.redactions.clone(),
+            redaction_look: self.redaction_look,
             zoom_clips: self.zoom_clips.clone(),
             zoom_camera: self.zoom_camera,
             effects: self.effects.clone(),
@@ -1139,6 +1148,8 @@ impl Data {
         self.segment_speeds = snapshot.segment_speeds;
         self.typing_suggestions_resolved = snapshot.typing_suggestions_resolved;
         self.freeze_tail = snapshot.freeze_tail;
+        self.redactions = snapshot.redactions;
+        self.redaction_look = snapshot.redaction_look;
         self.zoom_clips = snapshot.zoom_clips;
         self.zoom_camera = snapshot.zoom_camera;
         self.effects = snapshot.effects;
@@ -1215,6 +1226,7 @@ impl Data {
             && self.zoom_clips.is_empty()
             && !cursor_hidden
             && self.freeze_tail <= f64::EPSILON
+            && self.redactions.is_empty()
             && self.trim_start.abs() <= 0.001
             && (self.duration - self.trim_end).abs() <= 0.001
             && self.zoom_camera == super::zoom::ZoomCameraSettings::default()
@@ -1239,6 +1251,8 @@ impl Data {
             segment_speeds: self.segment_speeds.clone(),
             typing_suggestions_resolved: self.typing_suggestions_resolved.clone(),
             freeze_tail: self.freeze_tail,
+            redactions: self.redactions.clone(),
+            redaction_look: self.redaction_look,
             zoom_clips: self.zoom_clips.iter().map(|clip| clip.to_file()).collect(),
             zoom_camera: super::project::ZoomCameraFile {
                 speed: self.zoom_camera.speed,
@@ -1328,6 +1342,13 @@ impl Data {
         } else {
             0.0
         };
+        self.redactions = file
+            .redactions
+            .iter()
+            .filter(|mask| mask.is_valid())
+            .cloned()
+            .collect();
+        self.redaction_look = file.redaction_look;
         self.zoom_clips = file
             .zoom_clips
             .iter()
@@ -3262,6 +3283,10 @@ pub(super) struct ExportFootage {
     pub effects: super::project::EffectsSettings,
     /// Hides the rendered cursor for the whole edit, in preview and export.
     pub cursor_hidden: bool,
+    pub redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    pub redaction_look: crate::recording::editor::redaction::RedactionLook,
+    /// The source's frame rate, for the masks' half-frame margins.
+    pub source_fps: f64,
 }
 
 type PreviewFrameSink = Rc<RefCell<Option<Rc<dyn Fn(PreviewFrame)>>>>;
@@ -3435,6 +3460,9 @@ impl Timeline {
             zooms: data.zoom_clips.clone(),
             zoom_camera: data.zoom_camera,
             effects: data.effects.clone(),
+            redactions: data.redactions.clone(),
+            redaction_look: data.redaction_look,
+            source_fps: data.fps,
             cursor_hidden: data
                 .cursor
                 .as_ref()
@@ -9167,6 +9195,8 @@ mod tests {
             segment_speeds: Vec::new(),
             typing_suggestions_resolved: Vec::new(),
             freeze_tail: 0.0,
+            redactions: Vec::new(),
+            redaction_look: Default::default(),
             zoom_clips: Vec::new(),
             zoom_camera: project::ZoomCameraFile::default(),
             cursor_hidden: false,
@@ -9361,6 +9391,8 @@ mod tests {
             segment_speeds: Vec::new(),
             typing_suggestions_resolved: Vec::new(),
             freeze_tail: 0.0,
+            redactions: Vec::new(),
+            redaction_look: Default::default(),
             zoom_clips: Vec::new(),
             zoom_camera: project::ZoomCameraFile::default(),
             cursor_hidden: false,
@@ -9400,6 +9432,8 @@ mod tests {
             segment_speeds: vec![1.0, 1.0],
             typing_suggestions_resolved: Vec::new(),
             freeze_tail: 0.5,
+            redactions: Vec::new(),
+            redaction_look: Default::default(),
             zoom_clips: vec![
                 project::ZoomClipFile {
                     start: 0.5,
@@ -11244,6 +11278,8 @@ mod tests {
             segment_speeds: Vec::new(),
             typing_suggestions_resolved: Vec::new(),
             freeze_tail: 0.0,
+            redactions: Vec::new(),
+            redaction_look: Default::default(),
             zoom_clips: Vec::new(),
             zoom_camera: project::ZoomCameraFile::default(),
             cursor_hidden: false,

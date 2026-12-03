@@ -262,6 +262,9 @@ mod tests {
             crf: 30,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: crate::recording::editor::redaction::RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let output = dir.join("out.mp4");
@@ -417,6 +420,9 @@ mod tests {
             crf: 30,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: crate::recording::editor::redaction::RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let output = dir.join("out.mp4");
@@ -563,6 +569,9 @@ mod tests {
             crf: 30,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: crate::recording::editor::redaction::RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let output = dir.join("out.mp4");
@@ -672,6 +681,9 @@ mod tests {
                 click_sound_volume: 1.0,
                 ..EffectsSettings::default()
             },
+            redactions: Vec::new(),
+            redaction_look: crate::recording::editor::redaction::RedactionLook::default(),
+            source_fps: 30.0,
         };
         let output = dir.join("out.mp4");
         let handle = super::super::start_export_with_settings(

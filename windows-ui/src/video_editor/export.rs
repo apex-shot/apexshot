@@ -31,6 +31,8 @@ use crate::recording::editor::cursor_sprite;
 use crate::recording::editor::ffmpeg;
 use crate::recording::editor::model::ClickEffect;
 use crate::recording::editor::model::CursorSettings;
+use crate::recording::editor::redaction::export_graph::{redaction_cover_graph, redaction_filter};
+use crate::recording::editor::redaction::{RedactionLook, RedactionMask};
 use crate::recording::editor::sidecar::{CursorMotion, PointerSidecar};
 use gtk4::cairo::{Context, Format, ImageSurface};
 use rayon::prelude::*;
@@ -127,6 +129,12 @@ pub(super) struct ExportModel {
     /// the first with an audio stream is used. Empty means the source.
     pub audio: Vec<PathBuf>,
     pub effects: super::project::EffectsSettings,
+    /// Source-time masks covered in the decoder, before any composition, so no
+    /// render path ever sees the marked pixels.
+    pub redactions: Vec<RedactionMask>,
+    pub redaction_look: RedactionLook,
+    /// The source's frame rate, for the masks' half-frame margins.
+    pub source_fps: f64,
 }
 
 /// One contiguous kept span of footage, rendered back to back. `speed` is how
@@ -1236,6 +1244,7 @@ fn render_range(
             span_base = span_end;
             continue;
         }
+        let cover = redaction_cover(model, *span, local_first, count, fps)?;
         let (mut decoder, mut stdout) = match spawn_decoder(
             &model.source,
             *span,
@@ -1243,6 +1252,7 @@ fn render_range(
             count,
             fps,
             model.source_size,
+            cover,
         ) {
             Ok(mut decoder) => match decoder.stdout.take() {
                 Some(stdout) => (decoder, stdout),
@@ -2212,6 +2222,74 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Where a decoder run for `first..first + count` of `span` seeks to.
+fn decode_start(span: SourceSpan, first: u64, fps: f64) -> f64 {
+    let hold = span.speed <= 0.0 || !span.speed.is_finite();
+    if hold {
+        span.source_start
+    } else {
+        (span.source_start + first as f64 * span.speed / fps).min(span.source_end)
+    }
+}
+
+/// Write the sendcmd script for the masks a decoder run crosses and return the
+/// cover graph with the folder the decoder must run in. The script is named
+/// by its content, so parallel workers and repeated exports share one file,
+/// and the graph names it relative to that folder so a Windows drive colon
+/// never needs filter escaping.
+fn redaction_cover(
+    model: &ExportModel,
+    span: SourceSpan,
+    first: u64,
+    count: u64,
+    fps: f64,
+) -> Result<Option<(String, PathBuf)>, End> {
+    if model.redactions.is_empty() {
+        return Ok(None);
+    }
+    let source_fps = if model.source_fps.is_finite() && model.source_fps > 0.0 {
+        model.source_fps
+    } else {
+        DEFAULT_FPS
+    };
+    let source_frame = 1.0 / source_fps;
+    let start = decode_start(span, first, fps);
+    let hold = span.speed <= 0.0 || !span.speed.is_finite();
+    let end = if hold {
+        start + source_frame
+    } else {
+        (start + count as f64 * span.speed / fps).min(span.source_end) + source_frame
+    };
+    let masks: Vec<&RedactionMask> = model
+        .redactions
+        .iter()
+        .filter(|mask| mask.intersects(start, end))
+        .collect();
+    if masks.is_empty() {
+        return Ok(None);
+    }
+    let (script, boxes) = redaction_filter(&masks, start, end, source_fps);
+    let mut hash = 1469598103934665603_u64;
+    for byte in script.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let dir = std::env::temp_dir().join("apexshot").join("redaction");
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| End::Failed(format!("could not prepare video redaction: {error}")))?;
+    let name = format!("{hash:016x}.cmd");
+    std::fs::write(dir.join(&name), script)
+        .map_err(|error| End::Failed(format!("could not prepare video redaction: {error}")))?;
+    let graph = redaction_cover_graph(
+        model.redaction_look,
+        model.source_size.0,
+        model.source_size.1,
+        &boxes,
+        &name,
+    );
+    Ok(Some((graph, dir)))
+}
+
 /// The decoder for one span: NV12 frames on the export's grid. With
 /// `hardware`, D3D11 decodes and ffmpeg copies each frame back for the
 /// filters; a stream the GPU cannot decode falls back to software inside
@@ -2224,13 +2302,10 @@ fn decoder_command(
     fps: f64,
     size: (u32, u32),
     hardware: bool,
+    cover: Option<&str>,
 ) -> std::process::Command {
     let hold = span.speed <= 0.0 || !span.speed.is_finite();
-    let source_start = if hold {
-        span.source_start
-    } else {
-        (span.source_start + first as f64 * span.speed / fps).min(span.source_end)
-    };
+    let source_start = decode_start(span, first, fps);
     let duration = count as f64 / fps;
     let filter = if hold {
         format!(
@@ -2254,10 +2329,22 @@ fn decoder_command(
         .arg("-i")
         .arg(source)
         .args(["-t", &format!("{duration:.6}")])
-        .arg("-an")
-        // A seek between source frames leaves a positive first timestamp.
-        // Fill that leading gap on the output grid instead of losing a frame.
-        .args(["-vf", &filter])
+        .arg("-an");
+    // A seek between source frames leaves a positive first timestamp.
+    // Fill that leading gap on the output grid instead of losing a frame.
+    match cover {
+        // The masks are covered on source pixels, before the speed, fps and
+        // scale steps, exactly as the Linux exporter places them.
+        Some(cover) => {
+            command
+                .args(["-filter_complex", &format!("[0:v:0]{cover};[rdout]{filter}[dec]")])
+                .args(["-map", "[dec]"]);
+        }
+        None => {
+            command.args(["-vf", &filter]);
+        }
+    }
+    command
         .args(["-frames:v", &count.to_string()])
         .args(["-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"]);
     command
@@ -2270,8 +2357,22 @@ fn spawn_decoder(
     count: u64,
     fps: f64,
     size: (u32, u32),
+    cover: Option<(String, PathBuf)>,
 ) -> Result<Child, End> {
-    decoder_command(source, span, first, count, fps, size, hardware_decode())
+    let mut command = decoder_command(
+        source,
+        span,
+        first,
+        count,
+        fps,
+        size,
+        hardware_decode(),
+        cover.as_ref().map(|(graph, _)| graph.as_str()),
+    );
+    if let Some((_, dir)) = &cover {
+        command.current_dir(dir);
+    }
+    command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -2946,7 +3047,7 @@ mod tests {
         clip_cursor_box, decoder_command, frame_plan, frame_plan_with_starts, frame_source_time,
         h264_level, output_size, plan_render, rate, render, render_with_workers, retry_on_software,
         split_ranges, start_export, start_export_with_settings, total_frames, zoom, Codec, Encoder,
-        End, ExportModel, ExportSettings, ExportUpdate, SourceSpan,
+        End, ExportModel, ExportSettings, ExportUpdate, RedactionLook, SourceSpan,
     };
     use crate::recording::editor::ffmpeg;
     use crate::recording::editor::model::{CursorRotationMode, CursorSettings};
@@ -2964,10 +3065,19 @@ mod tests {
             frames: 30,
         };
         let args = |hardware| -> Vec<String> {
-            decoder_command(Path::new("in.mp4"), span, 0, 30, 30.0, (640, 360), hardware)
-                .get_args()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect()
+            decoder_command(
+                Path::new("in.mp4"),
+                span,
+                0,
+                30,
+                30.0,
+                (640, 360),
+                hardware,
+                None,
+            )
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
         };
         let with = args(true);
         let at = with
@@ -2980,6 +3090,41 @@ mod tests {
         let without = args(false);
         assert!(!without.iter().any(|arg| arg == "-hwaccel"));
         assert_eq!(with.len(), without.len() + 2);
+    }
+
+    #[test]
+    fn a_decoder_with_a_cover_runs_it_before_the_speed_and_scale() {
+        let span = SourceSpan {
+            composition_start: 0.0,
+            source_start: 0.0,
+            source_end: 1.0,
+            speed: 1.0,
+            frames: 30,
+        };
+        let command = decoder_command(
+            Path::new("in.mp4"),
+            span,
+            0,
+            30,
+            30.0,
+            (640, 360),
+            false,
+            Some("split=3[rdorig][rdfx][rdmask0];[rdorig]null[rdout]"),
+        );
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let graph = args
+            .iter()
+            .position(|arg| arg == "-filter_complex")
+            .map(|index| args[index + 1].clone())
+            .expect("a filter graph");
+        assert!(graph.starts_with("[0:v:0]split=3"));
+        assert!(graph.contains("[rdout]setpts="));
+        assert!(graph.ends_with("[dec]"));
+        assert!(args.windows(2).any(|pair| pair[0] == "-map" && pair[1] == "[dec]"));
+        assert!(!args.iter().any(|arg| arg == "-vf"));
     }
 
     #[test]
@@ -3251,6 +3396,9 @@ mod tests {
             crf: 20,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let plan = plan_render(
@@ -3297,6 +3445,9 @@ mod tests {
             crf: 20,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let plan = plan_render(
@@ -3330,6 +3481,7 @@ mod tests {
                 30.0,
                 (640, 360),
                 false,
+                None,
             )
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -3362,7 +3514,7 @@ mod tests {
             frames: 30,
         };
         let args: Vec<String> =
-            decoder_command(Path::new("in.mp4"), span, 0, 30, 30.0, (640, 360), false)
+            decoder_command(Path::new("in.mp4"), span, 0, 30, 30.0, (640, 360), false, None)
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
@@ -3433,6 +3585,9 @@ mod tests {
                 crf: 28,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let output = dir.join(format!("out-{speed}.mp4"));
@@ -3674,6 +3829,9 @@ mod tests {
             crf: 24,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let output = dir.join("out.mp4");
@@ -3728,6 +3886,9 @@ mod tests {
             crf: 24,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let joined = dir.join("joined.mp4");
@@ -3831,6 +3992,9 @@ mod tests {
             crf: 0,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let settings = ExportSettings {
@@ -3938,6 +4102,9 @@ mod tests {
             crf: 18,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         for fps in [24, 60] {
@@ -4045,6 +4212,9 @@ mod tests {
             crf: 20,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         for fps in [24, 60] {
@@ -4241,6 +4411,9 @@ mod tests {
             crf: 20,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -4367,6 +4540,9 @@ mod tests {
             crf: 20,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -4450,6 +4626,9 @@ mod tests {
             crf: 23,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -4508,6 +4687,9 @@ mod tests {
             crf: 23,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -5098,6 +5280,9 @@ mod tests {
                 crf: 20,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let started = std::time::Instant::now();
@@ -5410,6 +5595,9 @@ mod webcam_export_tests {
             crf: 30,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -6332,6 +6520,9 @@ mod webcam_export_tests {
             crf: 30,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -6499,6 +6690,9 @@ mod webcam_export_tests {
             crf: 30,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let handle = start_export(model, output.clone());
@@ -6665,6 +6859,9 @@ mod webcam_export_tests {
                 crf: 30,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let handle = start_export(model, output.clone());
@@ -7030,6 +7227,9 @@ mod webcam_export_tests {
                 crf: 30,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let handle = start_export(model, output.clone());
@@ -7207,6 +7407,9 @@ mod webcam_export_tests {
                 crf: 30,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let handle = start_export(model, output.clone());
@@ -7304,6 +7507,9 @@ mod webcam_export_tests {
             crf: 18,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let settings = ExportSettings {
@@ -7382,6 +7588,9 @@ mod webcam_export_tests {
             crf: 18,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let settings = ExportSettings {
@@ -7485,6 +7694,9 @@ mod webcam_export_tests {
             crf: 18,
             audio: Vec::new(),
             effects: Default::default(),
+            redactions: Vec::new(),
+            redaction_look: RedactionLook::default(),
+            source_fps: 30.0,
             cursor_hidden: false,
         };
         let settings = ExportSettings {
@@ -7632,6 +7844,9 @@ mod webcam_export_tests {
                 crf: 30,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let handle = start_export(model, output.clone());
@@ -7844,6 +8059,9 @@ mod webcam_export_tests {
                 crf: 30,
                 audio: Vec::new(),
                 effects: Default::default(),
+                redactions: Vec::new(),
+                redaction_look: RedactionLook::default(),
+                source_fps: 30.0,
                 cursor_hidden: false,
             };
             let handle = start_export(model, output.clone());
