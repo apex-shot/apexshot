@@ -84,7 +84,8 @@ pub mod editor {
 
     /// Video redaction: the masks, the face and private-text scanner, and the
     /// export cover graph, shared with the Linux editor.
-    #[allow(dead_code)]
+    /// The Linux build lints this code; its clippy findings are not repeated here.
+    #[allow(dead_code, unused_imports, clippy::all)]
     #[path = "../../../../src/recording/editor/redaction/mod.rs"]
     #[rustfmt::skip]
     pub mod redaction;
@@ -126,7 +127,12 @@ pub mod editor {
                 .ok_or_else(|| anyhow::anyhow!("could not read the video size"))?;
             let duration_seconds = probe_duration(source).map_err(anyhow::Error::msg)?;
             let frame_rate = probe_frame_rate(source).unwrap_or(super::model::DEFAULT_FRAME_RATE);
-            Ok(VideoMetadata { duration_seconds, width, height, frame_rate })
+            Ok(VideoMetadata {
+                duration_seconds,
+                width,
+                height,
+                frame_rate,
+            })
         }
 
         /// How many frames the timeline filmstrip samples. Fixed, as in the

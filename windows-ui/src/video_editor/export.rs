@@ -2294,6 +2294,7 @@ fn redaction_cover(
 /// `hardware`, D3D11 decodes and ffmpeg copies each frame back for the
 /// filters; a stream the GPU cannot decode falls back to software inside
 /// ffmpeg.
+#[allow(clippy::too_many_arguments)]
 fn decoder_command(
     source: &Path,
     span: SourceSpan,
@@ -2337,7 +2338,10 @@ fn decoder_command(
         // scale steps, exactly as the Linux exporter places them.
         Some(cover) => {
             command
-                .args(["-filter_complex", &format!("[0:v:0]{cover};[rdout]{filter}[dec]")])
+                .args([
+                    "-filter_complex",
+                    &format!("[0:v:0]{cover};[rdout]{filter}[dec]"),
+                ])
                 .args(["-map", "[dec]"]);
         }
         None => {
@@ -3123,7 +3127,9 @@ mod tests {
         assert!(graph.starts_with("[0:v:0]split=3"));
         assert!(graph.contains("[rdout]setpts="));
         assert!(graph.ends_with("[dec]"));
-        assert!(args.windows(2).any(|pair| pair[0] == "-map" && pair[1] == "[dec]"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "-map" && pair[1] == "[dec]"));
         assert!(!args.iter().any(|arg| arg == "-vf"));
     }
 
@@ -3513,11 +3519,19 @@ mod tests {
             speed: 0.0,
             frames: 30,
         };
-        let args: Vec<String> =
-            decoder_command(Path::new("in.mp4"), span, 0, 30, 30.0, (640, 360), false, None)
-                .get_args()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect();
+        let args: Vec<String> = decoder_command(
+            Path::new("in.mp4"),
+            span,
+            0,
+            30,
+            30.0,
+            (640, 360),
+            false,
+            None,
+        )
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
         let followed = |flag: &str| {
             args.iter()
                 .position(|arg| arg == flag)
