@@ -228,7 +228,12 @@ mod tests {
             spans: vec![RedactionSpan {
                 start: 1.0,
                 end: 2.0,
-                rect: RedactionRect { left: 0.1, top: 0.1, right: 0.4, bottom: 0.4 },
+                rect: RedactionRect {
+                    left: 0.1,
+                    top: 0.1,
+                    right: 0.4,
+                    bottom: 0.4,
+                },
             }],
         });
         assert!(capabilities(&model).video_redaction);

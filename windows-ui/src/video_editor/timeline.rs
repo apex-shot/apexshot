@@ -5938,7 +5938,11 @@ impl RedactButton {
         row.append(&icon);
         row.append(&label);
         button.set_child(Some(&row));
-        Self { button, icon, label }
+        Self {
+            button,
+            icon,
+            label,
+        }
     }
 
     /// Show a running scan's progress, or `None` for the idle control.
@@ -5951,7 +5955,8 @@ impl RedactButton {
                 self.button.set_tooltip_text(Some(&t("Cancel the scan")));
             }
             None => {
-                self.icon.set_icon_name(Some(icon_names::custom::BLUR_ALT_SYMBOLIC));
+                self.icon
+                    .set_icon_name(Some(icon_names::custom::BLUR_ALT_SYMBOLIC));
                 self.label.set_text(&t("Redact"));
             }
         }
@@ -7312,17 +7317,26 @@ fn show_redact_menu(anchor: &Button, scale: f64, start: Rc<dyn Fn(ScanTargets)>)
         (
             icon_names::custom::SEARCH,
             t("Scan for faces and private text"),
-            ScanTargets { faces: true, text: true },
+            ScanTargets {
+                faces: true,
+                text: true,
+            },
         ),
         (
             icon_names::shipped::EYE_REGULAR,
             t("Scan for faces"),
-            ScanTargets { faces: true, text: false },
+            ScanTargets {
+                faces: true,
+                text: false,
+            },
         ),
         (
             icon_names::shipped::TEXT_T_REGULAR,
             t("Scan for private text"),
-            ScanTargets { faces: false, text: true },
+            ScanTargets {
+                faces: false,
+                text: true,
+            },
         ),
     ];
     for (icon, label, targets) in scans {
