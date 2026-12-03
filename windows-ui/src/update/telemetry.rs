@@ -2,10 +2,11 @@
 //! `download_completed` or `download_failed`, on the `update` channel, the
 //! same events the Linux update window and update scripts send.
 //!
-//! Sent unless `APEXSHOT_TELEMETRY` turns it off. It carries the shared
-//! anonymous install id and nothing else about the machine, and it never
-//! delays or fails the download: each event is posted from its own thread
-//! with a short timeout.
+//! Sent only when usage telemetry is on: the Settings switch for anonymous
+//! usage statistics (`windows_telemetry_enabled`, off by default), unless
+//! `APEXSHOT_TELEMETRY=0` turns it off. It carries the shared anonymous
+//! install id and nothing else about the machine, and it never delays or fails
+//! the download: each event is posted from its own thread with a short timeout.
 
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ impl Installer {
     }
 
     fn send(&self, event: &'static str, status: &str, size_bytes: u64) {
-        if !enabled() {
+        if !crate::usage_telemetry::telemetry_enabled() {
             return;
         }
         let payload = Payload {
@@ -82,15 +83,6 @@ struct Payload {
     status: String,
     size_bytes: u64,
     install_id: Option<String>,
-}
-
-fn enabled() -> bool {
-    !std::env::var("APEXSHOT_TELEMETRY").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
 }
 
 fn endpoint() -> String {
