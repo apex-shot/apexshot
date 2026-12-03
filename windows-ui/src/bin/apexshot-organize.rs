@@ -40,8 +40,9 @@ fn main() {
         match apexshot_settings::ai_names::running_server(tier, deadline) {
             Some(base_url) => Some(apexshot_settings::ai_names::Namer { base_url, deadline }),
             None => {
-                // No server is up yet: this capture keeps its rule-based name
-                // and the next one finds the model ready.
+                // Either nothing is running or the model is still loading.
+                // This capture keeps its rule-based name; start_server starts
+                // a server when there is none and leaves a loading one alone.
                 apexshot_settings::ai_names::start_server(tier);
                 None
             }
