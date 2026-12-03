@@ -31,21 +31,29 @@ fn usage_state_path() -> Option<PathBuf> {
     })
 }
 
-fn telemetry_enabled() -> bool {
-    if env_telemetry_disabled() {
-        return false;
-    }
-    crate::config::load_config().windows_telemetry_enabled
+/// Whether usage telemetry is allowed: the Settings switch, unless
+/// `APEXSHOT_TELEMETRY` turns it off.
+pub(crate) fn telemetry_enabled() -> bool {
+    let env = std::env::var("APEXSHOT_TELEMETRY").ok();
+    let config = crate::config::load_config();
+    telemetry_allowed(env.as_deref(), config.windows_telemetry_enabled)
 }
 
-fn env_telemetry_disabled() -> bool {
-    match std::env::var("APEXSHOT_TELEMETRY") {
-        Ok(value) => matches!(
+/// Order: env `APEXSHOT_TELEMETRY` (off wins) → `windows_telemetry_enabled`.
+fn telemetry_allowed(env: Option<&str>, config_enabled: bool) -> bool {
+    if env_telemetry_disabled(env) {
+        return false;
+    }
+    config_enabled
+}
+
+fn env_telemetry_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
-        ),
-        Err(_) => false,
-    }
+        )
+    })
 }
 
 fn bump_counter(key: &str) {
@@ -271,6 +279,34 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn telemetry_off_when_the_switch_is_off_and_the_env_is_unset() {
+        assert!(!telemetry_allowed(None, false));
+    }
+
+    #[test]
+    fn telemetry_on_when_the_switch_is_on_and_the_env_is_unset() {
+        assert!(telemetry_allowed(None, true));
+    }
+
+    #[test]
+    fn telemetry_env_off_values_win_over_the_switch() {
+        for value in [
+            "0", "false", "no", "off", " 0 ", " FALSE ", "No", "OFF", "Off ",
+        ] {
+            assert!(
+                !telemetry_allowed(Some(value), true),
+                "{value:?} should disable telemetry"
+            );
+        }
+    }
+
+    #[test]
+    fn telemetry_env_one_never_forces_it_on() {
+        assert!(!telemetry_allowed(Some("1"), false));
+        assert!(!telemetry_allowed(Some("true"), false));
     }
 
     #[test]
