@@ -20,9 +20,7 @@ use image::RgbImage;
 use rten_imageproc::{find_contours, min_area_rect, simplify_polygon, BoundingRect, RetrievalMode};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
@@ -123,11 +121,27 @@ const MAX_MISS_SECONDS: f64 = STEP * 2.0;
 const MATCH_DISTANCE_SIDES: f64 = 1.2;
 const MIN_SIZE_RATIO: f64 = 0.6;
 const MAX_SIZE_RATIO: f64 = 1.6;
-/// Height the line fingerprint is resampled to: tall enough to tell letters
-/// apart, small enough that hashing a line stays cheap.
+/// Rows a line's cache thumbnail is resampled to: tall enough to tell letters
+/// apart, small enough that comparing two lines stays cheap.
 const LINE_KEY_HEIGHT: u32 = 16;
-/// Cap on a fingerprint's width so a very wide line cannot make the hash slow.
+/// Cap on a thumbnail's columns so a very wide line cannot make a comparison
+/// slow.
 const LINE_KEY_MAX_WIDTH: u32 = 512;
+/// Largest difference in crop width, in frame pixels, between two reads of the
+/// same line. The detector's box moves by a pixel or two between samples.
+const LINE_MATCH_WIDTH_SLACK: u32 = 4;
+/// Largest difference in crop height, in frame pixels.
+const LINE_MATCH_HEIGHT_SLACK: u32 = 2;
+/// Thumbnail columns and rows tried either way when aligning two thumbnails.
+const LINE_MATCH_SHIFT_X: i32 = 2;
+const LINE_MATCH_SHIFT_Y: i32 = 1;
+/// Side of the square blocks compared, in thumbnail pixels.
+const LINE_MATCH_BLOCK: i32 = 4;
+/// Largest mean absolute luma difference any one block may show. A changed
+/// character changes its blocks far more than resampling and compression do.
+const LINE_MATCH_BLOCK_DIFF: u32 = 18;
+/// Largest mean absolute luma difference over the whole compared area.
+const LINE_MATCH_MEAN_DIFF: u32 = 6;
 /// Clear the line cache once it holds this many entries.
 const LINE_CACHE_LIMIT: usize = 4096;
 /// Extra frame either side of the newly exposed strip read during a scroll,
@@ -194,24 +208,50 @@ struct CachedMatch {
     ends_line: bool,
 }
 
-/// Line-keyed recognition results for one scan. The key fingerprints the
-/// line's pixels, so scrolling text that only moved reuses its earlier result
-/// instead of paying for recognition again.
+/// Recognition results for one scan, keyed by what each line looks like, so
+/// scrolling text that only moved reuses its earlier result instead of paying
+/// for recognition again. Entries are grouped by crop height so a lookup only
+/// compares lines of about the same size.
 #[derive(Default)]
 struct LineCache {
-    entries: HashMap<u64, Vec<CachedMatch>>,
+    entries: Vec<(LineThumb, Vec<CachedMatch>)>,
+    by_height: HashMap<u32, Vec<usize>>,
 }
 
 impl LineCache {
-    fn get(&self, key: u64) -> Option<&[CachedMatch]> {
-        self.entries.get(&key).map(Vec::as_slice)
+    /// The matches of the newest cached line that looks like `thumb`.
+    fn get(&self, thumb: &LineThumb) -> Option<&[CachedMatch]> {
+        let low = thumb.crop_height.saturating_sub(LINE_MATCH_HEIGHT_SLACK);
+        let high = thumb.crop_height + LINE_MATCH_HEIGHT_SLACK;
+        let mut best: Option<usize> = None;
+        for height in low..=high {
+            let Some(indices) = self.by_height.get(&height) else {
+                continue;
+            };
+            for &index in indices.iter().rev() {
+                if best.is_some_and(|best| best >= index) {
+                    break;
+                }
+                if thumbs_match(thumb, &self.entries[index].0) {
+                    best = Some(index);
+                    break;
+                }
+            }
+        }
+        best.map(|index| self.entries[index].1.as_slice())
     }
 
-    fn insert(&mut self, key: u64, matches: Vec<CachedMatch>) {
-        if self.entries.len() >= LINE_CACHE_LIMIT && !self.entries.contains_key(&key) {
+    fn insert(&mut self, thumb: LineThumb, matches: Vec<CachedMatch>) {
+        if self.entries.len() >= LINE_CACHE_LIMIT {
             self.entries.clear();
+            self.by_height.clear();
         }
-        self.entries.insert(key, matches);
+        let index = self.entries.len();
+        self.by_height
+            .entry(thumb.crop_height)
+            .or_default()
+            .push(index);
+        self.entries.push((thumb, matches));
     }
 }
 
@@ -1507,7 +1547,7 @@ fn recognize_private(
     // which is what makes scrolling text cheap.
     let fingerprint_started = Instant::now();
     let mut bounds = Vec::with_capacity(lines.len());
-    let mut keys = Vec::with_capacity(lines.len());
+    let mut thumbs: Vec<Option<LineThumb>> = Vec::with_capacity(lines.len());
     let mut cached: Vec<Option<Vec<CachedMatch>>> = Vec::with_capacity(lines.len());
     let mut misses = Vec::new();
     for (index, &line) in lines.iter().enumerate() {
@@ -1517,14 +1557,14 @@ fn recognize_private(
         if usable.is_none() {
             timings.skipped += 1;
         }
-        let key = usable.map(|rect| line_key(rgb, width, height, rect));
-        let hit = match key {
-            Some(key) => {
+        let thumb = usable.map(|rect| line_thumb(rgb, width, height, rect));
+        let hit = match thumb.as_ref() {
+            Some(thumb) => {
                 let matches = {
                     let cache = cache
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    cache.get(key).map(|matches| matches.to_vec())
+                    cache.get(thumb).map(|matches| matches.to_vec())
                 };
                 if matches.is_none() {
                     misses.push(index);
@@ -1536,7 +1576,7 @@ fn recognize_private(
             None => None,
         };
         bounds.push(usable);
-        keys.push(key);
+        thumbs.push(thumb);
         cached.push(hit);
     }
     timings.fingerprint += fingerprint_started.elapsed().as_secs_f64();
@@ -1554,11 +1594,11 @@ fn recognize_private(
         let matching_started = Instant::now();
         for (&line_index, line) in misses.iter().zip(recognized.iter()) {
             let matches = cached_matches(line, time);
-            if let Some(key) = keys[line_index] {
+            if let Some(thumb) = thumbs[line_index].take() {
                 cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(key, matches.clone());
+                    .insert(thumb, matches.clone());
             }
             cached[line_index] = Some(matches);
         }
@@ -1747,11 +1787,26 @@ fn normalized_rect(
     RedactionRect::from_corners((left, top), (right, bottom))
 }
 
-/// Fingerprint a line from its pixels: crop the line, resample it to
-/// [`LINE_KEY_HEIGHT`] (keeping the aspect, capped at [`LINE_KEY_MAX_WIDTH`]),
-/// convert to 4-bit grayscale, and hash the bytes together with the size.
-/// Scrolling the same text to a new position produces the same key.
-fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, i32, i32)) -> u64 {
+/// A line's pixels for the recognition cache: the crop resampled to
+/// [`LINE_KEY_HEIGHT`] rows and half its width in columns (capped at
+/// [`LINE_KEY_MAX_WIDTH`]) as 8-bit luma, with the crop's own size.
+/// Two reads of the same text compare equal through [`thumbs_match`] even when
+/// the detector's box moved a pixel or two.
+#[derive(Clone, Debug)]
+struct LineThumb {
+    crop_width: u32,
+    crop_height: u32,
+    width: u32,
+    height: u32,
+    luma: Vec<u8>,
+}
+
+fn line_thumb(
+    rgb: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+    bounds: (i32, i32, i32, i32),
+) -> LineThumb {
     let frame_width_i = frame_width as i32;
     let frame_height_i = frame_height as i32;
     let left = bounds.0.clamp(0, frame_width_i);
@@ -1763,22 +1818,16 @@ fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, 
 
     let mut dest_width = 0u32;
     let mut dest_height = 0u32;
-    let mut quantized = Vec::new();
+    let mut luma = Vec::new();
     if crop_width > 0 && crop_height > 0 {
+        // The width follows the crop's width alone, never its height: a box
+        // that grew a pixel taller must not squeeze the whole line into fewer
+        // columns, or the same text could never be compared with itself.
         dest_height = LINE_KEY_HEIGHT;
-        dest_width = ((u64::from(crop_width) * u64::from(dest_height) + u64::from(crop_height) / 2)
-            / u64::from(crop_height))
-        .max(1) as u32;
-        if dest_width > LINE_KEY_MAX_WIDTH {
-            dest_width = LINE_KEY_MAX_WIDTH;
-            dest_height = ((u64::from(crop_height) * u64::from(dest_width)
-                + u64::from(crop_width) / 2)
-                / u64::from(crop_width))
-            .max(1) as u32;
-        }
+        dest_width = crop_width.div_ceil(2).clamp(1, LINE_KEY_MAX_WIDTH);
         let frame_width_usize = frame_width.max(1) as usize;
         let frame_height_usize = frame_height.max(1) as usize;
-        quantized.reserve((dest_width * dest_height) as usize);
+        luma.reserve((dest_width * dest_height) as usize);
         for row in 0..dest_height {
             let source_y = top as usize
                 + (u64::from(row) * u64::from(crop_height) / u64::from(dest_height)) as usize;
@@ -1788,7 +1837,7 @@ fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, 
                     + (u64::from(column) * u64::from(crop_width) / u64::from(dest_width)) as usize;
                 let source_x = source_x.min(frame_width_usize - 1);
                 let index = (source_y * frame_width_usize + source_x) * 3;
-                let luma = match rgb.get(index..index + 3) {
+                let value = match rgb.get(index..index + 3) {
                     Some(pixel) => {
                         (u32::from(pixel[0]) * 299
                             + u32::from(pixel[1]) * 587
@@ -1797,15 +1846,82 @@ fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, 
                     }
                     None => 0,
                 };
-                quantized.push((luma >> 4) as u8);
+                luma.push(value as u8);
             }
         }
     }
 
-    let mut hasher = DefaultHasher::new();
-    (dest_width, dest_height).hash(&mut hasher);
-    quantized.hash(&mut hasher);
-    hasher.finish()
+    LineThumb {
+        crop_width,
+        crop_height,
+        width: dest_width,
+        height: dest_height,
+        luma,
+    }
+}
+
+/// Whether two thumbnails show the same line. Their crops must be nearly the
+/// same size; `b` is then compared with `a` at every small shift over the
+/// area both cover, and they match when, at some shift, every
+/// [`LINE_MATCH_BLOCK`]-square block's mean absolute difference is at most
+/// [`LINE_MATCH_BLOCK_DIFF`] and the whole area's at most
+/// [`LINE_MATCH_MEAN_DIFF`].
+fn thumbs_match(a: &LineThumb, b: &LineThumb) -> bool {
+    if a.crop_width.abs_diff(b.crop_width) > LINE_MATCH_WIDTH_SLACK
+        || a.crop_height.abs_diff(b.crop_height) > LINE_MATCH_HEIGHT_SLACK
+        || a.height != b.height
+        || a.width.abs_diff(b.width) > 2
+        || a.luma.is_empty()
+        || b.luma.is_empty()
+    {
+        return false;
+    }
+    let aw = a.width as i32;
+    let ah = a.height as i32;
+    let bw = b.width as i32;
+    let bh = b.height as i32;
+    let min_width = aw.min(bw);
+    for dy in -LINE_MATCH_SHIFT_Y..=LINE_MATCH_SHIFT_Y {
+        for dx in -LINE_MATCH_SHIFT_X..=LINE_MATCH_SHIFT_X {
+            let x0 = (-dx).max(0);
+            let x1 = aw.min(bw - dx);
+            let y0 = (-dy).max(0);
+            let y1 = ah.min(bh - dy);
+            if x1 - x0 < (min_width - 4).max(1) || y1 - y0 < (ah - 2).max(1) {
+                continue;
+            }
+            let mut max_block_diff = 0u32;
+            let mut total_diff = 0u64;
+            let mut total_pixels = 0u64;
+            let mut by = y0;
+            while by < y1 {
+                let mut bx = x0;
+                while bx < x1 {
+                    let mut block_sum = 0u32;
+                    let mut block_pixels = 0u32;
+                    for y in by..(by + LINE_MATCH_BLOCK).min(y1) {
+                        for x in bx..(bx + LINE_MATCH_BLOCK).min(x1) {
+                            let left = a.luma[(y * aw + x) as usize];
+                            let right = b.luma[((y + dy) * bw + (x + dx)) as usize];
+                            block_sum += u32::from(left.abs_diff(right));
+                            block_pixels += 1;
+                        }
+                    }
+                    max_block_diff = max_block_diff.max(block_sum / block_pixels);
+                    total_diff += u64::from(block_sum);
+                    total_pixels += u64::from(block_pixels);
+                    bx += LINE_MATCH_BLOCK;
+                }
+                by += LINE_MATCH_BLOCK;
+            }
+            if max_block_diff <= LINE_MATCH_BLOCK_DIFF
+                && total_diff / total_pixels <= u64::from(LINE_MATCH_MEAN_DIFF)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 impl TextTrack {
@@ -2989,8 +3105,37 @@ mod tests {
         }
     }
 
+    /// A 400x60 white frame holding twelve black glyph rectangles, or one of
+    /// them drawn as an outline when `outline_at` names it.
+    fn glyph_row(outline_at: Option<usize>) -> Vec<u8> {
+        let width = 400u32;
+        let height = 60u32;
+        let mut frame = vec![255u8; (width * height * 3) as usize];
+        for glyph in 0..12usize {
+            let glyph_left = 20 + 25 * glyph as u32;
+            for y in 20..40u32 {
+                for x in glyph_left..glyph_left + 10 {
+                    let ink = if outline_at == Some(glyph) {
+                        let local_x = x - glyph_left;
+                        let local_y = y - 20;
+                        local_x < 3 || local_x >= 7 || local_y < 3 || local_y >= 17
+                    } else {
+                        true
+                    };
+                    if ink {
+                        let index = ((y * width + x) * 3) as usize;
+                        frame[index] = 0;
+                        frame[index + 1] = 0;
+                        frame[index + 2] = 0;
+                    }
+                }
+            }
+        }
+        frame
+    }
+
     #[test]
-    fn a_line_key_follows_content_not_position() {
+    fn a_line_thumb_follows_content_not_position() {
         let width = 200u32;
         let height = 60u32;
         let empty = vec![0u8; (width * height * 3) as usize];
@@ -3003,23 +3148,73 @@ mod tests {
         paint_test_line(&mut different, width, (10, 5), 60);
 
         let key = |frame: &[u8], origin: (i32, i32)| {
-            line_key(
+            line_thumb(
                 frame,
                 width,
                 height,
                 (origin.0, origin.1, origin.0 + 40, origin.1 + 12),
             )
         };
-        assert_eq!(
-            key(&first, (10, 5)),
-            key(&shifted, (110, 30)),
+        assert!(
+            thumbs_match(&key(&first, (10, 5)), &key(&shifted, (110, 30))),
             "the same pixels at a new offset must reuse the cached line"
         );
-        assert_ne!(
-            key(&first, (10, 5)),
-            key(&different, (10, 5)),
+        assert!(
+            !thumbs_match(&key(&first, (10, 5)), &key(&different, (10, 5))),
             "different text pixels must not reuse a cached line"
         );
+    }
+
+    #[test]
+    fn a_line_thumb_matches_through_a_jittered_box() {
+        let frame = glyph_row(None);
+        let a = line_thumb(&frame, 400, 60, (15, 15, 330, 45));
+        let b = line_thumb(&frame, 400, 60, (16, 14, 332, 46));
+        assert!(
+            thumbs_match(&a, &b),
+            "a detector box that moved a pixel or two must still match"
+        );
+    }
+
+    #[test]
+    fn a_line_thumb_rejects_a_changed_character() {
+        let a = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
+        let b = line_thumb(&glyph_row(Some(5)), 400, 60, (15, 15, 330, 45));
+        assert!(
+            !thumbs_match(&a, &b),
+            "one changed character must not reuse a cached line"
+        );
+    }
+
+    #[test]
+    fn a_line_thumb_rejects_a_different_width() {
+        let frame = glyph_row(None);
+        let a = line_thumb(&frame, 400, 60, (15, 15, 330, 45));
+        let b = line_thumb(&frame, 400, 60, (15, 15, 345, 45));
+        assert!(
+            !thumbs_match(&a, &b),
+            "a much wider box must not reuse a cached line"
+        );
+    }
+
+    #[test]
+    fn the_line_cache_returns_the_newest_matching_line() {
+        let thumb = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
+        let single = vec![CachedMatch {
+            left: 1,
+            top: 2,
+            right: 3,
+            bottom: 4,
+            starts_line: false,
+            ends_line: false,
+        }];
+        let mut cache = LineCache::default();
+        cache.insert(thumb.clone(), Vec::new());
+        cache.insert(thumb.clone(), single.clone());
+        assert_eq!(cache.get(&thumb), Some(single.as_slice()));
+
+        let changed = line_thumb(&glyph_row(Some(5)), 400, 60, (15, 15, 330, 45));
+        assert!(cache.get(&changed).is_none());
     }
 
     fn text_rect(left: f64, top: f64, right: f64, bottom: f64) -> RedactionRect {
@@ -3457,7 +3652,7 @@ mod tests {
     /// build's result with another's: `(masks, spans, rounded coordinates)`.
     fn mask_fingerprint(masks: &[RedactionMask]) -> (usize, usize, u64) {
         use std::hash::{Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let mut spans = 0usize;
         for mask in masks {
             for span in &mask.spans {
