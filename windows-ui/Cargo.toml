@@ -115,7 +115,28 @@ opt-level = 3
 [profile.dev.package.tract-onnx-opl]
 opt-level = 3
 
+# The redaction scanner spends its time in rten's matrix and vector kernels
+# and in `image`'s resizes; left unoptimized, a scan of a minute of video
+# runs for the better part of an hour.
 [profile.dev.package.rten]
+opt-level = 3
+
+[profile.dev.package.rten-base]
+opt-level = 3
+
+[profile.dev.package.rten-gemm]
+opt-level = 3
+
+[profile.dev.package.rten-simd]
+opt-level = 3
+
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+
+[profile.dev.package.rten-onnx]
+opt-level = 3
+
+[profile.dev.package.image]
 opt-level = 3
 
 [profile.dev.package.rten-tensor]
