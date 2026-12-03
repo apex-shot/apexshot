@@ -4159,6 +4159,9 @@ mod tests {
         let mut output = clip.clone().into_os_string();
         output.push(".redacted.mp4");
         let output = PathBuf::from(output);
+        // Masks make this a Studio export: a scratch trial lets it through
+        // without touching this computer's real licence or trial.
+        let _trial = crate::studio_trial::test_trial_path_scope();
         let started = std::time::Instant::now();
         let handle = start_export(model, output.clone());
         loop {

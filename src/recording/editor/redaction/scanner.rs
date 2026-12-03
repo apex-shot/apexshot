@@ -27,6 +27,9 @@ const STEP: f64 = 0.1;
 /// a small margin catches it without paying native-rate inference across the
 /// whole still gap.
 const MOVING_RANGE_PAD_FRAMES: f64 = 1.0;
+/// How long a face mask stays on past its first and last detection, at its
+/// own position along the scroll. Four frames at 60 fps, two at 30.
+const EDGE_MARGIN_SECONDS: f64 = 4.0 / 60.0;
 /// Stored span rects are padded once, so a cap stated in padded area converts
 /// to unpadded area by dividing by this factor.
 const PADDED_AREA_FACTOR: f64 = (1.0 + 2.0 * PADDING) * (1.0 + 2.0 * PADDING);
@@ -2238,10 +2241,15 @@ fn fallback_velocity_is_plausible(
     velocity.0.abs().max(velocity.1.abs()) * frame_step <= FALLBACK_MAX_FRAME_SIDES * sides
 }
 
-/// Snap the face spans to the frame grid, then add the one-frame margin at
-/// each end at its own position. Copying a neighbour's rect into that margin
-/// would draw a stale box while the page scrolls, and could place it over a
-/// spot the face has not reached.
+/// Snap the face spans to the frame grid, then add a margin of whole frames
+/// at each end, each frame at its own position along the measured scroll.
+/// Copying a neighbour's rect into that margin would draw a stale box while
+/// the page scrolls, and could place it over a spot the face has not reached.
+///
+/// The margin covers [`EDGE_MARGIN_SECONDS`]: a face that fades in with a
+/// loading thumbnail, or starts to move with a scroll, is already on screen a
+/// frame or two before the detector first finds it, and is still on screen a
+/// frame or two after it last does.
 fn align_face_spans(
     spans: &mut Vec<RedactionSpan>,
     duration: f64,
@@ -2249,42 +2257,86 @@ fn align_face_spans(
     motion: Option<&ScrollMotion>,
 ) {
     frame_align_spans_exact(spans, duration, frame_step);
-    let Some(first) = spans.first().copied() else {
-        return;
-    };
-    if first.start > 1e-9 {
+    let margin_frames = edge_margin_frames(frame_step);
+    for margin in 0..margin_frames {
+        let Some(first) = spans.first().copied() else {
+            return;
+        };
+        if first.start <= 1e-9 {
+            break;
+        }
         let start = (first.start - frame_step).max(0.0);
-        if start < first.start {
-            let rect = placed_at(first.rect, first.start, start, motion);
-            let page = page_if_inside(motion, rect, (start + first.start) * 0.5);
-            if let Some(rect) = clipped(rect, page) {
-                spans.insert(
-                    0,
-                    RedactionSpan {
-                        start,
-                        end: first.start,
-                        rect,
-                    },
-                );
-            }
+        if start >= first.start {
+            break;
         }
-    }
-    if let Some(last) = spans.last().copied() {
-        if last.end < duration - 1e-9 {
-            let end = (last.end + frame_step).min(duration);
-            if end > last.end {
-                let rect = placed_at(last.rect, last.start, last.end, motion);
-                let page = page_if_inside(motion, rect, (last.end + end) * 0.5);
-                if let Some(rect) = clipped(rect, page) {
-                    spans.push(RedactionSpan {
-                        start: last.end,
-                        end,
-                        rect,
-                    });
-                }
-            }
+        let rect = placed_at(first.rect, first.start, start, motion);
+        let at = (start + first.start) * 0.5;
+        if margin > 0 && !margin_in_view(motion, rect, at) {
+            break;
         }
+        let page = page_if_inside(motion, rect, at);
+        let Some(rect) = clipped(rect, page) else {
+            break;
+        };
+        spans.insert(
+            0,
+            RedactionSpan {
+                start,
+                end: first.start,
+                rect,
+            },
+        );
     }
+    for margin in 0..margin_frames {
+        let Some(last) = spans.last().copied() else {
+            return;
+        };
+        if last.end >= duration - 1e-9 {
+            break;
+        }
+        let end = (last.end + frame_step).min(duration);
+        if end <= last.end {
+            break;
+        }
+        let rect = placed_at(last.rect, last.start, last.end, motion);
+        let at = (last.end + end) * 0.5;
+        if margin > 0 && !margin_in_view(motion, rect, at) {
+            break;
+        }
+        let page = page_if_inside(motion, rect, at);
+        let Some(rect) = clipped(rect, page) else {
+            break;
+        };
+        spans.push(RedactionSpan {
+            start: last.end,
+            end,
+            rect,
+        });
+    }
+}
+
+/// Whether a margin frame's box is still where the face can be seen: its
+/// centre inside the page, or the scrolling viewport when no page is known.
+/// The first margin frame is always drawn; the rest stop once the scroll has
+/// carried the box out of view, so a face that left the page is not chased.
+fn margin_in_view(motion: Option<&ScrollMotion>, rect: RedactionRect, time: f64) -> bool {
+    let Some(motion) = motion else {
+        return true;
+    };
+    let Some(view) = motion.page_at(time).or_else(|| motion.viewport_at(time)) else {
+        return true;
+    };
+    let (x, y) = rect_center(rect);
+    x >= view.left && x <= view.right && y >= view.top && y <= view.bottom
+}
+
+/// Whole frames in the edge margin: at least one, and enough to span
+/// [`EDGE_MARGIN_SECONDS`] at the source frame rate.
+fn edge_margin_frames(frame_step: f64) -> usize {
+    if !(frame_step > 0.0) {
+        return 1;
+    }
+    ((EDGE_MARGIN_SECONDS / frame_step) - 1e-6).ceil().max(1.0) as usize
 }
 
 /// The same box moved from `from` to `to` along the measured scroll. Without a
