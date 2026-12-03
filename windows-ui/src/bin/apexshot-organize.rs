@@ -24,21 +24,29 @@ fn main() {
     };
 
     let config = apexshot_settings::config::load_config();
-    if request.allow_ai && !apexshot_settings::ai_names::ai_allowed(&config) {
-        println!("{}", display_path(&request.path));
-        return;
-    }
+    let use_ai = request.allow_ai && apexshot_settings::ai_names::ai_allowed(&config);
     let settings = OrganizeSettings {
         auto_name: config.organizer_auto_name,
         style: parse_name_style(&config.organizer_name_style),
         excluded_apps: config.organizer_excluded_apps.clone(),
     };
 
-    let namer = if request.allow_ai {
+    let namer = if use_ai {
         let tier = apexshot_settings::ai_names::tier_from_setting(&config.organizer_ai_model);
-        let deadline = started + std::time::Duration::from_millis(8000);
-        apexshot_settings::ai_names::ensure_server(tier, deadline)
-            .map(|base_url| apexshot_settings::ai_names::Namer { base_url, deadline })
+        // The shell hands the capture's path out as soon as this process is
+        // done, so the model gets one 2.5 s budget to add a topic to the
+        // rule-based name; nothing renames the capture afterwards.
+        let deadline = started + std::time::Duration::from_millis(2500);
+        match apexshot_settings::ai_names::running_server(tier, deadline) {
+            Some(base_url) => Some(apexshot_settings::ai_names::Namer { base_url, deadline }),
+            None => {
+                // Either nothing is running or the model is still loading.
+                // This capture keeps its rule-based name; start_server starts
+                // a server when there is none and leaves a loading one alone.
+                apexshot_settings::ai_names::start_server(tier);
+                None
+            }
+        }
     } else {
         None
     };

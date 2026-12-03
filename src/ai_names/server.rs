@@ -25,8 +25,8 @@ pub struct Namer {
 }
 
 impl apexshot_organizer::ai::AiNamer for Namer {
-    fn complete(&self, system: &str, user: &str) -> Option<String> {
-        complete(&self.base_url, system, user, self.deadline)
+    fn complete(&self, system: &str, examples: &[(&str, &str)], user: &str) -> Option<String> {
+        complete(&self.base_url, system, examples, user, self.deadline)
     }
 }
 
@@ -60,6 +60,10 @@ pub fn ensure_server(tier: ModelTier, deadline: Instant) -> Option<String> {
         .arg(&port_arg)
         .arg("-c")
         .arg("2048")
+        // One request at a time: a single slot keeps the instructions cached
+        // for every name instead of re-reading them in a cold slot.
+        .arg("--parallel")
+        .arg("1")
         .arg("-t")
         .arg(&threads_arg)
         .arg("--reasoning")
@@ -116,6 +120,29 @@ pub fn ensure_server(tier: ModelTier, deadline: Instant) -> Option<String> {
     }
 }
 
+/// The base URL of a server already running for `tier`, or None when none is
+/// up by `deadline`. Unlike [`ensure_server`], it never starts one.
+pub fn running_server(tier: ModelTier, deadline: Instant) -> Option<String> {
+    loop {
+        // No record means nothing was started, so there is nothing to wait for.
+        let info = read_server()?;
+        if info.model != model_spec(tier).file_name {
+            return None;
+        }
+        let base = base_url(info.port);
+        if healthy(&base, deadline) {
+            return Some(base);
+        }
+        let pause = deadline
+            .saturating_duration_since(Instant::now())
+            .min(HEALTH_POLL);
+        if pause.is_zero() {
+            return None;
+        }
+        std::thread::sleep(pause);
+    }
+}
+
 /// Read the naming instructions once as soon as the server is up. The server
 /// keeps them cached, so the first real name only reads its own text instead
 /// of paying for the whole instruction block.
@@ -123,10 +150,14 @@ fn warm_up(base: &str, deadline: Instant) {
     let _ = complete(
         base,
         apexshot_organizer::ai::SYSTEM_PROMPT,
-        "Window title: ApexShot",
+        apexshot_organizer::ai::EXAMPLES,
+        WARM_UP_PROMPT,
         deadline,
     );
 }
+
+/// A prompt in the real shape, so the warm-up fills the same cache entry.
+const WARM_UP_PROMPT: &str = "Window title: ApexShot\nScreen text:\n(none)";
 
 /// How many threads the model gets. On a CPU with performance and efficiency
 /// cores, a thread on an efficiency core holds back every step, so only the
@@ -216,17 +247,26 @@ pub fn stop_server() {
     let _ = fs::remove_file(path);
 }
 
-pub fn complete(base_url: &str, system: &str, user: &str, deadline: Instant) -> Option<String> {
+pub fn complete(
+    base_url: &str,
+    system: &str,
+    examples: &[(&str, &str)],
+    user: &str,
+    deadline: Instant,
+) -> Option<String> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return None;
     }
+    let mut messages = vec![serde_json::json!({"role": "system", "content": system})];
+    for (example_user, example_reply) in examples {
+        messages.push(serde_json::json!({"role": "user", "content": example_user}));
+        messages.push(serde_json::json!({"role": "assistant", "content": example_reply}));
+    }
+    messages.push(serde_json::json!({"role": "user", "content": user}));
     let body = serde_json::json!({
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "max_tokens": 32,
+        "messages": messages,
+        "max_tokens": 20,
         "temperature": 0.0,
         "chat_template_kwargs": {"enable_thinking": false},
     });
@@ -253,16 +293,16 @@ pub fn benchmark(tier: ModelTier) -> Option<Duration> {
     complete(
         &base,
         apexshot_organizer::ai::SYSTEM_PROMPT,
+        apexshot_organizer::ai::EXAMPLES,
         BENCHMARK_PROMPT,
         deadline,
     )?;
     Some(started.elapsed())
 }
 
-const BENCHMARK_PROMPT: &str = "App: Chrome\nSite: x.com\nWindow title: Home / X\n\
-Current name: Home X\nText on screen, top to bottom:\nSam Lee @samlee\n\
-Our new split keyboard ships next month\nPreorders open Friday for early testers\n\
-Show more\nWhat's happening";
+const BENCHMARK_PROMPT: &str = "App: Chrome\nWindow title: Home / X\nScreen text:\n\
+Sam Lee @samlee\nOur new split keyboard ships next month\n\
+Preorders open Friday for early testers";
 
 fn healthy(base: &str, deadline: Instant) -> bool {
     let left = deadline.saturating_duration_since(Instant::now());

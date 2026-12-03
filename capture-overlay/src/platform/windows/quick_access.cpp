@@ -368,12 +368,11 @@ QString organizerExecutable()
 static bool g_nameHintPending = false;
 
 /// Name, rename, and index a saved screenshot. Returns the path the file has
-/// afterwards; on any failure, the path it was saved under. The synchronous
-/// request asks for the rule-based name only; `requestOut` receives it so a
-/// caller can send the same OCR result back for an AI name later.
+/// afterwards; on any failure, the path it was saved under. The request also
+/// asks for an AI name, which the helper settles within its own budget, so the
+/// name is final by the time any caller sees the path.
 QString organizeCapture(const QImage& image, const QRect& region, const QString& path,
-                        const Platform::ShellSettings& settings,
-                        QJsonObject* requestOut = nullptr)
+                        const Platform::ShellSettings& settings)
 {
     if (path.isEmpty() || !settings.screenshots.afterSave)
         return path;
@@ -417,43 +416,35 @@ QString organizeCapture(const QImage& image, const QRect& region, const QString&
                                                       ? QJsonValue(QJsonValue::Null)
                                                       : QJsonValue(window.title));
     object.insert(QStringLiteral("page"), page);
-    object.insert(QStringLiteral("allow_ai"), false);
+    object.insert(QStringLiteral("allow_ai"), true);
 
     QProcess process;
     process.start(executable, QStringList());
     if (!process.waitForStarted(1000)) {
         debugLog(QStringLiteral("organizer: %1 did not start")
                      .arg(QDir::toNativeSeparators(executable)));
-        if (requestOut)
-            *requestOut = object;
         return path;
     }
     process.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
     process.closeWriteChannel();
 
-    // Rule-based names come back in well under a second; the extra room is for
-    // AI names, whose helper gives up on the model by 2.6 s on its own.
-    const int remaining = qMax(100, 3000 - int(timer.elapsed()));
-    if (!process.waitForFinished(remaining)) {
+    // Rule-based names come back in well under a second. The helper gives the
+    // model 2.5 s from its own start and gives up on it after that, so this
+    // wait covers one naming decision and nothing waits on the name afterwards.
+    if (!process.waitForFinished(3500)) {
         process.kill();
         process.waitForFinished(500);
         debugLog(QStringLiteral("organizer timed out"));
-        if (requestOut)
-            *requestOut = object;
         return path;
     }
 
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         debugLog(QStringLiteral("organizer exited with %1").arg(process.exitCode()));
-        if (requestOut)
-            *requestOut = object;
         return path;
     }
 
     const QString renamed = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
     if (renamed.isEmpty() || !QFileInfo::exists(renamed)) {
-        if (requestOut)
-            *requestOut = object;
         return path;
     }
 
@@ -466,8 +457,6 @@ QString organizeCapture(const QImage& image, const QRect& region, const QString&
         QSettings().setValue(QStringLiteral("organizer/name_hint_shown"), true);
         g_nameHintPending = true;
     }
-    if (requestOut)
-        *requestOut = object;
     return finalPath;
 }
 
@@ -4342,88 +4331,6 @@ private:
         controls->raise();
     }
 
-    /// Ask the helper for an AI name without blocking. When it renames the file,
-    /// point every holder of the old path at the new one.
-    void refineNameInBackground(QJsonObject request, const QString& path, const QImage& image,
-                                const Platform::ShellSettings& settings)
-    {
-        if (request.isEmpty() || path.isEmpty() || !settings.screenshots.afterSave
-            || settings.screenshots.afterOpenEditor
-            || settings.cloud.autoUploadAfterCapture)
-            return;
-        const QString executable = organizerExecutable();
-        if (executable.isEmpty())
-            return;
-
-        request.insert(QStringLiteral("path"), QDir::toNativeSeparators(path));
-        request.insert(QStringLiteral("allow_ai"), true);
-
-        auto* process = new QProcess(this);
-        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, process, path, image, settings](int exitCode, QProcess::ExitStatus status) {
-                    const QString output =
-                        QString::fromUtf8(process->readAllStandardOutput()).trimmed();
-                    process->deleteLater();
-                    if (status != QProcess::NormalExit || exitCode != 0 || output.isEmpty()
-                        || !QFileInfo::exists(output)
-                        || QFileInfo(output).fileName() == QFileInfo(path).fileName())
-                        return;
-                    const QString newPath =
-                        path.contains(QLatin1Char('/')) && !path.contains(QLatin1Char('\\'))
-                            ? QDir::fromNativeSeparators(output)
-                            : output;
-                    applyRename(path, newPath, image, settings);
-                    debugLog(QStringLiteral("organizer ai: %1 -> %2").arg(path, newPath));
-                });
-        connect(process, &QProcess::errorOccurred, this,
-                [process](QProcess::ProcessError error) {
-                    debugLog(QStringLiteral("organizer ai: %1").arg(int(error)));
-                    process->deleteLater();
-                });
-        // A helper that hangs must not keep the process around.
-        auto* guard = new QTimer(process);
-        guard->setSingleShot(true);
-        guard->setInterval(12000);
-        connect(guard, &QTimer::timeout, process, [process] {
-            if (process->state() != QProcess::NotRunning)
-                process->kill();
-        });
-        guard->start();
-
-        process->start(executable, QStringList());
-        process->write(QJsonDocument(request).toJson(QJsonDocument::Compact));
-        process->closeWriteChannel();
-    }
-
-    void applyRename(const QString& oldPath, const QString& newPath, const QImage& image,
-                     const Platform::ShellSettings& settings)
-    {
-        for (const QPointer<ResultCard>& card : m_cards) {
-            if (card && card->path() == oldPath)
-                card->setPath(newPath);
-        }
-        if (m_lastScreenshotPath == oldPath) {
-            m_lastScreenshotPath = newPath;
-            QSettings().setValue(QStringLiteral("shortcuts/last_screenshot"), newPath);
-        }
-        // A capture already on the clipboard keeps the old file name, so give
-        // a paste the renamed file instead.
-        if (!settings.screenshots.afterCopyToClipboard)
-            return;
-        const QMimeData* mime = QGuiApplication::clipboard()->mimeData();
-        if (!mime || !mime->hasUrls())
-            return;
-        for (const QUrl& url : mime->urls()) {
-            if (!url.isLocalFile())
-                continue;
-            if (QDir::cleanPath(url.toLocalFile()).compare(QDir::cleanPath(oldPath),
-                                                           Qt::CaseInsensitive) != 0)
-                continue;
-            Platform::copyCaptureToClipboard(image, newPath, settings.screenshots.clipboardMode);
-            return;
-        }
-    }
-
     void presentScroll(const QImage& image, const QRect& region)
     {
         if (image.isNull())
@@ -4433,8 +4340,7 @@ private:
         const Platform::ShellSettings settings = Platform::loadShellSettings();
         QString saveError;
         const QString saved = saveCapture(image, region, settings, saveError);
-        QJsonObject request;
-        const QString path = organizeCapture(image, region, saved, settings, &request);
+        const QString path = organizeCapture(image, region, saved, settings);
         if (path.isEmpty())
             QMessageBox::warning(nullptr, QStringLiteral("Screenshot"),
                                  QStringLiteral("Could not save the screenshot: %1").arg(saveError));
@@ -4459,12 +4365,10 @@ private:
             // A capture that did not save already raised its own warning.
             if (!path.isEmpty())
                 notify(hint);
-            refineNameInBackground(request, path, image, settings);
             return;
         }
 
         showResultCard(image, path, false, settings.screenshots.afterCopyToClipboard);
-        refineNameInBackground(request, path, image, settings);
     }
 
     void presentRecording(const QImage& thumbnail,
@@ -4503,8 +4407,7 @@ private:
         const bool persist = settings.screenshots.afterSave;
         QString saveError;
         const QString saved = saveCapture(image, region, settings, saveError);
-        QJsonObject request;
-        const QString path = organizeCapture(image, region, saved, settings, &request);
+        const QString path = organizeCapture(image, region, saved, settings);
         if (path.isEmpty())
             QMessageBox::warning(nullptr, QStringLiteral("Screenshot"),
                                  QStringLiteral("Could not save the screenshot: %1").arg(saveError));
@@ -4573,7 +4476,6 @@ private:
             // A capture that did not save already raised its own warning.
             if (!path.isEmpty())
                 notify(hint);
-            refineNameInBackground(request, path, image, settings);
             return;
         }
 
@@ -4582,7 +4484,6 @@ private:
         const bool autoCopied =
             !options.ocr && settings.screenshots.afterCopyToClipboard;
         showResultCard(image, path, false, autoCopied);
-        refineNameInBackground(request, path, image, settings);
     }
 
     bool m_menuOpen = false;

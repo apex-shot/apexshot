@@ -145,7 +145,49 @@ pub fn organize_capture(
     index_path: &Path,
     captured_at: DateTime<Local>,
 ) -> OrganizeOutcome {
-    organize_capture_with_ai(request, settings, index_path, captured_at, None)
+    organize_capture_with_stem(request, settings, index_path, captured_at, None)
+}
+
+/// The model's name for the capture, ready to rename to, or None when it has
+/// nothing to add, naming is off, or the app is excluded.
+pub fn ai_stem_for(
+    request: &OrganizeRequest,
+    settings: &OrganizeSettings,
+    captured_at: DateTime<Local>,
+    namer: &dyn crate::ai::AiNamer,
+) -> Option<String> {
+    if !settings.auto_name || is_excluded_app(request.app.as_deref(), &settings.excluded_apps) {
+        return None;
+    }
+    let ctx = CaptureContext {
+        app: request.app.clone(),
+        window_title: request.window_title.clone(),
+        captured_at,
+    };
+    let suggestion = suggest_name(&request.page, &ctx, settings.style);
+    let day = captured_at.format("%Y-%m-%d").to_string();
+    let stem = crate::ai::ai_name(
+        namer,
+        &suggestion,
+        request.window_title.as_deref(),
+        &request.page,
+        settings.style,
+        &day,
+    )?;
+    let current_stem = request
+        .path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // A reply that only repeats a name we already have is not an AI name.
+    if same_name(&stem, &suggestion.stem)
+        || same_name(&stem, without_copy_number(split_density(&current_stem).0))
+    {
+        return None;
+    }
+    // The window title and the app are trusted text: only the model's topic
+    // went through the readability pass, so the stem is used as it is.
+    Some(stem)
 }
 
 /// Name, rename, and index one capture, optionally letting a model pick the name.
@@ -155,6 +197,18 @@ pub fn organize_capture_with_ai(
     index_path: &Path,
     captured_at: DateTime<Local>,
     ai: Option<&dyn crate::ai::AiNamer>,
+) -> OrganizeOutcome {
+    let ai_stem = ai.and_then(|namer| ai_stem_for(request, settings, captured_at, namer));
+    organize_capture_with_stem(request, settings, index_path, captured_at, ai_stem)
+}
+
+/// Rename and index one capture, using `ai_stem` as its name when it has one.
+pub fn organize_capture_with_stem(
+    request: &OrganizeRequest,
+    settings: &OrganizeSettings,
+    index_path: &Path,
+    captured_at: DateTime<Local>,
+    ai_stem: Option<String>,
 ) -> OrganizeOutcome {
     if is_excluded_app(request.app.as_deref(), &settings.excluded_apps) {
         return OrganizeOutcome {
@@ -198,23 +252,6 @@ pub fn organize_capture_with_ai(
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let plain_stem = split_density(&current_stem).0;
-    let ai_stem = match (settings.auto_name, ai) {
-        (true, Some(namer)) => crate::ai::ai_name(
-            namer,
-            &suggestion,
-            request.window_title.as_deref(),
-            &request.page,
-        )
-        // A reply that only repeats a name we already have is not an AI name.
-        .filter(|stem| {
-            !same_name(stem, &suggestion.stem) && !same_name(stem, without_copy_number(plain_stem))
-        }),
-        _ => None,
-    };
-    // A name made from recognised text has to read as words; noise from a
-    // small or dark capture leaves the saved name alone instead. A window
-    // title or the dated fallback is trusted as it is.
-    let ai_stem = ai_stem.and_then(|stem| crate::quality::readable_name(&stem));
     let heuristic_stem = if suggestion.source == crate::naming::NameSource::Heading {
         crate::quality::readable_name(&suggestion.stem)
     } else {
@@ -354,7 +391,12 @@ mod tests {
     struct FixedNamer(Option<String>);
 
     impl crate::ai::AiNamer for FixedNamer {
-        fn complete(&self, _system: &str, _user: &str) -> Option<String> {
+        fn complete(
+            &self,
+            _system: &str,
+            _examples: &[(&str, &str)],
+            _user: &str,
+        ) -> Option<String> {
             self.0.clone()
         }
     }
@@ -417,13 +459,18 @@ mod tests {
         let dir = temp_dir("density-copy");
         let path = dir.join("Quarterly report@2x 3.png");
         fs::write(&path, b"png").unwrap();
-        fs::write(dir.join("Quarterly sales review deck@2x.png"), b"png").unwrap();
+        fs::write(
+            dir.join("Quarterly report - sales review deck@2x.png"),
+            b"png",
+        )
+        .unwrap();
         let settings = OrganizeSettings {
             auto_name: true,
             ..OrganizeSettings::default()
         };
         let namer = FixedNamer(Some("Quarterly sales review deck".into()));
         let mut req = request(path, Some("Quarterly report - Word"));
+        req.page = page(&["Quarterly sales review deck"]);
         req.allow_ai = true;
 
         let outcome = organize_capture_with_ai(
@@ -436,7 +483,7 @@ mod tests {
 
         assert_eq!(
             outcome.path.file_name().unwrap().to_string_lossy(),
-            "Quarterly sales review deck 2@2x.png"
+            "Quarterly report - sales review deck 2@2x.png"
         );
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -500,12 +547,13 @@ mod tests {
     }
 
     #[test]
-    fn model_name_replaces_the_heuristic() {
+    fn the_model_topic_is_added_to_the_title() {
         let dir = temp_dir("ai-rename");
         let path = dir.join("Screenshot 2026-11-27 at 14.03.09.png");
         fs::write(&path, b"png").unwrap();
         let index_path = dir.join("index").join("index.json");
-        let req = request(path, Some("Quarterly report - Word"));
+        let mut req = request(path, Some("Quarterly report - Word"));
+        req.page = page(&["Quarterly sales review deck"]);
         let settings = OrganizeSettings {
             auto_name: true,
             ..OrganizeSettings::default()
@@ -519,7 +567,7 @@ mod tests {
         assert!(outcome.ai_named);
         assert_eq!(
             outcome.path.file_name().unwrap().to_string_lossy(),
-            "Quarterly sales review deck.png"
+            "Quarterly report - sales review deck.png"
         );
 
         let index = Index::load(&index_path).unwrap();
@@ -706,6 +754,7 @@ mod tests {
             captured_at(),
         );
         let mut second_request = request(first.path.clone(), Some("Quarterly report - Word"));
+        second_request.page = page(&["Quarterly sales review deck"]);
         second_request.allow_ai = true;
         let namer = FixedNamer(Some("Quarterly sales review deck".into()));
 
@@ -720,7 +769,7 @@ mod tests {
         assert!(second.ai_named);
         assert_eq!(
             second.path.file_name().unwrap().to_string_lossy(),
-            "Quarterly sales review deck.png"
+            "Quarterly report - sales review deck.png"
         );
 
         let index = Index::load(&index_path).unwrap();
