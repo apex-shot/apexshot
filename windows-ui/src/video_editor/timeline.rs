@@ -8295,13 +8295,25 @@ fn draw_sound_lane(
 fn redaction_tone(kind: RedactionKind, dark: bool) -> (f64, f64, f64) {
     match kind {
         RedactionKind::Face => {
-            if dark { (0.95, 0.43, 0.15) } else { (0.86, 0.32, 0.05) }
+            if dark {
+                (0.95, 0.43, 0.15)
+            } else {
+                (0.86, 0.32, 0.05)
+            }
         }
         RedactionKind::Text => {
-            if dark { (0.98, 0.42, 0.48) } else { (0.82, 0.20, 0.34) }
+            if dark {
+                (0.98, 0.42, 0.48)
+            } else {
+                (0.82, 0.20, 0.34)
+            }
         }
         RedactionKind::Manual => {
-            if dark { (0.66, 0.62, 0.56) } else { (0.45, 0.42, 0.37) }
+            if dark {
+                (0.66, 0.62, 0.56)
+            } else {
+                (0.45, 0.42, 0.37)
+            }
         }
     }
 }
@@ -8322,7 +8334,9 @@ struct LiveRedactionBar {
 
 impl LiveRedactionBar {
     fn displayed_end(&self, now: Instant) -> f64 {
-        let elapsed = now.saturating_duration_since(self.extended_at).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(self.extended_at)
+            .as_secs_f64();
         let progress = (elapsed / REDACTION_BAR_GROW_SECONDS).clamp(0.0, 1.0);
         let eased = 1.0 - (1.0 - progress).powi(3);
         self.previous_end + (self.end - self.previous_end) * eased
@@ -8384,10 +8398,13 @@ impl RedactionLaneRuntime {
     }
 }
 
+/// One thin-lane bar: composition start and end, and its RGBA fill.
+type LaneBar = (f64, f64, (f64, f64, f64, f64));
+
 /// The document's masks as lane bars in composition time. Each mask's spans
 /// are merged where they touch, so per-frame tracking does not draw as a row
 /// of seams; kinds a running scan is replacing are left out.
-fn redaction_mask_bars(data: &Data, dark: bool) -> Vec<(f64, f64, (f64, f64, f64, f64))> {
+fn redaction_mask_bars(data: &Data, dark: bool) -> Vec<LaneBar> {
     let replaced = data.redact.scan_targets;
     let mut bars = Vec::new();
     for mask in data.redactions.iter() {

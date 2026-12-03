@@ -151,7 +151,13 @@ fn scan_surface(frame: &ScanFrame) -> Option<gtk4::cairo::ImageSurface> {
     }
     let stride = width as usize * 4;
     let mut data = vec![0u8; stride * height as usize];
-    for (pixel, target) in frame.rgb.chunks_exact(3).zip(data.chunks_exact_mut(4)) {
+    for (pixel, target) in frame
+        .rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(data.as_chunks_mut::<4>().0)
+    {
         target[0] = pixel[2];
         target[1] = pixel[1];
         target[2] = pixel[0];
@@ -169,16 +175,16 @@ fn scan_surface(frame: &ScanFrame) -> Option<gtk4::cairo::ImageSurface> {
 fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
     use std::f64::consts::PI;
     let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
-    let _ = cr.arc(x + width - radius, y + radius, radius, -PI / 2.0, 0.0);
-    let _ = cr.arc(
+    cr.arc(x + width - radius, y + radius, radius, -PI / 2.0, 0.0);
+    cr.arc(
         x + width - radius,
         y + height - radius,
         radius,
         0.0,
         PI / 2.0,
     );
-    let _ = cr.arc(x + radius, y + height - radius, radius, PI / 2.0, PI);
-    let _ = cr.arc(x + radius, y + radius, radius, PI, 3.0 * PI / 2.0);
+    cr.arc(x + radius, y + height - radius, radius, PI / 2.0, PI);
+    cr.arc(x + radius, y + radius, radius, PI, 3.0 * PI / 2.0);
     cr.close_path();
 }
 
@@ -205,7 +211,7 @@ fn draw_redaction_brackets(
     let arm = (rect_w.min(rect_h) * 0.22).max(4.0);
     let right = x + rect_w;
     let bottom = y + rect_h;
-    cr.save();
+    let _ = cr.save();
     cr.translate(cx, cy);
     cr.scale(scale, scale);
     cr.translate(-cx, -cy);
@@ -224,7 +230,7 @@ fn draw_redaction_brackets(
     cr.line_to(x, bottom);
     cr.line_to(x, bottom - arm);
     let _ = cr.stroke();
-    cr.restore();
+    let _ = cr.restore();
 }
 
 fn draw_scan_chip(cr: &Context, frame_time: f64, targets: ScanTargets, found: (usize, usize)) {
@@ -298,7 +304,7 @@ pub(super) fn draw_scan_overlay(
     let active_scan = scan.active;
     let now = Instant::now();
     let animate =
-        gtk4::Settings::default().map_or(true, |settings| settings.is_gtk_enable_animations());
+        gtk4::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
     let (frame_alpha, lock) = if active_scan {
         (1.0, 0.0_f64)
     } else if let Some(end) = scan.end {
@@ -387,6 +393,7 @@ pub(super) fn draw_scan_overlay(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Brackets that snap onto every mask at the playhead once a finished scan's
 /// masks are revealed, then leave before they become chrome.
 pub(super) fn draw_reveal_brackets(
@@ -400,7 +407,7 @@ pub(super) fn draw_reveal_brackets(
     source_seconds: f64,
 ) {
     let animations =
-        gtk4::Settings::default().map_or(true, |settings| settings.is_gtk_enable_animations());
+        gtk4::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations());
     let Some(revealed) = scan.revealed_at else {
         return;
     };

@@ -1018,9 +1018,9 @@ struct Stage {
     last_zoom_css: Rc<RefCell<String>>,
     /// The scan the preview displays, as the last frame tick reported it.
     scan: Rc<RefCell<super::timeline::ScanView>>,
-    scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>>,
     /// The masks the reveal brackets snap onto.
-    scan_masks: Rc<RefCell<std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>>>,
+    scan_masks:
+        Rc<RefCell<std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>>>,
     /// Whether the cursor layer is redrawing every frame for the scan display.
     scan_ticking: Rc<Cell<bool>>,
 }
@@ -1884,8 +1884,9 @@ fn build_stage(
     let scan: Rc<RefCell<super::timeline::ScanView>> = Rc::new(RefCell::new(Default::default()));
     let scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>> =
         Rc::new(RefCell::new(Default::default()));
-    let scan_masks: Rc<RefCell<std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>>> =
-        Rc::new(RefCell::new(Default::default()));
+    let scan_masks: Rc<
+        RefCell<std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>>,
+    > = Rc::new(RefCell::new(Default::default()));
     cursor_layer.set_draw_func({
         let cursor = cursor.clone();
         let webcam = webcam.clone();
@@ -2118,7 +2119,6 @@ fn build_stage(
         last_zoom_transform,
         last_zoom_css,
         scan,
-        scan_overlay,
         scan_masks,
         scan_ticking: Rc::new(Cell::new(false)),
     };
