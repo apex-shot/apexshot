@@ -68,6 +68,10 @@ const DETECT_STD: [f32; 3] = [0.229, 0.224, 0.225];
 const REC_HEIGHT: usize = 48;
 /// Recognition crops per model call.
 const REC_BATCH: usize = 64;
+/// Recognition crops are padded up to a multiple of this width, and only crops
+/// of one padded width share a model call. A line's reading then depends on
+/// the line alone, never on which other lines it happened to be batched with.
+const REC_WIDTH_BUCKET: usize = 32;
 /// Cap on a recognition crop's width, in the model's 48-high space. Long
 /// emails and tokens are exactly what the scan exists to catch; a 768 cap lost
 /// four of them in the ground-truth set. 1200 clips the 1227-pixel github row
@@ -210,18 +214,37 @@ struct CachedMatch {
 }
 
 /// Recognition results for one scan, keyed by what each line looks like, so
-/// scrolling text that only moved reuses its earlier result instead of paying
-/// for recognition again. Entries are grouped by crop height so a lookup only
-/// compares lines of about the same size.
+/// scrolling text that only moved skips recognition. Entries are grouped by
+/// crop height so a lookup only compares lines of about the same size.
+///
+/// Only "nothing private here" is ever reused, and only once two separate
+/// reads of the line agreed on it: one misread that garbles a value must not
+/// silence that value for every later sighting. A line that was ever read
+/// with a match is read again every time, because where a match sits inside a
+/// line depends on the exact box it was read in.
 #[derive(Default)]
 struct LineCache {
-    entries: Vec<(LineThumb, Vec<CachedMatch>)>,
+    entries: Vec<LineCacheEntry>,
     by_height: HashMap<u32, Vec<usize>>,
 }
 
+struct LineCacheEntry {
+    thumb: LineThumb,
+    /// Whether any read of this line found something private.
+    private: bool,
+    /// Reads of this line that found nothing private.
+    empty_reads: u32,
+}
+
+/// Reads that must agree a line holds nothing private before it is reused.
+const LINE_REUSE_EMPTY_READS: u32 = 2;
+/// Env var that turns line reuse off, so a measurement can compare a scan
+/// with and without it.
+const NO_LINE_REUSE_ENV: &str = "APEXSHOT_REDACT_NO_LINE_REUSE";
+
 impl LineCache {
-    /// The matches of the newest cached line that looks like `thumb`.
-    fn get(&self, thumb: &LineThumb) -> Option<&[CachedMatch]> {
+    /// The newest cached line that looks like `thumb`.
+    fn find(&self, thumb: &LineThumb) -> Option<usize> {
         let low = thumb.crop_height.saturating_sub(LINE_MATCH_HEIGHT_SLACK);
         let high = thumb.crop_height + LINE_MATCH_HEIGHT_SLACK;
         let mut best: Option<usize> = None;
@@ -233,16 +256,38 @@ impl LineCache {
                 if best.is_some_and(|best| best >= index) {
                     break;
                 }
-                if thumbs_match(thumb, &self.entries[index].0) {
+                if thumbs_match(thumb, &self.entries[index].thumb) {
                     best = Some(index);
                     break;
                 }
             }
         }
-        best.map(|index| self.entries[index].1.as_slice())
+        best
     }
 
-    fn insert(&mut self, thumb: LineThumb, matches: Vec<CachedMatch>) {
+    /// Whether a line that looks like `thumb` is settled as holding nothing
+    /// private, so it can skip recognition.
+    fn settled_empty(&self, thumb: &LineThumb) -> bool {
+        if std::env::var_os(NO_LINE_REUSE_ENV).is_some() {
+            return false;
+        }
+        self.find(thumb).is_some_and(|index| {
+            let entry = &self.entries[index];
+            !entry.private && entry.empty_reads >= LINE_REUSE_EMPTY_READS
+        })
+    }
+
+    /// Record one fresh read of a line.
+    fn record(&mut self, thumb: LineThumb, found_private: bool) {
+        if let Some(index) = self.find(&thumb) {
+            let entry = &mut self.entries[index];
+            if found_private {
+                entry.private = true;
+            } else {
+                entry.empty_reads += 1;
+            }
+            return;
+        }
         if self.entries.len() >= LINE_CACHE_LIMIT {
             self.entries.clear();
             self.by_height.clear();
@@ -252,7 +297,11 @@ impl LineCache {
             .entry(thumb.crop_height)
             .or_default()
             .push(index);
-        self.entries.push((thumb, matches));
+        self.entries.push(LineCacheEntry {
+            thumb,
+            private: found_private,
+            empty_reads: u32::from(!found_private),
+        });
     }
 }
 
@@ -1303,9 +1352,9 @@ impl PpOcrEngine {
         let mut lines: Vec<RecognizedLine> = (0..boxes.len())
             .map(|_| RecognizedLine::default())
             .collect();
-        for range in batch_ranges(prepared.len(), REC_BATCH) {
+        for range in bucket_batches(&prepared, |crop| crop.width, REC_BATCH) {
             let group = &prepared[range];
-            let max_width = group.iter().map(|crop| crop.width).max().unwrap_or(1);
+            let max_width = padded_recognition_width(group[0].width);
             let mut input = vec![0f32; group.len() * 3 * REC_HEIGHT * max_width];
             for (batch, crop) in group.iter().enumerate() {
                 for channel in 0..3 {
@@ -1338,6 +1387,7 @@ impl PpOcrEngine {
                     timesteps,
                     classes,
                     &self.chars,
+                    crop.width as f64 / max_width as f64,
                     crop.box_width,
                     crop.box_height,
                 );
@@ -1400,6 +1450,32 @@ fn recognition_crop_size(
     Some((REC_HEIGHT, width))
 }
 
+/// The width a recognition crop is padded to: its own width rounded up to
+/// [`REC_WIDTH_BUCKET`].
+fn padded_recognition_width(width: usize) -> usize {
+    width.max(1).div_ceil(REC_WIDTH_BUCKET) * REC_WIDTH_BUCKET
+}
+
+/// Split crops sorted by width into batches of at most `batch` that share one
+/// padded width, so every crop in a batch is padded the same way it would be
+/// alone.
+fn bucket_batches<T>(sorted: &[T], width: impl Fn(&T) -> usize, batch: usize) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < sorted.len() {
+        let bucket = padded_recognition_width(width(&sorted[start]));
+        let mut end = start + 1;
+        while end < sorted.len() && padded_recognition_width(width(&sorted[end])) == bucket {
+            end += 1;
+        }
+        for range in batch_ranges(end - start, batch) {
+            ranges.push(start + range.start..start + range.end);
+        }
+        start = end;
+    }
+    ranges
+}
+
 /// Split `count` sorted crops into batches of at most `batch`.
 fn batch_ranges(count: usize, batch: usize) -> Vec<Range<usize>> {
     let batch = batch.max(1);
@@ -1417,6 +1493,7 @@ fn ctc_decode(
     timesteps: usize,
     classes: usize,
     chars: &[String],
+    content_fraction: f64,
     box_width: usize,
     box_height: usize,
 ) -> RecognizedLine {
@@ -1424,6 +1501,9 @@ fn ctc_decode(
     if timesteps == 0 || classes == 0 || box_width == 0 || box_height == 0 {
         return line;
     }
+    // The line fills only `content_fraction` of the padded input, so only that
+    // share of the timesteps maps onto the line's own pixels.
+    let content_steps = (timesteps as f64 * content_fraction.clamp(1e-6, 1.0)).max(1e-6);
     let mut previous = usize::MAX;
     let mut run_start = 0usize;
     for step in 0..=timesteps {
@@ -1444,10 +1524,10 @@ fn ctc_decode(
         if class != previous {
             if previous != usize::MAX && previous != 0 {
                 if let Some(label) = chars.get(previous) {
-                    let left =
-                        ((run_start as f64 / timesteps as f64) * box_width as f64).round() as i32;
-                    let right =
-                        ((step as f64 / timesteps as f64) * box_width as f64).round() as i32;
+                    let left = ((run_start as f64 / content_steps) * box_width as f64)
+                        .round()
+                        .min(box_width as f64 - 1.0) as i32;
+                    let right = ((step as f64 / content_steps) * box_width as f64).round() as i32;
                     let right = right.max(left + 1).min(box_width as i32);
                     for _ in label.chars() {
                         line.chars.push(CharBox {
@@ -1565,7 +1645,7 @@ fn recognize_private(
                     let cache = cache
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    cache.get(thumb).map(|matches| matches.to_vec())
+                    cache.settled_empty(thumb).then(Vec::new)
                 };
                 if matches.is_none() {
                     misses.push(index);
@@ -1599,7 +1679,7 @@ fn recognize_private(
                 cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(thumb, matches.clone());
+                    .record(thumb, !matches.is_empty());
             }
             cached[line_index] = Some(matches);
         }
@@ -3015,6 +3095,19 @@ mod tests {
     }
 
     #[test]
+    fn recognition_batches_share_one_padded_width() {
+        let widths = [40usize, 60, 64, 65, 96, 97, 100, 300];
+        let ranges = bucket_batches(&widths, |width| *width, 2);
+        assert_eq!(ranges, vec![0..2, 2..3, 3..5, 5..7, 7..8]);
+        for range in ranges {
+            let bucket = padded_recognition_width(widths[range.start]);
+            assert!(widths[range]
+                .iter()
+                .all(|width| padded_recognition_width(*width) == bucket));
+        }
+    }
+
+    #[test]
     fn recognition_batches_sort_groups_of_at_most_sixty_four() {
         assert_eq!(batch_ranges(0, 64), Vec::<Range<usize>>::new());
         assert_eq!(batch_ranges(64, 64), vec![0..64]);
@@ -3038,7 +3131,7 @@ mod tests {
             .collect();
         let (timesteps, classes) = (8, 6);
         let output = score_tensor(timesteps, classes, &[0, 1, 1, 0, 2, 3, 4, 0]);
-        let line = ctc_decode(&output, 0, timesteps, classes, &chars, 80, 20);
+        let line = ctc_decode(&output, 0, timesteps, classes, &chars, 1.0, 80, 20);
         assert_eq!(line.text, "ab c");
         assert_eq!(line.chars.len(), line.text.chars().count());
         // "a" covers steps 1..3 of 8 across an 80 px line.
@@ -3048,6 +3141,11 @@ mod tests {
         assert_eq!((line.chars[1].left, line.chars[1].right), (40, 50));
         assert_eq!((line.chars[2].left, line.chars[2].right), (50, 60));
         assert_eq!((line.chars[3].left, line.chars[3].right), (60, 70));
+
+        // Padded to twice its width, the line fills half the timesteps, which
+        // still map onto its own 40 px rather than squeezing into 20.
+        let padded = ctc_decode(&output, 0, timesteps, classes, &chars, 0.5, 40, 20);
+        assert_eq!((padded.chars[0].left, padded.chars[0].right), (10, 30));
     }
 
     #[test]
@@ -3058,7 +3156,7 @@ mod tests {
         let classes = chars.len();
         let sequence = [0usize, 1, 0, 2, 3, 0];
         let output = score_tensor(sequence.len(), classes, &sequence);
-        let line = ctc_decode(&output, 0, sequence.len(), classes, &chars, 100, 20);
+        let line = ctc_decode(&output, 0, sequence.len(), classes, &chars, 1.0, 100, 20);
         let expected = format!("{}{}{}", chars[1], chars[2], chars[3]);
         assert_eq!(line.text, expected);
         assert_eq!(line.chars.len(), expected.chars().count());
@@ -3199,23 +3297,37 @@ mod tests {
     }
 
     #[test]
-    fn the_line_cache_returns_the_newest_matching_line() {
+    fn a_line_is_reused_only_after_two_reads_agree_it_holds_nothing() {
         let thumb = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
-        let single = vec![CachedMatch {
-            left: 1,
-            top: 2,
-            right: 3,
-            bottom: 4,
-            starts_line: false,
-            ends_line: false,
-        }];
         let mut cache = LineCache::default();
-        cache.insert(thumb.clone(), Vec::new());
-        cache.insert(thumb.clone(), single.clone());
-        assert_eq!(cache.get(&thumb), Some(single.as_slice()));
-
+        assert!(!cache.settled_empty(&thumb));
+        cache.record(thumb.clone(), false);
+        assert!(
+            !cache.settled_empty(&thumb),
+            "one read is not enough to skip the next"
+        );
+        cache.record(thumb.clone(), false);
+        assert!(cache.settled_empty(&thumb));
         let changed = line_thumb(&glyph_row(Some(5)), 400, 60, (15, 15, 330, 45));
-        assert!(cache.get(&changed).is_none());
+        assert!(
+            !cache.settled_empty(&changed),
+            "a changed character must be read again"
+        );
+    }
+
+    #[test]
+    fn a_line_once_read_with_a_match_is_always_read_again() {
+        let thumb = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
+        let mut cache = LineCache::default();
+        cache.record(thumb.clone(), false);
+        cache.record(thumb.clone(), true);
+        for _ in 0..4 {
+            cache.record(thumb.clone(), false);
+        }
+        assert!(
+            !cache.settled_empty(&thumb),
+            "later misreads must not silence a value that was found"
+        );
     }
 
     fn text_rect(left: f64, top: f64, right: f64, bottom: f64) -> RedactionRect {
