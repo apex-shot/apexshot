@@ -34,7 +34,9 @@ use crate::i18n::{t, tfmt};
 use crate::recording::editor::auto_zoom;
 use crate::recording::editor::ffmpeg;
 use crate::recording::editor::model::CursorSettings;
-use crate::recording::editor::redaction::{scan_redactions, RedactionKind, ScanTargets};
+use crate::recording::editor::redaction::{
+    scan_redactions, RedactionKind, ScanEnd, ScanFrame, ScanHit, ScanTargets,
+};
 
 use super::history::EditHistory;
 
@@ -264,6 +266,9 @@ struct Data {
     /// Source-time redaction masks and their look, carried with the document.
     redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
     redaction_look: crate::recording::editor::redaction::RedactionLook,
+    /// The scan in flight and what the preview and the Redact lane show of it.
+    /// Runtime-only, like the Linux editor's session: never saved or undone.
+    redact: crate::recording::editor::redaction::RedactionSession,
     /// Ctrl+Z and Ctrl+Shift+Z. Runtime-only: a reopened recording starts with
     /// nothing to take back.
     history: EditHistory<EditSnapshot>,
@@ -339,6 +344,7 @@ impl Default for Data {
             freeze_tail: 0.0,
             redactions: Default::default(),
             redaction_look: Default::default(),
+            redact: Default::default(),
             history: EditHistory::default(),
             webcam: None,
             background: None,
@@ -480,6 +486,19 @@ impl ZoomClip {
 }
 
 impl Data {
+    /// What the preview shows of the scan in flight or the one that just ended.
+    fn scan_view(&self) -> ScanView {
+        let session = &self.redact;
+        ScanView {
+            active: session.scan.is_some(),
+            targets: session.scan_targets,
+            frame: session.scan_frame.clone(),
+            found: session.scan_found,
+            end: session.scan_end,
+            revealed_at: session.revealed_at,
+        }
+    }
+
     fn set_frame_size(&mut self, size: Option<(u32, u32)>) {
         self.frame_size = size.filter(|(width, height)| *width > 0 && *height > 0);
     }
@@ -3204,6 +3223,22 @@ pub(super) struct PreviewFrame {
     /// frame at that frame's source time.
     pub redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
     pub redaction_look: crate::recording::editor::redaction::RedactionLook,
+    /// The running or just-finished scan, for the preview's scan display.
+    pub scan: ScanView,
+}
+
+/// What the preview shows of a running or just-finished scan: the frame the
+/// scanner is reading with its detections, the running counts, and how and
+/// when the scan ended, for the done or cancel fade.
+#[derive(Clone, Default)]
+pub(super) struct ScanView {
+    pub active: bool,
+    pub targets: Option<ScanTargets>,
+    pub frame: Option<ScanFrame>,
+    pub found: (usize, usize),
+    pub end: Option<ScanEnd>,
+    /// When the finished scan's masks are revealed on the live frame.
+    pub revealed_at: Option<Instant>,
 }
 
 /// Everything the Zoom panel shows: which clip is selected, how it frames,
@@ -3428,6 +3463,7 @@ impl Timeline {
             add_zoom,
             redactions: data.redactions.clone(),
             redaction_look: data.redaction_look,
+            scan: data.scan_view(),
         }
     }
 
@@ -5709,6 +5745,7 @@ pub(super) fn build(
                         add_zoom,
                         redactions: data.redactions.clone(),
                         redaction_look: data.redaction_look,
+                        scan: data.scan_view(),
                     },
                 )
             };
@@ -7388,38 +7425,96 @@ fn start_redaction_scan(
         .unwrap_or_else(|| path.clone());
     let cancel = Arc::new(AtomicBool::new(false));
     *running.borrow_mut() = Some(cancel.clone());
+    {
+        let mut data = data.borrow_mut();
+        let session = &mut data.redact;
+        session.scan = Some(cancel.clone());
+        session.scan_targets = Some(targets);
+        session.scan_requested = Some(targets);
+        session.scan_fraction = 0.0;
+        session.scan_hits.clear();
+        session.scan_frame = None;
+        session.scan_found = (0, 0);
+        session.scan_end = None;
+        session.revealed_at = None;
+        session.notice = None;
+    }
     control.set_scanning(Some(0.0));
+    repaint();
 
-    let progress = Arc::new(Mutex::new(0.0_f64));
+    // The worker publishes here; the poll below moves it into the session.
+    type Progress = (f64, Vec<ScanHit>, Option<ScanFrame>);
+    let progress: Arc<Mutex<Progress>> = Arc::new(Mutex::new((0.0, Vec::new(), None)));
     let (sender, receiver) = mpsc::channel();
     {
         let cancel = cancel.clone();
         let progress = progress.clone();
         std::thread::spawn(move || {
-            let result = scan_redactions(&source, duration, targets, &cancel, |fraction, _, _| {
-                if let Ok(mut progress) = progress.lock() {
-                    *progress = fraction;
-                }
-            })
+            let result = scan_redactions(
+                &source,
+                duration,
+                targets,
+                &cancel,
+                |fraction, hits, frame| {
+                    if let Ok(mut progress) = progress.lock() {
+                        progress.0 = fraction.clamp(0.0, 1.0);
+                        progress.1.extend_from_slice(hits);
+                        // Only the newest frame matters to the preview.
+                        if frame.is_some() {
+                            progress.2 = frame;
+                        }
+                    }
+                },
+            )
             .map_err(|error| error.to_string());
             let _ = sender.send(result);
         });
     }
 
-    gtk4::glib::timeout_add_local(Duration::from_millis(100), move || {
-        let fraction = progress.lock().map(|progress| *progress).unwrap_or(0.0);
+    gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+        let (fraction, hits, frame) = match progress.lock() {
+            Ok(mut progress) => (
+                progress.0,
+                std::mem::take(&mut progress.1),
+                progress.2.take(),
+            ),
+            Err(_) => (0.0, Vec::new(), None),
+        };
+        {
+            let mut data = data.borrow_mut();
+            let session = &mut data.redact;
+            if session
+                .scan
+                .as_ref()
+                .is_some_and(|scan| Arc::ptr_eq(scan, &cancel))
+            {
+                session.scan_fraction = fraction;
+                session.scan_hits.extend(hits);
+                if let Some(frame) = frame {
+                    // The scanner counts each tracked object once; the raw
+                    // hits would count a face once per sampled frame.
+                    session.scan_found = (frame.counts.faces, frame.counts.texts);
+                    session.scan_frame = Some(frame);
+                }
+            }
+        }
         control.set_scanning(Some(fraction));
         let result = match receiver.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return gtk4::glib::ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Empty) => {
+                repaint();
+                return gtk4::glib::ControlFlow::Continue;
+            }
             Err(mpsc::TryRecvError::Disconnected) => Err(t("Scan did not finish")),
         };
         running.borrow_mut().take();
         control.set_scanning(None);
         let cancelled = cancel.load(Ordering::Relaxed);
+        let ended = Instant::now();
+        let same_recording = data.borrow().path.as_ref() == Some(&path);
         let notice = match result {
             // A different recording opened while this one was scanning.
-            Ok(_) if data.borrow().path.as_ref() != Some(&path) => t("Scan cancelled"),
+            Ok(_) if !same_recording => t("Scan cancelled"),
             Ok(report) => {
                 let found = report.masks.len();
                 {
@@ -7433,8 +7528,27 @@ fn start_redaction_scan(
                     });
                     masks.extend(report.masks);
                     data.record_edit(before);
+                    let session = &mut data.redact;
+                    session.scan_end = Some(ScanEnd {
+                        at: ended,
+                        cancelled: false,
+                    });
+                    if found > 0 {
+                        // Hold the last scan frame for its lock, cross-fade back,
+                        // then reveal the masks on the live frame.
+                        let delay = if gtk4::Settings::default()
+                            .is_none_or(|settings| settings.is_gtk_enable_animations())
+                        {
+                            Duration::from_secs_f64(
+                                crate::recording::editor::redaction::SCAN_DONE_HOLD_SECONDS
+                                    + crate::recording::editor::redaction::SCAN_DONE_FADE_SECONDS,
+                            )
+                        } else {
+                            Duration::ZERO
+                        };
+                        session.revealed_at = Some(ended + delay);
+                    }
                 }
-                repaint();
                 match report.warning {
                     Some(warning) => warning,
                     None if found == 0 => t("Nothing to redact was found"),
@@ -7447,6 +7561,27 @@ fn start_redaction_scan(
                 tfmt("Scan failed: {error}", &[("error", &error)])
             }
         };
+        {
+            let mut data = data.borrow_mut();
+            let session = &mut data.redact;
+            if session
+                .scan
+                .as_ref()
+                .is_some_and(|scan| Arc::ptr_eq(scan, &cancel))
+            {
+                session.scan = None;
+                session.scan_targets = None;
+                session.scan_requested = None;
+                session.scan_fraction = 1.0;
+                if session.scan_end.is_none() {
+                    session.scan_end = Some(ScanEnd {
+                        at: ended,
+                        cancelled: true,
+                    });
+                }
+            }
+        }
+        repaint();
         control.button.set_tooltip_text(Some(&notice));
         gtk4::glib::ControlFlow::Break
     });
