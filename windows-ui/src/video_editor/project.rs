@@ -225,6 +225,12 @@ pub(super) struct EditorProjectFile {
     /// Each cut piece's own sound, one entry per segment.
     #[serde(default)]
     pub clip_sounds: Vec<super::sound::ClipSound>,
+    /// Source-time masks the export covers, as the Linux project stores them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    /// How every mask conceals the pixels underneath it.
+    #[serde(default)]
+    pub redaction_look: crate::recording::editor::redaction::RedactionLook,
     /// The export quality tier by its id. Absent reads as High, the tier the
     /// chip starts on and the one files written before this key existed show.
     #[serde(default)]
@@ -607,6 +613,8 @@ mod tests {
             segment_speeds: vec![1.0, 2.0, 1.0],
             typing_suggestions_resolved: vec![4.0],
             freeze_tail: 0.75,
+            redactions: Vec::new(),
+            redaction_look: Default::default(),
             zoom_clips: vec![ZoomClipFile {
                 start: 0.5,
                 end: 2.3,
