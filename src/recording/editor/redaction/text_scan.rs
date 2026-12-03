@@ -121,9 +121,10 @@ const MAX_MISS_SECONDS: f64 = STEP * 2.0;
 const MATCH_DISTANCE_SIDES: f64 = 1.2;
 const MIN_SIZE_RATIO: f64 = 0.6;
 const MAX_SIZE_RATIO: f64 = 1.6;
-/// Rows a line's cache thumbnail is resampled to: tall enough to tell letters
-/// apart, small enough that comparing two lines stays cheap.
-const LINE_KEY_HEIGHT: u32 = 16;
+/// Cap on a line's cache thumbnail rows. Thumbnails are half the crop's size
+/// in each direction, so two boxes around the same text a pixel or two apart
+/// still share one scale.
+const LINE_KEY_MAX_HEIGHT: u32 = 48;
 /// Cap on a thumbnail's columns so a very wide line cannot make a comparison
 /// slow.
 const LINE_KEY_MAX_WIDTH: u32 = 512;
@@ -1787,9 +1788,9 @@ fn normalized_rect(
     RedactionRect::from_corners((left, top), (right, bottom))
 }
 
-/// A line's pixels for the recognition cache: the crop resampled to
-/// [`LINE_KEY_HEIGHT`] rows and half its width in columns (capped at
-/// [`LINE_KEY_MAX_WIDTH`]) as 8-bit luma, with the crop's own size.
+/// A line's pixels for the recognition cache: the crop resampled to half its
+/// size (capped at [`LINE_KEY_MAX_HEIGHT`] rows and [`LINE_KEY_MAX_WIDTH`]
+/// columns) as 8-bit luma, with the crop's own size.
 /// Two reads of the same text compare equal through [`thumbs_match`] even when
 /// the detector's box moved a pixel or two.
 #[derive(Clone, Debug)]
@@ -1820,10 +1821,10 @@ fn line_thumb(
     let mut dest_height = 0u32;
     let mut luma = Vec::new();
     if crop_width > 0 && crop_height > 0 {
-        // The width follows the crop's width alone, never its height: a box
-        // that grew a pixel taller must not squeeze the whole line into fewer
-        // columns, or the same text could never be compared with itself.
-        dest_height = LINE_KEY_HEIGHT;
+        // Each direction keeps one fixed scale, never one fitted to the box:
+        // a box that grew a pixel must not squeeze the whole line into fewer
+        // rows or columns, or the same text could never match itself.
+        dest_height = crop_height.div_ceil(2).clamp(1, LINE_KEY_MAX_HEIGHT);
         dest_width = crop_width.div_ceil(2).clamp(1, LINE_KEY_MAX_WIDTH);
         let frame_width_usize = frame_width.max(1) as usize;
         let frame_height_usize = frame_height.max(1) as usize;
@@ -1869,7 +1870,7 @@ fn line_thumb(
 fn thumbs_match(a: &LineThumb, b: &LineThumb) -> bool {
     if a.crop_width.abs_diff(b.crop_width) > LINE_MATCH_WIDTH_SLACK
         || a.crop_height.abs_diff(b.crop_height) > LINE_MATCH_HEIGHT_SLACK
-        || a.height != b.height
+        || a.height.abs_diff(b.height) > 1
         || a.width.abs_diff(b.width) > 2
         || a.luma.is_empty()
         || b.luma.is_empty()
