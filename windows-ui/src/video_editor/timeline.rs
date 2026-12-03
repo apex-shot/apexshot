@@ -15,7 +15,9 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LinearGradient};
@@ -28,10 +30,11 @@ use gtk4::{
 };
 
 use crate::capture::editor::window::icon_names;
-use crate::i18n::t;
+use crate::i18n::{t, tfmt};
 use crate::recording::editor::auto_zoom;
 use crate::recording::editor::ffmpeg;
 use crate::recording::editor::model::CursorSettings;
+use crate::recording::editor::redaction::{scan_redactions, RedactionKind, ScanTargets};
 
 use super::history::EditHistory;
 
@@ -4810,6 +4813,10 @@ pub(super) fn build(
         &t("Detect automatic zooms from recorded clicks"),
     );
 
+    let redact = RedactButton::new();
+    // The cancel flag of the scan in flight, if any.
+    let redact_scan: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
+
     let toolbar = GtkBox::new(Orientation::Horizontal, 0);
     toolbar.add_css_class("recording-editor-timeline-toolbar");
     toolbar.set_hexpand(true);
@@ -4820,6 +4827,7 @@ pub(super) fn build(
     left.append(&zoom);
     left.append(&split);
     left.append(&detect);
+    left.append(&redact.button);
 
     let center = GtkBox::new(Orientation::Horizontal, 8);
     center.add_css_class("recording-editor-timeline-transport");
@@ -5409,6 +5417,41 @@ pub(super) fn build(
         }
     });
 
+    redact.button.connect_clicked({
+        let data = data.clone();
+        let cursor = cursor.clone();
+        let repaint = repaint.clone();
+        let redact = redact.clone();
+        let redact_scan = redact_scan.clone();
+        move |button| {
+            if let Some(cancel) = redact_scan.borrow().as_ref() {
+                cancel.store(true, Ordering::Relaxed);
+                return;
+            }
+            if !data.borrow().has_media() {
+                return;
+            }
+            let start: Rc<dyn Fn(ScanTargets)> = {
+                let data = data.clone();
+                let cursor = cursor.clone();
+                let repaint = repaint.clone();
+                let redact = redact.clone();
+                let redact_scan = redact_scan.clone();
+                Rc::new(move |targets| {
+                    start_redaction_scan(
+                        targets,
+                        data.clone(),
+                        cursor.clone(),
+                        repaint.clone(),
+                        redact.clone(),
+                        redact_scan.clone(),
+                    );
+                })
+            };
+            show_redact_menu(button, scale, start);
+        }
+    });
+
     split.connect_clicked({
         let data = data.clone();
         let repaint = repaint.clone();
@@ -5871,6 +5914,48 @@ fn tool_button(icon_name: &str, label: &str, tooltip: &str) -> Button {
     row.append(&text);
     button.set_child(Some(&row));
     button
+}
+
+/// The Redact control: the glyph turns into a stop sign and the label into the
+/// scan's percentage while a scan runs, and a click then cancels it.
+#[derive(Clone)]
+struct RedactButton {
+    button: Button,
+    icon: Image,
+    label: Label,
+}
+
+impl RedactButton {
+    fn new() -> Self {
+        let button = Button::new();
+        button.set_has_frame(false);
+        button.add_css_class("recording-editor-timeline-tool");
+        button.set_tooltip_text(Some(&t("Redact faces and private text")));
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        let icon = Image::from_icon_name(icon_names::custom::BLUR_ALT_SYMBOLIC);
+        icon.set_pixel_size(18);
+        let label = Label::new(Some(&t("Redact")));
+        row.append(&icon);
+        row.append(&label);
+        button.set_child(Some(&row));
+        Self { button, icon, label }
+    }
+
+    /// Show a running scan's progress, or `None` for the idle control.
+    fn set_scanning(&self, fraction: Option<f64>) {
+        match fraction {
+            Some(fraction) => {
+                self.icon.set_icon_name(Some("process-stop-symbolic"));
+                let percent = (fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+                self.label.set_text(&format!("{percent}%"));
+                self.button.set_tooltip_text(Some(&t("Cancel the scan")));
+            }
+            None => {
+                self.icon.set_icon_name(Some(icon_names::custom::BLUR_ALT_SYMBOLIC));
+                self.label.set_text(&t("Redact"));
+            }
+        }
+    }
 }
 
 fn set_play_icon(icon: &Image, playing: bool) {
@@ -7206,6 +7291,151 @@ fn show_clip_menu(
     // to be handed back when the menu closes.
     popover.connect_closed(|popover| popover.unparent());
     popover.popup();
+}
+
+/// The Redact menu: the three scans the Linux editor offers, in its order.
+fn show_redact_menu(anchor: &Button, scale: f64, start: Rc<dyn Fn(ScanTargets)>) {
+    let scale = scale.min(1.0);
+    let popover = Popover::new();
+    popover.add_css_class("history-action-popover");
+    popover.add_css_class("settings-select-popover");
+    popover.set_parent(anchor);
+    popover.set_has_arrow(false);
+    popover.set_autohide(true);
+    popover.set_position(PositionType::Top);
+
+    let card = GtkBox::new(Orientation::Vertical, (2.0 * scale).round() as i32);
+    card.add_css_class("settings-select-menu");
+    card.set_size_request((236.0 * scale).round() as i32, -1);
+
+    let scans = [
+        (
+            icon_names::custom::SEARCH,
+            t("Scan for faces and private text"),
+            ScanTargets { faces: true, text: true },
+        ),
+        (
+            icon_names::shipped::EYE_REGULAR,
+            t("Scan for faces"),
+            ScanTargets { faces: true, text: false },
+        ),
+        (
+            icon_names::shipped::TEXT_T_REGULAR,
+            t("Scan for private text"),
+            ScanTargets { faces: false, text: true },
+        ),
+    ];
+    for (icon, label, targets) in scans {
+        let start = start.clone();
+        card.append(&clip_menu_row(
+            MenuItem {
+                icon,
+                label,
+                action: Rc::new(move || start(targets)),
+            },
+            &popover,
+            scale,
+        ));
+    }
+
+    popover.set_child(Some(&card));
+    let width = anchor.allocated_width().max(1);
+    popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(width / 2, 0, 1, 1)));
+    popover.connect_closed(|popover| popover.unparent());
+    popover.popup();
+}
+
+/// Scan the recording for `targets` on a worker thread. The button shows the
+/// progress; the result replaces the masks of the scanned kinds as one undo
+/// step, leaving hand-drawn masks and unscanned kinds alone.
+fn start_redaction_scan(
+    targets: ScanTargets,
+    data: Rc<RefCell<Data>>,
+    cursor: super::cursor::CursorModel,
+    repaint: Rc<dyn Fn()>,
+    control: RedactButton,
+    running: Rc<RefCell<Option<Arc<AtomicBool>>>>,
+) {
+    if running.borrow().is_some() {
+        return;
+    }
+    let (path, duration) = {
+        let data = data.borrow();
+        let Some(path) = data.path.clone() else {
+            return;
+        };
+        (path, data.duration)
+    };
+    // The masks live in the time of the footage the preview and the export
+    // read, which is the clean screen file when the recording has one.
+    let source = cursor
+        .sidecar()
+        .and_then(|sidecar| sidecar.editable_video_path(&path))
+        .unwrap_or_else(|| path.clone());
+    let cancel = Arc::new(AtomicBool::new(false));
+    *running.borrow_mut() = Some(cancel.clone());
+    control.set_scanning(Some(0.0));
+
+    let progress = Arc::new(Mutex::new(0.0_f64));
+    let (sender, receiver) = mpsc::channel();
+    {
+        let cancel = cancel.clone();
+        let progress = progress.clone();
+        std::thread::spawn(move || {
+            let result = scan_redactions(&source, duration, targets, &cancel, |fraction, _, _| {
+                if let Ok(mut progress) = progress.lock() {
+                    *progress = fraction;
+                }
+            })
+            .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+    }
+
+    gtk4::glib::timeout_add_local(Duration::from_millis(100), move || {
+        let fraction = progress.lock().map(|progress| *progress).unwrap_or(0.0);
+        control.set_scanning(Some(fraction));
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return gtk4::glib::ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => Err(t("Scan did not finish")),
+        };
+        running.borrow_mut().take();
+        control.set_scanning(None);
+        let cancelled = cancel.load(Ordering::Relaxed);
+        let notice = match result {
+            // A different recording opened while this one was scanning.
+            Ok(_) if data.borrow().path.as_ref() != Some(&path) => t("Scan cancelled"),
+            Ok(report) => {
+                let found = report.masks.len();
+                {
+                    let mut data = data.borrow_mut();
+                    let before = data.snapshot();
+                    let masks = Arc::make_mut(&mut data.redactions);
+                    masks.retain(|mask| match mask.kind {
+                        RedactionKind::Face => !targets.faces,
+                        RedactionKind::Text => !targets.text,
+                        RedactionKind::Manual => true,
+                    });
+                    masks.extend(report.masks);
+                    data.record_edit(before);
+                }
+                repaint();
+                match report.warning {
+                    Some(warning) => warning,
+                    None if found == 0 => t("Nothing to redact was found"),
+                    None => tfmt("{count} masks added", &[("count", &found.to_string())]),
+                }
+            }
+            Err(_) if cancelled => t("Scan cancelled"),
+            Err(error) => {
+                eprintln!("[apexshot-redact] scan failed: {error}");
+                tfmt("Scan failed: {error}", &[("error", &error)])
+            }
+        };
+        control.button.set_tooltip_text(Some(&notice));
+        gtk4::glib::ControlFlow::Break
+    });
 }
 
 /// Build the Zoom rows. Returns whether Paste would land for this clipboard;

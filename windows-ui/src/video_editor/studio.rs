@@ -88,6 +88,12 @@ pub(super) fn capabilities_at(model: &ExportModel, composition_seconds: f64) -> 
         advanced_zoom: instant || ((animated || early) && changed_camera),
         keystroke_captions,
         camera_cutout,
+        // Redaction is a Studio feature on both platforms; a mask only counts
+        // when it covers footage the export keeps.
+        video_redaction: model
+            .redactions
+            .iter()
+            .any(|mask| mask.intersects(model.trim_start, model.trim_end)),
         ..StudioCapabilities::default()
     }
 }
@@ -208,5 +214,24 @@ mod tests {
         assert!(!capabilities(&model).advanced_zoom);
         // The timeline moved the second piece to 7s, so the composition is 12s.
         assert!(capabilities_at(&model, 12.0).advanced_zoom);
+    }
+
+    #[test]
+    fn a_kept_redaction_mask_requires_studio() {
+        use crate::recording::editor::redaction::{
+            RedactionKind, RedactionMask, RedactionRect, RedactionSpan,
+        };
+        let mut model = model();
+        assert!(!capabilities(&model).video_redaction);
+        model.redactions.push(RedactionMask {
+            kind: RedactionKind::Manual,
+            spans: vec![RedactionSpan {
+                start: 1.0,
+                end: 2.0,
+                rect: RedactionRect { left: 0.1, top: 0.1, right: 0.4, bottom: 0.4 },
+            }],
+        });
+        assert!(capabilities(&model).video_redaction);
+        assert!(capabilities(&model).requires_studio());
     }
 }
