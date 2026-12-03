@@ -12,7 +12,7 @@ use super::RedactionRect;
 use anyhow::Context;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 
 /// Width the motion pass decodes at. Small enough to be cheap, wide enough to
@@ -603,7 +603,7 @@ pub(crate) fn analyze(path: &Path, duration: f64) -> anyhow::Result<ScrollMotion
     }
     let filter = format!("fps={frame_rate},scale={width}:{height}:flags=area,format=gray");
 
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args([

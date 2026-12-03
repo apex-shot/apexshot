@@ -26,7 +26,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -339,7 +339,7 @@ pub(crate) fn scan_text(
     let started = Instant::now();
     let mut timings = TextTimings::default();
 
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args([
@@ -4250,7 +4250,7 @@ mod tests {
 
         let clip_path = directory.join("scroll.mp4");
         let frame_count = (TEXT_CLIP_SECONDS * TEXT_CLIP_FPS).round() as usize;
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-y", "-nostdin", "-v", "error"])
             .args(["-f", "rawvideo", "-pix_fmt", "rgb24"])
             .arg("-s")
@@ -4397,7 +4397,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let filter = format!("scale={TEXT_CLIP_WIDTH}:{TEXT_CLIP_HEIGHT}:flags=bilinear");
         let decode = |clip: &Path| {
-            Command::new("ffmpeg")
+            crate::recording::editor::ffmpeg::ffmpeg_command()
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(clip)
                 .args([

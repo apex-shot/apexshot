@@ -54,6 +54,10 @@ chrono = { version = "0.4", features = ["serde"] }
 rayon = "1.10"
 thiserror = "2.0"
 tract-onnx = { version = "0.23.9", default-features = false }
+regex = "1.10"
+rten = "0.24"
+rten-tensor = "0.24"
+rten-imageproc = "0.24"
 unicode-segmentation = "1.13"
 apexshot-organizer = { path = "../organizer" }
 
@@ -109,4 +113,13 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.tract-onnx-opl]
+opt-level = 3
+
+[profile.dev.package.rten]
+opt-level = 3
+
+[profile.dev.package.rten-tensor]
+opt-level = 3
+
+[profile.dev.package.rten-imageproc]
 opt-level = 3

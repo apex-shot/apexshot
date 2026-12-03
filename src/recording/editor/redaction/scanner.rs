@@ -9,7 +9,7 @@ use anyhow::{anyhow, Context};
 use rten_tensor::{prelude::*, NdTensor};
 use std::io::Read;
 use std::path::Path;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -555,7 +555,7 @@ fn scan_faces_with_hits(
         format!("fps={decode_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear");
 
     let started = Instant::now();
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args([
@@ -3483,7 +3483,7 @@ mod tests {
         let filter = format!(
             "fps={native_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear"
         );
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(clip)
             .args([
@@ -4180,7 +4180,7 @@ mod tests {
             load_face_detector(metadata.width, metadata.height).expect("load the face detector");
         let (width, height) = (detector.frame_width, detector.frame_height);
         let filter = format!("scale={width}:{height}:flags=bilinear");
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(export)
             .args([
@@ -4291,7 +4291,7 @@ mod tests {
         let (width, height) = (detector.frame_width, detector.frame_height);
         let filter = format!("scale={width}:{height}:flags=bilinear");
         let decode = |clip: &Path| {
-            Command::new("ffmpeg")
+            crate::recording::editor::ffmpeg::ffmpeg_command()
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(clip)
                 .args([
