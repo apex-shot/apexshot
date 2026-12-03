@@ -3,11 +3,11 @@
 use crate::capture::editor::color::{MAX_OBFUSCATE_AMOUNT, MIN_OBFUSCATE_AMOUNT};
 use crate::i18n::{t, tfmt};
 
+pub(crate) mod export_graph;
 mod motion;
 mod scanner;
 mod sensitive;
 mod text_scan;
-pub(crate) mod export_graph;
 
 pub(crate) use scanner::scan_redactions;
 
@@ -187,7 +187,8 @@ const SCAN_FRAME_BRIGHTNESS: f64 = 0.85;
 const SCAN_FRAME_SATURATION: f64 = 0.70;
 /// Most scan frames published per second.
 pub(crate) const SCAN_FRAME_MAX_FPS: f64 = 12.0;
-/// How far the face pass may run ahead of the text pass, in video seconds.
+/// How far the face pass may be ahead of the text pass and still publish the
+/// live scan frame, in video seconds.
 pub(crate) const SCAN_PASS_LEAD_SECONDS: f64 = 0.5;
 /// Text hits this close to a published face frame are drawn on it.
 pub(crate) const SCAN_TEXT_ATTACH_SECONDS: f64 = 0.25;
@@ -204,16 +205,13 @@ pub(crate) fn face_pass_may_advance(face_time: f64, text_time: f64) -> bool {
     face_time <= text_time + SCAN_PASS_LEAD_SECONDS + 1e-9
 }
 
-/// Whether the face pass must block at `face_time`: it is more than the
-/// allowed lead ahead of the text pass and the scan is still running. A
-/// finished text pass or a cancelled scan never blocks.
-pub(crate) fn face_pass_should_wait(
-    face_time: f64,
-    text_time: f64,
-    text_done: bool,
-    cancelled: bool,
-) -> bool {
-    !cancelled && !text_done && !face_pass_may_advance(face_time, text_time)
+/// Which pass publishes the live scan frame. Neither pass waits for the
+/// other, so the one further behind shows its frame: that moment is the one
+/// both have reached, which is where the timeline head sits. The face pass
+/// publishes while it is within the lead of the text pass or the text pass
+/// is done; otherwise the text pass publishes with the face boxes near it.
+pub(crate) fn face_pass_publishes(face_time: f64, text_time: f64, text_done: bool) -> bool {
+    text_done || face_pass_may_advance(face_time, text_time)
 }
 
 /// Combined scan progress: the moment both passes have reached. With one pass
@@ -1516,17 +1514,17 @@ mod tests {
     }
 
     #[test]
-    fn the_face_pass_waits_while_it_is_more_than_half_a_second_ahead() {
+    fn the_pass_further_behind_publishes_the_scan_frame() {
         assert!(face_pass_may_advance(0.5, 0.0));
         assert!(face_pass_may_advance(0.49, 0.0));
         assert!(!face_pass_may_advance(0.51, 0.0));
         assert!(face_pass_may_advance(12.4, 12.0));
 
-        // Waiting is released when the text pass finishes or the scan cancels.
-        assert!(face_pass_should_wait(0.9, 0.0, false, false));
-        assert!(!face_pass_should_wait(0.9, 0.0, true, false));
-        assert!(!face_pass_should_wait(0.9, 0.0, false, true));
-        assert!(!face_pass_should_wait(0.9, 0.0, true, true));
+        // A face pass far ahead leaves the frame to the text pass, until the
+        // text pass is done.
+        assert!(face_pass_publishes(0.4, 0.0, false));
+        assert!(!face_pass_publishes(0.9, 0.0, false));
+        assert!(face_pass_publishes(0.9, 0.0, true));
     }
 
     #[test]

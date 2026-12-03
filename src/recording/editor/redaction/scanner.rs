@@ -1,7 +1,7 @@
 use super::motion::{self, ScrollMotion};
 use super::text_scan;
 use super::{
-    build_scan_frame, combined_scan_fraction, face_pass_should_wait, RedactionKind, RedactionMask,
+    build_scan_frame, combined_scan_fraction, face_pass_publishes, RedactionKind, RedactionMask,
     RedactionRect, RedactionSpan, ScanCounts, ScanFrame, ScanHit, ScanReport, ScanTargets,
     SCAN_FRAME_MAX_FPS, SCAN_TEXT_ATTACH_SECONDS,
 };
@@ -11,8 +11,8 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The face model's expected long side and the decode cap for the face pass.
 /// The model is fully convolutional, so it sees the decoded frame at 1:1.
@@ -87,15 +87,16 @@ const MAX_READAHEAD_FRAMES: usize = 32;
 const SCAN_FRAME_MIN_INTERVAL: f64 = 1.0 / SCAN_FRAME_MAX_FPS;
 const MODEL: &[u8] = include_bytes!("../../../../assets/face-redaction/model.onnx");
 
-/// The hand-off between the face and text passes of a combined scan.
+/// The meeting point of the face and text passes of a combined scan.
 ///
-/// The face pass waits here while it is more than the allowed lead ahead of
-/// the text pass, so the timeline head, the preview frame and the boxes stay on
-/// one moment. The text pass also leaves the private-text boxes it has found,
-/// so they can be drawn on the face frame they belong to.
+/// Neither pass waits for the other: each runs at its own speed on its half of
+/// the cores and takes the whole CPU once the other is done. Both leave the
+/// boxes they find here with their scanned-up-to time, so whichever pass is
+/// further behind publishes the live frame with the other pass's boxes for
+/// that moment, and the preview frame, the boxes and the timeline head stay on
+/// one moment.
 pub(super) struct ScanGate {
     state: Mutex<GateState>,
-    wake: Condvar,
 }
 
 struct GateState {
@@ -103,6 +104,10 @@ struct GateState {
     text_done: bool,
     text_hits: Vec<ScanHit>,
     text_count: usize,
+    face_time: f64,
+    face_done: bool,
+    face_hits: Vec<ScanHit>,
+    face_count: usize,
 }
 
 impl ScanGate {
@@ -113,46 +118,40 @@ impl ScanGate {
                 text_done: false,
                 text_hits: Vec::new(),
                 text_count: 0,
+                face_time: 0.0,
+                face_done: false,
+                face_hits: Vec::new(),
+                face_count: 0,
             }),
-            wake: Condvar::new(),
-        }
-    }
-
-    /// Block until the face pass at `face_time` is within the allowed lead, the
-    /// text pass has finished, or the scan is cancelled.
-    fn wait_for_text(&self, face_time: f64, cancel: &AtomicBool) -> anyhow::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                anyhow::bail!("face scan cancelled");
-            }
-            if !face_pass_should_wait(face_time, state.text_time, state.text_done, false) {
-                return Ok(());
-            }
-            // A timeout lets a cancellation set outside this gate wake the
-            // pass without a notify.
-            let (guard, _) = self
-                .wake
-                .wait_timeout(state, Duration::from_millis(25))
-                .unwrap();
-            state = guard;
         }
     }
 
     /// Record the text pass's scanned-up-to time, the boxes it found on that
-    /// sample, and the distinct text tracks it has matched so far. Wakes the
-    /// face pass.
+    /// sample, and the distinct text tracks it has matched so far.
     pub(super) fn text_sampled(&self, time: f64, boxes: &[ScanHit], count: usize) {
         let mut state = self.state.lock().unwrap();
         state.text_time = state.text_time.max(time);
         state.text_hits.extend_from_slice(boxes);
         state.text_count = count;
-        self.wake.notify_all();
+    }
+
+    /// Record the face pass's scanned-up-to time, the boxes it found on that
+    /// frame, and the distinct faces it has confirmed so far.
+    fn face_sampled(&self, time: f64, boxes: &[ScanHit], count: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.face_time = state.face_time.max(time);
+        state.face_hits.extend_from_slice(boxes);
+        state.face_count = count;
     }
 
     /// Distinct text tracks the text pass has matched so far.
     pub(super) fn text_count(&self) -> usize {
         self.state.lock().unwrap().text_count
+    }
+
+    /// Distinct faces the face pass has confirmed so far.
+    pub(super) fn face_count(&self) -> usize {
+        self.state.lock().unwrap().face_count
     }
 
     /// Whether the text pass has finished, so the face pass may use the whole
@@ -161,56 +160,102 @@ impl ScanGate {
         self.state.lock().unwrap().text_done
     }
 
-    /// The text pass is done, so the face pass stops waiting for it.
-    pub(super) fn finish_text(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.text_done = true;
-        self.wake.notify_all();
+    /// Whether the face pass has finished, so the text pass may use the whole
+    /// CPU instead of only its half.
+    pub(super) fn face_finished(&self) -> bool {
+        self.state.lock().unwrap().face_done
     }
 
-    /// The text boxes to draw on a published face frame at `time`. Only the
-    /// single text sample nearest the frame is used: while the page moves the
-    /// pass samples at 10 fps, so drawing every hit in the window would stack
-    /// five boxes at five scroll positions over the same value. Each hit's
-    /// rect is moved by the measured scroll from its sample time to the frame
-    /// and trimmed to the frame; a hit that has left the frame is dropped.
-    /// The hits arrive in source-time order, so the window is a binary search.
-    fn text_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
-        let state = self.state.lock().unwrap();
-        let low = time - SCAN_TEXT_ATTACH_SECONDS - 1e-9;
-        let high = time + SCAN_TEXT_ATTACH_SECONDS + 1e-9;
-        let start = state.text_hits.partition_point(|hit| hit.time < low);
-        let end = state.text_hits.partition_point(|hit| hit.time <= high);
-        let window = &state.text_hits[start..end];
-        let Some(nearest) = window
-            .iter()
-            .map(|hit| hit.time)
-            .min_by(|a, b| (*a - time).abs().total_cmp(&(*b - time).abs()))
-        else {
-            return Vec::new();
-        };
-        // Every hit from one sample shares its exact time.
-        window
-            .iter()
-            .filter(|hit| (hit.time - nearest).abs() <= 1e-12)
-            .filter_map(|hit| {
-                let rect = match motion.and_then(|motion| motion.displacement(hit.time, time)) {
-                    Some((dx, dy)) => RedactionRect {
-                        left: hit.rect.left + dx,
-                        top: hit.rect.top + dy,
-                        right: hit.rect.right + dx,
-                        bottom: hit.rect.bottom + dy,
-                    },
-                    None => hit.rect,
-                };
-                clamped_to_frame(rect).map(|rect| ScanHit {
-                    time: hit.time,
-                    kind: hit.kind,
-                    rect,
-                })
-            })
-            .collect()
+    /// The text pass is done; the face pass publishes every frame from here.
+    pub(super) fn finish_text(&self) {
+        self.state.lock().unwrap().text_done = true;
     }
+
+    /// The face pass is done; the text pass publishes every frame from here.
+    fn finish_face(&self) {
+        self.state.lock().unwrap().face_done = true;
+    }
+
+    /// Whether the face pass, at `time`, is the one further behind and so
+    /// publishes the live frame.
+    fn face_publishes(&self, time: f64) -> bool {
+        let state = self.state.lock().unwrap();
+        face_pass_publishes(time, state.text_time, state.text_done)
+    }
+
+    /// Whether the text pass, at `time`, is the one further behind and so
+    /// publishes the live frame.
+    pub(super) fn text_publishes(&self, time: f64) -> bool {
+        let state = self.state.lock().unwrap();
+        state.face_done || !face_pass_publishes(state.face_time, time, false)
+    }
+
+    /// The text boxes to draw on a published face frame at `time`.
+    fn text_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
+        hits_near(&self.state.lock().unwrap().text_hits, time, motion)
+    }
+
+    /// The face boxes to draw on a published text frame at `time`.
+    pub(super) fn face_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
+        hits_near(&self.state.lock().unwrap().face_hits, time, motion)
+    }
+}
+
+/// Marks the shared gate's face pass finished when the face scan returns,
+/// including on an error path, so the text pass takes over the preview and
+/// the whole CPU.
+struct FaceFinish<'a>(Option<&'a ScanGate>);
+
+impl Drop for FaceFinish<'_> {
+    fn drop(&mut self) {
+        if let Some(gate) = self.0 {
+            gate.finish_face();
+        }
+    }
+}
+
+/// The other pass's boxes to draw on a published frame at `time`. Only the
+/// single sample nearest the frame is used: while the page moves a pass may
+/// sample faster than the frame is published, so drawing every hit in the
+/// window would stack several boxes at several scroll positions over the same
+/// thing. Each hit's rect is moved by the measured scroll from its sample time
+/// to the frame and trimmed to the frame; a hit that has left the frame is
+/// dropped. The hits arrive in source-time order, so the window is a binary
+/// search.
+fn hits_near(hits: &[ScanHit], time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
+    let low = time - SCAN_TEXT_ATTACH_SECONDS - 1e-9;
+    let high = time + SCAN_TEXT_ATTACH_SECONDS + 1e-9;
+    let start = hits.partition_point(|hit| hit.time < low);
+    let end = hits.partition_point(|hit| hit.time <= high);
+    let window = &hits[start..end];
+    let Some(nearest) = window
+        .iter()
+        .map(|hit| hit.time)
+        .min_by(|a, b| (*a - time).abs().total_cmp(&(*b - time).abs()))
+    else {
+        return Vec::new();
+    };
+    // Every hit from one sample shares its exact time.
+    window
+        .iter()
+        .filter(|hit| (hit.time - nearest).abs() <= 1e-12)
+        .filter_map(|hit| {
+            let rect = match motion.and_then(|motion| motion.displacement(hit.time, time)) {
+                Some((dx, dy)) => RedactionRect {
+                    left: hit.rect.left + dx,
+                    top: hit.rect.top + dy,
+                    right: hit.rect.right + dx,
+                    bottom: hit.rect.bottom + dy,
+                },
+                None => hit.rect,
+            };
+            clamped_to_frame(rect).map(|rect| ScanHit {
+                time: hit.time,
+                kind: hit.kind,
+                rect,
+            })
+        })
+        .collect()
 }
 
 /// Cores the scan may use, respecting the process's CPU affinity so a pinned
@@ -301,6 +346,7 @@ enum ScanMessage {
     Text {
         fraction: f64,
         hits: Vec<ScanHit>,
+        frame: Option<ScanFrame>,
     },
 }
 
@@ -425,10 +471,11 @@ fn scan_faces_and_text(
                 Some(text_gate.as_ref()),
                 motion,
                 false,
-                |fraction, hits, _| {
+                |fraction, hits, frame| {
                     let _ = text_sender.send(ScanMessage::Text {
                         fraction,
                         hits: hits.to_vec(),
+                        frame,
                     });
                 },
             )
@@ -438,6 +485,7 @@ fn scan_faces_and_text(
         let mut face_fraction = None::<f64>;
         let mut text_fraction = None::<f64>;
         let mut reported = 0.0_f64;
+        let mut shown = f64::NEG_INFINITY;
         while let Ok(message) = receiver.recv() {
             let (hits, frame) = match message {
                 ScanMessage::Face {
@@ -448,11 +496,22 @@ fn scan_faces_and_text(
                     face_fraction = Some(face_fraction.map_or(fraction, |last| last.max(fraction)));
                     (hits, frame)
                 }
-                ScanMessage::Text { fraction, hits } => {
+                ScanMessage::Text {
+                    fraction,
+                    hits,
+                    frame,
+                } => {
                     text_fraction = Some(text_fraction.map_or(fraction, |last| last.max(fraction)));
-                    (hits, None)
+                    (hits, frame)
                 }
             };
+            // The two passes hand the preview between them, so a frame can
+            // arrive from behind the one already shown; the preview never
+            // steps back in time.
+            let frame = frame.filter(|frame| frame.time >= shown);
+            if let Some(frame) = &frame {
+                shown = frame.time;
+            }
             let combined = combined_scan_fraction(face_fraction, text_fraction);
             reported = reported.max(combined);
             progress(reported, &hits, frame);
@@ -530,6 +589,7 @@ fn scan_faces_with_hits(
     progress: impl FnMut(f64, &[ScanHit], Option<ScanFrame>),
 ) -> anyhow::Result<Vec<RedactionMask>> {
     let mut progress = progress;
+    let _gate = FaceFinish(gate);
     anyhow::ensure!(
         duration.is_finite() && duration > 0.0,
         "face scanning needs a positive finite video duration"
@@ -735,11 +795,6 @@ fn scan_frames(
                 last_still_slot = slot;
                 still_frames += 1;
             }
-            // Keep the face pass from running away from the text pass, so the
-            // preview frame, the boxes and the timeline head show one moment.
-            if let Some(gate) = gate {
-                gate.wait_for_text(t, cancel)?;
-            }
             // Retire tracks that can no longer be matched before spending time
             // on this frame's detections; this keeps the active list short.
             let tracking_started = Instant::now();
@@ -786,10 +841,15 @@ fn scan_frames(
                     + tracks.iter().filter(|track| track_confirmed(track)).count(),
                 texts: gate.map_or(0, ScanGate::text_count),
             };
+            if let Some(gate) = gate {
+                gate.face_sampled(t, &hits, counts.faces);
+            }
             // Publish the frame the scanner is reading, at a bounded rate, with
-            // the boxes found on it. Private text close to this moment rides
+            // the boxes found on it, unless the text pass is further behind and
+            // shows its own frame. Private text close to this moment rides
             // along from the text pass.
-            let frame = if t - last_frame_time >= SCAN_FRAME_MIN_INTERVAL - 1e-9 {
+            let publishes = gate.is_none_or(|gate| gate.face_publishes(t));
+            let frame = if publishes && t - last_frame_time >= SCAN_FRAME_MIN_INTERVAL - 1e-9 {
                 last_frame_time = t;
                 let mut boxes: Vec<(RedactionKind, RedactionRect)> =
                     hits.iter().map(|hit| (hit.kind, hit.rect)).collect();

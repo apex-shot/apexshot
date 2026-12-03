@@ -414,7 +414,7 @@ pub(crate) fn scan_text(
         .filter(|step| step.is_finite() && *step > 0.0)
         .unwrap_or_else(|| 1.0 / metadata.export_frame_rate());
     let engine = Arc::new(
-        PpOcrEngine::load(text_inference_pool(gate))
+        PpOcrEngine::load(text_inference_pools(gate))
             .context("text scanning could not load the bundled text models")?,
     );
     let workers = text_worker_count();
@@ -881,7 +881,7 @@ impl TextScanState<'_> {
             .collect();
         // Everything visible on this sample, not just the newly discovered
         // values: the face pass draws these on the frame it publishes.
-        let boxes: Vec<(RedactionKind, RedactionRect)> = self
+        let mut boxes: Vec<(RedactionKind, RedactionRect)> = self
             .last_matches
             .iter()
             .map(|rect| (RedactionKind::Text, *rect))
@@ -892,7 +892,7 @@ impl TextScanState<'_> {
         // Distinct matched values, not detections: a value followed across
         // samples counts once, including tracks that have already ended.
         let counts = ScanCounts {
-            faces: 0,
+            faces: self.gate.map_or(0, ScanGate::face_count),
             texts: self.retired_tracks + self.tracks.len(),
         };
         if let Some(gate) = self.gate {
@@ -906,8 +906,19 @@ impl TextScanState<'_> {
                 .collect();
             gate.text_sampled(t, &sampled, counts.texts);
         }
-        let frame = if self.publish_frames {
+        // In a combined scan the face pass usually runs ahead, and then this
+        // pass, the one further behind, shows its frame with the face boxes
+        // found near it.
+        let publishes = self.publish_frames || self.gate.is_some_and(|gate| gate.text_publishes(t));
+        let frame = if publishes {
             let publish_started = Instant::now();
+            if let Some(gate) = self.gate {
+                boxes.extend(
+                    gate.face_hits_near(t, self.motion)
+                        .into_iter()
+                        .map(|hit| (hit.kind, hit.rect)),
+                );
+            }
             let frame = build_scan_frame(&sample.rgb, self.width, self.height, t, boxes, counts);
             self.timings.publish += publish_started.elapsed().as_secs_f64();
             frame
@@ -963,6 +974,9 @@ fn scan_frames(
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("text scan cancelled");
         }
+        // The face pass running out means its half of the cores is free; the
+        // rest of the text work takes the whole CPU.
+        engine.set_whole_cpu(gate.is_some_and(ScanGate::face_finished));
         let mut rgb = vec![0u8; frame_len];
         let read_started = Instant::now();
         let read = read_frame(stdout, &mut rgb, cancel);
@@ -1160,22 +1174,35 @@ struct PpOcrEngine {
     /// Where inference runs. The default is the model library's global pool;
     /// a combined scan overrides it with the text pass's own bounded pool.
     run_options: rten::RunOptions,
+    /// Pool used once the face pass has finished and the whole CPU is free.
+    full_run_options: rten::RunOptions,
+    /// Whether inference should use the whole-CPU pool.
+    whole_cpu: AtomicBool,
 }
 
-/// The text pass's inference pool for a combined scan: the half of the cores
-/// the face pass does not take. A lone text pass keeps the default pool.
-fn text_inference_pool(gate: Option<&ScanGate>) -> Option<Arc<rten::ThreadPool>> {
+/// The text pass's inference pools for a combined scan: the half of the cores
+/// the face pass does not take, and one sized for the whole CPU once the face
+/// pass is done. A lone text pass keeps the default pool.
+fn text_inference_pools(
+    gate: Option<&ScanGate>,
+) -> Option<(Arc<rten::ThreadPool>, Arc<rten::ThreadPool>)> {
     gate.map(|_| {
-        let threads = (scan_core_count() / 2).max(1);
-        eprintln!("[apexshot-redact] text pass: {threads} inference threads");
-        Arc::new(rten::ThreadPool::with_num_threads(threads))
+        let cores = scan_core_count();
+        let threads = (cores / 2).max(1);
+        eprintln!(
+            "[apexshot-redact] text pass: {threads} inference threads ({cores} once the face pass is done)"
+        );
+        (
+            Arc::new(rten::ThreadPool::with_num_threads(threads)),
+            Arc::new(rten::ThreadPool::with_num_threads(cores.max(1))),
+        )
     })
 }
 
 impl PpOcrEngine {
     /// Load the bundled models and dictionary. Nothing is downloaded: the
     /// files are compiled into the binary and loaded from static slices.
-    fn load(pool: Option<Arc<rten::ThreadPool>>) -> anyhow::Result<Self> {
+    fn load(pools: Option<(Arc<rten::ThreadPool>, Arc<rten::ThreadPool>)>) -> anyhow::Result<Self> {
         let detection = rten::Model::load_static_slice(DETECTION_MODEL)
             .context("could not load the bundled text detection model")?;
         let recognition = rten::Model::load_static_slice(RECOGNITION_MODEL)
@@ -1183,13 +1210,31 @@ impl PpOcrEngine {
         let mut chars = vec![String::new()];
         chars.extend(RECOGNITION_DICT.lines().map(str::to_string));
         chars.push(" ".to_string());
+        let (pool, full_pool) = pools.unzip();
         let run_options = rten::RunOptions::default().with_thread_pool(pool);
+        let full_run_options = rten::RunOptions::default().with_thread_pool(full_pool);
         Ok(Self {
             detection,
             recognition,
             chars,
             run_options,
+            full_run_options,
+            whole_cpu: AtomicBool::new(false),
         })
+    }
+
+    /// Switch inference to the whole-CPU pool once the face pass is done.
+    fn set_whole_cpu(&self, whole_cpu: bool) {
+        self.whole_cpu.store(whole_cpu, Ordering::Relaxed);
+    }
+
+    /// The pool the next inference runs on.
+    fn options(&self) -> rten::RunOptions {
+        if self.whole_cpu.load(Ordering::Relaxed) {
+            self.full_run_options.clone()
+        } else {
+            self.run_options.clone()
+        }
     }
 
     /// Detect text-line boxes on the frame, in frame pixels.
@@ -1231,7 +1276,7 @@ impl PpOcrEngine {
         let tensor = Tensor::from_data(&[1usize, 3, new_height, new_width], input);
         let output = self
             .detection
-            .run_one(tensor.into(), Some(self.run_options.clone()))
+            .run_one(tensor.into(), Some(self.options()))
             .context("text detection model failed")?;
         let output: Tensor = output
             .try_into()
@@ -1370,7 +1415,7 @@ impl PpOcrEngine {
             let tensor = Tensor::from_data(&[group.len(), 3, REC_HEIGHT, max_width], input);
             let output = self
                 .recognition
-                .run_one(tensor.into(), Some(self.run_options.clone()))
+                .run_one(tensor.into(), Some(self.options()))
                 .context("text recognition model failed")?;
             let output: Tensor = output
                 .try_into()
