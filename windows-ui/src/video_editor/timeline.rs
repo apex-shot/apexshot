@@ -5073,6 +5073,62 @@ pub(super) fn build(
         }
     });
 
+    let redaction_runtime = Rc::new(RefCell::new(RedactionLaneRuntime::default()));
+    let redaction_track = DrawingArea::new();
+    redaction_track.add_css_class("recording-editor-card-redaction-track");
+    redaction_track.set_hexpand(true);
+    redaction_track.set_size_request(-1, (THIN_LANE_HEIGHT * scale).round() as i32);
+    redaction_track.set_visible(false);
+    redaction_track.set_tooltip_text(Some(&t("Redaction masks")));
+    redaction_track.set_draw_func({
+        let data = data.clone();
+        let redaction_runtime = redaction_runtime.clone();
+        move |_, context, width, height| {
+            let data = data.borrow();
+            let now = Instant::now();
+            let mut runtime = redaction_runtime.borrow_mut();
+            runtime.update(&data, now);
+            let mut bars = redaction_mask_bars(&data, prefers_dark);
+            for bar in &runtime.bars {
+                let (r, g, b) = redaction_tone(bar.kind, prefers_dark);
+                bars.push((bar.start, bar.displayed_end(now), (r, g, b, 0.60)));
+            }
+            // While a scan runs its head bounds the lane, so everything grows
+            // in from the left as the scan reaches it.
+            if data.redact.scan.is_some() {
+                let fraction = data.redact.scan_fraction.clamp(0.0, 1.0);
+                let source_t = data.duration.max(0.0) * fraction;
+                let head = data
+                    .composition_span_for_source(source_t, source_t + 1e-3)
+                    .map_or(data.total_duration() * fraction, |(start, _)| start);
+                bars.retain(|bar| bar.0 < head);
+                for bar in &mut bars {
+                    bar.1 = bar.1.min(head);
+                }
+            }
+            draw_thin_lane(
+                context,
+                width,
+                height,
+                &data,
+                &t("Redact"),
+                &bars,
+                prefers_dark,
+                scale,
+            );
+        }
+    });
+    // A running scan redraws the lane every frame so its bars grow smoothly.
+    redaction_track.add_tick_callback({
+        let data = data.clone();
+        move |track, _| {
+            if data.borrow().redact.scan.is_some() {
+                track.queue_draw();
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+
     let lanes = GtkBox::new(Orientation::Vertical, (LANE_GAP * scale).round() as i32);
     lanes.add_css_class("recording-editor-card-tracks");
     lanes.set_hexpand(true);
@@ -5080,6 +5136,7 @@ pub(super) fn build(
     lanes.append(&zoom_track_lane);
     lanes.append(&sound_track);
     lanes.append(&layout_track);
+    lanes.append(&redaction_track);
 
     lanes.add_tick_callback({
         let data = data.clone();
@@ -5221,6 +5278,7 @@ pub(super) fn build(
         let zoom_track_lane = zoom_track_lane.clone();
         let sound_track = sound_track.clone();
         let layout_track = layout_track.clone();
+        let redaction_track = redaction_track.clone();
         let playhead = playhead.clone();
         let extend = extend.clone();
         let playhead_clock = playhead_clock.clone();
@@ -5251,6 +5309,12 @@ pub(super) fn build(
             zoom_track_lane.queue_draw();
             sound_track.queue_draw();
             layout_track.queue_draw();
+            {
+                let data = data.borrow();
+                redaction_track
+                    .set_visible(!data.redactions.is_empty() || data.redact.scan.is_some());
+            }
+            redaction_track.queue_draw();
             extend.queue_draw();
             playhead.queue_draw();
             // The camera and sound rows follow the track; the zoom row never
@@ -8224,6 +8288,138 @@ fn draw_sound_lane(
             let _ = context.stroke();
         }
     }
+}
+
+/// The redaction lane's colour per kind: warm orange for faces, a coral twin
+/// for private text, and a neutral warm grey for masks drawn by hand.
+fn redaction_tone(kind: RedactionKind, dark: bool) -> (f64, f64, f64) {
+    match kind {
+        RedactionKind::Face => {
+            if dark { (0.95, 0.43, 0.15) } else { (0.86, 0.32, 0.05) }
+        }
+        RedactionKind::Text => {
+            if dark { (0.98, 0.42, 0.48) } else { (0.82, 0.20, 0.34) }
+        }
+        RedactionKind::Manual => {
+            if dark { (0.66, 0.62, 0.56) } else { (0.45, 0.42, 0.37) }
+        }
+    }
+}
+
+/// How long a live bar takes to reach a newly found end.
+const REDACTION_BAR_GROW_SECONDS: f64 = 0.300;
+
+/// One live bar a running scan builds from its hits, in composition seconds.
+/// Its right edge eases to each new end so a bar grows instead of popping in.
+#[derive(Clone, Copy)]
+struct LiveRedactionBar {
+    start: f64,
+    end: f64,
+    kind: RedactionKind,
+    previous_end: f64,
+    extended_at: Instant,
+}
+
+impl LiveRedactionBar {
+    fn displayed_end(&self, now: Instant) -> f64 {
+        let elapsed = now.saturating_duration_since(self.extended_at).as_secs_f64();
+        let progress = (elapsed / REDACTION_BAR_GROW_SECONDS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        self.previous_end + (self.end - self.previous_end) * eased
+    }
+}
+
+/// The live bars of the scan in flight and how many of its hits they include.
+#[derive(Default)]
+struct RedactionLaneRuntime {
+    bars: Vec<LiveRedactionBar>,
+    seen: usize,
+}
+
+impl RedactionLaneRuntime {
+    /// Fold the scan's new hits into the live bars. A hit covers its sample
+    /// plus the detector's half-interval, and joins the last bar of its kind
+    /// when it starts within 0.6 s of that bar's end. A new scan (fewer hits
+    /// than seen) or no scan clears the bars.
+    fn update(&mut self, data: &Data, now: Instant) {
+        if data.redact.scan.is_none() {
+            self.bars.clear();
+            self.seen = 0;
+            return;
+        }
+        let hits = &data.redact.scan_hits;
+        if hits.len() < self.seen {
+            self.bars.clear();
+            self.seen = 0;
+        }
+        for hit in &hits[self.seen..] {
+            let lead = match hit.kind {
+                RedactionKind::Text => 0.5,
+                RedactionKind::Face => 0.125,
+                RedactionKind::Manual => 0.0,
+            };
+            let Some((start, end)) = data.composition_span_for_source(hit.time, hit.time + lead)
+            else {
+                continue;
+            };
+            if let Some(bar) = self.bars.iter_mut().rev().find(|bar| bar.kind == hit.kind) {
+                if start <= bar.end + 0.6 {
+                    if end > bar.end {
+                        bar.previous_end = bar.displayed_end(now);
+                        bar.end = end;
+                        bar.extended_at = now;
+                    }
+                    continue;
+                }
+            }
+            self.bars.push(LiveRedactionBar {
+                start,
+                end: end.max(start),
+                kind: hit.kind,
+                previous_end: start,
+                extended_at: now,
+            });
+        }
+        self.seen = hits.len();
+    }
+}
+
+/// The document's masks as lane bars in composition time. Each mask's spans
+/// are merged where they touch, so per-frame tracking does not draw as a row
+/// of seams; kinds a running scan is replacing are left out.
+fn redaction_mask_bars(data: &Data, dark: bool) -> Vec<(f64, f64, (f64, f64, f64, f64))> {
+    let replaced = data.redact.scan_targets;
+    let mut bars = Vec::new();
+    for mask in data.redactions.iter() {
+        let hidden = replaced.is_some_and(|targets| match mask.kind {
+            RedactionKind::Face => targets.faces,
+            RedactionKind::Text => targets.text,
+            RedactionKind::Manual => false,
+        });
+        if hidden {
+            continue;
+        }
+        let (r, g, b) = redaction_tone(mask.kind, dark);
+        let mut run: Option<(f64, f64)> = None;
+        for span in &mask.spans {
+            run = match run {
+                Some((start, end)) if span.start <= end + 1e-6 => Some((start, end.max(span.end))),
+                Some((start, end)) => {
+                    if let Some((a, b2)) = data.composition_span_for_source(start, end) {
+                        bars.push((a, b2, (r, g, b, 0.60)));
+                    }
+                    Some((span.start, span.end))
+                }
+                None => Some((span.start, span.end)),
+            };
+        }
+        if let Some((start, end)) = run {
+            if let Some((a, b2)) = data.composition_span_for_source(start, end) {
+                bars.push((a, b2, (r, g, b, 0.60)));
+            }
+        }
+    }
+    bars
 }
 
 /// A resting lane, drawn the studied way: its name sits at the left edge and
