@@ -4088,6 +4088,95 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Scan a real recording for faces and private text with the shared
+    /// scanner, then export it with the masks, keeping both for inspection.
+    /// Run with `APEXSHOT_REDACT_CLIP=<recording.mp4>`; the masks and the
+    /// export land beside the clip as `<clip>.masks.json` and
+    /// `<clip>.redacted.mp4`.
+    #[test]
+    #[ignore = "integration: scans and exports a recording named by APEXSHOT_REDACT_CLIP"]
+    fn a_scanned_recording_exports_with_its_masks() {
+        use crate::recording::editor::redaction::{scan_redactions, ScanTargets};
+        let Some(clip) = std::env::var_os("APEXSHOT_REDACT_CLIP").map(PathBuf::from) else {
+            panic!("set APEXSHOT_REDACT_CLIP to a recording");
+        };
+        let duration = ffmpeg::probe_duration(&clip).expect("probe the duration");
+        let (width, height) = ffmpeg::probe_frame_size(&clip).expect("probe the size");
+        let fps = ffmpeg::probe_frame_rate(&clip).unwrap_or(super::DEFAULT_FPS);
+        let cancel = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let report = scan_redactions(
+            &clip,
+            duration,
+            ScanTargets {
+                faces: true,
+                text: true,
+            },
+            &cancel,
+            |_, _, _| {},
+        )
+        .expect("scan the recording");
+        let faces = report
+            .masks
+            .iter()
+            .filter(|mask| mask.kind == crate::recording::editor::redaction::RedactionKind::Face)
+            .count();
+        eprintln!(
+            "scanned {duration:.1}s in {:.1}s: {} masks ({faces} faces), warning {:?}",
+            started.elapsed().as_secs_f64(),
+            report.masks.len(),
+            report.warning
+        );
+        assert!(!report.masks.is_empty(), "the scan found nothing");
+        let mut masks_path = clip.clone().into_os_string();
+        masks_path.push(".masks.json");
+        std::fs::write(&masks_path, serde_json::to_string(&report.masks).unwrap()).unwrap();
+
+        let model = ExportModel {
+            source: clip.clone(),
+            source_size: (width, height),
+            trim_start: 0.0,
+            trim_end: duration,
+            cuts: Vec::new(),
+            segment_starts: Vec::new(),
+            segment_speeds: Vec::new(),
+            freeze_tail: 0.0,
+            zooms: Vec::new(),
+            zoom_camera: zoom::ZoomCameraSettings::default(),
+            cursor: CursorSettings::default(),
+            sidecar: None,
+            webcam: None,
+            stage: None,
+            canvas: None,
+            crf: 20,
+            audio: Vec::new(),
+            effects: Default::default(),
+            redactions: report.masks,
+            redaction_look: RedactionLook::default(),
+            source_fps: fps,
+            cursor_hidden: true,
+        };
+        let mut output = clip.clone().into_os_string();
+        output.push(".redacted.mp4");
+        let output = PathBuf::from(output);
+        let started = std::time::Instant::now();
+        let handle = start_export(model, output.clone());
+        loop {
+            match handle.receiver.recv_timeout(Duration::from_secs(600)) {
+                Ok(ExportUpdate::Progress { .. }) => {}
+                Ok(ExportUpdate::Finished(..)) => break,
+                Ok(ExportUpdate::Failed(message)) => panic!("export failed: {message}"),
+                Ok(ExportUpdate::Cancelled) => panic!("export cancelled itself"),
+                Err(error) => panic!("export did not report back: {error}"),
+            }
+        }
+        eprintln!(
+            "exported in {:.1}s to {}",
+            started.elapsed().as_secs_f64(),
+            output.display()
+        );
+    }
+
     #[test]
     fn parallel_ranges_cover_each_frame_once() {
         for (total, workers) in [(300, 2), (301, 4), (5, 6), (1, 4)] {
