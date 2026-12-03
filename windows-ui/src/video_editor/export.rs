@@ -3934,6 +3934,161 @@ mod tests {
     }
 
     #[test]
+    fn a_redaction_mask_covers_its_source_time_across_a_cut_and_workers() {
+        use crate::recording::editor::redaction::{
+            RedactionKind, RedactionMask, RedactionRect, RedactionSpan, RedactionStyle,
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "apexshot-export-redaction-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("src.mp4");
+        let generated = crate::utils::hidden_command(ffmpeg::ffmpeg_executable())
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=30:duration=3",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if !generated.is_ok_and(|status| status.success()) {
+            crate::test_support::skip_without_media(
+                "skipping the redaction export test: ffmpeg is unavailable",
+            );
+            return;
+        }
+        // A black mask over the left half from 1.0 s to 2.0 s of source time.
+        // The cut at 1.5 s starts a second decoder inside the mask, so its
+        // seek-relative schedule is exercised too.
+        let model = ExportModel {
+            source: source.clone(),
+            source_size: (320, 240),
+            trim_start: 0.0,
+            trim_end: 3.0,
+            cuts: vec![1.5],
+            segment_starts: Vec::new(),
+            segment_speeds: Vec::new(),
+            freeze_tail: 0.0,
+            zooms: Vec::new(),
+            zoom_camera: zoom::ZoomCameraSettings::default(),
+            cursor: CursorSettings::default(),
+            sidecar: None,
+            webcam: None,
+            stage: None,
+            canvas: None,
+            crf: 18,
+            audio: Vec::new(),
+            effects: Default::default(),
+            redactions: vec![RedactionMask {
+                kind: RedactionKind::Manual,
+                spans: vec![RedactionSpan {
+                    start: 1.0,
+                    end: 2.0,
+                    rect: RedactionRect {
+                        left: 0.0,
+                        top: 0.0,
+                        right: 0.5,
+                        bottom: 1.0,
+                    },
+                }],
+            }],
+            redaction_look: RedactionLook {
+                style: RedactionStyle::Solid,
+                strength: 0.5,
+            },
+            source_fps: 30.0,
+            cursor_hidden: false,
+        };
+        let halves = |path: &Path, seconds: f64| -> (f64, f64) {
+            let output = crate::utils::hidden_command(ffmpeg::ffmpeg_executable())
+                .args(["-hide_banner", "-loglevel", "error", "-ss"])
+                .arg(format!("{seconds:.3}"))
+                .arg("-i")
+                .arg(path)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "gray",
+                    "pipe:1",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.stdout.len(),
+                320 * 240,
+                "one gray frame at {seconds}"
+            );
+            let (mut left, mut right) = (0u64, 0u64);
+            for row in output.stdout.chunks(320) {
+                left += row[..160].iter().map(|&v| u64::from(v)).sum::<u64>();
+                right += row[160..].iter().map(|&v| u64::from(v)).sum::<u64>();
+            }
+            let count = (160 * 240) as f64;
+            (left as f64 / count, right as f64 / count)
+        };
+        let check = |path: &Path| {
+            for seconds in [0.5, 2.5] {
+                let (left, _) = halves(path, seconds);
+                assert!(left > 40.0, "{seconds}s left half covered: {left}");
+            }
+            for seconds in [1.1, 1.45, 1.55, 1.9] {
+                let (left, right) = halves(path, seconds);
+                assert!(left < 20.0, "{seconds}s left half not covered: {left}");
+                assert!(right > 40.0, "{seconds}s right half covered: {right}");
+            }
+        };
+
+        let output = dir.join("out.mp4");
+        let (sender, _receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let settings = ExportSettings {
+            hardware: false,
+            ..ExportSettings::default()
+        };
+        render_with_workers(
+            &model,
+            &output,
+            &sender,
+            &cancel,
+            Encoder::X264,
+            settings,
+            Some(1),
+        )
+        .unwrap_or_else(|error| panic!("the redacted export failed: {error:?}"));
+        check(&output);
+
+        let joined = dir.join("joined.mp4");
+        render_with_workers(
+            &model,
+            &joined,
+            &sender,
+            &cancel,
+            Encoder::X264,
+            settings,
+            Some(2),
+        )
+        .unwrap_or_else(|error| panic!("the parallel redacted export failed: {error:?}"));
+        check(&joined);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parallel_ranges_cover_each_frame_once() {
         for (total, workers) in [(300, 2), (301, 4), (5, 6), (1, 4)] {
             let ranges = split_ranges(total, workers);
