@@ -140,6 +140,11 @@ opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 
+# The editors' bundled wallpapers are JPEGs up to 5K; an unoptimized decoder
+# takes seconds per image, so dev builds would not show how a switch feels.
+[profile.dev.package.jpeg-decoder]
+opt-level = 3
+
 [profile.dev.package.rten-tensor]
 opt-level = 3
 

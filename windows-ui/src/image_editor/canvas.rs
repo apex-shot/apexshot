@@ -265,10 +265,27 @@ pub(super) fn build(scale: f64, dark: bool) -> Rc<Canvas> {
     )));
     motion.append(&motion_button);
 
+    // The canvas sits under a frozen copy of its last frame while a whole-
+    // canvas restyle fades in; the copy never takes input.
+    let fade = gtk4::Picture::new();
+    fade.set_can_target(false);
+    fade.set_can_focus(false);
+    fade.set_content_fit(gtk4::ContentFit::Fill);
+    fade.set_halign(Align::Fill);
+    fade.set_valign(Align::Fill);
+    fade.set_visible(false);
+    let stage = Overlay::new();
+    stage.set_hexpand(true);
+    stage.set_vexpand(true);
+    stage.set_child(Some(&area));
+    stage.add_overlay(&fade);
+    stage.set_measure_overlay(&fade, false);
+    host.set_crossfade(crossfade_action(&area, &fade));
+
     let root = Overlay::new();
     root.set_hexpand(true);
     root.set_vexpand(true);
-    root.set_child(Some(&area));
+    root.set_child(Some(&stage));
     root.add_overlay(&empty);
     root.add_overlay(&zoom_pill);
     root.add_overlay(&motion);
@@ -950,6 +967,57 @@ impl Canvas {
             }
         });
     }
+}
+
+/// How long a whole-canvas restyle takes to fade in.
+const CROSSFADE: Duration = Duration::from_millis(260);
+
+/// The canvas's cross-fade: freeze the frame on screen into `fade`, laid over
+/// the canvas, then fade that copy out on the frame clock so the next paint
+/// shows through it. A fade started mid-fade restarts from the current frame.
+fn crossfade_action(area: &DrawingArea, fade: &gtk4::Picture) -> Rc<dyn Fn()> {
+    let area = area.downgrade();
+    let fade = fade.downgrade();
+    let running: Rc<RefCell<Option<gtk4::TickCallbackId>>> = Rc::new(RefCell::new(None));
+    Rc::new(move || {
+        let (Some(area), Some(fade)) = (area.upgrade(), fade.upgrade()) else {
+            return;
+        };
+        if let Some(tick) = running.borrow_mut().take() {
+            tick.remove();
+        }
+        // Nothing on screen yet: the change simply appears.
+        if !area.is_mapped() || area.width() <= 0 || area.height() <= 0 {
+            fade.set_visible(false);
+            return;
+        }
+        // While a fade runs the visible frame is the blend, but the canvas
+        // alone is close enough and keeps the copy a single layer.
+        let frozen = gtk4::WidgetPaintable::new(Some(&area)).current_image();
+        fade.set_paintable(Some(&frozen));
+        fade.set_opacity(1.0);
+        fade.set_visible(true);
+        let start = Cell::new(None::<i64>);
+        let done = Rc::downgrade(&running);
+        let tick = fade.add_tick_callback(move |fade, clock| {
+            let now = clock.frame_time();
+            let begun = start.get().unwrap_or(now);
+            start.set(Some(begun));
+            let progress = ((now - begun) as f64 / CROSSFADE.as_micros() as f64).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            fade.set_opacity(1.0 - eased);
+            if progress < 1.0 {
+                return glib::ControlFlow::Continue;
+            }
+            fade.set_visible(false);
+            fade.set_paintable(None::<&gdk::Paintable>);
+            if let Some(running) = done.upgrade() {
+                running.borrow_mut().take();
+            }
+            glib::ControlFlow::Break
+        });
+        *running.borrow_mut() = Some(tick);
+    })
 }
 
 fn build_empty_state(scale: f64) -> (GtkBox, Button, GtkBox, Spinner, Label) {

@@ -12,25 +12,30 @@
 //! look" and "Undo look" atomic, so cycling never stacks two looks and removing
 //! one never leaves a tilted card on the previous wallpaper.
 //!
-//! The wallpaper pixels are part of that snapshot. Applying a look hands the
-//! bundled thumbnail and the full-size file to the Background panel's own
-//! loader, which decodes off the main thread, and restoring puts the saved
-//! pixels back without a decode.
+//! The wallpaper pixels are part of that snapshot. A look's wallpaper is
+//! decoded and converted for painting on a worker thread before the look is
+//! applied, so the pose, frame, shadow and wallpaper land in the same frame and
+//! the canvas cross-fades into them; the first look starts decoding as the
+//! window opens and the next one while the current one is on screen. Restoring
+//! puts the saved pixels back without a decode.
 //!
 //! It is a local nudge only: the persisted open counter lives beside the app
 //! config, and the chip disappears once Studio is unlocked or the document
 //! already carries a Studio style.
 
+use gtk4::cairo::{Format, ImageSurface};
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Box as GtkBox, Button, Label, Orientation};
+use image::RgbaImage;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use crate::capture::editor::image_transform::StaticImageTransform;
-use crate::capture::editor::state::background::Appearance;
+use crate::capture::editor::state::background::{Appearance, Fill};
 use crate::capture::editor::types::FrameStyle;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::{
@@ -40,13 +45,16 @@ use crate::recording::editor::model::{
 use super::annotate::EditorHost;
 use super::ui_support::px;
 
-/// Opens that start with the look already on. Past these the chip stops
-/// applying one by itself, and the manual try stays until a look is kept.
-const AUTO_OFFERS: u64 = 5;
+/// Shortest image edge, in pixels, that gets a look. A smaller crop is mostly
+/// wallpaper and frame once padded, and blown up to fill the canvas it reads
+/// as a blur, so the chip stays away from it.
+const MIN_LOOK_EDGE: u32 = 240;
 /// Smallest fill band a look keeps, so its wallpaper is actually visible.
 const LOOK_PADDING: f64 = 48.0;
 /// How often the chip checks whether it should still be on screen.
 const VISIBILITY_TICK: Duration = Duration::from_millis(250);
+/// How often a look waiting on its wallpaper checks the decode.
+const DECODE_POLL: Duration = Duration::from_millis(16);
 
 /// A still pose that leaves the camera at rest.
 const RESTING_POSE: StaticImageTransform = StaticImageTransform {
@@ -153,6 +161,173 @@ struct LookSnapshot {
     transform: StaticImageTransform,
 }
 
+/// A look's wallpaper, decoded and converted for painting.
+#[derive(Clone)]
+struct ReadyWallpaper {
+    image: Arc<RgbaImage>,
+    surface: ImageSurface,
+}
+
+type DecodedWallpaper = (RgbaImage, Vec<u8>);
+
+enum WallpaperSlot {
+    Loading(mpsc::Receiver<Option<DecodedWallpaper>>),
+    Ready(ReadyWallpaper),
+    Failed,
+}
+
+enum WallpaperPoll {
+    Ready(ReadyWallpaper),
+    Pending,
+    Failed,
+}
+
+/// The looks' wallpapers, decoded ahead of time.
+///
+/// The full-size cache keeps only the look on screen and the one "Next look"
+/// goes to: the bundled gradients are 5K images, so holding all four would
+/// cost a few hundred megabytes. The thumbnail cache keeps every look, since
+/// a thumbnail is a few hundred kilobytes; it is what a look shows while its
+/// full wallpaper is still decoding.
+struct Wallpapers {
+    thumbnails: bool,
+    slots: RefCell<Vec<(usize, Arc<AtomicBool>, WallpaperSlot)>>,
+}
+
+impl Wallpapers {
+    fn new(thumbnails: bool) -> Self {
+        Self {
+            thumbnails,
+            slots: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Start decoding look `index`'s wallpaper unless it is already here.
+    fn request(&self, index: usize) {
+        let mut slots = self.slots.borrow_mut();
+        if slots.iter().any(|(slot, _, _)| *slot == index) {
+            return;
+        }
+        let path = LOOKS
+            .get(index)
+            .and_then(|look| look_wallpaper(look.wallpaper_file))
+            .and_then(|path| {
+                if self.thumbnails {
+                    look_thumbnail(&path)
+                } else {
+                    Some(path)
+                }
+            });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let slot = match path {
+            Some(path) => WallpaperSlot::Loading(spawn_wallpaper_decode(
+                path,
+                Arc::clone(&cancel),
+                !self.thumbnails,
+            )),
+            None => WallpaperSlot::Failed,
+        };
+        slots.push((index, cancel, slot));
+    }
+
+    /// Where look `index`'s wallpaper stands, finishing a decode that is done.
+    fn poll(&self, index: usize) -> WallpaperPoll {
+        self.request(index);
+        let mut slots = self.slots.borrow_mut();
+        let Some((_, _, slot)) = slots.iter_mut().find(|(slot, _, _)| *slot == index) else {
+            return WallpaperPoll::Failed;
+        };
+        if let WallpaperSlot::Loading(receiver) = slot {
+            *slot = match receiver.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return WallpaperPoll::Pending,
+                Ok(Some((image, bytes))) => ready_wallpaper(image, bytes)
+                    .map_or(WallpaperSlot::Failed, WallpaperSlot::Ready),
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => WallpaperSlot::Failed,
+            };
+        }
+        match slot {
+            WallpaperSlot::Ready(ready) => WallpaperPoll::Ready(ready.clone()),
+            WallpaperSlot::Loading(_) => WallpaperPoll::Pending,
+            WallpaperSlot::Failed => WallpaperPoll::Failed,
+        }
+    }
+
+    /// Drop every wallpaper but the ones for `keep`. A dropped decode that has
+    /// not started yet is skipped; one already running is discarded.
+    fn retain(&self, keep: &[usize]) {
+        self.slots.borrow_mut().retain(|(index, cancel, _)| {
+            let kept = keep.contains(index);
+            if !kept {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            kept
+        });
+    }
+}
+
+/// Decode a wallpaper and convert it to the painter's pixel layout on a worker
+/// thread, so neither step runs on the window thread. Full-size decodes run one
+/// at a time, so clicking through looks quickly never has several 5K images
+/// decoding at once, and a look clicked past is skipped before it starts.
+fn spawn_wallpaper_decode(
+    path: PathBuf,
+    cancel: Arc<AtomicBool>,
+    serial: bool,
+) -> mpsc::Receiver<Option<DecodedWallpaper>> {
+    static FULL_DECODE: Mutex<()> = Mutex::new(());
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _turn = serial.then(|| {
+            FULL_DECODE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let decoded = image::open(path).ok().map(|image| {
+            let image = image.to_rgba8();
+            let bytes = crate::capture::editor::render::rgba_to_cairo_argb_bytes(&image);
+            (image, bytes)
+        });
+        if !cancel.load(Ordering::Relaxed) {
+            let _ = sender.send(decoded);
+        }
+    });
+    receiver
+}
+
+/// The bundled thumbnail for a wallpaper, if the install ships one.
+fn look_thumbnail(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let thumbnail = if let Some(suffix) = name.strip_prefix("wallpaper-") {
+        format!("wallpaper-thumb-{suffix}")
+    } else {
+        let suffix = name.strip_prefix("gradient-")?;
+        format!("gradient-thumb-{suffix}")
+    };
+    let thumbnail = path.with_file_name(thumbnail);
+    thumbnail.is_file().then_some(thumbnail)
+}
+
+/// Wrap converted pixels in a painter surface without copying them.
+fn ready_wallpaper(image: RgbaImage, bytes: Vec<u8>) -> Option<ReadyWallpaper> {
+    let (width, height) = (image.width(), image.height());
+    let stride = Format::ARgb32.stride_for_width(width).ok()?;
+    let surface = ImageSurface::create_for_data(
+        bytes,
+        Format::ARgb32,
+        i32::try_from(width).ok()?,
+        i32::try_from(height).ok()?,
+        stride,
+    )
+    .ok()?;
+    Some(ReadyWallpaper {
+        image: Arc::new(image),
+        surface,
+    })
+}
+
 /// What the user did with the look that was applied for them. The stored value
 /// is the whole memory of the nudge: a kept look stops it, a removed one stops
 /// the default and leaves the chip for a later try.
@@ -251,14 +426,18 @@ fn update_state(path: &Path, apply: impl FnOnce(&mut NudgeState)) -> Option<Nudg
 
 pub(super) struct LookChip {
     pub(super) root: GtkBox,
+    /// Run once a document has finished loading, after the window's own load
+    /// work (a restored session) is done: offers the first look in that same
+    /// frame, so the image first appears already styled.
+    pub(super) on_document_loaded: Rc<dyn Fn()>,
 }
 
 /// Build the look chip, or `None` when this window should not show it.
 ///
 /// The look is already on the canvas by the time the chip appears: it asks the
 /// user to keep or remove what they can see, instead of offering a button that
-/// describes a look they have to imagine. After [`AUTO_OFFERS`] opens without a
-/// decision the chip stops applying one by itself, and a manual try stays
+/// describes a look they have to imagine. Every open starts with the look on
+/// until the user keeps or removes one; after a removal a manual try stays
 /// available until a look is kept.
 pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
     if crate::studio_entitlement::studio_unlocked() {
@@ -323,6 +502,8 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
 
     let look_index: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
     let snapshot: Rc<RefCell<Option<LookSnapshot>>> = Rc::new(RefCell::new(None));
+    // The look asked for but still waiting on its decoded wallpaper.
+    let pending: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
 
     let show_state: Rc<dyn Fn(Option<usize>)> = {
         let action = action.clone();
@@ -368,10 +549,17 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
 
     // The one action that drops the look, shared by the chip and the Studio
     // card, so a blocked copy or save can undo the offer and go through.
+    // Keeping a look still on its thumbnail waits for the full wallpaper, so
+    // the kept document never carries the small preview image.
+    let keep_when_sharp = Rc::new(Cell::new(false));
     let remove_look: Rc<dyn Fn()> = {
         let clear_look = clear_look.clone();
         let hide_chip = hide_chip.clone();
+        let pending = pending.clone();
+        let keep_when_sharp = keep_when_sharp.clone();
         Rc::new(move || {
+            pending.set(None);
+            keep_when_sharp.set(false);
             clear_look();
             record_decision(LookDecision::Removed);
             crate::usage_telemetry::record_studio_look_removed();
@@ -379,35 +567,165 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
         })
     };
 
-    let keep_look: Rc<dyn Fn()> = {
+    let finish_keep: Rc<dyn Fn()> = {
         let host = host.clone();
-        let hide_chip = hide_chip.clone();
         Rc::new(move || {
             host.set_studio_look_remove(None);
             record_decision(LookDecision::Kept);
             crate::usage_telemetry::record_studio_look_kept();
+        })
+    };
+    let keep_look: Rc<dyn Fn()> = {
+        let hide_chip = hide_chip.clone();
+        let pending = pending.clone();
+        let look_index = look_index.clone();
+        let keep_when_sharp = keep_when_sharp.clone();
+        let finish_keep = finish_keep.clone();
+        Rc::new(move || {
             hide_chip();
+            match pending.get() {
+                Some(index) if look_index.get() == Some(index) => keep_when_sharp.set(true),
+                _ => {
+                    pending.set(None);
+                    finish_keep();
+                }
+            }
         })
     };
 
-    // Apply `index` as the preview look. Looks replace each other instead of
-    // stacking, so the previous one is put back first.
-    let apply: Rc<dyn Fn(usize) -> bool> = {
+    // The first look's wallpaper decodes while the screenshot itself loads.
+    let wallpapers = Rc::new(Wallpapers::new(false));
+    wallpapers.request(0);
+    // Every look's thumbnail is small enough to keep, so a click always has
+    // something to show at once.
+    let thumbnails = Rc::new(Wallpapers::new(true));
+    for index in 0..LOOKS.len() {
+        thumbnails.request(index);
+    }
+    // Whether the pending look is the one offered on open, counted only once
+    // it is actually on screen.
+    let pending_offer = Rc::new(Cell::new(false));
+    let polling = Rc::new(Cell::new(false));
+
+    // Put `index` on screen in one frame: the previous look comes off, the new
+    // one goes on with its decoded wallpaper, and the canvas cross-fades from
+    // the frame that was showing. `fade` is off for the look an opening image
+    // first appears with, which has no earlier frame to fade from.
+    let show_look: Rc<dyn Fn(usize, ReadyWallpaper, bool)> = {
         let host = host.clone();
         let snapshot = snapshot.clone();
         let look_index = look_index.clone();
         let show_state = show_state.clone();
-        let clear_look = clear_look.clone();
         let remove_look = remove_look.clone();
-        Rc::new(move |index| {
-            clear_look();
-            if !start_look(&host, &snapshot, index, clear_look.clone()) {
-                return false;
+        let wallpapers = wallpapers.clone();
+        let pending_offer = pending_offer.clone();
+        let chip = chip.downgrade();
+        let hidden = hidden.clone();
+        Rc::new(move |index, wallpaper, fade| {
+            if fade {
+                host.crossfade();
             }
+            // Swap looks without going through the chip's "no look" state:
+            // hiding the buttons under the pointer, even for a moment, resets
+            // their click tracking and drops a quick second click.
+            restore_look(&host, &snapshot);
+            start_look(&host, &snapshot, index, &wallpaper);
             host.set_studio_look_remove(Some(remove_look.clone()));
             look_index.set(Some(index));
             show_state(Some(index));
-            true
+            if let Some(chip) = chip.upgrade() {
+                chip.set_visible(!hidden.get() && host.studio_preview_locked());
+            }
+            if pending_offer.replace(false) {
+                crate::usage_telemetry::record_studio_look_offered();
+                if let Some(path) = nudges_path() {
+                    bump_auto_offer_at_path(&path);
+                }
+            }
+            // Have the next look ready before it is asked for.
+            let next = next_look_index(index);
+            wallpapers.retain(&[index, next]);
+            wallpapers.request(next);
+        })
+    };
+
+    // Show the pending look if its wallpaper is ready. True when nothing is
+    // left to wait for.
+    let settle: Rc<dyn Fn(bool) -> bool> = {
+        let host = host.clone();
+        let wallpapers = wallpapers.clone();
+        let thumbnails = thumbnails.clone();
+        let pending = pending.clone();
+        let pending_offer = pending_offer.clone();
+        let look_index = look_index.clone();
+        let keep_when_sharp = keep_when_sharp.clone();
+        let finish_keep = finish_keep.clone();
+        let show_look = show_look.clone();
+        Rc::new(move |fade| {
+            let Some(index) = pending.get() else {
+                return true;
+            };
+            if !host.has_document() {
+                return false;
+            }
+            let showing = look_index.get() == Some(index);
+            match wallpapers.poll(index) {
+                WallpaperPoll::Ready(wallpaper) => {
+                    pending.set(None);
+                    // Sharpening the look already on screen is the same
+                    // picture: swap it in without a fade.
+                    show_look(index, wallpaper, fade && !showing);
+                    if keep_when_sharp.replace(false) {
+                        finish_keep();
+                    }
+                    true
+                }
+                WallpaperPoll::Pending => {
+                    // Show the look now on its thumbnail; the full wallpaper
+                    // replaces it when the decode lands.
+                    if !showing {
+                        if let WallpaperPoll::Ready(thumbnail) = thumbnails.poll(index) {
+                            show_look(index, thumbnail, fade);
+                        }
+                    }
+                    false
+                }
+                WallpaperPoll::Failed => {
+                    pending.set(None);
+                    // A look already showing on its thumbnail stays as it is.
+                    if !showing {
+                        pending_offer.set(false);
+                        host.report_error(t("Could not open background image."));
+                    }
+                    true
+                }
+            }
+        })
+    };
+
+    // Ask for look `index`. It shows at once: on its full wallpaper when that
+    // is decoded, otherwise on its thumbnail until the full one lands.
+    let request: Rc<dyn Fn(usize)> = {
+        let wallpapers = wallpapers.clone();
+        let pending = pending.clone();
+        let polling = polling.clone();
+        let settle = settle.clone();
+        Rc::new(move |index| {
+            wallpapers.request(index);
+            pending.set(Some(index));
+            if settle(true) || polling.replace(true) {
+                return;
+            }
+            let polling = polling.clone();
+            let settle = settle.clone();
+            glib::timeout_add_local(DECODE_POLL, move || {
+                if settle(true) {
+                    polling.set(false);
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
         })
     };
 
@@ -424,31 +742,78 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
         move |_| remove_look()
     });
     next.connect_clicked({
-        let apply = apply.clone();
+        let request = request.clone();
         let look_index = look_index.clone();
+        let pending = pending.clone();
         move |_| {
-            let Some(current) = look_index.get() else {
+            // Clicking again before a wallpaper is ready moves on from the
+            // look already asked for, not the one still on screen.
+            let Some(current) = pending.get().or(look_index.get()) else {
                 return;
             };
-            apply(next_look_index(current));
+            request(next_look_index(current));
         }
     });
     action.connect_clicked({
-        let apply = apply.clone();
-        move |_| {
-            apply(0);
-        }
+        let request = request.clone();
+        move |_| request(0)
     });
 
-    // Apply the look once the document is up, then keep the chip checking that
-    // it still belongs on screen: a styled document or an activated licence
-    // retires it.
+    // Decide once, when the document is in, whether it opens with the look.
+    let checked = Rc::new(Cell::new(false));
+    let offer: Rc<dyn Fn()> = {
+        let host = host.clone();
+        let chip = chip.downgrade();
+        let hidden = hidden.clone();
+        let checked = checked.clone();
+        let pending = pending.clone();
+        let pending_offer = pending_offer.clone();
+        let settle = settle.clone();
+        let request = request.clone();
+        Rc::new(move || {
+            if hidden.get() || !host.has_document() || checked.replace(true) {
+                return;
+            }
+            let (styled, edited, small) = host
+                .read(|st| {
+                    let (width, height) = st.working_image.dimensions();
+                    (
+                        st.needs_studio_preview_mark(),
+                        !st.actions.is_empty(),
+                        too_small_for_a_look(width, height),
+                    )
+                })
+                .unwrap_or((true, true, true));
+            if styled || small {
+                hidden.set(true);
+                if let Some(chip) = chip.upgrade() {
+                    chip.set_visible(false);
+                }
+                return;
+            }
+            // A reopened or annotated document is not restyled behind the
+            // user's back; the manual try stays for it.
+            if !auto_offer || edited {
+                return;
+            }
+            pending_offer.set(true);
+            pending.set(Some(0));
+            // The wallpaper is normally decoded before the screenshot, so the
+            // image's first frame already carries the look. A slow decode
+            // falls back to fading the look in when it lands.
+            if !settle(false) {
+                request(0);
+            }
+        })
+    };
+
+    // Keep the chip checking that it still belongs on screen: a styled
+    // document or an activated licence retires it.
     {
         let host = host.clone();
         let chip = chip.downgrade();
         let hidden = hidden.clone();
-        let checked = Rc::new(Cell::new(false));
-        let apply = apply.clone();
+        let offer = offer.clone();
         glib::timeout_add_local(VISIBILITY_TICK, move || {
             let Some(chip) = chip.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -457,36 +822,30 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
                 chip.set_visible(false);
                 return glib::ControlFlow::Continue;
             }
-            if !checked.replace(true) {
-                let (styled, edited) = host
-                    .read(|st| (st.needs_studio_preview_mark(), !st.actions.is_empty()))
-                    .unwrap_or((true, true));
-                if styled {
-                    hidden.set(true);
-                    chip.set_visible(false);
-                    return glib::ControlFlow::Continue;
-                }
-                // A reopened or annotated document is not restyled behind the
-                // user's back; the manual try stays for it.
-                if auto_offer && !edited && apply(0) {
-                    crate::usage_telemetry::record_studio_look_offered();
-                    if let Some(path) = nudges_path() {
-                        bump_auto_offer_at_path(&path);
-                    }
-                }
+            // Normally done by the load listener already.
+            offer();
+            if !hidden.get() {
+                chip.set_visible(host.studio_preview_locked());
             }
-            chip.set_visible(host.studio_preview_locked());
             glib::ControlFlow::Continue
         });
     }
 
-    Some(LookChip { root: chip })
+    Some(LookChip {
+        root: chip,
+        on_document_loaded: offer,
+    })
 }
 
-/// Whether this install still starts the editor with the look on: nobody has
-/// decided yet, and fewer than [`AUTO_OFFERS`] opens have shown it.
+/// Whether this install starts the editor with the look on: nobody has kept
+/// or removed one yet.
 fn auto_offer_due(state: NudgeState) -> bool {
-    state.decision == LookDecision::Undecided && state.auto_offers < AUTO_OFFERS
+    state.decision == LookDecision::Undecided
+}
+
+/// Whether an image is too small to be offered a look at all.
+fn too_small_for_a_look(width: u32, height: u32) -> bool {
+    width.min(height) < MIN_LOOK_EDGE
 }
 
 /// One frameless text button of the chip's row.
@@ -516,20 +875,17 @@ fn capture_snapshot(host: &Rc<EditorHost>) -> LookSnapshot {
     })
 }
 
-/// Save the pre-look values, then apply `index` as the chip's single look.
+/// Save the pre-look values, then apply `index` with its decoded wallpaper as
+/// the chip's single look, in one Undo step and one repaint.
 fn start_look(
     host: &Rc<EditorHost>,
     snapshot: &Rc<RefCell<Option<LookSnapshot>>>,
     index: usize,
-    on_failure: Rc<dyn Fn()>,
-) -> bool {
+    wallpaper: &ReadyWallpaper,
+) {
     let Some(look) = LOOKS.get(index) else {
-        return false;
+        return;
     };
-    let Some(wallpaper) = look_wallpaper(look.wallpaper_file) else {
-        return false;
-    };
-    let thumbnail = look_thumbnail(&wallpaper);
     // The canvas renders a frozen pose only under the Background tool, the same
     // place the Transform and Frame controls live. Switch before opening the
     // history interaction so the tool change cannot close it early, and leave
@@ -538,25 +894,23 @@ fn start_look(
         host.set_tool(crate::capture::editor::types::Tool::Background);
     }
     let saved = capture_snapshot(host);
+    // The painter takes the already converted surface instead of building
+    // one from the pixels on the next paint.
+    host.set_background_source(&wallpaper.image, wallpaper.surface.clone());
     let applied = host
         .mutate(|st| {
-            // One interaction spans the appearance, the pose and the
-            // wallpaper the loader is about to put in, so the whole look is a
-            // single Undo step.
             st.begin_history_interaction();
             apply_look_fields(&mut st.background, &mut st.scene_shadow, look);
+            st.background
+                .set_fill(Fill::Image(Arc::clone(&wallpaper.image)));
+            st.background.changed();
             st.set_static_image_transform(look.transform);
+            st.finish_history_interaction();
         })
         .is_some();
-    if !applied {
-        return false;
+    if applied {
+        *snapshot.borrow_mut() = Some(saved);
     }
-    *snapshot.borrow_mut() = Some(saved);
-    // The tile recipe: the bundled, cached thumbnail paints immediately and
-    // the full-size wallpaper decodes on a worker thread, never here on the
-    // window thread.
-    host.load_background(wallpaper, thumbnail, |_| {}, move || on_failure());
-    true
 }
 
 /// Put the document back where it was before the chip applied a look.
@@ -605,19 +959,6 @@ fn look_wallpaper(file_name: &str) -> Option<PathBuf> {
     }
     let fallback = directory.join("wallpaper-001.jpg");
     fallback.is_file().then_some(fallback)
-}
-
-/// The bundled thumbnail for a wallpaper, if the install ships one.
-fn look_thumbnail(path: &Path) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    let thumbnail = if let Some(suffix) = name.strip_prefix("wallpaper-") {
-        format!("wallpaper-thumb-{suffix}")
-    } else {
-        let suffix = name.strip_prefix("gradient-")?;
-        format!("gradient-thumb-{suffix}")
-    };
-    let thumbnail = path.with_file_name(thumbnail);
-    thumbnail.is_file().then_some(thumbnail)
 }
 
 #[cfg(test)]
@@ -801,26 +1142,29 @@ mod tests {
     }
 
     #[test]
-    fn the_default_look_retires_after_the_offered_opens() {
+    fn every_open_offers_the_look_until_one_is_decided() {
         let path = scratch_path("offers");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        for expected in 1..=AUTO_OFFERS {
+        for expected in 1..=20 {
             assert_eq!(bump_auto_offer_at_path(&path), expected);
+            assert!(auto_offer_due(load_state(&path)), "open {expected} offers");
         }
-        let spent = load_state(&path);
-        assert_eq!(spent.auto_offers, AUTO_OFFERS);
-        assert!(
-            !auto_offer_due(spent),
-            "no default once the offers are spent"
-        );
 
-        // A count that outlives the cap never brings the default back.
+        // The counter saturates instead of wrapping.
         update_state(&path, |state| state.auto_offers = u64::MAX);
-        assert!(!auto_offer_due(load_state(&path)));
+        assert!(auto_offer_due(load_state(&path)));
         assert_eq!(bump_auto_offer_at_path(&path), u64::MAX);
 
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn small_images_get_no_look() {
+        assert!(too_small_for_a_look(105, 47));
+        assert!(too_small_for_a_look(1920, 200));
+        assert!(!too_small_for_a_look(240, 240));
+        assert!(!too_small_for_a_look(1907, 1032));
     }
 
     #[test]

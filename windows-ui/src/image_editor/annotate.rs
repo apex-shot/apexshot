@@ -231,6 +231,9 @@ pub struct EditorHost {
     background_generation: Cell<u64>,
     background_loading: Cell<bool>,
     background_previous: RefCell<Option<crate::capture::editor::state::background::Fill>>,
+    /// Cross-fades the canvas from the frame on screen now to whatever the
+    /// next mutation paints; installed by the canvas.
+    crossfade: RefCell<Option<Rc<dyn Fn()>>>,
     background_cancel: RefCell<Option<Arc<AtomicBool>>>,
     space_pan: Rc<Cell<bool>>,
     space_pan_dragging: Rc<Cell<bool>>,
@@ -291,6 +294,7 @@ impl EditorHost {
             background_generation: Cell::new(0),
             background_loading: Cell::new(false),
             background_previous: RefCell::new(None),
+            crossfade: RefCell::new(None),
             background_cancel: RefCell::new(None),
             space_pan: Rc::new(Cell::new(false)),
             space_pan_dragging: Rc::new(Cell::new(false)),
@@ -768,6 +772,27 @@ impl EditorHost {
     /// Surface an error message through the window's toast.
     pub(crate) fn report_error(&self, message: String) {
         (self.on_error)(message);
+    }
+
+    /// Install the canvas's cross-fade, run by [`Self::crossfade`].
+    pub(super) fn set_crossfade(&self, crossfade: Rc<dyn Fn()>) {
+        *self.crossfade.borrow_mut() = Some(crossfade);
+    }
+
+    /// Freeze the frame on screen and fade it out over the next paints, so a
+    /// change that restyles the whole canvas lands as one soft transition.
+    pub(super) fn crossfade(&self) {
+        let crossfade = self.crossfade.borrow().clone();
+        if let Some(crossfade) = crossfade {
+            crossfade();
+        }
+    }
+
+    /// Hand the painter a wallpaper surface that was already built for
+    /// `image`, so setting that image as the fill paints without converting
+    /// its pixels on the window thread.
+    pub(super) fn set_background_source(&self, image: &Arc<RgbaImage>, surface: ImageSurface) {
+        *self.background_source.borrow_mut() = Some((Arc::clone(image), surface));
     }
 
     pub(crate) fn cancel_background_load(&self) {

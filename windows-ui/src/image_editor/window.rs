@@ -614,6 +614,12 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             }
         })
     });
+    // Registered after the session restore, so the look chip sees the
+    // document as it was saved before deciding to style it.
+    if let Some(chip) = &look_chip {
+        let offer = chip.on_document_loaded.clone();
+        canvas.add_load_listener(Rc::new(move |_| offer()));
+    }
 
     canvas.open_button.connect_clicked({
         let canvas = canvas.clone();
