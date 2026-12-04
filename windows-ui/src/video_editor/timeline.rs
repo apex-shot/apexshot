@@ -35,7 +35,10 @@ use crate::recording::editor::auto_zoom;
 use crate::recording::editor::ffmpeg;
 use crate::recording::editor::model::CursorSettings;
 use crate::recording::editor::redaction::{
-    scan_redactions, RedactionKind, ScanEnd, ScanFrame, ScanHit, ScanTargets,
+    group_redaction_ranges, redaction_group_timecode, remaining_scan_targets, scan_redactions,
+    trim_redaction_mask, MaskEdge, RedactionGroup, RedactionKind, RedactionKindFilter,
+    RedactionLook, RedactionMask, RedactionNotice, RedactionRect, RedactionSpan, ScanEnd, ScanFrame,
+    ScanHit, ScanTargets,
 };
 
 use super::history::EditHistory;
@@ -107,16 +110,18 @@ enum TimelineLane {
     Zoom,
     Sound,
     Layout,
+    Redact,
 }
 
 impl TimelineLane {
-    const ALL: [Self; 3] = [Self::Zoom, Self::Sound, Self::Layout];
+    const ALL: [Self; 4] = [Self::Zoom, Self::Sound, Self::Layout, Self::Redact];
 
     fn index(self) -> usize {
         match self {
             Self::Zoom => 0,
             Self::Sound => 1,
             Self::Layout => 2,
+            Self::Redact => 3,
         }
     }
 }
@@ -291,13 +296,17 @@ struct Data {
     /// click on the change already selected. The panel reveals itself on a
     /// new selection, and a counter is what tells that apart from a repaint.
     layout_selection_epoch: u64,
+    /// Bumped every time a mask or a lane group is selected, including a
+    /// repeated click on the same one, so the Redact panel reveals itself on a
+    /// new selection rather than on every repaint.
+    redaction_selection_epoch: u64,
     /// When a layout slider last reported. One sweep is one undo step, and it
     /// must not fold into a geometry sweep that just ended.
     layout_burst: Option<Instant>,
     /// The secondary lane drawn at full height; the others rest thin.
     expanded_lane: TimelineLane,
     /// How expanded each lane is drawn right now, 0 thin .. 1 full.
-    lane_progress: [f64; 3],
+    lane_progress: [f64; 4],
 }
 
 impl Default for Data {
@@ -353,9 +362,10 @@ impl Default for Data {
             pending_look_edit: None,
             selected_layout: None,
             layout_selection_epoch: 0,
+            redaction_selection_epoch: 0,
             layout_burst: None,
             expanded_lane: TimelineLane::Zoom,
-            lane_progress: [1.0, 0.0, 0.0],
+            lane_progress: [1.0, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -993,7 +1003,7 @@ impl Data {
         self.layout_burst = None;
         self.pending_look_edit = None;
         self.expanded_lane = TimelineLane::Zoom;
-        self.lane_progress = [1.0, 0.0, 0.0];
+        self.lane_progress = [1.0, 0.0, 0.0, 0.0];
     }
 
     /// The editable state, as one undo step keeps it.
@@ -2051,7 +2061,7 @@ impl Data {
         // About 180 ms to settle: an exponential ease with a 45 ms constant.
         let amount = 1.0 - (-dt.max(0.0) / 0.045).exp();
         let mut next = self.lane_progress;
-        let mut targets = [0.0; 3];
+        let mut targets = [0.0; 4];
         for lane in TimelineLane::ALL {
             let index = lane.index();
             targets[index] = if self.expanded_lane == lane { 1.0 } else { 0.0 };
@@ -2059,7 +2069,7 @@ impl Data {
         }
         // Snap only once every lane has arrived: snapping one early would
         // break their sum, which is what keeps the timeline's height fixed.
-        let arrived = (0..3).all(|index| (targets[index] - next[index]).abs() < 0.002);
+        let arrived = (0..4).all(|index| (targets[index] - next[index]).abs() < 0.002);
         self.lane_progress = if arrived { targets } else { next };
         !arrived
     }
@@ -3155,6 +3165,178 @@ impl Data {
     }
 }
 
+/// The redaction mask edits: the trim, delete and scan-result paths the
+/// timeline and the Redact lane record as one undo step each.
+impl Data {
+    /// The document's masks as composition-time time groups, leaving out the
+    /// kinds a running scan is currently replacing.
+    fn redaction_mask_groups(&self) -> Vec<RedactionGroup> {
+        let replaced = self.redact.scan_targets;
+        let mut ranges = Vec::new();
+        for (index, mask) in self.redactions.iter().enumerate() {
+            let hidden = replaced.is_some_and(|targets| match mask.kind {
+                RedactionKind::Face => targets.faces,
+                RedactionKind::Text => targets.text,
+                RedactionKind::Manual => false,
+            });
+            if hidden {
+                continue;
+            }
+            for (start, end) in self.redaction_intervals(mask) {
+                ranges.push((Some(index), mask.kind, start, end));
+            }
+        }
+        group_redaction_ranges(&ranges)
+    }
+
+    /// A mask's composition-time intervals, merged where they touch.
+    fn redaction_intervals(&self, mask: &RedactionMask) -> Vec<(f64, f64)> {
+        let mut intervals = Vec::<(f64, f64)>::new();
+        for (index, &(source_start, source_end)) in self.segment_boundaries().iter().enumerate() {
+            let composition = self.segment_start(index);
+            let speed = self.segment_speed(index);
+            let first = mask.spans.partition_point(|span| span.end <= source_start);
+            for span in mask.spans[first..]
+                .iter()
+                .take_while(|span| span.start < source_end)
+            {
+                let start = span.start.max(source_start);
+                let end = span.end.min(source_end);
+                if end <= start {
+                    continue;
+                }
+                intervals.push((
+                    composition + (start - source_start) / speed,
+                    composition + (end - source_start) / speed,
+                ));
+            }
+        }
+        intervals.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (start, end) in intervals {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1 + 1e-6 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        merged
+    }
+
+    /// Source time under the playhead.
+    fn source_playhead(&self) -> f64 {
+        self.playhead_source_time()
+    }
+
+    /// The cut piece the playhead stands in, as its source range.
+    fn active_redaction_segment(&self) -> Option<(f64, f64)> {
+        for (index, &(source_start, source_end)) in self.segment_boundaries().iter().enumerate() {
+            let start = self.segment_start(index);
+            let end = start + (source_end - source_start).max(0.0) / self.segment_speed(index);
+            if self.playhead >= start && self.playhead < end {
+                return Some((source_start, source_end));
+            }
+        }
+        None
+    }
+
+    /// Trim every mask of one lane group at one edge, dropping the masks the
+    /// edge leaves with no coverage. The caller records one undo step.
+    fn trim_redaction_group(
+        &mut self,
+        masks: &[usize],
+        edge: MaskEdge,
+        source_t: f64,
+        min_length: f64,
+    ) -> bool {
+        let mut changed = false;
+        let mut remove = Vec::new();
+        for &index in masks {
+            let Some(mask) = self.redactions.get(index) else {
+                continue;
+            };
+            // The new boundary lying at or past the mask's far edge leaves no
+            // coverage, so the mask is removed instead of being clamped to the
+            // one frame `trim_redaction_mask` keeps for a mask the drag does
+            // not leave.
+            let outside = match edge {
+                MaskEdge::Start => mask
+                    .spans
+                    .last()
+                    .is_some_and(|span| source_t >= span.end - 1e-9),
+                MaskEdge::End => mask
+                    .spans
+                    .first()
+                    .is_some_and(|span| source_t <= span.start + 1e-9),
+            };
+            let trimmed = if outside {
+                None
+            } else {
+                trim_redaction_mask(mask, edge, source_t, min_length)
+            };
+            if outside {
+                remove.push(index);
+                continue;
+            }
+            if let Some(spans) = trimmed {
+                Arc::make_mut(&mut self.redactions)[index].spans = spans;
+                changed = true;
+            }
+        }
+        if !remove.is_empty() {
+            remove.sort_unstable();
+            remove.dedup();
+            let redactions = Arc::make_mut(&mut self.redactions);
+            for index in remove.into_iter().rev() {
+                if index < redactions.len() {
+                    redactions.remove(index);
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.redact.notice = None;
+        }
+        changed
+    }
+
+    /// Remove every mask of one group. The caller records the undo step.
+    fn delete_redaction_group(&mut self, masks: &[usize]) -> bool {
+        let mut indices: Vec<usize> = masks
+            .iter()
+            .copied()
+            .filter(|&index| index < self.redactions.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        if indices.is_empty() {
+            return false;
+        }
+        let redactions = Arc::make_mut(&mut self.redactions);
+        for index in indices.into_iter().rev() {
+            redactions.remove(index);
+        }
+        self.redact.notice = None;
+        true
+    }
+
+    /// Replace the masks the finished scan covers, one undo step's worth of
+    /// mutation. History is the caller's to record.
+    fn apply_scan_result(&mut self, targets: ScanTargets, masks: Vec<RedactionMask>) {
+        let redactions = Arc::make_mut(&mut self.redactions);
+        redactions.retain(|mask| match mask.kind {
+            RedactionKind::Face => !targets.faces,
+            RedactionKind::Text => !targets.text,
+            RedactionKind::Manual => true,
+        });
+        redactions.extend(masks);
+        self.redact.selected = None;
+        self.redact.selected_group = None;
+    }
+}
+
 /// Keep a layout change list usable: finite times inside the composition, in
 /// order, with one cue per instant.
 ///
@@ -3219,12 +3401,56 @@ pub(super) struct PreviewFrame {
     pub placement: Option<(f64, (f64, f64))>,
     /// Set while the Add zoom tool is armed and the transport is stopped.
     pub add_zoom: Option<AddZoomTool>,
+    /// Set while the redaction draw tool is armed: the preview is in
+    /// mask-drawing mode, so a drag over the picture outlines a new mask.
+    pub redaction_drawing: bool,
     /// The document's redaction masks and their look, covered on each decoded
     /// frame at that frame's source time.
     pub redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
     pub redaction_look: crate::recording::editor::redaction::RedactionLook,
     /// The running or just-finished scan, for the preview's scan display.
     pub scan: ScanView,
+}
+
+/// Everything the Redact panel shows: the session, the rows the sidebar lists,
+/// the group the lane has selected, and the look the masks are drawn with.
+pub(super) struct RedactionPanelState {
+    pub has_video: bool,
+    pub scanning: bool,
+    pub scan_targets: Option<ScanTargets>,
+    pub scanned: ScanTargets,
+    pub drawing: bool,
+    pub can_undo: bool,
+    pub selected: Option<usize>,
+    /// Changes on every new mask or group selection, including a repeated
+    /// click on the one already selected.
+    pub selection_epoch: u64,
+    pub path: Option<PathBuf>,
+    pub notice: Option<RedactionNotice>,
+    pub rows: Vec<RedactionRowState>,
+    pub group: Option<RedactionGroup>,
+    pub mask_filter: RedactionKindFilter,
+    /// Masks of each kind in the project: face, text, drawn.
+    pub kind_counts: [usize; 3],
+    pub has_masks: bool,
+    pub range: Option<RedactionRangeState>,
+    pub look: RedactionLook,
+}
+
+/// One mask the Redact panel lists.
+pub(super) struct RedactionRowState {
+    pub index: usize,
+    pub title: String,
+    pub range: String,
+}
+
+/// The hand-drawn mask the panel's boundary controls move.
+pub(super) struct RedactionRangeState {
+    pub start: f64,
+    pub end: f64,
+    pub playhead: f64,
+    pub frame_rate: f64,
+    pub duration: f64,
 }
 
 /// What the preview shows of a running or just-finished scan: the frame the
@@ -3355,6 +3581,10 @@ pub(super) struct Timeline {
     /// changes, so the Clips panel rebuilds without doing so on every playback
     /// repaint.
     clip_listener: ChangeListener,
+    /// Told when the redaction masks, their selection, or the scan in flight
+    /// change, so the Redact panel rebuilds without doing so on every playback
+    /// repaint.
+    redaction_listener: ChangeListener,
     /// Told when the typing suggestions or the ranges already resolved change,
     /// so the Cursor panel can rebuild its cards without doing so on every
     /// playback repaint.
@@ -3377,6 +3607,11 @@ pub(super) struct Timeline {
     /// The saved edit list: what was last written, and whether the editor has
     /// repainted since, which is when it may need writing again.
     project: super::project::ProjectSync,
+    /// The toolbar's Redact control, so a scan started from the panel drives the
+    /// same button. Set by the timeline builder once the control exists.
+    redact_control: Rc<RefCell<Option<RedactButton>>>,
+    /// The cancel flag of the scan in flight, shared with the toolbar.
+    redact_scan: Rc<RefCell<Option<Arc<AtomicBool>>>>,
 }
 
 impl Timeline {
@@ -3461,6 +3696,7 @@ impl Timeline {
             motion_blur: data.zoom_camera.motion_blur,
             placement,
             add_zoom,
+            redaction_drawing: data.redact.drawing,
             redactions: data.redactions.clone(),
             redaction_look: data.redaction_look,
             scan: data.scan_view(),
@@ -3586,6 +3822,13 @@ impl Timeline {
     /// screen.
     pub fn set_clip_listener(&self, listener: Rc<dyn Fn()>) {
         *self.clip_listener.borrow_mut() = Some(listener.clone());
+        listener();
+    }
+
+    /// Ask to be told whenever the redaction masks, their selection, or the scan
+    /// in flight change. The first call delivers the state already on screen.
+    pub fn set_redaction_listener(&self, listener: Rc<dyn Fn()>) {
+        *self.redaction_listener.borrow_mut() = Some(listener.clone());
         listener();
     }
 
@@ -4220,6 +4463,28 @@ impl Timeline {
         changed
     }
 
+    /// Escape puts the armed redaction draw tool away. Returns whether it was
+    /// armed.
+    pub fn disarm_redaction_drawing(&self) -> bool {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            let armed = data.redact.drawing;
+            data.redact.drawing = false;
+            armed
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        changed
+    }
+
+    /// Whether the redaction draw tool is armed, so a drag over the picture
+    /// outlines a new mask.
+    pub fn redaction_drawing_armed(&self) -> bool {
+        self.data.borrow().redact.drawing
+    }
+
     /// A click on the preview with the Add zoom tool armed: a Manual zoom at
     /// the playhead aimed at `target`, in source pixels.
     pub fn place_zoom_at(&self, target: (f64, f64)) {
@@ -4705,6 +4970,667 @@ impl Timeline {
             }
         });
     }
+
+    /// Show a scan's progress on the toolbar's Redact control, when the
+    /// builder has made one.
+    fn set_redact_scanning(&self, fraction: Option<f64>) {
+        if let Some(control) = self.redact_control.borrow().as_ref() {
+            control.set_scanning(fraction);
+        }
+    }
+
+    /// Everything the Redact panel shows. Titles are counted per kind over the
+    /// whole project, so a filter never renumbers a row; a selected group
+    /// filters the rows to its masks, and a filter whose kind has no masks
+    /// falls back to All.
+    pub fn redaction_panel_state(&self) -> RedactionPanelState {
+        let data = self.data.borrow();
+        let group = data.redact.selected_group.and_then(|(start, end)| {
+            data.redaction_mask_groups()
+                .into_iter()
+                .find(|group| group.matches(start, end))
+        });
+        let mut face_number = 0usize;
+        let mut text_number = 0usize;
+        let mut manual_number = 0usize;
+        let mut kind_counts = [0usize; 3];
+        for mask in data.redactions.iter() {
+            kind_counts[kind_index(mask.kind)] += 1;
+        }
+        let requested_filter = data.redact.mask_filter;
+        // A filter whose kind has no masks left falls back to All, so the list
+        // is never stuck empty behind a hidden segment.
+        let mask_filter = match requested_filter.kind() {
+            Some(kind) if kind_counts[kind_index(kind)] == 0 => RedactionKindFilter::All,
+            _ => requested_filter,
+        };
+        let rows = data
+            .redactions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, mask)| {
+                let (title, start, end) = match mask.kind {
+                    RedactionKind::Face => {
+                        face_number += 1;
+                        (
+                            tfmt("Face {number}", &[("number", &face_number.to_string())]),
+                            mask.spans.first().map(|span| span.start),
+                            mask.spans.last().map(|span| span.end),
+                        )
+                    }
+                    RedactionKind::Text => {
+                        text_number += 1;
+                        (
+                            tfmt("Text {number}", &[("number", &text_number.to_string())]),
+                            mask.spans.first().map(|span| span.start),
+                            mask.spans.last().map(|span| span.end),
+                        )
+                    }
+                    RedactionKind::Manual => {
+                        manual_number += 1;
+                        (
+                            tfmt("Mask {number}", &[("number", &manual_number.to_string())]),
+                            mask.spans.first().map(|span| span.start),
+                            mask.spans.last().map(|span| span.end),
+                        )
+                    }
+                };
+                // A selected group filters the list to the masks it holds. Names
+                // keep their global numbering so they do not change with the
+                // filter.
+                if group
+                    .as_ref()
+                    .is_some_and(|group| !group.masks.contains(&index))
+                {
+                    return None;
+                }
+                if !mask_filter.includes(mask.kind) {
+                    return None;
+                }
+                let range = match (start, end) {
+                    (Some(start), Some(end)) => format!(
+                        "{}–{}",
+                        redaction_group_timecode(start),
+                        redaction_group_timecode(end)
+                    ),
+                    _ => String::new(),
+                };
+                Some(RedactionRowState {
+                    index,
+                    title,
+                    range,
+                })
+            })
+            .collect();
+        let range = data.redact.selected.and_then(|index| {
+            let mask = data.redactions.get(index)?;
+            if mask.kind != RedactionKind::Manual {
+                return None;
+            }
+            let span = mask.spans.first()?;
+            Some(RedactionRangeState {
+                start: span.start,
+                end: span.end,
+                playhead: data.source_playhead(),
+                frame_rate: redaction_frame_rate(&data),
+                duration: data.duration,
+            })
+        });
+        RedactionPanelState {
+            has_video: data.has_media(),
+            scanning: redaction_scan_running(&data),
+            scan_targets: data.redact.scan_targets,
+            scanned: data.redact.scanned,
+            drawing: data.redact.drawing,
+            can_undo: data.redact.can_undo(),
+            selected: data.redact.selected,
+            selection_epoch: data.redaction_selection_epoch,
+            path: data.path.clone(),
+            notice: data.redact.notice.clone(),
+            rows,
+            group,
+            mask_filter,
+            kind_counts,
+            has_masks: !data.redactions.is_empty(),
+            range,
+            look: data.redaction_look,
+        }
+    }
+
+    /// Show only the masks of one kind in the Redact panel's list.
+    pub fn set_redaction_filter(&self, filter: RedactionKindFilter) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.redact.mask_filter = filter;
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Set how every mask conceals its pixels.
+    pub fn set_redaction_look(&self, look: RedactionLook) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.redaction_look = look;
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Select one mask: pause, seek the preview to its first visible span, open
+    /// the Redact lane, and clear any group selection.
+    pub fn select_redaction(&self, index: Option<usize>) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.playing = false;
+            data.redact.selected_group = None;
+            let selected = index.filter(|index| *index < data.redactions.len());
+            data.redact.selected = selected;
+            data.redaction_selection_epoch = data.redaction_selection_epoch.wrapping_add(1);
+            data.expand_lane(TimelineLane::Redact);
+            if let Some(index) = selected {
+                let first = data
+                    .redaction_intervals(&data.redactions[index])
+                    .first()
+                    .copied();
+                if let Some((start, _)) = first {
+                    data.playhead = start.max(0.0);
+                    data.clamp_playhead();
+                }
+            }
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Select a lane group by its composition range: pause, seek to its start,
+    /// pick its first mask, open the lane.
+    pub fn select_redaction_group(&self, start: f64, end: f64) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.playing = false;
+            let group = data
+                .redaction_mask_groups()
+                .into_iter()
+                .find(|group| group.matches(start, end));
+            if let Some(group) = group {
+                data.redact.selected_group = Some((group.start, group.end));
+                data.redact.selected = group.masks.iter().copied().min();
+                data.redaction_selection_epoch = data.redaction_selection_epoch.wrapping_add(1);
+                data.playhead = group.start.max(0.0);
+                data.clamp_playhead();
+            }
+            data.expand_lane(TimelineLane::Redact);
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Drop the group selection so the panel lists every mask again.
+    pub fn clear_redaction_group(&self) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.redact.selected_group = None;
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Arm or clear the hand-drawn mask mode. Arming pauses playback, clears the
+    /// zoom tool and the clip selection, and does nothing while a scan runs.
+    pub fn set_redaction_drawing(&self, drawing: bool) {
+        {
+            let mut data = self.data.borrow_mut();
+            if drawing && redaction_scan_running(&data) {
+                return;
+            }
+            data.redact.drawing = drawing;
+            if drawing {
+                data.playing = false;
+                data.selected = false;
+                data.selected_segment = None;
+                data.set_add_zoom_tool(false);
+            }
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// One undo step that puts the masks and the look back.
+    pub fn undo_redaction_edit(&self) -> bool {
+        let undone = {
+            let mut data = self.data.borrow_mut();
+            let undone = data.undo_edit();
+            if undone {
+                data.redact.selected = None;
+                data.redact.selected_group = None;
+                data.redact.notice = None;
+            }
+            undone
+        };
+        if undone {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        undone
+    }
+
+    /// Trim every mask of `masks` at `edge` to `source_t`, as one undo step.
+    pub fn trim_redaction_group_at(&self, masks: &[usize], edge: MaskEdge, source_t: f64) -> bool {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            let min_length = 1.0 / redaction_frame_rate(&data);
+            let before = data.snapshot();
+            if data.trim_redaction_group(masks, edge, source_t, min_length) {
+                data.record_edit(before);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        changed
+    }
+
+    /// Remove every mask of one group as one undo step.
+    pub fn delete_redaction_group_at(&self, masks: &[usize]) -> bool {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            let before = data.snapshot();
+            if data.delete_redaction_group(masks) {
+                data.record_edit(before);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        changed
+    }
+
+    /// Remove one mask as one undo step.
+    pub fn delete_redaction(&self, index: usize) -> bool {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            if index >= data.redactions.len() {
+                return false;
+            }
+            let before = data.snapshot();
+            Arc::make_mut(&mut data.redactions).remove(index);
+            data.redact.selected = None;
+            data.redact.notice = None;
+            data.record_edit(before);
+            true
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        changed
+    }
+
+    /// Move the selected manual mask's start or end boundary to the playhead.
+    pub fn adjust_redaction_boundary(&self, move_start: bool) -> bool {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            if redaction_scan_running(&data) {
+                return false;
+            }
+            let Some(index) = data.redact.selected else {
+                return false;
+            };
+            let playhead = data.source_playhead();
+            let frame_rate = redaction_frame_rate(&data);
+            let duration = data.duration;
+            let valid = data
+                .redactions
+                .get(index)
+                .filter(|mask| mask.kind == RedactionKind::Manual)
+                .and_then(|mask| mask.spans.first())
+                .is_some_and(|span| {
+                    if move_start {
+                        manual_interval_valid(playhead, span.end, frame_rate, duration)
+                    } else {
+                        manual_interval_valid(span.start, playhead, frame_rate, duration)
+                    }
+                });
+            if !valid {
+                return false;
+            }
+            let before = data.snapshot();
+            let masks = Arc::make_mut(&mut data.redactions);
+            if let Some(span) = masks
+                .get_mut(index)
+                .filter(|mask| mask.kind == RedactionKind::Manual)
+                .and_then(|mask| mask.spans.first_mut())
+            {
+                if move_start {
+                    span.start = playhead;
+                } else {
+                    span.end = playhead;
+                }
+            }
+            data.redact.notice = None;
+            data.record_edit(before);
+            true
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        changed
+    }
+
+    /// Commit a hand-drawn mask over the source range of the piece under the
+    /// playhead, then disarm the tool. Returns whether it landed.
+    pub fn commit_manual_redaction(&self, rect: RedactionRect) -> bool {
+        let committed = {
+            let mut data = self.data.borrow_mut();
+            if !data.redact.drawing || redaction_scan_running(&data) {
+                return false;
+            }
+            let Some((start, end)) = data.active_redaction_segment() else {
+                return false;
+            };
+            let before = data.snapshot();
+            let masks = Arc::make_mut(&mut data.redactions);
+            masks.push(RedactionMask {
+                kind: RedactionKind::Manual,
+                spans: vec![RedactionSpan { start, end, rect }],
+            });
+            let selected = masks.len() - 1;
+            data.redact.selected = Some(selected);
+            data.redact.selected_group = None;
+            data.redact.notice = None;
+            data.redact.drawing = false;
+            data.record_edit(before);
+            true
+        };
+        if committed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        committed
+    }
+
+    /// Start a scan for `targets`, running only the kinds not already scanned;
+    /// when nothing is left to scan, filter the list instead of scanning the
+    /// video again.
+    pub fn request_redaction_scan(&self, targets: ScanTargets) {
+        let remaining = {
+            let mut data = self.data.borrow_mut();
+            if !data.has_media() || redaction_scan_running(&data) {
+                return;
+            }
+            let remaining = remaining_scan_targets(targets, data.redact.scanned);
+            // The list follows the card the user picked, whether its masks come
+            // from a finished scan or from the one about to start.
+            let filter = scan_result_filter(targets);
+            data.redact.mask_filter = filter;
+            data.redact.selected_group = None;
+            if let Some(index) = data.redact.selected {
+                if data
+                    .redactions
+                    .get(index)
+                    .is_some_and(|mask| !filter.includes(mask.kind))
+                {
+                    data.redact.selected = None;
+                }
+            }
+            if remaining.is_none() {
+                data.redact.drawing = false;
+                let has_masks = data.redactions.iter().any(|mask| match mask.kind {
+                    RedactionKind::Face => targets.faces,
+                    RedactionKind::Text => targets.text,
+                    RedactionKind::Manual => false,
+                });
+                if !has_masks {
+                    data.redact.notice = Some(RedactionNotice::Empty);
+                }
+            }
+            remaining
+        };
+        match remaining {
+            Some(remaining) => self.start_redaction_scan(remaining, targets),
+            None => {
+                (self.repaint)();
+                self.publish_frame();
+            }
+        }
+    }
+
+    /// Start a scan for exactly `targets`/`requested` even if already scanned
+    /// (the panel's "Scan again"). The worker reports progress and hits through
+    /// a channel, and one poll loop owns every write back into the session so a
+    /// scan started from either place behaves the same and stays cancellable.
+    /// `targets` may be narrower than `requested` when the rest of the request
+    /// was already scanned; the busy card follows `requested` while the status
+    /// line follows `targets`.
+    pub fn start_redaction_scan(&self, targets: ScanTargets, requested: ScanTargets) {
+        if self.redact_scan.borrow().is_some() {
+            return;
+        }
+        let (path, duration) = {
+            let data = self.data.borrow();
+            let Some(path) = data.path.clone() else {
+                return;
+            };
+            (path, data.duration)
+        };
+        // The masks live in the time of the footage the preview and the export
+        // read, which is the clean screen file when the recording has one.
+        let source = self
+            .cursor
+            .sidecar()
+            .and_then(|sidecar| sidecar.editable_video_path(&path))
+            .unwrap_or_else(|| path.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.redact_scan.borrow_mut() = Some(cancel.clone());
+        {
+            let mut data = self.data.borrow_mut();
+            let session = &mut data.redact;
+            session.scan = Some(cancel.clone());
+            session.scan_targets = Some(targets);
+            session.scan_requested = Some(requested);
+            session.scan_fraction = 0.0;
+            session.scan_hits.clear();
+            session.scan_frame = None;
+            session.scan_found = (0, 0);
+            session.scan_end = None;
+            session.revealed_at = None;
+            session.notice = None;
+        }
+        self.set_redact_scanning(Some(0.0));
+        (self.repaint)();
+        self.publish_frame();
+
+        // The worker publishes here; the poll below moves it into the session.
+        type Progress = (f64, Vec<ScanHit>, Option<ScanFrame>);
+        let progress: Arc<Mutex<Progress>> = Arc::new(Mutex::new((0.0, Vec::new(), None)));
+        let (sender, receiver) = mpsc::channel();
+        {
+            let cancel = cancel.clone();
+            let progress = progress.clone();
+            std::thread::spawn(move || {
+                let result = scan_redactions(
+                    &source,
+                    duration,
+                    targets,
+                    &cancel,
+                    |fraction, hits, frame| {
+                        if let Ok(mut progress) = progress.lock() {
+                            progress.0 = fraction.clamp(0.0, 1.0);
+                            progress.1.extend_from_slice(hits);
+                            // Only the newest frame matters to the preview.
+                            if frame.is_some() {
+                                progress.2 = frame;
+                            }
+                        }
+                    },
+                )
+                .map_err(|error| error.to_string());
+                let _ = sender.send(result);
+            });
+        }
+
+        let timeline = self.clone();
+        gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
+            let (fraction, hits, frame) = match progress.lock() {
+                Ok(mut progress) => (
+                    progress.0,
+                    std::mem::take(&mut progress.1),
+                    progress.2.take(),
+                ),
+                Err(_) => (0.0, Vec::new(), None),
+            };
+            {
+                let mut data = timeline.data.borrow_mut();
+                let session = &mut data.redact;
+                if session
+                    .scan
+                    .as_ref()
+                    .is_some_and(|scan| Arc::ptr_eq(scan, &cancel))
+                {
+                    session.scan_fraction = fraction;
+                    session.scan_hits.extend(hits);
+                    if let Some(frame) = frame {
+                        // The scanner counts each tracked object once; the raw
+                        // hits would count a face once per sampled frame.
+                        session.scan_found = (frame.counts.faces, frame.counts.texts);
+                        session.scan_frame = Some(frame);
+                    }
+                }
+            }
+            timeline.set_redact_scanning(Some(fraction));
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => {
+                    (timeline.repaint)();
+                    timeline.publish_frame();
+                    return gtk4::glib::ControlFlow::Continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => Err(t("Scan did not finish")),
+            };
+            timeline.redact_scan.borrow_mut().take();
+            timeline.set_redact_scanning(None);
+            let cancelled = cancel.load(Ordering::Relaxed);
+            let ended = Instant::now();
+            let same_recording = timeline.data.borrow().path.as_ref() == Some(&path);
+            let mut applied: Option<(Vec<RedactionMask>, usize, bool)> = None;
+            let (tooltip, notice) = match result {
+                // A different recording opened while this one was scanning.
+                Ok(_) if !same_recording => (t("Scan cancelled"), RedactionNotice::Cancelled),
+                Ok(report) => {
+                    let warning = report.warning;
+                    let text_failed = warning.is_some();
+                    let found = report.masks.len();
+                    let tooltip = match warning.as_deref() {
+                        Some(warning) => warning.to_owned(),
+                        None if found == 0 => t("Nothing to redact was found"),
+                        None => tfmt("{count} masks added", &[("count", &found.to_string())]),
+                    };
+                    let notice = match (found == 0, warning) {
+                        (true, Some(warning)) => RedactionNotice::Failed(warning),
+                        (false, Some(warning)) => RedactionNotice::ReadyWithWarning(warning),
+                        (false, None) => RedactionNotice::Ready,
+                        (true, None) => RedactionNotice::Empty,
+                    };
+                    applied = Some((report.masks, found, text_failed));
+                    (tooltip, notice)
+                }
+                Err(error) => {
+                    let tooltip = if cancelled {
+                        t("Scan cancelled")
+                    } else {
+                        eprintln!("[apexshot-redact] scan failed: {error}");
+                        tfmt("Scan failed: {error}", &[("error", &error)])
+                    };
+                    let notice = if cancelled {
+                        RedactionNotice::Cancelled
+                    } else {
+                        RedactionNotice::Failed(error)
+                    };
+                    (tooltip, notice)
+                }
+            };
+            {
+                let mut data = timeline.data.borrow_mut();
+                let ours = data
+                    .redact
+                    .scan
+                    .as_ref()
+                    .is_some_and(|scan| Arc::ptr_eq(scan, &cancel));
+                if ours {
+                    if let Some((masks, found, text_failed)) = applied {
+                        let before = data.snapshot();
+                        data.apply_scan_result(targets, masks);
+                        data.record_edit(before);
+                        let session = &mut data.redact;
+                        // A failed text pass still keeps the faces it found, so
+                        // only the face scan counts as finished and the text scan
+                        // stays available.
+                        session.scanned.faces |= targets.faces;
+                        session.scanned.text |= targets.text && !text_failed;
+                        if found > 0 {
+                            // Hold the final scan frame for its lock, then
+                            // cross-fade back before the reveal starts on the
+                            // live frame.
+                            let animations = gtk4::Settings::default()
+                                .is_none_or(|settings| settings.is_gtk_enable_animations());
+                            let delay = if animations {
+                                Duration::from_secs_f64(
+                                    crate::recording::editor::redaction::SCAN_DONE_HOLD_SECONDS
+                                        + crate::recording::editor::redaction::SCAN_DONE_FADE_SECONDS,
+                                )
+                            } else {
+                                Duration::ZERO
+                            };
+                            session.revealed_at = Some(ended + delay);
+                        }
+                    }
+                    let session = &mut data.redact;
+                    session.scan = None;
+                    session.scan_targets = None;
+                    session.scan_requested = None;
+                    session.scan_fraction = 1.0;
+                    session.notice = Some(notice);
+                    if session.scan_end.is_none() {
+                        session.scan_end = Some(ScanEnd {
+                            at: ended,
+                            cancelled,
+                        });
+                    }
+                }
+            }
+            (timeline.repaint)();
+            timeline.publish_frame();
+            if let Some(control) = timeline.redact_control.borrow().as_ref() {
+                control.button.set_tooltip_text(Some(&tooltip));
+            }
+            gtk4::glib::ControlFlow::Break
+        });
+    }
+
+    /// Cancel the scan in flight, if there is one.
+    pub fn cancel_redaction_scan(&self) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.redact.cancel_scan();
+            data.redact.scan_targets = None;
+            data.redact.scan_requested = None;
+            data.redact.notice = Some(RedactionNotice::Cancelled);
+        }
+        self.redact_scan.borrow_mut().take();
+        self.set_redact_scanning(None);
+        (self.repaint)();
+        self.publish_frame();
+    }
 }
 
 /// The cursor look a document opens on: the one its file carries, or the
@@ -4850,6 +5776,10 @@ pub(super) fn build(
     );
 
     let redact = RedactButton::new();
+    // The toolbar control a scan started from the panel drives, filled once it
+    // exists.
+    let redact_control: Rc<RefCell<Option<RedactButton>>> = Rc::new(RefCell::new(None));
+    *redact_control.borrow_mut() = Some(redact.clone());
     // The cancel flag of the scan in flight, if any.
     let redact_scan: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
 
@@ -5074,6 +6004,8 @@ pub(super) fn build(
     });
 
     let redaction_runtime = Rc::new(RefCell::new(RedactionLaneRuntime::default()));
+    // The group pill under the pointer, which the open lane brightens.
+    let redaction_hover: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
     let redaction_track = DrawingArea::new();
     redaction_track.add_css_class("recording-editor-card-redaction-track");
     redaction_track.set_hexpand(true);
@@ -5083,41 +6015,71 @@ pub(super) fn build(
     redaction_track.set_draw_func({
         let data = data.clone();
         let redaction_runtime = redaction_runtime.clone();
+        let redaction_hover = redaction_hover.clone();
         move |_, context, width, height| {
             let data = data.borrow();
-            let now = Instant::now();
-            let mut runtime = redaction_runtime.borrow_mut();
-            runtime.update(&data, now);
-            let mut bars = redaction_mask_bars(&data, prefers_dark);
-            for bar in &runtime.bars {
-                let (r, g, b) = redaction_tone(bar.kind, prefers_dark);
-                bars.push((bar.start, bar.displayed_end(now), (r, g, b, 0.60)));
-            }
-            // While a scan runs its head bounds the lane, so everything grows
-            // in from the left as the scan reaches it.
-            if data.redact.scan.is_some() {
-                let fraction = data.redact.scan_fraction.clamp(0.0, 1.0);
-                let source_t = data.duration.max(0.0) * fraction;
-                let head = data
-                    .composition_span_for_source(source_t, source_t + 1e-3)
-                    .map_or(data.total_duration() * fraction, |(start, _)| start);
-                bars.retain(|bar| bar.0 < head);
-                for bar in &mut bars {
-                    bar.1 = bar.1.min(head);
+            let progress = data.lane_progress(TimelineLane::Redact);
+            let thin = |context: &Context| {
+                let now = Instant::now();
+                let mut runtime = redaction_runtime.borrow_mut();
+                runtime.update(&data, now);
+                let mut bars = redaction_mask_bars(&data, prefers_dark);
+                for bar in &runtime.bars {
+                    let (r, g, b) = redaction_tone(bar.kind, prefers_dark);
+                    bars.push((bar.start, bar.displayed_end(now), (r, g, b, 0.60)));
                 }
+                // While a scan runs its head bounds the lane, so everything
+                // grows in from the left as the scan reaches it.
+                if data.redact.scan.is_some() {
+                    let fraction = data.redact.scan_fraction.clamp(0.0, 1.0);
+                    let source_t = data.duration.max(0.0) * fraction;
+                    let head = data
+                        .composition_span_for_source(source_t, source_t + 1e-3)
+                        .map_or(data.total_duration() * fraction, |(start, _)| start);
+                    bars.retain(|bar| bar.0 < head);
+                    for bar in &mut bars {
+                        bar.1 = bar.1.min(head);
+                    }
+                }
+                draw_thin_lane(
+                    context,
+                    width,
+                    height,
+                    &data,
+                    &t("Redact"),
+                    &bars,
+                    prefers_dark,
+                    scale,
+                );
+            };
+            let full = |context: &Context| {
+                draw_redaction_open_lane(
+                    context,
+                    width,
+                    height,
+                    &data,
+                    redaction_hover.get(),
+                    prefers_dark,
+                    scale,
+                );
+            };
+            if progress >= 0.999 {
+                full(context);
+            } else if progress <= 0.001 {
+                thin(context);
+            } else {
+                context.push_group();
+                thin(context);
+                let _ = context.pop_group_to_source();
+                let _ = context.paint_with_alpha(1.0 - progress);
+                context.push_group();
+                full(context);
+                let _ = context.pop_group_to_source();
+                let _ = context.paint_with_alpha(progress);
             }
-            draw_thin_lane(
-                context,
-                width,
-                height,
-                &data,
-                &t("Redact"),
-                &bars,
-                prefers_dark,
-                scale,
-            );
         }
     });
+
     // A running scan redraws the lane every frame so its bars grow smoothly.
     redaction_track.add_tick_callback({
         let data = data.clone();
@@ -5143,11 +6105,12 @@ pub(super) fn build(
         let zoom = zoom_track_lane.clone();
         let sound = sound_track.clone();
         let layout = layout_track.clone();
+        let redaction = redaction_track.clone();
         let last = Rc::new(Cell::new(None::<i64>));
         // The heights on screen. Every tick derives them from the progress
         // and which lanes show, and applies them only when they change, so a
         // lane appearing or the first switch never jumps the total a pixel.
-        let applied = Rc::new(Cell::new([0i32; 3]));
+        let applied = Rc::new(Cell::new([0i32; 4]));
         move |_, clock| {
             let now = clock.frame_time();
             let dt = last
@@ -5163,7 +6126,12 @@ pub(super) fn build(
             };
             let heights = lane_heights(
                 progress,
-                [zoom.is_visible(), sound.is_visible(), layout.is_visible()],
+                [
+                    zoom.is_visible(),
+                    sound.is_visible(),
+                    layout.is_visible(),
+                    redaction.is_visible(),
+                ],
                 scale,
             );
             if heights != applied.get() {
@@ -5171,11 +6139,13 @@ pub(super) fn build(
                 zoom.set_size_request(-1, heights[0]);
                 sound.set_size_request(-1, heights[1]);
                 layout.set_size_request(-1, heights[2]);
+                redaction.set_size_request(-1, heights[3]);
             }
             if moving {
                 zoom.queue_draw();
                 sound.queue_draw();
                 layout.queue_draw();
+                redaction.queue_draw();
             }
             gtk4::glib::ControlFlow::Continue
         }
@@ -5269,6 +6239,7 @@ pub(super) fn build(
     let webcam_listener: ChangeListener = Rc::new(RefCell::new(None));
     let effects_listener: ChangeListener = Rc::new(RefCell::new(None));
     let clip_listener: ChangeListener = Rc::new(RefCell::new(None));
+    let redaction_listener: ChangeListener = Rc::new(RefCell::new(None));
     let typing_listener: ChangeListener = Rc::new(RefCell::new(None));
     let cursor_listener: ChangeListener = Rc::new(RefCell::new(None));
     let repaint: Rc<dyn Fn()> = {
@@ -5290,6 +6261,7 @@ pub(super) fn build(
         let webcam_listener = webcam_listener.clone();
         let effects_listener = effects_listener.clone();
         let clip_listener = clip_listener.clone();
+        let redaction_listener = redaction_listener.clone();
         let typing_listener = typing_listener.clone();
         let project = project.clone();
         Rc::new(move || {
@@ -5334,6 +6306,9 @@ pub(super) fn build(
                 listener();
             }
             if let Some(listener) = clip_listener.borrow().as_ref() {
+                listener();
+            }
+            if let Some(listener) = redaction_listener.borrow().as_ref() {
                 listener();
             }
             if let Some(listener) = typing_listener.borrow().as_ref() {
@@ -5514,41 +6489,6 @@ pub(super) fn build(
             if inserted > 0 {
                 repaint();
             }
-        }
-    });
-
-    redact.button.connect_clicked({
-        let data = data.clone();
-        let cursor = cursor.clone();
-        let repaint = repaint.clone();
-        let redact = redact.clone();
-        let redact_scan = redact_scan.clone();
-        move |button| {
-            if let Some(cancel) = redact_scan.borrow().as_ref() {
-                cancel.store(true, Ordering::Relaxed);
-                return;
-            }
-            if !data.borrow().has_media() {
-                return;
-            }
-            let start: Rc<dyn Fn(ScanTargets)> = {
-                let data = data.clone();
-                let cursor = cursor.clone();
-                let repaint = repaint.clone();
-                let redact = redact.clone();
-                let redact_scan = redact_scan.clone();
-                Rc::new(move |targets| {
-                    start_redaction_scan(
-                        targets,
-                        data.clone(),
-                        cursor.clone(),
-                        repaint.clone(),
-                        redact.clone(),
-                        redact_scan.clone(),
-                    );
-                })
-            };
-            show_redact_menu(button, scale, start);
         }
     });
 
@@ -5807,6 +6747,7 @@ pub(super) fn build(
                         motion_blur: data.zoom_camera.motion_blur,
                         placement,
                         add_zoom,
+                        redaction_drawing: data.redact.drawing,
                         redactions: data.redactions.clone(),
                         redaction_look: data.redaction_look,
                         scan: data.scan_view(),
@@ -5853,14 +6794,51 @@ pub(super) fn build(
         webcam_listener,
         effects_listener,
         clip_listener,
+        redaction_listener,
         typing_listener,
         cursor_listener,
         typing_epoch: Rc::new(Cell::new(0)),
         background,
         look_watch,
         project,
+        redact_control,
+        redact_scan,
     };
-    bind_layout_lane(&layout_track, data, timeline.clone(), sync_play_icon, scale);
+    // The Redact button cancels the scan in flight, or opens the scan menu and
+    // starts what it picks through the panel's own path.
+    redact.button.connect_clicked({
+        let timeline = timeline.clone();
+        let data = data.clone();
+        move |button| {
+            if timeline.redact_scan.borrow().is_some() {
+                timeline.cancel_redaction_scan();
+                return;
+            }
+            if !data.borrow().has_media() {
+                return;
+            }
+            let start: Rc<dyn Fn(ScanTargets)> = {
+                let timeline = timeline.clone();
+                Rc::new(move |targets| timeline.request_redaction_scan(targets))
+            };
+            show_redact_menu(button, scale, start);
+        }
+    });
+    bind_layout_lane(
+        &layout_track,
+        data.clone(),
+        timeline.clone(),
+        sync_play_icon.clone(),
+        scale,
+    );
+    bind_redaction_lane(
+        &redaction_track,
+        data,
+        timeline.clone(),
+        redaction_hover,
+        sync_play_icon,
+        scale,
+    );
     timeline
 }
 
@@ -5882,9 +6860,9 @@ fn lane_height(progress: f64, scale: f64) -> i32 {
 /// running totals, so a pixel one lane loses to rounding the next one gains.
 /// Rounding each lane alone made the total wobble by a pixel a frame, and
 /// the preview above resized with it.
-fn lane_heights(progress: [f64; 3], visible: [bool; 3], scale: f64) -> [i32; 3] {
-    let mut heights = [0; 3];
-    let shown: Vec<usize> = (0..3).filter(|&index| visible[index]).collect();
+fn lane_heights(progress: [f64; 4], visible: [bool; 4], scale: f64) -> [i32; 4] {
+    let mut heights = [0; 4];
+    let shown: Vec<usize> = (0..4).filter(|&index| visible[index]).collect();
     // The resting total: one lane full and the rest thin, in whole pixels.
     // Pinning the sum to it keeps a total that lands on half a pixel from
     // flipping between frames on floating-point noise.
@@ -5903,7 +6881,7 @@ fn lane_heights(progress: [f64; 3], visible: [bool; 3], scale: f64) -> [i32; 3] 
         heights[index] = rounded - placed;
         placed = rounded;
     }
-    for index in 0..3 {
+    for index in 0..4 {
         if !visible[index] {
             heights[index] = lane_height(progress[index], scale);
         }
@@ -7272,6 +8250,420 @@ fn bind_layout_lane(
     lane.add_controller(motion);
 }
 
+/// A redaction-lane drag: seeking, or trimming one edge of a time group.
+#[derive(Clone)]
+enum RedactionDrag {
+    Edge {
+        /// The masks as they were when the drag began. Every update rebuilds
+        /// from this snapshot, so a mask removed by an earlier update cannot
+        /// shift the indices the rest of the drag uses.
+        base: Rc<Vec<RedactionMask>>,
+        masks: Vec<usize>,
+        is_start: bool,
+    },
+    Seek,
+}
+
+/// The group pill under a point in the open lane, with its ordinal. The ordinal
+/// is the hover token the painter compares against its own group order.
+fn redaction_group_at(
+    data: &Data,
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+    scale: f64,
+) -> Option<(usize, RedactionGroup)> {
+    data.redaction_mask_groups()
+        .into_iter()
+        .enumerate()
+        .rev()
+        .find(|(_, group)| {
+            let pill = redaction_pill(data, group, width, height, scale);
+            x >= pill.x0 && x <= pill.x1 && y >= pill.y && y <= pill.y + pill.h
+        })
+}
+
+/// The group whose left or right edge sits under a point, with its ordinal and
+/// whether the edge is the group's start.
+fn redaction_group_edge_at(
+    data: &Data,
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+    scale: f64,
+) -> Option<(usize, RedactionGroup, bool)> {
+    let grab = 8.0 * scale;
+    data.redaction_mask_groups()
+        .into_iter()
+        .enumerate()
+        .rev()
+        .find_map(|(ordinal, group)| {
+            let pill = redaction_pill(data, &group, width, height, scale);
+            if y < pill.y || y > pill.y + pill.h {
+                return None;
+            }
+            if (x - pill.x0).abs() <= grab && x <= pill.x1 {
+                Some((ordinal, group, true))
+            } else if (x - pill.x1).abs() <= grab && x >= pill.x0 {
+                Some((ordinal, group, false))
+            } else {
+                None
+            }
+        })
+}
+
+/// The mask whose thin-lane bar covers `x`, topmost first.
+fn redaction_mask_at(data: &Data, width: f64, x: f64) -> Option<usize> {
+    data.redactions
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, mask)| {
+            data.redaction_intervals(mask)
+                .into_iter()
+                .any(|(start, end)| {
+                    let start_x = data.time_to_x(start, width);
+                    let end_x = data.time_to_x(end, width).max(start_x + 4.0);
+                    x >= start_x && x <= end_x
+                })
+                .then_some(index)
+        })
+}
+
+/// A press on the thin Redact lane opens it and selects the mask under the
+/// pointer; on the open lane it selects the time group under it and seeks to
+/// its start, or seeks to the pointer on empty space. Dragging a group's edge
+/// trims every mask in it, and Delete or BackSpace removes the group.
+/// Selection stays available while a scan runs; trimming and deleting do not.
+fn bind_redaction_lane(
+    lane: &DrawingArea,
+    data: Rc<RefCell<Data>>,
+    timeline: Timeline,
+    hovered: Rc<Cell<Option<usize>>>,
+    sync_play_icon: Rc<dyn Fn()>,
+    scale: f64,
+) {
+    // A press on a resting lane only opens it: the drag that may follow must
+    // not trim a mask the thin strip never showed.
+    let resting_press = Rc::new(Cell::new(false));
+    let click = GestureClick::new();
+    click.set_button(1);
+    click.connect_pressed({
+        let lane = lane.clone();
+        let data = data.clone();
+        let timeline = timeline.clone();
+        let resting_press = resting_press.clone();
+        let sync_play_icon = sync_play_icon.clone();
+        move |_, _, x, y| {
+            lane.grab_focus();
+            let width = lane.allocated_width().max(1) as f64;
+            let height = lane.allocated_height().max(1) as f64;
+            let resting = !data.borrow().lane_expanded(TimelineLane::Redact);
+            resting_press.set(resting);
+            data.borrow_mut().expand_lane(TimelineLane::Redact);
+            if resting {
+                let index = {
+                    let data = data.borrow();
+                    redaction_mask_at(&data, width, x)
+                };
+                match index {
+                    Some(index) => timeline.select_redaction(Some(index)),
+                    None => {
+                        (timeline.repaint)();
+                        timeline.publish_frame();
+                    }
+                }
+                return;
+            }
+            let group = {
+                let data = data.borrow();
+                redaction_group_at(&data, width, height, x, y, scale).map(|(_, group)| group)
+            };
+            match group {
+                Some(group) => timeline.select_redaction_group(group.start, group.end),
+                None => {
+                    {
+                        let mut data = data.borrow_mut();
+                        seek_to_x(&mut data, width, x);
+                    }
+                    sync_play_icon();
+                    (timeline.repaint)();
+                    timeline.publish_frame();
+                }
+            }
+        }
+    });
+    lane.add_controller(click);
+
+    let drag_kind = Rc::new(RefCell::new(None::<RedactionDrag>));
+    let drag = GestureDrag::new();
+    drag.set_button(1);
+    drag.connect_drag_begin({
+        let lane = lane.clone();
+        let data = data.clone();
+        let timeline = timeline.clone();
+        let drag_kind = drag_kind.clone();
+        let resting_press = resting_press.clone();
+        let sync_play_icon = sync_play_icon.clone();
+        move |_, x, y| {
+            let width = lane.allocated_width().max(1) as f64;
+            let height = lane.allocated_height().max(1) as f64;
+            let kind = if resting_press.replace(false) {
+                None
+            } else {
+                let mut data = data.borrow_mut();
+                if !data.lane_expanded(TimelineLane::Redact) || redaction_scan_running(&data) {
+                    None
+                } else if near_playhead(&data, width, x, scale) {
+                    Some(RedactionDrag::Seek)
+                } else if let Some((_, group, is_start)) =
+                    redaction_group_edge_at(&data, width, height, x, y, scale)
+                {
+                    // One undo step for the whole drag, taken before the first
+                    // boundary moves. The base snapshot lets every update rebuild
+                    // the group without shifted indices.
+                    let before = data.snapshot();
+                    data.record_edit(before);
+                    data.playing = false;
+                    data.redact.selected_group = Some((group.start, group.end));
+                    data.redact.selected = group.masks.iter().copied().min();
+                    data.redact.notice = None;
+                    let base = Rc::new(data.redactions.as_ref().clone());
+                    Some(RedactionDrag::Edge {
+                        base,
+                        masks: group.masks,
+                        is_start,
+                    })
+                } else {
+                    None
+                }
+            };
+            *drag_kind.borrow_mut() = kind;
+            sync_play_icon();
+            (timeline.repaint)();
+        }
+    });
+    drag.connect_drag_update({
+        let lane = lane.clone();
+        let data = data.clone();
+        let timeline = timeline.clone();
+        let drag_kind = drag_kind.clone();
+        let sync_play_icon = sync_play_icon.clone();
+        move |gesture, offset_x, _| {
+            let Some((start_x, _)) = gesture.start_point() else {
+                return;
+            };
+            let width = lane.allocated_width().max(1) as f64;
+            let kind = drag_kind.borrow();
+            match kind.as_ref() {
+                Some(RedactionDrag::Seek) => {
+                    {
+                        let mut data = data.borrow_mut();
+                        seek_to_x(&mut data, width, start_x + offset_x);
+                    }
+                    sync_play_icon();
+                    (timeline.repaint)();
+                    timeline.publish_frame();
+                }
+                Some(RedactionDrag::Edge {
+                    base,
+                    masks,
+                    is_start,
+                }) => {
+                    let source = {
+                        let data = data.borrow();
+                        if redaction_scan_running(&data) {
+                            return;
+                        }
+                        let time = data.x_to_time(start_x + offset_x, width);
+                        let time = snap_time_to_playhead(&data, width, time, scale);
+                        data.source_time_at(time)
+                    };
+                    let Some(source) = source else {
+                        return;
+                    };
+                    {
+                        let mut data = data.borrow_mut();
+                        data.redactions = Arc::new(base.as_ref().clone());
+                    }
+                    let edge = if *is_start {
+                        MaskEdge::Start
+                    } else {
+                        MaskEdge::End
+                    };
+                    timeline.trim_redaction_group_at(masks, edge, source);
+                }
+                None => {}
+            }
+        }
+    });
+    drag.connect_drag_end({
+        let drag_kind = drag_kind.clone();
+        let timeline = timeline.clone();
+        let sync_play_icon = sync_play_icon.clone();
+        move |_, _, _| {
+            drag_kind.borrow_mut().take();
+            sync_play_icon();
+            (timeline.repaint)();
+        }
+    });
+    lane.add_controller(drag);
+
+    // Delete and BackSpace remove the selected group while the lane is open,
+    // or the selected mask when no group is selected. The lane takes focus on
+    // press, so the keys do not fire while a text entry has them.
+    let keys = gtk4::EventControllerKey::new();
+    keys.connect_key_pressed({
+        let data = data.clone();
+        let timeline = timeline.clone();
+        move |_, key, _, _| {
+            if !matches!(key, gtk4::gdk::Key::Delete | gtk4::gdk::Key::BackSpace)
+                || !data.borrow().lane_expanded(TimelineLane::Redact)
+            {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            let (masks, index) = {
+                let data = data.borrow();
+                if redaction_scan_running(&data) {
+                    return gtk4::glib::Propagation::Proceed;
+                }
+                let group = data.redact.selected_group.and_then(|(start, end)| {
+                    data.redaction_mask_groups()
+                        .into_iter()
+                        .find(|group| group.matches(start, end))
+                });
+                (group.map(|group| group.masks), data.redact.selected)
+            };
+            let changed = match masks {
+                Some(masks) => timeline.delete_redaction_group_at(&masks),
+                None => index.is_some_and(|index| timeline.delete_redaction(index)),
+            };
+            if changed {
+                gtk4::glib::Propagation::Stop
+            } else {
+                gtk4::glib::Propagation::Proceed
+            }
+        }
+    });
+    lane.add_controller(keys);
+    lane.set_focusable(true);
+
+    // Right-click acts on the pill, the thin-lane bar or the lane itself under
+    // the pointer, the way the camera lane acts on its chips. It selects what
+    // it found first, so the menu's rows act on what the user sees.
+    let menu = GestureClick::new();
+    menu.set_button(3);
+    menu.connect_pressed({
+        let data = data.clone();
+        let timeline = timeline.clone();
+        let sync_play_icon = sync_play_icon.clone();
+        let repaint = timeline.repaint.clone();
+        move |gesture, _, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            let width = widget.allocated_width().max(1) as f64;
+            let height = widget.allocated_height().max(1) as f64;
+            let resting = !data.borrow().lane_expanded(TimelineLane::Redact);
+            data.borrow_mut().expand_lane(TimelineLane::Redact);
+            let target = {
+                let data = data.borrow();
+                let group = if resting {
+                    None
+                } else {
+                    redaction_group_at(&data, width, height, x, y, scale).map(|(_, group)| group)
+                };
+                match group {
+                    Some(group) => RedactMenuTarget::Group(group),
+                    None => redaction_mask_at(&data, width, x)
+                        .map(RedactMenuTarget::Mask)
+                        .unwrap_or(RedactMenuTarget::Lane),
+                }
+            };
+            match &target {
+                RedactMenuTarget::Group(group) => {
+                    timeline.select_redaction_group(group.start, group.end);
+                    sync_play_icon();
+                }
+                RedactMenuTarget::Mask(index) => {
+                    timeline.select_redaction(Some(*index));
+                    sync_play_icon();
+                }
+                RedactMenuTarget::Lane => {}
+            }
+            let Some(area) = widget.downcast::<DrawingArea>().ok() else {
+                return;
+            };
+            show_clip_menu(
+                &area,
+                MenuTarget::Redact(target),
+                x,
+                y,
+                scale,
+                data.clone(),
+                repaint.clone(),
+                Some(&timeline),
+            );
+        }
+    });
+    lane.add_controller(menu);
+
+    let motion = EventControllerMotion::new();
+    motion.connect_motion({
+        let lane = lane.clone();
+        let data = data.clone();
+        let hovered = hovered.clone();
+        move |_, x, y| {
+            if !data.borrow().lane_expanded(TimelineLane::Redact) {
+                lane.set_cursor_from_name(Some("default"));
+                if hovered.get().is_some() {
+                    hovered.set(None);
+                    lane.queue_draw();
+                }
+                return;
+            }
+            let width = lane.allocated_width().max(1) as f64;
+            let height = lane.allocated_height().max(1) as f64;
+            let (cursor, pill) = {
+                let data = data.borrow();
+                if redaction_scan_running(&data) {
+                    ("default", None)
+                } else if let Some((ordinal, _, is_start)) =
+                    redaction_group_edge_at(&data, width, height, x, y, scale)
+                {
+                    let cursor = if is_start { "w-resize" } else { "e-resize" };
+                    (cursor, Some(ordinal))
+                } else if let Some((ordinal, _)) =
+                    redaction_group_at(&data, width, height, x, y, scale)
+                {
+                    ("grab", Some(ordinal))
+                } else {
+                    ("default", None)
+                }
+            };
+            lane.set_cursor_from_name(Some(cursor));
+            if hovered.get() != pill {
+                hovered.set(pill);
+                lane.queue_draw();
+            }
+        }
+    });
+    motion.connect_leave({
+        let lane = lane.clone();
+        let hovered = hovered.clone();
+        move |_| {
+            lane.set_cursor_from_name(None);
+            if hovered.get().is_some() {
+                hovered.set(None);
+                lane.queue_draw();
+            }
+        }
+    });
+    lane.add_controller(motion);
+}
+
 /// What a drag on the camera lane picked up: a change to carry through time,
 /// or a chip's trailing edge, which resizes it by moving the change after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7283,12 +8675,22 @@ enum LayoutGrab {
 
 /// What a right-click landed on. The menu is built per target, the way the
 /// source editor's single clip menu covers all three tracks.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MenuTarget {
     Video,
     Zoom(usize),
     /// The camera lane: one of its layout changes, or the row's default.
     Layout(Option<usize>),
+    /// The Redact lane: one of its time groups, one mask, or the lane itself.
+    Redact(RedactMenuTarget),
+}
+
+/// What a right-click on the Redact lane found.
+#[derive(Clone)]
+enum RedactMenuTarget {
+    Group(RedactionGroup),
+    Mask(usize),
+    Lane,
 }
 
 struct MenuItem {
@@ -7364,6 +8766,11 @@ fn show_clip_menu(
         }
         MenuTarget::Layout(cue) => {
             items = layout_menu_items(cue, timeline, &data);
+        }
+        MenuTarget::Redact(ref redact) => {
+            if let Some(timeline) = timeline {
+                items = redact_menu_items(redact, timeline, &data);
+            }
         }
     }
 
@@ -7458,197 +8865,6 @@ fn show_redact_menu(anchor: &Button, scale: f64, start: Rc<dyn Fn(ScanTargets)>)
     popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(width / 2, 0, 1, 1)));
     popover.connect_closed(|popover| popover.unparent());
     popover.popup();
-}
-
-/// Scan the recording for `targets` on a worker thread. The button shows the
-/// progress; the result replaces the masks of the scanned kinds as one undo
-/// step, leaving hand-drawn masks and unscanned kinds alone.
-fn start_redaction_scan(
-    targets: ScanTargets,
-    data: Rc<RefCell<Data>>,
-    cursor: super::cursor::CursorModel,
-    repaint: Rc<dyn Fn()>,
-    control: RedactButton,
-    running: Rc<RefCell<Option<Arc<AtomicBool>>>>,
-) {
-    if running.borrow().is_some() {
-        return;
-    }
-    let (path, duration) = {
-        let data = data.borrow();
-        let Some(path) = data.path.clone() else {
-            return;
-        };
-        (path, data.duration)
-    };
-    // The masks live in the time of the footage the preview and the export
-    // read, which is the clean screen file when the recording has one.
-    let source = cursor
-        .sidecar()
-        .and_then(|sidecar| sidecar.editable_video_path(&path))
-        .unwrap_or_else(|| path.clone());
-    let cancel = Arc::new(AtomicBool::new(false));
-    *running.borrow_mut() = Some(cancel.clone());
-    {
-        let mut data = data.borrow_mut();
-        let session = &mut data.redact;
-        session.scan = Some(cancel.clone());
-        session.scan_targets = Some(targets);
-        session.scan_requested = Some(targets);
-        session.scan_fraction = 0.0;
-        session.scan_hits.clear();
-        session.scan_frame = None;
-        session.scan_found = (0, 0);
-        session.scan_end = None;
-        session.revealed_at = None;
-        session.notice = None;
-    }
-    control.set_scanning(Some(0.0));
-    repaint();
-
-    // The worker publishes here; the poll below moves it into the session.
-    type Progress = (f64, Vec<ScanHit>, Option<ScanFrame>);
-    let progress: Arc<Mutex<Progress>> = Arc::new(Mutex::new((0.0, Vec::new(), None)));
-    let (sender, receiver) = mpsc::channel();
-    {
-        let cancel = cancel.clone();
-        let progress = progress.clone();
-        std::thread::spawn(move || {
-            let result = scan_redactions(
-                &source,
-                duration,
-                targets,
-                &cancel,
-                |fraction, hits, frame| {
-                    if let Ok(mut progress) = progress.lock() {
-                        progress.0 = fraction.clamp(0.0, 1.0);
-                        progress.1.extend_from_slice(hits);
-                        // Only the newest frame matters to the preview.
-                        if frame.is_some() {
-                            progress.2 = frame;
-                        }
-                    }
-                },
-            )
-            .map_err(|error| error.to_string());
-            let _ = sender.send(result);
-        });
-    }
-
-    gtk4::glib::timeout_add_local(Duration::from_millis(80), move || {
-        let (fraction, hits, frame) = match progress.lock() {
-            Ok(mut progress) => (
-                progress.0,
-                std::mem::take(&mut progress.1),
-                progress.2.take(),
-            ),
-            Err(_) => (0.0, Vec::new(), None),
-        };
-        {
-            let mut data = data.borrow_mut();
-            let session = &mut data.redact;
-            if session
-                .scan
-                .as_ref()
-                .is_some_and(|scan| Arc::ptr_eq(scan, &cancel))
-            {
-                session.scan_fraction = fraction;
-                session.scan_hits.extend(hits);
-                if let Some(frame) = frame {
-                    // The scanner counts each tracked object once; the raw
-                    // hits would count a face once per sampled frame.
-                    session.scan_found = (frame.counts.faces, frame.counts.texts);
-                    session.scan_frame = Some(frame);
-                }
-            }
-        }
-        control.set_scanning(Some(fraction));
-        let result = match receiver.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => {
-                repaint();
-                return gtk4::glib::ControlFlow::Continue;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => Err(t("Scan did not finish")),
-        };
-        running.borrow_mut().take();
-        control.set_scanning(None);
-        let cancelled = cancel.load(Ordering::Relaxed);
-        let ended = Instant::now();
-        let same_recording = data.borrow().path.as_ref() == Some(&path);
-        let notice = match result {
-            // A different recording opened while this one was scanning.
-            Ok(_) if !same_recording => t("Scan cancelled"),
-            Ok(report) => {
-                let found = report.masks.len();
-                {
-                    let mut data = data.borrow_mut();
-                    let before = data.snapshot();
-                    let masks = Arc::make_mut(&mut data.redactions);
-                    masks.retain(|mask| match mask.kind {
-                        RedactionKind::Face => !targets.faces,
-                        RedactionKind::Text => !targets.text,
-                        RedactionKind::Manual => true,
-                    });
-                    masks.extend(report.masks);
-                    data.record_edit(before);
-                    let session = &mut data.redact;
-                    session.scan_end = Some(ScanEnd {
-                        at: ended,
-                        cancelled: false,
-                    });
-                    if found > 0 {
-                        // Hold the last scan frame for its lock, cross-fade back,
-                        // then reveal the masks on the live frame.
-                        let delay = if gtk4::Settings::default()
-                            .is_none_or(|settings| settings.is_gtk_enable_animations())
-                        {
-                            Duration::from_secs_f64(
-                                crate::recording::editor::redaction::SCAN_DONE_HOLD_SECONDS
-                                    + crate::recording::editor::redaction::SCAN_DONE_FADE_SECONDS,
-                            )
-                        } else {
-                            Duration::ZERO
-                        };
-                        session.revealed_at = Some(ended + delay);
-                    }
-                }
-                match report.warning {
-                    Some(warning) => warning,
-                    None if found == 0 => t("Nothing to redact was found"),
-                    None => tfmt("{count} masks added", &[("count", &found.to_string())]),
-                }
-            }
-            Err(_) if cancelled => t("Scan cancelled"),
-            Err(error) => {
-                eprintln!("[apexshot-redact] scan failed: {error}");
-                tfmt("Scan failed: {error}", &[("error", &error)])
-            }
-        };
-        {
-            let mut data = data.borrow_mut();
-            let session = &mut data.redact;
-            if session
-                .scan
-                .as_ref()
-                .is_some_and(|scan| Arc::ptr_eq(scan, &cancel))
-            {
-                session.scan = None;
-                session.scan_targets = None;
-                session.scan_requested = None;
-                session.scan_fraction = 1.0;
-                if session.scan_end.is_none() {
-                    session.scan_end = Some(ScanEnd {
-                        at: ended,
-                        cancelled: true,
-                    });
-                }
-            }
-        }
-        repaint();
-        control.button.set_tooltip_text(Some(&notice));
-        gtk4::glib::ControlFlow::Break
-    });
 }
 
 /// Build the Zoom rows. Returns whether Paste would land for this clipboard;
@@ -7803,6 +9019,138 @@ fn layout_menu_items(
                 Rc::new(move || timeline.remove_webcam_layout_cue(index))
             },
         });
+    }
+    items
+}
+
+/// The Redact lane's rows: a group's or a mask's edges at the playhead, its
+/// removal, the draw tool, and the scans the toolbar offers.
+///
+/// Every row goes through the timeline API, which is what keeps the menu, the
+/// panel and the preview in step, and each one repaints on its own.
+fn redact_menu_items(
+    target: &RedactMenuTarget,
+    timeline: &Timeline,
+    data: &Rc<RefCell<Data>>,
+) -> Vec<MenuItem> {
+    let (armed, has_media, scanning, source_t) = {
+        let data = data.borrow();
+        (
+            data.redact.drawing,
+            data.has_media(),
+            redaction_scan_running(&data),
+            data.source_playhead(),
+        )
+    };
+    // A trim row moves every mask it is given to the playhead's edge, which is
+    // where the press found the lane.
+    let trim_row = |label: String, edge: MaskEdge, masks: Vec<usize>| MenuItem {
+        icon: icon_names::custom::BLUR_ALT_SYMBOLIC,
+        label,
+        action: {
+            let timeline = timeline.clone();
+            Rc::new(move || {
+                timeline.trim_redaction_group_at(&masks, edge, source_t);
+            })
+        },
+    };
+    let mut items = Vec::new();
+    match target {
+        RedactMenuTarget::Group(group) => {
+            items.push(trim_row(
+                t("Start at playhead"),
+                MaskEdge::Start,
+                group.masks.clone(),
+            ));
+            items.push(trim_row(
+                t("End at playhead"),
+                MaskEdge::End,
+                group.masks.clone(),
+            ));
+            items.push(MenuItem {
+                icon: icon_names::custom::USER_TRASH_SYMBOLIC,
+                label: t("Delete"),
+                action: {
+                    let timeline = timeline.clone();
+                    let masks = group.masks.clone();
+                    Rc::new(move || {
+                        timeline.delete_redaction_group_at(&masks);
+                    })
+                },
+            });
+        }
+        RedactMenuTarget::Mask(index) => {
+            items.push(trim_row(
+                t("Start at playhead"),
+                MaskEdge::Start,
+                vec![*index],
+            ));
+            items.push(trim_row(
+                t("End at playhead"),
+                MaskEdge::End,
+                vec![*index],
+            ));
+            items.push(MenuItem {
+                icon: icon_names::custom::USER_TRASH_SYMBOLIC,
+                label: t("Delete"),
+                action: {
+                    let timeline = timeline.clone();
+                    let index = *index;
+                    Rc::new(move || {
+                        timeline.delete_redaction(index);
+                    })
+                },
+            });
+        }
+        RedactMenuTarget::Lane => {
+            // The lane's own rows only make sense on a document with footage.
+            if !has_media {
+                return items;
+            }
+            items.push(MenuItem {
+                icon: icon_names::custom::BLUR_ALT_SYMBOLIC,
+                label: t("Draw a mask"),
+                action: {
+                    let timeline = timeline.clone();
+                    Rc::new(move || timeline.set_redaction_drawing(!armed))
+                },
+            });
+            if scanning {
+                return items;
+            }
+            for (label, targets) in [
+                (
+                    t("Scan for faces and private text"),
+                    ScanTargets {
+                        faces: true,
+                        text: true,
+                    },
+                ),
+                (
+                    t("Scan for faces"),
+                    ScanTargets {
+                        faces: true,
+                        text: false,
+                    },
+                ),
+                (
+                    t("Scan for private text"),
+                    ScanTargets {
+                        faces: false,
+                        text: true,
+                    },
+                ),
+            ] {
+                items.push(MenuItem {
+                    icon: icon_names::custom::SEARCH,
+                    label,
+                    action: {
+                        let timeline = timeline.clone();
+                        Rc::new(move || timeline.request_redaction_scan(targets))
+                    },
+                });
+            }
+        }
     }
     items
 }
@@ -8439,6 +9787,54 @@ fn redaction_mask_bars(data: &Data, dark: bool) -> Vec<LaneBar> {
     bars
 }
 
+/// Whether a scan is running: its worker is alive, or its start has not been
+/// cleared yet.
+fn redaction_scan_running(data: &Data) -> bool {
+    data.redact.scan.is_some() || data.redact.scan_targets.is_some()
+}
+
+/// The frame rate a mask edit's one-frame minimum is measured in.
+fn redaction_frame_rate(data: &Data) -> f64 {
+    if data.fps > 0.0 && data.fps.is_finite() {
+        data.fps
+    } else {
+        30.0
+    }
+}
+
+/// The slot a kind occupies in the panel's per-kind counts.
+fn kind_index(kind: RedactionKind) -> usize {
+    match kind {
+        RedactionKind::Face => 0,
+        RedactionKind::Text => 1,
+        RedactionKind::Manual => 2,
+    }
+}
+
+/// Whether a hand-drawn mask can carry a boundary at `start..end`: inside the
+/// footage, in order, and at least one frame long.
+fn manual_interval_valid(start: f64, end: f64, frame_rate: f64, duration: f64) -> bool {
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || start >= end {
+        return false;
+    }
+    let frame = 1.0 / frame_rate;
+    if frame.is_finite() && frame > 0.0 && duration >= frame {
+        end - start >= frame
+    } else {
+        true
+    }
+}
+
+/// The list filter a scan request stands for: the masks of the kinds it
+/// covers.
+fn scan_result_filter(targets: ScanTargets) -> RedactionKindFilter {
+    match (targets.faces, targets.text) {
+        (true, false) => RedactionKindFilter::Face,
+        (false, true) => RedactionKindFilter::Text,
+        _ => RedactionKindFilter::All,
+    }
+}
+
 /// A resting lane, drawn the studied way: its name sits at the left edge and
 /// each clip is a slim bar at its time. A bar that runs under the name fades
 /// in from transparent behind it, so the name never sits on solid colour.
@@ -8496,6 +9892,104 @@ fn draw_thin_lane(
     context.set_source_rgba(ink, ink, ink, 0.6);
     context.move_to(label_x, (height + text_h) / 2.0);
     let _ = context.show_text(label);
+}
+
+/// One group pill in the open Redact lane, in lane pixels. The painter and the
+/// hit test share it, so a press lands on the pill it drew.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RedactionPill {
+    x0: f64,
+    x1: f64,
+    y: f64,
+    h: f64,
+}
+
+/// The open lane's pill inset, so a pill reads with the same breathing room as
+/// the open Zoom clips.
+const REDACTION_PILL_PAD: f64 = 7.0;
+
+/// Lay one group out as a pill spanning the lane's height.
+fn redaction_pill(
+    data: &Data,
+    group: &RedactionGroup,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> RedactionPill {
+    RedactionPill {
+        x0: data.time_to_x(group.start, width),
+        x1: data.time_to_x(group.end, width),
+        y: REDACTION_PILL_PAD * scale,
+        h: (height - 2.0 * REDACTION_PILL_PAD * scale).max(6.0),
+    }
+}
+
+/// The open Redact lane: one pill per time group, each in the hue of its
+/// majority kind. A mixed group carries the minority kind as a thin stripe
+/// along its bottom edge, and the selected pill a ring in the lane's accent.
+fn draw_redaction_open_lane(
+    context: &Context,
+    width: i32,
+    height: i32,
+    data: &Data,
+    hovered: Option<usize>,
+    prefers_dark: bool,
+    scale: f64,
+) {
+    let width = width.max(1) as f64;
+    let height = height.max(1) as f64;
+    let radius = 5.0 * scale;
+    let selected_group = data.redact.selected_group;
+    for (ordinal, group) in data.redaction_mask_groups().iter().enumerate() {
+        let pill = redaction_pill(data, group, width, height, scale);
+        let pill_width = (pill.x1 - pill.x0).max(0.0);
+        if pill_width <= 0.5 {
+            continue;
+        }
+        let selected = selected_group.is_some_and(|(start, end)| group.matches(start, end));
+        let alpha = if selected {
+            1.0
+        } else if hovered == Some(ordinal) {
+            0.75
+        } else {
+            0.60
+        };
+        let majority = group.majority_kind().unwrap_or(RedactionKind::Manual);
+        let (r, g, b) = redaction_tone(majority, prefers_dark);
+        rounded_rect(context, pill.x0, pill.y, pill_width, pill.h, radius);
+        context.set_source_rgba(r, g, b, alpha);
+        let _ = context.fill();
+        if let Some(minority) = group.minority_kind() {
+            let (mr, mg, mb) = redaction_tone(minority, prefers_dark);
+            let _ = context.save();
+            rounded_rect(context, pill.x0, pill.y, pill_width, pill.h, radius);
+            context.clip();
+            context.rectangle(pill.x0, pill.y + pill.h - 2.0, pill_width, 2.0);
+            context.set_source_rgba(mr, mg, mb, alpha);
+            let _ = context.fill();
+            let _ = context.restore();
+        }
+        if selected {
+            rounded_rect(
+                context,
+                pill.x0 + 0.5,
+                pill.y + 0.5,
+                (pill_width - 1.0).max(0.0),
+                (pill.h - 1.0).max(0.0),
+                (radius - 0.5).max(0.0),
+            );
+            // The kind hue darkened in the light theme, white in the dark one,
+            // like the open Zoom lane's clips.
+            let (er, eg, eb) = if prefers_dark {
+                (1.0, 1.0, 1.0)
+            } else {
+                (r * 0.52, g * 0.52, b * 0.52)
+            };
+            context.set_source_rgba(er, eg, eb, 0.95);
+            context.set_line_width(1.5);
+            let _ = context.stroke();
+        }
+    }
 }
 
 /// The clip held on the clipboard, drawn where a click would drop it.
@@ -12737,7 +14231,7 @@ mod tests {
     #[test]
     fn the_lanes_keep_one_total_height_while_they_trade() {
         let mut data = Data::default();
-        let resting: i32 = lane_heights(data.lane_progress, [true; 3], 1.25)
+        let resting: i32 = lane_heights(data.lane_progress, [true; 4], 1.25)
             .iter()
             .sum();
         data.expand_lane(TimelineLane::Sound);
@@ -12747,7 +14241,7 @@ mod tests {
                 data.expand_lane(TimelineLane::Layout);
             }
             data.step_lane_progress(0.016);
-            let total: i32 = lane_heights(data.lane_progress, [true; 3], 1.25)
+            let total: i32 = lane_heights(data.lane_progress, [true; 4], 1.25)
                 .iter()
                 .sum();
             assert_eq!(total, resting, "frame {frame}: {:?}", data.lane_progress);
@@ -12757,7 +14251,7 @@ mod tests {
     #[test]
     fn a_lane_eases_to_its_new_height_and_settles() {
         let mut data = Data::default();
-        assert_eq!(data.lane_progress, [1.0, 0.0, 0.0]);
+        assert_eq!(data.lane_progress, [1.0, 0.0, 0.0, 0.0]);
         data.expand_lane(TimelineLane::Sound);
         assert!(data.step_lane_progress(0.016), "a change starts moving");
         let zoom = data.lane_progress(TimelineLane::Zoom);
@@ -12769,7 +14263,7 @@ mod tests {
             steps += 1;
             assert!(steps < 100, "it settles");
         }
-        assert_eq!(data.lane_progress, [0.0, 1.0, 0.0]);
+        assert_eq!(data.lane_progress, [0.0, 1.0, 0.0, 0.0]);
         assert!(steps > 5, "it takes several frames, not a jump: {steps}");
         assert_eq!(lane_height(0.0, 1.0), THIN_LANE_HEIGHT as i32);
         assert_eq!(lane_height(1.0, 1.0), EFFECT_LANE_HEIGHT as i32);
@@ -12890,5 +14384,131 @@ mod tests {
         data.apply_project(&first);
         data.reset_media();
         assert_eq!(data.effects, project::EffectsSettings::default());
+    }
+
+    /// One single-span mask over `start..end` in source time.
+    fn redaction_mask_of(kind: RedactionKind, start: f64, end: f64) -> RedactionMask {
+        RedactionMask {
+            kind,
+            spans: vec![RedactionSpan {
+                start,
+                end,
+                rect: RedactionRect {
+                    left: 0.25,
+                    top: 0.25,
+                    right: 0.75,
+                    bottom: 0.75,
+                },
+            }],
+        }
+    }
+
+    fn span_pairs(mask: &RedactionMask) -> Vec<(f64, f64)> {
+        mask.spans
+            .iter()
+            .map(|span| (span.start, span.end))
+            .collect()
+    }
+
+    #[test]
+    fn redaction_groups_merge_masks_that_touch_and_split_quiet_gaps() {
+        let mut data = loaded();
+        data.redactions = Arc::new(vec![
+            redaction_mask_of(RedactionKind::Face, 0.5, 2.0),
+            redaction_mask_of(RedactionKind::Face, 1.5, 3.0),
+            redaction_mask_of(RedactionKind::Text, 8.0, 9.0),
+        ]);
+
+        let groups = data.redaction_mask_groups();
+
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].masks, vec![0, 1]);
+        assert_eq!(groups[0].faces, 2);
+        assert!((groups[0].start - 0.5).abs() < 1e-9);
+        assert!((groups[0].end - 3.0).abs() < 1e-9);
+        assert_eq!(groups[1].masks, vec![2]);
+        assert_eq!(groups[1].texts, 1);
+    }
+
+    #[test]
+    fn trimming_a_group_clamps_the_manual_mask_and_keeps_one_frame() {
+        let mut data = loaded();
+        data.redactions = Arc::new(vec![redaction_mask_of(RedactionKind::Manual, 1.0, 3.0)]);
+        let frame = 1.0 / 30.0;
+
+        assert!(data.trim_redaction_group(&[0], MaskEdge::End, 2.0, frame));
+
+        assert_eq!(data.redactions.len(), 1);
+        let spans = span_pairs(&data.redactions[0]);
+        assert_eq!(spans.len(), 1);
+        assert!((spans[0].0 - 1.0).abs() < 1e-9);
+        assert!((spans[0].1 - 2.0).abs() < 1e-9);
+
+        let mut data = loaded();
+        data.redactions = Arc::new(vec![redaction_mask_of(RedactionKind::Manual, 1.0, 3.0)]);
+        assert!(data.trim_redaction_group(&[0], MaskEdge::End, 0.5, frame));
+        assert!(data.redactions.is_empty(), "the edge left no coverage");
+    }
+
+    #[test]
+    fn deleting_a_group_is_one_step() {
+        let mut data = loaded();
+        data.redactions = Arc::new(vec![
+            redaction_mask_of(RedactionKind::Face, 0.5, 1.5),
+            redaction_mask_of(RedactionKind::Text, 1.2, 2.5),
+            redaction_mask_of(RedactionKind::Manual, 6.0, 7.0),
+        ]);
+        let before = data.snapshot();
+
+        assert!(data.delete_redaction_group(&[0, 1]));
+        data.record_edit(before);
+
+        assert_eq!(data.redactions.len(), 1);
+        assert_eq!(data.redactions[0].kind, RedactionKind::Manual);
+        assert!(data.undo_edit(), "the group comes back");
+        assert_eq!(data.redactions.len(), 3);
+        assert_eq!(data.redactions[0].kind, RedactionKind::Face);
+        assert_eq!(data.redactions[1].kind, RedactionKind::Text);
+    }
+
+    #[test]
+    fn four_lanes_keep_their_total_height_while_they_trade() {
+        let mut data = Data::default();
+        let resting: i32 = lane_heights(data.lane_progress, [true; 4], 1.25)
+            .iter()
+            .sum();
+
+        data.expand_lane(TimelineLane::Redact);
+        for frame in 0..40 {
+            data.step_lane_progress(0.016);
+            let total: i32 = lane_heights(data.lane_progress, [true; 4], 1.25)
+                .iter()
+                .sum();
+            assert_eq!(total, resting, "frame {frame}: {:?}", data.lane_progress);
+        }
+        assert_eq!(data.lane_progress, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_press_on_a_pill_selects_its_group() {
+        let mut data = loaded();
+        data.redactions = Arc::new(vec![
+            redaction_mask_of(RedactionKind::Face, 1.0, 2.0),
+            redaction_mask_of(RedactionKind::Manual, 6.0, 7.0),
+        ]);
+        let width = 1000.0;
+        let height = 60.0;
+        let groups = data.redaction_mask_groups();
+        assert_eq!(groups.len(), 2);
+
+        let inside = data.time_to_x((groups[0].start + groups[0].end) / 2.0, width);
+        let outside = data.time_to_x(groups[0].end, width) + 1.0;
+        let middle = 20.0;
+
+        let hit = redaction_group_at(&data, width, height, inside, middle, 1.0)
+            .map(|(_, group)| group.masks);
+        assert_eq!(hit, Some(vec![0]));
+
+        assert!(redaction_group_at(&data, width, height, outside, middle, 1.0).is_none());
     }
 }
