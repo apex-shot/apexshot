@@ -1,10 +1,12 @@
 //! Optional GPU inference for the redaction scan.
 //!
-//! On Windows the scan runs its models through ONNX Runtime's DirectML
+//! On Windows the face pass runs its model through ONNX Runtime's DirectML
 //! provider when `onnxruntime.dll` and `DirectML.dll` sit beside the
 //! executable and a DirectX 12 GPU accepts the model. A missing library, a
-//! machine without a usable GPU, or a failed run leaves the scan on the CPU
-//! engine. Other platforms always use the CPU engine.
+//! machine without a usable GPU, or a failed run leaves it on the CPU engine.
+//! The text models stay on the CPU: the recognizer's input size changes with
+//! every batch of lines, and on the GPU it measured slower than the CPU.
+//! Other platforms always use the CPU engine.
 
 /// One model output: its shape and its row-major values.
 pub(crate) type GpuOutput = (Vec<usize>, Vec<f32>);
@@ -103,8 +105,7 @@ mod imp {
             }
         }
 
-        /// Run the model on one input. `outputs` names the outputs to return,
-        /// in that order; an empty list returns the model's first output.
+        /// Run the model on one input and return the named outputs in order.
         /// `None` means the caller should run the CPU engine instead.
         pub(crate) fn run(
             &self,
@@ -155,22 +156,12 @@ mod imp {
         data: &[f32],
         outputs: &[&str],
     ) -> anyhow::Result<Vec<GpuOutput>> {
-        let names: Vec<String> = if outputs.is_empty() {
-            session
-                .outputs()
-                .iter()
-                .take(1)
-                .map(|output| output.name().to_string())
-                .collect()
-        } else {
-            outputs.iter().map(|name| (*name).to_string()).collect()
-        };
         let input = TensorRef::from_array_view((shape.to_vec(), data))
             .map_err(|error| anyhow!("{error}"))?;
         let results = session
             .run(ort::inputs![input])
             .map_err(|error| anyhow!("{error}"))?;
-        names
+        outputs
             .iter()
             .map(|name| {
                 let value = results
