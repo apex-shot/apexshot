@@ -1305,6 +1305,73 @@ pub fn bind_redaction_lane(
     });
     area.add_controller(keys);
     area.set_focusable(true);
+
+    // Right-clicking the lane acts on what it hit: a group trims or deletes
+    // every mask it holds, a mask on the resting strip on its own, and the
+    // empty lane offers the tools that make a mask. Selection follows the hit
+    // before the menu opens, so the menu acts on what the lane shows selected.
+    let menu = GestureClick::new();
+    menu.set_button(3);
+    menu.connect_pressed({
+        let state = state.clone();
+        let media = media.clone();
+        let pause = pause.clone();
+        let redraw = redraw.clone();
+        let lanes = lanes.clone();
+        move |gesture, _, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            let width = widget.allocated_width().max(1) as f64;
+            let height = widget.allocated_height().max(1) as f64;
+            let hit = {
+                let guard = state.lock().unwrap();
+                if lanes.is_open(TimelineLane::Redact) {
+                    redaction_group_at(&guard, width, height, x, y).map(RedactMenuTarget::Group)
+                } else {
+                    redaction_mask_at(&guard, width, x).map(RedactMenuTarget::Mask)
+                }
+            };
+            let target = match hit {
+                Some(RedactMenuTarget::Group(group)) => {
+                    {
+                        let mut guard = state.lock().unwrap();
+                        guard.redact.selected_group = Some((group.start, group.end));
+                        guard.redact.selected = group.masks.iter().copied().min();
+                    }
+                    RedactMenuTarget::Group(group)
+                }
+                Some(RedactMenuTarget::Mask(index)) => {
+                    crate::recording::editor::window::redaction_panel::select_redaction(
+                        state.clone(),
+                        media.clone(),
+                        index,
+                        redraw.clone(),
+                        pause.clone(),
+                    );
+                    RedactMenuTarget::Mask(index)
+                }
+                None => RedactMenuTarget::Lane,
+            };
+            // The menu and the lane agree: a menu opened from the resting strip
+            // leaves the lane it edited in view.
+            lanes.open(TimelineLane::Redact);
+            redraw();
+            let Some(area) = widget.downcast::<DrawingArea>().ok() else {
+                return;
+            };
+            show_redaction_menu(
+                &area,
+                target,
+                x,
+                y,
+                state.clone(),
+                redraw.clone(),
+                pause.clone(),
+            );
+        }
+    });
+    area.add_controller(menu);
 }
 
 /// Keep the lane selection on the group the trimmed boundary left behind, or
