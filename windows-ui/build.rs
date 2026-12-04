@@ -30,8 +30,9 @@ fn main() {
             "clipboard-paste-regular",
             "eye-regular",
             "eye-off-regular",
-            // The Redact menu's private-text row.
+            // The Redact menu's private-text and draw rows.
             "text-t-regular",
+            "draw-line",
             // Image editor: the one fluent glyph the tool rail keeps; every
             // other tool icon comes from the bundled symbolic set.
             "number-circle-1-regular",

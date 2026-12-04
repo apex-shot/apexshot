@@ -83,3 +83,32 @@
 .editor-root.editor-theme-light .studio-pill-attention {
     background-color: rgba(163, 45, 32, 0.08);
 }
+
+/* The offer under the state sentence: the price, then the terms. */
+.studio-hero-meta {
+    font-size: 13px;
+    color: alpha(white, 0.60);
+}
+
+.studio-hero-meta image {
+    color: alpha(white, 0.45);
+}
+
+.editor-root.editor-theme-light .studio-hero-meta {
+    color: alpha(#1d2129, 0.58);
+}
+
+.editor-root.editor-theme-light .studio-hero-meta image {
+    color: alpha(#1d2129, 0.45);
+}
+
+.studio-hero-meta-dot {
+    min-width: 3px;
+    min-height: 3px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.editor-root.editor-theme-light .studio-hero-meta-dot {
+    background-color: alpha(#111827, 0.20);
+}

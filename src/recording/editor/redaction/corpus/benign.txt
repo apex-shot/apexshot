@@ -1,0 +1,118 @@
+# On-screen text that holds nothing private. Every line must mask nothing.
+# One recognized line per row; '#' rows and blank rows are skipped.
+# Add lines a scan wrongly masked (APEXSHOT_REDACT_DEBUG=1 prints them).
+
+# Prices and amounts
+$19.950.000
+$21.500.000
+What $21.500.000 Gets You in Malibu
+Inside a $19,950,000 Beverly Hills Mansion
+€1.250.000
+£2,450,000 guide price
+¥ 1 280 000
+KSh 1 250 000
+USD 4 500 000
+Price: 12 499 999
+Total 1 234 567.89
+Subtotal 1,234,567.00
+Sale 25% off - was $1,299.99 now $974.99
+R 3 450 000 negotiable
+1 299 000 kr
+4.500.000 Ft
+INR 12,50,000
+Rs. 1,25,000
+2 999 000 ₽
+
+# Counts and metrics
+unrayochacha1981  735k 14 yr ago
+1.2M subscribers 4400000%
+21,500,000 views
+1 234 567 views · 3 days ago
+12,345,678 downloads
+Followers 2 345 678
+Likes 1,234,567  Comments 12,345
+Population: 4,397,073 (2019)
+Downloaded 1048576 bytes
+3 145 728 KB free of 524 288 000 KB
+4.7 GB · 1920x1080 · 60 fps
+Frame 123456 of 4567890
+Score 1 234 560 pts
+Level 98  XP 12,345,600
+
+# Dates, times, versions
+2026-12-04
+2026-12-04 14:57:19
+04.12.2026
+12/04/2026 2:57 PM
+Dec 4, 2026 at 14:57
+Version 10.0.26300 build 26300
+v1.24.3-beta.2
+Windows 11 Pro 10.0.26300
+Chrome 131.0.6778.86
+Node.js v22.11.0
+Python 3.12.7
+0.4.0 (2026-11-28)
+Copyright 2003-2026
+Q4 2026 · FY2027
+1999-2004 Series
+
+# Identifiers that are public
+Order #1234567
+Invoice INV-2026-001234
+Issue #48213 opened 3 days ago
+PR #1024 merged
+commit ed945f40 Format the redaction modules' import blocks
+ISBN 978-0-306-40615-7
+ISBN-13: 9780306406157
+SKU 12-345-678
+Model No. 1234-5678-90
+Serial: 4CE1234XYZ
+Flight KQ 101 Gate 12
+Route 66
+Room 1204, Floor 12
+Track 7 of 14 · 3:45
+Chapter 12, page 345
+Lot 123456789
+Ref 2026/12/04/001
+Ref 555-0123
+Order No. 1234-5678
+Ticket #2026-0412
+Part nr 0412-345-678
+
+# Coordinates and measurements
+-1.2921, 36.8219
+40.7128° N, 74.0060° W
+Elevation 1,795 m
+Resolution 1604 × 1030
+Distance 12 345 km
+Temperature 23.5 °C
+Width 1280 px Height 832 px
+35.6762 139.6503
+
+# Code and terminals
+for i in range(1000000):
+let x = 1_000_000;
+timeout 600000 ms
+RUST_TEST_THREADS=4
+exit code 0 in 12.345 s
+PID 12345 CPU 23.4% MEM 1024 MB
+localhost:8080
+127.0.0.1:3000
+0.0.0.0
+Finished release profile in 4m 11s
+1175 inferences (768 moving, 407 still)
+-rw-r--r-- 1 user staff 1048576 Dec  4 14:57 clip.mp4
+total 123456789
+sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+# Prose and UI
+Subscribe for more videos every week
+The quick brown fox jumps over the lazy dog
+Skip to main content
+Sign in to continue
+Recommended for you
+Top 10 Most Expensive Homes Sold in 2026
+Episode 12 · Season 3
+Up next · Autoplay is on
+Show more
+Press Ctrl+Shift+4 to capture an area

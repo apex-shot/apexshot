@@ -1,6 +1,6 @@
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
-use crate::recording::editor::redaction::RedactionRect;
+use crate::recording::editor::redaction::{RedactionKind, RedactionRect};
 use crate::settings::ui_support::{
     caption_button, CaptionGlyph, CAPTION_BUTTON_WIDTH, TITLE_BAR_HEIGHT,
 };
@@ -161,6 +161,16 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             stage.set_placement(frame.placement);
             stage.set_add_zoom(frame.add_zoom);
             stage.set_redaction_drawing(frame.redaction_drawing);
+            stage.set_redaction_selection(if frame.playing || frame.redaction_drawing {
+                None
+            } else {
+                frame
+                    .redaction_selected
+                    .map(|(index, kind, rect)| RedactionSelection { index, kind, rect })
+            });
+            if frame.playing {
+                stage.cancel_redaction_resize();
+            }
             stage.set_camera(frame.camera);
             let trail = stage.source_size.get().and_then(|(width, height)| {
                 let source = (f64::from(width), f64::from(height));
@@ -302,6 +312,12 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             let timeline = timeline.clone();
             Rc::new(move |rect| {
                 timeline.commit_manual_redaction(rect);
+            })
+        },
+        {
+            let timeline = timeline.clone();
+            Rc::new(move |index, rect| {
+                timeline.resize_manual_redaction(index, rect);
             })
         },
     );
@@ -984,6 +1000,27 @@ type Placement = Rc<Cell<Option<(f64, (f64, f64))>>>;
 /// The four edges of a hand-drawn redaction draft box, in widget coordinates.
 type RedactDraft = (f64, f64, f64, f64);
 
+/// The selected mask the preview outlines, with its rectangle at the playhead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RedactionSelection {
+    index: usize,
+    kind: RedactionKind,
+    rect: RedactionRect,
+}
+
+/// A live corner drag on the selected hand-drawn mask.
+#[derive(Clone, Copy, Debug)]
+struct RedactionResize {
+    index: usize,
+    /// The corner that stays put, in normalized source coordinates.
+    opposite: (f64, f64),
+}
+
+/// How far from a handle's centre a press still grabs it, in stage pixels.
+const REDACTION_HANDLE_HIT_RADIUS: f64 = 10.0;
+/// The side of a drawn resize handle, in stage pixels.
+const REDACTION_HANDLE_SIZE: f64 = 7.0;
+
 /// The preview stage, mirrored from the recording editor: a padded 16:9 play
 /// surface with the centred stage tools below it. The transport lives in the
 /// timeline, exactly as it does in the Linux editor.
@@ -1033,6 +1070,13 @@ struct Stage {
     /// The hand-drawn redaction mask as it is being dragged, in widget
     /// coordinates: the four edges of the draft box.
     redact_draft: Rc<Cell<Option<RedactDraft>>>,
+    /// The selected mask at the playhead: its outline and, for a hand-drawn
+    /// one, the corner handles that resize it.
+    redaction_selection: Rc<Cell<Option<RedactionSelection>>>,
+    /// The live corner drag on the selected mask.
+    redact_resize: Rc<Cell<Option<RedactionResize>>>,
+    /// The resized rectangle while that drag runs, in normalized source space.
+    redact_resize_draft: Rc<Cell<Option<RedactionRect>>>,
     add_zoom_bar: GtkBox,
     add_zoom_hint: Label,
     add_zoom_auto: Button,
@@ -1428,7 +1472,9 @@ impl Stage {
             return;
         }
         self.redaction_drawing.set(armed);
-        if !armed {
+        if armed {
+            self.cancel_redaction_resize();
+        } else {
             self.redact_draft.set(None);
         }
         self.canvas.set_cursor_from_name(
@@ -1436,6 +1482,103 @@ impl Stage {
                 .then_some("crosshair"),
         );
         self.cursor_layer.queue_draw();
+    }
+
+    /// Follow the mask the Redact panel has selected, so the preview can outline
+    /// it and offer its resize handles.
+    fn set_redaction_selection(&self, selection: Option<RedactionSelection>) {
+        if self.redaction_selection.get() == selection {
+            return;
+        }
+        if self
+            .redact_resize
+            .get()
+            .is_some_and(|resize| selection.map(|selection| selection.index) != Some(resize.index))
+        {
+            self.cancel_redaction_resize();
+        }
+        self.redaction_selection.set(selection);
+        self.cursor_layer.queue_draw();
+    }
+
+    fn cancel_redaction_resize(&self) {
+        self.redact_resize.take();
+        if self.redact_resize_draft.take().is_some() {
+            self.cursor_layer.queue_draw();
+        }
+    }
+
+    /// A source-space rectangle in stage pixels, through the same video rect
+    /// and camera view every preview pointer mapping uses.
+    fn source_rect_on_stage(&self, rect: RedactionRect) -> Option<(f64, f64, f64, f64)> {
+        let (source_width, source_height) = self.source_size.get()?;
+        let (width, height) = (f64::from(source_width), f64::from(source_height));
+        let mut video = clip_video_rect(
+            &self.clip,
+            self.overlay.allocated_width(),
+            self.overlay.allocated_height(),
+            (source_width, source_height),
+        )?;
+        if let Some(frame) = self
+            .webcam
+            .layout_frame(Some((source_width, source_height)))
+            .filter(|frame| !frame.screen.is_full())
+        {
+            video = screen_transform(
+                video,
+                frame.screen,
+                width / height.max(1.0),
+                frame.screen_anchor,
+            )
+            .draw;
+        }
+        let view = self.camera_view.get().unwrap_or((0.0, 0.0, width, height));
+        let (x0, y0) = super::zoom::source_to_stage(
+            (rect.left * width, rect.top * height),
+            view,
+            video.width,
+            video.height,
+        );
+        let (x1, y1) = super::zoom::source_to_stage(
+            (rect.right * width, rect.bottom * height),
+            view,
+            video.width,
+            video.height,
+        );
+        Some((
+            video.x + x0.min(x1),
+            video.y + y0.min(y1),
+            (x1 - x0).abs(),
+            (y1 - y0).abs(),
+        ))
+    }
+
+    /// The selected hand-drawn mask's corner under a stage point, as the
+    /// resize drag it starts.
+    fn redaction_handle_at(&self, x: f64, y: f64) -> Option<RedactionResize> {
+        let selection = self.redaction_selection.get()?;
+        if selection.kind != RedactionKind::Manual {
+            return None;
+        }
+        let (left, top, width, height) = self.source_rect_on_stage(selection.rect)?;
+        let right = left + width;
+        let bottom = top + height;
+        let handles = [
+            ((left, top), (selection.rect.right, selection.rect.bottom)),
+            ((right, top), (selection.rect.left, selection.rect.bottom)),
+            ((left, bottom), (selection.rect.right, selection.rect.top)),
+            ((right, bottom), (selection.rect.left, selection.rect.top)),
+        ];
+        handles
+            .into_iter()
+            .find(|((cx, cy), _)| {
+                (x - cx).abs() <= REDACTION_HANDLE_HIT_RADIUS
+                    && (y - cy).abs() <= REDACTION_HANDLE_HIT_RADIUS
+            })
+            .map(|(_, opposite)| RedactionResize {
+                index: selection.index,
+                opposite,
+            })
     }
 
     /// The source pixel under a point in the preview overlay, or `None` off the
@@ -1504,20 +1647,39 @@ impl Stage {
 
     /// With the redaction draw tool armed, dragging over the picture outlines a
     /// manual mask for the piece under the playhead; the release hands it to
-    /// the document, which disarms the tool.
+    /// the document, which disarms the tool. With the tool idle and a
+    /// hand-drawn mask selected, dragging one of its corner handles resizes it.
     fn connect_redaction_draw(
         &self,
         armed: Rc<dyn Fn() -> bool>,
         commit: Rc<dyn Fn(RedactionRect)>,
+        resize_commit: Rc<dyn Fn(usize, RedactionRect)>,
     ) {
         let layer = self.cursor_layer.clone();
         let draft = self.redact_draft.clone();
+        let resize_state = self.redact_resize.clone();
+        let resize_draft = self.redact_resize_draft.clone();
         let drag = gtk4::GestureDrag::new();
         drag.set_button(1);
         drag.connect_drag_begin({
+            let stage = self.clone();
             let layer = layer.clone();
             let draft = draft.clone();
+            let resize_state = resize_state.clone();
+            let resize_draft = resize_draft.clone();
             move |gesture, x, y| {
+                if let Some(resize) = stage.redaction_handle_at(x, y) {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    resize_state.set(Some(resize));
+                    resize_draft.set(
+                        stage
+                            .redaction_selection
+                            .get()
+                            .map(|selected| selected.rect),
+                    );
+                    layer.queue_draw();
+                    return;
+                }
                 // A drag nothing would draw from must not claim the press, or
                 // it would swallow a click meant for something else.
                 if !armed() {
@@ -1530,9 +1692,53 @@ impl Stage {
             }
         });
         drag.connect_drag_update({
+            let stage = self.clone();
             let layer = layer.clone();
             let draft = draft.clone();
-            move |_, offset_x, offset_y| {
+            let resize_state = resize_state.clone();
+            let resize_draft = resize_draft.clone();
+            move |gesture, offset_x, offset_y| {
+                if let Some(resize) = resize_state.get() {
+                    let selection = stage
+                        .redaction_selection
+                        .get()
+                        .filter(|selection| selection.index == resize.index);
+                    let Some((start_x, start_y)) = gesture.start_point() else {
+                        stage.cancel_redaction_resize();
+                        return;
+                    };
+                    let width = f64::from(layer.allocated_width().max(1));
+                    let height = f64::from(layer.allocated_height().max(1));
+                    let point = selection
+                        .and_then(|_| {
+                            stage.source_point_at(
+                                (start_x + offset_x).clamp(0.0, width),
+                                (start_y + offset_y).clamp(0.0, height),
+                            )
+                        })
+                        .zip(stage.source_size.get());
+                    let Some((point, (source_width, source_height))) = point else {
+                        return;
+                    };
+                    let (source_width, source_height) =
+                        (f64::from(source_width), f64::from(source_height));
+                    let Some(rect) = RedactionRect::from_corners(
+                        (point.0 / source_width, point.1 / source_height),
+                        resize.opposite,
+                    ) else {
+                        return;
+                    };
+                    // A box smaller than the draw tool's minimum is a press
+                    // that wandered, so keep the last usable draft.
+                    if stage
+                        .source_rect_on_stage(rect)
+                        .is_some_and(|(_, _, width, height)| width >= 4.0 && height >= 4.0)
+                    {
+                        resize_draft.set(Some(rect));
+                        layer.queue_draw();
+                    }
+                    return;
+                }
                 let Some((start_x, start_y, _, _)) = draft.get() else {
                     return;
                 };
@@ -1550,7 +1756,17 @@ impl Stage {
             let stage = self.clone();
             let layer = self.cursor_layer.clone();
             let draft = self.redact_draft.clone();
+            let resize_state = resize_state.clone();
+            let resize_draft = resize_draft.clone();
             move |_, offset_x, offset_y| {
+                if let Some(resize) = resize_state.take() {
+                    let rect = resize_draft.take();
+                    layer.queue_draw();
+                    if let Some(rect) = rect {
+                        resize_commit(resize.index, rect);
+                    }
+                    return;
+                }
                 let Some((start_x, start_y, _, _)) = draft.take() else {
                     return;
                 };
@@ -1573,10 +1789,9 @@ impl Stage {
                     return;
                 };
                 let (w, h) = (f64::from(w), f64::from(h));
-                let Some(rect) = RedactionRect::from_corners(
-                    (a.0 / w, a.1 / h),
-                    (b.0 / w, b.1 / h),
-                ) else {
+                let Some(rect) =
+                    RedactionRect::from_corners((a.0 / w, a.1 / h), (b.0 / w, b.1 / h))
+                else {
                     return;
                 };
                 commit(rect);
@@ -1890,6 +2105,74 @@ fn draw_redaction_draft(
     let _ = context.restore();
 }
 
+/// The selected mask on the picture: its accent outline and, for a hand-drawn
+/// mask, the four corner handles that resize it. Coordinates are the video
+/// rect's, which `draw_in_video` has already translated to.
+fn draw_selected_redaction(
+    context: &gtk4::cairo::Context,
+    size: (f64, f64),
+    source_size: Option<(u32, u32)>,
+    view: Option<super::zoom::ViewRect>,
+    selection: Option<RedactionSelection>,
+    draft: Option<RedactionRect>,
+    scale: f64,
+) {
+    let (Some(selection), Some((source_width, source_height)), Some(view)) =
+        (selection, source_size, view)
+    else {
+        return;
+    };
+    let (width, height) = size;
+    let (source_width, source_height) = (f64::from(source_width), f64::from(source_height));
+    let rect = draft.unwrap_or(selection.rect);
+    let (x0, y0) = super::zoom::source_to_stage(
+        (rect.left * source_width, rect.top * source_height),
+        view,
+        width,
+        height,
+    );
+    let (x1, y1) = super::zoom::source_to_stage(
+        (rect.right * source_width, rect.bottom * source_height),
+        view,
+        width,
+        height,
+    );
+    let x = x0.min(x1);
+    let y = y0.min(y1);
+    let rect_width = (x1 - x0).abs();
+    let rect_height = (y1 - y0).abs();
+    if rect_width < 0.5 || rect_height < 0.5 {
+        return;
+    }
+    if draft.is_some() {
+        context.set_source_rgba(1.0, 0.404, 0.051, 0.16);
+        context.rectangle(x, y, rect_width, rect_height);
+        let _ = context.fill_preserve();
+    }
+    context.set_source_rgba(1.0, 0.62, 0.20, 0.95);
+    context.set_line_width(2.0 * scale);
+    context.rectangle(x, y, rect_width, rect_height);
+    let _ = context.stroke();
+    if selection.kind != RedactionKind::Manual {
+        return;
+    }
+    let half = REDACTION_HANDLE_SIZE * scale / 2.0;
+    let size = REDACTION_HANDLE_SIZE * scale;
+    for (cx, cy) in [
+        (x, y),
+        (x + rect_width, y),
+        (x, y + rect_height),
+        (x + rect_width, y + rect_height),
+    ] {
+        context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        context.rectangle(cx - half, cy - half, size, size);
+        let _ = context.fill_preserve();
+        context.set_source_rgba(1.0, 0.62, 0.20, 1.0);
+        context.set_line_width(1.5 * scale);
+        let _ = context.stroke();
+    }
+}
+
 fn is_identity_camera_transform(transform: CameraTransform) -> bool {
     transform.0.abs() < 0.5
         && transform.1.abs() < 0.5
@@ -2031,6 +2314,9 @@ fn build_stage(
     let add_zoom_hover: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
     let redaction_drawing: Rc<Cell<bool>> = Rc::new(Cell::new(false));
     let redact_draft: Rc<Cell<Option<RedactDraft>>> = Rc::new(Cell::new(None));
+    let redaction_selection: Rc<Cell<Option<RedactionSelection>>> = Rc::new(Cell::new(None));
+    let redact_resize: Rc<Cell<Option<RedactionResize>>> = Rc::new(Cell::new(None));
+    let redact_resize_draft: Rc<Cell<Option<RedactionRect>>> = Rc::new(Cell::new(None));
     let scan: Rc<RefCell<super::timeline::ScanView>> = Rc::new(RefCell::new(Default::default()));
     let scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>> =
         Rc::new(RefCell::new(Default::default()));
@@ -2049,6 +2335,8 @@ fn build_stage(
         let add_zoom_hover = add_zoom_hover.clone();
         let redaction_drawing = redaction_drawing.clone();
         let redact_draft = redact_draft.clone();
+        let redaction_selection = redaction_selection.clone();
+        let redact_resize_draft = redact_resize_draft.clone();
         let scan = scan.clone();
         let scan_overlay = scan_overlay.clone();
         let scan_masks = scan_masks.clone();
@@ -2112,6 +2400,15 @@ fn build_stage(
                         &scan,
                         &scan_masks.borrow(),
                         source_seconds.get(),
+                    );
+                    draw_selected_redaction(
+                        context,
+                        (f64::from(width), f64::from(height)),
+                        Some(source),
+                        Some(camera),
+                        redaction_selection.get(),
+                        redact_resize_draft.get(),
+                        scale,
                     );
                 },
             );
@@ -2269,6 +2566,9 @@ fn build_stage(
         add_zoom_hover,
         redaction_drawing,
         redact_draft,
+        redaction_selection,
+        redact_resize,
+        redact_resize_draft,
         add_zoom_bar,
         add_zoom_hint,
         add_zoom_auto,

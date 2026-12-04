@@ -29,6 +29,13 @@ mod press;
 mod preview;
 mod project;
 mod redact_panel;
+/// The Redact panel's mode cards, shared with the Linux editor. Windows'
+/// cairo returns a `Result` from `save` and `restore` where the Linux build's
+/// does not, so the shared file's bare calls are allowed here.
+#[allow(unused_must_use)]
+#[path = "../../../src/recording/editor/window/redaction_modes.rs"]
+#[rustfmt::skip]
+mod redaction_modes;
 mod rounded_clip;
 mod scan_overlay;
 pub(crate) mod side_panel;

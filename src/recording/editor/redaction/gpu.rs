@@ -20,6 +20,7 @@ mod imp {
     use super::GpuOutput;
     use anyhow::{anyhow, Context};
     use ort::environment::Environment;
+    use ort::ep::directml::PerformancePreference;
     use ort::ep::DirectML;
     use ort::session::builder::GraphOptimizationLevel;
     use ort::session::Session;
@@ -143,7 +144,13 @@ mod imp {
             .map_err(|error| anyhow!("{error}"))?
             .with_parallel_execution(false)
             .map_err(|error| anyhow!("{error}"))?
-            .with_execution_providers([DirectML::default().build().error_on_failure()])
+            // On a laptop with switchable graphics the default adapter is the
+            // integrated GPU; ask for the discrete one, which a deliberate,
+            // heavy scan should use.
+            .with_execution_providers([DirectML::default()
+                .with_performance_preference(PerformancePreference::HighPerformance)
+                .build()
+                .error_on_failure()])
             .map_err(|error| anyhow!("{error}"))?;
         builder
             .commit_from_memory(model)

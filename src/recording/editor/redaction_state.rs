@@ -1,7 +1,8 @@
 //! The Linux editor's redaction edits on `VideoEditState`.
 
 use super::redaction::{
-    trim_redaction_mask, MaskEdge, RedactionKind, RedactionMask, RedactionSnapshot, ScanTargets,
+    trim_redaction_mask, MaskEdge, RedactionKind, RedactionMask, RedactionRect, RedactionSnapshot,
+    ScanTargets,
 };
 
 impl super::model::VideoEditState {
@@ -128,6 +129,34 @@ impl super::model::VideoEditState {
                     && self.playhead_seconds < at + (end - start) / self.segment_speed(i))
                 .then_some((start, end))
             })
+    }
+
+    /// Replace a hand-drawn mask's rectangle as one undo step. Scanned masks
+    /// track moving objects span by span, so only a Manual mask is resized this
+    /// way. Returns whether the rectangle changed.
+    pub(crate) fn resize_manual_redaction(&mut self, index: usize, rect: RedactionRect) -> bool {
+        if !rect.is_valid() {
+            return false;
+        }
+        let Some(span) = self
+            .redactions
+            .get(index)
+            .filter(|mask| mask.kind == RedactionKind::Manual)
+            .and_then(|mask| mask.spans.first())
+        else {
+            return false;
+        };
+        if span.rect == rect {
+            return false;
+        }
+        self.record_redaction_edit();
+        if let Some(mask) = self.redactions.get_mut(index) {
+            if let Some(span) = mask.spans.first_mut() {
+                span.rect = rect;
+            }
+        }
+        self.redact.notice = None;
+        true
     }
 
     pub(crate) fn has_active_redactions(&self) -> bool {

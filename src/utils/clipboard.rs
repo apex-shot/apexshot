@@ -215,6 +215,55 @@ pub fn copy_uri_to_clipboard(path: &Path) -> Result<(), String> {
     )
 }
 
+/// Whether the clipboard currently offers exactly `path` as its file
+/// reference, read back through the same `wl-paste`/`xclip` clients the
+/// background copies use. False when the clipboard holds anything else, when
+/// it offers no `text/uri-list`, or when no client can read it.
+pub fn clipboard_lists_file(path: &Path) -> bool {
+    let Ok(uri) = url::Url::from_file_path(path) else {
+        return false;
+    };
+    let read = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let has_display = std::env::var_os("DISPLAY").is_some();
+    let listed = if prefer_wl_copy(on_wayland_session(), has_display) {
+        read("wl-paste", &["--no-newline", "--type", "text/uri-list"]).or_else(|| {
+            has_display
+                .then(|| {
+                    read(
+                        "xclip",
+                        &["-selection", "clipboard", "-t", "text/uri-list", "-o"],
+                    )
+                })
+                .flatten()
+        })
+    } else {
+        read(
+            "xclip",
+            &["-selection", "clipboard", "-t", "text/uri-list", "-o"],
+        )
+    };
+    listed.is_some_and(|listed| uri_list_is_only(&listed, uri.as_str()))
+}
+
+/// Whether a `text/uri-list` payload names exactly one file, `uri`. Comment
+/// lines and blank lines are ignored, as the format allows.
+fn uri_list_is_only(listed: &str, uri: &str) -> bool {
+    let mut entries = listed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    entries.next() == Some(uri) && entries.next().is_none()
+}
+
 /// Copy text to the system clipboard.
 ///
 /// GUI callers (GTK main thread) use GDK's in-process clipboard; background
@@ -430,6 +479,22 @@ pub fn copy_screenshot_with_mode(path: &Path, mode: ScreenshotClipboardMode) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_uri_list_matches_only_its_one_file() {
+        let uri = "file:///home/me/Pictures/ApexShot-1.png";
+        assert!(uri_list_is_only(&format!("{uri}\r\n"), uri));
+        assert!(uri_list_is_only(&format!("# copied\r\n{uri}"), uri));
+        assert!(!uri_list_is_only(
+            "file:///home/me/Pictures/other.png\r\n",
+            uri
+        ));
+        assert!(!uri_list_is_only(
+            &format!("{uri}\r\nfile:///tmp/b.png"),
+            uri
+        ));
+        assert!(!uri_list_is_only("", uri));
+    }
 
     #[test]
     fn png_bytes_pass_through_untouched() {

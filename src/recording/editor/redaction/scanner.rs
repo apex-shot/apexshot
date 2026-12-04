@@ -1,5 +1,6 @@
 use super::gpu::GpuSession;
 use super::motion::{self, ScrollMotion};
+use super::priority;
 use super::text_scan;
 use super::{
     build_scan_frame, combined_scan_fraction, face_pass_publishes, RedactionKind, RedactionMask,
@@ -35,6 +36,13 @@ const EDGE_MARGIN_SECONDS: f64 = 4.0 / 60.0;
 /// to unpadded area by dividing by this factor.
 const PADDED_AREA_FACTOR: f64 = (1.0 + 2.0 * PADDING) * (1.0 + 2.0 * PADDING);
 const SCORE_MIN: f32 = 0.60;
+/// Lowest score a detection needs to keep an already confirmed face covered.
+/// A face at an awkward angle or in low light (measured: a dark profile at a
+/// microphone) can hover between 0.4 and 0.6 for seconds, so at the
+/// confirmation score alone its mask flickers on and off. A detection between
+/// the two scores joins a track like any other, but only a track holding at
+/// least one detection at `SCORE_MIN` becomes a mask.
+const SCORE_KEEP: f32 = 0.35;
 /// Suppress a lower-score box overlapping a kept box from another stride.
 const NMS_IOU: f64 = 0.30;
 /// Suppress a lower-score box when this much of it sits inside a kept box.
@@ -265,8 +273,16 @@ fn hits_near(hits: &[ScanHit], time: f64, motion: Option<&ScrollMotion>) -> Vec<
 
 /// Cores the scan may use, respecting the process's CPU affinity so a pinned
 /// run sees the same count as the hardware it is allowed to touch.
+/// Cores a scan may fill with inference. One logical core is left over on
+/// any machine with more than two, so the desktop and the editor's own window
+/// always have somewhere to run even while every pool is busy.
 pub(super) fn scan_core_count() -> usize {
-    std::thread::available_parallelism().map_or(1, |count| count.get())
+    let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    if cores > 2 {
+        cores - 1
+    } else {
+        cores
+    }
 }
 
 /// The inference pools for the face pass in a combined scan. Before the text
@@ -283,10 +299,13 @@ fn face_pools(gate: Option<&ScanGate>) -> Option<(Arc<rten::ThreadPool>, Arc<rte
             "[apexshot-redact] face pass: {threads} inference threads \
              ({cores} once the text pass is done)"
         );
-        (
+        let pools = (
             Arc::new(rten::ThreadPool::with_num_threads(threads)),
             Arc::new(rten::ThreadPool::with_num_threads(cores.max(1))),
-        )
+        );
+        priority::lower_pool(&pools.0);
+        priority::lower_pool(&pools.1);
+        pools
     })
 }
 
@@ -374,6 +393,11 @@ pub(crate) fn scan_redactions(
     if cancel.load(Ordering::Relaxed) {
         anyhow::bail!("scan cancelled");
     }
+    // Both editors call this on a thread of its own. It and every thread the
+    // scan starts run below normal priority, as does the model library's
+    // shared pool, which a single-target scan uses.
+    priority::lower_current_thread();
+    priority::lower_pool(rten::thread_pool());
 
     // Measure the page scroll once and let both passes ride it. A failed
     // measurement only costs the propagation, never the scan.
@@ -449,6 +473,7 @@ fn scan_faces_and_text(
         let face_sender = sender.clone();
         let face_gate = gate.clone();
         let face = scope.spawn(move || {
+            priority::lower_current_thread();
             scan_faces_with_hits(
                 path,
                 duration,
@@ -469,6 +494,7 @@ fn scan_faces_and_text(
         let text_sender = sender.clone();
         let text_gate = gate.clone();
         let text = scope.spawn(move || {
+            priority::lower_current_thread();
             text_scan::scan_text(
                 path,
                 duration,
@@ -623,28 +649,29 @@ fn scan_faces_with_hits(
         format!("fps={decode_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear");
 
     let started = Instant::now();
-    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            scale.as_str(),
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start ffmpeg for face scanning")?;
+    let mut child =
+        super::priority::background(&mut crate::recording::editor::ffmpeg::ffmpeg_command())
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                scale.as_str(),
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("could not start ffmpeg for face scanning")?;
 
     let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
@@ -823,13 +850,19 @@ fn scan_frames(
             if let Some(capture) = capture.as_deref_mut() {
                 capture.push((
                     t,
-                    detections.iter().map(|detection| detection.rect).collect(),
+                    detections
+                        .iter()
+                        .filter(|detection| detection.score >= SCORE_MIN)
+                        .map(|detection| detection.rect)
+                        .collect(),
                 ));
             }
-            // One hit per detection for the live lane. The mask itself is
-            // rebuilt from the tracks below with interpolated sub-spans.
+            // One hit per confident detection for the live lane. The mask
+            // itself is rebuilt from the tracks below with interpolated
+            // sub-spans, low-score continuations included.
             let hits: Vec<ScanHit> = detections
                 .iter()
+                .filter(|detection| detection.score >= SCORE_MIN)
                 .map(|detection| ScanHit {
                     time: t,
                     kind: RedactionKind::Face,
@@ -1269,7 +1302,7 @@ fn collect_yunet_candidates(
             let class = cls[[0, cell, 0]].clamp(0.0, 1.0);
             let objectness = obj[[0, cell, 0]].clamp(0.0, 1.0);
             let score = (class * objectness).sqrt();
-            if !score.is_finite() || score < SCORE_MIN {
+            if !score.is_finite() || score < SCORE_KEEP {
                 continue;
             }
             let center_x = (column as f64 + f64::from(bbox[[0, cell, 0]])) * stride;
@@ -1453,6 +1486,16 @@ fn rect_center(rect: RedactionRect) -> (f64, f64) {
     )
 }
 
+/// Whether `APEXSHOT_REDACT_DEBUG` asks for every face detection to be logged
+/// with its time, score and the track it joined.
+fn debug_faces() -> bool {
+    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEBUG.get_or_init(|| {
+        std::env::var_os("APEXSHOT_REDACT_DEBUG")
+            .is_some_and(|value| value != "0" && !value.is_empty())
+    })
+}
+
 /// Greedily assign detections (already score-ordered by NMS) to the best
 /// unclaimed track, or start a new one.
 fn update_tracks(
@@ -1480,6 +1523,17 @@ fn update_tracks(
                     best = Some((index, quality));
                 }
             }
+        }
+        if debug_faces() {
+            eprintln!(
+                "[apexshot-redact] face t={time:.3} score={:.2} track={} rect=({:.3},{:.3},{:.3},{:.3})",
+                detection.score,
+                best.map_or_else(|| format!("new#{}", tracks.len()), |(index, _)| index.to_string()),
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+            );
         }
         if let Some((index, _)) = best {
             claimed[index] = true;
@@ -1590,10 +1644,14 @@ fn finalize_expired_tracks(
 }
 
 fn track_confirmed(track: &Track) -> bool {
-    // Safety over prettiness: even a face seen on one native frame gets a
-    // mask. A track that fast motion or a cut breaks into single frames must
-    // still cover each of those frames, or slowing playback reveals the face.
-    !track.detections.is_empty()
+    // Safety over prettiness: even a face seen confidently on one native
+    // frame gets a mask. A track that fast motion or a cut breaks into single
+    // frames must still cover each of those frames, or slowing playback
+    // reveals the face. Low-score detections only extend a confirmed face.
+    track
+        .detections
+        .iter()
+        .any(|detection| detection.score >= SCORE_MIN)
 }
 
 /// Build ordered, non-overlapping spans for one track.
@@ -2704,7 +2762,7 @@ mod tests {
             rows,
             columns,
             &[
-                (10, 10, 0.4, 0.4, [0.5, 0.5, 0.0, 0.0]),
+                (10, 10, 0.3, 0.3, [0.5, 0.5, 0.0, 0.0]),
                 // 736 / 8 = 92 rows; row 91 centres at 732 model pixels, past
                 // the 720-pixel frame.
                 (91, 10, 0.9, 0.9, [0.5, 0.5, 0.0f32.ln(), 0.0f32.ln()]),
@@ -2883,6 +2941,28 @@ mod tests {
             detection(0.1, rect(0.1, 0.1, 0.2, 0.2), 0.65),
         ]);
         assert!(track_confirmed(&pair));
+    }
+
+    #[test]
+    fn low_scores_extend_a_confirmed_face_but_never_start_one() {
+        let face = rect(0.1, 0.1, 0.2, 0.2);
+        let low_only = track(vec![detection(0.0, face, 0.45), detection(0.1, face, 0.50)]);
+        assert!(!track_confirmed(&low_only));
+        let mut tracks = vec![track(vec![detection(0.0, face, 0.90)])];
+        // A dark profile that drops below the confirmation score keeps its
+        // track instead of leaving the face bare until a confident frame.
+        update_tracks(
+            &mut tracks,
+            vec![ScoredRect {
+                rect: face,
+                score: 0.45,
+            }],
+            0.1,
+            None,
+        );
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].detections.len(), 2);
+        assert!(track_confirmed(&tracks[0]));
     }
 
     /// Measure the real face pass on the validation clip, headless. Ignored
@@ -3805,7 +3885,12 @@ mod tests {
             // Every native frame of the whole clip: slowing playback to single
             // frames must not reveal anything.
             let in_window = (EVIDENCE_START..=EVIDENCE_END).contains(&t);
-            let detections = detector.detect(&rgb).expect("validate detection");
+            let detections: Vec<ScoredRect> = detector
+                .detect(&rgb)
+                .expect("validate detection")
+                .into_iter()
+                .filter(|detection| detection.score >= SCORE_MIN)
+                .collect();
             if detections.is_empty() {
                 // A detection-free frame breaks the link: jitter is measured
                 // between faces seen on consecutive frames.
@@ -4463,6 +4548,9 @@ mod tests {
             let t = frames as f64 / native_fps;
             frames += 1;
             for detection in detector.detect(&src).expect("source detection") {
+                if detection.score < SCORE_MIN {
+                    continue;
+                }
                 faces += 1;
                 let r = detection.rect;
                 let x0 = (r.left.max(0.0) * width as f64) as usize;

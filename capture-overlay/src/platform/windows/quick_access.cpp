@@ -75,6 +75,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -367,29 +368,29 @@ QString organizerExecutable()
 /// screenshot card shows where the name came from.
 static bool g_nameHintPending = false;
 
-/// Name, rename, and index a saved screenshot. Returns the path the file has
-/// afterwards; on any failure, the path it was saved under. The request also
-/// asks for an AI name, which the helper settles within its own budget, so the
-/// name is final by the time any caller sees the path.
-QString organizeCapture(const QImage& image, const QRect& region, const QString& path,
-                        const Platform::ShellSettings& settings)
+/// What one naming pass produced: the path the file has afterwards (on any
+/// failure, the path it was saved under) and the log lines it wrote, which the
+/// UI thread records so the log is only ever written from one thread.
+struct OrganizeResult {
+    QString path;
+    QStringList log;
+};
+
+/// Read the capture's text and run the naming helper. Runs on a worker
+/// thread: OCR and the helper's AI budget take seconds, and nothing on the UI
+/// thread may wait for them.
+OrganizeResult runOrganizer(const QString& executable, const QImage& image,
+                            const Platform::WindowIdentity& window, const QString& path,
+                            const QString& language)
 {
-    if (path.isEmpty() || !settings.screenshots.afterSave)
-        return path;
-
-    const QString executable = organizerExecutable();
-    if (executable.isEmpty())
-        return path;
-
+    OrganizeResult result{path, {}};
     QElapsedTimer timer;
     timer.start();
 
-    const Platform::WindowIdentity window = windowUnderCapture(region);
-
     QVector<Platform::OcrTextLine> lines;
     QString ocrError;
-    if (!Platform::recognizeLines(image, settings.ocr.language, lines, ocrError))
-        debugLog(QStringLiteral("organizer ocr: %1").arg(ocrError));
+    if (!Platform::recognizeLines(image, language, lines, ocrError))
+        result.log << QStringLiteral("organizer ocr: %1").arg(ocrError);
 
     QJsonArray jsonLines;
     for (const Platform::OcrTextLine& line : lines) {
@@ -420,44 +421,109 @@ QString organizeCapture(const QImage& image, const QRect& region, const QString&
 
     QProcess process;
     process.start(executable, QStringList());
-    if (!process.waitForStarted(1000)) {
-        debugLog(QStringLiteral("organizer: %1 did not start")
-                     .arg(QDir::toNativeSeparators(executable)));
-        return path;
+    if (!process.waitForStarted(5000)) {
+        result.log << QStringLiteral("organizer: %1 did not start")
+                          .arg(QDir::toNativeSeparators(executable));
+        return result;
     }
     process.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
     process.closeWriteChannel();
 
-    // Rule-based names come back in well under a second. The helper gives the
-    // model 2.5 s from its own start and gives up on it after that, so this
-    // wait covers one naming decision and nothing waits on the name afterwards.
-    if (!process.waitForFinished(3500)) {
+    // The helper bounds the model at 2.5 s from its own start. Nothing waits
+    // on this thread, so a slow disk or a cold start gets generous room; the
+    // limit only stops a helper that hung.
+    if (!process.waitForFinished(20000)) {
         process.kill();
-        process.waitForFinished(500);
-        debugLog(QStringLiteral("organizer timed out"));
-        return path;
+        process.waitForFinished(1000);
+        result.log << QStringLiteral("organizer timed out");
+        return result;
     }
 
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        debugLog(QStringLiteral("organizer exited with %1").arg(process.exitCode()));
-        return path;
+        result.log << QStringLiteral("organizer exited with %1").arg(process.exitCode());
+        return result;
     }
 
     const QString renamed = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-    if (renamed.isEmpty() || !QFileInfo::exists(renamed)) {
-        return path;
-    }
+    if (renamed.isEmpty() || !QFileInfo::exists(renamed))
+        return result;
 
-    debugLog(QStringLiteral("organizer: %1 -> %2 in %3 ms").arg(path, renamed).arg(timer.elapsed()));
-    const QString finalPath = path.contains(QLatin1Char('/')) && !path.contains(QLatin1Char('\\'))
-                                  ? QDir::fromNativeSeparators(renamed)
-                                  : renamed;
-    if (QFileInfo(finalPath).fileName() != QFileInfo(path).fileName()
-        && !QSettings().value(QStringLiteral("organizer/name_hint_shown"), false).toBool()) {
-        QSettings().setValue(QStringLiteral("organizer/name_hint_shown"), true);
-        g_nameHintPending = true;
-    }
-    return finalPath;
+    result.log << QStringLiteral("organizer: %1 -> %2 in %3 ms")
+                      .arg(path, renamed)
+                      .arg(timer.elapsed());
+    result.path = path.contains(QLatin1Char('/')) && !path.contains(QLatin1Char('\\'))
+        ? QDir::fromNativeSeparators(renamed)
+        : renamed;
+    return result;
+}
+
+/// Name, rename, and index a saved screenshot without holding up the capture.
+/// `done` runs later on the UI thread with the path the file has afterwards;
+/// on any failure, the path it was saved under. Returns false, and never calls
+/// `done`, when there is nothing to name: the capture was not kept, or the
+/// helper is missing.
+bool organizeCaptureAsync(const QImage& image, const QRect& region, const QString& path,
+                          const Platform::ShellSettings& settings,
+                          std::function<void(const QString&)> done)
+{
+    if (path.isEmpty() || !settings.screenshots.afterSave)
+        return false;
+
+    const QString executable = organizerExecutable();
+    if (executable.isEmpty())
+        return false;
+
+    // The window under the capture is read now, before focus moves on.
+    const Platform::WindowIdentity window = windowUnderCapture(region);
+    const QString language = settings.ocr.language;
+    std::thread([executable, image, window, path, language, done = std::move(done)] {
+        OrganizeResult result = runOrganizer(executable, image, window, path, language);
+        QMetaObject::invokeMethod(
+            qApp,
+            [path, result = std::move(result), done] {
+                for (const QString& line : result.log)
+                    debugLog(line);
+                if (QFileInfo(result.path).fileName() != QFileInfo(path).fileName()
+                    && !QSettings()
+                            .value(QStringLiteral("organizer/name_hint_shown"), false)
+                            .toBool()) {
+                    // The card for this capture is already up, so the next
+                    // screenshot card says where the name came from.
+                    QSettings().setValue(QStringLiteral("organizer/name_hint_shown"), true);
+                    g_nameHintPending = true;
+                }
+                done(result.path);
+            },
+            Qt::QueuedConnection);
+    }).detach();
+    return true;
+}
+
+/// Point the clipboard at a renamed capture. A copy taken while the capture
+/// was still being named carries the old path; once the file moves, that copy
+/// is rewritten in place so a paste always finds the file. A clipboard the
+/// person has since filled with something else is left alone.
+void followRenameOnClipboard(const QString& oldPath, const QString& newPath)
+{
+    if (oldPath == newPath)
+        return;
+    QClipboard* clipboard = QGuiApplication::clipboard();
+    const QMimeData* current = clipboard->mimeData();
+    if (!current || !current->hasUrls())
+        return;
+    const QList<QUrl> urls = current->urls();
+    const QString oldNative = QDir::toNativeSeparators(QFileInfo(oldPath).absoluteFilePath());
+    const bool ours = urls.size() == 1 && urls.first().isLocalFile()
+        && QDir::toNativeSeparators(QFileInfo(urls.first().toLocalFile()).absoluteFilePath())
+               .compare(oldNative, Qt::CaseInsensitive)
+            == 0;
+    if (!ours)
+        return;
+    auto* mime = new QMimeData;
+    if (current->hasImage())
+        mime->setImageData(current->imageData());
+    mime->setUrls({QUrl::fromLocalFile(newPath)});
+    clipboard->setMimeData(mime);
 }
 
 QString videoOutputPath(const Platform::ShellSettings& settings)
@@ -2495,6 +2561,35 @@ public:
             m_tray->showMessage(title, body, m_tray->icon(), 6000);
     }
 
+    /// Name the saved capture in the background, then finish what needs its
+    /// final path. The clipboard, the card and the notification go out with
+    /// the saved path at once, so nothing waits on OCR or the model; when the
+    /// name lands they follow the file, and the editor, the upload and the
+    /// last-screenshot shortcut start with the final path.
+    void nameCapture(const QImage& image, const QRect& region, const QString& saved,
+                     const Platform::ShellSettings& settings)
+    {
+        auto finish = [this, saved, settings](const QString& path) {
+            if (path != saved) {
+                followRenameOnClipboard(saved, path);
+                for (const QPointer<ResultCard>& card : m_cards) {
+                    if (card && card->path() == saved)
+                        card->setPath(path);
+                }
+                if (m_lastScreenshotPath == saved)
+                    m_lastScreenshotPath = path;
+            }
+            if (path.isEmpty())
+                return;
+            QSettings().setValue(QStringLiteral("shortcuts/last_screenshot"), path);
+            maybeAutoUpload(path, settings);
+            if (settings.screenshots.afterOpenEditor)
+                openImageEditorWindow(path);
+        };
+        if (!organizeCaptureAsync(image, region, saved, settings, finish))
+            finish(saved);
+    }
+
     /// The shell has no Cloud transport; Settings mirrors whether auto-upload
     /// is on and a destination is configured, and the Rust helper does the
     /// request and reports the result.
@@ -4339,19 +4434,13 @@ private:
         m_telemetry->recordScreenshot();
         const Platform::ShellSettings settings = Platform::loadShellSettings();
         QString saveError;
-        const QString saved = saveCapture(image, region, settings, saveError);
-        const QString path = organizeCapture(image, region, saved, settings);
+        const QString path = saveCapture(image, region, settings, saveError);
         if (path.isEmpty())
             QMessageBox::warning(nullptr, QStringLiteral("Screenshot"),
                                  QStringLiteral("Could not save the screenshot: %1").arg(saveError));
         m_lastScreenshot = image;
         m_lastScreenshotPath = path;
-        if (!path.isEmpty())
-            QSettings().setValue(QStringLiteral("shortcuts/last_screenshot"), path);
-        maybeAutoUpload(path, settings);
-
-        if (settings.screenshots.afterOpenEditor && !path.isEmpty())
-            openImageEditorWindow(path);
+        nameCapture(image, region, path, settings);
 
         if (settings.screenshots.afterCopyToClipboard)
             Platform::copyCaptureToClipboard(image, path, settings.screenshots.clipboardMode);
@@ -4406,8 +4495,7 @@ private:
         const Platform::ShellSettings settings = Platform::loadShellSettings();
         const bool persist = settings.screenshots.afterSave;
         QString saveError;
-        const QString saved = saveCapture(image, region, settings, saveError);
-        const QString path = organizeCapture(image, region, saved, settings);
+        const QString path = saveCapture(image, region, settings, saveError);
         if (path.isEmpty())
             QMessageBox::warning(nullptr, QStringLiteral("Screenshot"),
                                  QStringLiteral("Could not save the screenshot: %1").arg(saveError));
@@ -4464,11 +4552,7 @@ private:
 
         m_lastScreenshot = image;
         m_lastScreenshotPath = path;
-        if (!path.isEmpty())
-            QSettings().setValue(QStringLiteral("shortcuts/last_screenshot"), path);
-        maybeAutoUpload(path, settings);
-        if (settings.screenshots.afterOpenEditor && !path.isEmpty())
-            openImageEditorWindow(path);
+        nameCapture(image, region, path, settings);
 
         if (!settings.screenshots.afterShowResult) {
             // The hint is what the card would have said - text copied, image

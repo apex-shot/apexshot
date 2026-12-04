@@ -6,6 +6,7 @@ use crate::i18n::{t, tfmt};
 pub(crate) mod export_graph;
 pub mod gpu;
 mod motion;
+mod priority;
 mod scanner;
 mod sensitive;
 mod text_scan;
@@ -397,7 +398,7 @@ impl RedactionRect {
         rect.is_valid().then_some(rect)
     }
 
-    fn is_valid(self) -> bool {
+    pub(crate) fn is_valid(self) -> bool {
         (0. ..=1.).contains(&self.left)
             && (0. ..=1.).contains(&self.right)
             && (0. ..=1.).contains(&self.top)

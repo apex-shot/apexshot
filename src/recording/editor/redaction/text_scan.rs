@@ -9,7 +9,7 @@
 
 use super::motion::ScrollMotion;
 use super::scanner::{frame_align_spans_exact, scan_core_count, ScanGate};
-use super::sensitive::find_sensitive_detailed;
+use super::sensitive::{find_sensitive_detailed, rule_is_weak};
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
     ScanFrame, ScanHit,
@@ -20,7 +20,7 @@ use image::RgbImage;
 use rten_imageproc::{find_contours, min_area_rect, simplify_polygon, BoundingRect, RetrievalMode};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
@@ -118,6 +118,8 @@ const THUMB_HEIGHT: usize = 36;
 const CHANGE_THRESHOLD: f64 = 1.5;
 const TRACK_IOU: f64 = 0.15;
 const MAX_SPANS: usize = 200_000;
+/// Samples a track of weak-only matches needs before it becomes a mask.
+const MIN_WEAK_DETECTIONS: usize = 2;
 /// Longest a text track can go without a match and still be followed: two
 /// samples, so a value recognized on alternate samples keeps one track.
 const MAX_MISS_SECONDS: f64 = STEP * 2.0;
@@ -183,6 +185,15 @@ const RECOGNITION_DICT: &str =
 struct TextDetection {
     time: f64,
     rect: RedactionRect,
+    /// Only weak rules matched it (see `rule_is_weak`).
+    weak: bool,
+}
+
+/// A match placed on one sample, with whether only weak rules found it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextMatch {
+    rect: RedactionRect,
+    weak: bool,
 }
 
 /// A private value followed across samples. Its spans are built when the
@@ -211,6 +222,8 @@ struct CachedMatch {
     /// The run ends at the line's last non-space character, so its mask
     /// reaches past the line box's right edge.
     ends_line: bool,
+    /// Only weak rules matched the run.
+    weak: bool,
 }
 
 /// Recognition results for one scan, keyed by what each line looks like, so
@@ -364,6 +377,39 @@ fn debug_matches() -> bool {
     })
 }
 
+/// Env var naming a file that collects every distinct line the text pass
+/// recognized, one per row. Pasting the rows a scan wrongly masked into
+/// `corpus/benign.txt` (or missed into `corpus/private.txt`) turns one
+/// recording into a lasting test case.
+const LINES_FILE_ENV: &str = "APEXSHOT_REDACT_LINES";
+
+/// Append `line` to the lines file once per scan process, if one is set.
+fn collect_line(line: &str) {
+    static FILE: OnceLock<Option<Mutex<(std::fs::File, HashSet<String>)>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os(LINES_FILE_ENV)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        Some(Mutex::new((file, HashSet::new())))
+    });
+    let Some(file) = file else {
+        return;
+    };
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    let mut guard = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (file, seen) = &mut *guard;
+    if seen.insert(line.to_owned()) {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 /// Marks the shared gate's text pass finished when the scan returns, including
 /// on an error path, so the face pass never waits on a dead text pass.
 struct GateFinish<'a>(Option<&'a ScanGate>);
@@ -429,28 +475,29 @@ pub(crate) fn scan_text(
     let started = Instant::now();
     let mut timings = TextTimings::default();
 
-    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            scale.as_str(),
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start ffmpeg for text scanning")?;
+    let mut child =
+        super::priority::background(&mut crate::recording::editor::ffmpeg::ffmpeg_command())
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                scale.as_str(),
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("could not start ffmpeg for text scanning")?;
 
     let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
@@ -553,7 +600,7 @@ struct StripRead {
 #[derive(Default)]
 struct StripState {
     index: Option<usize>,
-    rects: Vec<RedactionRect>,
+    rects: Vec<TextMatch>,
 }
 
 /// Plan how each 10 fps sample should be read. When the motion pass measured a
@@ -640,7 +687,7 @@ fn shiftable_previous(
     index: usize,
     plan: &[Option<StripRead>],
     state: &Mutex<StripState>,
-) -> Option<(StripRead, Vec<RedactionRect>)> {
+) -> Option<(StripRead, Vec<TextMatch>)> {
     let strip = (*plan.get(index)?)?;
     let previous = index.checked_sub(1)?;
     let state = state
@@ -651,7 +698,7 @@ fn shiftable_previous(
 
 /// Remember this sample's matches for the next strip read. Out-of-order worker
 /// results never replace a newer sample.
-fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[RedactionRect]) {
+fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[TextMatch]) {
     let mut state = state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -663,7 +710,7 @@ fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[Redactio
 
 /// One sampled frame's recognition output, produced on a worker thread.
 struct FrameResult {
-    rects: Vec<RedactionRect>,
+    rects: Vec<TextMatch>,
     timings: TextTimings,
     /// Whether the sample reused the previous sample's matches shifted by the
     /// measured scroll and read only the newly exposed strip.
@@ -714,40 +761,43 @@ impl TextPool {
             let cache = cache.clone();
             let plan = plan.clone();
             let strip_state = strip_state.clone();
-            handles.push(std::thread::spawn(move || loop {
-                let job = {
-                    let receiver = job_rx
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    receiver.recv()
-                };
-                let Ok((index, rgb)) = job else { break };
-                let mut timings = TextTimings::default();
-                let time = index as f64 / SAMPLE_RATE;
-                let reuse = shiftable_previous(index, &plan, &strip_state);
-                let reused = reuse.is_some();
-                let result = recognize_private(
-                    &engine,
-                    &rgb,
-                    width,
-                    height,
-                    time,
-                    &cache,
-                    &mut timings,
-                    reuse
-                        .as_ref()
-                        .map(|(strip, previous)| (strip, previous.as_slice())),
-                )
-                .map(|(rects, remembered)| {
-                    store_strip_result(&strip_state, index, &remembered);
-                    FrameResult {
-                        rects,
-                        timings,
-                        reused,
+            handles.push(std::thread::spawn(move || {
+                super::priority::lower_current_thread();
+                loop {
+                    let job = {
+                        let receiver = job_rx
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        receiver.recv()
+                    };
+                    let Ok((index, rgb)) = job else { break };
+                    let mut timings = TextTimings::default();
+                    let time = index as f64 / SAMPLE_RATE;
+                    let reuse = shiftable_previous(index, &plan, &strip_state);
+                    let reused = reuse.is_some();
+                    let result = recognize_private(
+                        &engine,
+                        &rgb,
+                        width,
+                        height,
+                        time,
+                        &cache,
+                        &mut timings,
+                        reuse
+                            .as_ref()
+                            .map(|(strip, previous)| (strip, previous.as_slice())),
+                    )
+                    .map(|(rects, remembered)| {
+                        store_strip_result(&strip_state, index, &remembered);
+                        FrameResult {
+                            rects,
+                            timings,
+                            reused,
+                        }
+                    });
+                    if result_tx.send((index, result)).is_err() {
+                        break;
                     }
-                });
-                if result_tx.send((index, result)).is_err() {
-                    break;
                 }
             }));
         }
@@ -822,7 +872,7 @@ struct TextScanState<'a> {
     pending_tracks: Vec<TextTrack>,
     masks: Vec<RedactionMask>,
     span_count: usize,
-    last_matches: Vec<RedactionRect>,
+    last_matches: Vec<TextMatch>,
     retired_tracks: usize,
     timings: TextTimings,
 }
@@ -846,7 +896,7 @@ impl TextScanState<'_> {
         // the previous matches for masking, and a re-read frame repeats values
         // that were already reported; emitting those again would make the
         // panel's discovery animation tick once per sample for the same text.
-        let mut fresh: Vec<RedactionRect> = Vec::new();
+        let mut fresh: Vec<TextMatch> = Vec::new();
         if sample.submitted {
             let result = result.expect("a submitted sample has a recognition result");
             let mut timings = result.timings;
@@ -858,10 +908,10 @@ impl TextScanState<'_> {
             fresh = result
                 .rects
                 .iter()
-                .filter(|rect| {
+                .filter(|found| {
                     !previous
                         .iter()
-                        .any(|earlier| iou(*earlier, **rect) >= TRACK_IOU)
+                        .any(|earlier| iou(earlier.rect, found.rect) >= TRACK_IOU)
                 })
                 .copied()
                 .collect();
@@ -873,10 +923,10 @@ impl TextScanState<'_> {
 
         let hits: Vec<ScanHit> = fresh
             .iter()
-            .map(|rect| ScanHit {
+            .map(|found| ScanHit {
                 time: t,
                 kind: RedactionKind::Text,
-                rect: *rect,
+                rect: found.rect,
             })
             .collect();
         // Everything visible on this sample, not just the newly discovered
@@ -884,7 +934,7 @@ impl TextScanState<'_> {
         let mut boxes: Vec<(RedactionKind, RedactionRect)> = self
             .last_matches
             .iter()
-            .map(|rect| (RedactionKind::Text, *rect))
+            .map(|found| (RedactionKind::Text, found.rect))
             .collect();
         let tracking_started = Instant::now();
         update_tracks(&mut self.tracks, &self.last_matches, t, self.motion);
@@ -1192,10 +1242,13 @@ fn text_inference_pools(
         eprintln!(
             "[apexshot-redact] text pass: {threads} inference threads ({cores} once the face pass is done)"
         );
-        (
+        let pools = (
             Arc::new(rten::ThreadPool::with_num_threads(threads)),
             Arc::new(rten::ThreadPool::with_num_threads(cores.max(1))),
-        )
+        );
+        super::priority::lower_pool(&pools.0);
+        super::priority::lower_pool(&pools.1);
+        pools
     })
 }
 
@@ -1600,8 +1653,8 @@ fn recognize_private(
     time: f64,
     cache: &Mutex<LineCache>,
     timings: &mut TextTimings,
-    reuse: Option<(&StripRead, &[RedactionRect])>,
-) -> anyhow::Result<(Vec<RedactionRect>, Vec<RedactionRect>)> {
+    reuse: Option<(&StripRead, &[TextMatch])>,
+) -> anyhow::Result<(Vec<TextMatch>, Vec<TextMatch>)> {
     let detection_started = Instant::now();
     let detected = match reuse {
         Some((strip, _)) => {
@@ -1741,7 +1794,10 @@ fn recognize_private(
         };
         for matched in matches {
             if let Some(rect) = place_match(line_rect, matched, width, height) {
-                rects.push(rect);
+                rects.push(TextMatch {
+                    rect,
+                    weak: matched.weak,
+                });
             }
         }
     }
@@ -1751,8 +1807,9 @@ fn recognize_private(
         // so a value whose line is read again never ends up with two masks or
         // a mask narrower than either read.
         let (dx, dy) = strip.shift;
-        let mut remembered: Vec<RedactionRect> = Vec::with_capacity(previous.len() + rects.len());
-        for rect in previous {
+        let mut remembered: Vec<TextMatch> = Vec::with_capacity(previous.len() + rects.len());
+        for found in previous {
+            let rect = found.rect;
             let moved = RedactionRect {
                 left: rect.left + dx,
                 top: rect.top + dy,
@@ -1760,16 +1817,25 @@ fn recognize_private(
                 bottom: rect.bottom + dy,
             };
             if let Some(moved) = clamped_to_frame(moved) {
-                remembered.push(moved);
+                remembered.push(TextMatch {
+                    rect: moved,
+                    weak: found.weak,
+                });
             }
         }
-        for rect in rects {
+        for found in rects {
             match remembered
                 .iter()
-                .position(|earlier| iou(*earlier, rect) >= TRACK_IOU)
+                .position(|earlier| iou(earlier.rect, found.rect) >= TRACK_IOU)
             {
-                Some(index) => remembered[index] = bounding_union(remembered[index], rect),
-                None => remembered.push(rect),
+                Some(index) => {
+                    let earlier = remembered[index];
+                    remembered[index] = TextMatch {
+                        rect: bounding_union(earlier.rect, found.rect),
+                        weak: earlier.weak && found.weak,
+                    };
+                }
+                None => remembered.push(found),
             }
         }
         // The scroll estimate snaps to its own analysis grid, so the output
@@ -1777,13 +1843,19 @@ fn recognize_private(
         // remembered, so repeated reuse cannot grow a mask every sample.
         let emitted = remembered
             .iter()
-            .map(|rect| RedactionRect {
-                left: rect.left - SHIFT_SLACK,
-                top: rect.top - SHIFT_SLACK,
-                right: rect.right + SHIFT_SLACK,
-                bottom: rect.bottom + SHIFT_SLACK,
+            .filter_map(|found| {
+                let rect = found.rect;
+                clamped_to_frame(RedactionRect {
+                    left: rect.left - SHIFT_SLACK,
+                    top: rect.top - SHIFT_SLACK,
+                    right: rect.right + SHIFT_SLACK,
+                    bottom: rect.bottom + SHIFT_SLACK,
+                })
+                .map(|rect| TextMatch {
+                    rect,
+                    weak: found.weak,
+                })
             })
-            .filter_map(clamped_to_frame)
             .collect();
         return Ok((emitted, remembered));
     }
@@ -1806,6 +1878,7 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
     if text.trim().is_empty() {
         return Vec::new();
     }
+    collect_line(text);
     let matches = find_sensitive_detailed(text);
     if debug_matches() {
         for (range, rule) in &matches {
@@ -1827,7 +1900,7 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
         .map(|offset| text.chars().count() - 1 - offset);
     matches
         .into_iter()
-        .filter_map(|(range, _)| {
+        .filter_map(|(range, rule)| {
             let selected = line.chars.get(range.clone())?;
             if selected.is_empty() {
                 return None;
@@ -1849,6 +1922,7 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
                 bottom,
                 starts_line: first_ink == Some(range.start),
                 ends_line: last_ink.is_some_and(|last| range.end > last),
+                weak: rule_is_weak(rule),
             })
         })
         .collect()
@@ -2051,6 +2125,15 @@ fn thumbs_match(a: &LineThumb, b: &LineThumb) -> bool {
 }
 
 impl TextTrack {
+    /// Whether the track is evidence enough to mask. A value only weak rules
+    /// matched must be read on more than one sample: a misread that happens
+    /// to look like a phone number or a token rarely repeats exactly, while a
+    /// real value stays on screen.
+    fn corroborated(&self) -> bool {
+        self.detections.len() >= MIN_WEAK_DETECTIONS
+            || self.detections.iter().any(|detection| !detection.weak)
+    }
+
     fn last_time(&self) -> f64 {
         self.detections
             .last()
@@ -2148,12 +2231,12 @@ fn match_quality(predicted: RedactionRect, detection: RedactionRect) -> Option<f
 /// samples keeps the same mask instead of starting a second one.
 fn update_tracks(
     tracks: &mut Vec<TextTrack>,
-    rects: &[RedactionRect],
+    rects: &[TextMatch],
     time: f64,
     motion: Option<&ScrollMotion>,
 ) {
     let mut claimed = vec![false; tracks.len()];
-    for &rect in rects {
+    for &TextMatch { rect, weak } in rects {
         let mut best: Option<(usize, f64)> = None;
         for (index, track) in tracks.iter().enumerate() {
             if claimed[index] || time - track.last_time() > MAX_MISS_SECONDS + 1e-9 {
@@ -2167,10 +2250,12 @@ fn update_tracks(
         }
         if let Some((index, _)) = best {
             claimed[index] = true;
-            tracks[index].detections.push(TextDetection { time, rect });
+            tracks[index]
+                .detections
+                .push(TextDetection { time, rect, weak });
         } else {
             tracks.push(TextTrack {
-                detections: vec![TextDetection { time, rect }],
+                detections: vec![TextDetection { time, rect, weak }],
                 last_miss: None,
             });
             claimed.push(true);
@@ -2230,6 +2315,9 @@ fn finalize_all_tracks(
     let mut all = std::mem::take(pending);
     all.append(tracks);
     for track in merge_duplicate_tracks(all, motion) {
+        if !track.corroborated() {
+            continue;
+        }
         finalize_track(
             track, duration, motion, frame_step, width, height, masks, span_count,
         )?;
@@ -3384,8 +3472,29 @@ mod tests {
         }
     }
 
+    fn strong(rect: RedactionRect) -> TextMatch {
+        TextMatch { rect, weak: false }
+    }
+
+    #[test]
+    fn a_weak_match_read_on_one_sample_only_is_not_masked() {
+        let rect = text_rect(0.10, 0.40, 0.30, 0.45);
+        let weak = |time| TextDetection {
+            time,
+            rect,
+            weak: true,
+        };
+        assert!(!text_track(vec![weak(0.0)]).corroborated());
+        assert!(text_track(vec![weak(0.0), weak(0.5)]).corroborated());
+        assert!(text_track(vec![text_detection(0.0, rect)]).corroborated());
+    }
+
     fn text_detection(time: f64, rect: RedactionRect) -> TextDetection {
-        TextDetection { time, rect }
+        TextDetection {
+            time,
+            rect,
+            weak: false,
+        }
     }
 
     fn text_track(detections: Vec<TextDetection>) -> TextTrack {
@@ -3533,6 +3642,7 @@ mod tests {
             bottom: 24,
             starts_line: false,
             ends_line: true,
+            weak: false,
         };
         let rect = place_match(bounds, &matched, 1280, 800).expect("a placed match");
         // The run's end reaches the line box's right edge plus the 5 px margin,
@@ -3676,7 +3786,12 @@ mod tests {
             text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45)),
             text_detection(0.5, text_rect(0.35, 0.40, 0.55, 0.45)),
         ])];
-        update_tracks(&mut tracks, &[text_rect(0.60, 0.40, 0.80, 0.45)], 1.0, None);
+        update_tracks(
+            &mut tracks,
+            &[strong(text_rect(0.60, 0.40, 0.80, 0.45))],
+            1.0,
+            None,
+        );
         assert_eq!(tracks.len(), 1, "the predicted value continues the track");
         assert_eq!(tracks[0].detections.len(), 3);
 
@@ -3686,7 +3801,7 @@ mod tests {
         )])];
         update_tracks(
             &mut separate,
-            &[text_rect(0.70, 0.70, 0.90, 0.80)],
+            &[strong(text_rect(0.70, 0.70, 0.90, 0.80))],
             0.5,
             None,
         );

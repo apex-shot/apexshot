@@ -35,10 +35,10 @@ use crate::recording::editor::auto_zoom;
 use crate::recording::editor::ffmpeg;
 use crate::recording::editor::model::CursorSettings;
 use crate::recording::editor::redaction::{
-    group_redaction_ranges, redaction_group_timecode, remaining_scan_targets, scan_redactions,
-    trim_redaction_mask, MaskEdge, RedactionGroup, RedactionKind, RedactionKindFilter,
-    RedactionLook, RedactionMask, RedactionNotice, RedactionRect, RedactionSpan, ScanEnd, ScanFrame,
-    ScanHit, ScanTargets,
+    group_redaction_ranges, redaction_group_duration_label, redaction_group_kind_phrase,
+    redaction_group_timecode, remaining_scan_targets, scan_redactions, trim_redaction_mask,
+    MaskEdge, RedactionGroup, RedactionKind, RedactionKindFilter, RedactionLook, RedactionMask,
+    RedactionNotice, RedactionRect, RedactionSpan, ScanEnd, ScanFrame, ScanHit, ScanTargets,
 };
 
 use super::history::EditHistory;
@@ -3189,6 +3189,26 @@ impl Data {
         group_redaction_ranges(&ranges)
     }
 
+    /// The selected mask visible at the playhead, unless a running scan is
+    /// about to replace its kind.
+    fn selected_redaction(&self) -> Option<(usize, RedactionKind, RedactionRect)> {
+        let index = self.redact.selected?;
+        let mask = self.redactions.get(index)?;
+        let replaced = self
+            .redact
+            .scan_targets
+            .is_some_and(|targets| match mask.kind {
+                RedactionKind::Face => targets.faces,
+                RedactionKind::Text => targets.text,
+                RedactionKind::Manual => false,
+            });
+        if replaced {
+            return None;
+        }
+        mask.rect_at(self.playhead_source_time())
+            .map(|rect| (index, mask.kind, rect))
+    }
+
     /// A mask's composition-time intervals, merged where they touch.
     fn redaction_intervals(&self, mask: &RedactionMask) -> Vec<(f64, f64)> {
         let mut intervals = Vec::<(f64, f64)>::new();
@@ -3404,6 +3424,8 @@ pub(super) struct PreviewFrame {
     /// Set while the redaction draw tool is armed: the preview is in
     /// mask-drawing mode, so a drag over the picture outlines a new mask.
     pub redaction_drawing: bool,
+    /// The selected mask visible at the playhead, for its outline and handles.
+    pub redaction_selected: Option<(usize, RedactionKind, RedactionRect)>,
     /// The document's redaction masks and their look, covered on each decoded
     /// frame at that frame's source time.
     pub redactions: std::sync::Arc<Vec<crate::recording::editor::redaction::RedactionMask>>,
@@ -3418,6 +3440,8 @@ pub(super) struct RedactionPanelState {
     pub has_video: bool,
     pub scanning: bool,
     pub scan_targets: Option<ScanTargets>,
+    /// What the person asked to scan for, which picks the busy mode card.
+    pub scan_requested: Option<ScanTargets>,
     pub scanned: ScanTargets,
     pub drawing: bool,
     pub can_undo: bool,
@@ -3697,6 +3721,7 @@ impl Timeline {
             placement,
             add_zoom,
             redaction_drawing: data.redact.drawing,
+            redaction_selected: data.selected_redaction(),
             redactions: data.redactions.clone(),
             redaction_look: data.redaction_look,
             scan: data.scan_view(),
@@ -5080,6 +5105,7 @@ impl Timeline {
             has_video: data.has_media(),
             scanning: redaction_scan_running(&data),
             scan_targets: data.redact.scan_targets,
+            scan_requested: data.redact.scan_requested,
             scanned: data.redact.scanned,
             drawing: data.redact.drawing,
             can_undo: data.redact.can_undo(),
@@ -5315,6 +5341,44 @@ impl Timeline {
                 } else {
                     span.end = playhead;
                 }
+            }
+            data.redact.notice = None;
+            data.record_edit(before);
+            true
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+        changed
+    }
+
+    /// Replace the selected hand-drawn mask's rectangle as one undo step.
+    pub fn resize_manual_redaction(&self, index: usize, rect: RedactionRect) -> bool {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            if redaction_scan_running(&data) || !rect.is_valid() {
+                return false;
+            }
+            let Some(span) = data
+                .redactions
+                .get(index)
+                .filter(|mask| mask.kind == RedactionKind::Manual)
+                .and_then(|mask| mask.spans.first())
+            else {
+                return false;
+            };
+            if span.rect == rect {
+                return false;
+            }
+            let before = data.snapshot();
+            let masks = Arc::make_mut(&mut data.redactions);
+            if let Some(span) = masks
+                .get_mut(index)
+                .filter(|mask| mask.kind == RedactionKind::Manual)
+                .and_then(|mask| mask.spans.first_mut())
+            {
+                span.rect = rect;
             }
             data.redact.notice = None;
             data.record_edit(before);
@@ -6748,6 +6812,7 @@ pub(super) fn build(
                         placement,
                         add_zoom,
                         redaction_drawing: data.redact.drawing,
+                        redaction_selected: data.selected_redaction(),
                         redactions: data.redactions.clone(),
                         redaction_look: data.redaction_look,
                         scan: data.scan_view(),
@@ -6821,7 +6886,11 @@ pub(super) fn build(
                 let timeline = timeline.clone();
                 Rc::new(move |targets| timeline.request_redaction_scan(targets))
             };
-            show_redact_menu(button, scale, start);
+            let draw: Rc<dyn Fn()> = {
+                let timeline = timeline.clone();
+                Rc::new(move || timeline.set_redaction_drawing(true))
+            };
+            show_redact_menu(button, scale, start, draw);
         }
     });
     bind_layout_lane(
@@ -8806,8 +8875,14 @@ fn show_clip_menu(
     popover.popup();
 }
 
-/// The Redact menu: the three scans the Linux editor offers, in its order.
-fn show_redact_menu(anchor: &Button, scale: f64, start: Rc<dyn Fn(ScanTargets)>) {
+/// The Redact menu: the three scans and the hand-drawn mask the Linux editor
+/// offers, in its order.
+fn show_redact_menu(
+    anchor: &Button,
+    scale: f64,
+    start: Rc<dyn Fn(ScanTargets)>,
+    draw: Rc<dyn Fn()>,
+) {
     let scale = scale.min(1.0);
     let popover = Popover::new();
     popover.add_css_class("history-action-popover");
@@ -8859,6 +8934,15 @@ fn show_redact_menu(anchor: &Button, scale: f64, start: Rc<dyn Fn(ScanTargets)>)
             scale,
         ));
     }
+    card.append(&clip_menu_row(
+        MenuItem {
+            icon: icon_names::shipped::DRAW_LINE,
+            label: t("Draw a mask"),
+            action: draw,
+        },
+        &popover,
+        scale,
+    ));
 
     popover.set_child(Some(&card));
     let width = anchor.allocated_width().max(1);
@@ -9085,11 +9169,7 @@ fn redact_menu_items(
                 MaskEdge::Start,
                 vec![*index],
             ));
-            items.push(trim_row(
-                t("End at playhead"),
-                MaskEdge::End,
-                vec![*index],
-            ));
+            items.push(trim_row(t("End at playhead"), MaskEdge::End, vec![*index]));
             items.push(MenuItem {
                 icon: icon_names::custom::USER_TRASH_SYMBOLIC,
                 label: t("Delete"),
@@ -9924,9 +10004,14 @@ fn redaction_pill(
     }
 }
 
+/// The narrowest a pill is drawn, so a group too short to read still has a
+/// grab area, matching the open Zoom lane's clips.
+const REDACTION_PILL_MIN_WIDTH: f64 = 22.0;
+
 /// The open Redact lane: one pill per time group, each in the hue of its
-/// majority kind. A mixed group carries the minority kind as a thin stripe
-/// along its bottom edge, and the selected pill a ring in the lane's accent.
+/// majority kind and labelled with what it holds and for how long. A mixed
+/// group carries the minority kind as a thin stripe along its bottom edge,
+/// the selected pill a ring, and while one is selected the others fade back.
 fn draw_redaction_open_lane(
     context: &Context,
     width: i32,
@@ -9940,34 +10025,63 @@ fn draw_redaction_open_lane(
     let height = height.max(1) as f64;
     let radius = 5.0 * scale;
     let selected_group = data.redact.selected_group;
+    context.select_font_face("DM Sans", FontSlant::Normal, FontWeight::Normal);
+    context.set_font_size((11.0 * scale).round());
     for (ordinal, group) in data.redaction_mask_groups().iter().enumerate() {
         let pill = redaction_pill(data, group, width, height, scale);
-        let pill_width = (pill.x1 - pill.x0).max(0.0);
-        if pill_width <= 0.5 {
-            continue;
-        }
+        let pill_width = (pill.x1 - pill.x0).max(REDACTION_PILL_MIN_WIDTH * scale);
         let selected = selected_group.is_some_and(|(start, end)| group.matches(start, end));
-        let alpha = if selected {
-            1.0
-        } else if hovered == Some(ordinal) {
-            0.75
+        let is_hovered = hovered == Some(ordinal);
+        let faint = selected_group.is_some() && !selected;
+        let base = if group
+            .masks
+            .iter()
+            .any(|index| data.redact.selected == Some(*index))
+        {
+            0.95_f64
         } else {
             0.60
         };
+        let fill_alpha = if faint {
+            base * 0.62
+        } else if is_hovered && !selected {
+            base.max(0.72)
+        } else {
+            base
+        };
         let majority = group.majority_kind().unwrap_or(RedactionKind::Manual);
         let (r, g, b) = redaction_tone(majority, prefers_dark);
+        // The kind hue darkened in the light theme, white in the dark one,
+        // like the open Zoom lane's clips.
+        let (er, eg, eb) = if prefers_dark {
+            (1.0, 1.0, 1.0)
+        } else {
+            (r * 0.52, g * 0.52, b * 0.52)
+        };
         rounded_rect(context, pill.x0, pill.y, pill_width, pill.h, radius);
-        context.set_source_rgba(r, g, b, alpha);
+        context.set_source_rgba(r, g, b, fill_alpha);
         let _ = context.fill();
-        if let Some(minority) = group.minority_kind() {
-            let (mr, mg, mb) = redaction_tone(minority, prefers_dark);
-            let _ = context.save();
-            rounded_rect(context, pill.x0, pill.y, pill_width, pill.h, radius);
-            context.clip();
-            context.rectangle(pill.x0, pill.y + pill.h - 2.0, pill_width, 2.0);
-            context.set_source_rgba(mr, mg, mb, alpha);
-            let _ = context.fill();
-            let _ = context.restore();
+
+        let tall_enough = pill.h >= 10.0 * scale;
+        if tall_enough && (selected || is_hovered) {
+            let tone = ClipTone {
+                fill: (r, g, b, fill_alpha),
+                edge: (er, eg, eb, 0.95),
+                handle: (er, eg, eb, 0.95),
+            };
+            let inset = HANDLE_INSET * scale;
+            let handle_w = HANDLE_WIDTH * scale;
+            let handle_h = (pill.h - inset * 2.0).max(10.0 * scale).min(pill.h);
+            let handle_y = pill.y + (pill.h - handle_h) / 2.0;
+            draw_edge_handle(context, pill.x0 + inset, handle_y, handle_w, handle_h, tone);
+            draw_edge_handle(
+                context,
+                pill.x0 + pill_width - handle_w - inset,
+                handle_y,
+                handle_w,
+                handle_h,
+                tone,
+            );
         }
         if selected {
             rounded_rect(
@@ -9978,16 +10092,52 @@ fn draw_redaction_open_lane(
                 (pill.h - 1.0).max(0.0),
                 (radius - 0.5).max(0.0),
             );
-            // The kind hue darkened in the light theme, white in the dark one,
-            // like the open Zoom lane's clips.
-            let (er, eg, eb) = if prefers_dark {
-                (1.0, 1.0, 1.0)
-            } else {
-                (r * 0.52, g * 0.52, b * 0.52)
-            };
             context.set_source_rgba(er, eg, eb, 0.95);
             context.set_line_width(1.5);
             let _ = context.stroke();
+        }
+        if let Some(minority) = group.minority_kind() {
+            let (mr, mg, mb) = redaction_tone(minority, prefers_dark);
+            let _ = context.save();
+            rounded_rect(context, pill.x0, pill.y, pill_width, pill.h, radius);
+            context.clip();
+            context.rectangle(
+                pill.x0,
+                pill.y + pill.h - 2.0 * scale,
+                pill_width,
+                2.0 * scale,
+            );
+            context.set_source_rgba(mr, mg, mb, fill_alpha);
+            let _ = context.fill();
+            let _ = context.restore();
+        }
+        if group.masks.is_empty() || !tall_enough {
+            continue;
+        }
+        let phrase = redaction_group_kind_phrase(group);
+        let labels = [
+            format!(
+                "{} · {}",
+                phrase,
+                redaction_group_duration_label(group.duration())
+            ),
+            phrase,
+        ];
+        let padding = EFFECT_LABEL_PADDING * scale;
+        if let Some(label) =
+            first_fitting_label(context, &labels, pill_width - padding - 10.0 * scale)
+        {
+            let (ascent, descent) = context
+                .font_extents()
+                .map_or((8.5 * scale, 2.5 * scale), |extents| {
+                    (extents.ascent(), extents.descent())
+                });
+            context.set_source_rgba(1.0, 1.0, 1.0, if faint { 0.70 } else { 0.92 });
+            context.move_to(
+                pill.x0 + padding,
+                pill.y + (pill.h - (ascent + descent)) / 2.0 + ascent,
+            );
+            let _ = context.show_text(label);
         }
     }
 }

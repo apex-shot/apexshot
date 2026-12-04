@@ -603,28 +603,29 @@ pub(crate) fn analyze(path: &Path, duration: f64) -> anyhow::Result<ScrollMotion
     }
     let filter = format!("fps={frame_rate},scale={width}:{height}:flags=area,format=gray");
 
-    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            filter.as_str(),
-            "-pix_fmt",
-            "gray",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start ffmpeg for the scroll pass")?;
+    let mut child =
+        super::priority::background(&mut crate::recording::editor::ffmpeg::ffmpeg_command())
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                filter.as_str(),
+                "-pix_fmt",
+                "gray",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("could not start ffmpeg for the scroll pass")?;
     let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {

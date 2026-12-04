@@ -6,9 +6,8 @@
 //! straight back through it, so the preview and the export cover the same
 //! pixels.
 
-use super::side_panel::{
-    panel_body, panel_header, value_slider_control, webcam_scope_button, webcam_section,
-};
+use super::redaction_modes::RedactionMode;
+use super::side_panel::{panel_body, panel_header, webcam_section};
 use super::timeline::Timeline;
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
@@ -17,7 +16,10 @@ use crate::recording::editor::redaction::{
     RedactionNotice, RedactionStyle, ScanTargets,
 };
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, Image, Label, Orientation, PolicyType, ScrolledWindow};
+use gtk4::{
+    Align, Box as GtkBox, Button, Image, Label, Orientation, PolicyType, Scale, ScrolledWindow,
+    ToggleButton,
+};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -45,23 +47,32 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     panel.set_vexpand(true);
 
     let body = panel_body();
-
-    let description = hint(&t("Scans run on this device. Review the video before sharing."));
-    body.append(&description);
-
     let syncing = Rc::new(Cell::new(false));
 
-    let style_section = webcam_section(scale, &t("Style"), true);
+    // One section holds the whole panel, in the Linux editor's order.
+    let section = webcam_section(scale, &t("Redact"), true);
+    let description = hint(&t(
+        "Scans run on this device. Review the video before sharing.",
+    ));
+    section.body.append(&description);
+
+    // Style: the three-way look and its strength.
+    let style_controls = GtkBox::new(Orientation::Vertical, px(6.0));
+    style_controls.add_css_class("recording-editor-redact-style-controls");
+    style_controls.set_hexpand(true);
+    let style_label = Label::new(Some(&t("Style")));
+    style_label.add_css_class("recording-editor-redact-style-label");
+    style_label.set_xalign(0.0);
+    style_label.set_wrap(true);
+    style_label.set_wrap_mode(gtk4::pango::WrapMode::Word);
+    style_controls.append(&style_label);
     let style_row = GtkBox::new(Orientation::Horizontal, 0);
-    style_row.add_css_class("recording-editor-webcam-scope");
+    style_row.add_css_class("recording-editor-zoom-mode");
+    style_row.add_css_class("recording-editor-redact-style-mode");
     style_row.set_homogeneous(true);
-    style_row.set_hexpand(true);
-    let (pixelate, _) = webcam_scope_button(&t("Pixelate"));
-    let (blur, _) = webcam_scope_button(&t("Blur"));
-    let (solid, _) = webcam_scope_button(&t("Solid"));
-    for button in [&pixelate, &blur, &solid] {
-        button.set_hexpand(true);
-    }
+    let pixelate = style_toggle(&t("Pixelate"));
+    let blur = style_toggle(&t("Blur"));
+    let solid = style_toggle(&t("Solid"));
     blur.set_group(Some(&pixelate));
     solid.set_group(Some(&pixelate));
     for button in [&pixelate, &blur, &solid] {
@@ -86,56 +97,74 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
             }
         });
     }
-    style_section.body.append(&style_row);
+    style_controls.append(&style_row);
 
-    let look = timeline.redaction_panel_state().look;
-    let strength_slider = value_slider_control(
-        &t("Strength"),
-        0.0,
-        1.0,
-        look.strength,
-        0.05,
-        2,
-        scale,
-        {
-            let timeline = timeline.clone();
-            let syncing = syncing.clone();
-            move |value| {
-                if syncing.get() {
-                    return;
-                }
-                let style = timeline.redaction_panel_state().look.style;
-                timeline.set_redaction_look(RedactionLook {
-                    style,
-                    strength: value.clamp(0.0, 1.0),
-                });
-            }
-        },
+    let strength_row = GtkBox::new(Orientation::Horizontal, px(8.0));
+    strength_row.set_hexpand(true);
+    let strength_label = hint(&t("Strength"));
+    strength_label.set_hexpand(false);
+    let strength = Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.05);
+    strength.add_css_class("recording-editor-redact-strength");
+    strength.set_hexpand(true);
+    strength.set_draw_value(false);
+    strength.set_valign(Align::Center);
+    strength.set_tooltip_text(Some(&t("Redaction strength")));
+    strength.set_value(
+        timeline
+            .redaction_panel_state()
+            .look
+            .strength
+            .clamp(0.0, 1.0),
     );
-    style_section.body.append(&strength_slider.widget());
-    body.append(&style_section.root);
-
-    let draw_row = GtkBox::new(Orientation::Horizontal, 0);
-    draw_row.add_css_class("recording-editor-webcam-scope");
-    draw_row.set_hexpand(true);
-    let (draw_mask, _) = webcam_scope_button(&t("Draw a mask"));
-    draw_mask.set_hexpand(true);
-    draw_row.append(&draw_mask);
-    body.append(&draw_row);
-    draw_mask.connect_toggled({
+    strength.connect_value_changed({
         let timeline = timeline.clone();
         let syncing = syncing.clone();
-        move |button| {
+        move |slider| {
             if syncing.get() {
                 return;
             }
-            timeline.set_redaction_drawing(button.is_active());
+            let style = timeline.redaction_panel_state().look.style;
+            timeline.set_redaction_look(RedactionLook {
+                style,
+                strength: slider.value().clamp(0.0, 1.0),
+            });
         }
     });
+    strength_row.append(&strength_label);
+    strength_row.append(&strength);
+    style_controls.append(&strength_row);
+    section.body.append(&style_controls);
 
-    let draw_hint = hint(&t("Drag over the area you want to cover. Esc cancels."));
-    draw_hint.set_visible(false);
-    body.append(&draw_hint);
+    // The four mode cards: three scans and the hand-drawn mask.
+    let mode_cards = super::redaction_modes::build_mode_cards({
+        let timeline = timeline.clone();
+        Rc::new(move |mode| {
+            let targets = match mode {
+                RedactionMode::Everything => ScanTargets {
+                    faces: true,
+                    text: true,
+                },
+                RedactionMode::Faces => ScanTargets {
+                    faces: true,
+                    text: false,
+                },
+                RedactionMode::PrivateText => ScanTargets {
+                    faces: false,
+                    text: true,
+                },
+                RedactionMode::Draw => {
+                    let state = timeline.redaction_panel_state();
+                    if state.scanning || !state.has_video {
+                        return;
+                    }
+                    timeline.set_redaction_drawing(!state.drawing);
+                    return;
+                }
+            };
+            timeline.request_redaction_scan(targets);
+        })
+    });
+    section.body.append(&mode_cards.widget);
 
     let scan_row = GtkBox::new(Orientation::Horizontal, px(8.0));
     scan_row.set_hexpand(true);
@@ -147,12 +176,14 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     cancel_scan.set_valign(Align::Center);
     scan_row.append(&scan_status);
     scan_row.append(&cancel_scan);
-    body.append(&scan_row);
+    section.body.append(&scan_row);
     cancel_scan.connect_clicked({
         let timeline = timeline.clone();
         move |_| timeline.cancel_redaction_scan()
     });
 
+    // The notice carries the scan's outcome, or the draw tool's instruction
+    // while it is armed.
     let notice_row = GtkBox::new(Orientation::Horizontal, px(8.0));
     notice_row.set_hexpand(true);
     notice_row.set_visible(false);
@@ -164,7 +195,7 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     scan_again.set_visible(false);
     notice_row.append(&notice);
     notice_row.append(&scan_again);
-    body.append(&notice_row);
+    section.body.append(&notice_row);
     scan_again.connect_clicked({
         let timeline = timeline.clone();
         move |_| {
@@ -178,7 +209,7 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     let undo = caption_button(&t("Undo mask change"));
     undo.add_css_class("recording-editor-zoom-reset");
     undo.set_halign(Align::Start);
-    body.append(&undo);
+    section.body.append(&undo);
     undo.connect_clicked({
         let timeline = timeline.clone();
         move |_| {
@@ -186,18 +217,22 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
         }
     });
 
+    let empty = hint(&t("No masks yet. Scan for private content or draw a mask."));
+    empty.set_visible(false);
+    section.body.append(&empty);
+
+    // Kind filter: a compact segmented control. All is always present; a kind
+    // only appears while it has masks.
     let kind_filter = GtkBox::new(Orientation::Horizontal, 0);
-    kind_filter.add_css_class("recording-editor-webcam-scope");
+    kind_filter.add_css_class("recording-editor-zoom-mode");
+    kind_filter.add_css_class("recording-editor-redact-style-mode");
     kind_filter.set_homogeneous(true);
     kind_filter.set_hexpand(true);
     kind_filter.set_visible(false);
-    let (all_filter, _) = webcam_scope_button(&t("All"));
-    let (face_filter, _) = webcam_scope_button(&t("Faces"));
-    let (text_filter, _) = webcam_scope_button(&t("Text"));
-    let (drawn_filter, _) = webcam_scope_button(&t("Drawn"));
-    for button in [&all_filter, &face_filter, &text_filter, &drawn_filter] {
-        button.set_hexpand(true);
-    }
+    let all_filter = style_toggle(&t("All"));
+    let face_filter = style_toggle(&t("Faces"));
+    let text_filter = style_toggle(&t("Text"));
+    let drawn_filter = style_toggle(&t("Drawn"));
     face_filter.set_group(Some(&all_filter));
     text_filter.set_group(Some(&all_filter));
     drawn_filter.set_group(Some(&all_filter));
@@ -222,8 +257,10 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
             }
         });
     }
-    body.append(&kind_filter);
+    section.body.append(&kind_filter);
 
+    // The group header: the range on one line with the way back to every
+    // mask, and the group's counts on the next so neither is ellipsized.
     let group_header = GtkBox::new(Orientation::Vertical, px(2.0));
     group_header.set_hexpand(true);
     group_header.set_visible(false);
@@ -239,7 +276,7 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     group_header.append(&group_top);
     let group_phrase = hint("");
     group_header.append(&group_phrase);
-    body.append(&group_header);
+    section.body.append(&group_header);
     show_all.connect_clicked({
         let timeline = timeline.clone();
         move |_| timeline.clear_redaction_group()
@@ -247,11 +284,7 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
 
     let rows = GtkBox::new(Orientation::Vertical, px(4.0));
     rows.set_hexpand(true);
-    body.append(&rows);
-
-    let empty = hint(&t("No masks yet. Scan for private content or draw a mask."));
-    empty.set_visible(false);
-    body.append(&empty);
+    section.body.append(&rows);
 
     let range_row = GtkBox::new(Orientation::Horizontal, px(8.0));
     range_row.set_hexpand(true);
@@ -263,7 +296,7 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     end_at.add_css_class("recording-editor-zoom-mode-btn");
     range_row.append(&start_at);
     range_row.append(&end_at);
-    body.append(&range_row);
+    section.body.append(&range_row);
     start_at.connect_clicked({
         let timeline = timeline.clone();
         move |_| {
@@ -276,6 +309,7 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
             timeline.adjust_redaction_boundary(false);
         }
     });
+    body.append(&section.root);
 
     let scroll = ScrolledWindow::new();
     scroll.add_css_class("recording-editor-zoom-scroll");
@@ -310,9 +344,10 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
         let pixelate = pixelate.clone();
         let blur = blur.clone();
         let solid = solid.clone();
-        let strength_slider = strength_slider.clone();
-        let draw_mask = draw_mask.clone();
-        let draw_hint = draw_hint.clone();
+        let strength = strength.clone();
+        let set_mode_active = mode_cards.set_active.clone();
+        let set_mode_busy = mode_cards.set_busy.clone();
+        let set_modes_sensitive = mode_cards.set_sensitive.clone();
         let scan_row = scan_row.clone();
         let scan_status = scan_status.clone();
         let notice_row = notice_row.clone();
@@ -367,15 +402,29 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
                     button.set_active(active);
                 }
             }
-            let strength = state.look.strength.clamp(0.0, 1.0);
-            if (last_strength.get() - strength).abs() > 1e-6 {
-                strength_slider.set_value(strength);
-                last_strength.set(strength);
+            let value = state.look.strength.clamp(0.0, 1.0);
+            if (last_strength.get() - value).abs() > 1e-6 {
+                strength.set_value(value);
+                last_strength.set(value);
             }
-            if draw_mask.is_active() != state.drawing {
-                draw_mask.set_active(state.drawing);
-            }
-            draw_hint.set_visible(state.drawing);
+
+            // The card a running scan was started from shows the busy line;
+            // the draw card is ringed while the draw tool is armed.
+            let busy = state
+                .scan_requested
+                .map(|targets| match (targets.faces, targets.text) {
+                    (true, true) => RedactionMode::Everything,
+                    (true, false) => RedactionMode::Faces,
+                    _ => RedactionMode::PrivateText,
+                })
+                .filter(|_| state.scanning);
+            set_mode_busy(busy);
+            set_mode_active(if state.drawing {
+                Some(RedactionMode::Draw)
+            } else {
+                busy
+            });
+            set_modes_sensitive(state.has_video && !state.scanning);
 
             scan_row.set_visible(state.scanning);
             let status = scan_status_text(state.scan_targets);
@@ -384,10 +433,15 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
             }
 
             // The scan row above carries the live status and the cancel action,
-            // so the notice is left to the outcome; a drawn mask takes the row
-            // over with its own instruction.
-            let shown = if state.scanning || state.drawing {
+            // so the notice is left to the outcome; an armed draw tool takes
+            // the row over with its own instruction.
+            let shown = if state.scanning {
                 None
+            } else if state.drawing {
+                Some((
+                    t("Drag over the area you want to cover. Esc cancels."),
+                    None,
+                ))
             } else {
                 state.notice.as_ref().map(notice_text)
             };
@@ -424,6 +478,24 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
             face_filter.set_visible(counts[0] > 0);
             text_filter.set_visible(counts[1] > 0);
             drawn_filter.set_visible(counts[2] > 0);
+            // Counts go in the labels only when the row has room for them.
+            let all_label = t("All");
+            let face_label = t("Faces");
+            let text_label = t("Text");
+            let drawn_label = t("Drawn");
+            let counted = kind_filter_counts_fit(
+                &kind_filter,
+                &[
+                    (all_label.as_str(), 0, false),
+                    (face_label.as_str(), counts[0], true),
+                    (text_label.as_str(), counts[1], true),
+                    (drawn_label.as_str(), counts[2], true),
+                ],
+            );
+            set_kind_filter_label(&all_filter, &all_label, 0, false);
+            set_kind_filter_label(&face_filter, &face_label, counts[0], counted);
+            set_kind_filter_label(&text_filter, &text_label, counts[1], counted);
+            set_kind_filter_label(&drawn_filter, &drawn_label, counts[2], counted);
             for (button, filter) in [
                 (&all_filter, RedactionKindFilter::All),
                 (&face_filter, RedactionKindFilter::Face),
@@ -588,6 +660,73 @@ fn scan_status_text(targets: Option<ScanTargets>) -> String {
     }
 }
 
+/// A mode button's total horizontal padding in the shared CSS.
+const MODE_BUTTON_PADDING: f64 = 12.0;
+
+/// A segmented-control toggle whose caption ellipsizes instead of setting a
+/// minimum width; the full wording stays in the tooltip.
+fn style_toggle(text: &str) -> ToggleButton {
+    let button = ToggleButton::new();
+    let label = Label::new(Some(text));
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    label.set_xalign(0.5);
+    button.set_child(Some(&label));
+    button.set_tooltip_text(Some(text));
+    button.add_css_class("recording-editor-zoom-mode-btn");
+    button.set_hexpand(true);
+    button.set_has_frame(false);
+    button
+}
+
+/// Show a kind filter's count only when the segmented row can hold the wider
+/// labels; otherwise fall back to the bare kind name.
+fn kind_filter_counts_fit(filter: &GtkBox, segments: &[(&str, usize, bool)]) -> bool {
+    let available = f64::from(filter.allocated_width()) - 6.0;
+    if available <= 0.0 {
+        return false;
+    }
+    // The segments share the row equally, so the widest one decides.
+    let mut widest = 0.0f64;
+    let mut shown = 0usize;
+    for (label, count, can_count) in segments {
+        if *can_count && *count == 0 {
+            continue;
+        }
+        let text = if *can_count {
+            format!("{label} {count}")
+        } else {
+            (*label).to_string()
+        };
+        widest = widest.max(pango_text_width(filter, &text) + MODE_BUTTON_PADDING);
+        shown += 1;
+    }
+    widest * shown as f64 <= available
+}
+
+fn set_kind_filter_label(button: &ToggleButton, label: &str, count: usize, show_count: bool) {
+    let text = if show_count && count > 0 {
+        format!("{label} {count}")
+    } else {
+        label.to_string()
+    };
+    // Update the child label rather than `set_label`, which would replace it
+    // and drop the ellipsis.
+    let Some(Ok(caption)) = button.child().map(|child| child.downcast::<Label>()) else {
+        return;
+    };
+    if caption.text() != text.as_str() {
+        caption.set_text(&text);
+        button.set_tooltip_text(Some(&text));
+    }
+}
+
+/// Width of `text` in the panel's segmented type, measured through `widget`.
+fn pango_text_width(widget: &impl IsA<gtk4::Widget>, text: &str) -> f64 {
+    let layout = widget.create_pango_layout(Some(text));
+    let (_, logical) = layout.extents();
+    f64::from(logical.width()) / f64::from(gtk4::pango::SCALE)
+}
+
 /// A scan outcome as the notice row words it, with the detail its tooltip
 /// keeps.
 fn notice_text(notice: &RedactionNotice) -> (String, Option<String>) {
@@ -671,10 +810,8 @@ mod tests {
 
     /// A one-second recording, so the panel has a document to read masks from.
     fn sample_video() -> Option<PathBuf> {
-        let directory = std::env::temp_dir().join(format!(
-            "apexshot-redact-panel-test-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("apexshot-redact-panel-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).ok()?;
         let source = directory.join("clip.mp4");
@@ -804,8 +941,17 @@ mod tests {
     #[test]
     fn the_manual_interval_test_keeps_one_frame() {
         let frame = 1.0 / 30.0;
-        assert!(manual_interval_valid(0.0, frame, 30.0, 10.0), "one frame is a mask");
-        assert!(!manual_interval_valid(1.0, 1.0, 30.0, 10.0), "zero length is no mask");
-        assert!(!manual_interval_valid(-frame, 1.0, 30.0, 10.0), "a negative start is no mask");
+        assert!(
+            manual_interval_valid(0.0, frame, 30.0, 10.0),
+            "one frame is a mask"
+        );
+        assert!(
+            !manual_interval_valid(1.0, 1.0, 30.0, 10.0),
+            "zero length is no mask"
+        );
+        assert!(
+            !manual_interval_valid(-frame, 1.0, 30.0, 10.0),
+            "a negative start is no mask"
+        );
     }
 }
