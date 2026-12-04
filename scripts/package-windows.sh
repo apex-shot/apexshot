@@ -192,7 +192,7 @@ if [[ $build_rust == 1 ]]; then
     # that cannot verify a licence.
     # shellcheck source=/dev/null
     source "$repo_root/scripts/studio-build-env.sh"
-    ( cd windows-ui && cargo build --release --bins -j "$jobs" ) ||
+    ( cd windows-ui && CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --bins -j "$jobs" ) ||
         die "cargo could not build the release binaries"
 fi
 
