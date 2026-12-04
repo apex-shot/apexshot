@@ -1,4 +1,4 @@
-//! The first-run "Try a styled look" chip in the image editor header.
+//! The first-run "Try a styled look" chip over the image editor canvas.
 //!
 //! The chip walks a short curated list of starting points for an unstyled
 //! still: a wallpaper, the Frame panel's matching preset, a card shadow, and
@@ -253,7 +253,7 @@ pub(super) struct LookChip {
     pub(super) root: GtkBox,
 }
 
-/// Build the header chip, or `None` when this window should not show it.
+/// Build the look chip, or `None` when this window should not show it.
 ///
 /// The look is already on the canvas by the time the chip appears: it asks the
 /// user to keep or remove what they can see, instead of offering a button that
@@ -277,7 +277,6 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
     chip.set_halign(Align::Center);
     chip.set_valign(Align::Start);
     chip.set_margin_top(px(8.0, scale));
-    chip.set_margin_start(px(8.0, scale));
     // The document loads asynchronously; stay hidden until one is present, so
     // the chip never flashes over an empty canvas or a styled saved session.
     chip.set_visible(false);
@@ -289,6 +288,7 @@ pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
     keep.set_visible(false);
 
     let remove = chip_action(&t("Remove"));
+    remove.add_css_class("image-editor-look-chip-remove");
     remove.set_visible(false);
 
     let action = chip_action(&t("Try a styled look"));

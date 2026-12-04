@@ -139,6 +139,9 @@ pub(super) struct EventContext {
     pub in_motion: Rc<Cell<bool>>,
     pub export_motion: super::motion_host::MotionExport,
     pub studio_mark: super::studio_mark::StudioMark,
+    /// The chip's active removal action, offered beside a blocked static
+    /// output so an automatically applied look can be dropped on the spot.
+    pub look_pending_remove: super::look_chip::PendingLookRemoval,
 }
 
 pub(super) fn wire_editor_events(ctx: EventContext) {
@@ -232,6 +235,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         in_motion,
         export_motion,
         studio_mark,
+        look_pending_remove,
     } = ctx;
 
     let space_pan = SpacePanState::new();
@@ -292,6 +296,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         trial_toast_anchor,
         export_motion,
         studio_mark,
+        look_pending_remove,
     );
 
     // Tool-mode activation (Select/Background/Pen/.../Focus). Distinct toggle

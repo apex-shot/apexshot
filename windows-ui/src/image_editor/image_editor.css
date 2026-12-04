@@ -148,7 +148,7 @@ button.image-editor-tool-button image {
 /* ── First-run styled-look chip ────────────────────────────────────── */
 
 /* Built from the toolbar's own surface, radius, padding and button metrics,
- * so it reads as part of the same header row. */
+ * so it reads as part of the same toolbar surface. */
 .image-editor-look-chip {
     padding: 6px;
     background: #0f0f0f;
@@ -214,6 +214,30 @@ button.image-editor-look-chip-dismiss:hover {
 
 .editor-theme-light button.image-editor-look-chip-action:active {
     background: rgba(17, 24, 39, 0.10);
+}
+
+button.image-editor-look-chip-action.image-editor-look-chip-remove {
+    color: #fca5a5;
+}
+
+button.image-editor-look-chip-action.image-editor-look-chip-remove:hover {
+    color: #fca5a5;
+}
+
+button.image-editor-look-chip-action.image-editor-look-chip-remove:active {
+    color: #fca5a5;
+}
+
+.editor-theme-light button.image-editor-look-chip-action.image-editor-look-chip-remove {
+    color: #b91c1c;
+}
+
+.editor-theme-light button.image-editor-look-chip-action.image-editor-look-chip-remove:hover {
+    color: #b91c1c;
+}
+
+.editor-theme-light button.image-editor-look-chip-action.image-editor-look-chip-remove:active {
+    color: #b91c1c;
 }
 
 .editor-theme-light button.image-editor-look-chip-dismiss {

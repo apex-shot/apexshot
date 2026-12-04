@@ -90,7 +90,6 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             inspector.show_tool(tool);
         })
     }));
-    canvas.root.add_overlay(&sub_bars.root);
     canvas.root.add_overlay(&toolbar.history);
 
     // A window opened on an image counts as one editor open and starts with
@@ -101,6 +100,19 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     let look_chip = initial
         .filter(|path| path.is_file())
         .and_then(|_| super::look_chip::build(scale, &canvas.host));
+
+    // The docked bars and the look chip ride just under the tool bar in one
+    // column over the canvas, so an expanded options bar pushes the chip down
+    // instead of covering it.
+    let dock_column = GtkBox::new(gtk4::Orientation::Vertical, 0);
+    dock_column.set_halign(Align::Center);
+    dock_column.set_valign(Align::Start);
+    dock_column.set_margin_top(px(TOP_CHROME_HEIGHT, scale));
+    dock_column.append(&sub_bars.root);
+    if let Some(chip) = &look_chip {
+        dock_column.append(&chip.root);
+    }
+    canvas.root.add_overlay(&dock_column);
 
     // Upload keeps its own busy state so a document change mid-request cannot
     // re-enable the button.
@@ -511,11 +523,6 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     top_right.set_hexpand(true);
     top_chrome.append(&top_left);
     top_chrome.append(&toolbar_stack);
-    if let Some(chip) = &look_chip {
-        // The chip shares the header row with the tool bar and sits right
-        // after it, with the same top edge, so the two read as one row.
-        top_chrome.append(&chip.root);
-    }
     top_chrome.append(&top_right);
     windowing::install_window_drag(&top_chrome, &window);
 
@@ -527,13 +534,20 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     pages_overlay.add_overlay(&top_chrome);
 
     // The Studio trial card hangs just below the floating tool bar, and below
-    // the docked tool bar when one is up, centred on the bar. The toolbar and
-    // the sub-bars live in different overlays, so the anchor translates the
-    // toolbar into canvas coordinates.
+    // whichever docked controls are showing, centred on the bar. The toolbar
+    // and the docked controls live in different overlays, so the anchor
+    // translates the controls into canvas coordinates.
     {
         let overlay = canvas.root.clone();
         let toolbar_stack = toolbar_stack.clone();
-        let sub_bars_root = sub_bars.root.clone();
+        let docked_controls =
+            std::iter::once(sub_bars.root.clone().upcast::<gtk4::Widget>().downgrade())
+                .chain(
+                    look_chip
+                        .as_ref()
+                        .map(|chip| chip.root.clone().upcast::<gtk4::Widget>().downgrade()),
+                )
+                .collect::<Vec<_>>();
         let toast_anchor: Rc<dyn Fn() -> Option<(f64, f64)>> = Rc::new(move || {
             // The stack swaps toolbars with the mode; anchor to the visible one.
             let toolbar = toolbar_stack
@@ -546,13 +560,20 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             }
             let center_x = f64::from(origin.x()) + toolbar_width / 2.0;
             let mut top_y = f64::from(origin.y()) + f64::from(toolbar.height());
-            // The sub-bars dock at the chrome strip's bottom; a bar that
-            // drifted onto the canvas must not push the card down.
-            if sub_bars_root.is_visible() && sub_bars_root.is_mapped() {
-                let bar_top = f64::from(sub_bars_root.margin_top());
-                let bar_height = f64::from(sub_bars_root.height());
-                if bar_height > 1.0 && bar_top <= f64::from(px(TOP_CHROME_HEIGHT, scale)) + 4.0 {
-                    top_y = top_y.max(bar_top + bar_height);
+            let corner = gtk4::graphene::Point::new(0.0, 0.0);
+            // Clear the option bars or the look chip, whichever are docked
+            // below the chrome strip.
+            for controls in docked_controls
+                .iter()
+                .filter_map(|controls| controls.upgrade())
+                .filter(|controls| controls.is_mapped())
+            {
+                let height = f64::from(controls.height());
+                if height <= 0.0 {
+                    continue;
+                }
+                if let Some(at) = controls.compute_point(&overlay, &corner) {
+                    top_y = top_y.max(f64::from(at.y()) + height);
                 }
             }
             Some((center_x, top_y + f64::from(px(8.0, scale))))

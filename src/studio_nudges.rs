@@ -25,6 +25,18 @@ const CLOUD_NUDGE_MAX_DISMISSALS: u64 = 3;
 const CLOUD_NUDGE_MAX_SHOWS: u64 = 3;
 /// First lifetime screenshot count that can see the nudge.
 const CLOUD_NUDGE_MIN_SCREENSHOTS: u64 = 5;
+/// Opens that may still start with an applied look.
+const LOOK_AUTO_OFFERS: u64 = 5;
+
+/// What the user did with a styled look that the editor offered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LookDecision {
+    #[default]
+    Undecided,
+    Kept,
+    Removed,
+}
 
 /// Counters used by the local Studio nudges.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,6 +52,10 @@ struct NudgeState {
     name_hint_shown: bool,
     /// A rename happened and the hint still has to appear on a card.
     name_hint_pending: bool,
+    /// Opens that started with a look already applied.
+    look_auto_offers: u64,
+    /// The whole memory of the look nudge.
+    look_decision: LookDecision,
 }
 
 /// Read-only snapshot of the Cloud nudge counters, for `cloud_nudge_due`.
@@ -96,6 +112,28 @@ pub fn bump_editor_open() -> u64 {
         return 0;
     };
     bump_at_path(&path, Counter::EditorOpens)
+}
+
+/// Whether a look may still be applied automatically, and what the user did
+/// with the last one. A missing or unreadable file reads as a fresh install.
+pub(crate) fn look_offer_state() -> (LookDecision, bool) {
+    let state = nudges_path()
+        .map(|path| load_state(&path))
+        .unwrap_or_default();
+    look_offer(&state)
+}
+
+/// Record one open that started with the look already applied.
+pub(crate) fn record_look_auto_offer() {
+    update_state(|state| {
+        state.look_auto_offers = state.look_auto_offers.saturating_add(1);
+    });
+}
+
+/// Persist what the user did with an offered look. A look kept in another
+/// window is never overwritten by a removal from a stale one.
+pub(crate) fn record_look_decision(decision: LookDecision) {
+    update_state(|state| apply_look_decision(state, decision));
 }
 
 /// Whether the lifetime screenshot count is one of the quiet hint slots.
@@ -275,6 +313,20 @@ fn update_state(update: impl FnOnce(&mut NudgeState)) {
     let mut state = load_state(&path);
     update(&mut state);
     let _ = save_state(&path, &state);
+}
+
+fn look_offer(state: &NudgeState) -> (LookDecision, bool) {
+    (
+        state.look_decision,
+        state.look_decision == LookDecision::Undecided && state.look_auto_offers < LOOK_AUTO_OFFERS,
+    )
+}
+
+fn apply_look_decision(state: &mut NudgeState, decision: LookDecision) {
+    if decision == LookDecision::Removed && state.look_decision == LookDecision::Kept {
+        return;
+    }
+    state.look_decision = decision;
 }
 
 fn lock_state() -> std::sync::MutexGuard<'static, ()> {
@@ -589,5 +641,71 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn look_offer_stops_after_five_applied_opens() {
+        let mut state = NudgeState::default();
+        for offers in 0..LOOK_AUTO_OFFERS {
+            state.look_auto_offers = offers;
+            assert_eq!(
+                look_offer(&state),
+                (LookDecision::Undecided, true),
+                "offers {offers}"
+            );
+        }
+        state.look_auto_offers = LOOK_AUTO_OFFERS;
+        assert_eq!(look_offer(&state), (LookDecision::Undecided, false));
+        state.look_auto_offers = u64::MAX;
+        assert_eq!(look_offer(&state), (LookDecision::Undecided, false));
+    }
+
+    #[test]
+    fn a_decision_stops_the_automatic_offer() {
+        let mut state = NudgeState::default();
+        apply_look_decision(&mut state, LookDecision::Removed);
+        assert_eq!(look_offer(&state), (LookDecision::Removed, false));
+
+        apply_look_decision(&mut state, LookDecision::Kept);
+        assert_eq!(look_offer(&state), (LookDecision::Kept, false));
+    }
+
+    #[test]
+    fn a_kept_look_is_never_overwritten_by_a_removal() {
+        let mut state = NudgeState {
+            look_decision: LookDecision::Kept,
+            look_auto_offers: LOOK_AUTO_OFFERS,
+            ..NudgeState::default()
+        };
+        apply_look_decision(&mut state, LookDecision::Removed);
+        assert_eq!(state.look_decision, LookDecision::Kept);
+
+        let mut fresh = NudgeState::default();
+        apply_look_decision(&mut fresh, LookDecision::Removed);
+        apply_look_decision(&mut fresh, LookDecision::Removed);
+        assert_eq!(fresh.look_decision, LookDecision::Removed);
+    }
+
+    #[test]
+    fn state_without_look_keys_reads_as_unoffered() {
+        let state: NudgeState = serde_json::from_slice(br#"{"screenshots":3,"copies":1}"#).unwrap();
+        assert_eq!(state.look_auto_offers, 0);
+        assert_eq!(state.look_decision, LookDecision::Undecided);
+        assert_eq!(look_offer(&state), (LookDecision::Undecided, true));
+    }
+
+    #[test]
+    fn look_decisions_round_trip_as_snake_case() {
+        for (decision, name) in [
+            (LookDecision::Undecided, "\"undecided\""),
+            (LookDecision::Kept, "\"kept\""),
+            (LookDecision::Removed, "\"removed\""),
+        ] {
+            assert_eq!(serde_json::to_string(&decision).unwrap(), name);
+            assert_eq!(
+                serde_json::from_str::<LookDecision>(name).unwrap(),
+                decision
+            );
+        }
     }
 }

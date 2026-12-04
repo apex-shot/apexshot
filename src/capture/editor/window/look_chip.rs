@@ -1,4 +1,4 @@
-//! The first-run "Try a styled look" chip in the image editor header.
+//! The first-run "Try a styled look" chip over the image editor canvas.
 //!
 //! The chip walks a short curated list of starting points for an unstyled
 //! still: a wallpaper, the Frame panel's matching preset, a card shadow, and
@@ -10,7 +10,7 @@
 //! Those two halves live in different histories, so the chip never relies on a
 //! blind Undo to remove its look: it saves the values it is about to touch
 //! (appearance fill, frame, radius, shadow and the stored pose) and writes them
-//! back itself. That keeps "Next look" and "Undo look" atomic — cycling never
+//! back itself. That keeps "Next look" and "Remove" atomic — cycling never
 //! stacks two looks and removing one never leaves a tilted card on the previous
 //! wallpaper.
 //!
@@ -20,9 +20,10 @@
 //! panel's wallpaper tiles work: no click here decodes a multi-megapixel
 //! wallpaper on the GTK main thread.
 //!
-//! It is a local nudge only: the persisted open counter lives in
-//! [`crate::studio_nudges`], and the chip disappears once Studio is unlocked
-//! or the document already carries a Studio style.
+//! It is a local nudge only: the persisted auto-offer cap and the user's
+//! decision live in [`crate::studio_nudges`], and the chip disappears once
+//! Studio is unlocked, a look was kept, or the document already carries a
+//! Studio style.
 
 use gtk4::{prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation};
 use std::cell::{Cell, RefCell};
@@ -38,13 +39,12 @@ use crate::recording::editor::model::{
     MotionAppearance, MotionBackgroundFillType, MotionSceneShadow, MotionSceneShadowPreset,
     DEFAULT_MOTION_END_PERSPECTIVE,
 };
+use crate::studio_nudges::LookDecision;
 
 use super::background_panel;
 use super::icon_names;
 use super::motion_mode::{appearance, MotionSession};
 
-/// Image-editor opens that offer the chip.
-const NUDGE_OPENS: u64 = 3;
 /// Smallest fill band a look keeps, so its wallpaper is actually visible.
 const LOOK_PADDING: f64 = 48.0;
 /// Card short edge used to derive shadow fields before the source is readable.
@@ -220,22 +220,37 @@ impl LookSnapshot {
     }
 }
 
-/// Build the header chip, or `None` when this window should not show it.
+/// The chip's active "remove the look" action, if one is applied. Shared with
+/// the output path so the Studio card can offer the same removal.
+pub(super) type PendingLookRemoval = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+pub(super) struct LookChip {
+    pub(super) root: GtkBox,
+    pub(super) pending_remove: PendingLookRemoval,
+    /// The still presentation the preview replaced, for the crash autosave.
+    pub(super) preview_save_fields: Rc<RefCell<Option<super::PreviewSaveFields>>>,
+    /// Put the document back without hiding the chip or recording a decision.
+    pub(super) discard_preview: Rc<dyn Fn()>,
+}
+
+/// Build the canvas chip, or `None` when this window should not show it.
 ///
-/// `on_look_changed` runs after the chip applies, cycles or removes a look. The
-/// window uses it to rebuild the docked Background inspector from the shared
-/// runtime, hand the Background tool back the canvas, and re-seat the Transform
-/// sliders — the same end state a panel interaction leaves behind.
+/// `auto_eligible` is false when the still already has a saved annotation
+/// sidecar, so a document the user has worked on is never restyled on open.
+/// The look is applied on an idle turn, never synchronously during window
+/// assembly.
+///
+/// `on_look_changed` runs after the chip applies or removes a look. The window
+/// uses it to rebuild the docked Background inspector from the shared runtime
+/// and re-seat the Transform sliders, the same end state a panel interaction
+/// leaves behind.
 pub(super) fn build_look_chip(
     session: &MotionSession,
     state: &Arc<Mutex<EditorState>>,
     preview: &DrawingArea,
-    editor_open_count: u64,
+    auto_eligible: bool,
     on_look_changed: Rc<dyn Fn()>,
-) -> Option<GtkBox> {
-    if editor_open_count > NUDGE_OPENS {
-        return None;
-    }
+) -> Option<LookChip> {
     if crate::studio_entitlement::studio_unlocked() {
         return None;
     }
@@ -246,11 +261,16 @@ pub(super) fn build_look_chip(
     if already_styled {
         return None;
     }
+    let (decision, offer_due) = crate::studio_nudges::look_offer_state();
+    if decision == LookDecision::Kept {
+        return None;
+    }
+    let auto_offer = auto_eligible && offer_due;
 
     let chip = GtkBox::new(Orientation::Horizontal, 2);
     chip.add_css_class("editor-look-chip");
     chip.set_halign(Align::Center);
-    chip.set_valign(Align::Center);
+    chip.set_valign(Align::Start);
 
     let next = Button::new();
     next.set_has_frame(false);
@@ -268,6 +288,19 @@ pub(super) fn build_look_chip(
         next.set_child(Some(&row));
     }
 
+    let keep = Button::with_label(&t("Keep"));
+    keep.set_has_frame(false);
+    keep.set_focusable(false);
+    keep.add_css_class("editor-look-chip-action");
+    keep.set_visible(false);
+
+    let remove = Button::with_label(&t("Remove"));
+    remove.set_has_frame(false);
+    remove.set_focusable(false);
+    remove.add_css_class("editor-look-chip-action");
+    remove.add_css_class("editor-look-chip-remove");
+    remove.set_visible(false);
+
     let action = Button::with_label(&t("Try a styled look"));
     action.set_has_frame(false);
     action.set_focusable(false);
@@ -284,14 +317,18 @@ pub(super) fn build_look_chip(
     dismiss.set_child(Some(&dismiss_icon));
 
     chip.append(&next);
+    chip.append(&keep);
+    chip.append(&remove);
     chip.append(&action);
     chip.append(&dismiss);
 
-    dismiss.connect_clicked({
+    let hidden = Rc::new(Cell::new(false));
+    let hide_chip: Rc<dyn Fn()> = Rc::new({
         let chip = chip.downgrade();
-        move |_| {
+        let hidden = hidden.clone();
+        move || {
+            hidden.set(true);
             if let Some(chip) = chip.upgrade() {
-                // The look, if one is applied, stays: only the suggestion goes.
                 chip.set_visible(false);
             }
         }
@@ -299,79 +336,244 @@ pub(super) fn build_look_chip(
 
     let look_index: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
     let snapshot: Rc<RefCell<Option<LookSnapshot>>> = Rc::new(RefCell::new(None));
+    let pending_remove: PendingLookRemoval = Rc::new(RefCell::new(None));
+    let preview_save_fields: Rc<RefCell<Option<super::PreviewSaveFields>>> =
+        Rc::new(RefCell::new(None));
 
     let show_state: Rc<dyn Fn(Option<usize>)> = {
-        let action = action.clone();
-        let next = next.clone();
-        Rc::new(move |index| match index {
-            Some(index) => {
-                action.set_label(&t("Undo look"));
-                action.set_tooltip_text(Some(&t("Undo look")));
-                let upcoming = &LOOKS[next_look_index(index)];
-                let name = t(upcoming.name_key);
-                next.set_visible(true);
-                next.set_tooltip_text(Some(&tfmt("Next look: {name}", &[("name", name.as_str())])));
-            }
-            None => {
-                action.set_label(&t("Try a styled look"));
-                action.set_tooltip_text(Some(&t("Try a styled look")));
-                next.set_visible(false);
+        let next = next.downgrade();
+        let keep = keep.downgrade();
+        let remove = remove.downgrade();
+        let action = action.downgrade();
+        let dismiss = dismiss.downgrade();
+        Rc::new(move |index| {
+            let (Some(next), Some(keep), Some(remove), Some(action), Some(dismiss)) = (
+                next.upgrade(),
+                keep.upgrade(),
+                remove.upgrade(),
+                action.upgrade(),
+                dismiss.upgrade(),
+            ) else {
+                return;
+            };
+            match index {
+                Some(index) => {
+                    let upcoming = &LOOKS[next_look_index(index)];
+                    let name = t(upcoming.name_key);
+                    next.set_visible(true);
+                    next.set_tooltip_text(Some(&tfmt(
+                        "Next look: {name}",
+                        &[("name", name.as_str())],
+                    )));
+                    keep.set_visible(true);
+                    remove.set_visible(true);
+                    action.set_visible(false);
+                    dismiss.set_visible(false);
+                }
+                None => {
+                    next.set_visible(false);
+                    keep.set_visible(false);
+                    remove.set_visible(false);
+                    action.set_visible(true);
+                    dismiss.set_visible(true);
+                }
             }
         })
     };
 
-    next.connect_clicked({
+    // Put the applied look back and forget it, without refresh or persistence
+    // side effects. The caller decides how visible that change should be.
+    let clear_active: Rc<dyn Fn()> = {
         let session = (*session).clone();
         let state = state.clone();
         let preview = (*preview).clone();
-        let look_index = look_index.clone();
         let snapshot = snapshot.clone();
-        let show_state = show_state.clone();
+        let look_index = look_index.clone();
+        let preview_save_fields = preview_save_fields.clone();
+        // The slot holds the remove action, which holds this closure: keep the
+        // back-reference weak so an applied look cannot keep its own slot alive.
+        let pending_remove = Rc::downgrade(&pending_remove);
+        Rc::new(move || {
+            remove_look(&session, &state, &preview, &snapshot);
+            if let Some(pending_remove) = pending_remove.upgrade() {
+                *pending_remove.borrow_mut() = None;
+            }
+            *preview_save_fields.borrow_mut() = None;
+            look_index.set(None);
+        })
+    };
+
+    // Closing the window (or replacing the session) drops the preview without
+    // turning it into a decision the user never made.
+    let discard_preview: Rc<dyn Fn()> = {
+        let clear_active = clear_active.clone();
+        let session = (*session).clone();
+        let state = state.clone();
+        let look_index = look_index.clone();
+        Rc::new(move || {
+            if look_index.get().is_none() {
+                return;
+            }
+            clear_active();
+            mirror_runtime_to_static(&session, &state);
+        })
+    };
+
+    let remove_look_action: Rc<dyn Fn()> = {
+        let clear_active = clear_active.clone();
+        let session = (*session).clone();
+        let state = state.clone();
         let on_look_changed = on_look_changed.clone();
+        let hide_chip = hide_chip.clone();
+        Rc::new(move || {
+            clear_active();
+            crate::studio_nudges::record_look_decision(LookDecision::Removed);
+            mirror_runtime_to_static(&session, &state);
+            on_look_changed();
+            hide_chip();
+        })
+    };
+
+    let keep_look: Rc<dyn Fn()> = {
+        let snapshot = snapshot.clone();
+        let look_index = look_index.clone();
+        let pending_remove = pending_remove.clone();
+        let preview_save_fields = preview_save_fields.clone();
+        let show_state = show_state.clone();
+        let hide_chip = hide_chip.clone();
+        Rc::new(move || {
+            // Drop the snapshot without writing it back, save the current
+            // presentation in future autosaves, and remember the choice.
+            *snapshot.borrow_mut() = None;
+            *pending_remove.borrow_mut() = None;
+            *preview_save_fields.borrow_mut() = None;
+            look_index.set(None);
+            show_state(None);
+            crate::studio_nudges::record_look_decision(LookDecision::Kept);
+            hide_chip();
+        })
+    };
+
+    // Apply `index` as the preview look. Looks replace each other instead of
+    // stacking, so the previous one is put back first.
+    let apply: Rc<dyn Fn(usize) -> bool> = {
+        let session = (*session).clone();
+        let state = state.clone();
+        let preview = (*preview).clone();
+        let snapshot = snapshot.clone();
+        let look_index = look_index.clone();
+        let show_state = show_state.clone();
+        let pending_remove = pending_remove.clone();
+        let preview_save_fields = preview_save_fields.clone();
+        let clear_active = clear_active.clone();
+        let remove_look_action = remove_look_action.clone();
+        let on_look_changed = on_look_changed.clone();
+        Rc::new(move |index| {
+            clear_active();
+            // Normalize the static state from the runtime before projecting it:
+            // when cycling, this is the restored pre-look presentation.
+            mirror_runtime_to_static(&session, &state);
+            let preview_fields = state
+                .lock()
+                .ok()
+                .map(|state| super::PreviewSaveFields::capture(&state));
+            let started = start_look(&session, &state, &preview, &snapshot, index);
+            if started {
+                *preview_save_fields.borrow_mut() = preview_fields;
+                // Mark the preview pending before its controls appear: the
+                // autosave projection and output escape both read these slots.
+                *pending_remove.borrow_mut() = Some(remove_look_action.clone());
+                look_index.set(Some(index));
+                show_state(Some(index));
+            } else {
+                show_state(None);
+            }
+            mirror_runtime_to_static(&session, &state);
+            on_look_changed();
+            started
+        })
+    };
+
+    dismiss.connect_clicked({
+        let hide_chip = hide_chip.clone();
+        move |_| hide_chip()
+    });
+    keep.connect_clicked({
+        let keep_look = keep_look.clone();
+        move |_| keep_look()
+    });
+    remove.connect_clicked({
+        let remove_look_action = remove_look_action.clone();
+        move |_| remove_look_action()
+    });
+    next.connect_clicked({
+        let apply = apply.clone();
+        let look_index = look_index.clone();
         move |_| {
             let Some(current) = look_index.get() else {
                 return;
             };
-            // Restore before applying the next one: looks replace each other
-            // instead of stacking, and the replacement is still one step.
-            remove_look(&session, &state, &preview, &snapshot);
-            let upcoming = next_look_index(current);
-            if start_look(&session, &state, &preview, &snapshot, upcoming) {
-                look_index.set(Some(upcoming));
-                show_state(Some(upcoming));
-            } else {
-                look_index.set(None);
-                show_state(None);
-            }
-            on_look_changed();
+            apply(next_look_index(current));
         }
     });
-
     action.connect_clicked({
-        let session = (*session).clone();
-        let state = state.clone();
-        let preview = (*preview).clone();
-        let look_index = look_index.clone();
-        let snapshot = snapshot.clone();
-        let show_state = show_state.clone();
-        let on_look_changed = on_look_changed.clone();
+        let apply = apply.clone();
         move |_| {
-            if look_index.get().is_some() {
-                remove_look(&session, &state, &preview, &snapshot);
-                look_index.set(None);
-                show_state(None);
-                on_look_changed();
-                return;
-            }
-            if start_look(&session, &state, &preview, &snapshot, 0) {
-                look_index.set(Some(0));
-                show_state(Some(0));
-                on_look_changed();
-            }
+            apply(0);
         }
     });
 
-    Some(chip)
+    if auto_offer {
+        gtk4::glib::idle_add_local_once({
+            let chip = chip.downgrade();
+            let hidden = hidden.clone();
+            let state = state.clone();
+            let apply = apply.clone();
+            move || {
+                let Some(chip) = chip.upgrade() else {
+                    return;
+                };
+                if hidden.get() || !chip.is_visible() {
+                    return;
+                }
+                let eligible = state
+                    .lock()
+                    .map(|state| !state.needs_studio_preview_mark() && state.actions.is_empty())
+                    .unwrap_or(false);
+                if eligible && apply(0) {
+                    crate::studio_nudges::record_look_auto_offer();
+                }
+            }
+        });
+    }
+
+    Some(LookChip {
+        root: chip,
+        pending_remove,
+        preview_save_fields,
+        discard_preview,
+    })
+}
+
+/// Copy the shared runtime's appearance into the static `EditorState` once,
+/// without waiting for the next drawing tick.
+fn mirror_runtime_to_static(session: &MotionSession, state: &Arc<Mutex<EditorState>>) {
+    let (appearance, frame, scene_shadow) = {
+        let runtime = session.runtime.borrow();
+        (
+            runtime.motion.appearance.clone(),
+            runtime.motion.frame.clone(),
+            runtime.motion.scene_shadow.clone(),
+        )
+    };
+    if let Ok(mut editor) = state.lock() {
+        background_panel::sync_motion_appearance_to_static(
+            &appearance,
+            &frame,
+            &scene_shadow,
+            &mut editor,
+        );
+    }
 }
 
 /// The look "Next look" moves to, wrapping back to the first.

@@ -634,11 +634,9 @@ fn setup_editor_window_full(
     let (img_width, img_height) = image.dimensions();
     // One persisted open per window that actually has an image. The
     // empty-drop-zone shell does not count until a file loads into it.
-    let editor_open_count = if empty_drop_zone {
-        0
-    } else {
-        crate::studio_nudges::bump_editor_open()
-    };
+    if !empty_drop_zone {
+        crate::studio_nudges::bump_editor_open();
+    }
     let state = Arc::new(Mutex::new(EditorState::new(image)));
     {
         let mut st = state.lock().unwrap();
@@ -1940,66 +1938,85 @@ fn setup_editor_window_full(
         &docked_inset,
     );
 
-    // The Studio trial card hangs just below the floating toolbar, and below a
-    // docked tool bar when one is up, centred on the toolbar. Both live in
-    // overlays above the canvas, so the anchor reports the toolbar's centre and
-    // the free band's top in `canvas_overlay` coordinates; the card rides that
-    // same overlay and only ever moves its own margins.
+    // The look chip and the Studio trial card share the band under the
+    // floating toolbar (and under a docked tool bar when one is up), centred
+    // on the toolbar. Both live over the static canvas, so the anchor reports
+    // coordinates in `canvas_overlay` and the chip only ever moves its margin.
+    let look_chip_holder: Rc<RefCell<Option<glib::WeakRef<GtkBox>>>> = Rc::new(RefCell::new(None));
+    let look_dock_anchor: Rc<dyn Fn() -> Option<(f64, f64)>> = {
+        // The chip's own tick callback retains this closure, so the overlay is
+        // weak: chip -> tick -> anchor -> overlay -> chip would be a cycle.
+        let overlay = canvas_overlay.downgrade();
+        let main_toolbar = toolbar.clone();
+        let motion_toolbar = motion_host.parts.shell.static_toolbar.clone();
+        let anchor_dock_refs = floating_bar::DockRefs {
+            scroller: canvas_scroller.clone(),
+            drawing_area: drawing_area.clone(),
+        };
+        // Only the bars that dock in the chrome band belong here: the
+        // obfuscate/focus slider bars follow their rect and must not push the
+        // card or the chip down.
+        let docked_bars = vec![
+            crop_control_bar.clone(),
+            text_bar.root.clone(),
+            number_bar.root.clone(),
+            highlighter_bar.root.clone(),
+            arrow_bar.root.clone(),
+            stroke_bar.root.clone(),
+            obfuscate_bar.method_bar.clone(),
+            focus_bar.label_bar.clone(),
+        ];
+        Rc::new(move || {
+            let overlay = overlay.upgrade()?;
+            // Motion swaps the toolbar, so anchor to whichever page is up.
+            let toolbar = if main_toolbar.is_mapped() {
+                &main_toolbar
+            } else if motion_toolbar.is_mapped() {
+                &motion_toolbar
+            } else {
+                return None;
+            };
+            let origin = toolbar.compute_point(&overlay, &gtk4::graphene::Point::new(0.0, 0.0))?;
+            let toolbar_width = f64::from(toolbar.width());
+            if toolbar_width <= 0.0 {
+                return None;
+            }
+            let center_x = f64::from(origin.x()) + toolbar_width / 2.0;
+            let mut top_y = f64::from(origin.y()) + f64::from(toolbar.height());
+            // `dock_position` is where an actively docked bar sits this
+            // frame; a bar following its element would not match it.
+            let (_, docked_top) = floating_bar::dock_position(&anchor_dock_refs, 1.0);
+            for bar in &docked_bars {
+                if !floating_bar::bar_is_shown(bar) {
+                    continue;
+                }
+                let bar_top = f64::from(bar.margin_top());
+                if (bar_top - docked_top).abs() > 4.0 {
+                    continue;
+                }
+                let bar_bottom = bar_top + f64::from(bar.height());
+                top_y = top_y.max(bar_bottom);
+            }
+            Some((center_x, top_y + floating_bar::DOCK_PAD))
+        })
+    };
     let trial_toast_anchor = Some(crate::studio_trial_toast::Anchor::new(
         canvas_overlay.clone(),
         {
-            let overlay = canvas_overlay.clone();
-            let main_toolbar = toolbar.clone();
-            let motion_toolbar = motion_host.parts.shell.static_toolbar.clone();
-            let anchor_dock_refs = floating_bar::DockRefs {
-                scroller: canvas_scroller.clone(),
-                drawing_area: drawing_area.clone(),
-            };
-            // Only the bars that dock in the chrome band belong here: the
-            // obfuscate/focus slider bars follow their rect and must not push
-            // the card down.
-            let docked_bars = vec![
-                crop_control_bar.clone(),
-                text_bar.root.clone(),
-                number_bar.root.clone(),
-                highlighter_bar.root.clone(),
-                arrow_bar.root.clone(),
-                stroke_bar.root.clone(),
-                obfuscate_bar.method_bar.clone(),
-                focus_bar.label_bar.clone(),
-            ];
+            let anchor = look_dock_anchor.clone();
+            let chip = look_chip_holder.clone();
             Rc::new(move || {
-                // Motion swaps the toolbar, so anchor to whichever page is up.
-                let toolbar = if main_toolbar.is_mapped() {
-                    &main_toolbar
-                } else if motion_toolbar.is_mapped() {
-                    &motion_toolbar
-                } else {
-                    return None;
-                };
-                let origin =
-                    toolbar.compute_point(&overlay, &gtk4::graphene::Point::new(0.0, 0.0))?;
-                let toolbar_width = f64::from(toolbar.width());
-                if toolbar_width <= 0.0 {
-                    return None;
-                }
-                let center_x = f64::from(origin.x()) + toolbar_width / 2.0;
-                let mut top_y = f64::from(origin.y()) + f64::from(toolbar.height());
-                // `dock_position` is where an actively docked bar sits this
-                // frame; a bar following its element would not match it.
-                let (_, docked_top) = floating_bar::dock_position(&anchor_dock_refs, 1.0);
-                for bar in &docked_bars {
-                    if !floating_bar::bar_is_shown(bar) {
-                        continue;
-                    }
-                    let bar_top = f64::from(bar.margin_top());
-                    if (bar_top - docked_top).abs() > 4.0 {
-                        continue;
-                    }
-                    let bar_bottom = bar_top + f64::from(bar.height());
-                    top_y = top_y.max(bar_bottom);
-                }
-                Some((center_x, top_y + floating_bar::DOCK_PAD))
+                let (center_x, top_y) = anchor()?;
+                let chip_bottom = chip
+                    .borrow()
+                    .as_ref()
+                    .and_then(|chip| chip.upgrade())
+                    .filter(|chip| chip.is_mapped())
+                    .map(|chip| f64::from(chip.margin_top()) + f64::from(chip.height()));
+                let top_y = chip_bottom
+                    .map(|bottom| top_y.max(bottom + floating_bar::DOCK_PAD))
+                    .unwrap_or(top_y);
+                Some((center_x, top_y))
             })
         },
     ));
@@ -2679,14 +2696,20 @@ fn setup_editor_window_full(
     });
     // The chip applies a whole look (fill, frame, shadow and pose), so after
     // any of its clicks the docked inspector is rebuilt from the shared
-    // runtime, the Background tool takes the canvas back, and the Transform
-    // sliders are re-seated: the same end state a panel interaction leaves.
+    // runtime and the Transform sliders are re-seated: the same end state a
+    // panel interaction leaves. Only a posed look needs the Background tool.
     let refresh_look_chip: Rc<dyn Fn()> = {
+        let state = state.clone();
         let interact = background_interact_forwarder.clone();
         let sync_static_transform = sync_static_transform.clone();
         Rc::new(move || {
             refresh_background_inspector();
-            interact();
+            let posed = state
+                .lock()
+                .is_ok_and(|state| !state.static_image_transform.is_identity());
+            if posed {
+                interact();
+            }
             sync_static_transform();
         })
     };
@@ -2697,10 +2720,30 @@ fn setup_editor_window_full(
             &motion_host.session(),
             &state,
             &drawing_area,
-            editor_open_count,
+            !crate::annotations::annotations_exist(&path),
             refresh_look_chip,
         )
     };
+    if let Some(chip) = look_chip.as_ref() {
+        chip.root.set_halign(gtk4::Align::Center);
+        chip.root.set_valign(gtk4::Align::Start);
+        chip.root
+            .set_margin_top(super::ui_support::EDITOR_LOOK_CHIP_TOP);
+        canvas_overlay.add_overlay(&chip.root);
+        *look_chip_holder.borrow_mut() = Some(chip.root.downgrade());
+        chip.root.add_tick_callback({
+            let anchor = look_dock_anchor.clone();
+            move |chip, _| {
+                if let Some((_, top)) = anchor() {
+                    let margin = top.round() as i32;
+                    if chip.margin_top() != margin {
+                        chip.set_margin_top(margin);
+                    }
+                }
+                glib::ControlFlow::Continue
+            }
+        });
+    }
 
     let window_chrome = chrome::install_window_chrome(chrome::WindowChromeInputs {
         canvas_with_toolbar: &canvas_with_toolbar,
@@ -2714,7 +2757,6 @@ fn setup_editor_window_full(
         motion_btn: &motion_host.parts.shell.motion_btn,
         history_group: &history_group,
         zoom_popup: &zoom_popup,
-        look_chip: look_chip.as_ref(),
     });
     motion_host.install(motion_host::MotionHostInstallInputs {
         window: &window,
@@ -3182,6 +3224,10 @@ fn setup_editor_window_full(
         stroke_size_list: line_inspector_list.clone(),
         in_motion: in_motion.clone(),
         export_motion: motion_host.export_callback(),
+        look_pending_remove: look_chip
+            .as_ref()
+            .map(|chip| chip.pending_remove.clone())
+            .unwrap_or_default(),
     });
 
     // Share the video editor's focus-out net: the Motion Appearance popover is
@@ -3215,20 +3261,28 @@ fn setup_editor_window_full(
         let baseline = session_baseline.clone();
         let last_written = last_written.clone();
         let writes = session_writes.clone();
+        let look_preview_fields = look_chip
+            .as_ref()
+            .map(|chip| chip.preview_save_fields.clone());
         let previous_tick = RefCell::new(session_baseline.clone());
         glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
             if !session_alive.get() || window.upgrade().is_none() {
                 return glib::ControlFlow::Break;
             }
             let st = state.lock().unwrap();
-            let current = image_session_snapshot(&st);
+            // An unanswered look is only a preview: save the presentation it
+            // replaced, while actions and every other edit come from state.
+            let preview_fields = look_preview_fields
+                .as_ref()
+                .and_then(|fields| fields.borrow().clone());
+            let current = image_session_snapshot_with_preview_fields(&st, preview_fields.as_ref());
             let settled = *previous_tick.borrow() == current;
             *previous_tick.borrow_mut() = current.clone();
             if !settled || *last_written.borrow() == current {
                 return glib::ControlFlow::Continue;
             }
             let delete = session_write_deletes(&current, &baseline);
-            let job = ImageSessionWrite::capture(&path, &st, delete);
+            let job = ImageSessionWrite::capture(&path, &st, delete, preview_fields.as_ref());
             drop(st);
             *last_written.borrow_mut() = current;
             let generation = {
@@ -3253,10 +3307,17 @@ fn setup_editor_window_full(
     let motion_session_persist = motion_host.session();
     let last_written_close = last_written.clone();
     let session_writes_close = session_writes.clone();
+    let look_discard = look_chip.as_ref().map(|chip| chip.discard_preview.clone());
     window.connect_close_request(move |_| {
         // Superseded session: don't save stale preferences on close.
         if !session_alive_prefs.get() {
             return glib::Propagation::Proceed;
+        }
+        // An unanswered look is a preview, not the user's edit: put the saved
+        // document back before the close-time sidecars are written, without
+        // recording a Remove for a window the user only closed.
+        if let Some(discard) = look_discard.as_ref() {
+            discard();
         }
         if !empty_drop_zone {
             persist_image_session_on_close(
@@ -3281,22 +3342,65 @@ fn setup_editor_window_full(
     });
 }
 
+/// The still-presentation fields an accepted document would save. While a
+/// look preview is on the canvas these come from the preview's saved copy, so
+/// the unaccepted look is never written by the crash autosave.
+#[derive(Clone)]
+struct PreviewSaveFields {
+    background_style: BackgroundStyle,
+    background_padding: f64,
+    shadow_profile: crate::annotations::ShadowProfileSettings,
+    cast_light: Option<crate::capture::editor::motion_project::MotionSceneShadowFile>,
+    background_corner_radius: f64,
+    static_image_transform: super::image_transform::StaticImageTransform,
+}
+
+impl PreviewSaveFields {
+    fn capture(state: &EditorState) -> Self {
+        let (shadow_profile, cast_light) = background_panel::persisted_shadows(state);
+        Self {
+            background_style: state.background_style.clone(),
+            background_padding: state.background_padding,
+            shadow_profile,
+            cast_light,
+            background_corner_radius: state.background_corner_radius,
+            static_image_transform: state.static_image_transform,
+        }
+    }
+}
+
 fn image_session_snapshot(state: &EditorState) -> crate::annotations::ImageSessionSnapshot {
-    let (shadow_profile, cast_light) = background_panel::persisted_shadows(state);
+    image_session_snapshot_with_preview_fields(state, None)
+}
+
+fn image_session_snapshot_with_preview_fields(
+    state: &EditorState,
+    preview: Option<&PreviewSaveFields>,
+) -> crate::annotations::ImageSessionSnapshot {
+    let (shadow_profile, cast_light) = preview
+        .map(|fields| (fields.shadow_profile, fields.cast_light.clone()))
+        .unwrap_or_else(|| background_panel::persisted_shadows(state));
+    let background_style = preview
+        .map(|fields| &fields.background_style)
+        .unwrap_or(&state.background_style);
     crate::annotations::ImageSessionSnapshot::from_editor(
         state.base_image.width(),
         state.base_image.height(),
         &state.actions,
-        &state.background_style,
-        state.background_padding,
+        background_style,
+        preview.map_or(state.background_padding, |fields| fields.background_padding),
         shadow_profile,
         cast_light,
         state.background_insert,
         state.auto_balance,
         state.background_alignment,
-        state.background_corner_radius,
+        preview.map_or(state.background_corner_radius, |fields| {
+            fields.background_corner_radius
+        }),
         state.background_aspect_ratio,
-        state.static_image_transform,
+        preview.map_or(state.static_image_transform, |fields| {
+            fields.static_image_transform
+        }),
         state.source_upscale,
     )
 }
@@ -3325,8 +3429,15 @@ struct ImageSessionWrite {
 }
 
 impl ImageSessionWrite {
-    fn capture(path: &std::path::Path, state: &EditorState, delete: bool) -> Self {
-        let (shadow_profile, cast_light) = background_panel::persisted_shadows(state);
+    fn capture(
+        path: &std::path::Path,
+        state: &EditorState,
+        delete: bool,
+        preview: Option<&PreviewSaveFields>,
+    ) -> Self {
+        let (shadow_profile, cast_light) = preview
+            .map(|fields| (fields.shadow_profile, fields.cast_light.clone()))
+            .unwrap_or_else(|| background_panel::persisted_shadows(state));
         Self {
             path: path.to_path_buf(),
             delete,
@@ -3334,16 +3445,23 @@ impl ImageSessionWrite {
             height: state.base_image.height(),
             actions: state.actions.clone(),
             base_image: Arc::clone(&state.base_image),
-            background_style: state.background_style.clone(),
-            background_padding: state.background_padding,
+            background_style: preview
+                .map(|fields| fields.background_style.clone())
+                .unwrap_or_else(|| state.background_style.clone()),
+            background_padding: preview
+                .map_or(state.background_padding, |fields| fields.background_padding),
             shadow_profile,
             cast_light,
             background_insert: state.background_insert,
             auto_balance: state.auto_balance,
             background_alignment: state.background_alignment,
-            background_corner_radius: state.background_corner_radius,
+            background_corner_radius: preview.map_or(state.background_corner_radius, |fields| {
+                fields.background_corner_radius
+            }),
             background_aspect_ratio: state.background_aspect_ratio,
-            static_image_transform: state.static_image_transform,
+            static_image_transform: preview.map_or(state.static_image_transform, |fields| {
+                fields.static_image_transform
+            }),
             source_upscale: state.source_upscale,
         }
     }
@@ -3407,7 +3525,7 @@ fn persist_image_session_on_close(
         return;
     }
     let delete = session_write_deletes(&current, baseline);
-    ImageSessionWrite::capture(path, &st, delete).write();
+    ImageSessionWrite::capture(path, &st, delete, None).write();
     *last_written.borrow_mut() = current;
     drop(generation);
 }

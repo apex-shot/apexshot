@@ -142,6 +142,20 @@
                 color: #1d2129;
             }
 
+            .editor-root.editor-theme-light button.editor-look-chip-remove {
+                color: #b91c1c;
+            }
+
+            .editor-root.editor-theme-light button.editor-look-chip-remove:hover {
+                background: alpha(#111827, 0.06);
+                color: #b91c1c;
+            }
+
+            .editor-root.editor-theme-light button.editor-look-chip-remove:active {
+                background: alpha(#111827, 0.10);
+                color: #b91c1c;
+            }
+
             .editor-root.editor-theme-light button.editor-look-chip-dismiss {
                 color: alpha(#1d2129, 0.55);
             }

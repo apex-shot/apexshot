@@ -54,7 +54,20 @@ pub(super) fn wire_output_lifecycle(
     trial_toast_anchor: Option<crate::studio_trial_toast::Anchor>,
     export_motion: super::super::motion_host::MotionExport,
     studio_mark: super::super::studio_mark::StudioMark,
+    look_pending_remove: super::super::look_chip::PendingLookRemoval,
 ) {
+    let look_escape: Rc<dyn Fn() -> Option<crate::studio_upsell::StudioEscape>> = Rc::new({
+        let pending = look_pending_remove;
+        move || {
+            pending
+                .borrow()
+                .as_ref()
+                .map(|run| crate::studio_upsell::StudioEscape {
+                    label: crate::i18n::t("Remove the Studio look"),
+                    run: run.clone(),
+                })
+        }
+    });
     let editing_lock = EditingLock::new(window);
     let state_copy = state.clone();
     let window_copy = window.downgrade();
@@ -63,6 +76,7 @@ pub(super) fn wire_output_lifecycle(
     let copy_btn_click = copy_btn.clone();
     let studio_mark_copy = studio_mark.clone();
     let toast_anchor_copy = trial_toast_anchor.clone();
+    let look_escape_copy = look_escape.clone();
     copy_btn.connect_clicked(move |_| {
         if copying.get() {
             return;
@@ -76,12 +90,17 @@ pub(super) fn wire_output_lifecycle(
         };
         let retry = copy_retry.clone();
         let studio_mark = studio_mark_copy.clone();
-        if !crate::studio_upsell::gate(&window, capabilities, move || {
-            studio_mark.invalidate();
-            if let Some(button) = retry.upgrade() {
-                button.emit_clicked();
-            }
-        }) {
+        if !crate::studio_upsell::gate_with(
+            &window,
+            capabilities,
+            move || {
+                studio_mark.invalidate();
+                if let Some(button) = retry.upgrade() {
+                    button.emit_clicked();
+                }
+            },
+            look_escape_copy(),
+        ) {
             return;
         }
         let trial_access = crate::studio_entitlement::studio_access(capabilities);
@@ -253,6 +272,7 @@ pub(super) fn wire_output_lifecycle(
     let upload_retry = upload_btn.downgrade();
     let studio_mark_upload = studio_mark.clone();
     let upload_lock = editing_lock.clone();
+    let look_escape_upload = look_escape.clone();
     upload_btn.connect_clicked(move |_| {
         if uploading_click.get() {
             return;
@@ -267,12 +287,17 @@ pub(super) fn wire_output_lifecycle(
         };
         let retry = upload_retry.clone();
         let studio_mark = studio_mark_upload.clone();
-        if !crate::studio_upsell::gate(&window, image_capabilities, move || {
-            studio_mark.invalidate();
-            if let Some(button) = retry.upgrade() {
-                button.emit_clicked();
-            }
-        }) {
+        if !crate::studio_upsell::gate_with(
+            &window,
+            image_capabilities,
+            move || {
+                studio_mark.invalidate();
+                if let Some(button) = retry.upgrade() {
+                    button.emit_clicked();
+                }
+            },
+            look_escape_upload(),
+        ) {
             return;
         }
         let trial_access = crate::studio_entitlement::studio_access(image_capabilities);
@@ -390,6 +415,7 @@ pub(super) fn wire_output_lifecycle(
     let export_btn = save_btn.clone();
     let export_lock = editing_lock.clone();
     let studio_mark_save = studio_mark.clone();
+    let look_escape_save = look_escape.clone();
     save_btn.connect_clicked(move |_| {
         let state_save = state_save.clone();
         let path_save = path_save.clone();
@@ -398,6 +424,7 @@ pub(super) fn wire_output_lifecycle(
         let in_motion = in_motion.clone();
         let trial_toast_anchor = trial_toast_anchor.clone();
         let export_motion = export_motion.clone();
+        let look_escape_save = look_escape_save.clone();
         let save_chooser = save_chooser.clone();
         let save_chooser_open = save_chooser_open.clone();
         let export_busy = export_busy.clone();
@@ -420,10 +447,23 @@ pub(super) fn wire_output_lifecycle(
                 return;
             };
             let retry = export_btn.clone();
-            if !crate::studio_upsell::gate(&gate_window, capabilities, move || {
-                studio_mark.invalidate();
-                retry.emit_clicked();
-            }) {
+            // Motion always needs Studio, so the look escape would not make
+            // that export possible; a static look the nudge added can be
+            // dropped and the normal retry then runs.
+            let escape: Option<crate::studio_upsell::StudioEscape> = if in_motion.get() {
+                None
+            } else {
+                look_escape_save()
+            };
+            if !crate::studio_upsell::gate_with(
+                &gate_window,
+                capabilities,
+                move || {
+                    studio_mark.invalidate();
+                    retry.emit_clicked();
+                },
+                escape,
+            ) {
                 return;
             }
 
