@@ -1350,6 +1350,7 @@ fn setup_editor_window_full(
         canvas_overlay,
         canvas_scroller,
         canvas_eyedropper_ring,
+        canvas_crossfade,
     } = canvas::build_canvas_shell(
         img_width as i32,
         img_height as i32,
@@ -2722,6 +2723,7 @@ fn setup_editor_window_full(
             &drawing_area,
             !crate::annotations::annotations_exist(&path),
             refresh_look_chip,
+            canvas_crossfade.clone(),
         )
     };
     if let Some(chip) = look_chip.as_ref() {

@@ -25,8 +25,6 @@ const CLOUD_NUDGE_MAX_DISMISSALS: u64 = 3;
 const CLOUD_NUDGE_MAX_SHOWS: u64 = 3;
 /// First lifetime screenshot count that can see the nudge.
 const CLOUD_NUDGE_MIN_SCREENSHOTS: u64 = 5;
-/// Opens that may still start with an applied look.
-const LOOK_AUTO_OFFERS: u64 = 5;
 
 /// What the user did with a styled look that the editor offered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,7 +316,8 @@ fn update_state(update: impl FnOnce(&mut NudgeState)) {
 fn look_offer(state: &NudgeState) -> (LookDecision, bool) {
     (
         state.look_decision,
-        state.look_decision == LookDecision::Undecided && state.look_auto_offers < LOOK_AUTO_OFFERS,
+        // Every open starts with the look until the user keeps or removes one.
+        state.look_decision == LookDecision::Undecided,
     )
 }
 
@@ -644,9 +643,9 @@ mod tests {
     }
 
     #[test]
-    fn look_offer_stops_after_five_applied_opens() {
+    fn every_open_offers_the_look_until_one_is_decided() {
         let mut state = NudgeState::default();
-        for offers in 0..LOOK_AUTO_OFFERS {
+        for offers in [0, 1, 5, 20, u64::MAX] {
             state.look_auto_offers = offers;
             assert_eq!(
                 look_offer(&state),
@@ -654,10 +653,6 @@ mod tests {
                 "offers {offers}"
             );
         }
-        state.look_auto_offers = LOOK_AUTO_OFFERS;
-        assert_eq!(look_offer(&state), (LookDecision::Undecided, false));
-        state.look_auto_offers = u64::MAX;
-        assert_eq!(look_offer(&state), (LookDecision::Undecided, false));
     }
 
     #[test]
@@ -674,7 +669,7 @@ mod tests {
     fn a_kept_look_is_never_overwritten_by_a_removal() {
         let mut state = NudgeState {
             look_decision: LookDecision::Kept,
-            look_auto_offers: LOOK_AUTO_OFFERS,
+            look_auto_offers: 5,
             ..NudgeState::default()
         };
         apply_look_decision(&mut state, LookDecision::Removed);

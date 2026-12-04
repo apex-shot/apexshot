@@ -2511,7 +2511,7 @@ fn motion_wallpaper_thumbnail_area(surface: Option<gtk4::cairo::ImageSurface>) -
 /// to the UI thread: upload + cover-fit composite then stay cheap no matter
 /// how large the source file is. Export reloads full-res from disk itself.
 /// ponytail: bound preview pixels, not a loader pool; pool when still slow.
-const PREVIEW_WALLPAPER_MAX_EDGE: u32 = 1600;
+pub(in crate::capture::editor::window) const PREVIEW_WALLPAPER_MAX_EDGE: u32 = 1600;
 
 pub(in crate::capture::editor::window) fn load_motion_wallpaper_asynchronously(
     path: PathBuf,

@@ -1,7 +1,9 @@
 use gtk4::cairo::Antialias;
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Orientation, Overlay, ScrolledWindow};
 use image::RgbaImage;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use super::super::{
     state::EditorState,
@@ -50,6 +52,9 @@ pub(super) struct CanvasShellParts {
     pub canvas_overlay: Overlay,
     pub canvas_scroller: ScrolledWindow,
     pub canvas_eyedropper_ring: DrawingArea,
+    /// Cross-fades the canvas from the frame on screen now to whatever it
+    /// paints next; used when a change restyles the whole canvas at once.
+    pub canvas_crossfade: Rc<dyn Fn()>,
 }
 
 pub(super) fn build_canvas_shell(
@@ -74,6 +79,18 @@ pub(super) fn build_canvas_shell(
     canvas_overlay.set_halign(gtk4::Align::Fill);
     canvas_overlay.set_valign(gtk4::Align::Fill);
     canvas_overlay.set_child(Some(&drawing_area));
+    // First overlay, so it sits directly above the canvas and under every
+    // floating bar and chip added later; it never takes input.
+    let canvas_fade = gtk4::Picture::new();
+    canvas_fade.set_can_target(false);
+    canvas_fade.set_can_focus(false);
+    canvas_fade.set_content_fit(gtk4::ContentFit::Fill);
+    canvas_fade.set_halign(gtk4::Align::Fill);
+    canvas_fade.set_valign(gtk4::Align::Fill);
+    canvas_fade.set_visible(false);
+    canvas_overlay.add_overlay(&canvas_fade);
+    canvas_overlay.set_measure_overlay(&canvas_fade, false);
+    let canvas_crossfade = crossfade_action(&drawing_area, &canvas_fade);
 
     let canvas_scroller = ScrolledWindow::new();
     canvas_scroller.set_hexpand(true);
@@ -110,7 +127,57 @@ pub(super) fn build_canvas_shell(
         canvas_overlay,
         canvas_scroller,
         canvas_eyedropper_ring,
+        canvas_crossfade,
     }
+}
+
+/// How long a whole-canvas restyle takes to fade in.
+const CROSSFADE: std::time::Duration = std::time::Duration::from_millis(260);
+
+/// The canvas's cross-fade: freeze the frame on screen into `fade`, laid over
+/// the canvas, then fade that copy out on the frame clock so the next paint
+/// shows through it. A fade started mid-fade restarts from the current frame.
+fn crossfade_action(area: &DrawingArea, fade: &gtk4::Picture) -> Rc<dyn Fn()> {
+    let area = area.downgrade();
+    let fade = fade.downgrade();
+    let running: Rc<RefCell<Option<gtk4::TickCallbackId>>> = Rc::new(RefCell::new(None));
+    Rc::new(move || {
+        let (Some(area), Some(fade)) = (area.upgrade(), fade.upgrade()) else {
+            return;
+        };
+        if let Some(tick) = running.borrow_mut().take() {
+            tick.remove();
+        }
+        // Nothing on screen yet: the change simply appears.
+        if !area.is_mapped() || area.width() <= 0 || area.height() <= 0 {
+            fade.set_visible(false);
+            return;
+        }
+        let frozen = gtk4::WidgetPaintable::new(Some(&area)).current_image();
+        fade.set_paintable(Some(&frozen));
+        fade.set_opacity(1.0);
+        fade.set_visible(true);
+        let start = Cell::new(None::<i64>);
+        let done = Rc::downgrade(&running);
+        let tick = fade.add_tick_callback(move |fade, clock| {
+            let now = clock.frame_time();
+            let begun = start.get().unwrap_or(now);
+            start.set(Some(begun));
+            let progress = ((now - begun) as f64 / CROSSFADE.as_micros() as f64).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            fade.set_opacity(1.0 - eased);
+            if progress < 1.0 {
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            fade.set_visible(false);
+            fade.set_paintable(None::<&gtk4::gdk::Paintable>);
+            if let Some(running) = done.upgrade() {
+                running.borrow_mut().take();
+            }
+            gtk4::glib::ControlFlow::Break
+        });
+        *running.borrow_mut() = Some(tick);
+    })
 }
 
 pub(super) fn sample_editor_color_at_point(
