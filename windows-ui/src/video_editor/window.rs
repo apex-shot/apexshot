@@ -1,6 +1,6 @@
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
-use crate::recording::editor::redaction::{RedactionKind, RedactionRect};
+use crate::recording::editor::redaction::{MaskHover, RedactionKind, RedactionRect};
 use crate::settings::ui_support::{
     caption_button, CaptionGlyph, CAPTION_BUTTON_WIDTH, TITLE_BAR_HEIGHT,
 };
@@ -161,7 +161,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             stage.set_placement(frame.placement);
             stage.set_add_zoom(frame.add_zoom);
             stage.set_redaction_drawing(frame.redaction_drawing);
-            stage.set_redaction_selection(if frame.playing || frame.redaction_drawing {
+            stage.set_redaction_selection(if frame.playing {
                 None
             } else {
                 frame
@@ -1016,7 +1016,18 @@ struct RedactionResize {
     opposite: (f64, f64),
 }
 
-/// How far from a handle's centre a press still grabs it, in stage pixels.
+/// A live drag inside the selected hand-drawn mask, moving it whole.
+#[derive(Clone, Copy, Debug)]
+struct RedactionMove {
+    index: usize,
+    /// The mask's rectangle when the drag began.
+    origin: RedactionRect,
+    /// The normalized source point under the press.
+    grab: (f64, f64),
+}
+
+/// How far from a handle's centre a press still grabs it, in stage pixels
+/// before the UI scale.
 const REDACTION_HANDLE_HIT_RADIUS: f64 = 10.0;
 /// The side of a drawn resize handle, in stage pixels.
 const REDACTION_HANDLE_SIZE: f64 = 7.0;
@@ -1077,6 +1088,10 @@ struct Stage {
     redact_resize: Rc<Cell<Option<RedactionResize>>>,
     /// The resized rectangle while that drag runs, in normalized source space.
     redact_resize_draft: Rc<Cell<Option<RedactionRect>>>,
+    /// The live move drag on the selected mask; it shares the resize draft.
+    redact_move: Rc<Cell<Option<RedactionMove>>>,
+    /// The selected mask's handle or body under the pointer.
+    redact_hover: Rc<Cell<Option<MaskHover>>>,
     add_zoom_bar: GtkBox,
     add_zoom_hint: Label,
     add_zoom_auto: Button,
@@ -1425,6 +1440,20 @@ impl Stage {
         self.apply_geometry();
     }
 
+    /// The picture's pointer: a crosshair while a tool places or draws, else
+    /// the resize or move cursor over the selected mask.
+    fn apply_canvas_cursor(&self) {
+        let name = if self.placement.get().is_some()
+            || self.add_zoom.get().is_some()
+            || self.redaction_drawing.get()
+        {
+            Some("crosshair")
+        } else {
+            self.redact_hover.get().map(MaskHover::cursor_name)
+        };
+        self.canvas.set_cursor_from_name(name);
+    }
+
     /// Show or clear the Manual zoom outline. While it is up the preview is
     /// unzoomed, so the outline says where the zoom will look before you see it.
     fn set_placement(&self, placement: Option<(f64, (f64, f64))>) {
@@ -1432,10 +1461,7 @@ impl Stage {
             return;
         }
         self.placement.set(placement);
-        self.canvas.set_cursor_from_name(
-            (placement.is_some() || self.add_zoom.get().is_some() || self.redaction_drawing.get())
-                .then_some("crosshair"),
-        );
+        self.apply_canvas_cursor();
         self.cursor_layer.queue_draw();
     }
 
@@ -1458,10 +1484,7 @@ impl Stage {
         });
         self.add_zoom_auto.set_visible(automatic);
         self.add_zoom_bar.set_visible(tool.is_some());
-        self.canvas.set_cursor_from_name(
-            (tool.is_some() || self.placement.get().is_some() || self.redaction_drawing.get())
-                .then_some("crosshair"),
-        );
+        self.apply_canvas_cursor();
         self.cursor_layer.queue_draw();
     }
 
@@ -1474,13 +1497,11 @@ impl Stage {
         self.redaction_drawing.set(armed);
         if armed {
             self.cancel_redaction_resize();
+            self.redact_hover.set(None);
         } else {
             self.redact_draft.set(None);
         }
-        self.canvas.set_cursor_from_name(
-            (armed || self.placement.get().is_some() || self.add_zoom.get().is_some())
-                .then_some("crosshair"),
-        );
+        self.apply_canvas_cursor();
         self.cursor_layer.queue_draw();
     }
 
@@ -1490,19 +1511,24 @@ impl Stage {
         if self.redaction_selection.get() == selection {
             return;
         }
-        if self
+        let live = self
             .redact_resize
             .get()
-            .is_some_and(|resize| selection.map(|selection| selection.index) != Some(resize.index))
-        {
+            .map(|resize| resize.index)
+            .or_else(|| self.redact_move.get().map(|moving| moving.index));
+        if live.is_some_and(|index| selection.map(|selection| selection.index) != Some(index)) {
             self.cancel_redaction_resize();
         }
         self.redaction_selection.set(selection);
+        if selection.is_none() && self.redact_hover.take().is_some() {
+            self.apply_canvas_cursor();
+        }
         self.cursor_layer.queue_draw();
     }
 
     fn cancel_redaction_resize(&self) {
         self.redact_resize.take();
+        self.redact_move.take();
         if self.redact_resize_draft.take().is_some() {
             self.cursor_layer.queue_draw();
         }
@@ -1553,9 +1579,13 @@ impl Stage {
         ))
     }
 
-    /// The selected hand-drawn mask's corner under a stage point, as the
-    /// resize drag it starts.
-    fn redaction_handle_at(&self, x: f64, y: f64) -> Option<RedactionResize> {
+    /// The selected hand-drawn mask's corner under a stage point: its index
+    /// (top-left, top-right, bottom-left, bottom-right) and the resize drag it
+    /// starts. Nothing is grabbable while the draw tool is armed.
+    fn redaction_handle_at(&self, x: f64, y: f64) -> Option<(usize, RedactionResize)> {
+        if self.redaction_drawing.get() {
+            return None;
+        }
         let selection = self.redaction_selection.get()?;
         if selection.kind != RedactionKind::Manual {
             return None;
@@ -1563,6 +1593,7 @@ impl Stage {
         let (left, top, width, height) = self.source_rect_on_stage(selection.rect)?;
         let right = left + width;
         let bottom = top + height;
+        let radius = REDACTION_HANDLE_HIT_RADIUS * crate::platform::ui_scale();
         let handles = [
             ((left, top), (selection.rect.right, selection.rect.bottom)),
             ((right, top), (selection.rect.left, selection.rect.bottom)),
@@ -1571,14 +1602,52 @@ impl Stage {
         ];
         handles
             .into_iter()
-            .find(|((cx, cy), _)| {
-                (x - cx).abs() <= REDACTION_HANDLE_HIT_RADIUS
-                    && (y - cy).abs() <= REDACTION_HANDLE_HIT_RADIUS
+            .enumerate()
+            .find(|(_, ((cx, cy), _))| (x - cx).abs() <= radius && (y - cy).abs() <= radius)
+            .map(|(corner, (_, opposite))| {
+                (
+                    corner,
+                    RedactionResize {
+                        index: selection.index,
+                        opposite,
+                    },
+                )
             })
-            .map(|(_, opposite)| RedactionResize {
-                index: selection.index,
-                opposite,
-            })
+    }
+
+    /// A press inside the selected hand-drawn mask, away from its handles, as
+    /// the move drag it starts.
+    fn redaction_body_at(&self, x: f64, y: f64) -> Option<RedactionMove> {
+        if self.redaction_drawing.get() {
+            return None;
+        }
+        let selection = self.redaction_selection.get()?;
+        if selection.kind != RedactionKind::Manual {
+            return None;
+        }
+        let (left, top, width, height) = self.source_rect_on_stage(selection.rect)?;
+        if x < left || x > left + width || y < top || y > top + height {
+            return None;
+        }
+        let (source_width, source_height) = self.source_size.get()?;
+        let point = self.source_point_at(x, y)?;
+        Some(RedactionMove {
+            index: selection.index,
+            origin: selection.rect,
+            grab: (
+                point.0 / f64::from(source_width.max(1)),
+                point.1 / f64::from(source_height.max(1)),
+            ),
+        })
+    }
+
+    /// What the pointer is over on the selected mask, for its cursor and the
+    /// handle highlight.
+    fn redaction_hover_at(&self, x: f64, y: f64) -> Option<MaskHover> {
+        if let Some((corner, _)) = self.redaction_handle_at(x, y) {
+            return Some(MaskHover::Corner(corner));
+        }
+        self.redaction_body_at(x, y).map(|_| MaskHover::Body)
     }
 
     /// The source pixel under a point in the preview overlay, or `None` off the
@@ -1648,17 +1717,47 @@ impl Stage {
     /// With the redaction draw tool armed, dragging over the picture outlines a
     /// manual mask for the piece under the playhead; the release hands it to
     /// the document, which disarms the tool. With the tool idle and a
-    /// hand-drawn mask selected, dragging one of its corner handles resizes it.
+    /// hand-drawn mask selected, dragging one of its corner handles resizes it,
+    /// and dragging inside it moves it.
     fn connect_redaction_draw(
         &self,
         armed: Rc<dyn Fn() -> bool>,
         commit: Rc<dyn Fn(RedactionRect)>,
         resize_commit: Rc<dyn Fn(usize, RedactionRect)>,
     ) {
+        let motion = gtk4::EventControllerMotion::new();
+        motion.connect_motion({
+            let stage = self.clone();
+            move |_, x, y| {
+                if stage.redact_resize.get().is_some() || stage.redact_move.get().is_some() {
+                    return;
+                }
+                let hover = stage.redaction_hover_at(x, y);
+                if stage.redact_hover.get() != hover {
+                    stage.redact_hover.set(hover);
+                    stage.apply_canvas_cursor();
+                    stage.cursor_layer.queue_draw();
+                }
+            }
+        });
+        motion.connect_leave({
+            let stage = self.clone();
+            move |_| {
+                if stage.redact_resize.get().is_some() || stage.redact_move.get().is_some() {
+                    return;
+                }
+                if stage.redact_hover.take().is_some() {
+                    stage.apply_canvas_cursor();
+                    stage.cursor_layer.queue_draw();
+                }
+            }
+        });
+        self.overlay.add_controller(motion);
         let layer = self.cursor_layer.clone();
         let draft = self.redact_draft.clone();
         let resize_state = self.redact_resize.clone();
         let resize_draft = self.redact_resize_draft.clone();
+        let move_state = self.redact_move.clone();
         let drag = gtk4::GestureDrag::new();
         drag.set_button(1);
         drag.connect_drag_begin({
@@ -1667,8 +1766,9 @@ impl Stage {
             let draft = draft.clone();
             let resize_state = resize_state.clone();
             let resize_draft = resize_draft.clone();
+            let move_state = move_state.clone();
             move |gesture, x, y| {
-                if let Some(resize) = stage.redaction_handle_at(x, y) {
+                if let Some((_, resize)) = stage.redaction_handle_at(x, y) {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
                     resize_state.set(Some(resize));
                     resize_draft.set(
@@ -1677,6 +1777,13 @@ impl Stage {
                             .get()
                             .map(|selected| selected.rect),
                     );
+                    layer.queue_draw();
+                    return;
+                }
+                if let Some(moving) = stage.redaction_body_at(x, y) {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    move_state.set(Some(moving));
+                    resize_draft.set(Some(moving.origin));
                     layer.queue_draw();
                     return;
                 }
@@ -1697,7 +1804,41 @@ impl Stage {
             let draft = draft.clone();
             let resize_state = resize_state.clone();
             let resize_draft = resize_draft.clone();
+            let move_state = move_state.clone();
             move |gesture, offset_x, offset_y| {
+                if let Some(moving) = move_state.get() {
+                    let selected = stage
+                        .redaction_selection
+                        .get()
+                        .is_some_and(|selection| selection.index == moving.index);
+                    let Some((start_x, start_y)) = gesture.start_point() else {
+                        stage.cancel_redaction_resize();
+                        return;
+                    };
+                    let width = f64::from(layer.allocated_width().max(1));
+                    let height = f64::from(layer.allocated_height().max(1));
+                    let point = selected
+                        .then(|| {
+                            stage.source_point_at(
+                                (start_x + offset_x).clamp(0.0, width),
+                                (start_y + offset_y).clamp(0.0, height),
+                            )
+                        })
+                        .flatten()
+                        .zip(stage.source_size.get());
+                    let Some((point, (source_width, source_height))) = point else {
+                        return;
+                    };
+                    let x = point.0 / f64::from(source_width.max(1));
+                    let y = point.1 / f64::from(source_height.max(1));
+                    resize_draft.set(Some(
+                        moving
+                            .origin
+                            .translated(x - moving.grab.0, y - moving.grab.1),
+                    ));
+                    layer.queue_draw();
+                    return;
+                }
                 if let Some(resize) = resize_state.get() {
                     let selection = stage
                         .redaction_selection
@@ -1758,7 +1899,16 @@ impl Stage {
             let draft = self.redact_draft.clone();
             let resize_state = resize_state.clone();
             let resize_draft = resize_draft.clone();
+            let move_state = move_state.clone();
             move |_, offset_x, offset_y| {
+                if let Some(moving) = move_state.take() {
+                    let rect = resize_draft.take();
+                    layer.queue_draw();
+                    if let Some(rect) = rect.filter(|rect| *rect != moving.origin) {
+                        resize_commit(moving.index, rect);
+                    }
+                    return;
+                }
                 if let Some(resize) = resize_state.take() {
                     let rect = resize_draft.take();
                     layer.queue_draw();
@@ -2082,8 +2232,8 @@ fn draw_placement_outline(
     let _ = context.stroke();
 }
 
-/// The redaction mask a drag is building: the accent outline and the wash
-/// inside it, over the video and nowhere else. The box is in widget
+/// The redaction mask a drag is building: the dark cover and its accent
+/// outline, over the video and nowhere else. The box is in widget
 /// coordinates, which is the space the layer draws in.
 fn draw_redaction_draft(
     context: &gtk4::cairo::Context,
@@ -2096,18 +2246,20 @@ fn draw_redaction_draft(
     let _ = context.save();
     context.rectangle(video.x, video.y, video.width, video.height);
     context.clip();
-    context.set_source_rgba(1.0, 0.404, 0.051, 0.16);
+    context.set_source_rgba(0.0, 0.0, 0.0, 0.52);
     context.rectangle(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
     let _ = context.fill_preserve();
-    context.set_source_rgba(1.0, 0.404, 0.051, 0.95);
-    context.set_line_width(1.5);
+    context.set_source_rgba(1.0, 0.62, 0.20, 0.95);
+    context.set_line_width(2.0 * crate::platform::ui_scale());
     let _ = context.stroke();
     let _ = context.restore();
 }
 
 /// The selected mask on the picture: its accent outline and, for a hand-drawn
 /// mask, the four corner handles that resize it. Coordinates are the video
-/// rect's, which `draw_in_video` has already translated to.
+/// rect's, which `draw_in_video` has already translated to. The handle under
+/// the pointer fills with the accent.
+#[allow(clippy::too_many_arguments)]
 fn draw_selected_redaction(
     context: &gtk4::cairo::Context,
     size: (f64, f64),
@@ -2115,6 +2267,8 @@ fn draw_selected_redaction(
     view: Option<super::zoom::ViewRect>,
     selection: Option<RedactionSelection>,
     draft: Option<RedactionRect>,
+    show_handles: bool,
+    hovered: Option<MaskHover>,
     scale: f64,
 ) {
     let (Some(selection), Some((source_width, source_height)), Some(view)) =
@@ -2153,18 +2307,25 @@ fn draw_selected_redaction(
     context.set_line_width(2.0 * scale);
     context.rectangle(x, y, rect_width, rect_height);
     let _ = context.stroke();
-    if selection.kind != RedactionKind::Manual {
+    if selection.kind != RedactionKind::Manual || !show_handles {
         return;
     }
     let half = REDACTION_HANDLE_SIZE * scale / 2.0;
     let size = REDACTION_HANDLE_SIZE * scale;
-    for (cx, cy) in [
+    for (corner, (cx, cy)) in [
         (x, y),
         (x + rect_width, y),
         (x, y + rect_height),
         (x + rect_width, y + rect_height),
-    ] {
-        context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if hovered == Some(MaskHover::Corner(corner)) {
+            context.set_source_rgba(1.0, 0.62, 0.20, 1.0);
+        } else {
+            context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        }
         context.rectangle(cx - half, cy - half, size, size);
         let _ = context.fill_preserve();
         context.set_source_rgba(1.0, 0.62, 0.20, 1.0);
@@ -2317,6 +2478,8 @@ fn build_stage(
     let redaction_selection: Rc<Cell<Option<RedactionSelection>>> = Rc::new(Cell::new(None));
     let redact_resize: Rc<Cell<Option<RedactionResize>>> = Rc::new(Cell::new(None));
     let redact_resize_draft: Rc<Cell<Option<RedactionRect>>> = Rc::new(Cell::new(None));
+    let redact_move: Rc<Cell<Option<RedactionMove>>> = Rc::new(Cell::new(None));
+    let redact_hover: Rc<Cell<Option<MaskHover>>> = Rc::new(Cell::new(None));
     let scan: Rc<RefCell<super::timeline::ScanView>> = Rc::new(RefCell::new(Default::default()));
     let scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>> =
         Rc::new(RefCell::new(Default::default()));
@@ -2337,6 +2500,7 @@ fn build_stage(
         let redact_draft = redact_draft.clone();
         let redaction_selection = redaction_selection.clone();
         let redact_resize_draft = redact_resize_draft.clone();
+        let redact_hover = redact_hover.clone();
         let scan = scan.clone();
         let scan_overlay = scan_overlay.clone();
         let scan_masks = scan_masks.clone();
@@ -2408,6 +2572,8 @@ fn build_stage(
                         Some(camera),
                         redaction_selection.get(),
                         redact_resize_draft.get(),
+                        !redaction_drawing.get(),
+                        redact_hover.get(),
                         scale,
                     );
                 },
@@ -2569,6 +2735,8 @@ fn build_stage(
         redaction_selection,
         redact_resize,
         redact_resize_draft,
+        redact_move,
+        redact_hover,
         add_zoom_bar,
         add_zoom_hint,
         add_zoom_auto,

@@ -406,6 +406,41 @@ impl RedactionRect {
             && self.left < self.right
             && self.top < self.bottom
     }
+
+    /// The same rectangle shifted by a normalized offset, kept whole inside
+    /// the frame.
+    pub(crate) fn translated(self, dx: f64, dy: f64) -> Self {
+        let width = self.right - self.left;
+        let height = self.bottom - self.top;
+        let left = (self.left + dx).clamp(0.0, (1.0 - width).max(0.0));
+        let top = (self.top + dy).clamp(0.0, (1.0 - height).max(0.0));
+        Self {
+            left,
+            top,
+            right: (left + width).min(1.0),
+            bottom: (top + height).min(1.0),
+        }
+    }
+}
+
+/// What the pointer is over on the selected hand-drawn mask in a preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MaskHover {
+    /// A resize handle: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+    Corner(usize),
+    /// Inside the mask, where a drag moves it.
+    Body,
+}
+
+impl MaskHover {
+    /// The pointer cursor that names what a press here would do.
+    pub(crate) fn cursor_name(self) -> &'static str {
+        match self {
+            Self::Corner(0) | Self::Corner(3) => "nwse-resize",
+            Self::Corner(_) => "nesw-resize",
+            Self::Body => "move",
+        }
+    }
 }
 
 impl RedactionMask {
@@ -1632,5 +1667,30 @@ mod tests {
             ),
             "1 face"
         );
+    }
+
+    #[test]
+    fn translated_keeps_the_size_and_stays_in_frame() {
+        let moved = rect().translated(0.1, -0.05);
+        assert!((moved.left - 0.35).abs() < 1e-9);
+        assert!((moved.top - 0.20).abs() < 1e-9);
+        assert!((moved.right - 0.85).abs() < 1e-9);
+        assert!((moved.bottom - 0.70).abs() < 1e-9);
+
+        let pinned = rect().translated(0.9, -0.9);
+        assert!((pinned.left - 0.5).abs() < 1e-9);
+        assert!((pinned.right - 1.0).abs() < 1e-9);
+        assert!(pinned.top.abs() < 1e-9);
+        assert!((pinned.bottom - 0.5).abs() < 1e-9);
+        assert!(pinned.is_valid());
+    }
+
+    #[test]
+    fn mask_hover_cursors_follow_the_diagonal() {
+        assert_eq!(MaskHover::Corner(0).cursor_name(), "nwse-resize");
+        assert_eq!(MaskHover::Corner(3).cursor_name(), "nwse-resize");
+        assert_eq!(MaskHover::Corner(1).cursor_name(), "nesw-resize");
+        assert_eq!(MaskHover::Corner(2).cursor_name(), "nesw-resize");
+        assert_eq!(MaskHover::Body.cursor_name(), "move");
     }
 }
