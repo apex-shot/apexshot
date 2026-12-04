@@ -6011,3 +6011,9 @@ msgstr "El escaneo de texto privado falló, así que solo se cubrieron los rostr
 msgid "Scan again"
 msgstr "Volver a escanear"
 
+
+msgid "Keep"
+msgstr "Mantener"
+
+msgid "Remove the Studio look"
+msgstr "Quitar el aspecto de Studio"

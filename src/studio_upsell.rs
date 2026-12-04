@@ -448,6 +448,16 @@ pub(crate) fn theme_is_dark(widget: &impl IsA<gtk4::Widget>) -> bool {
     !has_descendant_with_class(widget.upcast_ref(), "editor-theme-light")
 }
 
+/// An action beside the purchase that makes a blocked export possible on the
+/// spot: dropping the Studio look that was offered by default, so a free
+/// still can be saved or copied without paying for a style the user never
+/// chose. The card runs `run`, closes, then re-runs the output through
+/// `retry`.
+pub(crate) struct StudioEscape {
+    pub label: String,
+    pub run: Rc<dyn Fn()>,
+}
+
 /// Returns whether the export may proceed. When Studio blocks it, the card is
 /// raised over the editor instead, and `retry` re-runs the export once a
 /// license is activated from inside the card.
@@ -455,6 +465,16 @@ pub(crate) fn gate(
     window: &ApplicationWindow,
     capabilities: StudioCapabilities,
     retry: impl Fn() + 'static,
+) -> bool {
+    gate_with(window, capabilities, retry, None)
+}
+
+/// `gate` with an escape valve the card offers beside the purchase.
+pub(crate) fn gate_with(
+    window: &ApplicationWindow,
+    capabilities: StudioCapabilities,
+    retry: impl Fn() + 'static,
+    escape: Option<StudioEscape>,
 ) -> bool {
     let Err(error) = ensure_export_allowed(capabilities) else {
         return true;
@@ -468,7 +488,14 @@ pub(crate) fn gate(
         return false;
     };
     crate::usage_telemetry::record_studio_upsell_shown();
-    present(&overlay, &error, capabilities, dark, Rc::new(retry));
+    present(
+        &overlay,
+        &error,
+        capabilities,
+        dark,
+        Rc::new(retry),
+        escape.map(Rc::new),
+    );
     false
 }
 
@@ -507,6 +534,7 @@ fn present(
     capabilities: StudioCapabilities,
     dark: bool,
     retry: Rc<dyn Fn()>,
+    escape: Option<Rc<StudioEscape>>,
 ) {
     if has_child_with_class(overlay, SCRIM_CLASS) {
         return;
@@ -534,7 +562,14 @@ fn present(
         }
     });
 
-    let (card, focus_target) = build_card(error, capabilities, dark, &dismiss, &retry);
+    let (card, focus_target) = build_card(
+        error,
+        capabilities,
+        dark,
+        &dismiss,
+        &retry,
+        escape.as_deref(),
+    );
     let entrance = Revealer::new();
     entrance.set_transition_type(RevealerTransitionType::Crossfade);
     entrance.set_transition_duration(220);
@@ -597,6 +632,7 @@ fn build_card(
     dark: bool,
     dismiss: &Rc<dyn Fn()>,
     retry: &Rc<dyn Fn()>,
+    escape: Option<&StudioEscape>,
 ) -> (GtkBox, gtk4::Widget) {
     let kind = kind_for(error);
 
@@ -628,6 +664,8 @@ fn build_card(
             capabilities,
             dark,
             dismiss,
+            retry,
+            escape,
             &reveal,
             &license_row.entry,
         );
@@ -663,6 +701,12 @@ fn build_card(
         move |_| dismiss()
     });
 
+    let escape_button = escape.map(|escape| {
+        let button = ghost_button(&escape.label);
+        connect_escape(&button, escape, dismiss, retry);
+        button
+    });
+
     let actions = GtkBox::new(Orientation::Horizontal, px(8.0));
     actions.set_margin_top(px(16.0));
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
@@ -674,17 +718,26 @@ fn build_card(
         Kind::InvalidLicense | Kind::DeviceMismatch => {
             actions.append(&spacer);
             actions.append(&keep);
+            if let Some(button) = &escape_button {
+                actions.append(button);
+            }
             actions.append(&primary);
             license_row.entry.clone().upcast()
         }
         Kind::Purchase | Kind::UpdatesEnded | Kind::ConfigurationUnavailable => {
             actions.append(&keep);
+            if let Some(button) = &escape_button {
+                actions.append(button);
+            }
             actions.append(&spacer);
             actions.append(&primary);
             primary.clone().upcast()
         }
         Kind::StorageUnavailable => {
             actions.append(&spacer);
+            if let Some(button) = &escape_button {
+                actions.append(button);
+            }
             actions.append(&primary);
             primary.clone().upcast()
         }
@@ -718,6 +771,24 @@ fn connect_primary(primary: &Button, action: PrimaryAction, dismiss: &Rc<dyn Fn(
     }
 }
 
+/// Wire the escape valve: drop what the card objects to, close the card, then
+/// run the output again, which now goes through.
+fn connect_escape(
+    button: &Button,
+    escape: &StudioEscape,
+    dismiss: &Rc<dyn Fn()>,
+    retry: &Rc<dyn Fn()>,
+) {
+    let run = escape.run.clone();
+    let dismiss = dismiss.clone();
+    let retry = retry.clone();
+    button.connect_clicked(move |_| {
+        run();
+        dismiss();
+        retry();
+    });
+}
+
 /// The purchase card: a product shot that fades into the sheet with the
 /// headline set over its lower edge, then the terms and the call to action.
 fn build_offer(
@@ -727,6 +798,8 @@ fn build_offer(
     capabilities: StudioCapabilities,
     dark: bool,
     dismiss: &Rc<dyn Fn()>,
+    retry: &Rc<dyn Fn()>,
+    escape: Option<&StudioEscape>,
     reveal: &Revealer,
     entry: &Entry,
 ) -> gtk4::Widget {
@@ -769,6 +842,14 @@ fn build_offer(
     links.append(&keep);
     links.append(&separator);
     links.append(&have_license);
+    if let Some(escape) = escape {
+        let escape_link = link_button(&escape.label);
+        connect_escape(&escape_link, escape, dismiss, retry);
+        let escape_separator = Label::new(Some("·"));
+        escape_separator.add_css_class("apexshot-studio-separator");
+        links.append(&escape_separator);
+        links.append(&escape_link);
+    }
     body.append(&links);
     reveal.set_halign(Align::Center);
     reveal.set_size_request(px(CTA_WIDTH), -1);

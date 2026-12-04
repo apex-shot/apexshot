@@ -93,12 +93,14 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     canvas.root.add_overlay(&sub_bars.root);
     canvas.root.add_overlay(&toolbar.history);
 
-    // The first image-editor opens with an image offer a styled look. The
-    // empty shell does not count, and a window without one never bumps.
-    let editor_open_count = initial
+    // A window opened on an image counts as one editor open and starts with
+    // the look already on; the empty shell does neither.
+    if initial.is_some_and(|path| path.is_file()) {
+        super::look_chip::bump_editor_open();
+    }
+    let look_chip = initial
         .filter(|path| path.is_file())
-        .map(|_| super::look_chip::bump_editor_open());
-    let look_chip = super::look_chip::build(scale, &canvas.host, editor_open_count);
+        .and_then(|_| super::look_chip::build(scale, &canvas.host));
 
     // Upload keeps its own busy state so a document change mid-request cannot
     // re-enable the button.
@@ -1190,12 +1192,25 @@ fn gate_image_output(
     let retry: Rc<dyn Fn()> = Rc::new(retry);
     let retry_host = Rc::downgrade(host);
     let gate_retry = retry.clone();
-    if !crate::studio_upsell::gate(window, capabilities, move || {
-        if let Some(host) = retry_host.upgrade() {
-            host.invalidate_studio_cache();
-        }
-        gate_retry();
-    }) {
+    // A look the nudge put on the document is not a purchase decision: the
+    // card offers to drop it so the copy or save still goes through.
+    let escape = host
+        .studio_look_remove()
+        .map(|run| crate::studio_upsell::StudioEscape {
+            label: t("Remove the Studio look"),
+            run,
+        });
+    if !crate::studio_upsell::gate_with(
+        window,
+        capabilities,
+        move || {
+            if let Some(host) = retry_host.upgrade() {
+                host.invalidate_studio_cache();
+            }
+            gate_retry();
+        },
+        escape,
+    ) {
         return false;
     }
     upscale_ready(host, retry)
