@@ -1,6 +1,6 @@
+use super::gpu::GpuSession;
 use super::motion::{self, ScrollMotion};
 use super::text_scan;
-use super::gpu::GpuSession;
 use super::{
     build_scan_frame, combined_scan_fraction, face_pass_publishes, RedactionKind, RedactionMask,
     RedactionRect, RedactionSpan, ScanCounts, ScanFrame, ScanHit, ScanReport, ScanTargets,

@@ -11,9 +11,9 @@
 /// One model output: its shape and its row-major values.
 pub(crate) type GpuOutput = (Vec<usize>, Vec<f32>);
 
-pub(crate) use imp::GpuSession;
 #[cfg(windows)]
 pub use imp::runtime_check;
+pub(crate) use imp::GpuSession;
 
 #[cfg(windows)]
 mod imp {
