@@ -72,12 +72,16 @@ pub(super) fn build_tools_column(
     );
     let (webcam_page, refresh_webcam) = build_webcam_panel(scale, timeline.clone());
     pages.add_named(&webcam_page, Some("webcam"));
+    let (redact_page, refresh_redact) =
+        super::redact_panel::build_redact_panel(scale, timeline.clone());
+    pages.add_named(&redact_page, Some("redact"));
     let (clips_page, refresh_clips) =
         super::clips_panel::build_clips_panel(scale, window, timeline.clone());
     pages.add_named(&clips_page, Some("clips"));
 
     let buttons = Rc::new(RefCell::new(Vec::<ToggleButton>::new()));
     let webcam_button = Rc::new(RefCell::new(None::<ToggleButton>));
+    let redact_button = Rc::new(RefCell::new(None::<ToggleButton>));
     let clips_button = Rc::new(RefCell::new(None::<ToggleButton>));
     // Selecting a zoom pill reveals its own panel. There is no rail icon for
     // it, because the panel belongs to the selection rather than to a mode:
@@ -106,6 +110,7 @@ pub(super) fn build_tools_column(
         ),
         ("cursor", icon_names::POINTER_PRIMARY_CLICK, t("Cursor")),
         ("webcam", icon_names::custom::WEBCAM_SYMBOLIC, t("Webcam")),
+        ("redact", icon_names::custom::BLUR_ALT_SYMBOLIC, t("Redact")),
         ("clips", icon_names::VIDEO_CLIP_REGULAR, t("Clips")),
     ];
 
@@ -139,6 +144,9 @@ pub(super) fn build_tools_column(
         buttons.borrow_mut().push(button.clone());
         if page_name == "webcam" {
             *webcam_button.borrow_mut() = Some(button.clone());
+        }
+        if page_name == "redact" {
+            *redact_button.borrow_mut() = Some(button.clone());
         }
         if page_name == "clips" {
             *clips_button.borrow_mut() = Some(button.clone());
@@ -215,6 +223,41 @@ pub(super) fn build_tools_column(
         })
     };
     timeline.set_clip_listener(clips_refresh);
+
+    let reveal_redact: Rc<dyn Fn()> = {
+        let pages = pages.clone();
+        let buttons = buttons.clone();
+        let redact_button = redact_button.clone();
+        Rc::new(move || {
+            let all: Vec<ToggleButton> = buttons.borrow().clone();
+            for button in all {
+                button.set_active(false);
+            }
+            if let Some(button) = redact_button.borrow().as_ref() {
+                button.set_active(true);
+            }
+            pages.set_visible_child_name("redact");
+        })
+    };
+    let redact_epoch = Rc::new(Cell::new(None::<u64>));
+    let redact_refresh: Rc<dyn Fn()> = {
+        let refresh = refresh_redact;
+        let timeline = timeline.clone();
+        let reveal_redact = reveal_redact;
+        Rc::new(move || {
+            refresh();
+            let state = timeline.redaction_panel_state();
+            if (state.selected.is_some() || state.group.is_some())
+                && redact_epoch
+                    .get()
+                    .is_some_and(|previous| previous != state.selection_epoch)
+            {
+                reveal_redact();
+            }
+            redact_epoch.set(Some(state.selection_epoch));
+        })
+    };
+    timeline.set_redaction_listener(redact_refresh);
 
     column.append(&rail);
     column.append(&pages);

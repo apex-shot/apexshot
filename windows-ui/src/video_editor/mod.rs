@@ -28,6 +28,7 @@ mod presets_popover;
 mod press;
 mod preview;
 mod project;
+mod redact_panel;
 mod rounded_clip;
 mod scan_overlay;
 pub(crate) mod side_panel;
