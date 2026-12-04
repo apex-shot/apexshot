@@ -24,9 +24,16 @@ pub fn build(body: &GtkBox, actions: &GtkBox, nav: &Nav) {
     hotkeys_block.set_margin_top(px(scale, SECTION_GAP));
     hotkeys_block.set_halign(Align::Fill);
 
-    let hotkeys_hint = Label::new(Some(&t(
-        "Shortcuts work while ApexShot runs in the background.",
-    )));
+    let hint = if config
+        .shortcut_capture_menu
+        .trim()
+        .eq_ignore_ascii_case("Print Screen")
+    {
+        t("If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard.")
+    } else {
+        t("Shortcuts work while ApexShot runs in the background.")
+    };
+    let hotkeys_hint = Label::new(Some(&hint));
     hotkeys_hint.set_halign(Align::Start);
     hotkeys_hint.set_xalign(0.0);
     hotkeys_hint.set_wrap(true);
@@ -37,6 +44,18 @@ pub fn build(body: &GtkBox, actions: &GtkBox, nav: &Nav) {
     frame.add_css_class("settings-table-frame");
     frame.add_css_class("onboarding-hotkey-table");
     frame.set_hexpand(true);
+    frame.append(&build_hotkey_row(
+        scale,
+        &t("Quick Capture"),
+        &display_shortcut(&config.shortcut_capture_menu),
+    ));
+    if !config.shortcut_capture_menu_alternate.trim().is_empty() {
+        frame.append(&build_hotkey_row(
+            scale,
+            &t("Alternate Quick Capture"),
+            &display_shortcut(&config.shortcut_capture_menu_alternate),
+        ));
+    }
     frame.append(&build_hotkey_row(scale, &t("Area capture"), &area));
     frame.append(&build_hotkey_row(scale, &t("Full screen"), &screen));
     hotkeys_block.append(&frame);

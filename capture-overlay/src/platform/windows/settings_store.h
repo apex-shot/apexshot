@@ -29,6 +29,7 @@ struct ShellSettings {
 
     QMap<QString, QString> shortcuts = {
         {QStringLiteral("quick_capture"), QStringLiteral("Ctrl+Alt+Shift+M")},
+        {QStringLiteral("quick_capture_alternate"), QString()},
         {QStringLiteral("capture_area"), QStringLiteral("Ctrl+Alt+Shift+A")},
         {QStringLiteral("capture_crosshair"), QStringLiteral("Ctrl+Alt+X")},
         {QStringLiteral("capture_previous_area"), QString()},

@@ -92,6 +92,16 @@ Root: HKCU; Subkey: "Software\Classes\apexshot\shell\open\command"; ValueType: s
 ; upgrade leaves the user's choice alone.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ApexShot"; ValueData: """{app}\bin\apexshot-capture.exe"" --background"; Flags: uninsdeletevalue; Check: not IsUpgrade
 
+[INI]
+; Both settings readers use this marker before the first settings save.
+Filename: "{userappdata}\apexshot\print-screen-default.ini"; Section: "Shortcuts"; Key: "PrintScreen"; String: "1"; Check: UsesNewShortcuts
+
+[Dirs]
+Name: "{userappdata}\apexshot"; Check: UsesNewShortcuts
+
+[UninstallDelete]
+Type: files; Name: "{userappdata}\apexshot\print-screen-default.ini"
+
 [Run]
 ; Run the bundled ffmpeg once, hidden, and wait for it before anything starts.
 ; The first run of a freshly written ffmpeg and its libraries is slow while the
@@ -126,6 +136,13 @@ end;
 function IsUpgrade(): Boolean;
 begin
   Result := Upgrading;
+end;
+
+function UsesNewShortcuts(): Boolean;
+begin
+  Result := not Upgrading
+    and not FileExists(ExpandConstant('{userappdata}\apexshot\config.yml'))
+    and not FileExists(ExpandConstant('{userappdata}\apexshot\settings.json'));
 end;
 
 // The licence was accepted and the tasks chosen on the first install; an

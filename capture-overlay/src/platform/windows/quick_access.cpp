@@ -4711,7 +4711,8 @@ int run(QApplication& app)
             || action == QLatin1String("recording_marker");
         if (!recordingAction && shell->shortcutInteractionOpen())
             return;
-        if (action == QLatin1String("quick_capture"))
+        if (action == QLatin1String("quick_capture")
+            || action == QLatin1String("quick_capture_alternate"))
             shell->openMenu();
         else if (action == QLatin1String("capture_area"))
             shell->shortcutCaptureArea();

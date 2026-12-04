@@ -148,6 +148,8 @@ pub struct AppConfig {
     pub shortcut_capture_previous_area: String,
     pub shortcut_capture_fullscreen: String,
     pub shortcut_capture_menu: String,
+    #[cfg(windows)]
+    pub shortcut_capture_menu_alternate: String,
     pub shortcut_show_last_preview: String,
     pub shortcut_save_last_capture: String,
     pub shortcut_open_recording_ui: String,
@@ -315,6 +317,8 @@ impl Default for AppConfig {
             }
             .to_string(),
             shortcut_show_last_preview: "Ctrl+Alt+P".to_string(),
+            #[cfg(windows)]
+            shortcut_capture_menu_alternate: String::new(),
             shortcut_save_last_capture: String::new(),
             shortcut_open_recording_ui: String::new(),
             shortcut_record_screen: String::new(),
@@ -574,11 +578,19 @@ pub fn load_config() -> AppConfig {
     let Some(path) = config_path() else {
         return apply_cloud_env_overrides(AppConfig::default());
     };
-
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return apply_cloud_env_overrides(AppConfig::default());
+            let defaults = AppConfig::default();
+            #[cfg(windows)]
+            if path.with_file_name("print-screen-default.ini").is_file() {
+                return apply_cloud_env_overrides(AppConfig {
+                    shortcut_capture_menu_alternate: defaults.shortcut_capture_menu,
+                    shortcut_capture_menu: "Print Screen".into(),
+                    ..defaults
+                });
+            }
+            return apply_cloud_env_overrides(defaults);
         }
         Err(_) => {
             eprintln!("[config] Saved settings could not be read; defaults are active.");
@@ -881,6 +893,13 @@ mod windows_tests {
         assert_eq!(config.shortcut_capture_menu, "Ctrl+Alt+Shift+M");
         assert_eq!(config.shortcut_capture_area, "Ctrl+Alt+Shift+A");
         assert_eq!(config.shortcut_capture_fullscreen, "Ctrl+Alt+Shift+F");
+    }
+
+    #[test]
+    fn saved_capture_shortcuts_keep_their_bindings() {
+        let config: AppConfig = serde_yml::from_str("shortcut_capture_menu: ''").unwrap();
+        assert!(config.shortcut_capture_menu.is_empty());
+        assert!(config.shortcut_capture_menu_alternate.is_empty());
     }
 
     #[test]

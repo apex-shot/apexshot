@@ -48,7 +48,7 @@ bool parseHotkey(const QString& text, ParsedHotkey& out, QString& error)
         {QStringLiteral("pagedown"), VK_NEXT}, {QStringLiteral("left"), VK_LEFT},
         {QStringLiteral("right"), VK_RIGHT}, {QStringLiteral("up"), VK_UP},
         {QStringLiteral("down"), VK_DOWN}, {QStringLiteral("print"), VK_SNAPSHOT},
-        {QStringLiteral("pause"), VK_PAUSE},
+        {QStringLiteral("print screen"), VK_SNAPSHOT}, {QStringLiteral("pause"), VK_PAUSE},
     };
     unsigned int virtualKey = named.value(key, 0);
     if (!virtualKey && key.startsWith(QLatin1Char('f'))) {

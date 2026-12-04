@@ -231,6 +231,10 @@ pub fn install(widgets: &ShortcutSettingsWidgets) {
 
     let rows = [
         ("quick_capture", &widgets.quick_capture_btn),
+        (
+            "quick_capture_alternate",
+            &widgets.quick_capture_alternate_btn,
+        ),
         ("capture_area", &widgets.capture_area_btn),
         ("capture_crosshair", &widgets.capture_crosshair_btn),
         ("capture_previous_area", &widgets.capture_prev_btn),

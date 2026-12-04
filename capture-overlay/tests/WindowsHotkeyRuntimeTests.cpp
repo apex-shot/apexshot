@@ -1,4 +1,5 @@
 #include "platform/windows/hotkeys.h"
+#include "platform/windows/settings_store.h"
 #include "platform/windows/win_util.h"
 
 #include <QCoreApplication>
@@ -75,6 +76,20 @@ int main(int argc, char** argv)
     QDir().mkpath(root.filePath(QStringLiteral("apexshot")));
     const QString settings = root.filePath(QStringLiteral("apexshot/settings.json"));
     const QString status = root.filePath(QStringLiteral("apexshot/hotkeys-status.json"));
+    auto shortcuts = Platform::loadShellSettings().shortcuts;
+    check(shortcuts.value(QStringLiteral("quick_capture")) == QLatin1String("Ctrl+Alt+Shift+M")
+              && shortcuts.value(QStringLiteral("quick_capture_alternate")).isEmpty(),
+          "an upgrade without saved settings retains the legacy shortcuts");
+
+    QFile marker(root.filePath(QStringLiteral("apexshot/print-screen-default.ini")));
+    check(marker.open(QIODevice::WriteOnly), "create fresh-install marker");
+    marker.close();
+    shortcuts = Platform::loadShellSettings().shortcuts;
+    check(shortcuts.value(QStringLiteral("quick_capture")) == QLatin1String("Print Screen")
+              && shortcuts.value(QStringLiteral("quick_capture_alternate"))
+                  == QLatin1String("Ctrl+Alt+Shift+M"),
+          "fresh installs use Print Screen with a keyboard alternative");
+
     writeBindings(settings, QStringLiteral("Ctrl+Alt+F23"), QStringLiteral("Ctrl+Alt+F24"));
 
     QMap<int, QPair<unsigned int, unsigned int>> registered;

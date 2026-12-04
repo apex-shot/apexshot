@@ -31,6 +31,9 @@ int main(int argc, char** argv)
           "recording stop shortcut");
     check(Platform::parseHotkey(QStringLiteral("F24"), key, error) && key.key == VK_F24,
           "function key");
+    check(Platform::parseHotkey(QStringLiteral("Print Screen"), key, error)
+              && key.key == VK_SNAPSHOT,
+          "bare print screen");
     check(Platform::parseHotkey(QStringLiteral("Ctrl+Print"), key, error)
               && key.key == VK_SNAPSHOT,
           "print screen");

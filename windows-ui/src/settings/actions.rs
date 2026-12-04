@@ -68,6 +68,7 @@ pub struct SaveInputs {
     pub shortcut_restore_recently_closed: Button,
     pub shortcut_toggle_overlays: Button,
     pub shortcut_capture_menu: Button,
+    pub shortcut_capture_menu_alternate: Button,
     pub shortcut_capture_area: Button,
     pub shortcut_capture_crosshair: Button,
     pub shortcut_capture_previous_area: Button,
@@ -325,6 +326,8 @@ pub fn save_settings(inputs: &SaveInputs) -> anyhow::Result<SaveOutcome> {
         button_label_value(&inputs.shortcut_restore_recently_closed);
     config.shortcut_toggle_overlays = button_label_value(&inputs.shortcut_toggle_overlays);
     config.shortcut_capture_menu = button_label_value(&inputs.shortcut_capture_menu);
+    config.shortcut_capture_menu_alternate =
+        button_label_value(&inputs.shortcut_capture_menu_alternate);
     config.shortcut_capture_area = button_label_value(&inputs.shortcut_capture_area);
     config.shortcut_capture_crosshair = button_label_value(&inputs.shortcut_capture_crosshair);
     config.shortcut_capture_previous_area =
@@ -465,6 +468,7 @@ fn write_shell_settings_to(path: &Path, config: &AppConfig) -> anyhow::Result<()
         },
         "shortcuts": {
             "quick_capture": config.shortcut_capture_menu,
+            "quick_capture_alternate": config.shortcut_capture_menu_alternate,
             "capture_area": config.shortcut_capture_area,
             "capture_crosshair": config.shortcut_capture_crosshair,
             "capture_previous_area": config.shortcut_capture_previous_area,
@@ -699,6 +703,7 @@ mod tests {
             ui_theme: "dark".into(),
             ui_language: "fr".into(),
             shortcut_capture_menu: "Ctrl+Alt+M".into(),
+            shortcut_capture_menu_alternate: "Print Screen".into(),
             shortcut_capture_area: String::new(),
             shortcut_capture_crosshair: "Ctrl+Alt+X".into(),
             shortcut_capture_previous_area: "Ctrl+Alt+P".into(),
@@ -729,6 +734,10 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
 
         assert_eq!(value["screenshots"]["export_location"], "C:\\shots");
+        assert_eq!(
+            value["shortcuts"]["quick_capture_alternate"],
+            "Print Screen"
+        );
         assert_eq!(value["screenshots"]["format"], "WebP");
         assert_eq!(value["screenshots"]["clipboard_mode"], "Image Only");
         assert_eq!(value["screenshots"]["high_dpi_suffix"], false);

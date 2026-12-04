@@ -41,6 +41,9 @@ fn normalize_shortcut_key_name(key_name: &str) -> Option<String> {
         "backspace" => "BackSpace".to_string(),
         "page_up" => "PageUp".to_string(),
         "page_down" => "PageDown".to_string(),
+        #[cfg(windows)]
+        "print" => "Print Screen".to_string(),
+        #[cfg(not(windows))]
         "print" => "Print".to_string(),
         _ if trimmed.len() == 1 => trimmed.to_ascii_uppercase(),
         _ => {
@@ -586,6 +589,8 @@ pub fn install_shortcut_editors(widgets: &ShortcutSettingsWidgets, parent: &Appl
         &widgets.restore_file_btn,
         &widgets.toggle_overlays_btn,
         &widgets.quick_capture_btn,
+        #[cfg(windows)]
+        &widgets.quick_capture_alternate_btn,
         &widgets.capture_area_btn,
         &widgets.capture_crosshair_btn,
         &widgets.capture_prev_btn,
@@ -610,6 +615,8 @@ pub struct ShortcutSettingsWidgets {
     pub restore_file_btn: Button,
     pub toggle_overlays_btn: Button,
     pub quick_capture_btn: Button,
+    #[cfg(windows)]
+    pub quick_capture_alternate_btn: Button,
     pub capture_area_btn: Button,
     pub capture_crosshair_btn: Button,
     pub capture_prev_btn: Button,
@@ -789,6 +796,15 @@ pub fn build_shortcuts_section(config: &AppConfig) -> ShortcutSettingsWidgets {
         false,
         Some("quick_capture"),
     );
+    #[cfg(windows)]
+    let quick_capture_alternate_btn = create_row(
+        &screenshots_frame,
+        "Alternate Quick Capture:",
+        None,
+        &config.shortcut_capture_menu_alternate,
+        true,
+        Some("quick_capture_alternate"),
+    );
     let capture_area_btn = create_row(
         &screenshots_frame,
         "Capture Area:",
@@ -899,6 +915,8 @@ pub fn build_shortcuts_section(config: &AppConfig) -> ShortcutSettingsWidgets {
         restore_file_btn,
         toggle_overlays_btn,
         quick_capture_btn,
+        #[cfg(windows)]
+        quick_capture_alternate_btn,
         capture_area_btn,
         capture_crosshair_btn,
         capture_prev_btn,
@@ -940,7 +958,11 @@ mod tests {
         );
         assert_eq!(
             compose_shortcut_label("Print", false, false, false, false).as_deref(),
-            Some("Print")
+            Some(if cfg!(windows) {
+                "Print Screen"
+            } else {
+                "Print"
+            })
         );
         assert_eq!(
             compose_shortcut_label("F5", false, false, false, false).as_deref(),

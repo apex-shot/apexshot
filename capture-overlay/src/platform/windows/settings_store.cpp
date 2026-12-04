@@ -357,8 +357,15 @@ ShellSettings loadShellSettings()
     ShellSettings out;
 
     QFile file(shellSettingsPath());
-    if (!file.open(QIODevice::ReadOnly))
+    if (!file.open(QIODevice::ReadOnly)) {
+        const QDir directory = QFileInfo(file).absoluteDir();
+        if (!file.exists() && directory.exists(QStringLiteral("print-screen-default.ini"))) {
+            out.shortcuts[QStringLiteral("quick_capture_alternate")] =
+                out.shortcuts.value(QStringLiteral("quick_capture"));
+            out.shortcuts[QStringLiteral("quick_capture")] = QStringLiteral("Print Screen");
+        }
         return out;
+    }
 
     QJsonParseError error{};
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
