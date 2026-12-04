@@ -1,5 +1,6 @@
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
+use crate::recording::editor::redaction::RedactionRect;
 use crate::settings::ui_support::{
     caption_button, CaptionGlyph, CAPTION_BUTTON_WIDTH, TITLE_BAR_HEIGHT,
 };
@@ -159,6 +160,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
                 .set_composition_seconds(frame.composition_seconds);
             stage.set_placement(frame.placement);
             stage.set_add_zoom(frame.add_zoom);
+            stage.set_redaction_drawing(frame.redaction_drawing);
             stage.set_camera(frame.camera);
             let trail = stage.source_size.get().and_then(|(width, height)| {
                 let source = (f64::from(width), f64::from(height));
@@ -289,6 +291,18 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         {
             let timeline = timeline.clone();
             Rc::new(move || timeline.add_automatic_zoom())
+        },
+    );
+    stage.connect_redaction_draw(
+        {
+            let timeline = timeline.clone();
+            Rc::new(move || timeline.redaction_drawing_armed())
+        },
+        {
+            let timeline = timeline.clone();
+            Rc::new(move |rect| {
+                timeline.commit_manual_redaction(rect);
+            })
         },
     );
 
@@ -967,6 +981,9 @@ impl Estimate {
 
 type Placement = Rc<Cell<Option<(f64, (f64, f64))>>>;
 
+/// The four edges of a hand-drawn redaction draft box, in widget coordinates.
+type RedactDraft = (f64, f64, f64, f64);
+
 /// The preview stage, mirrored from the recording editor: a padded 16:9 play
 /// surface with the centred stage tools below it. The transport lives in the
 /// timeline, exactly as it does in the Linux editor.
@@ -1010,6 +1027,12 @@ struct Stage {
     /// Where the pointer is over the video while the tool is armed, in source
     /// pixels: the centre of the outline the tool draws.
     add_zoom_hover: Rc<Cell<Option<(f64, f64)>>>,
+    /// Whether the redaction draw tool is armed, so the picture takes a
+    /// crosshair and a drag outlines a new mask.
+    redaction_drawing: Rc<Cell<bool>>,
+    /// The hand-drawn redaction mask as it is being dragged, in widget
+    /// coordinates: the four edges of the draft box.
+    redact_draft: Rc<Cell<Option<RedactDraft>>>,
     add_zoom_bar: GtkBox,
     add_zoom_hint: Label,
     add_zoom_auto: Button,
@@ -1366,7 +1389,8 @@ impl Stage {
         }
         self.placement.set(placement);
         self.canvas.set_cursor_from_name(
-            (placement.is_some() || self.add_zoom.get().is_some()).then_some("crosshair"),
+            (placement.is_some() || self.add_zoom.get().is_some() || self.redaction_drawing.get())
+                .then_some("crosshair"),
         );
         self.cursor_layer.queue_draw();
     }
@@ -1391,7 +1415,25 @@ impl Stage {
         self.add_zoom_auto.set_visible(automatic);
         self.add_zoom_bar.set_visible(tool.is_some());
         self.canvas.set_cursor_from_name(
-            (tool.is_some() || self.placement.get().is_some()).then_some("crosshair"),
+            (tool.is_some() || self.placement.get().is_some() || self.redaction_drawing.get())
+                .then_some("crosshair"),
+        );
+        self.cursor_layer.queue_draw();
+    }
+
+    /// Show that the redaction draw tool is armed: the picture takes a
+    /// crosshair, and a drag over it outlines a new mask.
+    fn set_redaction_drawing(&self, armed: bool) {
+        if self.redaction_drawing.get() == armed {
+            return;
+        }
+        self.redaction_drawing.set(armed);
+        if !armed {
+            self.redact_draft.set(None);
+        }
+        self.canvas.set_cursor_from_name(
+            (armed || self.placement.get().is_some() || self.add_zoom.get().is_some())
+                .then_some("crosshair"),
         );
         self.cursor_layer.queue_draw();
     }
@@ -1458,6 +1500,89 @@ impl Stage {
         self.overlay.add_controller(click);
 
         self.add_zoom_auto.connect_clicked(move |_| automatic());
+    }
+
+    /// With the redaction draw tool armed, dragging over the picture outlines a
+    /// manual mask for the piece under the playhead; the release hands it to
+    /// the document, which disarms the tool.
+    fn connect_redaction_draw(
+        &self,
+        armed: Rc<dyn Fn() -> bool>,
+        commit: Rc<dyn Fn(RedactionRect)>,
+    ) {
+        let layer = self.cursor_layer.clone();
+        let draft = self.redact_draft.clone();
+        let drag = gtk4::GestureDrag::new();
+        drag.set_button(1);
+        drag.connect_drag_begin({
+            let layer = layer.clone();
+            let draft = draft.clone();
+            move |gesture, x, y| {
+                // A drag nothing would draw from must not claim the press, or
+                // it would swallow a click meant for something else.
+                if !armed() {
+                    gesture.set_state(gtk4::EventSequenceState::Denied);
+                    return;
+                }
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                draft.set(Some((x, y, x, y)));
+                layer.queue_draw();
+            }
+        });
+        drag.connect_drag_update({
+            let layer = layer.clone();
+            let draft = draft.clone();
+            move |_, offset_x, offset_y| {
+                let Some((start_x, start_y, _, _)) = draft.get() else {
+                    return;
+                };
+                let width = f64::from(layer.allocated_width().max(1));
+                let height = f64::from(layer.allocated_height().max(1));
+                let x0 = start_x.clamp(0.0, width);
+                let y0 = start_y.clamp(0.0, height);
+                let x1 = (start_x + offset_x).clamp(0.0, width);
+                let y1 = (start_y + offset_y).clamp(0.0, height);
+                draft.set(Some((x0, y0, x1, y1)));
+                layer.queue_draw();
+            }
+        });
+        drag.connect_drag_end({
+            let stage = self.clone();
+            let layer = self.cursor_layer.clone();
+            let draft = self.redact_draft.clone();
+            move |_, offset_x, offset_y| {
+                let Some((start_x, start_y, _, _)) = draft.take() else {
+                    return;
+                };
+                let width = f64::from(layer.allocated_width().max(1));
+                let height = f64::from(layer.allocated_height().max(1));
+                let x0 = start_x.clamp(0.0, width);
+                let y0 = start_y.clamp(0.0, height);
+                let x1 = (start_x + offset_x).clamp(0.0, width);
+                let y1 = (start_y + offset_y).clamp(0.0, height);
+                layer.queue_draw();
+                // A box this thin is a click that wandered, not a mask.
+                if (x1 - x0).abs() < 4.0 || (y1 - y0).abs() < 4.0 {
+                    return;
+                }
+                let (Some(a), Some(b), Some((w, h))) = (
+                    stage.source_point_at(x0, y0),
+                    stage.source_point_at(x1, y1),
+                    stage.source_size.get(),
+                ) else {
+                    return;
+                };
+                let (w, h) = (f64::from(w), f64::from(h));
+                let Some(rect) = RedactionRect::from_corners(
+                    (a.0 / w, a.1 / h),
+                    (b.0 / w, b.1 / h),
+                ) else {
+                    return;
+                };
+                commit(rect);
+            }
+        });
+        self.overlay.add_controller(drag);
     }
 
     /// Dragging the preview places the selected Manual zoom's focus point.
@@ -1742,6 +1867,29 @@ fn draw_placement_outline(
     let _ = context.stroke();
 }
 
+/// The redaction mask a drag is building: the accent outline and the wash
+/// inside it, over the video and nowhere else. The box is in widget
+/// coordinates, which is the space the layer draws in.
+fn draw_redaction_draft(
+    context: &gtk4::cairo::Context,
+    video: Option<super::cursor::VideoRect>,
+    draft: Option<(f64, f64, f64, f64)>,
+) {
+    let (Some(video), Some((x0, y0, x1, y1))) = (video, draft) else {
+        return;
+    };
+    let _ = context.save();
+    context.rectangle(video.x, video.y, video.width, video.height);
+    context.clip();
+    context.set_source_rgba(1.0, 0.404, 0.051, 0.16);
+    context.rectangle(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+    let _ = context.fill_preserve();
+    context.set_source_rgba(1.0, 0.404, 0.051, 0.95);
+    context.set_line_width(1.5);
+    let _ = context.stroke();
+    let _ = context.restore();
+}
+
 fn is_identity_camera_transform(transform: CameraTransform) -> bool {
     transform.0.abs() < 0.5
         && transform.1.abs() < 0.5
@@ -1881,6 +2029,8 @@ fn build_stage(
     let placement: Placement = Rc::new(Cell::new(None));
     let add_zoom: Rc<Cell<Option<super::timeline::AddZoomTool>>> = Rc::new(Cell::new(None));
     let add_zoom_hover: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    let redaction_drawing: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let redact_draft: Rc<Cell<Option<RedactDraft>>> = Rc::new(Cell::new(None));
     let scan: Rc<RefCell<super::timeline::ScanView>> = Rc::new(RefCell::new(Default::default()));
     let scan_overlay: Rc<RefCell<super::scan_overlay::ScanOverlay>> =
         Rc::new(RefCell::new(Default::default()));
@@ -1897,6 +2047,8 @@ fn build_stage(
         let placement = placement.clone();
         let add_zoom = add_zoom.clone();
         let add_zoom_hover = add_zoom_hover.clone();
+        let redaction_drawing = redaction_drawing.clone();
+        let redact_draft = redact_draft.clone();
         let scan = scan.clone();
         let scan_overlay = scan_overlay.clone();
         let scan_masks = scan_masks.clone();
@@ -1963,6 +2115,9 @@ fn build_stage(
                     );
                 },
             );
+            if redaction_drawing.get() {
+                draw_redaction_draft(context, video, redact_draft.get());
+            }
             webcam.draw(
                 context,
                 width,
@@ -2112,6 +2267,8 @@ fn build_stage(
         placement,
         add_zoom,
         add_zoom_hover,
+        redaction_drawing,
+        redact_draft,
         add_zoom_bar,
         add_zoom_hint,
         add_zoom_auto,
@@ -2497,6 +2654,9 @@ fn wire_history_keys(
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         if shell.child().is_some_and(|editor| !editor.is_sensitive()) {
             return gtk4::glib::Propagation::Proceed;
+        }
+        if key == gdk::Key::Escape && timeline.disarm_redaction_drawing() {
+            return gtk4::glib::Propagation::Stop;
         }
         if key == gdk::Key::Escape && timeline.disarm_add_zoom_tool() {
             return gtk4::glib::Propagation::Stop;
