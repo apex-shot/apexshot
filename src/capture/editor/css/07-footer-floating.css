@@ -30,6 +30,20 @@
                 background: alpha(white, 0.10);
             }
 
+            button.editor-look-chip-remove {
+                color: #fca5a5;
+            }
+
+            button.editor-look-chip-remove:hover {
+                background: alpha(white, 0.06);
+                color: #fca5a5;
+            }
+
+            button.editor-look-chip-remove:active {
+                background: alpha(white, 0.10);
+                color: #fca5a5;
+            }
+
             button.editor-look-chip-dismiss {
                 min-width: 28px;
                 min-height: 28px;

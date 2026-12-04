@@ -5908,3 +5908,9 @@ msgstr "プライベートなテキストのスキャンに失敗したため、
 msgid "Scan again"
 msgstr "再スキャン"
 
+
+msgid "Keep"
+msgstr "保持"
+
+msgid "Remove the Studio look"
+msgstr "Studio の見た目を削除"

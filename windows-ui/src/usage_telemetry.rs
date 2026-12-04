@@ -166,6 +166,21 @@ pub fn record_studio_trial_export() {
     bump_counter("studio_trial_export");
 }
 
+/// The image editor opened with a Studio look applied and not yet kept.
+pub fn record_studio_look_offered() {
+    bump_counter("studio_look_offered");
+}
+
+/// The user kept the Studio look the image editor applied for them.
+pub fn record_studio_look_kept() {
+    bump_counter("studio_look_kept");
+}
+
+/// The user removed the Studio look the image editor applied for them.
+pub fn record_studio_look_removed() {
+    bump_counter("studio_look_removed");
+}
+
 /// The Studio card was raised over an editor to block an export.
 pub fn record_studio_upsell_shown() {
     bump_counter("studio_upsell_shown");

@@ -5993,3 +5993,9 @@ msgstr "Сканирование приватного текста не удал
 msgid "Scan again"
 msgstr "Сканировать снова"
 
+
+msgid "Keep"
+msgstr "Сохранить"
+
+msgid "Remove the Studio look"
+msgstr "Убрать вид Studio"

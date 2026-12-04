@@ -5900,3 +5900,9 @@ msgstr "隐私文本扫描失败，因此仅遮挡了人脸。"
 msgid "Scan again"
 msgstr "重新扫描"
 
+
+msgid "Keep"
+msgstr "保留"
+
+msgid "Remove the Studio look"
+msgstr "移除 Studio 外观"

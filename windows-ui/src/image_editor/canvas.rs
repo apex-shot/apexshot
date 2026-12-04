@@ -1099,8 +1099,13 @@ fn image_y(
     } else {
         CONTENT_MARGIN
     }) * scale;
-    // Keep a stable canvas-centred position unless the tool bar needs the space.
-    ((canvas_height - bottom - draw_height) / 2.0).clamp(top, top + avail_height - draw_height)
+    // Keep a stable canvas-centred position unless the tool bar needs the
+    // space. The canvas can measure a hair shorter than the drawing area once
+    // the scale is applied, which puts the lower bound under the upper one, so
+    // the bound never crosses `top`.
+    let centred = (canvas_height - bottom - draw_height) / 2.0;
+    let lowest = (top + avail_height - draw_height).max(top);
+    centred.clamp(top, lowest)
 }
 
 fn fit_zoom(image_width: i32, image_height: i32, avail_width: f64, avail_height: f64) -> f64 {

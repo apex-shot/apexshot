@@ -6013,3 +6013,9 @@ msgstr "Der Scan nach privaten Texten ist fehlgeschlagen, daher wurden nur Gesic
 msgid "Scan again"
 msgstr "Erneut scannen"
 
+
+msgid "Keep"
+msgstr "Behalten"
+
+msgid "Remove the Studio look"
+msgstr "Studio-Look entfernen"

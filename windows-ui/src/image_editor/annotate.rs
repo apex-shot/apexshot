@@ -254,6 +254,10 @@ pub struct EditorHost {
     /// Where the Studio trial card hangs: the canvas overlay plus the band
     /// under the floating tool bar (see `studio_trial_toast::Anchor`).
     trial_toast_anchor: RefCell<Option<crate::studio_trial_toast::Anchor>>,
+    /// Set while the first-run look sits on the document unkept, together
+    /// with the action that puts it back. Outputs offer that action instead
+    /// of dead-ending on the Studio card.
+    studio_look_remove: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl EditorHost {
@@ -301,6 +305,7 @@ impl EditorHost {
             last_persisted: RefCell::new(None),
             session_writes: Arc::new(std::sync::Mutex::new(0)),
             trial_toast_anchor: RefCell::new(None),
+            studio_look_remove: RefCell::new(None),
         })
     }
 
@@ -674,6 +679,19 @@ impl EditorHost {
         self.read(|st| st.needs_studio_preview_mark())
             .unwrap_or(false)
             && !self.studio_unlocked_cached()
+    }
+
+    /// Record the first-run look as applied but not kept, with the action that
+    /// puts the document back. `None` clears it once the user keeps or removes
+    /// the look.
+    pub(crate) fn set_studio_look_remove(&self, remove: Option<Rc<dyn Fn()>>) {
+        *self.studio_look_remove.borrow_mut() = remove;
+    }
+
+    /// The action that drops an unkept first-run look, while one is on screen.
+    /// The Studio card offers it so a free still never dead-ends on the gate.
+    pub(crate) fn studio_look_remove(&self) -> Option<Rc<dyn Fn()>> {
+        self.studio_look_remove.borrow().clone()
     }
 
     /// Paint the Studio preview mark in screen pixels over the visible canvas.

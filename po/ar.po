@@ -5933,3 +5933,9 @@ msgstr "فشل فحص النص الخاص، لذا أُخفيت الوجوه ف�
 msgid "Scan again"
 msgstr "إعادة الفحص"
 
+
+msgid "Keep"
+msgstr "احتفظ"
+
+msgid "Remove the Studio look"
+msgstr "إزالة مظهر Studio"

@@ -13,6 +13,10 @@ pub const EDITOR_MIN_WINDOW_WIDTH: i32 = 980;
 /// The image viewport starts below this so zoomed content cannot cover the tools.
 pub const EDITOR_TOP_CHROME_HEIGHT: i32 = 56;
 
+/// Top margin of the first-run look chip over the static canvas: the chrome
+/// strip plus the same gap a docked tool bar keeps from it.
+pub const EDITOR_LOOK_CHIP_TOP: i32 = EDITOR_TOP_CHROME_HEIGHT + 8;
+
 fn is_text_input_type(widget_type: gtk4::glib::Type) -> bool {
     widget_type.is_a(gtk4::Editable::static_type())
         || widget_type.is_a(gtk4::TextView::static_type())

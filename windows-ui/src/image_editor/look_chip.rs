@@ -1,4 +1,4 @@
-//! The first-run "Try a styled look" chip in the image editor header.
+//! The first-run "Try a styled look" chip over the image editor canvas.
 //!
 //! The chip walks a short curated list of starting points for an unstyled
 //! still: a wallpaper, the Frame panel's matching preset, a card shadow, and
@@ -40,8 +40,9 @@ use crate::recording::editor::model::{
 use super::annotate::EditorHost;
 use super::ui_support::px;
 
-/// Image-editor opens that offer the chip.
-const NUDGE_OPENS: u64 = 3;
+/// Opens that start with the look already on. Past these the chip stops
+/// applying one by itself, and the manual try stays until a look is kept.
+const AUTO_OFFERS: u64 = 5;
 /// Smallest fill band a look keeps, so its wallpaper is actually visible.
 const LOOK_PADDING: f64 = 48.0;
 /// How often the chip checks whether it should still be on screen.
@@ -152,12 +153,27 @@ struct LookSnapshot {
     transform: StaticImageTransform,
 }
 
+/// What the user did with the look that was applied for them. The stored value
+/// is the whole memory of the nudge: a kept look stops it, a removed one stops
+/// the default and leaves the chip for a later try.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LookDecision {
+    #[default]
+    Undecided,
+    Kept,
+    Removed,
+}
+
 /// The persisted nudge counters. They carry no identity and never leave the
 /// machine; a missing or unreadable file behaves like a fresh install.
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct NudgeState {
     editor_opens: u64,
+    /// Opens that started with a look already applied.
+    auto_offers: u64,
+    decision: LookDecision,
 }
 
 fn nudges_path() -> Option<PathBuf> {
@@ -197,58 +213,85 @@ pub(super) fn bump_editor_open() -> u64 {
 }
 
 fn bump_at_path(path: &Path) -> u64 {
-    // The editor path can run in several threads of one process; serialize the
-    // read-modify-write so two near-simultaneous bumps cannot drop one.
+    update_state(path, |state| {
+        state.editor_opens = state.editor_opens.saturating_add(1);
+    })
+    .map(|state| state.editor_opens)
+    .unwrap_or(0)
+}
+
+/// Count one open that started with the look applied and return the total.
+fn bump_auto_offer_at_path(path: &Path) -> u64 {
+    update_state(path, |state| {
+        state.auto_offers = state.auto_offers.saturating_add(1);
+    })
+    .map(|state| state.auto_offers)
+    .unwrap_or(0)
+}
+
+/// Persist what the user did with the applied look, beside the open counter.
+fn record_decision(decision: LookDecision) {
+    let Some(path) = nudges_path() else {
+        return;
+    };
+    update_state(&path, |state| state.decision = decision);
+}
+
+/// Read-modify-write the nudge file under one lock. The editor path can run in
+/// several threads of one process, so two near-simultaneous writes must not
+/// drop each other. `None` means the file could not be written.
+fn update_state(path: &Path, apply: impl FnOnce(&mut NudgeState)) -> Option<NudgeState> {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
 
     let mut state = load_state(path);
-    state.editor_opens = state.editor_opens.saturating_add(1);
-    if save_state(path, &state) {
-        state.editor_opens
-    } else {
-        0
-    }
+    apply(&mut state);
+    save_state(path, &state).then_some(state)
 }
 
 pub(super) struct LookChip {
     pub(super) root: GtkBox,
 }
 
-/// Build the header chip, or `None` when this window should not show it.
-pub(super) fn build(
-    scale: f64,
-    host: &Rc<EditorHost>,
-    editor_open_count: Option<u64>,
-) -> Option<LookChip> {
-    let editor_open_count = editor_open_count?;
-    if editor_open_count > NUDGE_OPENS {
-        return None;
-    }
+/// Build the look chip, or `None` when this window should not show it.
+///
+/// The look is already on the canvas by the time the chip appears: it asks the
+/// user to keep or remove what they can see, instead of offering a button that
+/// describes a look they have to imagine. After [`AUTO_OFFERS`] opens without a
+/// decision the chip stops applying one by itself, and a manual try stays
+/// available until a look is kept.
+pub(super) fn build(scale: f64, host: &Rc<EditorHost>) -> Option<LookChip> {
     if crate::studio_entitlement::studio_unlocked() {
         return None;
     }
+    let stored = nudges_path()
+        .map(|path| load_state(&path))
+        .unwrap_or_default();
+    if stored.decision == LookDecision::Kept {
+        return None;
+    }
+    let auto_offer = auto_offer_due(stored);
 
     let chip = GtkBox::new(Orientation::Horizontal, px(2.0, scale));
     chip.add_css_class("image-editor-look-chip");
     chip.set_halign(Align::Center);
     chip.set_valign(Align::Start);
     chip.set_margin_top(px(8.0, scale));
-    chip.set_margin_start(px(8.0, scale));
     // The document loads asynchronously; stay hidden until one is present, so
     // the chip never flashes over an empty canvas or a styled saved session.
     chip.set_visible(false);
 
-    let next = Button::with_label(&t("Next look"));
-    next.set_has_frame(false);
-    next.set_focusable(false);
-    next.add_css_class("image-editor-look-chip-action");
+    let next = chip_action(&t("Next look"));
     next.set_visible(false);
 
-    let action = Button::with_label(&t("Try a styled look"));
-    action.set_has_frame(false);
-    action.set_focusable(false);
-    action.add_css_class("image-editor-look-chip-action");
+    let keep = chip_action(&t("Keep"));
+    keep.set_visible(false);
+
+    let remove = chip_action(&t("Remove"));
+    remove.add_css_class("image-editor-look-chip-remove");
+    remove.set_visible(false);
+
+    let action = chip_action(&t("Try a styled look"));
     action.set_tooltip_text(Some(&t("Try a styled look")));
 
     let dismiss = Button::new();
@@ -261,16 +304,16 @@ pub(super) fn build(
     dismiss.set_child(Some(&dismiss_label));
 
     chip.append(&next);
+    chip.append(&keep);
+    chip.append(&remove);
     chip.append(&action);
     chip.append(&dismiss);
 
     let hidden = Rc::new(Cell::new(false));
-    let checked = Rc::new(Cell::new(false));
-    dismiss.connect_clicked({
+    let hide_chip: Rc<dyn Fn()> = Rc::new({
         let chip = chip.downgrade();
         let hidden = hidden.clone();
-        move |_| {
-            // The look, if one is applied, stays: only the suggestion goes.
+        move || {
             hidden.set(true);
             if let Some(chip) = chip.upgrade() {
                 chip.set_visible(false);
@@ -284,76 +327,128 @@ pub(super) fn build(
     let show_state: Rc<dyn Fn(Option<usize>)> = {
         let action = action.clone();
         let next = next.clone();
+        let keep = keep.clone();
+        let remove = remove.clone();
+        let dismiss = dismiss.clone();
         Rc::new(move |index| match index {
             Some(index) => {
-                action.set_label(&t("Undo look"));
-                action.set_tooltip_text(Some(&t("Undo look")));
                 let upcoming = &LOOKS[next_look_index(index)];
                 let name = t(upcoming.name_key);
                 next.set_visible(true);
                 next.set_tooltip_text(Some(&tfmt("Next look: {name}", &[("name", name.as_str())])));
+                keep.set_visible(true);
+                remove.set_visible(true);
+                action.set_visible(false);
+                dismiss.set_visible(false);
             }
             None => {
-                action.set_label(&t("Try a styled look"));
-                action.set_tooltip_text(Some(&t("Try a styled look")));
+                action.set_visible(true);
+                dismiss.set_visible(true);
                 next.set_visible(false);
+                keep.set_visible(false);
+                remove.set_visible(false);
             }
         }) as Rc<dyn Fn(Option<usize>)>
     };
 
-    let failure = failure_callback(host, &snapshot, &look_index, &show_state);
-
-    next.connect_clicked({
+    // Put the document back without recording anything: a look that failed to
+    // load a wallpaper is not a decision.
+    let clear_look: Rc<dyn Fn()> = {
         let host = host.clone();
         let snapshot = snapshot.clone();
         let look_index = look_index.clone();
         let show_state = show_state.clone();
-        let failure = failure.clone();
+        Rc::new(move || {
+            restore_look(&host, &snapshot);
+            host.set_studio_look_remove(None);
+            look_index.set(None);
+            show_state(None);
+        })
+    };
+
+    // The one action that drops the look, shared by the chip and the Studio
+    // card, so a blocked copy or save can undo the offer and go through.
+    let remove_look: Rc<dyn Fn()> = {
+        let clear_look = clear_look.clone();
+        let hide_chip = hide_chip.clone();
+        Rc::new(move || {
+            clear_look();
+            record_decision(LookDecision::Removed);
+            crate::usage_telemetry::record_studio_look_removed();
+            hide_chip();
+        })
+    };
+
+    let keep_look: Rc<dyn Fn()> = {
+        let host = host.clone();
+        let hide_chip = hide_chip.clone();
+        Rc::new(move || {
+            host.set_studio_look_remove(None);
+            record_decision(LookDecision::Kept);
+            crate::usage_telemetry::record_studio_look_kept();
+            hide_chip();
+        })
+    };
+
+    // Apply `index` as the preview look. Looks replace each other instead of
+    // stacking, so the previous one is put back first.
+    let apply: Rc<dyn Fn(usize) -> bool> = {
+        let host = host.clone();
+        let snapshot = snapshot.clone();
+        let look_index = look_index.clone();
+        let show_state = show_state.clone();
+        let clear_look = clear_look.clone();
+        let remove_look = remove_look.clone();
+        Rc::new(move |index| {
+            clear_look();
+            if !start_look(&host, &snapshot, index, clear_look.clone()) {
+                return false;
+            }
+            host.set_studio_look_remove(Some(remove_look.clone()));
+            look_index.set(Some(index));
+            show_state(Some(index));
+            true
+        })
+    };
+
+    dismiss.connect_clicked({
+        let hide_chip = hide_chip.clone();
+        move |_| hide_chip()
+    });
+    keep.connect_clicked({
+        let keep_look = keep_look.clone();
+        move |_| keep_look()
+    });
+    remove.connect_clicked({
+        let remove_look = remove_look.clone();
+        move |_| remove_look()
+    });
+    next.connect_clicked({
+        let apply = apply.clone();
+        let look_index = look_index.clone();
         move |_| {
             let Some(current) = look_index.get() else {
                 return;
             };
-            // Restore before applying the next one: looks replace each other
-            // instead of stacking, and the replacement is still one step.
-            restore_look(&host, &snapshot);
-            let upcoming = next_look_index(current);
-            if start_look(&host, &snapshot, upcoming, failure.clone()) {
-                look_index.set(Some(upcoming));
-                show_state(Some(upcoming));
-            } else {
-                look_index.set(None);
-                show_state(None);
-            }
+            apply(next_look_index(current));
         }
     });
-
     action.connect_clicked({
-        let host = host.clone();
-        let snapshot = snapshot.clone();
-        let look_index = look_index.clone();
-        let show_state = show_state.clone();
-        let failure = failure.clone();
+        let apply = apply.clone();
         move |_| {
-            if look_index.get().is_some() {
-                restore_look(&host, &snapshot);
-                look_index.set(None);
-                show_state(None);
-                return;
-            }
-            if start_look(&host, &snapshot, 0, failure.clone()) {
-                look_index.set(Some(0));
-                show_state(Some(0));
-            }
+            apply(0);
         }
     });
 
-    // Reveal the chip once a document is up, keep it off a document that
-    // already carries Studio content, and drop it when Studio is activated.
+    // Apply the look once the document is up, then keep the chip checking that
+    // it still belongs on screen: a styled document or an activated licence
+    // retires it.
     {
         let host = host.clone();
         let chip = chip.downgrade();
         let hidden = hidden.clone();
-        let checked = checked.clone();
+        let checked = Rc::new(Cell::new(false));
+        let apply = apply.clone();
         glib::timeout_add_local(VISIBILITY_TICK, move || {
             let Some(chip) = chip.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -363,13 +458,21 @@ pub(super) fn build(
                 return glib::ControlFlow::Continue;
             }
             if !checked.replace(true) {
-                let already_styled = host
-                    .read(|st| st.needs_studio_preview_mark())
-                    .unwrap_or(true);
-                if already_styled {
+                let (styled, edited) = host
+                    .read(|st| (st.needs_studio_preview_mark(), !st.actions.is_empty()))
+                    .unwrap_or((true, true));
+                if styled {
                     hidden.set(true);
                     chip.set_visible(false);
                     return glib::ControlFlow::Continue;
+                }
+                // A reopened or annotated document is not restyled behind the
+                // user's back; the manual try stays for it.
+                if auto_offer && !edited && apply(0) {
+                    crate::usage_telemetry::record_studio_look_offered();
+                    if let Some(path) = nudges_path() {
+                        bump_auto_offer_at_path(&path);
+                    }
                 }
             }
             chip.set_visible(host.studio_preview_locked());
@@ -380,26 +483,24 @@ pub(super) fn build(
     Some(LookChip { root: chip })
 }
 
+/// Whether this install still starts the editor with the look on: nobody has
+/// decided yet, and fewer than [`AUTO_OFFERS`] opens have shown it.
+fn auto_offer_due(state: NudgeState) -> bool {
+    state.decision == LookDecision::Undecided && state.auto_offers < AUTO_OFFERS
+}
+
+/// One frameless text button of the chip's row.
+fn chip_action(label: &str) -> Button {
+    let button = Button::with_label(label);
+    button.set_has_frame(false);
+    button.set_focusable(false);
+    button.add_css_class("image-editor-look-chip-action");
+    button
+}
+
 /// The look "Next look" moves to, wrapping back to the first.
 fn next_look_index(current: usize) -> usize {
     (current + 1) % LOOKS.len()
-}
-
-fn failure_callback(
-    host: &Rc<EditorHost>,
-    snapshot: &Rc<RefCell<Option<LookSnapshot>>>,
-    look_index: &Rc<Cell<Option<usize>>>,
-    show_state: &Rc<dyn Fn(Option<usize>)>,
-) -> Rc<dyn Fn()> {
-    let host = host.clone();
-    let snapshot = snapshot.clone();
-    let look_index = look_index.clone();
-    let show_state = show_state.clone();
-    Rc::new(move || {
-        restore_look(&host, &snapshot);
-        look_index.set(None);
-        show_state(None);
-    })
 }
 
 fn capture_snapshot(host: &Rc<EditorHost>) -> LookSnapshot {
@@ -429,10 +530,13 @@ fn start_look(
         return false;
     };
     let thumbnail = look_thumbnail(&wallpaper);
-    // The canvas renders the frozen pose only under the Background tool, the
-    // same place the Transform and Frame controls live. Switch before opening
-    // the history interaction so the tool change cannot close it early.
-    host.set_tool(crate::capture::editor::types::Tool::Background);
+    // The canvas renders a frozen pose only under the Background tool, the same
+    // place the Transform and Frame controls live. Switch before opening the
+    // history interaction so the tool change cannot close it early, and leave
+    // the tool alone for a look that only restyles the card.
+    if look.transform != RESTING_POSE {
+        host.set_tool(crate::capture::editor::types::Tool::Background);
+    }
     let saved = capture_snapshot(host);
     let applied = host
         .mutate(|st| {
@@ -675,6 +779,49 @@ mod tests {
         background.radius = 16.0;
         apply_look_fields(&mut background, &mut shadow, frost);
         assert_eq!(background.radius, 16.0);
+    }
+
+    #[test]
+    fn a_decision_stops_the_default_look_for_good() {
+        let path = scratch_path("decision");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert!(auto_offer_due(load_state(&path)), "a fresh install offers");
+
+        // Removing drops the default but leaves a manual try for later.
+        update_state(&path, |state| state.decision = LookDecision::Removed);
+        let removed = load_state(&path);
+        assert_eq!(removed.decision, LookDecision::Removed);
+        assert!(!auto_offer_due(removed));
+
+        // Keeping it is a decision too: no further nudging at all.
+        update_state(&path, |state| state.decision = LookDecision::Kept);
+        assert_eq!(load_state(&path).decision, LookDecision::Kept);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_default_look_retires_after_the_offered_opens() {
+        let path = scratch_path("offers");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        for expected in 1..=AUTO_OFFERS {
+            assert_eq!(bump_auto_offer_at_path(&path), expected);
+        }
+        let spent = load_state(&path);
+        assert_eq!(spent.auto_offers, AUTO_OFFERS);
+        assert!(
+            !auto_offer_due(spent),
+            "no default once the offers are spent"
+        );
+
+        // A count that outlives the cap never brings the default back.
+        update_state(&path, |state| state.auto_offers = u64::MAX);
+        assert!(!auto_offer_due(load_state(&path)));
+        assert_eq!(bump_auto_offer_at_path(&path), u64::MAX);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
     }
 
     #[test]

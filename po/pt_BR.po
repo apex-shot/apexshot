@@ -6004,3 +6004,9 @@ msgstr "O escaneamento de texto privado falhou, então só os rostos foram cober
 msgid "Scan again"
 msgstr "Escanear novamente"
 
+
+msgid "Keep"
+msgstr "Manter"
+
+msgid "Remove the Studio look"
+msgstr "Remover o visual Studio"

@@ -166,7 +166,6 @@ pub(super) fn build(
     root.set_vhomogeneous(false);
     root.set_halign(Align::Center);
     root.set_valign(Align::Start);
-    root.set_margin_top(px(56.0, scale));
     root.set_visible(false);
 
     let mut refreshers: HashMap<&'static str, Refresher> = HashMap::new();
