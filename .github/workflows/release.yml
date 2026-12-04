@@ -789,6 +789,7 @@ jobs:
       # GTK4, its pkg-config files, the MinGW linker for the GNU Rust build,
       # and the ffmpeg payload the editors ship. MSYS2 retired the MINGW64
       # package set, so this uses UCRT64, its supported x86_64 GCC environment.
+      # unzip extracts the ONNX Runtime packages the installer bundles.
       - name: Install GTK4 and ffmpeg
         uses: msys2/setup-msys2@v2
         with:
@@ -801,6 +802,7 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-ffmpeg
             mingw-w64-ucrt-x86_64-ninja
+            unzip
 
       - name: Check the pinned MSYS2 versions
         shell: msys2 {0}
