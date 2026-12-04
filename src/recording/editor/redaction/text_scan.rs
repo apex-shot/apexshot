@@ -9,7 +9,7 @@
 
 use super::motion::ScrollMotion;
 use super::scanner::{frame_align_spans_exact, scan_core_count, ScanGate};
-use super::sensitive::find_sensitive_detailed;
+use super::sensitive::{find_sensitive_detailed, rule_is_weak};
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
     ScanFrame, ScanHit,
@@ -20,13 +20,11 @@ use image::RgbImage;
 use rten_imageproc::{find_contours, min_area_rect, simplify_polygon, BoundingRect, RetrievalMode};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
-use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -70,6 +68,10 @@ const DETECT_STD: [f32; 3] = [0.229, 0.224, 0.225];
 const REC_HEIGHT: usize = 48;
 /// Recognition crops per model call.
 const REC_BATCH: usize = 64;
+/// Recognition crops are padded up to a multiple of this width, and only crops
+/// of one padded width share a model call. A line's reading then depends on
+/// the line alone, never on which other lines it happened to be batched with.
+const REC_WIDTH_BUCKET: usize = 32;
 /// Cap on a recognition crop's width, in the model's 48-high space. Long
 /// emails and tokens are exactly what the scan exists to catch; a 768 cap lost
 /// four of them in the ground-truth set. 1200 clips the 1227-pixel github row
@@ -116,6 +118,8 @@ const THUMB_HEIGHT: usize = 36;
 const CHANGE_THRESHOLD: f64 = 1.5;
 const TRACK_IOU: f64 = 0.15;
 const MAX_SPANS: usize = 200_000;
+/// Samples a track of weak-only matches needs before it becomes a mask.
+const MIN_WEAK_DETECTIONS: usize = 2;
 /// Longest a text track can go without a match and still be followed: two
 /// samples, so a value recognized on alternate samples keeps one track.
 const MAX_MISS_SECONDS: f64 = STEP * 2.0;
@@ -123,11 +127,28 @@ const MAX_MISS_SECONDS: f64 = STEP * 2.0;
 const MATCH_DISTANCE_SIDES: f64 = 1.2;
 const MIN_SIZE_RATIO: f64 = 0.6;
 const MAX_SIZE_RATIO: f64 = 1.6;
-/// Height the line fingerprint is resampled to: tall enough to tell letters
-/// apart, small enough that hashing a line stays cheap.
-const LINE_KEY_HEIGHT: u32 = 16;
-/// Cap on a fingerprint's width so a very wide line cannot make the hash slow.
+/// Cap on a line's cache thumbnail rows. Thumbnails are half the crop's size
+/// in each direction, so two boxes around the same text a pixel or two apart
+/// still share one scale.
+const LINE_KEY_MAX_HEIGHT: u32 = 48;
+/// Cap on a thumbnail's columns so a very wide line cannot make a comparison
+/// slow.
 const LINE_KEY_MAX_WIDTH: u32 = 512;
+/// Largest difference in crop width, in frame pixels, between two reads of the
+/// same line. The detector's box moves by a pixel or two between samples.
+const LINE_MATCH_WIDTH_SLACK: u32 = 4;
+/// Largest difference in crop height, in frame pixels.
+const LINE_MATCH_HEIGHT_SLACK: u32 = 2;
+/// Thumbnail columns and rows tried either way when aligning two thumbnails.
+const LINE_MATCH_SHIFT_X: i32 = 2;
+const LINE_MATCH_SHIFT_Y: i32 = 1;
+/// Side of the square blocks compared, in thumbnail pixels.
+const LINE_MATCH_BLOCK: i32 = 4;
+/// Largest mean absolute luma difference any one block may show. A changed
+/// character changes its blocks far more than resampling and compression do.
+const LINE_MATCH_BLOCK_DIFF: u32 = 18;
+/// Largest mean absolute luma difference over the whole compared area.
+const LINE_MATCH_MEAN_DIFF: u32 = 6;
 /// Clear the line cache once it holds this many entries.
 const LINE_CACHE_LIMIT: usize = 4096;
 /// Extra frame either side of the newly exposed strip read during a scroll,
@@ -164,6 +185,15 @@ const RECOGNITION_DICT: &str =
 struct TextDetection {
     time: f64,
     rect: RedactionRect,
+    /// Only weak rules matched it (see `rule_is_weak`).
+    weak: bool,
+}
+
+/// A match placed on one sample, with whether only weak rules found it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextMatch {
+    rect: RedactionRect,
+    weak: bool,
 }
 
 /// A private value followed across samples. Its spans are built when the
@@ -192,26 +222,99 @@ struct CachedMatch {
     /// The run ends at the line's last non-space character, so its mask
     /// reaches past the line box's right edge.
     ends_line: bool,
+    /// Only weak rules matched the run.
+    weak: bool,
 }
 
-/// Line-keyed recognition results for one scan. The key fingerprints the
-/// line's pixels, so scrolling text that only moved reuses its earlier result
-/// instead of paying for recognition again.
+/// Recognition results for one scan, keyed by what each line looks like, so
+/// scrolling text that only moved skips recognition. Entries are grouped by
+/// crop height so a lookup only compares lines of about the same size.
+///
+/// Only "nothing private here" is ever reused, and only once two separate
+/// reads of the line agreed on it: one misread that garbles a value must not
+/// silence that value for every later sighting. A line that was ever read
+/// with a match is read again every time, because where a match sits inside a
+/// line depends on the exact box it was read in.
 #[derive(Default)]
 struct LineCache {
-    entries: HashMap<u64, Vec<CachedMatch>>,
+    entries: Vec<LineCacheEntry>,
+    by_height: HashMap<u32, Vec<usize>>,
 }
 
+struct LineCacheEntry {
+    thumb: LineThumb,
+    /// Whether any read of this line found something private.
+    private: bool,
+    /// Reads of this line that found nothing private.
+    empty_reads: u32,
+}
+
+/// Reads that must agree a line holds nothing private before it is reused.
+const LINE_REUSE_EMPTY_READS: u32 = 2;
+/// Env var that turns line reuse off, so a measurement can compare a scan
+/// with and without it.
+const NO_LINE_REUSE_ENV: &str = "APEXSHOT_REDACT_NO_LINE_REUSE";
+
 impl LineCache {
-    fn get(&self, key: u64) -> Option<&[CachedMatch]> {
-        self.entries.get(&key).map(Vec::as_slice)
+    /// The newest cached line that looks like `thumb`.
+    fn find(&self, thumb: &LineThumb) -> Option<usize> {
+        let low = thumb.crop_height.saturating_sub(LINE_MATCH_HEIGHT_SLACK);
+        let high = thumb.crop_height + LINE_MATCH_HEIGHT_SLACK;
+        let mut best: Option<usize> = None;
+        for height in low..=high {
+            let Some(indices) = self.by_height.get(&height) else {
+                continue;
+            };
+            for &index in indices.iter().rev() {
+                if best.is_some_and(|best| best >= index) {
+                    break;
+                }
+                if thumbs_match(thumb, &self.entries[index].thumb) {
+                    best = Some(index);
+                    break;
+                }
+            }
+        }
+        best
     }
 
-    fn insert(&mut self, key: u64, matches: Vec<CachedMatch>) {
-        if self.entries.len() >= LINE_CACHE_LIMIT && !self.entries.contains_key(&key) {
-            self.entries.clear();
+    /// Whether a line that looks like `thumb` is settled as holding nothing
+    /// private, so it can skip recognition.
+    fn settled_empty(&self, thumb: &LineThumb) -> bool {
+        if std::env::var_os(NO_LINE_REUSE_ENV).is_some() {
+            return false;
         }
-        self.entries.insert(key, matches);
+        self.find(thumb).is_some_and(|index| {
+            let entry = &self.entries[index];
+            !entry.private && entry.empty_reads >= LINE_REUSE_EMPTY_READS
+        })
+    }
+
+    /// Record one fresh read of a line.
+    fn record(&mut self, thumb: LineThumb, found_private: bool) {
+        if let Some(index) = self.find(&thumb) {
+            let entry = &mut self.entries[index];
+            if found_private {
+                entry.private = true;
+            } else {
+                entry.empty_reads += 1;
+            }
+            return;
+        }
+        if self.entries.len() >= LINE_CACHE_LIMIT {
+            self.entries.clear();
+            self.by_height.clear();
+        }
+        let index = self.entries.len();
+        self.by_height
+            .entry(thumb.crop_height)
+            .or_default()
+            .push(index);
+        self.entries.push(LineCacheEntry {
+            thumb,
+            private: found_private,
+            empty_reads: u32::from(!found_private),
+        });
     }
 }
 
@@ -274,6 +377,39 @@ fn debug_matches() -> bool {
     })
 }
 
+/// Env var naming a file that collects every distinct line the text pass
+/// recognized, one per row. Pasting the rows a scan wrongly masked into
+/// `corpus/benign.txt` (or missed into `corpus/private.txt`) turns one
+/// recording into a lasting test case.
+const LINES_FILE_ENV: &str = "APEXSHOT_REDACT_LINES";
+
+/// Append `line` to the lines file once per scan process, if one is set.
+fn collect_line(line: &str) {
+    static FILE: OnceLock<Option<Mutex<(std::fs::File, HashSet<String>)>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os(LINES_FILE_ENV)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        Some(Mutex::new((file, HashSet::new())))
+    });
+    let Some(file) = file else {
+        return;
+    };
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    let mut guard = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (file, seen) = &mut *guard;
+    if seen.insert(line.to_owned()) {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{line}");
+    }
+}
+
 /// Marks the shared gate's text pass finished when the scan returns, including
 /// on an error path, so the face pass never waits on a dead text pass.
 struct GateFinish<'a>(Option<&'a ScanGate>);
@@ -324,7 +460,7 @@ pub(crate) fn scan_text(
         .filter(|step| step.is_finite() && *step > 0.0)
         .unwrap_or_else(|| 1.0 / metadata.export_frame_rate());
     let engine = Arc::new(
-        PpOcrEngine::load(text_inference_pool(gate))
+        PpOcrEngine::load(text_inference_pools(gate))
             .context("text scanning could not load the bundled text models")?,
     );
     let workers = text_worker_count();
@@ -339,28 +475,29 @@ pub(crate) fn scan_text(
     let started = Instant::now();
     let mut timings = TextTimings::default();
 
-    let mut child = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            scale.as_str(),
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start ffmpeg for text scanning")?;
+    let mut child =
+        super::priority::background(&mut crate::recording::editor::ffmpeg::ffmpeg_command())
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                scale.as_str(),
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("could not start ffmpeg for text scanning")?;
 
     let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
@@ -463,7 +600,7 @@ struct StripRead {
 #[derive(Default)]
 struct StripState {
     index: Option<usize>,
-    rects: Vec<RedactionRect>,
+    rects: Vec<TextMatch>,
 }
 
 /// Plan how each 10 fps sample should be read. When the motion pass measured a
@@ -550,7 +687,7 @@ fn shiftable_previous(
     index: usize,
     plan: &[Option<StripRead>],
     state: &Mutex<StripState>,
-) -> Option<(StripRead, Vec<RedactionRect>)> {
+) -> Option<(StripRead, Vec<TextMatch>)> {
     let strip = (*plan.get(index)?)?;
     let previous = index.checked_sub(1)?;
     let state = state
@@ -561,7 +698,7 @@ fn shiftable_previous(
 
 /// Remember this sample's matches for the next strip read. Out-of-order worker
 /// results never replace a newer sample.
-fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[RedactionRect]) {
+fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[TextMatch]) {
     let mut state = state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -573,7 +710,7 @@ fn store_strip_result(state: &Mutex<StripState>, index: usize, rects: &[Redactio
 
 /// One sampled frame's recognition output, produced on a worker thread.
 struct FrameResult {
-    rects: Vec<RedactionRect>,
+    rects: Vec<TextMatch>,
     timings: TextTimings,
     /// Whether the sample reused the previous sample's matches shifted by the
     /// measured scroll and read only the newly exposed strip.
@@ -624,40 +761,43 @@ impl TextPool {
             let cache = cache.clone();
             let plan = plan.clone();
             let strip_state = strip_state.clone();
-            handles.push(std::thread::spawn(move || loop {
-                let job = {
-                    let receiver = job_rx
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    receiver.recv()
-                };
-                let Ok((index, rgb)) = job else { break };
-                let mut timings = TextTimings::default();
-                let time = index as f64 / SAMPLE_RATE;
-                let reuse = shiftable_previous(index, &plan, &strip_state);
-                let reused = reuse.is_some();
-                let result = recognize_private(
-                    &engine,
-                    &rgb,
-                    width,
-                    height,
-                    time,
-                    &cache,
-                    &mut timings,
-                    reuse
-                        .as_ref()
-                        .map(|(strip, previous)| (strip, previous.as_slice())),
-                )
-                .map(|(rects, remembered)| {
-                    store_strip_result(&strip_state, index, &remembered);
-                    FrameResult {
-                        rects,
-                        timings,
-                        reused,
+            handles.push(std::thread::spawn(move || {
+                super::priority::lower_current_thread();
+                loop {
+                    let job = {
+                        let receiver = job_rx
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        receiver.recv()
+                    };
+                    let Ok((index, rgb)) = job else { break };
+                    let mut timings = TextTimings::default();
+                    let time = index as f64 / SAMPLE_RATE;
+                    let reuse = shiftable_previous(index, &plan, &strip_state);
+                    let reused = reuse.is_some();
+                    let result = recognize_private(
+                        &engine,
+                        &rgb,
+                        width,
+                        height,
+                        time,
+                        &cache,
+                        &mut timings,
+                        reuse
+                            .as_ref()
+                            .map(|(strip, previous)| (strip, previous.as_slice())),
+                    )
+                    .map(|(rects, remembered)| {
+                        store_strip_result(&strip_state, index, &remembered);
+                        FrameResult {
+                            rects,
+                            timings,
+                            reused,
+                        }
+                    });
+                    if result_tx.send((index, result)).is_err() {
+                        break;
                     }
-                });
-                if result_tx.send((index, result)).is_err() {
-                    break;
                 }
             }));
         }
@@ -732,7 +872,7 @@ struct TextScanState<'a> {
     pending_tracks: Vec<TextTrack>,
     masks: Vec<RedactionMask>,
     span_count: usize,
-    last_matches: Vec<RedactionRect>,
+    last_matches: Vec<TextMatch>,
     retired_tracks: usize,
     timings: TextTimings,
 }
@@ -756,7 +896,7 @@ impl TextScanState<'_> {
         // the previous matches for masking, and a re-read frame repeats values
         // that were already reported; emitting those again would make the
         // panel's discovery animation tick once per sample for the same text.
-        let mut fresh: Vec<RedactionRect> = Vec::new();
+        let mut fresh: Vec<TextMatch> = Vec::new();
         if sample.submitted {
             let result = result.expect("a submitted sample has a recognition result");
             let mut timings = result.timings;
@@ -768,10 +908,10 @@ impl TextScanState<'_> {
             fresh = result
                 .rects
                 .iter()
-                .filter(|rect| {
+                .filter(|found| {
                     !previous
                         .iter()
-                        .any(|earlier| iou(*earlier, **rect) >= TRACK_IOU)
+                        .any(|earlier| iou(earlier.rect, found.rect) >= TRACK_IOU)
                 })
                 .copied()
                 .collect();
@@ -783,18 +923,18 @@ impl TextScanState<'_> {
 
         let hits: Vec<ScanHit> = fresh
             .iter()
-            .map(|rect| ScanHit {
+            .map(|found| ScanHit {
                 time: t,
                 kind: RedactionKind::Text,
-                rect: *rect,
+                rect: found.rect,
             })
             .collect();
         // Everything visible on this sample, not just the newly discovered
         // values: the face pass draws these on the frame it publishes.
-        let boxes: Vec<(RedactionKind, RedactionRect)> = self
+        let mut boxes: Vec<(RedactionKind, RedactionRect)> = self
             .last_matches
             .iter()
-            .map(|rect| (RedactionKind::Text, *rect))
+            .map(|found| (RedactionKind::Text, found.rect))
             .collect();
         let tracking_started = Instant::now();
         update_tracks(&mut self.tracks, &self.last_matches, t, self.motion);
@@ -802,7 +942,7 @@ impl TextScanState<'_> {
         // Distinct matched values, not detections: a value followed across
         // samples counts once, including tracks that have already ended.
         let counts = ScanCounts {
-            faces: 0,
+            faces: self.gate.map_or(0, ScanGate::face_count),
             texts: self.retired_tracks + self.tracks.len(),
         };
         if let Some(gate) = self.gate {
@@ -816,8 +956,19 @@ impl TextScanState<'_> {
                 .collect();
             gate.text_sampled(t, &sampled, counts.texts);
         }
-        let frame = if self.publish_frames {
+        // In a combined scan the face pass usually runs ahead, and then this
+        // pass, the one further behind, shows its frame with the face boxes
+        // found near it.
+        let publishes = self.publish_frames || self.gate.is_some_and(|gate| gate.text_publishes(t));
+        let frame = if publishes {
             let publish_started = Instant::now();
+            if let Some(gate) = self.gate {
+                boxes.extend(
+                    gate.face_hits_near(t, self.motion)
+                        .into_iter()
+                        .map(|hit| (hit.kind, hit.rect)),
+                );
+            }
             let frame = build_scan_frame(&sample.rgb, self.width, self.height, t, boxes, counts);
             self.timings.publish += publish_started.elapsed().as_secs_f64();
             frame
@@ -873,6 +1024,9 @@ fn scan_frames(
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("text scan cancelled");
         }
+        // The face pass running out means its half of the cores is free; the
+        // rest of the text work takes the whole CPU.
+        engine.set_whole_cpu(gate.is_some_and(ScanGate::face_finished));
         let mut rgb = vec![0u8; frame_len];
         let read_started = Instant::now();
         let read = read_frame(stdout, &mut rgb, cancel);
@@ -1070,22 +1224,38 @@ struct PpOcrEngine {
     /// Where inference runs. The default is the model library's global pool;
     /// a combined scan overrides it with the text pass's own bounded pool.
     run_options: rten::RunOptions,
+    /// Pool used once the face pass has finished and the whole CPU is free.
+    full_run_options: rten::RunOptions,
+    /// Whether inference should use the whole-CPU pool.
+    whole_cpu: AtomicBool,
 }
 
-/// The text pass's inference pool for a combined scan: the half of the cores
-/// the face pass does not take. A lone text pass keeps the default pool.
-fn text_inference_pool(gate: Option<&ScanGate>) -> Option<Arc<rten::ThreadPool>> {
+/// The text pass's inference pools for a combined scan: the half of the cores
+/// the face pass does not take, and one sized for the whole CPU once the face
+/// pass is done. A lone text pass keeps the default pool.
+fn text_inference_pools(
+    gate: Option<&ScanGate>,
+) -> Option<(Arc<rten::ThreadPool>, Arc<rten::ThreadPool>)> {
     gate.map(|_| {
-        let threads = (scan_core_count() / 2).max(1);
-        eprintln!("[apexshot-redact] text pass: {threads} inference threads");
-        Arc::new(rten::ThreadPool::with_num_threads(threads))
+        let cores = scan_core_count();
+        let threads = (cores / 2).max(1);
+        eprintln!(
+            "[apexshot-redact] text pass: {threads} inference threads ({cores} once the face pass is done)"
+        );
+        let pools = (
+            Arc::new(rten::ThreadPool::with_num_threads(threads)),
+            Arc::new(rten::ThreadPool::with_num_threads(cores.max(1))),
+        );
+        super::priority::lower_pool(&pools.0);
+        super::priority::lower_pool(&pools.1);
+        pools
     })
 }
 
 impl PpOcrEngine {
     /// Load the bundled models and dictionary. Nothing is downloaded: the
     /// files are compiled into the binary and loaded from static slices.
-    fn load(pool: Option<Arc<rten::ThreadPool>>) -> anyhow::Result<Self> {
+    fn load(pools: Option<(Arc<rten::ThreadPool>, Arc<rten::ThreadPool>)>) -> anyhow::Result<Self> {
         let detection = rten::Model::load_static_slice(DETECTION_MODEL)
             .context("could not load the bundled text detection model")?;
         let recognition = rten::Model::load_static_slice(RECOGNITION_MODEL)
@@ -1093,13 +1263,31 @@ impl PpOcrEngine {
         let mut chars = vec![String::new()];
         chars.extend(RECOGNITION_DICT.lines().map(str::to_string));
         chars.push(" ".to_string());
+        let (pool, full_pool) = pools.unzip();
         let run_options = rten::RunOptions::default().with_thread_pool(pool);
+        let full_run_options = rten::RunOptions::default().with_thread_pool(full_pool);
         Ok(Self {
             detection,
             recognition,
             chars,
             run_options,
+            full_run_options,
+            whole_cpu: AtomicBool::new(false),
         })
+    }
+
+    /// Switch inference to the whole-CPU pool once the face pass is done.
+    fn set_whole_cpu(&self, whole_cpu: bool) {
+        self.whole_cpu.store(whole_cpu, Ordering::Relaxed);
+    }
+
+    /// The pool the next inference runs on.
+    fn options(&self) -> rten::RunOptions {
+        if self.whole_cpu.load(Ordering::Relaxed) {
+            self.full_run_options.clone()
+        } else {
+            self.run_options.clone()
+        }
     }
 
     /// Detect text-line boxes on the frame, in frame pixels.
@@ -1141,7 +1329,7 @@ impl PpOcrEngine {
         let tensor = Tensor::from_data(&[1usize, 3, new_height, new_width], input);
         let output = self
             .detection
-            .run_one(tensor.into(), Some(self.run_options.clone()))
+            .run_one(tensor.into(), Some(self.options()))
             .context("text detection model failed")?;
         let output: Tensor = output
             .try_into()
@@ -1262,9 +1450,9 @@ impl PpOcrEngine {
         let mut lines: Vec<RecognizedLine> = (0..boxes.len())
             .map(|_| RecognizedLine::default())
             .collect();
-        for range in batch_ranges(prepared.len(), REC_BATCH) {
+        for range in bucket_batches(&prepared, |crop| crop.width, REC_BATCH) {
             let group = &prepared[range];
-            let max_width = group.iter().map(|crop| crop.width).max().unwrap_or(1);
+            let max_width = padded_recognition_width(group[0].width);
             let mut input = vec![0f32; group.len() * 3 * REC_HEIGHT * max_width];
             for (batch, crop) in group.iter().enumerate() {
                 for channel in 0..3 {
@@ -1280,7 +1468,7 @@ impl PpOcrEngine {
             let tensor = Tensor::from_data(&[group.len(), 3, REC_HEIGHT, max_width], input);
             let output = self
                 .recognition
-                .run_one(tensor.into(), Some(self.run_options.clone()))
+                .run_one(tensor.into(), Some(self.options()))
                 .context("text recognition model failed")?;
             let output: Tensor = output
                 .try_into()
@@ -1297,6 +1485,7 @@ impl PpOcrEngine {
                     timesteps,
                     classes,
                     &self.chars,
+                    crop.width as f64 / max_width as f64,
                     crop.box_width,
                     crop.box_height,
                 );
@@ -1359,6 +1548,32 @@ fn recognition_crop_size(
     Some((REC_HEIGHT, width))
 }
 
+/// The width a recognition crop is padded to: its own width rounded up to
+/// [`REC_WIDTH_BUCKET`].
+fn padded_recognition_width(width: usize) -> usize {
+    width.max(1).div_ceil(REC_WIDTH_BUCKET) * REC_WIDTH_BUCKET
+}
+
+/// Split crops sorted by width into batches of at most `batch` that share one
+/// padded width, so every crop in a batch is padded the same way it would be
+/// alone.
+fn bucket_batches<T>(sorted: &[T], width: impl Fn(&T) -> usize, batch: usize) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < sorted.len() {
+        let bucket = padded_recognition_width(width(&sorted[start]));
+        let mut end = start + 1;
+        while end < sorted.len() && padded_recognition_width(width(&sorted[end])) == bucket {
+            end += 1;
+        }
+        for range in batch_ranges(end - start, batch) {
+            ranges.push(start + range.start..start + range.end);
+        }
+        start = end;
+    }
+    ranges
+}
+
 /// Split `count` sorted crops into batches of at most `batch`.
 fn batch_ranges(count: usize, batch: usize) -> Vec<Range<usize>> {
     let batch = batch.max(1);
@@ -1376,6 +1591,7 @@ fn ctc_decode(
     timesteps: usize,
     classes: usize,
     chars: &[String],
+    content_fraction: f64,
     box_width: usize,
     box_height: usize,
 ) -> RecognizedLine {
@@ -1383,6 +1599,9 @@ fn ctc_decode(
     if timesteps == 0 || classes == 0 || box_width == 0 || box_height == 0 {
         return line;
     }
+    // The line fills only `content_fraction` of the padded input, so only that
+    // share of the timesteps maps onto the line's own pixels.
+    let content_steps = (timesteps as f64 * content_fraction.clamp(1e-6, 1.0)).max(1e-6);
     let mut previous = usize::MAX;
     let mut run_start = 0usize;
     for step in 0..=timesteps {
@@ -1403,10 +1622,10 @@ fn ctc_decode(
         if class != previous {
             if previous != usize::MAX && previous != 0 {
                 if let Some(label) = chars.get(previous) {
-                    let left =
-                        ((run_start as f64 / timesteps as f64) * box_width as f64).round() as i32;
-                    let right =
-                        ((step as f64 / timesteps as f64) * box_width as f64).round() as i32;
+                    let left = ((run_start as f64 / content_steps) * box_width as f64)
+                        .round()
+                        .min(box_width as f64 - 1.0) as i32;
+                    let right = ((step as f64 / content_steps) * box_width as f64).round() as i32;
                     let right = right.max(left + 1).min(box_width as i32);
                     for _ in label.chars() {
                         line.chars.push(CharBox {
@@ -1434,8 +1653,8 @@ fn recognize_private(
     time: f64,
     cache: &Mutex<LineCache>,
     timings: &mut TextTimings,
-    reuse: Option<(&StripRead, &[RedactionRect])>,
-) -> anyhow::Result<(Vec<RedactionRect>, Vec<RedactionRect>)> {
+    reuse: Option<(&StripRead, &[TextMatch])>,
+) -> anyhow::Result<(Vec<TextMatch>, Vec<TextMatch>)> {
     let detection_started = Instant::now();
     let detected = match reuse {
         Some((strip, _)) => {
@@ -1507,7 +1726,7 @@ fn recognize_private(
     // which is what makes scrolling text cheap.
     let fingerprint_started = Instant::now();
     let mut bounds = Vec::with_capacity(lines.len());
-    let mut keys = Vec::with_capacity(lines.len());
+    let mut thumbs: Vec<Option<LineThumb>> = Vec::with_capacity(lines.len());
     let mut cached: Vec<Option<Vec<CachedMatch>>> = Vec::with_capacity(lines.len());
     let mut misses = Vec::new();
     for (index, &line) in lines.iter().enumerate() {
@@ -1517,14 +1736,14 @@ fn recognize_private(
         if usable.is_none() {
             timings.skipped += 1;
         }
-        let key = usable.map(|rect| line_key(rgb, width, height, rect));
-        let hit = match key {
-            Some(key) => {
+        let thumb = usable.map(|rect| line_thumb(rgb, width, height, rect));
+        let hit = match thumb.as_ref() {
+            Some(thumb) => {
                 let matches = {
                     let cache = cache
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    cache.get(key).map(|matches| matches.to_vec())
+                    cache.settled_empty(thumb).then(Vec::new)
                 };
                 if matches.is_none() {
                     misses.push(index);
@@ -1536,7 +1755,7 @@ fn recognize_private(
             None => None,
         };
         bounds.push(usable);
-        keys.push(key);
+        thumbs.push(thumb);
         cached.push(hit);
     }
     timings.fingerprint += fingerprint_started.elapsed().as_secs_f64();
@@ -1554,11 +1773,11 @@ fn recognize_private(
         let matching_started = Instant::now();
         for (&line_index, line) in misses.iter().zip(recognized.iter()) {
             let matches = cached_matches(line, time);
-            if let Some(key) = keys[line_index] {
+            if let Some(thumb) = thumbs[line_index].take() {
                 cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(key, matches.clone());
+                    .record(thumb, !matches.is_empty());
             }
             cached[line_index] = Some(matches);
         }
@@ -1575,7 +1794,10 @@ fn recognize_private(
         };
         for matched in matches {
             if let Some(rect) = place_match(line_rect, matched, width, height) {
-                rects.push(rect);
+                rects.push(TextMatch {
+                    rect,
+                    weak: matched.weak,
+                });
             }
         }
     }
@@ -1585,8 +1807,9 @@ fn recognize_private(
         // so a value whose line is read again never ends up with two masks or
         // a mask narrower than either read.
         let (dx, dy) = strip.shift;
-        let mut remembered: Vec<RedactionRect> = Vec::with_capacity(previous.len() + rects.len());
-        for rect in previous {
+        let mut remembered: Vec<TextMatch> = Vec::with_capacity(previous.len() + rects.len());
+        for found in previous {
+            let rect = found.rect;
             let moved = RedactionRect {
                 left: rect.left + dx,
                 top: rect.top + dy,
@@ -1594,16 +1817,25 @@ fn recognize_private(
                 bottom: rect.bottom + dy,
             };
             if let Some(moved) = clamped_to_frame(moved) {
-                remembered.push(moved);
+                remembered.push(TextMatch {
+                    rect: moved,
+                    weak: found.weak,
+                });
             }
         }
-        for rect in rects {
+        for found in rects {
             match remembered
                 .iter()
-                .position(|earlier| iou(*earlier, rect) >= TRACK_IOU)
+                .position(|earlier| iou(earlier.rect, found.rect) >= TRACK_IOU)
             {
-                Some(index) => remembered[index] = bounding_union(remembered[index], rect),
-                None => remembered.push(rect),
+                Some(index) => {
+                    let earlier = remembered[index];
+                    remembered[index] = TextMatch {
+                        rect: bounding_union(earlier.rect, found.rect),
+                        weak: earlier.weak && found.weak,
+                    };
+                }
+                None => remembered.push(found),
             }
         }
         // The scroll estimate snaps to its own analysis grid, so the output
@@ -1611,13 +1843,19 @@ fn recognize_private(
         // remembered, so repeated reuse cannot grow a mask every sample.
         let emitted = remembered
             .iter()
-            .map(|rect| RedactionRect {
-                left: rect.left - SHIFT_SLACK,
-                top: rect.top - SHIFT_SLACK,
-                right: rect.right + SHIFT_SLACK,
-                bottom: rect.bottom + SHIFT_SLACK,
+            .filter_map(|found| {
+                let rect = found.rect;
+                clamped_to_frame(RedactionRect {
+                    left: rect.left - SHIFT_SLACK,
+                    top: rect.top - SHIFT_SLACK,
+                    right: rect.right + SHIFT_SLACK,
+                    bottom: rect.bottom + SHIFT_SLACK,
+                })
+                .map(|rect| TextMatch {
+                    rect,
+                    weak: found.weak,
+                })
             })
-            .filter_map(clamped_to_frame)
             .collect();
         return Ok((emitted, remembered));
     }
@@ -1640,6 +1878,7 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
     if text.trim().is_empty() {
         return Vec::new();
     }
+    collect_line(text);
     let matches = find_sensitive_detailed(text);
     if debug_matches() {
         for (range, rule) in &matches {
@@ -1661,7 +1900,7 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
         .map(|offset| text.chars().count() - 1 - offset);
     matches
         .into_iter()
-        .filter_map(|(range, _)| {
+        .filter_map(|(range, rule)| {
             let selected = line.chars.get(range.clone())?;
             if selected.is_empty() {
                 return None;
@@ -1683,6 +1922,7 @@ fn cached_matches(line: &RecognizedLine, time: f64) -> Vec<CachedMatch> {
                 bottom,
                 starts_line: first_ink == Some(range.start),
                 ends_line: last_ink.is_some_and(|last| range.end > last),
+                weak: rule_is_weak(rule),
             })
         })
         .collect()
@@ -1747,11 +1987,26 @@ fn normalized_rect(
     RedactionRect::from_corners((left, top), (right, bottom))
 }
 
-/// Fingerprint a line from its pixels: crop the line, resample it to
-/// [`LINE_KEY_HEIGHT`] (keeping the aspect, capped at [`LINE_KEY_MAX_WIDTH`]),
-/// convert to 4-bit grayscale, and hash the bytes together with the size.
-/// Scrolling the same text to a new position produces the same key.
-fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, i32, i32)) -> u64 {
+/// A line's pixels for the recognition cache: the crop resampled to half its
+/// size (capped at [`LINE_KEY_MAX_HEIGHT`] rows and [`LINE_KEY_MAX_WIDTH`]
+/// columns) as 8-bit luma, with the crop's own size.
+/// Two reads of the same text compare equal through [`thumbs_match`] even when
+/// the detector's box moved a pixel or two.
+#[derive(Clone, Debug)]
+struct LineThumb {
+    crop_width: u32,
+    crop_height: u32,
+    width: u32,
+    height: u32,
+    luma: Vec<u8>,
+}
+
+fn line_thumb(
+    rgb: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+    bounds: (i32, i32, i32, i32),
+) -> LineThumb {
     let frame_width_i = frame_width as i32;
     let frame_height_i = frame_height as i32;
     let left = bounds.0.clamp(0, frame_width_i);
@@ -1763,22 +2018,16 @@ fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, 
 
     let mut dest_width = 0u32;
     let mut dest_height = 0u32;
-    let mut quantized = Vec::new();
+    let mut luma = Vec::new();
     if crop_width > 0 && crop_height > 0 {
-        dest_height = LINE_KEY_HEIGHT;
-        dest_width = ((u64::from(crop_width) * u64::from(dest_height) + u64::from(crop_height) / 2)
-            / u64::from(crop_height))
-        .max(1) as u32;
-        if dest_width > LINE_KEY_MAX_WIDTH {
-            dest_width = LINE_KEY_MAX_WIDTH;
-            dest_height = ((u64::from(crop_height) * u64::from(dest_width)
-                + u64::from(crop_width) / 2)
-                / u64::from(crop_width))
-            .max(1) as u32;
-        }
+        // Each direction keeps one fixed scale, never one fitted to the box:
+        // a box that grew a pixel must not squeeze the whole line into fewer
+        // rows or columns, or the same text could never match itself.
+        dest_height = crop_height.div_ceil(2).clamp(1, LINE_KEY_MAX_HEIGHT);
+        dest_width = crop_width.div_ceil(2).clamp(1, LINE_KEY_MAX_WIDTH);
         let frame_width_usize = frame_width.max(1) as usize;
         let frame_height_usize = frame_height.max(1) as usize;
-        quantized.reserve((dest_width * dest_height) as usize);
+        luma.reserve((dest_width * dest_height) as usize);
         for row in 0..dest_height {
             let source_y = top as usize
                 + (u64::from(row) * u64::from(crop_height) / u64::from(dest_height)) as usize;
@@ -1788,7 +2037,7 @@ fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, 
                     + (u64::from(column) * u64::from(crop_width) / u64::from(dest_width)) as usize;
                 let source_x = source_x.min(frame_width_usize - 1);
                 let index = (source_y * frame_width_usize + source_x) * 3;
-                let luma = match rgb.get(index..index + 3) {
+                let value = match rgb.get(index..index + 3) {
                     Some(pixel) => {
                         (u32::from(pixel[0]) * 299
                             + u32::from(pixel[1]) * 587
@@ -1797,18 +2046,94 @@ fn line_key(rgb: &[u8], frame_width: u32, frame_height: u32, bounds: (i32, i32, 
                     }
                     None => 0,
                 };
-                quantized.push((luma >> 4) as u8);
+                luma.push(value as u8);
             }
         }
     }
 
-    let mut hasher = DefaultHasher::new();
-    (dest_width, dest_height).hash(&mut hasher);
-    quantized.hash(&mut hasher);
-    hasher.finish()
+    LineThumb {
+        crop_width,
+        crop_height,
+        width: dest_width,
+        height: dest_height,
+        luma,
+    }
+}
+
+/// Whether two thumbnails show the same line. Their crops must be nearly the
+/// same size; `b` is then compared with `a` at every small shift over the
+/// area both cover, and they match when, at some shift, every
+/// [`LINE_MATCH_BLOCK`]-square block's mean absolute difference is at most
+/// [`LINE_MATCH_BLOCK_DIFF`] and the whole area's at most
+/// [`LINE_MATCH_MEAN_DIFF`].
+fn thumbs_match(a: &LineThumb, b: &LineThumb) -> bool {
+    if a.crop_width.abs_diff(b.crop_width) > LINE_MATCH_WIDTH_SLACK
+        || a.crop_height.abs_diff(b.crop_height) > LINE_MATCH_HEIGHT_SLACK
+        || a.height.abs_diff(b.height) > 1
+        || a.width.abs_diff(b.width) > 2
+        || a.luma.is_empty()
+        || b.luma.is_empty()
+    {
+        return false;
+    }
+    let aw = a.width as i32;
+    let ah = a.height as i32;
+    let bw = b.width as i32;
+    let bh = b.height as i32;
+    let min_width = aw.min(bw);
+    for dy in -LINE_MATCH_SHIFT_Y..=LINE_MATCH_SHIFT_Y {
+        for dx in -LINE_MATCH_SHIFT_X..=LINE_MATCH_SHIFT_X {
+            let x0 = (-dx).max(0);
+            let x1 = aw.min(bw - dx);
+            let y0 = (-dy).max(0);
+            let y1 = ah.min(bh - dy);
+            if x1 - x0 < (min_width - 4).max(1) || y1 - y0 < (ah - 2).max(1) {
+                continue;
+            }
+            let mut max_block_diff = 0u32;
+            let mut total_diff = 0u64;
+            let mut total_pixels = 0u64;
+            let mut by = y0;
+            while by < y1 {
+                let mut bx = x0;
+                while bx < x1 {
+                    let mut block_sum = 0u32;
+                    let mut block_pixels = 0u32;
+                    for y in by..(by + LINE_MATCH_BLOCK).min(y1) {
+                        for x in bx..(bx + LINE_MATCH_BLOCK).min(x1) {
+                            let left = a.luma[(y * aw + x) as usize];
+                            let right = b.luma[((y + dy) * bw + (x + dx)) as usize];
+                            block_sum += u32::from(left.abs_diff(right));
+                            block_pixels += 1;
+                        }
+                    }
+                    max_block_diff = max_block_diff.max(block_sum / block_pixels);
+                    total_diff += u64::from(block_sum);
+                    total_pixels += u64::from(block_pixels);
+                    bx += LINE_MATCH_BLOCK;
+                }
+                by += LINE_MATCH_BLOCK;
+            }
+            if max_block_diff <= LINE_MATCH_BLOCK_DIFF
+                && total_diff / total_pixels <= u64::from(LINE_MATCH_MEAN_DIFF)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 impl TextTrack {
+    /// Whether the track is evidence enough to mask. A value only weak rules
+    /// matched must be read on more than one sample: a misread that happens
+    /// to look like a phone number or a token rarely repeats exactly, while a
+    /// real value stays on screen.
+    fn corroborated(&self) -> bool {
+        self.detections.len() >= MIN_WEAK_DETECTIONS
+            || self.detections.iter().any(|detection| !detection.weak)
+    }
+
     fn last_time(&self) -> f64 {
         self.detections
             .last()
@@ -1906,12 +2231,12 @@ fn match_quality(predicted: RedactionRect, detection: RedactionRect) -> Option<f
 /// samples keeps the same mask instead of starting a second one.
 fn update_tracks(
     tracks: &mut Vec<TextTrack>,
-    rects: &[RedactionRect],
+    rects: &[TextMatch],
     time: f64,
     motion: Option<&ScrollMotion>,
 ) {
     let mut claimed = vec![false; tracks.len()];
-    for &rect in rects {
+    for &TextMatch { rect, weak } in rects {
         let mut best: Option<(usize, f64)> = None;
         for (index, track) in tracks.iter().enumerate() {
             if claimed[index] || time - track.last_time() > MAX_MISS_SECONDS + 1e-9 {
@@ -1925,10 +2250,12 @@ fn update_tracks(
         }
         if let Some((index, _)) = best {
             claimed[index] = true;
-            tracks[index].detections.push(TextDetection { time, rect });
+            tracks[index]
+                .detections
+                .push(TextDetection { time, rect, weak });
         } else {
             tracks.push(TextTrack {
-                detections: vec![TextDetection { time, rect }],
+                detections: vec![TextDetection { time, rect, weak }],
                 last_miss: None,
             });
             claimed.push(true);
@@ -1988,6 +2315,9 @@ fn finalize_all_tracks(
     let mut all = std::mem::take(pending);
     all.append(tracks);
     for track in merge_duplicate_tracks(all, motion) {
+        if !track.corroborated() {
+            continue;
+        }
         finalize_track(
             track, duration, motion, frame_step, width, height, masks, span_count,
         )?;
@@ -2898,6 +3228,19 @@ mod tests {
     }
 
     #[test]
+    fn recognition_batches_share_one_padded_width() {
+        let widths = [40usize, 60, 64, 65, 96, 97, 100, 300];
+        let ranges = bucket_batches(&widths, |width| *width, 2);
+        assert_eq!(ranges, vec![0..2, 2..3, 3..5, 5..7, 7..8]);
+        for range in ranges {
+            let bucket = padded_recognition_width(widths[range.start]);
+            assert!(widths[range]
+                .iter()
+                .all(|width| padded_recognition_width(*width) == bucket));
+        }
+    }
+
+    #[test]
     fn recognition_batches_sort_groups_of_at_most_sixty_four() {
         assert_eq!(batch_ranges(0, 64), Vec::<Range<usize>>::new());
         assert_eq!(batch_ranges(64, 64), vec![0..64]);
@@ -2921,7 +3264,7 @@ mod tests {
             .collect();
         let (timesteps, classes) = (8, 6);
         let output = score_tensor(timesteps, classes, &[0, 1, 1, 0, 2, 3, 4, 0]);
-        let line = ctc_decode(&output, 0, timesteps, classes, &chars, 80, 20);
+        let line = ctc_decode(&output, 0, timesteps, classes, &chars, 1.0, 80, 20);
         assert_eq!(line.text, "ab c");
         assert_eq!(line.chars.len(), line.text.chars().count());
         // "a" covers steps 1..3 of 8 across an 80 px line.
@@ -2931,6 +3274,11 @@ mod tests {
         assert_eq!((line.chars[1].left, line.chars[1].right), (40, 50));
         assert_eq!((line.chars[2].left, line.chars[2].right), (50, 60));
         assert_eq!((line.chars[3].left, line.chars[3].right), (60, 70));
+
+        // Padded to twice its width, the line fills half the timesteps, which
+        // still map onto its own 40 px rather than squeezing into 20.
+        let padded = ctc_decode(&output, 0, timesteps, classes, &chars, 0.5, 40, 20);
+        assert_eq!((padded.chars[0].left, padded.chars[0].right), (10, 30));
     }
 
     #[test]
@@ -2941,7 +3289,7 @@ mod tests {
         let classes = chars.len();
         let sequence = [0usize, 1, 0, 2, 3, 0];
         let output = score_tensor(sequence.len(), classes, &sequence);
-        let line = ctc_decode(&output, 0, sequence.len(), classes, &chars, 100, 20);
+        let line = ctc_decode(&output, 0, sequence.len(), classes, &chars, 1.0, 100, 20);
         let expected = format!("{}{}{}", chars[1], chars[2], chars[3]);
         assert_eq!(line.text, expected);
         assert_eq!(line.chars.len(), expected.chars().count());
@@ -2989,8 +3337,37 @@ mod tests {
         }
     }
 
+    /// A 400x60 white frame holding twelve black glyph rectangles, or one of
+    /// them drawn as an outline when `outline_at` names it.
+    fn glyph_row(outline_at: Option<usize>) -> Vec<u8> {
+        let width = 400u32;
+        let height = 60u32;
+        let mut frame = vec![255u8; (width * height * 3) as usize];
+        for glyph in 0..12usize {
+            let glyph_left = 20 + 25 * glyph as u32;
+            for y in 20..40u32 {
+                for x in glyph_left..glyph_left + 10 {
+                    let ink = if outline_at == Some(glyph) {
+                        let local_x = x - glyph_left;
+                        let local_y = y - 20;
+                        local_x < 3 || local_x >= 7 || local_y < 3 || local_y >= 17
+                    } else {
+                        true
+                    };
+                    if ink {
+                        let index = ((y * width + x) * 3) as usize;
+                        frame[index] = 0;
+                        frame[index + 1] = 0;
+                        frame[index + 2] = 0;
+                    }
+                }
+            }
+        }
+        frame
+    }
+
     #[test]
-    fn a_line_key_follows_content_not_position() {
+    fn a_line_thumb_follows_content_not_position() {
         let width = 200u32;
         let height = 60u32;
         let empty = vec![0u8; (width * height * 3) as usize];
@@ -3003,22 +3380,86 @@ mod tests {
         paint_test_line(&mut different, width, (10, 5), 60);
 
         let key = |frame: &[u8], origin: (i32, i32)| {
-            line_key(
+            line_thumb(
                 frame,
                 width,
                 height,
                 (origin.0, origin.1, origin.0 + 40, origin.1 + 12),
             )
         };
-        assert_eq!(
-            key(&first, (10, 5)),
-            key(&shifted, (110, 30)),
+        assert!(
+            thumbs_match(&key(&first, (10, 5)), &key(&shifted, (110, 30))),
             "the same pixels at a new offset must reuse the cached line"
         );
-        assert_ne!(
-            key(&first, (10, 5)),
-            key(&different, (10, 5)),
+        assert!(
+            !thumbs_match(&key(&first, (10, 5)), &key(&different, (10, 5))),
             "different text pixels must not reuse a cached line"
+        );
+    }
+
+    #[test]
+    fn a_line_thumb_matches_through_a_jittered_box() {
+        let frame = glyph_row(None);
+        let a = line_thumb(&frame, 400, 60, (15, 15, 330, 45));
+        let b = line_thumb(&frame, 400, 60, (16, 14, 332, 46));
+        assert!(
+            thumbs_match(&a, &b),
+            "a detector box that moved a pixel or two must still match"
+        );
+    }
+
+    #[test]
+    fn a_line_thumb_rejects_a_changed_character() {
+        let a = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
+        let b = line_thumb(&glyph_row(Some(5)), 400, 60, (15, 15, 330, 45));
+        assert!(
+            !thumbs_match(&a, &b),
+            "one changed character must not reuse a cached line"
+        );
+    }
+
+    #[test]
+    fn a_line_thumb_rejects_a_different_width() {
+        let frame = glyph_row(None);
+        let a = line_thumb(&frame, 400, 60, (15, 15, 330, 45));
+        let b = line_thumb(&frame, 400, 60, (15, 15, 345, 45));
+        assert!(
+            !thumbs_match(&a, &b),
+            "a much wider box must not reuse a cached line"
+        );
+    }
+
+    #[test]
+    fn a_line_is_reused_only_after_two_reads_agree_it_holds_nothing() {
+        let thumb = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
+        let mut cache = LineCache::default();
+        assert!(!cache.settled_empty(&thumb));
+        cache.record(thumb.clone(), false);
+        assert!(
+            !cache.settled_empty(&thumb),
+            "one read is not enough to skip the next"
+        );
+        cache.record(thumb.clone(), false);
+        assert!(cache.settled_empty(&thumb));
+        let changed = line_thumb(&glyph_row(Some(5)), 400, 60, (15, 15, 330, 45));
+        assert!(
+            !cache.settled_empty(&changed),
+            "a changed character must be read again"
+        );
+    }
+
+    #[test]
+    fn a_line_once_read_with_a_match_is_always_read_again() {
+        let thumb = line_thumb(&glyph_row(None), 400, 60, (15, 15, 330, 45));
+        let mut cache = LineCache::default();
+        cache.record(thumb.clone(), false);
+        cache.record(thumb.clone(), true);
+        for _ in 0..4 {
+            cache.record(thumb.clone(), false);
+        }
+        assert!(
+            !cache.settled_empty(&thumb),
+            "later misreads must not silence a value that was found"
         );
     }
 
@@ -3031,8 +3472,29 @@ mod tests {
         }
     }
 
+    fn strong(rect: RedactionRect) -> TextMatch {
+        TextMatch { rect, weak: false }
+    }
+
+    #[test]
+    fn a_weak_match_read_on_one_sample_only_is_not_masked() {
+        let rect = text_rect(0.10, 0.40, 0.30, 0.45);
+        let weak = |time| TextDetection {
+            time,
+            rect,
+            weak: true,
+        };
+        assert!(!text_track(vec![weak(0.0)]).corroborated());
+        assert!(text_track(vec![weak(0.0), weak(0.5)]).corroborated());
+        assert!(text_track(vec![text_detection(0.0, rect)]).corroborated());
+    }
+
     fn text_detection(time: f64, rect: RedactionRect) -> TextDetection {
-        TextDetection { time, rect }
+        TextDetection {
+            time,
+            rect,
+            weak: false,
+        }
     }
 
     fn text_track(detections: Vec<TextDetection>) -> TextTrack {
@@ -3180,6 +3642,7 @@ mod tests {
             bottom: 24,
             starts_line: false,
             ends_line: true,
+            weak: false,
         };
         let rect = place_match(bounds, &matched, 1280, 800).expect("a placed match");
         // The run's end reaches the line box's right edge plus the 5 px margin,
@@ -3323,7 +3786,12 @@ mod tests {
             text_detection(0.0, text_rect(0.10, 0.40, 0.30, 0.45)),
             text_detection(0.5, text_rect(0.35, 0.40, 0.55, 0.45)),
         ])];
-        update_tracks(&mut tracks, &[text_rect(0.60, 0.40, 0.80, 0.45)], 1.0, None);
+        update_tracks(
+            &mut tracks,
+            &[strong(text_rect(0.60, 0.40, 0.80, 0.45))],
+            1.0,
+            None,
+        );
         assert_eq!(tracks.len(), 1, "the predicted value continues the track");
         assert_eq!(tracks[0].detections.len(), 3);
 
@@ -3333,7 +3801,7 @@ mod tests {
         )])];
         update_tracks(
             &mut separate,
-            &[text_rect(0.70, 0.70, 0.90, 0.80)],
+            &[strong(text_rect(0.70, 0.70, 0.90, 0.80))],
             0.5,
             None,
         );
@@ -3457,7 +3925,7 @@ mod tests {
     /// build's result with another's: `(masks, spans, rounded coordinates)`.
     fn mask_fingerprint(masks: &[RedactionMask]) -> (usize, usize, u64) {
         use std::hash::{Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let mut spans = 0usize;
         for mask in masks {
             for span in &mask.spans {
@@ -4250,7 +4718,7 @@ mod tests {
 
         let clip_path = directory.join("scroll.mp4");
         let frame_count = (TEXT_CLIP_SECONDS * TEXT_CLIP_FPS).round() as usize;
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-y", "-nostdin", "-v", "error"])
             .args(["-f", "rawvideo", "-pix_fmt", "rgb24"])
             .arg("-s")
@@ -4397,7 +4865,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let filter = format!("scale={TEXT_CLIP_WIDTH}:{TEXT_CLIP_HEIGHT}:flags=bilinear");
         let decode = |clip: &Path| {
-            Command::new("ffmpeg")
+            crate::recording::editor::ffmpeg::ffmpeg_command()
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(clip)
                 .args([

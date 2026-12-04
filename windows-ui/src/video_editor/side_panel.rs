@@ -72,6 +72,9 @@ pub(super) fn build_tools_column(
     );
     let (webcam_page, refresh_webcam) = build_webcam_panel(scale, timeline.clone());
     pages.add_named(&webcam_page, Some("webcam"));
+    let (redact_page, refresh_redact) =
+        super::redact_panel::build_redact_panel(scale, timeline.clone());
+    pages.add_named(&redact_page, Some("redact"));
     let (clips_page, refresh_clips) =
         super::clips_panel::build_clips_panel(scale, window, timeline.clone());
     pages.add_named(&clips_page, Some("clips"));
@@ -215,6 +218,46 @@ pub(super) fn build_tools_column(
         })
     };
     timeline.set_clip_listener(clips_refresh);
+
+    // Like the Zoom panel, the Redact panel has no rail icon: it belongs to
+    // the masks, so a click on a Redact lane pill reveals it, and so do a
+    // scan starting or finishing and the draw tool being armed. A rail icon clicked afterwards still wins.
+    let reveal_redact: Rc<dyn Fn()> = {
+        let pages = pages.clone();
+        let buttons = buttons.clone();
+        Rc::new(move || {
+            let all: Vec<ToggleButton> = buttons.borrow().clone();
+            for button in all {
+                button.set_active(false);
+            }
+            pages.set_visible_child_name("redact");
+        })
+    };
+    let redact_epoch = Rc::new(Cell::new(None::<u64>));
+    let redact_scanning = Rc::new(Cell::new(false));
+    let redact_drawing = Rc::new(Cell::new(false));
+    let redact_refresh: Rc<dyn Fn()> = {
+        let refresh = refresh_redact;
+        let timeline = timeline.clone();
+        let reveal_redact = reveal_redact;
+        Rc::new(move || {
+            refresh();
+            let state = timeline.redaction_panel_state();
+            let selection_changed = (state.selected.is_some() || state.group.is_some())
+                && redact_epoch
+                    .get()
+                    .is_some_and(|previous| previous != state.selection_epoch);
+            let scan_turned = redact_scanning.get() != state.scanning;
+            let draw_armed = state.drawing && !redact_drawing.get();
+            if selection_changed || scan_turned || draw_armed {
+                reveal_redact();
+            }
+            redact_epoch.set(Some(state.selection_epoch));
+            redact_scanning.set(state.scanning);
+            redact_drawing.set(state.drawing);
+        })
+    };
+    timeline.set_redaction_listener(redact_refresh);
 
     column.append(&rail);
     column.append(&pages);

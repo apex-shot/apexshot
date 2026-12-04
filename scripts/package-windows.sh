@@ -10,7 +10,7 @@
 # and `<dll_dir>/../lib` on their own, which is why the layout is not flat.
 #
 #   dist/windows/ApexShot/
-#     bin/            apexshot-*.exe, apexshot-capture.exe, ffmpeg, Qt + GTK DLLs
+#     bin/            apexshot-*.exe, apexshot-capture.exe, ffmpeg, ONNX Runtime, Qt + GTK DLLs
 #     share/apexshot/ fonts, sounds, background images
 #     share/          glib-2.0, icons, gtk-4.0
 #     lib/            gdk-pixbuf loaders
@@ -226,6 +226,13 @@ for license in "$ffmpeg_dir/../LICENSE.txt" "$ffmpeg_dir/LICENSE.txt"; do
     fi
 done
 
+echo "Staging ONNX Runtime"
+# The video editor's redaction scan loads these at run time to use the GPU,
+# and falls back to its CPU engine when they are missing.
+bash "$repo_root/scripts/fetch-onnxruntime-windows.sh" ||
+    die "could not fetch ONNX Runtime"
+cp "$repo_root/dist/onnxruntime/onnxruntime.dll" "$repo_root/dist/onnxruntime/DirectML.dll" "$stage/bin/"
+
 echo "Staging the GTK runtime"
 # The relocation closure rather than the whole prefix: the GTK build tree holds
 # editors, headers, and Python wheels the app never loads. The loader needs the
@@ -302,6 +309,7 @@ cp LICENSE "$stage/LICENSE"
 mkdir -p "$stage/share/licenses/apexshot"
 cp assets/upscaling/LICENSE "$stage/share/licenses/apexshot/upscaling.LICENSE"
 cp assets/upscaling/README.md "$stage/share/licenses/apexshot/upscaling.md"
+cp dist/onnxruntime/*-LICENSE.txt dist/onnxruntime/*-ThirdPartyNotices.txt "$stage/share/licenses/apexshot/"
 
 # --- checks -------------------------------------------------------------
 
@@ -315,6 +323,8 @@ for required in \
     bin/apexshot-organize.exe \
     bin/ffmpeg.exe \
     bin/ffprobe.exe \
+    bin/onnxruntime.dll \
+    bin/DirectML.dll \
     "bin/$gtk_dll" \
     bin/Qt5Core.dll \
     share/apexshot/fonts/DMSans-Regular.ttf \

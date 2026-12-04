@@ -33,6 +33,9 @@ pub mod editor {
         include!("../../src/recording/editor/model_parts/motion_blur.rs");
         include!("../../src/recording/editor/model_parts/motion_scene.rs");
         include!("../../src/recording/editor/model_parts/motion_state_impl.rs");
+
+        /// Frame rate assumed for sources whose probe cannot report one.
+        pub const DEFAULT_FRAME_RATE: f64 = 30.0;
     }
 
     /// The cursor sprites and previews the Linux editor draws.
@@ -79,9 +82,58 @@ pub mod editor {
     #[rustfmt::skip]
     pub mod ripple_preview;
 
+    /// Video redaction: the masks, the face and private-text scanner, and the
+    /// export cover graph, shared with the Linux editor.
+    /// The Linux build lints this code; its clippy findings are not repeated here.
+    #[allow(dead_code, unused_imports, clippy::all)]
+    #[path = "../../../../src/recording/editor/redaction/mod.rs"]
+    #[rustfmt::skip]
+    pub mod redaction;
+
     pub mod ffmpeg {
         use std::path::{Path, PathBuf};
         use std::process::Command;
+
+        /// The bundled ffmpeg, without a console window, for the shared
+        /// redaction scanner.
+        pub fn ffmpeg_command() -> Command {
+            crate::utils::hidden_command(ffmpeg_executable())
+        }
+
+        /// What the redaction scanner reads about a source.
+        #[derive(Debug, Clone)]
+        pub struct VideoMetadata {
+            pub duration_seconds: f64,
+            pub width: u32,
+            pub height: u32,
+            pub frame_rate: f64,
+        }
+
+        impl VideoMetadata {
+            /// The probed frame rate clamped to sane values, as the Linux
+            /// editor's metadata reports it.
+            pub fn export_frame_rate(&self) -> f64 {
+                if self.frame_rate.is_finite() && self.frame_rate > 0.0 {
+                    self.frame_rate.clamp(1.0, 240.0)
+                } else {
+                    super::model::DEFAULT_FRAME_RATE
+                }
+            }
+        }
+
+        /// Probe the size, duration and frame rate the redaction scanner needs.
+        pub fn probe_metadata(source: &Path) -> anyhow::Result<VideoMetadata> {
+            let (width, height) = probe_frame_size(source)
+                .ok_or_else(|| anyhow::anyhow!("could not read the video size"))?;
+            let duration_seconds = probe_duration(source).map_err(anyhow::Error::msg)?;
+            let frame_rate = probe_frame_rate(source).unwrap_or(super::model::DEFAULT_FRAME_RATE);
+            Ok(VideoMetadata {
+                duration_seconds,
+                width,
+                height,
+                frame_rate,
+            })
+        }
 
         /// How many frames the timeline filmstrip samples. Fixed, as in the
         /// source editor: the strip stretches its tiles to the clip width.

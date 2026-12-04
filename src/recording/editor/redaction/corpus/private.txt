@@ -1,0 +1,47 @@
+# Lines that hold a private value. Each row is: line<TAB>value that must be masked.
+# '#' rows and blank rows are skipped.
+
+# Phone numbers, with a hotword or a phone format
+call +44 20 7946 0958 today	+44 20 7946 0958
++49 30 123456	+49 30 123456
+Tel: +33 1 42 68 53 00	+33 1 42 68 53 00
++41 44 668 18 00	+41 44 668 18 00
+(415) 555-0132	(415) 555-0132
+Phone (212) 555-0177	(212) 555-0177
+Office: (650) 555-0199	(650) 555-0199
+305-555-0148	305-555-0148
+555.123.4567	555.123.4567
+Mobile 0712345678	0712345678
+WhatsApp +254 712 345 678	+254 712 345 678
+Call us on 020 7946 0958	020 7946 0958
++1 (800) 555-0100	+1 (800) 555-0100
+Tel. 030 1234567	030 1234567
+Phone: 98765 43210	98765 43210
++91 98765 43210	+91 98765 43210
+fax 03-1234-5678	03-1234-5678
++81 3-1234-5678	+81 3-1234-5678
++61 2 9876 5432	+61 2 9876 5432
+contact 0412 345 678	0412 345 678
+
+# Email
+jane.doe@example.com	jane.doe@example.com
+Reply to alice.smith+news@mail.example.org	alice.smith+news@mail.example.org
+From: Bob <bob@example.co.uk>	bob@example.co.uk
+
+# Payment and accounts
+Card 4111 1111 1111 1111	4111 1111 1111 1111
+5500-0000-0000-0004	5500-0000-0000-0004
+IBAN GB82 WEST 1234 5698 7654 32	GB82 WEST 1234 5698 7654 32
+DE89370400440532013000	DE89370400440532013000
+
+# Credentials
+ghp_1234567890abcdefghijABCDEFGHIJ123456	ghp_1234567890abcdefghijABCDEFGHIJ123456
+AKIAIOSFODNN7EXAMPLE	AKIAIOSFODNN7EXAMPLE
+password: hunter2	hunter2
+API_KEY=9f8e7d6c5b4a	9f8e7d6c5b4a
+eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U	eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U
+https://example.com/cb?token=Xk29fLq83mZpQ7rT2vB9nW4y	Xk29fLq83mZpQ7rT2vB9nW4y
+
+# Network addresses
+Server 203.0.113.42 is down	203.0.113.42
+inet6 2001:db8::8a2e:370:7334	2001:db8::8a2e:370:7334

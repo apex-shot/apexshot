@@ -9,7 +9,7 @@ use crate::recording::editor::model::{
     VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
 };
 use crate::recording::editor::redaction::{
-    match_scan_boxes, scan_found_label, scan_readout_time, RedactionKind, RedactionMask,
+    match_scan_boxes, scan_found_label, scan_readout_time, MaskHover, RedactionKind, RedactionMask,
     RedactionRect, RedactionSpan, ScanFrame, ScanTargets, SCAN_DONE_FADE_SECONDS,
     SCAN_DONE_HOLD_SECONDS,
 };
@@ -28,6 +28,29 @@ use std::time::Instant;
 
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
+
+/// One corner of the selected hand-drawn mask, dragged to resize it.
+#[derive(Clone, Copy, Debug)]
+struct RedactionResize {
+    index: usize,
+    /// The corner that stays put, in normalized source coordinates.
+    opposite: (f64, f64),
+}
+
+/// A live drag inside the selected hand-drawn mask, moving it whole.
+#[derive(Clone, Copy, Debug)]
+struct RedactionMove {
+    index: usize,
+    /// The mask's rectangle when the drag began.
+    origin: RedactionRect,
+    /// The normalized source point under the press.
+    grab: (f64, f64),
+}
+
+/// How far from a handle's centre a press still grabs it, in layer pixels.
+const REDACTION_HANDLE_HIT_RADIUS: f64 = 10.0;
+/// The side of a drawn resize handle, in layer pixels.
+const REDACTION_HANDLE_SIZE: f64 = 7.0;
 
 pub(super) fn build_preview(
     state: Arc<Mutex<VideoEditState>>,
@@ -189,6 +212,14 @@ fn build_preview_inner(
     // is active. Session-only, like the zoom hover outline.
     let redact_draft: Rc<Cell<Option<(f64, f64, f64, f64)>>> = Rc::new(Cell::new(None));
     let redact_drag_start: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+    // The selected mask's live geometry while one of its corner handles is
+    // dragged, in normalized source coordinates.
+    let redact_resize: Rc<Cell<Option<RedactionResize>>> = Rc::new(Cell::new(None));
+    let redact_resize_draft: Rc<Cell<Option<RedactionRect>>> = Rc::new(Cell::new(None));
+    // A drag inside the selected mask moves it; it shares the resize draft.
+    let redact_move: Rc<Cell<Option<RedactionMove>>> = Rc::new(Cell::new(None));
+    // The selected mask's handle or body under the pointer.
+    let redact_hover: Rc<Cell<Option<MaskHover>>> = Rc::new(Cell::new(None));
     // The redaction pass sits inside the squircle, over the picture and under
     // the cursor chrome, so camera samples blur it with the footage.
     let redaction_layer = RedactionLayer::new();
@@ -219,6 +250,8 @@ fn build_preview_inner(
                 placing_focus.get(),
                 None,
                 None,
+                None,
+                None,
                 true,
                 false,
                 None,
@@ -231,6 +264,8 @@ fn build_preview_inner(
         let placing_focus = placing_focus.clone();
         let add_zoom_hover = add_zoom_hover.clone();
         let redact_draft = redact_draft.clone();
+        let redact_resize_draft = redact_resize_draft.clone();
+        let redact_hover = redact_hover.clone();
         let scan_overlay = scan_overlay.clone();
         let preview_playing = preview_playing.clone();
         move |_, cr, width, height| {
@@ -242,6 +277,8 @@ fn build_preview_inner(
                 placing_focus.get(),
                 add_zoom_hover.get(),
                 redact_draft.get(),
+                redact_resize_draft.get(),
+                redact_hover.get(),
                 false,
                 !preview_playing.get(),
                 Some(&scan_overlay),
@@ -333,6 +370,10 @@ fn build_preview_inner(
         let add_zoom_hover_tick = add_zoom_hover.clone();
         let redact_draft_tick = redact_draft.clone();
         let redact_drag_start_tick = redact_drag_start.clone();
+        let redact_resize_tick = redact_resize.clone();
+        let redact_resize_draft_tick = redact_resize_draft.clone();
+        let redact_move_tick = redact_move.clone();
+        let redact_hover_tick = redact_hover.clone();
         let redaction_layer_tick = redaction_layer.clone();
         let preview_playing_tick = preview_playing.clone();
         let add_zoom_hint_plain = add_zoom_hint_plain.clone();
@@ -410,11 +451,24 @@ fn build_preview_inner(
                     cursor_layer_tick.queue_draw();
                 }
             }
+            if playing {
+                redact_resize_tick.take();
+                redact_move_tick.take();
+                if redact_resize_draft_tick.take().is_some() {
+                    cursor_layer_tick.queue_draw();
+                }
+            }
+            if (playing || redact_armed) && redact_hover_tick.take().is_some() {
+                cursor_layer_tick.queue_draw();
+            }
             placing_focus.set(placing);
-            let crosshair = (placing || armed || redact_armed)
-                .then(|| gtk4::gdk::Cursor::from_name("crosshair", None))
-                .flatten();
-            cursor_layer_tick.set_cursor(crosshair.as_ref());
+            let cursor_name = if placing || armed || redact_armed {
+                Some("crosshair")
+            } else {
+                redact_hover_tick.get().map(MaskHover::cursor_name)
+            };
+            let cursor = cursor_name.and_then(|name| gtk4::gdk::Cursor::from_name(name, None));
+            cursor_layer_tick.set_cursor(cursor.as_ref());
             if !armed && add_zoom_hover_tick.take().is_some() {
                 cursor_layer_tick.queue_draw();
             }
@@ -589,8 +643,9 @@ fn build_preview_inner(
     });
     cursor_layer.add_controller(drag);
 
-    // Manual redaction uses the same video-layer geometry as the zoom focus
-    // gesture, but commits one opaque source-time mask for the active segment.
+    // Manual redaction shares the preview's video-layer geometry: a drag with
+    // the tool armed draws a new mask, while a drag on the selected mask's
+    // corner handles resizes it and a drag inside it moves it.
     let redact_drag = GestureDrag::new();
     redact_drag.set_button(1);
     redact_drag.connect_drag_begin({
@@ -598,9 +653,66 @@ fn build_preview_inner(
         let media = media.clone();
         let redact_drag_start = redact_drag_start.clone();
         let redact_draft = redact_draft.clone();
+        let redact_resize = redact_resize.clone();
+        let redact_move = redact_move.clone();
+        let redact_resize_draft = redact_resize_draft.clone();
         let cursor_layer = cursor_layer.clone();
         move |gesture, x, y| {
             let playing = media.is_playing();
+            let width = gesture
+                .widget()
+                .map(|widget| widget.allocated_width().max(1) as f64)
+                .unwrap_or(1.0);
+            let height = gesture
+                .widget()
+                .map(|widget| widget.allocated_height().max(1) as f64)
+                .unwrap_or(1.0);
+            let (resize_hit, move_hit) = if playing {
+                (None, None)
+            } else {
+                let guard = state.lock().unwrap();
+                let view = visible_source_view(
+                    &guard,
+                    guard.playhead_seconds,
+                    guard.source_playhead(),
+                    false,
+                );
+                match selected_manual_redaction(&guard, view, width, height) {
+                    Some((index, rect, box_)) => {
+                        let resize = redaction_handle_at(box_, rect, x, y)
+                            .map(|opposite| (index, rect, opposite));
+                        let inside = redaction_hover_at(box_, x, y) == Some(MaskHover::Body);
+                        let moving = (resize.is_none() && inside).then(|| {
+                            let source_width = guard.metadata.width.max(1) as f64;
+                            let source_height = guard.metadata.height.max(1) as f64;
+                            let grab = view_to_source(view, x, y, width, height);
+                            RedactionMove {
+                                index,
+                                origin: rect,
+                                grab: (grab.0 / source_width, grab.1 / source_height),
+                            }
+                        });
+                        (resize, moving)
+                    }
+                    None => (None, None),
+                }
+            };
+            if let Some((index, rect, opposite)) = resize_hit {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                redact_drag_start.set(Some((x, y)));
+                redact_resize.set(Some(RedactionResize { index, opposite }));
+                redact_resize_draft.set(Some(rect));
+                cursor_layer.queue_draw();
+                return;
+            }
+            if let Some(moving) = move_hit {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                redact_drag_start.set(Some((x, y)));
+                redact_move.set(Some(moving));
+                redact_resize_draft.set(Some(moving.origin));
+                cursor_layer.queue_draw();
+                return;
+            }
             let armed = {
                 let guard = state.lock().unwrap();
                 !playing
@@ -624,8 +736,117 @@ fn build_preview_inner(
         let media = media.clone();
         let redact_drag_start = redact_drag_start.clone();
         let redact_draft = redact_draft.clone();
+        let redact_resize = redact_resize.clone();
+        let redact_move = redact_move.clone();
+        let redact_resize_draft = redact_resize_draft.clone();
         let cursor_layer = cursor_layer.clone();
         move |gesture, offset_x, offset_y| {
+            let width = gesture
+                .widget()
+                .map(|widget| widget.allocated_width().max(1) as f64)
+                .unwrap_or(1.0);
+            let height = gesture
+                .widget()
+                .map(|widget| widget.allocated_height().max(1) as f64)
+                .unwrap_or(1.0);
+            if let Some(moving) = redact_move.get() {
+                let Some((start_x, start_y)) = redact_drag_start.get() else {
+                    redact_move.take();
+                    redact_resize_draft.take();
+                    return;
+                };
+                let next = {
+                    let guard = state.lock().unwrap();
+                    if media.is_playing()
+                        || guard.selected_tool != EditorTool::Redact
+                        || guard.redact.drawing
+                        || guard.redact.selected != Some(moving.index)
+                    {
+                        None
+                    } else {
+                        let view = visible_source_view(
+                            &guard,
+                            guard.playhead_seconds,
+                            guard.source_playhead(),
+                            false,
+                        );
+                        let source_width = guard.metadata.width.max(1) as f64;
+                        let source_height = guard.metadata.height.max(1) as f64;
+                        let point = view_to_source(
+                            view,
+                            (start_x + offset_x).clamp(0.0, width),
+                            (start_y + offset_y).clamp(0.0, height),
+                            width,
+                            height,
+                        );
+                        Some(moving.origin.translated(
+                            point.0 / source_width - moving.grab.0,
+                            point.1 / source_height - moving.grab.1,
+                        ))
+                    }
+                };
+                match next {
+                    Some(rect) => redact_resize_draft.set(Some(rect)),
+                    None => {
+                        redact_move.take();
+                        redact_drag_start.take();
+                        redact_resize_draft.take();
+                    }
+                }
+                cursor_layer.queue_draw();
+                return;
+            }
+            if let Some(resize) = redact_resize.get() {
+                let Some((start_x, start_y)) = redact_drag_start.get() else {
+                    redact_resize.take();
+                    redact_resize_draft.take();
+                    return;
+                };
+                let next = {
+                    let guard = state.lock().unwrap();
+                    if media.is_playing()
+                        || guard.selected_tool != EditorTool::Redact
+                        || guard.redact.drawing
+                        || guard.redact.selected != Some(resize.index)
+                    {
+                        None
+                    } else {
+                        let view = visible_source_view(
+                            &guard,
+                            guard.playhead_seconds,
+                            guard.source_playhead(),
+                            false,
+                        );
+                        let source_width = guard.metadata.width.max(1) as f64;
+                        let source_height = guard.metadata.height.max(1) as f64;
+                        let moving = view_to_source(
+                            view,
+                            (start_x + offset_x).clamp(0.0, width),
+                            (start_y + offset_y).clamp(0.0, height),
+                            width,
+                            height,
+                        );
+                        RedactionRect::from_corners(
+                            (moving.0 / source_width, moving.1 / source_height),
+                            resize.opposite,
+                        )
+                        .filter(|rect| {
+                            redaction_widget_rect(&guard, *rect, view, width, height)
+                                .is_some_and(|(_, _, width, height)| width >= 4.0 && height >= 4.0)
+                        })
+                    }
+                };
+                match next {
+                    Some(rect) => redact_resize_draft.set(Some(rect)),
+                    None => {
+                        redact_resize.take();
+                        redact_drag_start.take();
+                        redact_resize_draft.take();
+                    }
+                }
+                cursor_layer.queue_draw();
+                return;
+            }
             let playing = media.is_playing();
             let armed = {
                 let guard = state.lock().unwrap();
@@ -641,14 +862,6 @@ fn build_preview_inner(
             let Some((start_x, start_y)) = redact_drag_start.get() else {
                 return;
             };
-            let width = gesture
-                .widget()
-                .map(|widget| widget.allocated_width().max(1) as f64)
-                .unwrap_or(1.0);
-            let height = gesture
-                .widget()
-                .map(|widget| widget.allocated_height().max(1) as f64)
-                .unwrap_or(1.0);
             let x0 = start_x.clamp(0.0, width);
             let y0 = start_y.clamp(0.0, height);
             let x1 = (start_x + offset_x).clamp(0.0, width);
@@ -662,9 +875,44 @@ fn build_preview_inner(
         let media = media.clone();
         let redact_drag_start = redact_drag_start.clone();
         let redact_draft = redact_draft.clone();
+        let redact_resize = redact_resize.clone();
+        let redact_move = redact_move.clone();
+        let redact_resize_draft = redact_resize_draft.clone();
         let cursor_layer = cursor_layer.clone();
         let on_change = on_change.clone();
         move |gesture, offset_x, offset_y| {
+            if let Some(moving) = redact_move.take() {
+                redact_drag_start.take();
+                let rect = redact_resize_draft.take();
+                cursor_layer.queue_draw();
+                let committed = rect
+                    .filter(|rect| *rect != moving.origin)
+                    .is_some_and(|rect| {
+                        let mut guard = state.lock().unwrap();
+                        !media.is_playing()
+                            && guard.selected_tool == EditorTool::Redact
+                            && guard.redact.selected == Some(moving.index)
+                            && guard.resize_manual_redaction(moving.index, rect)
+                    });
+                let _ = committed;
+                on_change();
+                return;
+            }
+            if let Some(resize) = redact_resize.take() {
+                redact_drag_start.take();
+                let rect = redact_resize_draft.take();
+                cursor_layer.queue_draw();
+                let committed = rect.is_some_and(|rect| {
+                    let mut guard = state.lock().unwrap();
+                    !media.is_playing()
+                        && guard.selected_tool == EditorTool::Redact
+                        && guard.redact.selected == Some(resize.index)
+                        && guard.resize_manual_redaction(resize.index, rect)
+                });
+                let _ = committed;
+                on_change();
+                return;
+            }
             let Some((start_x, start_y)) = redact_drag_start.take() else {
                 return;
             };
@@ -729,6 +977,63 @@ fn build_preview_inner(
             on_change();
         }
     });
+    // Over the selected hand-drawn mask the pointer names what a press does:
+    // a resize arrow on a corner handle, a move cursor inside.
+    let redact_motion = EventControllerMotion::new();
+    redact_motion.connect_motion({
+        let state = state.clone();
+        let media = media.clone();
+        let redact_resize = redact_resize.clone();
+        let redact_move = redact_move.clone();
+        let redact_hover = redact_hover.clone();
+        let cursor_layer = cursor_layer.clone();
+        move |controller, x, y| {
+            if redact_resize.get().is_some() || redact_move.get().is_some() {
+                return;
+            }
+            let width = controller
+                .widget()
+                .map(|widget| widget.allocated_width().max(1) as f64)
+                .unwrap_or(1.0);
+            let height = controller
+                .widget()
+                .map(|widget| widget.allocated_height().max(1) as f64)
+                .unwrap_or(1.0);
+            let hover = if media.is_playing() {
+                None
+            } else {
+                let guard = state.lock().unwrap();
+                let view = visible_source_view(
+                    &guard,
+                    guard.playhead_seconds,
+                    guard.source_playhead(),
+                    false,
+                );
+                selected_manual_redaction(&guard, view, width, height)
+                    .and_then(|(_, _, box_)| redaction_hover_at(box_, x, y))
+            };
+            if redact_hover.get() != hover {
+                redact_hover.set(hover);
+                cursor_layer.queue_draw();
+            }
+        }
+    });
+    redact_motion.connect_leave({
+        let redact_resize = redact_resize.clone();
+        let redact_move = redact_move.clone();
+        let redact_hover = redact_hover.clone();
+        let cursor_layer = cursor_layer.clone();
+        move |_| {
+            if redact_resize.get().is_some() || redact_move.get().is_some() {
+                return;
+            }
+            if redact_hover.take().is_some() {
+                cursor_layer.queue_draw();
+            }
+        }
+    });
+    cursor_layer.add_controller(redact_motion);
+
     cursor_layer.add_controller(redact_drag);
 
     // While the Add zoom tool is armed the outline follows the pointer, so a
@@ -1728,6 +2033,105 @@ fn redaction_mask_time(state: &VideoEditState, source_t: f64) -> Option<f64> {
     }
 }
 
+/// A mask's rectangle in cursor-layer pixels, through the visible zoom view.
+fn redaction_widget_rect(
+    state: &VideoEditState,
+    rect: RedactionRect,
+    view: (f64, f64, f64, f64),
+    widget_w: f64,
+    widget_h: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let source_w = state.metadata.width.max(1) as f64;
+    let source_h = state.metadata.height.max(1) as f64;
+    let (x0, y0) = source_to_zoomed_point(
+        rect.left * source_w,
+        rect.top * source_h,
+        view,
+        widget_w,
+        widget_h,
+    );
+    let (x1, y1) = source_to_zoomed_point(
+        rect.right * source_w,
+        rect.bottom * source_h,
+        view,
+        widget_w,
+        widget_h,
+    );
+    let x = x0.min(x1);
+    let y = y0.min(y1);
+    let width = (x1 - x0).abs();
+    let height = (y1 - y0).abs();
+    (width >= 0.5 && height >= 0.5).then_some((x, y, width, height))
+}
+
+/// The selected hand-drawn mask at the playhead, with its on-screen box, while
+/// the Redact tool is idle. Scanned masks track moving content span by span and
+/// are not resized through their outline.
+fn selected_manual_redaction(
+    state: &VideoEditState,
+    view: (f64, f64, f64, f64),
+    widget_w: f64,
+    widget_h: f64,
+) -> Option<(usize, RedactionRect, (f64, f64, f64, f64))> {
+    if state.selected_tool != EditorTool::Redact || state.redact.drawing || state.video_hidden {
+        return None;
+    }
+    let index = state.redact.selected?;
+    let mask = state.redactions.get(index)?;
+    if mask.kind != RedactionKind::Manual {
+        return None;
+    }
+    let mask_time = redaction_mask_time(state, state.source_playhead())?;
+    let rect = mask.rect_at(mask_time)?;
+    let box_ = redaction_widget_rect(state, rect, view, widget_w, widget_h)?;
+    Some((index, rect, box_))
+}
+
+/// Which corner's handle is under a press, returned as the opposite corner in
+/// normalized source coordinates.
+fn redaction_handle_at(
+    box_: (f64, f64, f64, f64),
+    rect: RedactionRect,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64)> {
+    let (left, top, width, height) = box_;
+    let right = left + width;
+    let bottom = top + height;
+    let handles = [
+        ((left, top), (rect.right, rect.bottom)),
+        ((right, top), (rect.left, rect.bottom)),
+        ((left, bottom), (rect.right, rect.top)),
+        ((right, bottom), (rect.left, rect.top)),
+    ];
+    handles
+        .into_iter()
+        .find(|((cx, cy), _)| {
+            (x - cx).abs() <= REDACTION_HANDLE_HIT_RADIUS
+                && (y - cy).abs() <= REDACTION_HANDLE_HIT_RADIUS
+        })
+        .map(|(_, opposite)| opposite)
+}
+
+/// What the pointer is over on the selected hand-drawn mask: a corner handle
+/// or the inside, where a drag moves it.
+fn redaction_hover_at(box_: (f64, f64, f64, f64), x: f64, y: f64) -> Option<MaskHover> {
+    let (left, top, width, height) = box_;
+    let corners = [
+        (left, top),
+        (left + width, top),
+        (left, top + height),
+        (left + width, top + height),
+    ];
+    if let Some(corner) = corners.iter().position(|(cx, cy)| {
+        (x - cx).abs() <= REDACTION_HANDLE_HIT_RADIUS
+            && (y - cy).abs() <= REDACTION_HANDLE_HIT_RADIUS
+    }) {
+        return Some(MaskHover::Corner(corner));
+    }
+    (x >= left && x <= left + width && y >= top && y <= top + height).then_some(MaskHover::Body)
+}
+
 fn draw_redaction_rect(
     state: &VideoEditState,
     rect: RedactionRect,
@@ -1831,6 +2235,65 @@ fn draw_redaction_brackets(
     cr.line_to(x, bottom - arm);
     let _ = cr.stroke();
     cr.restore();
+}
+
+/// The live box while a selected mask's corner is dragged: the accent wash and
+/// outline, matching the box a fresh draw leaves behind.
+fn draw_redaction_resize_draft(
+    state: &VideoEditState,
+    rect: RedactionRect,
+    view: (f64, f64, f64, f64),
+    widget_w: f64,
+    widget_h: f64,
+    cr: &gtk4::cairo::Context,
+) {
+    let Some((x, y, width, height)) = redaction_widget_rect(state, rect, view, widget_w, widget_h)
+    else {
+        return;
+    };
+    cr.set_source_rgba(1.0, 0.404, 0.051, 0.16);
+    cr.rectangle(x, y, width, height);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
+    cr.set_line_width(2.0);
+    let _ = cr.stroke();
+}
+
+/// The four corner handles of the selected hand-drawn mask: white fill under an
+/// accent stroke, as the Redact mode card draws them. The handle under the
+/// pointer fills with the accent.
+fn draw_redaction_handles(
+    box_: (f64, f64, f64, f64),
+    cr: &gtk4::cairo::Context,
+    hovered: Option<MaskHover>,
+) {
+    let (left, top, width, height) = box_;
+    let half = REDACTION_HANDLE_SIZE / 2.0;
+    for (corner, (cx, cy)) in [
+        (left, top),
+        (left + width, top),
+        (left, top + height),
+        (left + width, top + height),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if hovered == Some(MaskHover::Corner(corner)) {
+            cr.set_source_rgba(1.0, 0.62, 0.20, 1.0);
+        } else {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        }
+        cr.rectangle(
+            cx - half,
+            cy - half,
+            REDACTION_HANDLE_SIZE,
+            REDACTION_HANDLE_SIZE,
+        );
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(1.0, 0.62, 0.20, 1.0);
+        cr.set_line_width(1.5);
+        let _ = cr.stroke();
+    }
 }
 
 /// Face brackets take the editor's warm accent; private text takes the coral
@@ -2222,6 +2685,8 @@ fn draw_preview_overlays(
     placing: bool,
     add_zoom_hover: Option<(f64, f64)>,
     redact_draft: Option<(f64, f64, f64, f64)>,
+    redact_resize_draft: Option<RedactionRect>,
+    redact_hover: Option<MaskHover>,
     draw_cursor: bool,
     paused: bool,
     scan_overlay: Option<&Rc<RefCell<ScanOverlay>>>,
@@ -2349,15 +2814,28 @@ fn draw_preview_overlays(
             cr.set_line_width(2.0);
             let _ = cr.stroke();
         }
+        if let Some(rect) = redact_resize_draft {
+            draw_redaction_resize_draft(&state, rect, view, w, h, cr);
+        }
         if paused && state.selected_tool == EditorTool::Redact && !state.video_hidden && !placing {
-            if let (Some(index), Some(mask_time)) = (state.redact.selected, mask_time) {
-                if let Some(rect) = state
+            if let Some(index) = state.redact.selected {
+                if let Some(mask) = state
                     .redactions
                     .get(index)
                     .filter(|mask| !kind_replaced_by_scan(state.redact.scan_targets, mask.kind))
-                    .and_then(|mask| mask.rect_at(mask_time))
                 {
-                    draw_redaction_rect(&state, rect, view, w, h, cr, true);
+                    // While a handle drag is live, the draft is the rectangle the
+                    // user is shaping; otherwise the selected mask's current one.
+                    if let Some(rect) = redact_resize_draft
+                        .or_else(|| mask_time.and_then(|mask_time| mask.rect_at(mask_time)))
+                    {
+                        draw_redaction_rect(&state, rect, view, w, h, cr, true);
+                        if mask.kind == RedactionKind::Manual && !state.redact.drawing {
+                            if let Some(box_) = redaction_widget_rect(&state, rect, view, w, h) {
+                                draw_redaction_handles(box_, cr, redact_hover);
+                            }
+                        }
+                    }
                 }
             }
         }

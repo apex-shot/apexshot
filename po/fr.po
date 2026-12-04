@@ -5877,6 +5877,24 @@ msgstr "L’analyse s’exécute sur cet appareil. Vérifiez la vidéo avant de 
 msgid "Redaction masks"
 msgstr "Masques de censure"
 
+msgid "Cancel the scan"
+msgstr "Annuler l’analyse"
+
+msgid "Nothing to redact was found"
+msgstr "Rien à masquer n’a été trouvé"
+
+msgid "Redact faces and private text"
+msgstr "Masquer les visages et le texte privé"
+
+msgid "Scan cancelled"
+msgstr "Analyse annulée"
+
+msgid "Scan failed: {error}"
+msgstr "L’analyse a échoué : {error}"
+
+msgid "{count} masks added"
+msgstr "{count} masques ajoutés"
+
 msgid "Redaction strength"
 msgstr "Intensité de la censure"
 

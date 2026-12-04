@@ -84,3 +84,17 @@ certificate is available, sign the installer after the build:
 signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 \
   /a dist/windows/ApexShot-<version>-setup.exe
 ```
+
+## ONNX Runtime
+
+The installer ships `onnxruntime.dll` (ONNX Runtime 1.24.4, the DirectML build)
+and `DirectML.dll` (DirectML 1.15.4) in `bin/`, about 34 MB uncompressed, so the
+video editor's redaction scan can run on a DirectX 12 GPU.
+`scripts/fetch-onnxruntime-windows.sh` downloads both from NuGet, checks their
+SHA-256 against the pins in the script, and puts them in `dist/onnxruntime/`;
+`package-windows.sh` runs it automatically. A development build of the editor
+loads them from `dist/onnxruntime/`, so run the fetch script once to test GPU
+scanning locally. Without the DLLs, or without a usable GPU, the scan falls back
+to its CPU engine; set `APEXSHOT_REDACT_CPU=1` to force the CPU engine. To bump
+a version, change the version and its checksum together in the fetch script and
+confirm that a GPU scan still works.

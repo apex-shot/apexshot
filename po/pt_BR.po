@@ -5857,6 +5857,24 @@ msgstr "O escaneamento é feito neste dispositivo. Revise o vídeo antes de comp
 msgid "Redaction masks"
 msgstr "Máscaras de censura"
 
+msgid "Cancel the scan"
+msgstr "Cancelar escaneamento"
+
+msgid "Nothing to redact was found"
+msgstr "Nada para censurar foi encontrado"
+
+msgid "Redact faces and private text"
+msgstr "Censurar rostos e texto privado"
+
+msgid "Scan cancelled"
+msgstr "Escaneamento cancelado"
+
+msgid "Scan failed: {error}"
+msgstr "O escaneamento falhou: {error}"
+
+msgid "{count} masks added"
+msgstr "{count} máscaras adicionadas"
+
 msgid "Redaction strength"
 msgstr "Intensidade da censura"
 

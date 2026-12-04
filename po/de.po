@@ -5866,6 +5866,24 @@ msgstr "Scans laufen auf diesem Gerät. Prüfe das Video vor dem Teilen."
 msgid "Redaction masks"
 msgstr "Zensur-Masken"
 
+msgid "Cancel the scan"
+msgstr "Scan abbrechen"
+
+msgid "Nothing to redact was found"
+msgstr "Nichts zu zensieren gefunden"
+
+msgid "Redact faces and private text"
+msgstr "Gesichter und privaten Text zensieren"
+
+msgid "Scan cancelled"
+msgstr "Scan abgebrochen"
+
+msgid "Scan failed: {error}"
+msgstr "Scan fehlgeschlagen: {error}"
+
+msgid "{count} masks added"
+msgstr "{count} Masken hinzugefügt"
+
 msgid "Redaction strength"
 msgstr "Zensur-Stärke"
 

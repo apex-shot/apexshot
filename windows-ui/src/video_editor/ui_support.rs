@@ -15,6 +15,7 @@ const RECORDING_EDITOR_CSS: &str = concat!(
     include_str!("../../../src/recording/editor/ui_support_css/07.css"),
     include_str!("../../../src/recording/editor/ui_support_css/08.css"),
     include_str!("../../../src/recording/editor/ui_support_css/09.css"),
+    include_str!("../../../src/recording/editor/ui_support_css/redaction_modes.css"),
     r#"
     popover.gradient-type-menu button.recording-editor-dropdown-item {
         min-height: 32px;

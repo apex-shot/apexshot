@@ -102,11 +102,12 @@ pub(super) fn apply_screenshot_after_capture_actions(
     }
 }
 
-/// Run the after-capture actions for a normally saved capture: the Quick Access
-/// card appears at once with the saved path, while naming, the clipboard, an
-/// auto-upload, and the editor happen on a background thread once the name is
-/// settled. Naming is one pass: when AI names are on, the model's topic is part
-/// of the name before the card, the clipboard, or an upload sees the file.
+/// Run the after-capture actions for a normally saved capture. The Quick Access
+/// card and the clipboard go out at once with the saved path, so a paste right
+/// after the capture already works; naming then runs in the background, and
+/// when it renames the file the card and a clipboard copy that still lists the
+/// old file follow it. The auto-upload and the editor start with the final
+/// path. Naming is still one pass: nothing renames the file afterwards.
 fn apply_saved_capture_after_capture_actions(
     saved_path: std::path::PathBuf,
     state: Arc<Mutex<DaemonState>>,
@@ -160,6 +161,11 @@ fn apply_saved_capture_after_capture_actions(
     std::thread::spawn(move || {
         use std::io::Write;
 
+        // Copy before naming starts, on this thread, so the copy reads the file
+        // under the name it was saved with.
+        let saved = saved_path.clone();
+        copy_saved_capture_to_clipboard(&saved, &config);
+
         let gate = keep_original_name;
         let organized =
             crate::organizer_hook::organize_saved_capture_gated(saved_path, &config, &|| {
@@ -178,18 +184,18 @@ fn apply_saved_capture_after_capture_actions(
             let _ = stdin.flush();
         }
 
-        // These run against the settled path, so the card, the clipboard, the
-        // upload, and the editor all agree on where the capture is.
-        if config.after_capture_copy_file_to_clipboard {
-            if crate::cloud::upload::should_defer_text_clipboard_to_share_url(&config) {
-                if let Err(e) = crate::utils::clipboard::copy_image_to_clipboard(&final_path) {
-                    eprintln!("[daemon] Failed to copy screenshot image to clipboard: {e}");
-                }
-            } else {
-                copy_screenshot_to_clipboard(&final_path, &config);
-            }
+        // A copy that carries the file's path follows the rename, unless the
+        // person has put something else on the clipboard since. The image
+        // bytes of the other modes never change, so they stay as copied.
+        if final_path != saved
+            && config.after_capture_copy_file_to_clipboard
+            && crate::utils::clipboard::clipboard_lists_file(&saved)
+        {
+            copy_saved_capture_to_clipboard(&final_path, &config);
         }
 
+        // These run against the settled path, so the card, the upload, and
+        // the editor all agree on where the capture is.
         crate::cloud::upload::spawn_auto_upload_after_capture(final_path.clone());
 
         if config.after_capture_open_annotate {
@@ -198,6 +204,22 @@ fn apply_saved_capture_after_capture_actions(
 
         drop(card_stdin);
     });
+}
+
+/// Copy a saved capture the way the settings ask. When auto-upload will put a
+/// share URL on the text clipboard, only the image goes on, so the URL is what
+/// a later paste finds.
+fn copy_saved_capture_to_clipboard(path: &std::path::Path, config: &crate::config::AppConfig) {
+    if !config.after_capture_copy_file_to_clipboard {
+        return;
+    }
+    if crate::cloud::upload::should_defer_text_clipboard_to_share_url(config) {
+        if let Err(e) = crate::utils::clipboard::copy_image_to_clipboard(path) {
+            eprintln!("[daemon] Failed to copy screenshot image to clipboard: {e}");
+        }
+    } else {
+        copy_screenshot_to_clipboard(path, config);
+    }
 }
 
 /// Read the card's stdout until it exits. Only its "used" line matters; every

@@ -33,9 +33,10 @@ fn main() {
 
     let namer = if use_ai {
         let tier = apexshot_settings::ai_names::tier_from_setting(&config.organizer_ai_model);
-        // The shell hands the capture's path out as soon as this process is
-        // done, so the model gets one 2.5 s budget to add a topic to the
-        // rule-based name; nothing renames the capture afterwards.
+        // The shell names in the background and moves its clipboard copy and
+        // card to the new path when this process is done, so the model gets
+        // one 2.5 s budget to add a topic to the rule-based name; nothing
+        // renames the capture afterwards.
         let deadline = started + std::time::Duration::from_millis(2500);
         match apexshot_settings::ai_names::running_server(tier, deadline) {
             Some(base_url) => Some(apexshot_settings::ai_names::Namer { base_url, deadline }),

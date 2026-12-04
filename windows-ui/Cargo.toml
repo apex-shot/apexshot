@@ -54,12 +54,17 @@ chrono = { version = "0.4", features = ["serde"] }
 rayon = "1.10"
 thiserror = "2.0"
 tract-onnx = { version = "0.23.9", default-features = false }
+regex = "1.10"
+rten = "0.24"
+rten-tensor = "0.24"
+rten-imageproc = "0.24"
 unicode-segmentation = "1.13"
 apexshot-organizer = { path = "../organizer" }
 
 [target.'cfg(windows)'.dependencies]
 pango = { version = "0.21", features = ["v1_56"] }
 pangocairo = "0.21"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_UI_Shell"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -109,4 +114,34 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.tract-onnx-opl]
+opt-level = 3
+
+# The redaction scanner spends its time in rten's matrix and vector kernels
+# and in `image`'s resizes; left unoptimized, a scan of a minute of video
+# runs for the better part of an hour.
+[profile.dev.package.rten]
+opt-level = 3
+
+[profile.dev.package.rten-base]
+opt-level = 3
+
+[profile.dev.package.rten-gemm]
+opt-level = 3
+
+[profile.dev.package.rten-simd]
+opt-level = 3
+
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+
+[profile.dev.package.rten-onnx]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.rten-tensor]
+opt-level = 3
+
+[profile.dev.package.rten-imageproc]
 opt-level = 3

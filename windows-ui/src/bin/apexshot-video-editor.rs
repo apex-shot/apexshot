@@ -4,13 +4,15 @@ fn main() {
     apexshot_settings::platform::prepare_process();
 
     // The release smoke test runs the installed editor with `--self-check
-    // <report>`: GTK must start and the bundled ffmpeg and ffprobe must run.
+    // <report>`: GTK must start, the bundled ffmpeg and ffprobe must run, and
+    // the bundled ONNX Runtime must load.
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|flag| flag == "--self-check") {
         let report = args.next().map(std::path::PathBuf::from);
         let result = gtk4::init()
             .map_err(|error| format!("GTK failed to start: {error}"))
-            .and_then(|()| apexshot_settings::recording::editor::ffmpeg::ensure_tools_available());
+            .and_then(|()| apexshot_settings::recording::editor::ffmpeg::ensure_tools_available())
+            .and_then(|()| apexshot_settings::recording::editor::redaction::gpu::runtime_check());
         let text = match &result {
             Ok(()) => "ok".to_string(),
             Err(error) => format!("failed: {error}"),

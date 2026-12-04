@@ -22,7 +22,8 @@ fn email() -> &'static Regex {
 fn phone() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     // `O`/`o`/`I`/`l` are allowed so common OCR digit confusions still count.
-    cached(&RE, r"\+?[0-9OolI][0-9OolI().\- ]{4,}[0-9OolI]")
+    // An area code's opening parenthesis belongs to the number.
+    cached(&RE, r"\+?\(?[0-9OolI][0-9OolI().\- ]{4,}[0-9OolI]")
 }
 
 fn card() -> &'static Regex {
@@ -329,6 +330,15 @@ fn long_token() -> &'static Regex {
     cached(&RE, r"\b[A-Za-z0-9_\-]{24,}\b")
 }
 
+/// Whether a rule's match is weak evidence on its own. Strong rules carry an
+/// independent check (a checksum, a known key prefix, a label, an address
+/// shape) and mask on first sight. Weak rules match shapes that ordinary
+/// numbers and identifiers on screen also take, so the text pass only masks
+/// them once the same value has been read on more than one sample.
+pub(crate) fn rule_is_weak(rule: &str) -> bool {
+    matches!(rule, "phone" | "ipv4" | "long_token")
+}
+
 /// Which elastic matchers to run. The defaults cover only values that are very
 /// likely private; a setting can opt into the noisier ones.
 #[derive(Clone, Copy, Debug, Default)]
@@ -406,11 +416,16 @@ pub(crate) fn find_sensitive_detailed_with(
         }
     }
     for matched in phone().find_iter(text) {
-        let digits = normalize_digits(matched.as_str());
-        if (7..=15).contains(&digits.len())
-            && url_value_context(text, matched.start(), matched.end()) != Some(false)
-        {
-            bytes.push((matched.range(), "phone"));
+        let matched = trim_word_tail(text, matched.range());
+        for range in phone_pieces(text, matched) {
+            let digits = normalize_digits(&text[range.clone()]);
+            if (7..=15).contains(&digits.len())
+                && plausible_phone(text, range.clone())
+                && (phone_shaped(&text[range.clone()]) || phone_hotword_near(text))
+                && url_value_context(text, range.start, range.end) != Some(false)
+            {
+                bytes.push((range, "phone"));
+            }
         }
     }
     for matched in card().find_iter(text) {
@@ -462,7 +477,7 @@ pub(crate) fn find_sensitive_detailed_with(
             Some(false) => continue,
             // A secret-named parameter is a credential wherever it appears.
             Some(true) => {
-                bytes.push((matched.range(), "long_token"));
+                bytes.push((matched.range(), "url_secret"));
                 continue;
             }
             None => {}
@@ -499,7 +514,13 @@ pub(crate) fn find_sensitive_detailed_with(
             continue;
         }
         match merged.last_mut() {
-            Some((last, _)) if range.start <= last.end => last.end = last.end.max(range.end),
+            Some((last, name)) if range.start <= last.end => {
+                last.end = last.end.max(range.end);
+                // A run that any strong rule vouches for is strong.
+                if rule_is_weak(name) && !rule_is_weak(rule) {
+                    *name = rule;
+                }
+            }
             _ => merged.push((range, rule)),
         }
     }
@@ -714,6 +735,246 @@ fn char_range(text: &str, bytes: Range<usize>) -> Range<usize> {
     start..end
 }
 
+/// Split a phone-shaped run at every gap of two or more spaces. OCR joins
+/// neighbouring words on one line with a wide gap ("cha1981  735k"), and a
+/// number never spans one, so each side is judged on its own.
+fn phone_pieces(text: &str, range: Range<usize>) -> Vec<Range<usize>> {
+    let run = &text[range.clone()];
+    let mut pieces = Vec::new();
+    let mut piece_start = 0;
+    let mut chars = run.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if c != ' ' || chars.peek().map(|(_, next)| *next) != Some(' ') {
+            continue;
+        }
+        let mut gap_end = index;
+        while let Some((next_index, ' ')) = chars.peek().copied() {
+            gap_end = next_index;
+            chars.next();
+        }
+        pieces.push(piece_start..index);
+        piece_start = gap_end + 1;
+    }
+    pieces.push(piece_start..run.len());
+    pieces
+        .into_iter()
+        .filter_map(|piece| {
+            let piece_text = &run[piece.clone()];
+            let start = piece.start + (piece_text.len() - piece_text.trim_start().len());
+            let end = piece.end - (piece_text.len() - piece_text.trim_end().len());
+            (start < end).then(|| range.start + start..range.start + end)
+        })
+        .collect()
+}
+
+/// Drop the letters a run took from the end of a word. `O`/`o`/`I`/`l` may
+/// stand for digits, so "Tel. 030 1234567" starts its run at the `l` of
+/// "Tel", and "Pro 10.0" at the `o`; the number starts after them.
+fn trim_word_tail(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut start = range.start;
+    let mut trimmed = false;
+    while let Some(c) = text[start..range.end].chars().next() {
+        let glued = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphabetic);
+        if matches!(c, 'O' | 'o' | 'I' | 'l') && glued {
+            start += c.len_utf8();
+            trimmed = true;
+        } else {
+            break;
+        }
+    }
+    if trimmed {
+        // Skip the punctuation and spaces between the word and the number.
+        while let Some(c) = text[start..range.end].chars().next() {
+            if c.is_ascii_digit() || matches!(c, '+' | '(') {
+                break;
+            }
+            start += c.len_utf8();
+        }
+    }
+    start.min(range.end)..range.end
+}
+
+/// Labels that name a number as something other than a phone number.
+const NOT_PHONE_LABELS: &[&str] = &[
+    "no", "nr", "model", "sku", "order", "invoice", "ref", "serial", "isbn", "lot", "item", "part",
+    "version", "build", "issue", "ticket", "case", "page", "id",
+];
+
+/// Currency signs that make a number a price, not a phone number.
+const CURRENCY_SIGNS: &[char] = &['$', '€', '£', '¥', '₹', '₦', '₩', '₽', '₺', '₱', '₫', '¢'];
+/// Currency codes and abbreviations written before an amount.
+const CURRENCY_CODES: &[&str] = &[
+    "usd", "eur", "gbp", "kes", "ksh", "ngn", "zar", "inr", "jpy", "cny", "rs", "aud", "cad",
+];
+
+/// Whether a phone-shaped run reads as a phone number rather than another
+/// number on screen. Rejected: an amount after a currency sign or code, a
+/// count with a magnitude suffix ("735k", "1.5M", "40%"), a number grouped in
+/// thousands ("19.950.000", "21,500,000"), and a separator-free run whose
+/// digits only come from letters OCR confuses with digits ("48449o100").
+fn plausible_phone(text: &str, range: Range<usize>) -> bool {
+    let value = &text[range.clone()];
+    // A run glued to the word before it is part of that word, like the
+    // channel name "cha1981".
+    if text[..range.start]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric)
+    {
+        return false;
+    }
+    if date_like().is_match(value) {
+        return false;
+    }
+    // Decimals split by spaces are coordinates or measurements; a phone
+    // number groups with one kind of separator, unless it is international.
+    if value.contains('.') && value.trim().contains(' ') && !value.starts_with('+') {
+        return false;
+    }
+    let before = text[..range.start].trim_end();
+    if before.ends_with(CURRENCY_SIGNS) {
+        return false;
+    }
+    // The word right before the number, as long as it is a whole word.
+    let before = before.trim_end_matches(['.', ':', '#']).trim_end();
+    let word_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphabetic())
+        .last()
+        .map_or(before.len(), |(index, _)| index);
+    let word_before = before[word_start..].to_lowercase();
+    if CURRENCY_CODES.contains(&word_before.as_str())
+        || NOT_PHONE_LABELS.contains(&word_before.as_str())
+    {
+        return false;
+    }
+
+    let mut after = text[range.end..].chars();
+    if let Some(next) = after.next() {
+        let suffix = matches!(next, 'k' | 'K' | 'M' | 'B' | 'b' | 'm' | '%')
+            && !after.next().is_some_and(char::is_alphanumeric);
+        if suffix {
+            return false;
+        }
+    }
+
+    if thousands_grouped(value) {
+        return false;
+    }
+
+    let has_separator = value
+        .chars()
+        .any(|c| matches!(c, ' ' | '-' | '.' | '(' | ')'));
+    let confused = value.chars().any(|c| matches!(c, 'O' | 'o' | 'I' | 'l'));
+    if confused && !has_separator && !value.starts_with('+') {
+        return false;
+    }
+    true
+}
+
+/// A calendar date or a span of years inside a number-shaped run:
+/// 2026-12-04, 04.12.2026, 12/04/2026, 1999-2004.
+fn date_like() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    cached(
+        &RE,
+        r"(?x)
+        \b(?:19|20)\d\d[-./](?:0?[1-9]|1[0-2])[-./](?:0?[1-9]|[12]\d|3[01])\b
+        | \b(?:0?[1-9]|[12]\d|3[01])[-./](?:0?[1-9]|1[0-2])[-./](?:19|20)\d\d\b
+        | \b(?:19|20)\d\d\s?[-–]\s?(?:19|20)\d\d\b",
+    )
+}
+
+/// Words that, anywhere on the line, say a number there is a phone number.
+const PHONE_HOTWORDS: &[&str] = &[
+    "tel",
+    "tel.",
+    "telephone",
+    "phone",
+    "phones",
+    "call",
+    "calls",
+    "mobile",
+    "mob",
+    "cell",
+    "fax",
+    "whatsapp",
+    "sms",
+    "text",
+    "contact",
+    "hotline",
+    "helpline",
+    "landline",
+    "ph",
+    "ph.",
+    "dial",
+    "number",
+];
+
+/// Whether the line names a phone number in words: "Phone: …", "call …".
+fn phone_hotword_near(text: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let word = word.trim_end_matches(':').to_lowercase();
+            PHONE_HOTWORDS.contains(&word.as_str())
+                || PHONE_HOTWORDS.contains(&word.trim_end_matches('.'))
+        })
+}
+
+/// Whether a run is written the way phone numbers are and other numbers are
+/// not: an international `+` prefix, an area code in parentheses, a national
+/// number with its trunk `0`, or digit groups of telephone lengths. A bare
+/// run of digits, or one grouped only in threes like an amount, is not.
+fn phone_shaped(value: &str) -> bool {
+    let value = value.trim();
+    if value.starts_with('+') {
+        return true;
+    }
+    if value.starts_with('(') && value.contains(')') {
+        return true;
+    }
+    let digits = normalize_digits(value);
+    if digits.starts_with('0') && (9..=12).contains(&digits.len()) {
+        return true;
+    }
+    let groups: Vec<&str> = value
+        .split(|c: char| matches!(c, ' ' | '-' | '.'))
+        .filter(|group| !group.is_empty())
+        .collect();
+    if groups.len() < 2 {
+        return false;
+    }
+    // An amount groups its digits in threes after a short head; a phone
+    // number's groups run to four digits.
+    let all_threes = groups[1..].iter().all(|group| group.chars().count() == 3)
+        && (1..=3).contains(&groups[0].chars().count());
+    !all_threes
+        && groups
+            .iter()
+            .all(|group| (2..=4).contains(&group.chars().count()))
+}
+
+/// Whether `value` is a number written in thousands: one to three digits,
+/// then two or more groups of exactly three, all split by the same `.` or `,`.
+fn thousands_grouped(value: &str) -> bool {
+    let separator = match value.chars().find(|c| matches!(c, '.' | ',')) {
+        Some(separator) => separator,
+        None => return false,
+    };
+    let groups: Vec<&str> = value.split(separator).collect();
+    groups.len() >= 3
+        && (1..=3).contains(&groups[0].len())
+        && groups[1..].iter().all(|group| group.len() == 3)
+        && groups
+            .iter()
+            .all(|group| !group.is_empty() && group.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn normalize_digits(value: &str) -> String {
     value
         .chars()
@@ -775,7 +1036,8 @@ fn ipv4_valid(value: &str) -> bool {
         }
         octets += 1;
     }
-    octets == 4
+    // Loopback, "any address" and broadcast name no machine in particular.
+    octets == 4 && !value.starts_with("127.") && value != "0.0.0.0" && value != "255.255.255.255"
 }
 
 #[cfg(test)]
@@ -810,10 +1072,111 @@ mod tests {
 
     #[test]
     fn phone_tolerates_ocr_digit_confusions() {
-        assert!(masked("ref 555-O123")
+        assert!(masked("tel 555-O123")
             .iter()
             .any(|value| value == "555-O123"));
-        assert!(masked("ref 555-012").is_empty());
+        assert!(masked("tel 555-012").is_empty());
+    }
+
+    /// Rows of a corpus file, skipping comments and blank rows.
+    fn corpus_rows(source: &str) -> impl Iterator<Item = &str> {
+        source
+            .lines()
+            .map(|row| row.trim_end_matches('\r'))
+            .filter(|row| !row.trim().is_empty() && !row.starts_with('#'))
+    }
+
+    /// Everyday on-screen text must mask nothing, and every private value in
+    /// the private corpus must be masked. Both files are plain text so a line
+    /// a scan got wrong can be added without touching code; the failure lists
+    /// every miss at once, with the corpus-wide rates.
+    #[test]
+    fn the_text_corpora_hold_their_expectations() {
+        let benign: Vec<&str> = corpus_rows(include_str!("corpus/benign.txt")).collect();
+        let false_positives: Vec<String> = benign
+            .iter()
+            .filter_map(|line| {
+                let found = find_sensitive_detailed(line);
+                (!found.is_empty()).then(|| {
+                    let parts: Vec<String> = found
+                        .iter()
+                        .map(|(range, rule)| {
+                            let value: String = line
+                                .chars()
+                                .skip(range.start)
+                                .take(range.end - range.start)
+                                .collect();
+                            format!("{rule}={value:?}")
+                        })
+                        .collect();
+                    format!("  {line:?} -> {}", parts.join(", "))
+                })
+            })
+            .collect();
+
+        let private: Vec<(&str, &str)> = corpus_rows(include_str!("corpus/private.txt"))
+            .map(|row| row.split_once('\t').expect("a line<TAB>value private row"))
+            .collect();
+        let misses: Vec<String> = private
+            .iter()
+            .filter(|(line, value)| !masked(line).iter().any(|found| found.contains(value)))
+            .map(|(line, value)| format!("  {value:?} in {line:?} -> {:?}", masked(line)))
+            .collect();
+
+        assert!(
+            false_positives.is_empty() && misses.is_empty(),
+            "{} of {} benign lines masked ({:.1} per 1000):\n{}\n\
+             {} of {} private values missed ({:.1}% caught):\n{}",
+            false_positives.len(),
+            benign.len(),
+            1000.0 * false_positives.len() as f64 / benign.len() as f64,
+            false_positives.join("\n"),
+            misses.len(),
+            private.len(),
+            100.0 * (private.len() - misses.len()) as f64 / private.len() as f64,
+            misses.join("\n"),
+        );
+    }
+
+    #[test]
+    fn real_phone_numbers_still_match() {
+        for phone in [
+            "+44 20 7946 0958",
+            "+49 30 123456",
+            "+33 1 42 68 53 00",
+            "+41 44 668 18 00",
+            "(415) 555-0132",
+            "305-555-0148",
+            "555.123.4567",
+            "0712345678",
+            "+254 712 345 678",
+        ] {
+            let line = format!("call {phone} today");
+            assert!(
+                masked(&line)
+                    .iter()
+                    .any(|value| value.contains(&phone[1..])),
+                "{phone} should still be masked in {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prices_counts_and_misreads_are_not_phone_numbers() {
+        for line in [
+            "$19.950.000",
+            "$19 950.000",
+            "What $21.500.000 Gets You in Malibu",
+            "21.500.000",
+            "21,500,000 views",
+            "unrayochacha1981  735k 14 yr ago",
+            "1.2M subscribers 4400000%",
+            "48449o100",
+            "KSh 1 250 000",
+            "USD 4 500 000",
+        ] {
+            assert!(masked(line).is_empty(), "{line:?} was masked as private");
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
+use super::gpu::GpuSession;
 use super::motion::{self, ScrollMotion};
+use super::priority;
 use super::text_scan;
 use super::{
-    build_scan_frame, combined_scan_fraction, face_pass_should_wait, RedactionKind, RedactionMask,
+    build_scan_frame, combined_scan_fraction, face_pass_publishes, RedactionKind, RedactionMask,
     RedactionRect, RedactionSpan, ScanCounts, ScanFrame, ScanHit, ScanReport, ScanTargets,
     SCAN_FRAME_MAX_FPS, SCAN_TEXT_ATTACH_SECONDS,
 };
@@ -9,10 +11,10 @@ use anyhow::{anyhow, Context};
 use rten_tensor::{prelude::*, NdTensor};
 use std::io::Read;
 use std::path::Path;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The face model's expected long side and the decode cap for the face pass.
 /// The model is fully convolutional, so it sees the decoded frame at 1:1.
@@ -27,10 +29,20 @@ const STEP: f64 = 0.1;
 /// a small margin catches it without paying native-rate inference across the
 /// whole still gap.
 const MOVING_RANGE_PAD_FRAMES: f64 = 1.0;
+/// How long a face mask stays on past its first and last detection, at its
+/// own position along the scroll. Four frames at 60 fps, two at 30.
+const EDGE_MARGIN_SECONDS: f64 = 4.0 / 60.0;
 /// Stored span rects are padded once, so a cap stated in padded area converts
 /// to unpadded area by dividing by this factor.
 const PADDED_AREA_FACTOR: f64 = (1.0 + 2.0 * PADDING) * (1.0 + 2.0 * PADDING);
 const SCORE_MIN: f32 = 0.60;
+/// Lowest score a detection needs to keep an already confirmed face covered.
+/// A face at an awkward angle or in low light (measured: a dark profile at a
+/// microphone) can hover between 0.4 and 0.6 for seconds, so at the
+/// confirmation score alone its mask flickers on and off. A detection between
+/// the two scores joins a track like any other, but only a track holding at
+/// least one detection at `SCORE_MIN` becomes a mask.
+const SCORE_KEEP: f32 = 0.35;
 /// Suppress a lower-score box overlapping a kept box from another stride.
 const NMS_IOU: f64 = 0.30;
 /// Suppress a lower-score box when this much of it sits inside a kept box.
@@ -83,16 +95,21 @@ const MAX_READAHEAD_FRAMES: usize = 32;
 /// Smallest source-time gap between two frames published to the preview.
 const SCAN_FRAME_MIN_INTERVAL: f64 = 1.0 / SCAN_FRAME_MAX_FPS;
 const MODEL: &[u8] = include_bytes!("../../../../assets/face-redaction/model.onnx");
+/// The face model's outputs in the order [`FaceDetector::detect`] reads them.
+const FACE_OUTPUT_NAMES: [&str; 9] = [
+    "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16", "bbox_32",
+];
 
-/// The hand-off between the face and text passes of a combined scan.
+/// The meeting point of the face and text passes of a combined scan.
 ///
-/// The face pass waits here while it is more than the allowed lead ahead of
-/// the text pass, so the timeline head, the preview frame and the boxes stay on
-/// one moment. The text pass also leaves the private-text boxes it has found,
-/// so they can be drawn on the face frame they belong to.
+/// Neither pass waits for the other: each runs at its own speed on its half of
+/// the cores and takes the whole CPU once the other is done. Both leave the
+/// boxes they find here with their scanned-up-to time, so whichever pass is
+/// further behind publishes the live frame with the other pass's boxes for
+/// that moment, and the preview frame, the boxes and the timeline head stay on
+/// one moment.
 pub(super) struct ScanGate {
     state: Mutex<GateState>,
-    wake: Condvar,
 }
 
 struct GateState {
@@ -100,6 +117,10 @@ struct GateState {
     text_done: bool,
     text_hits: Vec<ScanHit>,
     text_count: usize,
+    face_time: f64,
+    face_done: bool,
+    face_hits: Vec<ScanHit>,
+    face_count: usize,
 }
 
 impl ScanGate {
@@ -110,46 +131,40 @@ impl ScanGate {
                 text_done: false,
                 text_hits: Vec::new(),
                 text_count: 0,
+                face_time: 0.0,
+                face_done: false,
+                face_hits: Vec::new(),
+                face_count: 0,
             }),
-            wake: Condvar::new(),
-        }
-    }
-
-    /// Block until the face pass at `face_time` is within the allowed lead, the
-    /// text pass has finished, or the scan is cancelled.
-    fn wait_for_text(&self, face_time: f64, cancel: &AtomicBool) -> anyhow::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                anyhow::bail!("face scan cancelled");
-            }
-            if !face_pass_should_wait(face_time, state.text_time, state.text_done, false) {
-                return Ok(());
-            }
-            // A timeout lets a cancellation set outside this gate wake the
-            // pass without a notify.
-            let (guard, _) = self
-                .wake
-                .wait_timeout(state, Duration::from_millis(25))
-                .unwrap();
-            state = guard;
         }
     }
 
     /// Record the text pass's scanned-up-to time, the boxes it found on that
-    /// sample, and the distinct text tracks it has matched so far. Wakes the
-    /// face pass.
+    /// sample, and the distinct text tracks it has matched so far.
     pub(super) fn text_sampled(&self, time: f64, boxes: &[ScanHit], count: usize) {
         let mut state = self.state.lock().unwrap();
         state.text_time = state.text_time.max(time);
         state.text_hits.extend_from_slice(boxes);
         state.text_count = count;
-        self.wake.notify_all();
+    }
+
+    /// Record the face pass's scanned-up-to time, the boxes it found on that
+    /// frame, and the distinct faces it has confirmed so far.
+    fn face_sampled(&self, time: f64, boxes: &[ScanHit], count: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.face_time = state.face_time.max(time);
+        state.face_hits.extend_from_slice(boxes);
+        state.face_count = count;
     }
 
     /// Distinct text tracks the text pass has matched so far.
     pub(super) fn text_count(&self) -> usize {
         self.state.lock().unwrap().text_count
+    }
+
+    /// Distinct faces the face pass has confirmed so far.
+    pub(super) fn face_count(&self) -> usize {
+        self.state.lock().unwrap().face_count
     }
 
     /// Whether the text pass has finished, so the face pass may use the whole
@@ -158,62 +173,116 @@ impl ScanGate {
         self.state.lock().unwrap().text_done
     }
 
-    /// The text pass is done, so the face pass stops waiting for it.
-    pub(super) fn finish_text(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.text_done = true;
-        self.wake.notify_all();
+    /// Whether the face pass has finished, so the text pass may use the whole
+    /// CPU instead of only its half.
+    pub(super) fn face_finished(&self) -> bool {
+        self.state.lock().unwrap().face_done
     }
 
-    /// The text boxes to draw on a published face frame at `time`. Only the
-    /// single text sample nearest the frame is used: while the page moves the
-    /// pass samples at 10 fps, so drawing every hit in the window would stack
-    /// five boxes at five scroll positions over the same value. Each hit's
-    /// rect is moved by the measured scroll from its sample time to the frame
-    /// and trimmed to the frame; a hit that has left the frame is dropped.
-    /// The hits arrive in source-time order, so the window is a binary search.
-    fn text_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
-        let state = self.state.lock().unwrap();
-        let low = time - SCAN_TEXT_ATTACH_SECONDS - 1e-9;
-        let high = time + SCAN_TEXT_ATTACH_SECONDS + 1e-9;
-        let start = state.text_hits.partition_point(|hit| hit.time < low);
-        let end = state.text_hits.partition_point(|hit| hit.time <= high);
-        let window = &state.text_hits[start..end];
-        let Some(nearest) = window
-            .iter()
-            .map(|hit| hit.time)
-            .min_by(|a, b| (*a - time).abs().total_cmp(&(*b - time).abs()))
-        else {
-            return Vec::new();
-        };
-        // Every hit from one sample shares its exact time.
-        window
-            .iter()
-            .filter(|hit| (hit.time - nearest).abs() <= 1e-12)
-            .filter_map(|hit| {
-                let rect = match motion.and_then(|motion| motion.displacement(hit.time, time)) {
-                    Some((dx, dy)) => RedactionRect {
-                        left: hit.rect.left + dx,
-                        top: hit.rect.top + dy,
-                        right: hit.rect.right + dx,
-                        bottom: hit.rect.bottom + dy,
-                    },
-                    None => hit.rect,
-                };
-                clamped_to_frame(rect).map(|rect| ScanHit {
-                    time: hit.time,
-                    kind: hit.kind,
-                    rect,
-                })
-            })
-            .collect()
+    /// The text pass is done; the face pass publishes every frame from here.
+    pub(super) fn finish_text(&self) {
+        self.state.lock().unwrap().text_done = true;
     }
+
+    /// The face pass is done; the text pass publishes every frame from here.
+    fn finish_face(&self) {
+        self.state.lock().unwrap().face_done = true;
+    }
+
+    /// Whether the face pass, at `time`, is the one further behind and so
+    /// publishes the live frame.
+    fn face_publishes(&self, time: f64) -> bool {
+        let state = self.state.lock().unwrap();
+        face_pass_publishes(time, state.text_time, state.text_done)
+    }
+
+    /// Whether the text pass, at `time`, is the one further behind and so
+    /// publishes the live frame.
+    pub(super) fn text_publishes(&self, time: f64) -> bool {
+        let state = self.state.lock().unwrap();
+        state.face_done || !face_pass_publishes(state.face_time, time, false)
+    }
+
+    /// The text boxes to draw on a published face frame at `time`.
+    fn text_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
+        hits_near(&self.state.lock().unwrap().text_hits, time, motion)
+    }
+
+    /// The face boxes to draw on a published text frame at `time`.
+    pub(super) fn face_hits_near(&self, time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
+        hits_near(&self.state.lock().unwrap().face_hits, time, motion)
+    }
+}
+
+/// Marks the shared gate's face pass finished when the face scan returns,
+/// including on an error path, so the text pass takes over the preview and
+/// the whole CPU.
+struct FaceFinish<'a>(Option<&'a ScanGate>);
+
+impl Drop for FaceFinish<'_> {
+    fn drop(&mut self) {
+        if let Some(gate) = self.0 {
+            gate.finish_face();
+        }
+    }
+}
+
+/// The other pass's boxes to draw on a published frame at `time`. Only the
+/// single sample nearest the frame is used: while the page moves a pass may
+/// sample faster than the frame is published, so drawing every hit in the
+/// window would stack several boxes at several scroll positions over the same
+/// thing. Each hit's rect is moved by the measured scroll from its sample time
+/// to the frame and trimmed to the frame; a hit that has left the frame is
+/// dropped. The hits arrive in source-time order, so the window is a binary
+/// search.
+fn hits_near(hits: &[ScanHit], time: f64, motion: Option<&ScrollMotion>) -> Vec<ScanHit> {
+    let low = time - SCAN_TEXT_ATTACH_SECONDS - 1e-9;
+    let high = time + SCAN_TEXT_ATTACH_SECONDS + 1e-9;
+    let start = hits.partition_point(|hit| hit.time < low);
+    let end = hits.partition_point(|hit| hit.time <= high);
+    let window = &hits[start..end];
+    let Some(nearest) = window
+        .iter()
+        .map(|hit| hit.time)
+        .min_by(|a, b| (*a - time).abs().total_cmp(&(*b - time).abs()))
+    else {
+        return Vec::new();
+    };
+    // Every hit from one sample shares its exact time.
+    window
+        .iter()
+        .filter(|hit| (hit.time - nearest).abs() <= 1e-12)
+        .filter_map(|hit| {
+            let rect = match motion.and_then(|motion| motion.displacement(hit.time, time)) {
+                Some((dx, dy)) => RedactionRect {
+                    left: hit.rect.left + dx,
+                    top: hit.rect.top + dy,
+                    right: hit.rect.right + dx,
+                    bottom: hit.rect.bottom + dy,
+                },
+                None => hit.rect,
+            };
+            clamped_to_frame(rect).map(|rect| ScanHit {
+                time: hit.time,
+                kind: hit.kind,
+                rect,
+            })
+        })
+        .collect()
 }
 
 /// Cores the scan may use, respecting the process's CPU affinity so a pinned
 /// run sees the same count as the hardware it is allowed to touch.
+/// Cores a scan may fill with inference. One logical core is left over on
+/// any machine with more than two, so the desktop and the editor's own window
+/// always have somewhere to run even while every pool is busy.
 pub(super) fn scan_core_count() -> usize {
-    std::thread::available_parallelism().map_or(1, |count| count.get())
+    let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
+    if cores > 2 {
+        cores - 1
+    } else {
+        cores
+    }
 }
 
 /// The inference pools for the face pass in a combined scan. Before the text
@@ -230,10 +299,13 @@ fn face_pools(gate: Option<&ScanGate>) -> Option<(Arc<rten::ThreadPool>, Arc<rte
             "[apexshot-redact] face pass: {threads} inference threads \
              ({cores} once the text pass is done)"
         );
-        (
+        let pools = (
             Arc::new(rten::ThreadPool::with_num_threads(threads)),
             Arc::new(rten::ThreadPool::with_num_threads(cores.max(1))),
-        )
+        );
+        priority::lower_pool(&pools.0);
+        priority::lower_pool(&pools.1);
+        pools
     })
 }
 
@@ -298,6 +370,7 @@ enum ScanMessage {
     Text {
         fraction: f64,
         hits: Vec<ScanHit>,
+        frame: Option<ScanFrame>,
     },
 }
 
@@ -320,6 +393,11 @@ pub(crate) fn scan_redactions(
     if cancel.load(Ordering::Relaxed) {
         anyhow::bail!("scan cancelled");
     }
+    // Both editors call this on a thread of its own. It and every thread the
+    // scan starts run below normal priority, as does the model library's
+    // shared pool, which a single-target scan uses.
+    priority::lower_current_thread();
+    priority::lower_pool(rten::thread_pool());
 
     // Measure the page scroll once and let both passes ride it. A failed
     // measurement only costs the propagation, never the scan.
@@ -395,6 +473,7 @@ fn scan_faces_and_text(
         let face_sender = sender.clone();
         let face_gate = gate.clone();
         let face = scope.spawn(move || {
+            priority::lower_current_thread();
             scan_faces_with_hits(
                 path,
                 duration,
@@ -415,6 +494,7 @@ fn scan_faces_and_text(
         let text_sender = sender.clone();
         let text_gate = gate.clone();
         let text = scope.spawn(move || {
+            priority::lower_current_thread();
             text_scan::scan_text(
                 path,
                 duration,
@@ -422,10 +502,11 @@ fn scan_faces_and_text(
                 Some(text_gate.as_ref()),
                 motion,
                 false,
-                |fraction, hits, _| {
+                |fraction, hits, frame| {
                     let _ = text_sender.send(ScanMessage::Text {
                         fraction,
                         hits: hits.to_vec(),
+                        frame,
                     });
                 },
             )
@@ -435,6 +516,7 @@ fn scan_faces_and_text(
         let mut face_fraction = None::<f64>;
         let mut text_fraction = None::<f64>;
         let mut reported = 0.0_f64;
+        let mut shown = f64::NEG_INFINITY;
         while let Ok(message) = receiver.recv() {
             let (hits, frame) = match message {
                 ScanMessage::Face {
@@ -445,11 +527,22 @@ fn scan_faces_and_text(
                     face_fraction = Some(face_fraction.map_or(fraction, |last| last.max(fraction)));
                     (hits, frame)
                 }
-                ScanMessage::Text { fraction, hits } => {
+                ScanMessage::Text {
+                    fraction,
+                    hits,
+                    frame,
+                } => {
                     text_fraction = Some(text_fraction.map_or(fraction, |last| last.max(fraction)));
-                    (hits, None)
+                    (hits, frame)
                 }
             };
+            // The two passes hand the preview between them, so a frame can
+            // arrive from behind the one already shown; the preview never
+            // steps back in time.
+            let frame = frame.filter(|frame| frame.time >= shown);
+            if let Some(frame) = &frame {
+                shown = frame.time;
+            }
             let combined = combined_scan_fraction(face_fraction, text_fraction);
             reported = reported.max(combined);
             progress(reported, &hits, frame);
@@ -527,6 +620,7 @@ fn scan_faces_with_hits(
     progress: impl FnMut(f64, &[ScanHit], Option<ScanFrame>),
 ) -> anyhow::Result<Vec<RedactionMask>> {
     let mut progress = progress;
+    let _gate = FaceFinish(gate);
     anyhow::ensure!(
         duration.is_finite() && duration > 0.0,
         "face scanning needs a positive finite video duration"
@@ -555,28 +649,29 @@ fn scan_faces_with_hits(
         format!("fps={decode_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear");
 
     let started = Instant::now();
-    let mut child = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            scale.as_str(),
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start ffmpeg for face scanning")?;
+    let mut child =
+        super::priority::background(&mut crate::recording::editor::ffmpeg::ffmpeg_command())
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                scale.as_str(),
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("could not start ffmpeg for face scanning")?;
 
     let mut stdout = match child.stdout.take() {
         Some(stdout) => stdout,
@@ -732,11 +827,6 @@ fn scan_frames(
                 last_still_slot = slot;
                 still_frames += 1;
             }
-            // Keep the face pass from running away from the text pass, so the
-            // preview frame, the boxes and the timeline head show one moment.
-            if let Some(gate) = gate {
-                gate.wait_for_text(t, cancel)?;
-            }
             // Retire tracks that can no longer be matched before spending time
             // on this frame's detections; this keeps the active list short.
             let tracking_started = Instant::now();
@@ -760,13 +850,19 @@ fn scan_frames(
             if let Some(capture) = capture.as_deref_mut() {
                 capture.push((
                     t,
-                    detections.iter().map(|detection| detection.rect).collect(),
+                    detections
+                        .iter()
+                        .filter(|detection| detection.score >= SCORE_MIN)
+                        .map(|detection| detection.rect)
+                        .collect(),
                 ));
             }
-            // One hit per detection for the live lane. The mask itself is
-            // rebuilt from the tracks below with interpolated sub-spans.
+            // One hit per confident detection for the live lane. The mask
+            // itself is rebuilt from the tracks below with interpolated
+            // sub-spans, low-score continuations included.
             let hits: Vec<ScanHit> = detections
                 .iter()
+                .filter(|detection| detection.score >= SCORE_MIN)
                 .map(|detection| ScanHit {
                     time: t,
                     kind: RedactionKind::Face,
@@ -783,10 +879,15 @@ fn scan_frames(
                     + tracks.iter().filter(|track| track_confirmed(track)).count(),
                 texts: gate.map_or(0, ScanGate::text_count),
             };
+            if let Some(gate) = gate {
+                gate.face_sampled(t, &hits, counts.faces);
+            }
             // Publish the frame the scanner is reading, at a bounded rate, with
-            // the boxes found on it. Private text close to this moment rides
+            // the boxes found on it, unless the text pass is further behind and
+            // shows its own frame. Private text close to this moment rides
             // along from the text pass.
-            let frame = if t - last_frame_time >= SCAN_FRAME_MIN_INTERVAL - 1e-9 {
+            let publishes = gate.is_none_or(|gate| gate.face_publishes(t));
+            let frame = if publishes && t - last_frame_time >= SCAN_FRAME_MIN_INTERVAL - 1e-9 {
                 last_frame_time = t;
                 let mut boxes: Vec<(RedactionKind, RedactionRect)> =
                     hits.iter().map(|hit| (hit.kind, hit.rect)).collect();
@@ -882,6 +983,8 @@ struct FaceDetector {
     use_full_pool: bool,
     inferences: usize,
     timings: DetectTimings,
+    /// The same model on the GPU, when one is available.
+    gpu: Option<GpuSession>,
 }
 
 impl FaceDetector {
@@ -908,6 +1011,7 @@ impl FaceDetector {
             use_full_pool: false,
             inferences: 0,
             timings: DetectTimings::default(),
+            gpu: None,
         }
     }
 
@@ -954,44 +1058,58 @@ impl FaceDetector {
         self.timings.preprocess += started.elapsed().as_secs_f64();
 
         let started = Instant::now();
-        let run_options = if self.use_full_pool {
-            self.full_run_options.clone()
-        } else {
-            self.run_options.clone()
+        let shape = self.input.shape();
+        let gpu_outputs = match (&self.gpu, self.input.data()) {
+            (Some(gpu), Some(data)) => gpu.run(&shape, data, &FACE_OUTPUT_NAMES),
+            _ => None,
         };
-        let [cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32] = self
-            .model
-            .run_n(
-                vec![(self.input_id, self.input.view().into())],
-                self.output_ids,
-                Some(run_options),
-            )
-            .context("face detection inference failed")?;
+        let tensors: Vec<NdTensor<f32, 3>> = match gpu_outputs {
+            Some(outputs) => outputs
+                .into_iter()
+                .map(|(shape, values)| match shape.as_slice() {
+                    &[a, b, c] => Ok(NdTensor::from_data([a, b, c], values)),
+                    other => Err(anyhow!("unexpected face output shape {other:?}")),
+                })
+                .collect::<anyhow::Result<_>>()?,
+            None => {
+                let run_options = if self.use_full_pool {
+                    self.full_run_options.clone()
+                } else {
+                    self.run_options.clone()
+                };
+                self.model
+                    .run_n(
+                        vec![(self.input_id, self.input.view().into())],
+                        self.output_ids,
+                        Some(run_options),
+                    )
+                    .context("face detection inference failed")?
+                    .into_iter()
+                    .map(|output| {
+                        output
+                            .try_into()
+                            .map_err(|error| anyhow!("unexpected face output tensor rank: {error}"))
+                    })
+                    .collect::<anyhow::Result<_>>()?
+            }
+        };
+        anyhow::ensure!(
+            tensors.len() == FACE_OUTPUT_NAMES.len(),
+            "the face model returned {} outputs",
+            tensors.len()
+        );
         self.inferences += 1;
         self.timings.inference += started.elapsed().as_secs_f64();
 
         let started = Instant::now();
         let mut candidates = Vec::new();
-        for (stride, cls, obj, bbox) in [
-            (8usize, cls_8, obj_8, bbox_8),
-            (16, cls_16, obj_16, bbox_16),
-            (32, cls_32, obj_32, bbox_32),
-        ] {
-            let cls: NdTensor<f32, 3> = cls
-                .try_into()
-                .map_err(|error| anyhow!("unexpected face class tensor rank: {error}"))?;
-            let obj: NdTensor<f32, 3> = obj
-                .try_into()
-                .map_err(|error| anyhow!("unexpected face objectness tensor rank: {error}"))?;
-            let bbox: NdTensor<f32, 3> = bbox
-                .try_into()
-                .map_err(|error| anyhow!("unexpected face box tensor rank: {error}"))?;
+        for (level, stride) in [8usize, 16, 32].into_iter().enumerate() {
             let rows = self.input_height() / stride;
             let columns = self.input_width() / stride;
             collect_yunet_candidates(
-                &cls,
-                &obj,
-                &bbox,
+                &tensors[level],
+                &tensors[3 + level],
+                &tensors[6 + level],
                 stride,
                 rows,
                 columns,
@@ -1067,13 +1185,9 @@ fn load_face_detector_with_long_side(
         output_id("bbox_16")?,
         output_id("bbox_32")?,
     ];
-    Ok(FaceDetector::new(
-        model,
-        input_id,
-        output_ids,
-        frame_width,
-        frame_height,
-    ))
+    let mut detector = FaceDetector::new(model, input_id, output_ids, frame_width, frame_height);
+    detector.gpu = GpuSession::load(MODEL, "face model");
+    Ok(detector)
 }
 
 /// Long side the face scan's detector decodes to. The shipped path always uses
@@ -1188,7 +1302,7 @@ fn collect_yunet_candidates(
             let class = cls[[0, cell, 0]].clamp(0.0, 1.0);
             let objectness = obj[[0, cell, 0]].clamp(0.0, 1.0);
             let score = (class * objectness).sqrt();
-            if !score.is_finite() || score < SCORE_MIN {
+            if !score.is_finite() || score < SCORE_KEEP {
                 continue;
             }
             let center_x = (column as f64 + f64::from(bbox[[0, cell, 0]])) * stride;
@@ -1372,6 +1486,16 @@ fn rect_center(rect: RedactionRect) -> (f64, f64) {
     )
 }
 
+/// Whether `APEXSHOT_REDACT_DEBUG` asks for every face detection to be logged
+/// with its time, score and the track it joined.
+fn debug_faces() -> bool {
+    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEBUG.get_or_init(|| {
+        std::env::var_os("APEXSHOT_REDACT_DEBUG")
+            .is_some_and(|value| value != "0" && !value.is_empty())
+    })
+}
+
 /// Greedily assign detections (already score-ordered by NMS) to the best
 /// unclaimed track, or start a new one.
 fn update_tracks(
@@ -1399,6 +1523,17 @@ fn update_tracks(
                     best = Some((index, quality));
                 }
             }
+        }
+        if debug_faces() {
+            eprintln!(
+                "[apexshot-redact] face t={time:.3} score={:.2} track={} rect=({:.3},{:.3},{:.3},{:.3})",
+                detection.score,
+                best.map_or_else(|| format!("new#{}", tracks.len()), |(index, _)| index.to_string()),
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+            );
         }
         if let Some((index, _)) = best {
             claimed[index] = true;
@@ -1509,10 +1644,14 @@ fn finalize_expired_tracks(
 }
 
 fn track_confirmed(track: &Track) -> bool {
-    // Safety over prettiness: even a face seen on one native frame gets a
-    // mask. A track that fast motion or a cut breaks into single frames must
-    // still cover each of those frames, or slowing playback reveals the face.
-    !track.detections.is_empty()
+    // Safety over prettiness: even a face seen confidently on one native
+    // frame gets a mask. A track that fast motion or a cut breaks into single
+    // frames must still cover each of those frames, or slowing playback
+    // reveals the face. Low-score detections only extend a confirmed face.
+    track
+        .detections
+        .iter()
+        .any(|detection| detection.score >= SCORE_MIN)
 }
 
 /// Build ordered, non-overlapping spans for one track.
@@ -2238,10 +2377,15 @@ fn fallback_velocity_is_plausible(
     velocity.0.abs().max(velocity.1.abs()) * frame_step <= FALLBACK_MAX_FRAME_SIDES * sides
 }
 
-/// Snap the face spans to the frame grid, then add the one-frame margin at
-/// each end at its own position. Copying a neighbour's rect into that margin
-/// would draw a stale box while the page scrolls, and could place it over a
-/// spot the face has not reached.
+/// Snap the face spans to the frame grid, then add a margin of whole frames
+/// at each end, each frame at its own position along the measured scroll.
+/// Copying a neighbour's rect into that margin would draw a stale box while
+/// the page scrolls, and could place it over a spot the face has not reached.
+///
+/// The margin covers [`EDGE_MARGIN_SECONDS`]: a face that fades in with a
+/// loading thumbnail, or starts to move with a scroll, is already on screen a
+/// frame or two before the detector first finds it, and is still on screen a
+/// frame or two after it last does.
 fn align_face_spans(
     spans: &mut Vec<RedactionSpan>,
     duration: f64,
@@ -2249,42 +2393,86 @@ fn align_face_spans(
     motion: Option<&ScrollMotion>,
 ) {
     frame_align_spans_exact(spans, duration, frame_step);
-    let Some(first) = spans.first().copied() else {
-        return;
-    };
-    if first.start > 1e-9 {
+    let margin_frames = edge_margin_frames(frame_step);
+    for margin in 0..margin_frames {
+        let Some(first) = spans.first().copied() else {
+            return;
+        };
+        if first.start <= 1e-9 {
+            break;
+        }
         let start = (first.start - frame_step).max(0.0);
-        if start < first.start {
-            let rect = placed_at(first.rect, first.start, start, motion);
-            let page = page_if_inside(motion, rect, (start + first.start) * 0.5);
-            if let Some(rect) = clipped(rect, page) {
-                spans.insert(
-                    0,
-                    RedactionSpan {
-                        start,
-                        end: first.start,
-                        rect,
-                    },
-                );
-            }
+        if start >= first.start {
+            break;
         }
-    }
-    if let Some(last) = spans.last().copied() {
-        if last.end < duration - 1e-9 {
-            let end = (last.end + frame_step).min(duration);
-            if end > last.end {
-                let rect = placed_at(last.rect, last.start, last.end, motion);
-                let page = page_if_inside(motion, rect, (last.end + end) * 0.5);
-                if let Some(rect) = clipped(rect, page) {
-                    spans.push(RedactionSpan {
-                        start: last.end,
-                        end,
-                        rect,
-                    });
-                }
-            }
+        let rect = placed_at(first.rect, first.start, start, motion);
+        let at = (start + first.start) * 0.5;
+        if margin > 0 && !margin_in_view(motion, rect, at) {
+            break;
         }
+        let page = page_if_inside(motion, rect, at);
+        let Some(rect) = clipped(rect, page) else {
+            break;
+        };
+        spans.insert(
+            0,
+            RedactionSpan {
+                start,
+                end: first.start,
+                rect,
+            },
+        );
     }
+    for margin in 0..margin_frames {
+        let Some(last) = spans.last().copied() else {
+            return;
+        };
+        if last.end >= duration - 1e-9 {
+            break;
+        }
+        let end = (last.end + frame_step).min(duration);
+        if end <= last.end {
+            break;
+        }
+        let rect = placed_at(last.rect, last.start, last.end, motion);
+        let at = (last.end + end) * 0.5;
+        if margin > 0 && !margin_in_view(motion, rect, at) {
+            break;
+        }
+        let page = page_if_inside(motion, rect, at);
+        let Some(rect) = clipped(rect, page) else {
+            break;
+        };
+        spans.push(RedactionSpan {
+            start: last.end,
+            end,
+            rect,
+        });
+    }
+}
+
+/// Whether a margin frame's box is still where the face can be seen: its
+/// centre inside the page, or the scrolling viewport when no page is known.
+/// The first margin frame is always drawn; the rest stop once the scroll has
+/// carried the box out of view, so a face that left the page is not chased.
+fn margin_in_view(motion: Option<&ScrollMotion>, rect: RedactionRect, time: f64) -> bool {
+    let Some(motion) = motion else {
+        return true;
+    };
+    let Some(view) = motion.page_at(time).or_else(|| motion.viewport_at(time)) else {
+        return true;
+    };
+    let (x, y) = rect_center(rect);
+    x >= view.left && x <= view.right && y >= view.top && y <= view.bottom
+}
+
+/// Whole frames in the edge margin: at least one, and enough to span
+/// [`EDGE_MARGIN_SECONDS`] at the source frame rate.
+fn edge_margin_frames(frame_step: f64) -> usize {
+    if !(frame_step > 0.0) {
+        return 1;
+    }
+    ((EDGE_MARGIN_SECONDS / frame_step) - 1e-6).ceil().max(1.0) as usize
 }
 
 /// The same box moved from `from` to `to` along the measured scroll. Without a
@@ -2574,7 +2762,7 @@ mod tests {
             rows,
             columns,
             &[
-                (10, 10, 0.4, 0.4, [0.5, 0.5, 0.0, 0.0]),
+                (10, 10, 0.3, 0.3, [0.5, 0.5, 0.0, 0.0]),
                 // 736 / 8 = 92 rows; row 91 centres at 732 model pixels, past
                 // the 720-pixel frame.
                 (91, 10, 0.9, 0.9, [0.5, 0.5, 0.0f32.ln(), 0.0f32.ln()]),
@@ -2753,6 +2941,28 @@ mod tests {
             detection(0.1, rect(0.1, 0.1, 0.2, 0.2), 0.65),
         ]);
         assert!(track_confirmed(&pair));
+    }
+
+    #[test]
+    fn low_scores_extend_a_confirmed_face_but_never_start_one() {
+        let face = rect(0.1, 0.1, 0.2, 0.2);
+        let low_only = track(vec![detection(0.0, face, 0.45), detection(0.1, face, 0.50)]);
+        assert!(!track_confirmed(&low_only));
+        let mut tracks = vec![track(vec![detection(0.0, face, 0.90)])];
+        // A dark profile that drops below the confirmation score keeps its
+        // track instead of leaving the face bare until a confident frame.
+        update_tracks(
+            &mut tracks,
+            vec![ScoredRect {
+                rect: face,
+                score: 0.45,
+            }],
+            0.1,
+            None,
+        );
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].detections.len(), 2);
+        assert!(track_confirmed(&tracks[0]));
     }
 
     /// Measure the real face pass on the validation clip, headless. Ignored
@@ -3483,7 +3693,7 @@ mod tests {
         let filter = format!(
             "fps={native_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear"
         );
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(clip)
             .args([
@@ -3675,7 +3885,12 @@ mod tests {
             // Every native frame of the whole clip: slowing playback to single
             // frames must not reveal anything.
             let in_window = (EVIDENCE_START..=EVIDENCE_END).contains(&t);
-            let detections = detector.detect(&rgb).expect("validate detection");
+            let detections: Vec<ScoredRect> = detector
+                .detect(&rgb)
+                .expect("validate detection")
+                .into_iter()
+                .filter(|detection| detection.score >= SCORE_MIN)
+                .collect();
             if detections.is_empty() {
                 // A detection-free frame breaks the link: jitter is measured
                 // between faces seen on consecutive frames.
@@ -4180,7 +4395,7 @@ mod tests {
             load_face_detector(metadata.width, metadata.height).expect("load the face detector");
         let (width, height) = (detector.frame_width, detector.frame_height);
         let filter = format!("scale={width}:{height}:flags=bilinear");
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-nostdin", "-v", "error", "-i"])
             .arg(export)
             .args([
@@ -4291,7 +4506,7 @@ mod tests {
         let (width, height) = (detector.frame_width, detector.frame_height);
         let filter = format!("scale={width}:{height}:flags=bilinear");
         let decode = |clip: &Path| {
-            Command::new("ffmpeg")
+            crate::recording::editor::ffmpeg::ffmpeg_command()
                 .args(["-nostdin", "-v", "error", "-i"])
                 .arg(clip)
                 .args([
@@ -4333,6 +4548,9 @@ mod tests {
             let t = frames as f64 / native_fps;
             frames += 1;
             for detection in detector.detect(&src).expect("source detection") {
+                if detection.score < SCORE_MIN {
+                    continue;
+                }
                 faces += 1;
                 let r = detection.rect;
                 let x0 = (r.left.max(0.0) * width as f64) as usize;
