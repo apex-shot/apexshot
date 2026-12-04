@@ -612,10 +612,9 @@ fn look_thumbnail(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let thumbnail = if let Some(suffix) = name.strip_prefix("wallpaper-") {
         format!("wallpaper-thumb-{suffix}")
-    } else if let Some(suffix) = name.strip_prefix("gradient-") {
-        format!("gradient-thumb-{suffix}")
     } else {
-        return None;
+        let suffix = name.strip_prefix("gradient-")?;
+        format!("gradient-thumb-{suffix}")
     };
     let thumbnail = path.with_file_name(thumbnail);
     thumbnail.is_file().then_some(thumbnail)

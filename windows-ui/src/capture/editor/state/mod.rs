@@ -667,7 +667,7 @@ mod tests {
     fn shared_text_input_str_forward_delete_and_session_ids() {
         let mut state = EditorState::new(RgbaImage::new(2, 2));
         state.begin_text_input(Point { x: 1.0, y: 1.0 }, 100.0, 44.0);
-        let first = state.text_input_session_id();
+        let first = state.text_input_session_id;
 
         state.insert_text_input_str("aé😀b");
         state.set_text_cursor_position(1);
@@ -678,13 +678,13 @@ mod tests {
 
         state.cancel_text_input();
         state.begin_text_input(Point { x: 1.0, y: 1.0 }, 100.0, 44.0);
-        let second = state.text_input_session_id();
+        let second = state.text_input_session_id;
         assert_ne!(first, second);
 
         state.insert_text_input_str("x");
         assert!(state.commit_active_text_input());
         state.begin_text_input(Point { x: 1.0, y: 1.0 }, 100.0, 44.0);
-        let third = state.text_input_session_id();
+        let third = state.text_input_session_id;
         assert_ne!(second, third);
     }
 

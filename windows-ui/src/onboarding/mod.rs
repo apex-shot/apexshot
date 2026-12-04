@@ -267,7 +267,7 @@ fn install_cloud_connect_action(app: &Application, outcome: &Rc<RefCell<Outcome>
 }
 
 fn open_onboarding_for_cloud_connect(app: &Application, outcome: Rc<RefCell<Outcome>>) {
-    if app.windows().first().is_some() {
+    if !app.windows().is_empty() {
         switch_to_cloud_connect();
     } else {
         build_window_at(app, outcome, true);

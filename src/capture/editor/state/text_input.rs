@@ -24,10 +24,6 @@ fn text_byte_index_for_char(text: &str, char_index: usize) -> usize {
         .unwrap_or_else(|| text.len())
 }
 
-pub(crate) fn normalize_pasted_line_endings(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
 impl EditorState {
     fn existing_text_bounds(&self, skip_index: Option<usize>) -> Vec<Rect> {
         self.actions
@@ -224,10 +220,6 @@ impl EditorState {
             state.cursor_visible = true;
             state.cursor_blink_timer = 0;
         }
-    }
-
-    pub(crate) fn text_input_session_id(&self) -> u64 {
-        self.text_input_session_id
     }
 
     pub fn reset_text_cursor_blink(&mut self) {

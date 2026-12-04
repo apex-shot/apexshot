@@ -27,6 +27,8 @@ const DITHER_HEIGHT: f64 = 30.0;
 const VISIBLE_FOR: Duration = Duration::from_secs(8);
 const HOVER_RESUME: Duration = Duration::from_secs(4);
 
+type AnchorPosition = Rc<dyn Fn() -> Option<(f64, f64)>>;
+
 /// A toolbar-relative home for the trial card.
 ///
 /// `anchor` reports `(center_x, top_y)` in `overlay` coordinates: the centre
@@ -36,11 +38,11 @@ const HOVER_RESUME: Duration = Duration::from_secs(4);
 #[derive(Clone)]
 pub(crate) struct Anchor {
     overlay: Overlay,
-    anchor: Rc<dyn Fn() -> Option<(f64, f64)>>,
+    anchor: AnchorPosition,
 }
 
 impl Anchor {
-    pub(crate) fn new(overlay: Overlay, anchor: Rc<dyn Fn() -> Option<(f64, f64)>>) -> Self {
+    pub(crate) fn new(overlay: Overlay, anchor: AnchorPosition) -> Self {
         Self { overlay, anchor }
     }
 }
@@ -95,16 +97,12 @@ pub(crate) fn show(window: &impl IsA<Window>, remaining: u32) -> bool {
 /// The card follows the anchor every frame, so it moves when a tool's
 /// secondary bar appears or disappears under the toolbar. It never takes part
 /// in a layout, so nothing else shifts.
-pub(crate) fn show_anchored(
-    overlay: &Overlay,
-    anchor: Rc<dyn Fn() -> Option<(f64, f64)>>,
-    remaining: u32,
-) -> bool {
+pub(crate) fn show_anchored(overlay: &Overlay, anchor: AnchorPosition, remaining: u32) -> bool {
     raise(overlay, Some(anchor), remaining);
     true
 }
 
-fn raise(overlay: &Overlay, anchor: Option<Rc<dyn Fn() -> Option<(f64, f64)>>>, remaining: u32) {
+fn raise(overlay: &Overlay, anchor: Option<AnchorPosition>, remaining: u32) {
     crate::studio_upsell::install_css();
     remove_existing(overlay);
 

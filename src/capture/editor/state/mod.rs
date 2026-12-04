@@ -15,7 +15,6 @@ mod tool_style;
 
 pub(super) use crop::{crop_handle_at, point_in_rect};
 pub(crate) use history::MotionCropHistoryChange;
-pub(crate) use text_input::normalize_pasted_line_endings;
 
 use super::color::{
     DEFAULT_COLOR_INDEX, DEFAULT_FOCUS_INTENSITY, DEFAULT_OBFUSCATE_AMOUNT, DRAW_COLORS,
@@ -36,6 +35,10 @@ use gtk4;
 use image::RgbaImage;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+
+pub(crate) fn normalize_pasted_line_endings(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
 
 pub struct EditorState {
     pub source_upscale: super::upscale::SourceUpscale,
@@ -223,6 +226,10 @@ pub(super) fn expand_rgba_image(
 }
 
 impl EditorState {
+    pub(crate) fn text_input_session_id(&self) -> u64 {
+        self.text_input_session_id
+    }
+
     pub fn new(base_image: RgbaImage) -> Self {
         let base_image = Arc::new(base_image);
         Self {

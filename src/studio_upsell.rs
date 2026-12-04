@@ -657,15 +657,19 @@ fn build_card(
 
     if kind == Kind::Purchase {
         body.add_css_class("apexshot-studio-body-offer");
-        let focus_target = build_offer(
-            &card,
+        let (title, subtitle) = card_copy(error);
+        card.append(&hero(&title, &subtitle, dark, dismiss));
+        card.append(&body);
+        let focus_target = build_offer_body(
             &body,
-            error,
+            primary_action(error),
             capabilities,
             dark,
-            dismiss,
-            retry,
-            escape,
+            OfferActions {
+                dismiss,
+                retry,
+                escape,
+            },
             &reveal,
             &license_row.entry,
         );
@@ -789,26 +793,28 @@ fn connect_escape(
     });
 }
 
-/// The purchase card: a product shot that fades into the sheet with the
-/// headline set over its lower edge, then the terms and the call to action.
-fn build_offer(
-    card: &GtkBox,
+struct OfferActions<'a> {
+    dismiss: &'a Rc<dyn Fn()>,
+    retry: &'a Rc<dyn Fn()>,
+    escape: Option<&'a StudioEscape>,
+}
+
+/// The purchase card's terms and call to action, below the hero.
+fn build_offer_body(
     body: &GtkBox,
-    error: &StudioEntitlementError,
+    action: PrimaryAction,
     capabilities: StudioCapabilities,
     dark: bool,
-    dismiss: &Rc<dyn Fn()>,
-    retry: &Rc<dyn Fn()>,
-    escape: Option<&StudioEscape>,
+    OfferActions {
+        dismiss,
+        retry,
+        escape,
+    }: OfferActions<'_>,
     reveal: &Revealer,
     entry: &Entry,
 ) -> gtk4::Widget {
-    let (title, subtitle) = card_copy(error);
-    card.append(&hero(&title, &subtitle, dark, dismiss));
-    card.append(body);
     body.append(&offer_meta(capabilities, dark));
 
-    let action = primary_action(error);
     let primary = primary_button(&action.label());
     primary.add_css_class("apexshot-studio-cta");
     primary.set_halign(Align::Center);

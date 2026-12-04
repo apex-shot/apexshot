@@ -111,7 +111,7 @@ fn draw_dither(context: &gtk4::cairo::Context, width: f64, height: f64, t: f64, 
                     dot,
                     dot,
                 );
-                context.fill();
+                let _ = context.fill();
             }
         }
     }

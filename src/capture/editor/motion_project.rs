@@ -1189,7 +1189,7 @@ pub fn list_projects() -> Vec<MotionProjectFile> {
         .filter_map(|json| serde_json::from_str::<MotionProjectFile>(&json).ok())
         .filter(MotionProjectFile::source_is_current)
         .collect();
-    projects.sort_by(|a, b| b.source_mtime_secs.cmp(&a.source_mtime_secs));
+    projects.sort_by_key(|project| std::cmp::Reverse(project.source_mtime_secs));
     projects
 }
 

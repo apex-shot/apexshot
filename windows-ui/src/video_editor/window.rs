@@ -684,14 +684,6 @@ impl QualityTier {
         }
     }
 
-    fn label(self) -> String {
-        match self {
-            Self::Balanced => t("Balanced"),
-            Self::High => t("High"),
-            Self::Ultra => t("Ultra"),
-        }
-    }
-
     /// Settings tier index shared with the recorder (`0 / 1 / 2`), so the
     /// export picker and the recording picker agree on each value.
     #[allow(dead_code)]

@@ -19,7 +19,10 @@ use crate::settings::ui_support::{window_control_button, WindowControl};
 use crate::settings::windowing;
 
 use super::download::{self, Event};
+use super::open_windows::OpenWindow;
 use super::Release;
+
+type RefreshWorkList = Rc<dyn Fn(&[OpenWindow])>;
 
 /// The window box at 100% display scaling.
 const BASE_WIDTH: f64 = 560.0;
@@ -471,7 +474,7 @@ pub(super) fn build_window(app: &Application, release: Release) {
     let reopen_commands: Rc<RefCell<Vec<Vec<String>>>> = Rc::new(RefCell::new(Vec::new()));
     let poll_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
-    let refresh_work_list: Rc<dyn Fn(&[super::open_windows::OpenWindow])> = {
+    let refresh_work_list: RefreshWorkList = {
         let work_list = work_list.clone();
         Rc::new(move |open| {
             while let Some(child) = work_list.first_child() {

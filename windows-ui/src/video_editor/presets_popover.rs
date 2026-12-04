@@ -538,26 +538,23 @@ fn dashed_placeholder(scale: f64) -> DrawingArea {
     area.set_content_height(height);
     area.set_valign(Align::Center);
     area.set_can_target(false);
-    area.set_draw_func({
-        let scale = scale;
-        move |area, context, width, height| {
-            let (red, green, blue, alpha) = style_color(area);
-            let (width, height) = (f64::from(width), f64::from(height));
-            context.set_source_rgba(red, green, blue, alpha);
-            context.set_line_width((1.0 * scale).max(1.0));
-            rounded_rect(context, 0.5, 0.5, width - 1.0, height - 1.0, 6.0 * scale);
-            context.set_dash(&[3.0 * scale, 3.0 * scale], 0.0);
-            let _ = context.stroke();
-            context.set_dash(&[], 0.0);
-            context.set_line_width((1.6 * scale).max(1.0));
-            context.set_line_cap(gtk4::cairo::LineCap::Round);
-            let (cx, cy, arm) = (width * 0.5, height * 0.5, 6.0 * scale);
-            context.move_to(cx - arm, cy);
-            context.line_to(cx + arm, cy);
-            context.move_to(cx, cy - arm);
-            context.line_to(cx, cy + arm);
-            let _ = context.stroke();
-        }
+    area.set_draw_func(move |area, context, width, height| {
+        let (red, green, blue, alpha) = style_color(area);
+        let (width, height) = (f64::from(width), f64::from(height));
+        context.set_source_rgba(red, green, blue, alpha);
+        context.set_line_width((1.0 * scale).max(1.0));
+        rounded_rect(context, 0.5, 0.5, width - 1.0, height - 1.0, 6.0 * scale);
+        context.set_dash(&[3.0 * scale, 3.0 * scale], 0.0);
+        let _ = context.stroke();
+        context.set_dash(&[], 0.0);
+        context.set_line_width((1.6 * scale).max(1.0));
+        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        let (cx, cy, arm) = (width * 0.5, height * 0.5, 6.0 * scale);
+        context.move_to(cx - arm, cy);
+        context.line_to(cx + arm, cy);
+        context.move_to(cx, cy - arm);
+        context.line_to(cx, cy + arm);
+        let _ = context.stroke();
     });
     area
 }
