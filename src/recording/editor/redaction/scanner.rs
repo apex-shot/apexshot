@@ -1,5 +1,6 @@
 use super::motion::{self, ScrollMotion};
 use super::text_scan;
+use super::gpu::GpuSession;
 use super::{
     build_scan_frame, combined_scan_fraction, face_pass_publishes, RedactionKind, RedactionMask,
     RedactionRect, RedactionSpan, ScanCounts, ScanFrame, ScanHit, ScanReport, ScanTargets,
@@ -86,6 +87,10 @@ const MAX_READAHEAD_FRAMES: usize = 32;
 /// Smallest source-time gap between two frames published to the preview.
 const SCAN_FRAME_MIN_INTERVAL: f64 = 1.0 / SCAN_FRAME_MAX_FPS;
 const MODEL: &[u8] = include_bytes!("../../../../assets/face-redaction/model.onnx");
+/// The face model's outputs in the order [`FaceDetector::detect`] reads them.
+const FACE_OUTPUT_NAMES: [&str; 9] = [
+    "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16", "bbox_32",
+];
 
 /// The meeting point of the face and text passes of a combined scan.
 ///
@@ -945,6 +950,8 @@ struct FaceDetector {
     use_full_pool: bool,
     inferences: usize,
     timings: DetectTimings,
+    /// The same model on the GPU, when one is available.
+    gpu: Option<GpuSession>,
 }
 
 impl FaceDetector {
@@ -971,6 +978,7 @@ impl FaceDetector {
             use_full_pool: false,
             inferences: 0,
             timings: DetectTimings::default(),
+            gpu: None,
         }
     }
 
@@ -1017,44 +1025,58 @@ impl FaceDetector {
         self.timings.preprocess += started.elapsed().as_secs_f64();
 
         let started = Instant::now();
-        let run_options = if self.use_full_pool {
-            self.full_run_options.clone()
-        } else {
-            self.run_options.clone()
+        let shape = self.input.shape();
+        let gpu_outputs = match (&self.gpu, self.input.data()) {
+            (Some(gpu), Some(data)) => gpu.run(&shape, data, &FACE_OUTPUT_NAMES),
+            _ => None,
         };
-        let [cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32] = self
-            .model
-            .run_n(
-                vec![(self.input_id, self.input.view().into())],
-                self.output_ids,
-                Some(run_options),
-            )
-            .context("face detection inference failed")?;
+        let tensors: Vec<NdTensor<f32, 3>> = match gpu_outputs {
+            Some(outputs) => outputs
+                .into_iter()
+                .map(|(shape, values)| match shape.as_slice() {
+                    &[a, b, c] => Ok(NdTensor::from_data([a, b, c], values)),
+                    other => Err(anyhow!("unexpected face output shape {other:?}")),
+                })
+                .collect::<anyhow::Result<_>>()?,
+            None => {
+                let run_options = if self.use_full_pool {
+                    self.full_run_options.clone()
+                } else {
+                    self.run_options.clone()
+                };
+                self.model
+                    .run_n(
+                        vec![(self.input_id, self.input.view().into())],
+                        self.output_ids,
+                        Some(run_options),
+                    )
+                    .context("face detection inference failed")?
+                    .into_iter()
+                    .map(|output| {
+                        output
+                            .try_into()
+                            .map_err(|error| anyhow!("unexpected face output tensor rank: {error}"))
+                    })
+                    .collect::<anyhow::Result<_>>()?
+            }
+        };
+        anyhow::ensure!(
+            tensors.len() == FACE_OUTPUT_NAMES.len(),
+            "the face model returned {} outputs",
+            tensors.len()
+        );
         self.inferences += 1;
         self.timings.inference += started.elapsed().as_secs_f64();
 
         let started = Instant::now();
         let mut candidates = Vec::new();
-        for (stride, cls, obj, bbox) in [
-            (8usize, cls_8, obj_8, bbox_8),
-            (16, cls_16, obj_16, bbox_16),
-            (32, cls_32, obj_32, bbox_32),
-        ] {
-            let cls: NdTensor<f32, 3> = cls
-                .try_into()
-                .map_err(|error| anyhow!("unexpected face class tensor rank: {error}"))?;
-            let obj: NdTensor<f32, 3> = obj
-                .try_into()
-                .map_err(|error| anyhow!("unexpected face objectness tensor rank: {error}"))?;
-            let bbox: NdTensor<f32, 3> = bbox
-                .try_into()
-                .map_err(|error| anyhow!("unexpected face box tensor rank: {error}"))?;
+        for (level, stride) in [8usize, 16, 32].into_iter().enumerate() {
             let rows = self.input_height() / stride;
             let columns = self.input_width() / stride;
             collect_yunet_candidates(
-                &cls,
-                &obj,
-                &bbox,
+                &tensors[level],
+                &tensors[3 + level],
+                &tensors[6 + level],
                 stride,
                 rows,
                 columns,
@@ -1130,13 +1152,9 @@ fn load_face_detector_with_long_side(
         output_id("bbox_16")?,
         output_id("bbox_32")?,
     ];
-    Ok(FaceDetector::new(
-        model,
-        input_id,
-        output_ids,
-        frame_width,
-        frame_height,
-    ))
+    let mut detector = FaceDetector::new(model, input_id, output_ids, frame_width, frame_height);
+    detector.gpu = GpuSession::load(MODEL, "face model");
+    Ok(detector)
 }
 
 /// Long side the face scan's detector decodes to. The shipped path always uses

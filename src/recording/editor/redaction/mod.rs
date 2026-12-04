@@ -4,6 +4,7 @@ use crate::capture::editor::color::{MAX_OBFUSCATE_AMOUNT, MIN_OBFUSCATE_AMOUNT};
 use crate::i18n::{t, tfmt};
 
 pub(crate) mod export_graph;
+pub mod gpu;
 mod motion;
 mod scanner;
 mod sensitive;
