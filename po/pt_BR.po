@@ -2511,6 +2511,12 @@ msgstr "É necessário preencher o fundo para que apareça nas exportações"
 msgid "Quick Capture"
 msgstr "Captura rápida"
 
+msgid "Alternate Quick Capture"
+msgstr "Atalho alternativo de captura rápida"
+
+msgid "If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard."
+msgstr "Se a tecla Print Screen abrir a Ferramenta de Captura do Windows, desative esse atalho em Configurações do Windows → Acessibilidade → Teclado."
+
 msgid "Redo"
 msgstr "Refazer"
 

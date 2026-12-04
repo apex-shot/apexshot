@@ -2473,6 +2473,12 @@ msgstr "需要填充背景才能在导出文件中显示"
 msgid "Quick Capture"
 msgstr "快速拍摄"
 
+msgid "Alternate Quick Capture"
+msgstr "快速拍摄的备用快捷键"
+
+msgid "If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard."
+msgstr "如果按 Print Screen 键会打开 Windows 截图工具，请在 Windows 设置 → 辅助功能 → 键盘中关闭此快捷键。"
+
 msgid "Redo"
 msgstr "重做"
 

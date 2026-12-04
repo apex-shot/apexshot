@@ -2511,6 +2511,12 @@ msgstr ""
 msgid "Quick Capture"
 msgstr "Быстрая съемка"
 
+msgid "Alternate Quick Capture"
+msgstr "Альтернативное сочетание клавиш для быстрой съемки"
+
+msgid "If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard."
+msgstr "Если клавиша Print Screen открывает приложение «Ножницы», отключите этот способ запуска в разделе «Параметры Windows → Специальные возможности → Клавиатура»."
+
 msgid "Redo"
 msgstr "Повторить"
 

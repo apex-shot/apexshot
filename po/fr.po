@@ -2520,6 +2520,12 @@ msgstr ""
 msgid "Quick Capture"
 msgstr "Capture rapide"
 
+msgid "Alternate Quick Capture"
+msgstr "Raccourci alternatif de capture rapide"
+
+msgid "If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard."
+msgstr "Si la touche Impr. écran ouvre l’Outil Capture d’écran, désactivez ce raccourci dans Paramètres Windows → Accessibilité → Clavier."
+
 msgid "Redo"
 msgstr "Refaire"
 

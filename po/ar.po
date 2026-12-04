@@ -2487,6 +2487,12 @@ msgstr "يحتاج إلى ملء الخلفية ليظهر في الملفات �
 msgid "Quick Capture"
 msgstr "التصوير السريع"
 
+msgid "Alternate Quick Capture"
+msgstr "اختصار بديل للتصوير السريع"
+
+msgid "If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard."
+msgstr "إذا فتح مفتاح Print Screen أداة القص في Windows، فعطّل هذا الاختصار من إعدادات Windows ← إمكانية الوصول ← لوحة المفاتيح."
+
 msgid "Redo"
 msgstr "إعادة"
 

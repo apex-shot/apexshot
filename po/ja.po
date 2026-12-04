@@ -2475,6 +2475,12 @@ msgstr "エクスポート時に表示されるように、背景を塗りつぶ
 msgid "Quick Capture"
 msgstr "クイックキャプチャ"
 
+msgid "Alternate Quick Capture"
+msgstr "クイックキャプチャの代替ショートカット"
+
+msgid "If Print Screen opens Windows snipping, turn off its shortcut in Windows Settings → Accessibility → Keyboard."
+msgstr "Print Screen キーで Windows の Snipping Tool が開く場合は、Windows の設定 → アクセシビリティ → キーボードで、そのショートカットを無効にしてください。"
+
 msgid "Redo"
 msgstr "やり直し"
 
