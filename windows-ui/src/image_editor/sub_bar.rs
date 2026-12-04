@@ -596,6 +596,67 @@ fn bar_name_for_tool(tool: Tool) -> Option<&'static str> {
 }
 
 impl SubBars {
+    /// Keep the look slot out of the way of native popovers and inline colour
+    /// panels, without changing the chip's own visibility or preview state.
+    pub(super) fn hide_look_slot_while_options_open(&self, slot: &GtkBox) {
+        fn collect_popovers(widget: &gtk4::Widget, popovers: &mut Vec<Popover>) {
+            if let Some(popover) = widget.downcast_ref::<Popover>() {
+                popovers.push(popover.clone());
+                return;
+            }
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                collect_popovers(&widget, popovers);
+            }
+        }
+
+        // All option popovers are already attached to their anchors in the stack.
+        let mut popovers = Vec::new();
+        collect_popovers(self.root.upcast_ref(), &mut popovers);
+        let sync_visibility = Rc::new({
+            let slot = slot.downgrade();
+            let popovers: Vec<_> = popovers.iter().map(Popover::downgrade).collect();
+            let panels: Vec<_> = self
+                .color_panels
+                .iter()
+                .map(gtk4::Revealer::downgrade)
+                .collect();
+            move || {
+                if let Some(slot) = slot.upgrade() {
+                    let menu_open = popovers
+                        .iter()
+                        .filter_map(|popover| popover.upgrade())
+                        .any(|popover| popover.is_mapped());
+                    let panel_open = panels.iter().any(|panel| {
+                        panel.upgrade().is_some_and(|panel| {
+                            panel.is_mapped()
+                                && (panel.reveals_child() || panel.is_child_revealed())
+                        })
+                    });
+                    slot.set_visible(!menu_open && !panel_open);
+                }
+            }
+        });
+        for popover in popovers {
+            let sync = sync_visibility.clone();
+            popover.connect_map(move |_| sync());
+            let sync = sync_visibility.clone();
+            popover.connect_unmap(move |_| sync());
+        }
+        for panel in &self.color_panels {
+            let sync = sync_visibility.clone();
+            panel.connect_reveal_child_notify(move |_| sync());
+            let sync = sync_visibility.clone();
+            panel.connect_child_revealed_notify(move |_| sync());
+            let sync = sync_visibility.clone();
+            panel.connect_map(move |_| sync());
+            let sync = sync_visibility.clone();
+            panel.connect_unmap(move |_| sync());
+        }
+        sync_visibility();
+    }
+
     pub(super) fn close_color_panels(&self) -> bool {
         let mut closed = false;
         for panel in &self.color_panels {

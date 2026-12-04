@@ -102,15 +102,18 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         .and_then(|_| super::look_chip::build(scale, &canvas.host));
 
     // The docked bars and the look chip ride just under the tool bar in one
-    // column over the canvas, so an expanded options bar pushes the chip down
-    // instead of covering it.
+    // column. Hide only the chip's slot while menus occupy that space so the
+    // chip can still manage its own visibility.
     let dock_column = GtkBox::new(gtk4::Orientation::Vertical, 0);
     dock_column.set_halign(Align::Center);
     dock_column.set_valign(Align::Start);
     dock_column.set_margin_top(px(TOP_CHROME_HEIGHT, scale));
     dock_column.append(&sub_bars.root);
     if let Some(chip) = &look_chip {
-        dock_column.append(&chip.root);
+        let look_slot = GtkBox::new(gtk4::Orientation::Vertical, 0);
+        look_slot.append(&chip.root);
+        dock_column.append(&look_slot);
+        sub_bars.hide_look_slot_while_options_open(&look_slot);
     }
     canvas.root.add_overlay(&dock_column);
 
