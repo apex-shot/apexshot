@@ -8,7 +8,6 @@
 //! recording fast.
 
 use super::motion::ScrollMotion;
-use super::gpu::GpuSession;
 use super::scanner::{frame_align_spans_exact, scan_core_count, ScanGate};
 use super::sensitive::find_sensitive_detailed;
 use super::{
@@ -1179,9 +1178,6 @@ struct PpOcrEngine {
     full_run_options: rten::RunOptions,
     /// Whether inference should use the whole-CPU pool.
     whole_cpu: AtomicBool,
-    /// The detection and recognition models on the GPU, when one is available.
-    gpu_detection: Option<GpuSession>,
-    gpu_recognition: Option<GpuSession>,
 }
 
 /// The text pass's inference pools for a combined scan: the half of the cores
@@ -1224,8 +1220,6 @@ impl PpOcrEngine {
             run_options,
             full_run_options,
             whole_cpu: AtomicBool::new(false),
-            gpu_detection: GpuSession::load(DETECTION_MODEL, "text detection model"),
-            gpu_recognition: GpuSession::load(RECOGNITION_MODEL, "text recognition model"),
         })
     }
 
@@ -1279,25 +1273,14 @@ impl PpOcrEngine {
                 }
             }
         }
-        let input_shape = [1usize, 3, new_height, new_width];
-        let gpu_output = self
-            .gpu_detection
-            .as_ref()
-            .and_then(|gpu| gpu.run(&input_shape, &input, &[]))
-            .and_then(|outputs| outputs.into_iter().next());
-        let output: Tensor = match gpu_output {
-            Some((shape, values)) => Tensor::from_data(&shape, values),
-            None => {
-                let tensor = Tensor::from_data(&input_shape, input);
-                let output = self
-                    .detection
-                    .run_one(tensor.into(), Some(self.options()))
-                    .context("text detection model failed")?;
-                output
-                    .try_into()
-                    .context("unexpected text detection output tensor")?
-            }
-        };
+        let tensor = Tensor::from_data(&[1usize, 3, new_height, new_width], input);
+        let output = self
+            .detection
+            .run_one(tensor.into(), Some(self.options()))
+            .context("text detection model failed")?;
+        let output: Tensor = output
+            .try_into()
+            .context("unexpected text detection output tensor")?;
         let shape = output.shape().to_vec();
         let (output_height, output_width) = match shape.as_slice() {
             [1, 1, height, width] => (*height, *width),
@@ -1429,25 +1412,14 @@ impl PpOcrEngine {
                     }
                 }
             }
-            let input_shape = [group.len(), 3, REC_HEIGHT, max_width];
-            let gpu_output = self
-                .gpu_recognition
-                .as_ref()
-                .and_then(|gpu| gpu.run(&input_shape, &input, &[]))
-                .and_then(|outputs| outputs.into_iter().next());
-            let output: Tensor = match gpu_output {
-                Some((shape, values)) => Tensor::from_data(&shape, values),
-                None => {
-                    let tensor = Tensor::from_data(&input_shape, input);
-                    let output = self
-                        .recognition
-                        .run_one(tensor.into(), Some(self.options()))
-                        .context("text recognition model failed")?;
-                    output
-                        .try_into()
-                        .context("unexpected text recognition output tensor")?
-                }
-            };
+            let tensor = Tensor::from_data(&[group.len(), 3, REC_HEIGHT, max_width], input);
+            let output = self
+                .recognition
+                .run_one(tensor.into(), Some(self.options()))
+                .context("text recognition model failed")?;
+            let output: Tensor = output
+                .try_into()
+                .context("unexpected text recognition output tensor")?;
             let shape = output.shape().to_vec();
             let (timesteps, classes) = match shape.as_slice() {
                 [batch, timesteps, classes] if *batch == group.len() => (*timesteps, *classes),
