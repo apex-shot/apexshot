@@ -810,7 +810,10 @@ mod tests {
         }
         let spent = load_state(&path);
         assert_eq!(spent.auto_offers, AUTO_OFFERS);
-        assert!(!auto_offer_due(spent), "no default once the offers are spent");
+        assert!(
+            !auto_offer_due(spent),
+            "no default once the offers are spent"
+        );
 
         // A count that outlives the cap never brings the default back.
         update_state(&path, |state| state.auto_offers = u64::MAX);
