@@ -5761,6 +5761,24 @@ msgstr "スキャンはこの端末で実行されます。共有する前に動
 msgid "Redaction masks"
 msgstr "秘匿マスク"
 
+msgid "Cancel the scan"
+msgstr "スキャン中止"
+
+msgid "Nothing to redact was found"
+msgstr "秘匿するものが見つかりませんでした"
+
+msgid "Redact faces and private text"
+msgstr "顔とプライベートなテキストを秘匿"
+
+msgid "Scan cancelled"
+msgstr "スキャンを中止しました"
+
+msgid "Scan failed: {error}"
+msgstr "スキャンに失敗しました: {error}"
+
+msgid "{count} masks added"
+msgstr "{count} 件のマスクを追加しました"
+
 msgid "Redaction strength"
 msgstr "秘匿の強さ"
 

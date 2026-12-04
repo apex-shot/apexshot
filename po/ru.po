@@ -5846,6 +5846,24 @@ msgstr "Сканирование выполняется на этом устро
 msgid "Redaction masks"
 msgstr "Маски скрытия"
 
+msgid "Cancel the scan"
+msgstr "Отменить сканирование"
+
+msgid "Nothing to redact was found"
+msgstr "Нечего скрывать: ничего не найдено"
+
+msgid "Redact faces and private text"
+msgstr "Скрыть лица и приватный текст"
+
+msgid "Scan cancelled"
+msgstr "Сканирование отменено"
+
+msgid "Scan failed: {error}"
+msgstr "Сканирование не удалось: {error}"
+
+msgid "{count} masks added"
+msgstr "Добавлено масок: {count}"
+
 msgid "Redaction strength"
 msgstr "Сила скрытия"
 

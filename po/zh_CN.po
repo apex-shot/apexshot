@@ -5753,6 +5753,24 @@ msgstr "扫描在此设备上进行。分享前请检查视频。"
 msgid "Redaction masks"
 msgstr "遮挡蒙版"
 
+msgid "Cancel the scan"
+msgstr "取消扫描"
+
+msgid "Nothing to redact was found"
+msgstr "没有找到需要遮挡的内容"
+
+msgid "Redact faces and private text"
+msgstr "遮挡人脸和隐私文本"
+
+msgid "Scan cancelled"
+msgstr "扫描已取消"
+
+msgid "Scan failed: {error}"
+msgstr "扫描失败：{error}"
+
+msgid "{count} masks added"
+msgstr "已添加 {count} 个蒙版"
+
 msgid "Redaction strength"
 msgstr "遮挡强度"
 

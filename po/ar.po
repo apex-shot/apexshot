@@ -5786,6 +5786,24 @@ msgstr "يتم الفحص على هذا الجهاز. راجع الفيديو ق
 msgid "Redaction masks"
 msgstr "أقنعة الإخفاء"
 
+msgid "Cancel the scan"
+msgstr "إلغاء الفحص"
+
+msgid "Nothing to redact was found"
+msgstr "لم يُعثر على ما يستدعي الإخفاء"
+
+msgid "Redact faces and private text"
+msgstr "إخفاء الوجوه والنصوص الخاصة"
+
+msgid "Scan cancelled"
+msgstr "تم إلغاء الفحص"
+
+msgid "Scan failed: {error}"
+msgstr "فشل الفحص: {error}"
+
+msgid "{count} masks added"
+msgstr "{count} أقنعة مضافة"
+
 msgid "Redaction strength"
 msgstr "قوة الإخفاء"
 
