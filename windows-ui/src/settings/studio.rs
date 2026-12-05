@@ -16,8 +16,8 @@ use crate::studio_entitlement::{
 };
 use gtk4::prelude::*;
 use gtk4::{
-    glib, Align, Box as GtkBox, Button, Entry, Image, Label, Orientation, Overlay, ProgressBar,
-    Revealer, Switch,
+    glib, Align, Box as GtkBox, Button, Entry, Label, Orientation, Overlay, ProgressBar, Revealer,
+    Switch,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -203,51 +203,6 @@ fn beta_pill() -> Label {
     pill
 }
 
-/// The offer: the price on its own line so a longer translation wraps
-/// instead of widening the window, and the terms on the row below.
-fn build_offer_meta() -> GtkBox {
-    let column = GtkBox::new(Orientation::Vertical, 4);
-    column.add_css_class("studio-hero-meta");
-    column.set_halign(Align::Start);
-    column.set_margin_top(4);
-    column.append(&offer_meta_item(&crate::studio_offer::price_label()));
-
-    let terms = GtkBox::new(Orientation::Horizontal, 8);
-    terms.set_halign(Align::Start);
-    for (index, item_text) in [t("12 months of updates"), t("14-day refund")]
-        .iter()
-        .enumerate()
-    {
-        if index > 0 {
-            let dot = GtkBox::new(Orientation::Horizontal, 0);
-            dot.add_css_class("studio-hero-meta-dot");
-            dot.set_valign(Align::Center);
-            terms.append(&dot);
-        }
-        terms.append(&offer_meta_item(item_text));
-    }
-    column.append(&terms);
-    column
-}
-
-/// One checked item of the offer: a tick and a label that may wrap.
-fn offer_meta_item(text: &str) -> GtkBox {
-    let item = GtkBox::new(Orientation::Horizontal, 5);
-    item.set_valign(Align::Center);
-    let check =
-        Image::from_icon_name(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC);
-    check.set_pixel_size((13.0 * crate::platform::ui_scale()).round() as i32);
-    check.set_valign(Align::Start);
-    check.set_margin_top(2);
-    item.append(&check);
-    let label = Label::new(Some(text));
-    label.set_wrap(true);
-    label.set_xalign(0.0);
-    label.set_max_width_chars(48);
-    item.append(&label);
-    item
-}
-
 /// "ApexShot Studio" with its state pill, one short sentence, and the one
 /// action that fits the state.
 fn status_row(status: StudioStatus, flash: Option<String>) -> Overlay {
@@ -275,12 +230,6 @@ fn status_row(status: StudioStatus, flash: Option<String>) -> Overlay {
     message.set_wrap(true);
     message.set_xalign(0.0);
     text.append(&message);
-
-    // The purchase terms read as checked facts under the state sentence,
-    // never only as a hover tooltip.
-    if matches!(status, StudioStatus::NotActivated) {
-        text.append(&build_offer_meta());
-    }
 
     if let Some(flash) = flash {
         let note = Label::new(Some(&flash));
@@ -579,6 +528,12 @@ fn included_rows(frame: &GtkBox) {
         frame,
         &t("Advanced zoom camera"),
         &t("Instant zooms and fine camera control in the video editor."),
+        false,
+    );
+    feature_row(
+        frame,
+        &t("Redact"),
+        &t("Redact faces and private text"),
         false,
     );
 }

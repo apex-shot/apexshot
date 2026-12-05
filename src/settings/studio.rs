@@ -9,8 +9,8 @@ use crate::studio_entitlement::{
 };
 use gtk4::prelude::*;
 use gtk4::{
-    glib, Align, Box as GtkBox, Button, Entry, Image, Label, Orientation, Overlay, ProgressBar,
-    Revealer, RevealerTransitionType, Switch,
+    glib, Align, Box as GtkBox, Button, Entry, Label, Orientation, Overlay, ProgressBar, Revealer,
+    RevealerTransitionType, Switch,
 };
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,10 +145,6 @@ fn build_hero(status: StudioStatus) -> (Overlay, HeroParts) {
     message.set_halign(Align::Fill);
     text.append(&message);
 
-    if matches!(status, StudioStatus::NotActivated) {
-        text.append(&build_offer_meta());
-    }
-
     hero.append(&text);
 
     let action = Button::with_label(&studio_page_action_label(status));
@@ -195,56 +191,6 @@ fn with_dither_field(hero: GtkBox) -> Overlay {
     overlay.add_overlay(&hero);
     overlay.set_measure_overlay(&hero, true);
     overlay
-}
-
-/// The purchase terms, quiet and inline: the long version that used to be the
-/// button label now reads as three facts under the state sentence.
-fn build_offer_meta() -> GtkBox {
-    // The price gets its own line so a longer offer wraps instead of
-    // widening the whole Settings window; the terms sit on the row below.
-    let column = GtkBox::new(Orientation::Vertical, 4);
-    column.add_css_class("studio-hero-meta");
-    column.set_halign(Align::Start);
-    column.set_valign(Align::Center);
-    column.set_margin_top(4);
-
-    let price = offer_meta_item(&crate::studio_offer::price_label());
-    column.append(&price);
-
-    let terms = GtkBox::new(Orientation::Horizontal, 8);
-    terms.set_halign(Align::Start);
-    for (index, item_text) in [t("12 months of updates"), t("14-day refund")]
-        .iter()
-        .enumerate()
-    {
-        if index > 0 {
-            let dot = GtkBox::new(Orientation::Horizontal, 0);
-            dot.add_css_class("studio-hero-meta-dot");
-            dot.set_valign(Align::Center);
-            terms.append(&dot);
-        }
-        terms.append(&offer_meta_item(item_text));
-    }
-    column.append(&terms);
-    column
-}
-
-/// One checked item of the offer line: a tick and a label that may wrap.
-fn offer_meta_item(text: &str) -> GtkBox {
-    let item = GtkBox::new(Orientation::Horizontal, 5);
-    item.set_valign(Align::Center);
-    let check =
-        Image::from_icon_name(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC);
-    check.set_pixel_size(13);
-    check.set_valign(Align::Start);
-    check.set_margin_top(2);
-    item.append(&check);
-    let label = Label::new(Some(text));
-    label.set_wrap(true);
-    label.set_xalign(0.0);
-    label.set_max_width_chars(48);
-    item.append(&label);
-    item
 }
 
 fn group_title(text: &str) -> Label {
@@ -563,6 +509,12 @@ fn included_rows(frame: &GtkBox) {
         frame,
         &t("Advanced zoom camera"),
         &t("Instant zooms and fine camera control in the video editor."),
+        false,
+    );
+    feature_row(
+        frame,
+        &t("Redact"),
+        &t("Redact faces and private text"),
         false,
     );
 }
