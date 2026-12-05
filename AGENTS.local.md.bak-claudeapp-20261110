@@ -1,0 +1,77 @@
+# Maintainer-local preferences
+
+## How we work in this repo
+
+- Delegation follows "Implementation workflow" below. It supersedes the older
+  delegation preference in my user-scope drive instructions.
+- After any Windows UI change: `cargo fmt --all -- --check`, `cargo clippy
+  --all-targets`, and `cargo test` from `windows-ui`, then rebuild, relaunch the target
+  through Cargo, and leave it running for me.
+- Keep builds quiet: the maintainer works on the machine while you do. Compile/test
+  parallelism is capped at 4 via `jobs`/`RUST_TEST_THREADS` in `.cargo/config.toml` —
+  do not raise it or pass a higher `-j`. Run heavier cargo commands (build, clippy,
+  test) at BelowNormal priority, e.g.
+  `cmd /c start /belownormal /wait /b cargo test`.
+- I verify the interface myself and tell you what looks wrong. Do not screenshot the
+  window or drive it to check your own visual work unless I ask.
+
+## Implementation workflow — you are the brain, DeepSeek is the hands
+
+- Implementer: T3 `delegate_task` with
+  - `providerInstanceId`: `acpRegistry_factory_droid`
+  - `model`: `custom:DeepSeek-V4.1-Flash-(OpenCode-Go)-0`
+  - `options`: `{ reasoning_effort: "high", autonomy_level: "auto-medium" }`
+  - `role`: `implementation`
+- DeepSeek overthinks and hallucinates, so it does NOT design or decide anything.
+  You do all the research, reading of the codebase, and planning yourself.
+- Give DeepSeek a precise, prescriptive brief: exact files, functions, what to
+  add/change (with code shape or snippets), what NOT to touch, and the command to
+  run when done. No open-ended tasks, no "figure out the best way". Tell it:
+  implement exactly as specified, don't refactor or add extras, and report back the
+  list of files changed.
+- Split big work into small, ordered steps — one delegate per step.
+- After each step, YOU verify: read its full diff, check it matches the plan, run
+  the build/typecheck/tests. If it's wrong, fix small issues yourself or re-delegate
+  with exact corrections. Never report done until verified.
+- Report to me: what was planned, what DeepSeek changed, what you verified, and
+  anything you fixed.
+- If Droid shows only a "default" model, the droid CLI is missing — tell me.
+
+## Launching the Windows UI
+
+Launch ApexShot's Windows UI targets through Cargo from `C:\dev\apexshot\windows-ui`.
+Do not start the built executable under `target\debug` directly.
+
+```powershell
+$env:PATH = "C:\gtk\bin;$env:PATH"
+cd C:\dev\apexshot\windows-ui
+cargo run --bin apexshot-video-editor
+```
+
+Bins in that crate: `apexshot-settings` (main window), `apexshot-history`,
+`apexshot-video-editor`. Use the matching name for whatever target is asked for; when
+the request names no target, ask or default to `apexshot-settings`.
+
+After launching, verify the process is running and has a responsive, visible
+window, then leave it running for the maintainer.
+
+## Windows History window
+
+Treat this as the visual contract for the Windows History UI:
+
+- Match the Windows Settings window's shell and typography. Use the Settings
+  base size of 940×680 multiplied by `platform::ui_scale()`, the Inter font,
+  and the same DPI-scaled font sizes, navigation sizing, title-bar height, and
+  window-control sizing.
+- Install the shared base stylesheet first, then the Windows DPI-scaled
+  Settings CSS so the scaled metrics win the cascade.
+- Give the window one subtle rounded outer outline matching Settings: 1px at
+  0.12-alpha white in dark mode and 0.12-alpha dark ink in light mode.
+- The sidebar identifies the active page. Do not repeat a page title or
+  subtitle inside the content area.
+- Empty states contain only their icon and explanatory text directly on the
+  page background. They have no card background, fill, or border.
+- Keep all five History pages visible: Screenshots, Recordings, Motion Edits,
+  Video Edits, and Cloud. Screenshots and Recordings are the functional local
+  galleries; the other pages remain placeholders until their Windows backends
+  exist.
