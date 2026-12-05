@@ -63,6 +63,7 @@
 #include <QPushButton>
 #include <QRegion>
 #include <QScreen>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -2052,6 +2053,12 @@ public:
     }
 
     void setOnShelved(std::function<void()> callback) { m_onShelved = std::move(callback); }
+    /// The shell's editor launch for this card's capture: a path whose
+    /// background naming is still running is held until the file settles.
+    void setEditorOpener(std::function<void(const QString&)> opener)
+    {
+        m_editorOpener = std::move(opener);
+    }
     void setSequence(quint64 sequence) { m_sequence = sequence; }
     quint64 sequence() const { return m_sequence; }
     QScreen* targetScreen() const
@@ -2446,7 +2453,12 @@ private:
             // A temporary capture may have been cleaned away while the card was up.
             if (!QFileInfo::exists(m_path) && !m_image.isNull())
                 m_image.save(m_path);
-            openImageEditorWindow(m_path);
+            // The shell owns the launch so a click that lands while the capture
+            // is still being named waits for the name the file keeps.
+            if (m_editorOpener)
+                m_editorOpener(m_path);
+            else
+                openImageEditorWindow(m_path);
         }
         m_editOpened = true;
         close();
@@ -2512,6 +2524,7 @@ private:
     bool m_suspended = false;
     bool m_recordable = false;
     std::function<void()> m_onShelved;
+    std::function<void(const QString&)> m_editorOpener;
     QList<CardButton*> m_controls;
     CardButton* m_cancelUpload = nullptr;
     bool m_editorHintShown = false;
@@ -2574,6 +2587,23 @@ public:
             m_tray->showMessage(title, body, m_tray->icon(), 6000);
     }
 
+    /// Open the editor for a capture whose name may still be settling.
+    ///
+    /// Background naming renames the file one to three seconds after the card
+    /// appears. Handing the editor a path that the rename removes while the
+    /// editor is still starting leaves it with an empty window, which is what
+    /// full-screen captures hit: naming them takes long enough for the click
+    /// and the rename to overlap. Waiting for the settled path opens the file
+    /// the capture keeps.
+    void openEditorFor(const QString& path)
+    {
+        if (m_namingCapture.contains(path)) {
+            m_openEditorWhenNamed.insert(path);
+            return;
+        }
+        openImageEditorWindow(path);
+    }
+
     /// Name the saved capture in the background, then finish what needs its
     /// final path. The clipboard, the card and the notification go out with
     /// the saved path at once, so nothing waits on OCR or the model; when the
@@ -2583,6 +2613,10 @@ public:
                      const Platform::ShellSettings& settings)
     {
         auto finish = [this, saved, settings](const QString& path) {
+            m_namingCapture.remove(saved);
+            // A card whose Edit was clicked before the name settled waits here,
+            // so the editor gets the path the file ends up with.
+            const bool editorWaiting = m_openEditorWhenNamed.remove(saved);
             if (path != saved) {
                 followRenameOnClipboard(saved, path);
                 for (const QPointer<ResultCard>& card : m_cards) {
@@ -2596,11 +2630,14 @@ public:
                 return;
             QSettings().setValue(QStringLiteral("shortcuts/last_screenshot"), path);
             maybeAutoUpload(path, settings);
-            if (settings.screenshots.afterOpenEditor)
+            if (editorWaiting || settings.screenshots.afterOpenEditor)
                 openImageEditorWindow(path);
         };
-        if (!organizeCaptureAsync(image, region, saved, settings, finish))
+        if (!organizeCaptureAsync(image, region, saved, settings, finish)) {
             finish(saved);
+            return;
+        }
+        m_namingCapture.insert(saved);
     }
 
     /// The shell has no Cloud transport; Settings mirrors whether auto-upload
@@ -2817,6 +2854,7 @@ public:
         card->setRecordable(m_recordingLive);
         card->setSequence(++m_cardSequence);
         card->setOnShelved([this] { scheduleCardLayout(); });
+        card->setEditorOpener([this](const QString& path) { openEditorFor(path); });
         connect(card, &QObject::destroyed, this, [this] { scheduleCardLayout(); });
         makeRoom(card->targetScreen(), card->height(), card);
         m_cards.append(card);
@@ -4696,6 +4734,10 @@ private:
     QString m_lastScreenshotPath;
     QVector<QPointer<ResultCard>> m_cards;
     quint64 m_cardSequence = 0;
+    /// Captures whose background naming is still running, and the cards that
+    /// asked for the editor before their name settled.
+    QSet<QString> m_namingCapture;
+    QSet<QString> m_openEditorWhenNamed;
     QPointer<ResultCard> m_sampleCard;
     QTimer m_cardResumeTimer;
     Platform::RecordingSession* m_activeSession = nullptr;
