@@ -46,7 +46,7 @@ use crate::studio_nudges::LookDecision;
 
 use super::background_panel;
 use super::icon_names;
-use super::motion_mode::{appearance, MotionSession};
+use super::motion_mode::{appearance, LookPanels, MotionSession};
 
 /// Shortest image edge, in pixels, that gets a look. A smaller crop is mostly
 /// wallpaper and frame once padded, and blown up to fill the canvas it reads
@@ -554,7 +554,7 @@ pub(super) fn build_look_chip(
                 .lock()
                 .ok()
                 .map(|state| super::PreviewSaveFields::capture(&state));
-            let started = start_look(
+            let panels = start_look(
                 &session,
                 &state,
                 &preview,
@@ -562,7 +562,7 @@ pub(super) fn build_look_chip(
                 index,
                 wallpapers.surface(index),
             );
-            if started {
+            if panels.is_some() {
                 *preview_save_fields.borrow_mut() = preview_fields;
                 // Mark the preview pending before its controls appear: the
                 // autosave projection and output escape both read these slots.
@@ -574,7 +574,12 @@ pub(super) fn build_look_chip(
             }
             mirror_runtime_to_static(&session, &state);
             on_look_changed();
-            started
+            // The refresh above rebuilds the inspector, so announce to the
+            // panel that exists now, not the one the click came from.
+            if let Some(panels) = panels {
+                session.announce_look(panels);
+            }
+            panels.is_some()
         })
     };
 
@@ -668,6 +673,8 @@ fn next_look_index(current: usize) -> usize {
 }
 
 /// Save the pre-look values, then apply `index` as the chip's single look.
+/// Returns the panel cards the look changed, for the caller to announce once
+/// the inspector has been rebuilt from the runtime.
 fn start_look(
     session: &MotionSession,
     state: &Arc<Mutex<EditorState>>,
@@ -675,13 +682,26 @@ fn start_look(
     snapshot: &Rc<RefCell<Option<LookSnapshot>>>,
     index: usize,
     prepared: Option<gtk4::cairo::ImageSurface>,
-) -> bool {
+) -> Option<LookPanels> {
+    let Some(look) = LOOKS.get(index) else {
+        return None;
+    };
     let saved = capture_look_snapshot(session, state);
     if !apply_look(session, state, preview, index, prepared) {
-        return false;
+        return None;
     }
+    let panels = changed_panels(&saved, look);
     *snapshot.borrow_mut() = Some(saved);
-    true
+    Some(panels)
+}
+
+/// The panel cards `look` changes against the values it replaces.
+fn changed_panels(saved: &LookSnapshot, look: &Look) -> LookPanels {
+    LookPanels {
+        transform: look.transform != saved.transform,
+        style: look.frame_style != saved.frame_style,
+        shadow: look.shadow.clamped() != saved.shadow.clamped(),
+    }
 }
 
 /// Put the document back where it was before the chip applied a look.
@@ -1029,6 +1049,44 @@ mod tests {
         assert_eq!(restored, original_transform);
         assert_eq!(appearance, original_appearance);
         assert_eq!(shadow, original_shadow);
+    }
+
+    #[test]
+    fn a_look_reports_the_cards_it_changed() {
+        let tilt = LOOKS
+            .iter()
+            .find(|look| look.name_key == "Tilt")
+            .expect("a tilt look");
+        let plain = LookSnapshot::capture(
+            &MotionAppearance::default(),
+            &MotionSceneShadow::default(),
+            RESTING_POSE,
+            LookSurface::default(),
+        );
+        assert_eq!(
+            changed_panels(&plain, tilt),
+            LookPanels {
+                transform: true,
+                style: false,
+                shadow: true,
+            },
+            "a posed look opens the cards it moves and leaves the style alone",
+        );
+
+        let already = LookSnapshot::capture(
+            &MotionAppearance {
+                frame_style: tilt.frame_style,
+                ..MotionAppearance::default()
+            },
+            &tilt.shadow,
+            tilt.transform,
+            LookSurface::default(),
+        );
+        assert_eq!(
+            changed_panels(&already, tilt),
+            LookPanels::default(),
+            "a look matching the document opens nothing",
+        );
     }
 
     #[test]

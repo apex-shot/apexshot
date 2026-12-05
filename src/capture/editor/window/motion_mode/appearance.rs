@@ -24,7 +24,7 @@ use crate::recording::editor::window::custom_wallpaper_popover::{
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
-use super::session::MotionRuntime;
+use super::session::{LookPanels, MotionRuntime};
 use super::widgets::{
     motion_appearance_slider, motion_reference_percent_slider, motion_rgb888, motion_rgba,
 };
@@ -423,6 +423,7 @@ fn build_appearance_panel(
     static_transform: Option<GtkBox>,
 ) -> GtkBox {
     let motion_export = static_transform.is_none();
+    let still_panel = static_transform.is_some();
     // Hand-painted diagrams on this panel need the same theme decision the
     // CSS surfaces get.
     let light_theme = !crate::capture::editor::ui_support::prefers_dark_glass_theme();
@@ -872,11 +873,17 @@ fn build_appearance_panel(
         glib::ControlFlow::Continue
     });
     root.append(&export_quality);
+    // Late-bound switches so a look can open the cards it changed. Only the
+    // still panel carries the Transform card, so only it wires the listener.
+    let transform_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let style_reveal: RevealAction = Rc::new(RefCell::new(None));
     if let Some(static_transform) = static_transform {
         root.append(&motion_disclosure_row_with_badge(
             "Transform",
             &static_transform,
             true,
+            Some(&transform_reveal),
         ));
     }
 
@@ -996,6 +1003,7 @@ fn build_appearance_panel(
         "Shadow",
         &shadow_section,
         true,
+        Some(&shadow_reveal),
     ));
 
     let border_section = motion_appearance_body();
@@ -1088,6 +1096,7 @@ fn build_appearance_panel(
         "Style",
         &border_section,
         true,
+        Some(&style_reveal),
     ));
 
     // Frame section: collapsed W/H inputs plus an expandable ratio grid.
@@ -1784,6 +1793,24 @@ fn build_appearance_panel(
     frame_section.append(&dim_row);
     frame_section.append(&frame_revealer);
     let frame_row = motion_disclosure_row("Frame", &frame_section);
+    if still_panel {
+        // A look opens the cards it changed and closes the ones it left alone,
+        // so the hand-off from the canvas to the panel is visible without
+        // hunting through collapsed rows. A chevron click still wins until the
+        // next look.
+        session.set_look_panel_listener(Rc::new(move |panels| {
+            for (reveal, open) in [
+                (&transform_reveal, panels.transform),
+                (&style_reveal, panels.style),
+                (&shadow_reveal, panels.shadow),
+            ] {
+                let set_open = reveal.borrow().clone();
+                if let Some(set_open) = set_open {
+                    set_open(open);
+                }
+            }
+        }));
+    }
     let frame_notice = GtkBox::new(Orientation::Vertical, 6);
     let frame_hint = Label::new(Some(&t(
         "Frame sizes need a background in image mode. Add one to change the canvas size.",
@@ -2186,8 +2213,12 @@ fn motion_appearance_body() -> GtkBox {
 /// panel; everything else opens on demand so the sidebar never becomes one
 /// long scroll. The heading stays in the row the revealer wraps.
 fn motion_disclosure_row(title: &str, body: &GtkBox) -> GtkBox {
-    motion_disclosure_row_with_badge(title, body, false)
+    motion_disclosure_row_with_badge(title, body, false, None)
 }
+
+/// Opens or closes one disclosure card, so a look can show the cards it
+/// changed and leave the rest closed.
+type RevealAction = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 
 /// Append the quiet tier marker to a Studio group's header. The controls
 /// stay usable; the badge only says which tier owns them, so it is hidden
@@ -2211,7 +2242,12 @@ fn append_studio_badge(header: &GtkBox) {
 }
 
 /// A disclosure row, with the Studio badge in its header when `studio`.
-fn motion_disclosure_row_with_badge(title: &str, body: &GtkBox, studio: bool) -> GtkBox {
+fn motion_disclosure_row_with_badge(
+    title: &str,
+    body: &GtkBox,
+    studio: bool,
+    reveal: Option<&RevealAction>,
+) -> GtkBox {
     let row = GtkBox::new(Orientation::Vertical, 8);
     row.add_css_class("editor-motion-settings-section");
     let header = Button::new();
@@ -2243,10 +2279,21 @@ fn motion_disclosure_row_with_badge(title: &str, body: &GtkBox, studio: bool) ->
     revealer.set_halign(Align::Fill);
     revealer.set_child(Some(body));
     row.append(&revealer);
-    header.connect_clicked(move |_| {
-        let revealed = revealer.reveals_child();
-        revealer.set_reveal_child(!revealed);
-        chevron.set_label(if revealed { "\u{203A}" } else { "\u{2304}" });
+    let set_open: Rc<dyn Fn(bool)> = Rc::new({
+        let revealer = revealer.clone();
+        let chevron = chevron.clone();
+        move |open: bool| {
+            revealer.set_reveal_child(open);
+            chevron.set_label(if open { "\u{2304}" } else { "\u{203A}" });
+        }
+    });
+    if let Some(reveal) = reveal {
+        *reveal.borrow_mut() = Some(set_open.clone());
+    }
+    header.connect_clicked({
+        let revealer = revealer.clone();
+        let set_open = set_open.clone();
+        move |_| set_open(!revealer.reveals_child())
     });
     row
 }
@@ -3112,5 +3159,132 @@ mod tests {
                 "{retired} must not survive the redesign",
             );
         }
+    }
+
+    /// A look must open the Transform, Style and Shadow cards it changed and
+    /// close the ones it left alone. The inspector is rebuilt after a look, so
+    /// the switches are late-bound into the shared builder and the new panel
+    /// registers the listener the chip announces through.
+    #[test]
+    fn a_look_drives_the_cards_it_changed() {
+        let source = include_str!("appearance.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        for (title, reveal) in [
+            ("Transform", "Some(&transform_reveal)"),
+            ("Style", "Some(&style_reveal)"),
+            ("Shadow", "Some(&shadow_reveal)"),
+        ] {
+            let call = production_source
+                .find(&format!("\"{title}\","))
+                .unwrap_or_else(|| panic!("the {title} card is built"));
+            assert!(
+                production_source[call..call + 300].contains(reveal),
+                "the {title} card must hand its revealer to the look",
+            );
+        }
+        assert!(
+            production_source.contains("if let Some(reveal) = reveal")
+                && production_source.contains("*reveal.borrow_mut() = Some(set_open.clone());"),
+            "the shared builder must hand out its switch",
+        );
+        assert!(
+            production_source.contains("move |_| set_open(!revealer.reveals_child())"),
+            "a chevron click must go through the same switch",
+        );
+        assert!(
+            production_source.contains("session.set_look_panel_listener(Rc::new(move |panels| {")
+                && production_source.contains("panels.transform")
+                && production_source.contains("panels.style")
+                && production_source.contains("panels.shadow"),
+            "the still panel must map every announced card onto its revealer",
+        );
+        let chip = include_str!("../look_chip.rs");
+        assert!(
+            chip.contains("session.announce_look(panels)"),
+            "the look chip must announce the cards it changed",
+        );
+    }
+
+    /// The switch opens and closes a card, and a chevron click still wins
+    /// until the next look.
+    #[test]
+    fn a_reveal_handle_drives_a_card_and_a_click_still_wins() {
+        use gtk4::prelude::*;
+        use gtk4::Revealer;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        fn find_revealer(widget: &gtk4::Widget) -> Option<Revealer> {
+            if let Some(revealer) = widget.downcast_ref::<Revealer>() {
+                return Some(revealer.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(found) = find_revealer(&current) {
+                    return Some(found);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+
+        let Some(()) = crate::test_support::with_gtk(|| {
+            let body = super::motion_appearance_body();
+            let reveal: super::RevealAction = Rc::new(RefCell::new(None));
+            let card =
+                super::motion_disclosure_row_with_badge("Frame", &body, false, Some(&reveal));
+            let revealer = find_revealer(card.upcast_ref()).expect("the card reveals its body");
+            assert!(!revealer.reveals_child(), "cards start closed");
+
+            let set_open = reveal
+                .borrow()
+                .clone()
+                .expect("the card hands out its switch");
+            set_open(true);
+            assert!(revealer.reveals_child(), "a look opens the card");
+            set_open(false);
+            assert!(
+                !revealer.reveals_child(),
+                "a look closes a card it left alone"
+            );
+
+            set_open(true);
+            let header = card
+                .first_child()
+                .and_then(|child| child.downcast::<gtk4::Button>().ok())
+                .expect("the card starts with its header");
+            header.emit_clicked();
+            assert!(!revealer.reveals_child(), "a chevron click still wins");
+        }) else {
+            eprintln!("skipping: GTK unavailable");
+            return;
+        };
+    }
+
+    /// The chip edits through its own clone of the session, so the listener
+    /// has to be shared by every clone for the announcement to reach the panel.
+    #[test]
+    fn a_look_announcement_reaches_the_panel_through_a_session_clone() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let session = super::MotionSession::new(true, 0.0);
+        let seen = Rc::new(RefCell::new(None));
+        let captured = seen.clone();
+        session.set_look_panel_listener(Rc::new(move |panels| {
+            *captured.borrow_mut() = Some(panels);
+        }));
+
+        let chip_session = session.clone();
+        let panels = super::LookPanels {
+            transform: true,
+            style: false,
+            shadow: true,
+        };
+        chip_session.announce_look(panels);
+        assert_eq!(*seen.borrow(), Some(panels));
+
+        // A session with no panel registered swallows the announcement.
+        super::MotionSession::new(true, 0.0).announce_look(panels);
     }
 }
