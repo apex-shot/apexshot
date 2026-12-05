@@ -193,6 +193,17 @@ struct BaseKey {
 /// A pen-drag frame: base key, action count, re-edited action, raster.
 type CachedDragFrame = (BaseKey, usize, Option<usize>, ImageSurface);
 
+/// The panel cards a look changed, so the editor opens exactly those.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LookPanels {
+    pub transform: bool,
+    pub style: bool,
+    pub shadow: bool,
+}
+
+/// The panel's handler for the cards a look changed.
+type LookPanelListener = Rc<dyn Fn(LookPanels)>;
+
 pub struct EditorHost {
     pub editor: Shared,
     #[cfg(test)]
@@ -230,7 +241,17 @@ pub struct EditorHost {
     pub session_generation: Rc<Cell<u64>>,
     background_generation: Cell<u64>,
     background_loading: Cell<bool>,
-    background_previous: RefCell<Option<crate::capture::editor::state::background::Fill>>,
+    background_previous: RefCell<
+        Option<(
+            crate::capture::editor::state::background::Fill,
+            Option<String>,
+        )>,
+    >,
+    /// The catalog wallpaper the running background load will carry, so the
+    /// document records which tile the fill came from.
+    background_wallpaper: RefCell<Option<String>>,
+    /// Told which cards a look changed, so the panel can open them.
+    look_panel_listener: RefCell<Option<LookPanelListener>>,
     /// Cross-fades the canvas from the frame on screen now to whatever the
     /// next mutation paints; installed by the canvas.
     crossfade: RefCell<Option<Rc<dyn Fn()>>>,
@@ -294,6 +315,8 @@ impl EditorHost {
             background_generation: Cell::new(0),
             background_loading: Cell::new(false),
             background_previous: RefCell::new(None),
+            background_wallpaper: RefCell::new(None),
+            look_panel_listener: RefCell::new(None),
             crossfade: RefCell::new(None),
             background_cancel: RefCell::new(None),
             space_pan: Rc::new(Cell::new(false)),
@@ -800,6 +823,7 @@ impl EditorHost {
             .set(self.background_generation.get().wrapping_add(1));
         self.background_loading.set(false);
         self.background_previous.borrow_mut().take();
+        self.background_wallpaper.borrow_mut().take();
         if let Some(cancel) = self.background_cancel.borrow_mut().take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -809,16 +833,32 @@ impl EditorHost {
         self.background_loading.get()
     }
 
+    /// Register the panel's handler for the cards a look changed.
+    pub(crate) fn set_look_panel_listener(&self, listener: LookPanelListener) {
+        *self.look_panel_listener.borrow_mut() = Some(listener);
+    }
+
+    /// Say which cards a look changed. Nothing is registered outside the
+    /// editor window, so a headless host ignores it.
+    pub(crate) fn announce_look(&self, panels: LookPanels) {
+        if let Some(listener) = self.look_panel_listener.borrow().as_ref() {
+            listener(panels);
+        }
+    }
+
     pub(crate) fn load_background(
         self: &Rc<Self>,
         path: std::path::PathBuf,
         preview_path: Option<std::path::PathBuf>,
+        wallpaper: Option<String>,
         on_selected: impl FnOnce(&RgbaImage) + 'static,
         on_failure: impl FnOnce() + 'static,
     ) {
         if !self.background_loading.get() {
-            *self.background_previous.borrow_mut() = self.read(|st| st.background.fill.clone());
+            *self.background_previous.borrow_mut() =
+                self.read(|st| (st.background.fill.clone(), st.background.wallpaper.clone()));
         }
+        *self.background_wallpaper.borrow_mut() = wallpaper;
         self.background_generation
             .set(self.background_generation.get().wrapping_add(1));
         if let Some(cancel) = self.background_cancel.borrow_mut().take() {
@@ -847,12 +887,14 @@ impl EditorHost {
                 }
                 Ok((_, Err(_))) | Err(mpsc::TryRecvError::Disconnected) => {
                     host.background_loading.set(false);
-                    if let Some(previous) = host.background_previous.borrow_mut().take() {
+                    if let Some((fill, wallpaper)) = host.background_previous.borrow_mut().take() {
                         host.mutate(|st| {
-                            st.background.fill = previous;
+                            st.background.fill = fill;
+                            st.background.wallpaper = wallpaper;
                             st.background.changed();
                         });
                     }
+                    host.background_wallpaper.borrow_mut().take();
                     // A failed load is not an edit: closing the interaction
                     // drops its snapshot without recording a step.
                     host.with_state(|st| st.finish_history_interaction());
@@ -901,15 +943,21 @@ impl EditorHost {
             self.background_loading.set(false);
             self.background_previous.borrow_mut().take();
         }
+        let wallpaper = if preview {
+            None
+        } else {
+            self.background_wallpaper.borrow_mut().take()
+        };
         self.mutate(|st| {
             // The first frame of a load opens the step and the final image
             // closes it, so a preview followed by the sharp image undoes as
             // one edit.
             st.begin_history_interaction();
-            st.background
-                .set_fill(crate::capture::editor::state::background::Fill::Image(
-                    image,
-                ));
+            let fill = crate::capture::editor::state::background::Fill::Image(image);
+            match wallpaper {
+                Some(name) => st.background.set_wallpaper_fill(fill, &name),
+                None => st.background.set_fill(fill),
+            }
             st.background.changed();
             if !preview {
                 st.finish_history_interaction();

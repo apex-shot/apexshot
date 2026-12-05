@@ -47,6 +47,10 @@ pub(crate) struct Appearance {
     /// composed canvas size.
     pub frame_size: Option<(u32, u32)>,
     pub frame_style: super::super::types::FrameStyle,
+    /// The catalog wallpaper this fill carries, when it came from one. The
+    /// Background panel rings that tile and opens its own page from this, so a
+    /// fill applied anywhere else still reads back as the wallpaper it is.
+    pub wallpaper: Option<String>,
     pub revision: u64,
     padding_initialized: bool,
 }
@@ -62,6 +66,7 @@ impl Default for Appearance {
             frame_aspect: None,
             frame_size: None,
             frame_style: Default::default(),
+            wallpaper: None,
             revision: 0,
             padding_initialized: false,
         }
@@ -88,6 +93,14 @@ impl Appearance {
             self.padding_initialized = true;
         }
         self.fill = fill;
+        self.wallpaper = None;
+    }
+
+    /// A fill that is one of the bundled catalog's wallpapers, tagged with the
+    /// file it came from so the Background panel can show the tile it picked.
+    pub fn set_wallpaper_fill(&mut self, fill: Fill, file_name: &str) {
+        self.set_fill(fill);
+        self.wallpaper = Some(file_name.to_string());
     }
 
     pub fn set_padding(&mut self, padding: f64) {
@@ -189,6 +202,16 @@ mod tests {
 
     fn image_fill() -> Fill {
         Fill::Image(Arc::new(RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255]))))
+    }
+
+    #[test]
+    fn a_plain_fill_drops_the_wallpaper_it_replaced() {
+        let mut appearance = Appearance::default();
+        let wallpaper = Fill::Image(Arc::new(RgbaImage::new(4, 4)));
+        appearance.set_wallpaper_fill(wallpaper, "gradient-08.jpg");
+        assert_eq!(appearance.wallpaper.as_deref(), Some("gradient-08.jpg"));
+        appearance.set_fill(Fill::None);
+        assert_eq!(appearance.wallpaper, None);
     }
 
     #[test]

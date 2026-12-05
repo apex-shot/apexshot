@@ -38,6 +38,7 @@ use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::capture::editor::state::background::{Appearance, Fill};
 use crate::capture::editor::types::FrameStyle;
 use crate::i18n::{t, tfmt};
+use crate::image_editor::annotate::LookPanels;
 use crate::recording::editor::model::{
     MotionSceneShadow, MotionSceneShadowPreset, DEFAULT_MOTION_END_PERSPECTIVE,
 };
@@ -901,14 +902,21 @@ fn start_look(
         .mutate(|st| {
             st.begin_history_interaction();
             apply_look_fields(&mut st.background, &mut st.scene_shadow, look);
-            st.background
-                .set_fill(Fill::Image(Arc::clone(&wallpaper.image)));
+            st.background.set_wallpaper_fill(
+                Fill::Image(Arc::clone(&wallpaper.image)),
+                look.wallpaper_file,
+            );
             st.background.changed();
             st.set_static_image_transform(look.transform);
             st.finish_history_interaction();
         })
         .is_some();
     if applied {
+        host.announce_look(LookPanels {
+            transform: look.transform != saved.transform,
+            style: look.frame_style != saved.background.frame_style,
+            shadow: look.shadow.clamped() != saved.shadow,
+        });
         *snapshot.borrow_mut() = Some(saved);
     }
 }

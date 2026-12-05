@@ -83,15 +83,21 @@ fn studio_badge(header: &GtkBox) -> Label {
     badge
 }
 
-fn disclosure_row(title: &str, body: &GtkBox, scale: f64) -> GtkBox {
-    disclosure_row_with_badge(title, body, scale, false)
+fn disclosure_row(title: &str, body: &GtkBox, scale: f64, reveal: Option<&RevealAction>) -> GtkBox {
+    disclosure_row_with_badge(title, body, scale, false, reveal)
 }
 
 /// A tool group below the fill tabs: a clickable header row (title and
 /// chevron) over a revealer, collapsed by default. The fill tabs own the top
 /// of the panel; everything else opens on demand, so the sidebar never
 /// becomes one long scroll.
-fn disclosure_row_with_badge(title: &str, body: &GtkBox, scale: f64, studio: bool) -> GtkBox {
+fn disclosure_row_with_badge(
+    title: &str,
+    body: &GtkBox,
+    scale: f64,
+    studio: bool,
+    reveal: Option<&RevealAction>,
+) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     card.add_css_class("image-editor-section");
 
@@ -122,19 +128,26 @@ fn disclosure_row_with_badge(title: &str, body: &GtkBox, scale: f64, studio: boo
     revealer.set_reveal_child(false);
     card.append(&revealer);
 
+    let set_open: Rc<dyn Fn(bool)> = Rc::new({
+        let revealer = revealer.clone();
+        let chevron = chevron.clone();
+        move |open: bool| {
+            revealer.set_reveal_child(open);
+            chevron.set_icon_name(Some(if open {
+                "chevron-down-regular"
+            } else {
+                "chevron-right-regular"
+            }));
+        }
+    });
+    if let Some(reveal) = reveal {
+        *reveal.borrow_mut() = Some(set_open.clone());
+    }
     let click = GestureClick::new();
     click.connect_pressed({
         let revealer = revealer.clone();
-        let chevron = chevron.clone();
-        move |_, _, _, _| {
-            let revealed = revealer.reveals_child();
-            revealer.set_reveal_child(!revealed);
-            chevron.set_icon_name(Some(if revealed {
-                "chevron-right-regular"
-            } else {
-                "chevron-down-regular"
-            }));
-        }
+        let set_open = set_open.clone();
+        move |_, _, _, _| set_open(!revealer.reveals_child())
     });
     header.add_controller(click);
     card
@@ -502,6 +515,7 @@ fn unit_slider(
 pub(super) fn transform_disclosure(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
 
@@ -603,7 +617,7 @@ pub(super) fn transform_disclosure(
             }
         }));
     }
-    let card = disclosure_row_with_badge("Transform", &body, scale, true);
+    let card = disclosure_row_with_badge("Transform", &body, scale, true, reveal);
     let sync = {
         let card = card.clone();
         let host = host.cloned();
@@ -888,6 +902,7 @@ pub(super) fn widget_is_light(widget: &DrawingArea) -> bool {
 pub(super) fn shadow_disclosure(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     let syncing = Rc::new(Cell::new(false));
@@ -972,7 +987,7 @@ pub(super) fn shadow_disclosure(
     let no_background_hint = hint("Add a background and padding to see the shadow.");
     body.append(&no_background_hint);
 
-    let card = disclosure_row_with_badge("Shadow", &body, scale, true);
+    let card = disclosure_row_with_badge("Shadow", &body, scale, true, reveal);
     let sync = {
         let card = card.clone();
         let host = host.cloned();
@@ -1240,6 +1255,7 @@ pub(super) fn style_disclosure(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
     backdrop: Option<BackdropAction>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     let grid = Grid::new();
@@ -1308,7 +1324,7 @@ pub(super) fn style_disclosure(
         grid.attach(&cell, (index % 3) as i32, (index / 3) as i32, 1, 1);
     }
     body.append(&grid);
-    let card = disclosure_row_with_badge("Style", &body, scale, true);
+    let card = disclosure_row_with_badge("Style", &body, scale, true, reveal);
     let sync = {
         let card = card.clone();
         let host = host.cloned();
@@ -1501,6 +1517,7 @@ fn frame_disclosure(
     host: Option<&Rc<EditorHost>>,
     backdrop: Option<BackdropAction>,
     motion: Rc<Cell<bool>>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
 
@@ -1667,7 +1684,7 @@ fn frame_disclosure(
     revealer.set_child(Some(&expanded));
     body.append(&revealer);
 
-    let section = disclosure_row("Frame", &body, scale);
+    let section = disclosure_row("Frame", &body, scale, reveal);
     section.set_sensitive(host.is_some_and(|host| host.has_document()));
     let host = host.cloned();
     let generation = Cell::new(u64::MAX);
@@ -1828,10 +1845,21 @@ type ResetAction = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 /// preview all follow the normal path.
 type BackdropAction = Rc<dyn Fn()>;
 
+/// The fill source the Background panel shows: the kind of fill and the
+/// catalog wallpaper it came from.
+type FillSource = (u8, Option<String>);
+
+/// Opens or closes one disclosure card, so a look can show the cards it
+/// changed and leave the rest closed.
+type RevealAction = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
+
 /// Every tile and the None row share one selection.
 #[derive(Clone)]
 struct Selection {
     tiles: Rc<RefCell<Vec<Button>>>,
+    /// The catalog tiles by the wallpaper file they show, so a fill the panel
+    /// did not pick still finds its tile.
+    wallpapers: Rc<RefCell<Vec<(String, Button)>>>,
     none: Button,
     clear_image: ResetAction,
     confirmed: Rc<RefCell<Option<Button>>>,
@@ -1900,6 +1928,46 @@ impl Selection {
     fn reset_image(&self) {
         if let Some(clear) = self.clear_image.borrow().as_ref() {
             clear();
+        }
+    }
+
+    /// Show where the document's fill came from without loading a pixel: the
+    /// catalog tile that made it, the "None" row, or the page the fill belongs
+    /// to. Returns the source page to open, when the fill names one.
+    fn show_source(&self, fill: &Fill, wallpaper: Option<&str>) -> Option<&'static str> {
+        match fill {
+            Fill::None => {
+                self.clear_tiles();
+                self.none.add_css_class("active-background-option");
+                self.confirmed_none.set(true);
+                self.reset_image();
+                None
+            }
+            Fill::Custom(_) => {
+                self.clear_tiles();
+                self.reset_image();
+                Some("custom")
+            }
+            Fill::Image(_) => {
+                let tile = wallpaper.and_then(|name| {
+                    self.wallpapers
+                        .borrow()
+                        .iter()
+                        .find(|(file, _)| file == name)
+                        .map(|(_, tile)| tile.clone())
+                });
+                match tile {
+                    Some(tile) => {
+                        self.select(&tile);
+                        self.confirm(&tile);
+                        Some("wallpapers")
+                    }
+                    None => {
+                        self.clear_tiles();
+                        Some("wallpapers")
+                    }
+                }
+            }
         }
     }
 
@@ -2003,6 +2071,10 @@ fn wallpaper_tile(
                 .to_string_lossy()
                 .replace("-thumb-", "-"),
         );
+        let wallpaper_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
         move |_| {
             let Some(host) = &host else {
                 return;
@@ -2014,6 +2086,7 @@ fn wallpaper_tile(
             host.load_background(
                 path.clone(),
                 Some(preview_path.clone()),
+                wallpaper_name.clone(),
                 {
                     let clear_custom = clear_custom.clone();
                     let selection = selection.clone();
@@ -2061,8 +2134,17 @@ fn build_wallpaper_page(
     }
 
     for (index, thumb) in wallpaper_thumbs().into_iter().enumerate() {
+        let file_name = thumb
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace("-thumb-", "-");
         let tile = wallpaper_tile(scale, &thumb, selection, host, clear_custom);
         selection.tiles.borrow_mut().push(tile.clone());
+        selection
+            .wallpapers
+            .borrow_mut()
+            .push((file_name, tile.clone()));
         #[allow(clippy::cast_possible_wrap)]
         grid.attach(
             &tile,
@@ -2222,6 +2304,7 @@ fn build_image_page(
                             host.load_background(
                                 path,
                                 None,
+                                None,
                                 move |image| {
                                     if let Some(clear) = clear_custom.borrow().as_ref() {
                                         clear();
@@ -2360,14 +2443,27 @@ pub(super) fn appearance_panel(
     body.append(&background);
     let (export_quality, export_sync) = export_quality(scale, host, window);
     body.append(&export_quality);
-    let (transform, transform_sync) = transform_disclosure(scale, host);
+    let transform_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let style_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let (transform, transform_sync) = transform_disclosure(scale, host, Some(&transform_reveal));
     body.append(&transform);
-    let (shadow, shadow_sync) = shadow_disclosure(scale, host);
+    let (shadow, shadow_sync) = shadow_disclosure(scale, host, Some(&shadow_reveal));
     body.append(&shadow);
-    let (style, style_sync) = style_disclosure(scale, host, Some(apply_first_wallpaper.clone()));
+    let (style, style_sync) = style_disclosure(
+        scale,
+        host,
+        Some(apply_first_wallpaper.clone()),
+        Some(&style_reveal),
+    );
     body.append(&style);
-    let (frame, frame_sync) =
-        frame_disclosure(scale, host, Some(apply_first_wallpaper), motion.clone());
+    let (frame, frame_sync) = frame_disclosure(
+        scale,
+        host,
+        Some(apply_first_wallpaper),
+        motion.clone(),
+        None,
+    );
     body.append(&frame);
     let sync = Rc::new(move || {
         sync();
@@ -2377,6 +2473,28 @@ pub(super) fn appearance_panel(
         transform_sync();
         export_sync();
     });
+    // A look opens the cards it changed and closes the ones it left alone, so
+    // the hand-off from the canvas to the panel is visible without hunting
+    // through collapsed rows. A chevron click still wins until the next look.
+    if let Some(host) = host {
+        let reveals = [
+            (transform_reveal, 0usize),
+            (style_reveal, 1),
+            (shadow_reveal, 2),
+        ];
+        host.set_look_panel_listener(Rc::new(move |panels| {
+            for (reveal, which) in &reveals {
+                let open = match which {
+                    0 => panels.transform,
+                    1 => panels.style,
+                    _ => panels.shadow,
+                };
+                if let Some(set_open) = reveal.borrow().as_ref() {
+                    set_open(open);
+                }
+            }
+        }));
+    }
     let set_motion: Rc<dyn Fn(bool)> = {
         let sync = sync.clone();
         Rc::new(move |now: bool| {
@@ -2411,6 +2529,7 @@ fn background_card(
     none_row.add_css_class("active-background-option");
     let selection = Selection {
         tiles: Rc::new(RefCell::new(Vec::new())),
+        wallpapers: Rc::new(RefCell::new(Vec::new())),
         none: none_row.clone(),
         clear_image: Rc::new(RefCell::new(None)),
         confirmed: Rc::new(RefCell::new(None)),
@@ -2450,6 +2569,7 @@ fn background_card(
     tabs.set_hexpand(true);
     tabs.set_homogeneous(true);
     let pages = build_source_pages(scale, &selection, host, &clear_custom, column, window);
+    let mut page_tabs: Vec<(&'static str, ToggleButton)> = Vec::new();
     let mut first_tab: Option<ToggleButton> = None;
     for (label, page_name, active) in [
         ("Wallpapers", "wallpapers", true),
@@ -2471,8 +2591,10 @@ fn background_card(
                 }
             }
         });
+        page_tabs.push((page_name, tab.clone()));
         tabs.append(&tab);
     }
+    let page_tabs = Rc::new(page_tabs);
     section.append(&tabs);
     section.append(&none_row);
     section.append(&pages);
@@ -2510,10 +2632,14 @@ fn background_card(
     }
     section.append(&options);
     let generation = Cell::new(u64::MAX);
+    // The fill source the panel last showed, so only a real change moves it.
+    let shown: Rc<Cell<Option<FillSource>>> = Rc::new(Cell::new(None));
     let host = host.cloned();
     let sync = {
         let section = section.clone();
         let selection = selection.clone();
+        let page_tabs = page_tabs.clone();
+        let shown = shown.clone();
         Rc::new(move || {
             let Some(host) = &host else {
                 section.set_sensitive(false);
@@ -2541,6 +2667,37 @@ fn background_card(
                 blur.set_value(blur_value * 100.0);
                 radius.set_value(radius_value);
                 noise.set_value(noise_value * 100.0);
+            }
+            // The fill source follows the document too, so a wallpaper, custom
+            // fill or None applied elsewhere (a look, undo, a reopened session)
+            // rings its tile and opens its page. Only a change moves the page,
+            // so editing a card never yanks the person off the page they chose.
+            if host.background_loading() {
+                return;
+            }
+            let source = host.read(|st| {
+                let kind = match st.background.fill {
+                    Fill::None => 0u8,
+                    Fill::Image(_) => 1,
+                    Fill::Custom(_) => 2,
+                };
+                (kind, st.background.wallpaper.clone())
+            });
+            let Some((kind, wallpaper)) = source else {
+                return;
+            };
+            if shown.replace(Some((kind, wallpaper.clone()))) == Some((kind, wallpaper.clone())) {
+                return;
+            }
+            let page = host
+                .read(|st| selection.show_source(&st.background.fill, wallpaper.as_deref()))
+                .flatten();
+            if let Some(page) = page {
+                if let Some((_, tab)) = page_tabs.iter().find(|(name, _)| *name == page) {
+                    if !tab.is_active() {
+                        tab.set_active(true);
+                    }
+                }
             }
         }) as Rc<dyn Fn()>
     };
@@ -2583,6 +2740,115 @@ mod tests {
     }
 
     #[test]
+    fn a_look_opens_the_cards_it_changed() {
+        let Some(()) = crate::test_support::with_gtk(|| {
+            fn find_revealer(widget: &gtk4::Widget) -> Option<Revealer> {
+                if let Some(revealer) = widget.downcast_ref::<Revealer>() {
+                    return Some(revealer.clone());
+                }
+                let mut child = widget.first_child();
+                while let Some(current) = child {
+                    if let Some(found) = find_revealer(&current) {
+                        return Some(found);
+                    }
+                    child = current.next_sibling();
+                }
+                None
+            }
+            let host = EditorHost::new(Rc::new(|| {}), Rc::new(|_| {}), Rc::new(|| (0.0, 0.0)));
+            *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
+            let reveal: RevealAction = Rc::new(RefCell::new(None));
+            let (card, _sync) = shadow_disclosure(1.0, Some(&host), Some(&reveal));
+            let revealer = find_revealer(card.upcast_ref()).expect("the card reveals");
+            assert!(!revealer.reveals_child(), "cards start closed");
+
+            let set_open = reveal
+                .borrow()
+                .clone()
+                .expect("the card hands out its switch");
+            set_open(true);
+            assert!(revealer.reveals_child(), "the switch opens the card");
+            set_open(false);
+            assert!(!revealer.reveals_child(), "the switch closes it again");
+
+            let seen: Rc<RefCell<Option<crate::image_editor::annotate::LookPanels>>> =
+                Rc::new(RefCell::new(None));
+            let captured = seen.clone();
+            host.set_look_panel_listener(Rc::new(move |panels| {
+                *captured.borrow_mut() = Some(panels);
+            }));
+            host.announce_look(crate::image_editor::annotate::LookPanels {
+                transform: false,
+                style: false,
+                shadow: true,
+            });
+            assert_eq!(
+                *seen.borrow(),
+                Some(crate::image_editor::annotate::LookPanels {
+                    transform: false,
+                    style: false,
+                    shadow: true,
+                })
+            );
+        }) else {
+            return;
+        };
+    }
+
+    #[test]
+    fn a_fill_applied_outside_the_panel_rings_the_tile_it_came_from() {
+        let Some(()) = crate::test_support::with_gtk(|| {
+            let none = Button::new();
+            let selection = Selection {
+                tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
+                none: none.clone(),
+                clear_image: Rc::new(RefCell::new(None)),
+                confirmed: Rc::new(RefCell::new(None)),
+                confirmed_none: Rc::new(Cell::new(true)),
+            };
+            let frost = Button::new();
+            let tilt = Button::new();
+            selection.tiles.borrow_mut().push(frost.clone());
+            selection.tiles.borrow_mut().push(tilt.clone());
+            selection
+                .wallpapers
+                .borrow_mut()
+                .push(("wallpaper-001.jpg".to_string(), frost.clone()));
+            selection
+                .wallpapers
+                .borrow_mut()
+                .push(("gradient-08.jpg".to_string(), tilt.clone()));
+
+            // What a look leaves behind: the wallpaper's pixels under a fill
+            // the panel never picked.
+            let fill = Fill::Image(Arc::new(RgbaImage::new(8, 8)));
+            assert_eq!(
+                selection.show_source(&fill, Some("gradient-08.jpg")),
+                Some("wallpapers")
+            );
+            assert!(tilt.has_css_class("active-background-option"));
+            assert!(!frost.has_css_class("active-background-option"));
+            assert!(!none.has_css_class("active-background-option"));
+
+            // A custom fill opens its own page and rings nothing.
+            let custom: crate::video_editor::background::FillPainter = Rc::new(|_, _, _| {});
+            assert_eq!(
+                selection.show_source(&Fill::Custom(custom), None),
+                Some("custom")
+            );
+            assert!(!tilt.has_css_class("active-background-option"));
+
+            // No fill hands the ring back to the None row.
+            assert_eq!(selection.show_source(&Fill::None, None), None);
+            assert!(none.has_css_class("active-background-option"));
+            assert!(!tilt.has_css_class("active-background-option"));
+        }) else {
+            return;
+        };
+    }
+
+    #[test]
     fn shadow_controls_follow_document_and_undo() {
         let Some(()) = crate::test_support::with_gtk(|| {
             type RefreshHook = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
@@ -2600,7 +2866,7 @@ mod tests {
                 Rc::new(|| (0.0, 0.0)),
             );
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
-            let (section, sync) = shadow_disclosure(1.0, Some(&host));
+            let (section, sync) = shadow_disclosure(1.0, Some(&host), None);
             *refresh.borrow_mut() = Some(sync.clone());
             sync();
             let mut buttons = Vec::new();
@@ -2642,7 +2908,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let host = EditorHost::new(Rc::new(|| {}), Rc::new(|_| {}), Rc::new(|| (0.0, 0.0)));
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
-            let (section, sync) = shadow_disclosure(1.0, Some(&host));
+            let (section, sync) = shadow_disclosure(1.0, Some(&host), None);
             sync();
             let mut sliders = Vec::new();
             let mut pads = Vec::new();
@@ -2699,7 +2965,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let host = EditorHost::new(Rc::new(|| {}), Rc::new(|_| {}), Rc::new(|| (0.0, 0.0)));
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
-            let (section, sync) = style_disclosure(1.0, Some(&host), None);
+            let (section, sync) = style_disclosure(1.0, Some(&host), None, None);
             sync();
             let mut buttons = Vec::new();
             collect_class(
@@ -2760,7 +3026,7 @@ mod tests {
             let mut state = EditorState::new(RgbaImage::new(100, 80));
             state.static_image_transform.yaw = 12.0;
             *host.editor.borrow_mut() = Some(state);
-            let (section, sync) = transform_disclosure(1.0, Some(&host));
+            let (section, sync) = transform_disclosure(1.0, Some(&host), None);
             sync();
             let mut buttons = Vec::new();
             collect_class(
@@ -2797,7 +3063,7 @@ mod tests {
             document.background.padding = 40.0;
             *host.editor.borrow_mut() = Some(document);
             let (section, sync) =
-                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)));
+                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)), None);
             sync();
             let mut tiles = Vec::new();
             let mut entries = Vec::new();
@@ -2860,7 +3126,7 @@ mod tests {
                 Rgba([240, 0, 0, 255]),
             )));
             let (section, sync) =
-                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)));
+                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)), None);
             sync();
             let mut tiles = Vec::new();
             let mut entries = Vec::new();
@@ -2932,7 +3198,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let host = test_host();
             let motion = Rc::new(Cell::new(false));
-            let (section, sync) = frame_disclosure(1.0, Some(&host), None, motion.clone());
+            let (section, sync) = frame_disclosure(1.0, Some(&host), None, motion.clone(), None);
             sync();
             let mut labels = Vec::new();
             collect_labels(section.upcast_ref(), &mut labels);
@@ -2985,6 +3251,7 @@ mod tests {
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
             let selection = Selection {
                 tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
                 none: Button::new(),
                 clear_image: Rc::new(RefCell::new(None)),
                 confirmed: Rc::new(RefCell::new(None)),
@@ -3053,7 +3320,7 @@ mod tests {
                     });
                 })
             };
-            let (card, _sync) = style_disclosure(1.0, Some(&host), Some(backdrop));
+            let (card, _sync) = style_disclosure(1.0, Some(&host), Some(backdrop), None);
             let buttons = frame_tile_buttons(&card);
             assert_eq!(buttons.len(), FrameStyle::ALL.len());
             let press = |style: FrameStyle| {
@@ -3087,6 +3354,7 @@ mod tests {
             let host = test_host();
             let selection = Selection {
                 tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
                 none: Button::new(),
                 clear_image: Rc::new(RefCell::new(None)),
                 confirmed: Rc::new(RefCell::new(None)),
@@ -3121,6 +3389,7 @@ mod tests {
 
             let empty = Selection {
                 tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
                 none: Button::new(),
                 clear_image: Rc::new(RefCell::new(None)),
                 confirmed: Rc::new(RefCell::new(None)),
@@ -3141,12 +3410,12 @@ mod tests {
                 found.len()
             };
             let body = GtkBox::new(Orientation::Vertical, 0);
-            let studio = disclosure_row_with_badge("Style", &body, 1.0, true);
+            let studio = disclosure_row_with_badge("Style", &body, 1.0, true, None);
             assert_eq!(count(studio.upcast_ref()), 1);
             let body = GtkBox::new(Orientation::Vertical, 0);
-            let free = disclosure_row("Frame", &body, 1.0);
+            let free = disclosure_row("Frame", &body, 1.0, None);
             assert_eq!(count(free.upcast_ref()), 0);
-            let (shadow, _) = shadow_disclosure(1.0, None);
+            let (shadow, _) = shadow_disclosure(1.0, None, None);
             assert_eq!(count(shadow.upcast_ref()), 1);
             let background = section_card("Background", 1.0);
             assert_eq!(count(background.upcast_ref()), 0);
