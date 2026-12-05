@@ -25,6 +25,27 @@ pub const PREVIEW_COPY_ENV: &str = "APEXSHOT_PREVIEW_COPY";
 /// arrived, so the capture keeps the name its card already shows.
 pub const PREVIEW_USED_SIGNAL: &str = "apexshot-preview:used";
 
+/// Card state lines: `apexshot-preview:pinned\t0|1`,
+/// `apexshot-preview:uploading\t0|1`, and the bare
+/// `apexshot-preview:suspended` acknowledgement.
+pub const PREVIEW_PINNED_SIGNAL: &str = "apexshot-preview:pinned";
+pub const PREVIEW_UPLOADING_SIGNAL: &str = "apexshot-preview:uploading";
+pub const PREVIEW_SUSPENDED_SIGNAL: &str = "apexshot-preview:suspended";
+
+/// The card's window closed. The process can outlive it while a sign-in card
+/// or an upload finishes, so the stack must not wait for the process to exit.
+pub const PREVIEW_CLOSED_SIGNAL: &str = "apexshot-preview:closed";
+
+/// `apexshot-preview:room\t<n>`: how many cards fit on the card's display, as
+/// the card measures it, for stacks whose display the daemon does not know.
+pub const PREVIEW_ROOM_SIGNAL: &str = "apexshot-preview:room";
+
+/// Daemon-to-card messages on the card's stdin.
+pub const PREVIEW_CARD_SLOT: &str = "slot";
+pub const PREVIEW_CARD_SUSPEND: &str = "suspend";
+pub const PREVIEW_CARD_RESUME: &str = "resume";
+pub const PREVIEW_CARD_DISMISS: &str = "dismiss";
+
 pub fn should_use_direct_preview_launch() -> bool {
     kde_screenshot::is_kde_wayland_session()
 }
@@ -62,6 +83,18 @@ pub fn spawn_preview_subprocess_on_display_with_copy(
     copy: Option<CardCopy>,
 ) -> std::io::Result<Child> {
     preview_command(path, display, copy).spawn()
+}
+
+/// Spawn a card with piped stdin/stdout for the stack protocol, without the
+/// rename handshake.
+pub fn spawn_preview_subprocess_piped_on_display(
+    path: &Path,
+    display: Option<CaptureDisplay>,
+    copy: Option<CardCopy>,
+) -> std::io::Result<Child> {
+    let mut command = preview_command(path, display, copy);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.spawn()
 }
 
 /// Launch the preview with piped stdin/stdout so the daemon can hand it the
