@@ -901,8 +901,10 @@ fn start_look(
         .mutate(|st| {
             st.begin_history_interaction();
             apply_look_fields(&mut st.background, &mut st.scene_shadow, look);
-            st.background
-                .set_fill(Fill::Image(Arc::clone(&wallpaper.image)));
+            st.background.set_wallpaper_fill(
+                Fill::Image(Arc::clone(&wallpaper.image)),
+                look.wallpaper_file,
+            );
             st.background.changed();
             st.set_static_image_transform(look.transform);
             st.finish_history_interaction();

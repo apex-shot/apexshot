@@ -1828,10 +1828,17 @@ type ResetAction = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 /// preview all follow the normal path.
 type BackdropAction = Rc<dyn Fn()>;
 
+/// The fill source the Background panel shows: the kind of fill and the
+/// catalog wallpaper it came from.
+type FillSource = (u8, Option<String>);
+
 /// Every tile and the None row share one selection.
 #[derive(Clone)]
 struct Selection {
     tiles: Rc<RefCell<Vec<Button>>>,
+    /// The catalog tiles by the wallpaper file they show, so a fill the panel
+    /// did not pick still finds its tile.
+    wallpapers: Rc<RefCell<Vec<(String, Button)>>>,
     none: Button,
     clear_image: ResetAction,
     confirmed: Rc<RefCell<Option<Button>>>,
@@ -1900,6 +1907,46 @@ impl Selection {
     fn reset_image(&self) {
         if let Some(clear) = self.clear_image.borrow().as_ref() {
             clear();
+        }
+    }
+
+    /// Show where the document's fill came from without loading a pixel: the
+    /// catalog tile that made it, the "None" row, or the page the fill belongs
+    /// to. Returns the source page to open, when the fill names one.
+    fn show_source(&self, fill: &Fill, wallpaper: Option<&str>) -> Option<&'static str> {
+        match fill {
+            Fill::None => {
+                self.clear_tiles();
+                self.none.add_css_class("active-background-option");
+                self.confirmed_none.set(true);
+                self.reset_image();
+                None
+            }
+            Fill::Custom(_) => {
+                self.clear_tiles();
+                self.reset_image();
+                Some("custom")
+            }
+            Fill::Image(_) => {
+                let tile = wallpaper.and_then(|name| {
+                    self.wallpapers
+                        .borrow()
+                        .iter()
+                        .find(|(file, _)| file == name)
+                        .map(|(_, tile)| tile.clone())
+                });
+                match tile {
+                    Some(tile) => {
+                        self.select(&tile);
+                        self.confirm(&tile);
+                        Some("wallpapers")
+                    }
+                    None => {
+                        self.clear_tiles();
+                        Some("wallpapers")
+                    }
+                }
+            }
         }
     }
 
@@ -2003,6 +2050,10 @@ fn wallpaper_tile(
                 .to_string_lossy()
                 .replace("-thumb-", "-"),
         );
+        let wallpaper_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
         move |_| {
             let Some(host) = &host else {
                 return;
@@ -2014,6 +2065,7 @@ fn wallpaper_tile(
             host.load_background(
                 path.clone(),
                 Some(preview_path.clone()),
+                wallpaper_name.clone(),
                 {
                     let clear_custom = clear_custom.clone();
                     let selection = selection.clone();
@@ -2061,8 +2113,17 @@ fn build_wallpaper_page(
     }
 
     for (index, thumb) in wallpaper_thumbs().into_iter().enumerate() {
+        let file_name = thumb
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace("-thumb-", "-");
         let tile = wallpaper_tile(scale, &thumb, selection, host, clear_custom);
         selection.tiles.borrow_mut().push(tile.clone());
+        selection
+            .wallpapers
+            .borrow_mut()
+            .push((file_name, tile.clone()));
         #[allow(clippy::cast_possible_wrap)]
         grid.attach(
             &tile,
@@ -2221,6 +2282,7 @@ fn build_image_page(
                                 .into_owned();
                             host.load_background(
                                 path,
+                                None,
                                 None,
                                 move |image| {
                                     if let Some(clear) = clear_custom.borrow().as_ref() {
@@ -2411,6 +2473,7 @@ fn background_card(
     none_row.add_css_class("active-background-option");
     let selection = Selection {
         tiles: Rc::new(RefCell::new(Vec::new())),
+        wallpapers: Rc::new(RefCell::new(Vec::new())),
         none: none_row.clone(),
         clear_image: Rc::new(RefCell::new(None)),
         confirmed: Rc::new(RefCell::new(None)),
@@ -2450,6 +2513,7 @@ fn background_card(
     tabs.set_hexpand(true);
     tabs.set_homogeneous(true);
     let pages = build_source_pages(scale, &selection, host, &clear_custom, column, window);
+    let mut page_tabs: Vec<(&'static str, ToggleButton)> = Vec::new();
     let mut first_tab: Option<ToggleButton> = None;
     for (label, page_name, active) in [
         ("Wallpapers", "wallpapers", true),
@@ -2471,8 +2535,10 @@ fn background_card(
                 }
             }
         });
+        page_tabs.push((page_name, tab.clone()));
         tabs.append(&tab);
     }
+    let page_tabs = Rc::new(page_tabs);
     section.append(&tabs);
     section.append(&none_row);
     section.append(&pages);
@@ -2510,10 +2576,14 @@ fn background_card(
     }
     section.append(&options);
     let generation = Cell::new(u64::MAX);
+    // The fill source the panel last showed, so only a real change moves it.
+    let shown: Rc<Cell<Option<FillSource>>> = Rc::new(Cell::new(None));
     let host = host.cloned();
     let sync = {
         let section = section.clone();
         let selection = selection.clone();
+        let page_tabs = page_tabs.clone();
+        let shown = shown.clone();
         Rc::new(move || {
             let Some(host) = &host else {
                 section.set_sensitive(false);
@@ -2541,6 +2611,37 @@ fn background_card(
                 blur.set_value(blur_value * 100.0);
                 radius.set_value(radius_value);
                 noise.set_value(noise_value * 100.0);
+            }
+            // The fill source follows the document too, so a wallpaper, custom
+            // fill or None applied elsewhere (a look, undo, a reopened session)
+            // rings its tile and opens its page. Only a change moves the page,
+            // so editing a card never yanks the person off the page they chose.
+            if host.background_loading() {
+                return;
+            }
+            let source = host.read(|st| {
+                let kind = match st.background.fill {
+                    Fill::None => 0u8,
+                    Fill::Image(_) => 1,
+                    Fill::Custom(_) => 2,
+                };
+                (kind, st.background.wallpaper.clone())
+            });
+            let Some((kind, wallpaper)) = source else {
+                return;
+            };
+            if shown.replace(Some((kind, wallpaper.clone()))) == Some((kind, wallpaper.clone())) {
+                return;
+            }
+            let page = host
+                .read(|st| selection.show_source(&st.background.fill, wallpaper.as_deref()))
+                .flatten();
+            if let Some(page) = page {
+                if let Some((_, tab)) = page_tabs.iter().find(|(name, _)| *name == page) {
+                    if !tab.is_active() {
+                        tab.set_active(true);
+                    }
+                }
             }
         }) as Rc<dyn Fn()>
     };
@@ -2580,6 +2681,59 @@ mod tests {
             collect_labels(&current, found);
             child = current.next_sibling();
         }
+    }
+
+    #[test]
+    fn a_fill_applied_outside_the_panel_rings_the_tile_it_came_from() {
+        let Some(()) = crate::test_support::with_gtk(|| {
+            let none = Button::new();
+            let selection = Selection {
+                tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
+                none: none.clone(),
+                clear_image: Rc::new(RefCell::new(None)),
+                confirmed: Rc::new(RefCell::new(None)),
+                confirmed_none: Rc::new(Cell::new(true)),
+            };
+            let frost = Button::new();
+            let tilt = Button::new();
+            selection.tiles.borrow_mut().push(frost.clone());
+            selection.tiles.borrow_mut().push(tilt.clone());
+            selection
+                .wallpapers
+                .borrow_mut()
+                .push(("wallpaper-001.jpg".to_string(), frost.clone()));
+            selection
+                .wallpapers
+                .borrow_mut()
+                .push(("gradient-08.jpg".to_string(), tilt.clone()));
+
+            // What a look leaves behind: the wallpaper's pixels under a fill
+            // the panel never picked.
+            let fill = Fill::Image(Arc::new(RgbaImage::new(8, 8)));
+            assert_eq!(
+                selection.show_source(&fill, Some("gradient-08.jpg")),
+                Some("wallpapers")
+            );
+            assert!(tilt.has_css_class("active-background-option"));
+            assert!(!frost.has_css_class("active-background-option"));
+            assert!(!none.has_css_class("active-background-option"));
+
+            // A custom fill opens its own page and rings nothing.
+            let custom: crate::video_editor::background::FillPainter = Rc::new(|_, _, _| {});
+            assert_eq!(
+                selection.show_source(&Fill::Custom(custom), None),
+                Some("custom")
+            );
+            assert!(!tilt.has_css_class("active-background-option"));
+
+            // No fill hands the ring back to the None row.
+            assert_eq!(selection.show_source(&Fill::None, None), None);
+            assert!(none.has_css_class("active-background-option"));
+            assert!(!tilt.has_css_class("active-background-option"));
+        }) else {
+            return;
+        };
     }
 
     #[test]
@@ -2985,6 +3139,7 @@ mod tests {
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
             let selection = Selection {
                 tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
                 none: Button::new(),
                 clear_image: Rc::new(RefCell::new(None)),
                 confirmed: Rc::new(RefCell::new(None)),
@@ -3087,6 +3242,7 @@ mod tests {
             let host = test_host();
             let selection = Selection {
                 tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
                 none: Button::new(),
                 clear_image: Rc::new(RefCell::new(None)),
                 confirmed: Rc::new(RefCell::new(None)),
@@ -3121,6 +3277,7 @@ mod tests {
 
             let empty = Selection {
                 tiles: Rc::new(RefCell::new(Vec::new())),
+                wallpapers: Rc::new(RefCell::new(Vec::new())),
                 none: Button::new(),
                 clear_image: Rc::new(RefCell::new(None)),
                 confirmed: Rc::new(RefCell::new(None)),

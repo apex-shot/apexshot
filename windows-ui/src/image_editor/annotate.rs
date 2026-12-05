@@ -230,7 +230,15 @@ pub struct EditorHost {
     pub session_generation: Rc<Cell<u64>>,
     background_generation: Cell<u64>,
     background_loading: Cell<bool>,
-    background_previous: RefCell<Option<crate::capture::editor::state::background::Fill>>,
+    background_previous: RefCell<
+        Option<(
+            crate::capture::editor::state::background::Fill,
+            Option<String>,
+        )>,
+    >,
+    /// The catalog wallpaper the running background load will carry, so the
+    /// document records which tile the fill came from.
+    background_wallpaper: RefCell<Option<String>>,
     /// Cross-fades the canvas from the frame on screen now to whatever the
     /// next mutation paints; installed by the canvas.
     crossfade: RefCell<Option<Rc<dyn Fn()>>>,
@@ -294,6 +302,7 @@ impl EditorHost {
             background_generation: Cell::new(0),
             background_loading: Cell::new(false),
             background_previous: RefCell::new(None),
+            background_wallpaper: RefCell::new(None),
             crossfade: RefCell::new(None),
             background_cancel: RefCell::new(None),
             space_pan: Rc::new(Cell::new(false)),
@@ -800,6 +809,7 @@ impl EditorHost {
             .set(self.background_generation.get().wrapping_add(1));
         self.background_loading.set(false);
         self.background_previous.borrow_mut().take();
+        self.background_wallpaper.borrow_mut().take();
         if let Some(cancel) = self.background_cancel.borrow_mut().take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -813,12 +823,15 @@ impl EditorHost {
         self: &Rc<Self>,
         path: std::path::PathBuf,
         preview_path: Option<std::path::PathBuf>,
+        wallpaper: Option<String>,
         on_selected: impl FnOnce(&RgbaImage) + 'static,
         on_failure: impl FnOnce() + 'static,
     ) {
         if !self.background_loading.get() {
-            *self.background_previous.borrow_mut() = self.read(|st| st.background.fill.clone());
+            *self.background_previous.borrow_mut() =
+                self.read(|st| (st.background.fill.clone(), st.background.wallpaper.clone()));
         }
+        *self.background_wallpaper.borrow_mut() = wallpaper;
         self.background_generation
             .set(self.background_generation.get().wrapping_add(1));
         if let Some(cancel) = self.background_cancel.borrow_mut().take() {
@@ -847,12 +860,14 @@ impl EditorHost {
                 }
                 Ok((_, Err(_))) | Err(mpsc::TryRecvError::Disconnected) => {
                     host.background_loading.set(false);
-                    if let Some(previous) = host.background_previous.borrow_mut().take() {
+                    if let Some((fill, wallpaper)) = host.background_previous.borrow_mut().take() {
                         host.mutate(|st| {
-                            st.background.fill = previous;
+                            st.background.fill = fill;
+                            st.background.wallpaper = wallpaper;
                             st.background.changed();
                         });
                     }
+                    host.background_wallpaper.borrow_mut().take();
                     // A failed load is not an edit: closing the interaction
                     // drops its snapshot without recording a step.
                     host.with_state(|st| st.finish_history_interaction());
@@ -901,15 +916,21 @@ impl EditorHost {
             self.background_loading.set(false);
             self.background_previous.borrow_mut().take();
         }
+        let wallpaper = if preview {
+            None
+        } else {
+            self.background_wallpaper.borrow_mut().take()
+        };
         self.mutate(|st| {
             // The first frame of a load opens the step and the final image
             // closes it, so a preview followed by the sharp image undoes as
             // one edit.
             st.begin_history_interaction();
-            st.background
-                .set_fill(crate::capture::editor::state::background::Fill::Image(
-                    image,
-                ));
+            let fill = crate::capture::editor::state::background::Fill::Image(image);
+            match wallpaper {
+                Some(name) => st.background.set_wallpaper_fill(fill, &name),
+                None => st.background.set_fill(fill),
+            }
             st.background.changed();
             if !preview {
                 st.finish_history_interaction();
