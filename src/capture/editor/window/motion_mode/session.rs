@@ -454,12 +454,27 @@ impl MotionRuntime {
     }
 }
 
+/// The inspector cards a look changed, so the panel opens exactly those and
+/// closes the ones the look left alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::capture::editor::window) struct LookPanels {
+    pub transform: bool,
+    pub style: bool,
+    pub shadow: bool,
+}
+
+/// The panel's handler for the cards a look changed.
+type LookPanelListener = Rc<dyn Fn(LookPanels)>;
+
 #[derive(Clone)]
 pub(in crate::capture::editor::window) struct MotionSession {
     pub(in crate::capture::editor::window) runtime: Rc<RefCell<MotionRuntime>>,
     pub(in crate::capture::editor::window) source_state:
         Rc<RefCell<Option<Arc<Mutex<EditorState>>>>>,
     pub(super) prefers_dark: bool,
+    /// Told which cards a look changed. Shared by every clone of the session,
+    /// the same way the runtime is, so the chip's copies reach the one panel.
+    look_panels: Rc<RefCell<Option<LookPanelListener>>>,
 }
 
 impl MotionSession {
@@ -481,6 +496,24 @@ impl MotionSession {
             runtime,
             source_state: Rc::new(RefCell::new(None)),
             prefers_dark,
+            look_panels: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    /// Register the panel's handler for the cards a look changed.
+    pub(in crate::capture::editor::window) fn set_look_panel_listener(
+        &self,
+        listener: LookPanelListener,
+    ) {
+        *self.look_panels.borrow_mut() = Some(listener);
+    }
+
+    /// Say which cards a look changed. Without a registered panel the
+    /// announcement goes nowhere, so a headless session ignores it.
+    pub(in crate::capture::editor::window) fn announce_look(&self, panels: LookPanels) {
+        let listener = self.look_panels.borrow().clone();
+        if let Some(listener) = listener {
+            listener(panels);
         }
     }
 
@@ -1380,6 +1413,7 @@ mod tests {
             runtime: Rc::new(RefCell::new(runtime)),
             source_state: Rc::new(RefCell::new(None)),
             prefers_dark: true,
+            look_panels: Rc::new(RefCell::new(None)),
         };
         session.clear_snapshot();
         assert!(session.runtime.borrow().pending_auto_preview.is_none());
