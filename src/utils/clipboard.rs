@@ -3,7 +3,7 @@
 //! Provides consistent clipboard operations across all capture modes
 //! (area, fullscreen, crosshair, OCR, preview overlay, editor).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
@@ -476,6 +476,209 @@ pub fn copy_screenshot_with_mode(path: &Path, mode: ScreenshotClipboardMode) -> 
     }
 }
 
+/// What a Quick Access card puts on the clipboard itself after a capture.
+///
+/// The card copies on its own GTK main thread so the clipboard selection is
+/// owned by a focused window; the value also travels to the card subprocess
+/// through [`crate::preview_launch::PREVIEW_COPY_ENV`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardCopy {
+    ImageOnly,
+    ImageAndFile,
+}
+
+impl CardCopy {
+    pub fn to_env_value(self) -> &'static str {
+        match self {
+            Self::ImageOnly => "image",
+            Self::ImageAndFile => "image-and-file",
+        }
+    }
+
+    pub fn from_env_value(value: &str) -> Option<Self> {
+        match value {
+            "image" => Some(Self::ImageOnly),
+            "image-and-file" => Some(Self::ImageAndFile),
+            _ => None,
+        }
+    }
+}
+
+/// The copy a Quick Access card should make itself after a capture, if any.
+///
+/// Only a GNOME Wayland session needs the card to own the copy: every other
+/// session takes the daemon's external-helper path without stealing focus from
+/// the card. A card that leaves the image off the clipboard is no copy at all,
+/// so "File Path Only" returns `None` and the daemon keeps its own copy.
+pub fn card_copy_kind(
+    config: &crate::config::AppConfig,
+    unsaved_capture: bool,
+) -> Option<CardCopy> {
+    card_copy_kind_for(
+        config,
+        on_wayland_session(),
+        crate::gnome_extension::is_gnome_session(),
+        unsaved_capture,
+    )
+}
+
+/// [`card_copy_kind`] with the session facts passed in, so the mapping is a
+/// pure function of its inputs.
+pub fn card_copy_kind_for(
+    config: &crate::config::AppConfig,
+    wayland: bool,
+    gnome: bool,
+    unsaved_capture: bool,
+) -> Option<CardCopy> {
+    if !wayland || !gnome || !config.after_capture_copy_file_to_clipboard {
+        return None;
+    }
+    if crate::cloud::upload::should_defer_text_clipboard_to_share_url(config) {
+        return Some(CardCopy::ImageAndFile);
+    }
+    let mut mode = ScreenshotClipboardMode::from_config_value(&config.adv_clipboard_mode);
+    if unsaved_capture {
+        mode = mode.for_unsaved_capture();
+    }
+    match mode {
+        ScreenshotClipboardMode::Both => Some(CardCopy::ImageAndFile),
+        ScreenshotClipboardMode::ImageOnly => Some(CardCopy::ImageOnly),
+        ScreenshotClipboardMode::FilePathOnly => None,
+    }
+}
+
+fn uri_list_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let uri = url::Url::from_file_path(path)
+        .map_err(|_| "Failed to convert path to file URI".to_string())?;
+    Ok(format!("{uri}\r\n").into_bytes())
+}
+
+/// Copy a capture from a Quick Access card on the GTK main thread.
+///
+/// Both MIME types are offered as explicit bytes: the image provider alone,
+/// and the file URI as `text/uri-list` when the file reference is wanted. A
+/// compositor that takes the selection over when the card exits saves one
+/// type, and a saved `text/uri-list` would lose the image.
+pub fn copy_card_capture_to_clipboard(path: &Path, kind: CardCopy) -> Result<(), String> {
+    let image_data = std::fs::read(path).map_err(|e| format!("Failed to read image file: {e}"))?;
+    let png_data = normalize_to_png_bytes(&image_data);
+    let image =
+        gtk4::gdk::ContentProvider::for_bytes("image/png", &gtk4::glib::Bytes::from(&png_data));
+    let provider = match kind {
+        CardCopy::ImageOnly => image,
+        CardCopy::ImageAndFile => {
+            let uri_list = uri_list_bytes(path)?;
+            let file = gtk4::gdk::ContentProvider::for_bytes(
+                "text/uri-list",
+                &gtk4::glib::Bytes::from(&uri_list),
+            );
+            gtk4::gdk::ContentProvider::new_union(&[image, file])
+        }
+    };
+    if gtk_clipboard_set_provider(&provider) {
+        Ok(())
+    } else {
+        Err("The GTK clipboard is not available".to_string())
+    }
+}
+
+/// The card's copy through external helpers, for a card the compositor never
+/// focused. This is the path the daemon used before the card took the copy
+/// over, so a capture still reaches the clipboard when focus never arrives.
+pub fn copy_card_capture_via_external(path: &Path, kind: CardCopy) -> Result<(), String> {
+    let copy_image = || {
+        let image_data =
+            std::fs::read(path).map_err(|e| format!("Failed to read image file: {e}"))?;
+        let png_data = normalize_to_png_bytes(&image_data);
+        copy_bytes_via_external(
+            "image/png",
+            &png_data,
+            &["-selection", "clipboard", "-t", "image/png", "-i"],
+        )
+    };
+    match kind {
+        CardCopy::ImageOnly => copy_image(),
+        CardCopy::ImageAndFile => {
+            let uri_result = uri_list_bytes(path).and_then(|uri_list| {
+                copy_bytes_via_external(
+                    "text/uri-list",
+                    &uri_list,
+                    &["-selection", "clipboard", "-t", "text/uri-list", "-i"],
+                )
+            });
+            let image_result = copy_image();
+            image_result.and(uri_result)
+        }
+    }
+}
+
+/// Copy a capture from the card once its window holds keyboard focus.
+///
+/// A Wayland compositor only accepts a selection from the focused client, so
+/// the copy waits for the window to become active. `done` is set when the copy
+/// lands, so a later rename knows the card still owns the selection. If the
+/// window is not focused within two seconds the copy goes through the external
+/// helpers instead, so the capture still reaches the clipboard.
+pub fn copy_card_capture_when_window_active(
+    window: &gtk4::Window,
+    path: &Path,
+    kind: CardCopy,
+    done: Rc<Cell<bool>>,
+) {
+    let path = Rc::new(path.to_path_buf());
+    let handler: Rc<RefCell<Option<gtk4::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+
+    let copy_now: Rc<dyn Fn(&gtk4::Window)> = {
+        let path = path.clone();
+        let done = done.clone();
+        let handler = handler.clone();
+        Rc::new(move |window| {
+            if done.replace(true) {
+                return;
+            }
+            if let Some(id) = handler.borrow_mut().take() {
+                window.disconnect(id);
+            }
+            if let Err(err) = copy_card_capture_to_clipboard(&path, kind) {
+                eprintln!("Preview clipboard warning: {err}");
+            }
+        })
+    };
+
+    if window.is_active() {
+        copy_now(window);
+        return;
+    }
+
+    let connection = {
+        let copy_now = copy_now.clone();
+        window.connect_is_active_notify(move |window| {
+            if window.is_active() {
+                copy_now(window);
+            }
+        })
+    };
+    *handler.borrow_mut() = Some(connection);
+
+    let window_weak = window.downgrade();
+    let fallback_path = path.clone();
+    let fallback_done = done.clone();
+    gtk4::glib::timeout_add_seconds_local(2, move || {
+        if fallback_done.replace(true) {
+            return gtk4::glib::ControlFlow::Break;
+        }
+        if let Some(window) = window_weak.upgrade() {
+            if let Some(id) = handler.borrow_mut().take() {
+                window.disconnect(id);
+            }
+        }
+        if let Err(err) = copy_card_capture_via_external(&fallback_path, kind) {
+            eprintln!("Preview clipboard warning: {err}");
+        }
+        gtk4::glib::ControlFlow::Break
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +837,57 @@ mod tests {
             .output()
             .expect("wl-paste");
         assert_eq!(out.stdout, png, "clipboard image bytes mismatch");
+    }
+
+    #[test]
+    fn card_copy_kind_follows_the_configured_mode() {
+        use CardCopy::{ImageAndFile, ImageOnly};
+
+        let config = |mode: &str| {
+            let mut config = crate::config::AppConfig {
+                after_capture_copy_file_to_clipboard: true,
+                adv_clipboard_mode: mode.to_string(),
+                ..crate::config::AppConfig::default()
+            };
+            config.cloud_api_token.clear();
+            config.cloud_auto_upload_after_capture = false;
+            config
+        };
+
+        let both = config("File & Image (default)");
+        assert_eq!(
+            card_copy_kind_for(&both, true, true, false),
+            Some(ImageAndFile)
+        );
+        assert_eq!(card_copy_kind_for(&both, true, true, true), Some(ImageOnly));
+        assert_eq!(card_copy_kind_for(&both, false, true, false), None);
+        assert_eq!(card_copy_kind_for(&both, true, false, false), None);
+
+        let mut copy_off = config("File & Image (default)");
+        copy_off.after_capture_copy_file_to_clipboard = false;
+        assert_eq!(card_copy_kind_for(&copy_off, true, true, false), None);
+
+        let image_only = config("Image Only");
+        assert_eq!(
+            card_copy_kind_for(&image_only, true, true, false),
+            Some(ImageOnly)
+        );
+        assert_eq!(
+            card_copy_kind_for(&image_only, true, true, true),
+            Some(ImageOnly)
+        );
+
+        let file_only = config("File Path Only");
+        assert_eq!(card_copy_kind_for(&file_only, true, true, false), None);
+        assert_eq!(card_copy_kind_for(&file_only, true, true, true), None);
+    }
+
+    #[test]
+    fn card_copy_env_values_round_trip() {
+        for kind in [CardCopy::ImageOnly, CardCopy::ImageAndFile] {
+            assert_eq!(CardCopy::from_env_value(kind.to_env_value()), Some(kind));
+        }
+        assert_eq!(CardCopy::from_env_value(""), None);
+        assert_eq!(CardCopy::from_env_value("both"), None);
     }
 }
