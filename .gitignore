@@ -118,6 +118,7 @@ tiny.png
 # The maintainer's private working agreement: names local machines, absolute
 # paths, and evidence locations that must not be published.
 AGENTS.local.md
+AGENTS.local.md.bak*
 
 # Python
 __pycache__/
