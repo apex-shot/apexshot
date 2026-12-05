@@ -143,6 +143,20 @@ bool readIntPair(const QJsonValue& value, int& outFirst, int& outSecond)
     return true;
 }
 
+bool readDimension(const QJsonValue& value, int& outDimension)
+{
+    if (!value.isDouble()) {
+        return false;
+    }
+    const double dimension = value.toDouble();
+    if (!qIsFinite(dimension) || dimension < 1.0 || dimension > 2147483647.0
+        || dimension != qFloor(dimension)) {
+        return false;
+    }
+    outDimension = static_cast<int>(dimension);
+    return true;
+}
+
 }
 
 namespace ScreenCapture {
@@ -152,6 +166,40 @@ namespace {
 CaptureStatus statusForFailure(const HelperMessage& message)
 {
     return message.cancelled ? CaptureStatus::Cancelled : CaptureStatus::Failed;
+}
+
+CaptureStatus loadRawFrame(const HelperMessage& message, QImage& outImage, QString& outError)
+{
+    constexpr qint64 kMaxRawFrameBytes = qint64(1) << 30;
+    const qint64 rowBytes = qint64(message.width) * 4;
+    if (!message.hasWidth || !message.hasHeight || message.width <= 0 || message.height <= 0
+        || rowBytes > kMaxRawFrameBytes
+        || qint64(message.height) > kMaxRawFrameBytes / rowBytes) {
+        QFile::remove(message.path);
+        outError = QStringLiteral("Portal helper sent invalid raw frame dimensions");
+        return CaptureStatus::Failed;
+    }
+
+    const qint64 expectedBytes = rowBytes * qint64(message.height);
+    bool loaded = false;
+    QImage frame;
+    QFile file(message.path);
+    if (file.open(QIODevice::ReadOnly) && file.size() == expectedBytes) {
+        QImage raw(message.width, message.height, QImage::Format_RGBA8888);
+        if (!raw.isNull() && raw.bytesPerLine() == rowBytes
+            && file.read(reinterpret_cast<char*>(raw.bits()), expectedBytes) == expectedBytes) {
+            frame = raw;
+            loaded = true;
+        }
+    }
+    file.close();
+    QFile::remove(message.path);
+    if (!loaded) {
+        outError = QStringLiteral("Failed to load portal raw frame %1").arg(message.path);
+        return CaptureStatus::Failed;
+    }
+    outImage = frame;
+    return CaptureStatus::Ok;
 }
 
 }
@@ -232,7 +280,7 @@ WindowPickStatus pickX11Window(X11WindowPick& out, QString& outError)
     return WindowPickStatus::Picked;
 }
 
-HelperMessage parseHelperMessage(const QByteArray& line)
+HelperMessage parseHelperMessage(const QByteArray& line, bool rawFrame)
 {
     HelperMessage message;
     QJsonParseError parseError;
@@ -251,6 +299,8 @@ HelperMessage parseHelperMessage(const QByteArray& line)
 
     if (object.value(QStringLiteral("ready")).toBool()) {
         message.kind = HelperMessage::Kind::Ready;
+        message.supportsRgba8 = object.value(QStringLiteral("frame-format")).toString()
+                               == QStringLiteral("rgba8");
         int x = 0;
         int y = 0;
         if (readIntPair(object.value(QStringLiteral("position")), x, y)) {
@@ -269,6 +319,13 @@ HelperMessage parseHelperMessage(const QByteArray& line)
     if (object.contains(QStringLiteral("path"))) {
         message.kind = HelperMessage::Kind::Frame;
         message.path = object.value(QStringLiteral("path")).toString();
+        if (rawFrame) {
+            message.hasWidth = readDimension(object.value(QStringLiteral("width")), message.width);
+            message.hasHeight =
+              readDimension(object.value(QStringLiteral("height")), message.height);
+            message.hasFormat = object.contains(QStringLiteral("format"));
+            message.format = object.value(QStringLiteral("format")).toString();
+        }
     }
     return message;
 }
@@ -405,6 +462,7 @@ CaptureStatus CaptureSession::startPortalHelper(const QStringList& arguments, QS
         return CaptureStatus::Failed;
     }
 
+    m_rawTransport = message.supportsRgba8;
     m_prepared = true;
     return CaptureStatus::Ok;
 }
@@ -430,7 +488,7 @@ CaptureStatus CaptureSession::captureFresh(QImage& outImage, QString& outError)
         return CaptureStatus::Ok;
     }
 
-    m_helper->write("capture\n");
+    m_helper->write(m_rawTransport ? "capture-rgba\n" : "capture\n");
     if (!m_helper->waitForBytesWritten(kCaptureTimeoutMs)) {
         outError = QStringLiteral("Portal helper did not accept capture request");
         close();
@@ -444,7 +502,7 @@ CaptureStatus CaptureSession::captureFresh(QImage& outImage, QString& outError)
         return CaptureStatus::Failed;
     }
 
-    const HelperMessage message = parseHelperMessage(line);
+    const HelperMessage message = parseHelperMessage(line, m_rawTransport);
     if (message.kind == HelperMessage::Kind::Error) {
         outError = message.error;
         const CaptureStatus status = statusForFailure(message);
@@ -455,6 +513,16 @@ CaptureStatus CaptureSession::captureFresh(QImage& outImage, QString& outError)
         outError = QStringLiteral("Portal helper sent an unexpected frame reply");
         close();
         return CaptureStatus::Failed;
+    }
+
+    if (m_rawTransport && message.hasFormat) {
+        if (message.format != QStringLiteral("rgba8")) {
+            QFile::remove(message.path);
+            outError = QStringLiteral("Portal helper sent an unsupported frame format: %1")
+                         .arg(message.format);
+            return CaptureStatus::Failed;
+        }
+        return loadRawFrame(message, outImage, outError);
     }
 
     const QImage frame(message.path);
@@ -480,6 +548,7 @@ QRect CaptureSession::captureRect() const
 void CaptureSession::close()
 {
     m_prepared = false;
+    m_rawTransport = false;
     if (m_helper) {
         m_helper->closeWriteChannel();
         if (!m_helper->waitForFinished(kShutdownTimeoutMs)) {

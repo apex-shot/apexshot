@@ -47,9 +47,16 @@ struct HelperMessage {
     QString path;
     QString error;
     bool cancelled = false;
+    bool supportsRgba8 = false;
+    bool hasWidth = false;
+    int width = 0;
+    bool hasHeight = false;
+    int height = 0;
+    bool hasFormat = false;
+    QString format;
 };
 
-HelperMessage parseHelperMessage(const QByteArray& line);
+HelperMessage parseHelperMessage(const QByteArray& line, bool rawFrame = false);
 bool readyMetadataMatches(const HelperMessage& ready, const QRect& captureRect);
 QRect mapLogicalRectToImage(const QRect& logicalRect,
                             const QRect& captureRect,
@@ -77,6 +84,7 @@ private:
     QRect m_captureRect;
     bool m_prepared = false;
     bool m_windowCapture = false;
+    bool m_rawTransport = false;
     std::unique_ptr<QProcess> m_helper;
 };
 

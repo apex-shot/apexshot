@@ -514,6 +514,80 @@ fn capture_to_png(capture: CaptureData) -> anyhow::Result<serde_json::Value> {
     Ok(serde_json::json!({"path": path, "width": capture.width, "height": capture.height}))
 }
 
+const MAX_RGBA_FRAME_BYTES: usize = 1 << 30;
+
+fn rgba_frame_size(width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|bytes| *bytes <= MAX_RGBA_FRAME_BYTES)
+}
+
+fn capture_to_rgba(capture: CaptureData) -> anyhow::Result<serde_json::Value> {
+    if capture.format != PixelFormat::RGBA32 {
+        return capture_to_png(capture);
+    }
+    let Some(expected) = rgba_frame_size(capture.width, capture.height) else {
+        return capture_to_png(capture);
+    };
+    if capture.pixels.len() != expected {
+        anyhow::bail!("Invalid screenshot pixels");
+    }
+    let path = std::env::temp_dir().join(format!(
+        "apexshot-portal-{}-{}.rgba",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    if let Err(error) = file.write_all(&capture.pixels) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error.into());
+    }
+    drop(file);
+    Ok(serde_json::json!({
+        "path": path,
+        "width": capture.width,
+        "height": capture.height,
+        "format": "rgba8"
+    }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameRequest {
+    Png,
+    Rgba8,
+}
+
+fn frame_request(command: &str) -> Option<FrameRequest> {
+    match command {
+        "capture" => Some(FrameRequest::Png),
+        "capture-rgba" => Some(FrameRequest::Rgba8),
+        _ => None,
+    }
+}
+
+fn encode_frame(capture: CaptureData, request: FrameRequest) -> anyhow::Result<serde_json::Value> {
+    match request {
+        FrameRequest::Png => capture_to_png(capture),
+        FrameRequest::Rgba8 => capture_to_rgba(capture),
+    }
+}
+
+fn ready_with_frame_transport(mut ready: serde_json::Value) -> serde_json::Value {
+    if let Some(object) = ready.as_object_mut() {
+        object.insert("frame-format".into(), serde_json::json!("rgba8"));
+    }
+    ready
+}
+
 enum StillSource {
     Native(StillMonitor),
     Portal(PortalStillSession),
@@ -613,15 +687,15 @@ fn run_capture_requests(
     runtime: &tokio::runtime::Runtime,
     ready: serde_json::Value,
 ) -> anyhow::Result<()> {
-    write_message(ready)?;
+    write_message(ready_with_frame_transport(ready))?;
     for command in std::io::stdin().lock().lines() {
-        if command? != "capture" {
+        let Some(request) = frame_request(&command?) else {
             break;
-        }
+        };
         match source
             .capture(runtime)
             .map_err(anyhow::Error::from)
-            .and_then(capture_to_png)
+            .and_then(|capture| encode_frame(capture, request))
         {
             Ok(message) => write_message(message)?,
             Err(error) => {
@@ -823,6 +897,96 @@ mod tests {
 
         let error = capture_to_png(capture).expect_err("malformed pixel data must fail");
         assert_eq!(error.to_string(), "Invalid screenshot pixels");
+    }
+
+    #[test]
+    fn helper_rgba_round_trips_pixels_losslessly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let pixels = vec![
+            7, 31, 201, 0, 240, 17, 85, 123, 0, 0, 0, 255, 13, 200, 4, 128, 255, 255, 255, 0, 90,
+            12, 73, 64,
+        ];
+        let capture = CaptureData::new(pixels.clone(), 2, 3, PixelFormat::RGBA32);
+        let message = capture_to_rgba(capture).expect("helper RGBA should transfer");
+        let path = PathBuf::from(message["path"].as_str().expect("RGBA path"));
+        let metadata = std::fs::metadata(&path).expect("helper RGBA metadata");
+        let bytes = std::fs::read(&path);
+        let cleanup = std::fs::remove_file(&path);
+        let bytes = bytes.expect("helper RGBA should be readable");
+        cleanup.expect("helper RGBA should be removed");
+
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(bytes, pixels);
+        assert_eq!(message["format"].as_str(), Some("rgba8"));
+        assert_eq!(message["width"].as_u64(), Some(2));
+        assert_eq!(message["height"].as_u64(), Some(3));
+    }
+
+    #[test]
+    fn helper_rgba_transport_stays_within_overlay_limit() {
+        assert_eq!(rgba_frame_size(16_384, 16_384), Some(MAX_RGBA_FRAME_BYTES));
+        assert_eq!(rgba_frame_size(16_385, 16_384), None);
+        assert_eq!(rgba_frame_size(u32::MAX, u32::MAX), None);
+        assert_eq!(rgba_frame_size(0, 16_384), None);
+    }
+
+    #[test]
+    fn helper_rgba_rejects_malformed_pixel_data() {
+        let capture = CaptureData {
+            pixels: vec![1, 2, 3, 4, 5, 6, 7],
+            width: 2,
+            height: 1,
+            stride: 8,
+            format: PixelFormat::RGBA32,
+            cursor: None,
+            output_origin_x: 0,
+            output_origin_y: 0,
+            output_scale: 1,
+        };
+
+        let error = capture_to_rgba(capture).expect_err("malformed pixel data must fail");
+        assert_eq!(error.to_string(), "Invalid screenshot pixels");
+    }
+
+    #[test]
+    fn helper_rgba_uses_png_for_other_pixel_formats() {
+        let capture = CaptureData::new(
+            vec![10, 20, 30, 40, 50, 60, 70, 80],
+            2,
+            1,
+            PixelFormat::RGB32,
+        );
+        let message = capture_to_rgba(capture).expect("unsupported formats fall back to PNG");
+        let path = PathBuf::from(message["path"].as_str().expect("PNG path"));
+        let bytes = std::fs::read(&path);
+        let cleanup = std::fs::remove_file(&path);
+        let bytes = bytes.expect("fallback PNG should be readable");
+        cleanup.expect("fallback PNG should be removed");
+
+        assert_eq!(
+            &bytes[..8],
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+        );
+        assert!(message.get("format").is_none());
+    }
+
+    #[test]
+    fn helper_frame_requests_keep_legacy_capture_as_png() {
+        assert_eq!(frame_request("capture"), Some(FrameRequest::Png));
+        assert_eq!(frame_request("capture-rgba"), Some(FrameRequest::Rgba8));
+        assert_eq!(frame_request("capture-video"), None);
+    }
+
+    #[test]
+    fn helper_ready_advertises_rgba_frame_transport() {
+        let ready = ready_with_frame_transport(
+            serde_json::json!({"ready": true, "position": [0, 0], "size": [2, 3]}),
+        );
+
+        assert_eq!(ready["ready"], serde_json::json!(true));
+        assert_eq!(ready["position"], serde_json::json!([0, 0]));
+        assert_eq!(ready["frame-format"], serde_json::json!("rgba8"));
     }
 
     #[test]
