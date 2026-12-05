@@ -6049,3 +6049,23 @@ msgstr "Behalten"
 
 msgid "Remove the Studio look"
 msgstr "Studio-Look entfernen"
+
+msgid ""
+"Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."
+msgstr ""
+"Verbinde dieses Gerät mit dem Internet und erneuere deine Studio-Lizenz in den Studio-Einstellungen. Du musst Studio nicht erneut kaufen."
+
+msgid "Connect to the internet to renew Studio."
+msgstr "Stelle eine Internetverbindung her, um Studio zu erneuern."
+
+msgid "Renew Studio"
+msgstr "Studio erneuern"
+
+msgid "Renew license"
+msgstr "Lizenz erneuern"
+
+msgid "Renewal needed"
+msgstr "Erneuerung erforderlich"
+
+msgid "Studio access needs renewing"
+msgstr "Studio-Zugriff muss erneuert werden"

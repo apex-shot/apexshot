@@ -5936,3 +5936,22 @@ msgstr "保留"
 
 msgid "Remove the Studio look"
 msgstr "移除 Studio 外观"
+
+msgid ""
+"Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."
+msgstr "将此设备连接到互联网，然后在 Studio 设置中续订许可证。无需再次购买 Studio。"
+
+msgid "Connect to the internet to renew Studio."
+msgstr "连接到互联网以续订 Studio。"
+
+msgid "Renew Studio"
+msgstr "续订 Studio"
+
+msgid "Renew license"
+msgstr "续订许可证"
+
+msgid "Renewal needed"
+msgstr "需要续订"
+
+msgid "Studio access needs renewing"
+msgstr "Studio 访问权限需要续订"

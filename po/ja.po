@@ -5944,3 +5944,22 @@ msgstr "保持"
 
 msgid "Remove the Studio look"
 msgstr "Studio の見た目を削除"
+
+msgid ""
+"Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."
+msgstr "このデバイスをインターネットに接続し、Studio の設定からライセンスを更新してください。Studio を再度購入する必要はありません。"
+
+msgid "Connect to the internet to renew Studio."
+msgstr "インターネットに接続して Studio を更新してください。"
+
+msgid "Renew Studio"
+msgstr "Studio を更新"
+
+msgid "Renew license"
+msgstr "ライセンスを更新"
+
+msgid "Renewal needed"
+msgstr "更新が必要です"
+
+msgid "Studio access needs renewing"
+msgstr "Studio へのアクセスを更新する必要があります"
