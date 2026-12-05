@@ -115,7 +115,7 @@ pub(super) enum CardEvent {
 }
 
 pub(super) fn parse_card_event(line: &str) -> Option<CardEvent> {
-    let line = line.trim_end_matches(|c| c == '\n' || c == '\r');
+    let line = line.trim_end_matches(['\n', '\r']);
     if line == crate::preview_launch::PREVIEW_USED_SIGNAL {
         return Some(CardEvent::Used);
     }

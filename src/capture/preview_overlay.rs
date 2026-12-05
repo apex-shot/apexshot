@@ -128,7 +128,7 @@ fn preview_card_copy() -> Option<crate::utils::clipboard::CardCopy> {
 /// background refine may still rename the file. The flag says which. Anything
 /// else is ignored, and an empty path is not a location.
 fn parse_preview_message(line: &str) -> Option<(PathBuf, bool)> {
-    let line = line.trim_end_matches(|c| c == '\n' || c == '\r');
+    let line = line.trim_end_matches(['\n', '\r']);
     for (prefix, is_final) in [("path-interim\t", false), ("path\t", true)] {
         let Some(path) = line.strip_prefix(prefix) else {
             continue;
@@ -154,7 +154,7 @@ enum PreviewInput {
 /// Parse any daemon message. Path lines keep their existing shape; the
 /// stack and lifecycle messages are plain words.
 fn parse_preview_input(line: &str) -> Option<PreviewInput> {
-    let line = line.trim_end_matches(|c| c == '\n' || c == '\r');
+    let line = line.trim_end_matches(['\n', '\r']);
     if let Some((path, is_final)) = parse_preview_message(line) {
         return Some(PreviewInput::Path { path, is_final });
     }
@@ -953,7 +953,7 @@ fn setup_preview_window(
     if let Some(kind) = card_copy {
         crate::utils::clipboard::copy_card_capture_when_window_active(
             &window,
-            current_path.borrow().as_path(),
+            current_path.clone(),
             kind,
             card_copy_done.clone(),
         );
@@ -1957,13 +1957,19 @@ fn start_card_updates(
                 {
                     if let Some(display) = gdk::Display::default() {
                         let clipboard = display.clipboard();
-                        if clipboard.is_local() {
-                            if let Err(err) =
-                                crate::utils::clipboard::copy_card_capture_to_clipboard(
-                                    &path,
-                                    crate::utils::clipboard::CardCopy::ImageAndFile,
-                                )
-                            {
+                        // Either GDK or the external helper may own the
+                        // selection, and the file reference has to follow the
+                        // rename through whichever one does.
+                        let owned_by_gdk = clipboard.is_local();
+                        let previous = current_path.borrow().clone();
+                        let still_ours = owned_by_gdk
+                            || crate::utils::clipboard::clipboard_lists_file(&previous);
+                        if still_ours {
+                            if let Err(err) = crate::utils::clipboard::recopy_card_capture(
+                                &path,
+                                crate::utils::clipboard::CardCopy::ImageAndFile,
+                                owned_by_gdk,
+                            ) {
                                 eprintln!("Preview clipboard warning: {err}");
                             }
                         }

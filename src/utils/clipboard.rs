@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4::glib::prelude::{ObjectExt, ToValue};
@@ -160,7 +160,17 @@ fn on_wayland_session() -> bool {
 /// `text/uri-list` property returned for an `image/png` request and fails the
 /// paste with "X11 clipboard property transfer failed". Use `xclip` on X11
 /// sessions and as the Wayland fallback when `wl-copy` is unavailable.
-fn prefer_wl_copy(wayland: bool, has_x11_display: bool) -> bool {
+///
+/// A GNOME session is the exception even on Wayland: it has no
+/// data-control protocol, so `wl-copy` can only take the selection by
+/// mapping a window that asks for focus, and the desktop announces that
+/// window as "wl-clipboard is ready". XWayland's selection bridge needs
+/// no focus at all, so `xclip` goes first there and `wl-copy` stays the
+/// fallback for a missing `xclip` or a session without an X display.
+fn prefer_wl_copy(wayland: bool, has_x11_display: bool, gnome: bool) -> bool {
+    if gnome && has_x11_display {
+        return false;
+    }
     wayland || !has_x11_display
 }
 
@@ -176,7 +186,8 @@ fn copy_bytes_via_external(
 ) -> Result<(), String> {
     let has_display = std::env::var_os("DISPLAY").is_some();
 
-    if prefer_wl_copy(on_wayland_session(), has_display) {
+    let gnome = crate::gnome_extension::is_gnome_session();
+    if prefer_wl_copy(on_wayland_session(), has_display, gnome) {
         return match pipe_to_wl_copy(mime_type, data) {
             Ok(()) => Ok(()),
             Err(wl_err) if has_display => pipe_to_xclip(xclip_args, data).map_err(|_| wl_err),
@@ -234,7 +245,11 @@ pub fn clipboard_lists_file(path: &Path) -> bool {
             .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
     };
     let has_display = std::env::var_os("DISPLAY").is_some();
-    let listed = if prefer_wl_copy(on_wayland_session(), has_display) {
+    let listed = if prefer_wl_copy(
+        on_wayland_session(),
+        has_display,
+        crate::gnome_extension::is_gnome_session(),
+    ) {
         read("wl-paste", &["--no-newline", "--type", "text/uri-list"]).or_else(|| {
             has_display
                 .then(|| {
@@ -250,6 +265,7 @@ pub fn clipboard_lists_file(path: &Path) -> bool {
             "xclip",
             &["-selection", "clipboard", "-t", "text/uri-list", "-o"],
         )
+        .or_else(|| read("wl-paste", &["--no-newline", "--type", "text/uri-list"]))
     };
     listed.is_some_and(|listed| uri_list_is_only(&listed, uri.as_str()))
 }
@@ -274,10 +290,13 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     }
 
     let mime_type = "text/plain;charset=utf-8";
+    // `xclip` stores exactly one target, so it has to be the one offered here:
+    // without `-t` it claims UTF8_STRING and a reader asking for the MIME type
+    // finds nothing.
     if copy_bytes_via_external(
         mime_type,
         text.as_bytes(),
-        &["-selection", "clipboard", "-i"],
+        &["-selection", "clipboard", "-t", mime_type, "-i"],
     )
     .is_ok()
     {
@@ -618,14 +637,14 @@ pub fn copy_card_capture_via_external(path: &Path, kind: CardCopy) -> Result<(),
 /// the copy waits for the window to become active. `done` is set when the copy
 /// lands, so a later rename knows the card still owns the selection. If the
 /// window is not focused within two seconds the copy goes through the external
-/// helpers instead, so the capture still reaches the clipboard.
+/// helpers instead, so the capture still reaches the clipboard. `path` is the
+/// card's live path: naming can rename the file before either copy happens.
 pub fn copy_card_capture_when_window_active(
     window: &gtk4::Window,
-    path: &Path,
+    path: Rc<RefCell<PathBuf>>,
     kind: CardCopy,
     done: Rc<Cell<bool>>,
 ) {
-    let path = Rc::new(path.to_path_buf());
     let handler: Rc<RefCell<Option<gtk4::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
 
     let copy_now: Rc<dyn Fn(&gtk4::Window)> = {
@@ -639,6 +658,7 @@ pub fn copy_card_capture_when_window_active(
             if let Some(id) = handler.borrow_mut().take() {
                 window.disconnect(id);
             }
+            let path = path.borrow().clone();
             if let Err(err) = copy_card_capture_to_clipboard(&path, kind) {
                 eprintln!("Preview clipboard warning: {err}");
             }
@@ -661,7 +681,6 @@ pub fn copy_card_capture_when_window_active(
     *handler.borrow_mut() = Some(connection);
 
     let window_weak = window.downgrade();
-    let fallback_path = path.clone();
     let fallback_done = done.clone();
     gtk4::glib::timeout_add_seconds_local(2, move || {
         if fallback_done.replace(true) {
@@ -672,11 +691,26 @@ pub fn copy_card_capture_when_window_active(
                 window.disconnect(id);
             }
         }
-        if let Err(err) = copy_card_capture_via_external(&fallback_path, kind) {
+        let path = path.borrow().clone();
+        if let Err(err) = copy_card_capture_via_external(&path, kind) {
             eprintln!("Preview clipboard warning: {err}");
         }
         gtk4::glib::ControlFlow::Break
     });
+}
+
+/// Put the capture back on the clipboard after the daemon renamed it.
+///
+/// Only worth calling while the card still owns the selection. GDK owns it
+/// when the card was focused, and the external helper owns it otherwise; the
+/// copy has to repeat through the same one or the selection would move to a
+/// client the compositor never focused.
+pub fn recopy_card_capture(path: &Path, kind: CardCopy, owned_by_gdk: bool) -> Result<(), String> {
+    if owned_by_gdk {
+        copy_card_capture_to_clipboard(path, kind)
+    } else {
+        copy_card_capture_via_external(path, kind)
+    }
 }
 
 #[cfg(test)]
@@ -788,10 +822,15 @@ mod tests {
     fn wayland_sessions_prefer_wl_copy_for_external_copies() {
         // xclip on Wayland answers every target with its single stored MIME
         // type, which makes image paste fail in type-checking consumers.
-        assert!(prefer_wl_copy(true, true), "Wayland session with XWayland");
-        assert!(prefer_wl_copy(true, false), "Wayland session");
-        assert!(!prefer_wl_copy(false, true), "X11-only session");
-        assert!(prefer_wl_copy(false, false), "no display available");
+        assert!(prefer_wl_copy(true, true, false), "Wayland with XWayland");
+        assert!(prefer_wl_copy(true, false, false), "Wayland session");
+        assert!(!prefer_wl_copy(false, true, false), "X11-only session");
+        assert!(prefer_wl_copy(false, false, false), "no display");
+        // GNOME's XWayland bridge takes the selection without a focus
+        // window, so `wl-copy` never maps the window it announces.
+        assert!(!prefer_wl_copy(true, true, true), "GNOME with XWayland");
+        assert!(prefer_wl_copy(true, false, true), "GNOME without a display");
+        assert!(!prefer_wl_copy(false, true, true), "GNOME X11 session");
     }
 
     #[test]
@@ -800,18 +839,67 @@ mod tests {
         // helper path actually lands on the clipboard. Text and image live in
         // one test because the clipboard is global: parallel tests would
         // clobber each other's selection.
+        //
+        // The session's own clipboard is only there on request: the GTK test
+        // harness points the process at a private display and clears
+        // `DISPLAY`/`WAYLAND_DISPLAY`, so a copy started before that and read
+        // after it would answer from different displays.
+        if std::env::var_os("APEXSHOT_TEST_USE_DESKTOP").is_none() {
+            return;
+        }
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             return;
         }
-        let payload = "apexshot-clipboard-roundtrip";
-        copy_text_to_clipboard(payload).expect("copy text");
-        let out = std::process::Command::new("wl-paste")
-            .args(["--type", "text/plain;charset=utf-8"])
-            .output()
-            .expect("wl-paste");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            payload,
+        let has_display = std::env::var_os("DISPLAY").is_some();
+        let gnome = crate::gnome_extension::is_gnome_session();
+        if gnome && !has_display {
+            // No XWayland to take the selection without focus, and `wl-copy`
+            // needs a focus window this test cannot give it.
+            return;
+        }
+        // Read back through whichever helper this session's copy uses: a GNOME
+        // session puts the selection on the X11 clipboard through XWayland,
+        // where `wl-paste` waits for a focus offer that never arrives.
+        let prefers_wl_copy = prefer_wl_copy(on_wayland_session(), has_display, gnome);
+        let read = |mime: &str| -> Vec<u8> {
+            if prefers_wl_copy {
+                std::process::Command::new("wl-paste")
+                    .args(["--type", mime])
+                    .output()
+                    .expect("wl-paste")
+                    .stdout
+            } else {
+                std::process::Command::new("xclip")
+                    .args(["-selection", "clipboard", "-t", mime, "-o"])
+                    .output()
+                    .expect("xclip")
+                    .stdout
+            }
+        };
+        // A helper from an earlier run can still own the selection when this
+        // one starts, and ownership moves asynchronously, so wait for the bytes
+        // this copy wrote instead of whatever the previous owner offers.
+        let wait_for = |mime: &str, expected: &[u8], matches: fn(&[u8], &[u8]) -> bool| {
+            for _ in 0..50 {
+                if matches(&read(mime), expected) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        let text_matches = |read_back: &[u8], expected: &[u8]| {
+            read_back == expected || {
+                String::from_utf8_lossy(read_back).trim() == String::from_utf8_lossy(expected)
+            }
+        };
+
+        // Unique payloads: identical bytes from a stale owner would pass
+        // without this copy ever reaching the clipboard.
+        let payload = format!("apexshot-clipboard-roundtrip-{}", std::process::id());
+        copy_text_to_clipboard(&payload).expect("copy text");
+        assert!(
+            wait_for("text/plain;charset=utf-8", payload.as_bytes(), text_matches),
             "clipboard text mismatch"
         );
 
@@ -821,7 +909,8 @@ mod tests {
             "apexshot-clipboard-image-{}.png",
             std::process::id()
         ));
-        let source = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let tint = (std::process::id() % 256) as u8;
+        let source = image::RgbaImage::from_pixel(2, 2, image::Rgba([tint, 0, 0, 255]));
         let mut png = Vec::new();
         source
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -832,11 +921,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         result.expect("copy image");
 
-        let out = std::process::Command::new("wl-paste")
-            .args(["--type", "image/png"])
-            .output()
-            .expect("wl-paste");
-        assert_eq!(out.stdout, png, "clipboard image bytes mismatch");
+        assert!(
+            wait_for("image/png", &png, |read_back, expected| read_back
+                == expected),
+            "clipboard image bytes mismatch"
+        );
     }
 
     #[test]
