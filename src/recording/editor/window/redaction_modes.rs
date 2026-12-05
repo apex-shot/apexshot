@@ -258,7 +258,7 @@ fn build_card(mode: RedactionMode, on_pick: Rc<dyn Fn(RedactionMode)>) -> Card {
 
             // Everything is painted inside the tile's rounded edge: the
             // picture is the tile, and the sidebar shows through the corners.
-            cr.save();
+            let _ = cr.save();
             clr_path(cr);
             rounded_rect(
                 cr,
@@ -314,7 +314,7 @@ fn build_card(mode: RedactionMode, on_pick: Rc<dyn Fn(RedactionMode)>) -> Card {
             if busy.get() && animations_enabled() {
                 draw_busy_line(cr, f64::from(width), f64::from(height), phase.get());
             }
-            cr.restore();
+            let _ = cr.restore();
         }
     });
 
@@ -403,7 +403,7 @@ struct CachedSample {
 }
 
 fn draw_cached_sample(cr: &cairo::Context, surface: &cairo::ImageSurface, scale: f64) {
-    cr.save();
+    let _ = cr.save();
     // The surface is at device resolution. Scaling the context down by the
     // display scale maps its pixels back to logical size: on a 2x display one
     // surface pixel lands on one physical pixel, and at 1x the compositor
@@ -414,7 +414,7 @@ fn draw_cached_sample(cr: &cairo::Context, surface: &cairo::ImageSurface, scale:
         cr.source().set_filter(cairo::Filter::Good);
         cr.paint().ok();
     }
-    cr.restore();
+    let _ = cr.restore();
 }
 
 // ── Geometry ───────────────────────────────────────────────────────────────
@@ -704,7 +704,7 @@ fn draw_portrait(cr: &cairo::Context, area: LayoutRect) {
     if w <= 1.0 || h <= 1.0 {
         return;
     }
-    cr.save();
+    let _ = cr.save();
     cr.rectangle(x, y, w, h);
     cr.clip();
     cr.new_path();
@@ -818,7 +818,7 @@ fn draw_portrait(cr: &cairo::Context, area: LayoutRect) {
     cr.fill().ok();
 
     // Fringe and side locks are clipped to the face so they follow its edge.
-    cr.save();
+    let _ = cr.save();
     ellipse_path(cr, cx, cy, rx, ry);
     cr.clip();
     cr.new_path();
@@ -863,7 +863,7 @@ fn draw_portrait(cr: &cairo::Context, area: LayoutRect) {
         ry * 0.26,
         [0.55, 0.39, 0.30, 0.30],
     );
-    cr.restore();
+    let _ = cr.restore();
 
     // Features under the mosaic: their contrast is what makes the patch read
     // as a face rather than a tinted rectangle.
@@ -982,7 +982,7 @@ fn draw_portrait(cr: &cairo::Context, area: LayoutRect) {
     cr.set_source(&vignette).ok();
     cr.paint().ok();
 
-    cr.restore();
+    let _ = cr.restore();
 }
 
 fn draw_everything_sample(
@@ -1029,7 +1029,7 @@ fn draw_chips(
         fill_round(cr, *chip, 13.0, ink.chip);
         stroke_round(cr, *chip, 13.0, ink.chip_edge, 1.0);
 
-        cr.save();
+        let _ = cr.save();
         clr_path(cr);
         rounded_rect(cr, *chip, 13.0);
         cr.clip();
@@ -1087,7 +1087,7 @@ fn draw_chips(
                 height: rest_height.max(code_height) + 2.0,
             });
         }
-        cr.restore();
+        let _ = cr.restore();
     }
     censors
 }
@@ -1163,7 +1163,7 @@ fn composite_private_card(cr: &cairo::Context, light: bool, width: f64, height: 
         return;
     };
 
-    cr.save();
+    let _ = cr.save();
     cr.translate(geometry.anchor_x, geometry.anchor_y);
     cr.rotate(CARD_ANGLE);
     cr.scale(1.0 / scale, 1.0 / scale);
@@ -1174,7 +1174,7 @@ fn composite_private_card(cr: &cairo::Context, light: bool, width: f64, height: 
         cr.source().set_filter(cairo::Filter::Good);
         cr.paint().ok();
     }
-    cr.restore();
+    let _ = cr.restore();
 }
 
 fn render_private_card_surface(
@@ -1262,7 +1262,7 @@ fn draw_private_card(
     // tile's quieter surface without reading as a frame.
     stroke_round(cr, card, radius, [1.0, 1.0, 1.0, 0.07], 1.0);
 
-    cr.save();
+    let _ = cr.save();
     clr_path(cr);
     rounded_rect(cr, card, radius);
     cr.clip();
@@ -1403,7 +1403,7 @@ fn draw_private_card(
         });
     }
 
-    cr.restore();
+    let _ = cr.restore();
     censors
 }
 
@@ -1446,7 +1446,7 @@ fn draw_mask_overlay(cr: &cairo::Context, width: f64, height: f64) {
     let accent = [ACCENT[0], ACCENT[1], ACCENT[2], 1.0];
 
     // The selection outline.
-    cr.save();
+    let _ = cr.save();
     clr_path(cr);
     cr.rectangle(rect.x, rect.y, rect.width, rect.height);
     paint(cr, accent);
@@ -1477,14 +1477,14 @@ fn draw_mask_overlay(cr: &cairo::Context, width: f64, height: f64) {
         cr.set_line_width(1.5);
         cr.stroke().ok();
     }
-    cr.restore();
+    let _ = cr.restore();
 
     // The pointer rests on the bottom-right handle.
     draw_pointer(cr, rect.right(), rect.bottom());
 }
 
 fn draw_pointer(cr: &cairo::Context, tip_x: f64, tip_y: f64) {
-    cr.save();
+    let _ = cr.save();
     cr.translate(tip_x, tip_y);
 
     // A faint shadow, then the black body with its white outline.
@@ -1500,7 +1500,7 @@ fn draw_pointer(cr: &cairo::Context, tip_x: f64, tip_y: f64) {
     cr.set_line_join(cairo::LineJoin::Round);
     cr.stroke().ok();
 
-    cr.restore();
+    let _ = cr.restore();
 }
 
 fn pointer_path(cr: &cairo::Context, dx: f64, dy: f64) {
@@ -1524,7 +1524,7 @@ fn composite_avatar(cr: &cairo::Context, width: f64, height: f64, scale: f64) {
         return;
     };
 
-    cr.save();
+    let _ = cr.save();
     cr.arc(
         avatar.x + avatar.width * 0.5,
         avatar.y + avatar.height * 0.5,
@@ -1540,7 +1540,7 @@ fn composite_avatar(cr: &cairo::Context, width: f64, height: f64, scale: f64) {
         cr.source().set_filter(cairo::Filter::Good);
         cr.paint().ok();
     }
-    cr.restore();
+    let _ = cr.restore();
 }
 
 fn render_avatar_surface(size_px: i32, scale: f64) -> Option<cairo::ImageSurface> {
@@ -1605,7 +1605,7 @@ fn draw_busy_line(cr: &cairo::Context, width: f64, height: f64, phase: f64) {
     if end <= start {
         return;
     }
-    cr.save();
+    let _ = cr.save();
     clr_path(cr);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.set_line_width(2.0);
@@ -1613,7 +1613,7 @@ fn draw_busy_line(cr: &cairo::Context, width: f64, height: f64, phase: f64) {
     cr.move_to(start, height - 1.5);
     cr.line_to(end, height - 1.5);
     cr.stroke().ok();
-    cr.restore();
+    let _ = cr.restore();
 }
 
 // ── Theme ink ──────────────────────────────────────────────────────────────
@@ -1805,11 +1805,11 @@ fn line(cr: &cairo::Context, x0: f64, y0: f64, x1: f64, y1: f64, color: [f64; 4]
 
 fn ellipse_path(cr: &cairo::Context, center_x: f64, center_y: f64, radius_x: f64, radius_y: f64) {
     clr_path(cr);
-    cr.save();
+    let _ = cr.save();
     cr.translate(center_x, center_y);
     cr.scale(radius_x, radius_y);
     cr.arc(0.0, 0.0, 1.0, 0.0, TAU);
-    cr.restore();
+    let _ = cr.restore();
 }
 
 fn fill_ellipse(
@@ -2026,7 +2026,7 @@ mod tests {
                 let sample = render_sample_surface(mode, light, REVIEW_WIDTH, REVIEW_HEIGHT, scale)
                     .expect("render a grid sample");
 
-                cr.save();
+                let _ = cr.save();
                 clr_path(&cr);
                 rounded_rect(
                     &cr,
@@ -2046,7 +2046,7 @@ mod tests {
                     cr.source().set_filter(cairo::Filter::Good);
                     cr.paint().ok();
                 }
-                cr.restore();
+                let _ = cr.restore();
 
                 let caption =
                     base_layout(&pango_context, mode.caption(), 12.0, pango::Weight::Medium);

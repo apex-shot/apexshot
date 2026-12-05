@@ -5,6 +5,7 @@ use super::model::{
     even_crop_rect, AudioMode, VideoBackground, VideoEditState, VideoMetadata, DEFAULT_FRAME_RATE,
 };
 use super::redaction::export_graph::{redaction_cover_graph, redaction_filter};
+#[cfg(test)]
 use super::redaction::{RedactionLook, RedactionStyle};
 use anyhow::{anyhow, Context};
 use serde::Deserialize;

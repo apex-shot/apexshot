@@ -184,6 +184,7 @@ impl ScrollMotion {
 
     /// The measured transition into the frame nearest `time`. Diagnostics and
     /// validation use it to report what the estimator decided.
+    #[cfg(test)]
     pub(crate) fn step_at(&self, time: f64) -> Option<MotionStep> {
         let index = (time / self.frame_step).round().max(0.0) as usize;
         self.steps.get(index).copied()
@@ -389,6 +390,7 @@ impl ScrollMotion {
     /// Extend a rect along the scroll from `time` while the motion is confident
     /// and the rect is still partly visible, up to [`MAX_LEAD_SECONDS`]. Spans
     /// are contiguous and returned in time order.
+    #[cfg(test)]
     pub(crate) fn lead_spans(
         &self,
         rect: RedactionRect,
@@ -399,7 +401,7 @@ impl ScrollMotion {
         self.lead_spans_capped(rect, time, duration, forward, f64::INFINITY)
     }
 
-    /// [`Self::lead_spans`] that also stops as soon as the next propagated span
+    /// Lead spans that also stop as soon as the next propagated span
     /// would exceed `max_area` square normalized units, so an uncertain motion
     /// estimate cannot grow a mask into a large rectangle.
     ///

@@ -2215,7 +2215,7 @@ fn draw_redaction_brackets(
     let arm = (rect_w.min(rect_h) * 0.22).max(4.0);
     let right = x + rect_w;
     let bottom = y + rect_h;
-    cr.save();
+    let _ = cr.save();
     cr.translate(cx, cy);
     cr.scale(scale, scale);
     cr.translate(-cx, -cy);
@@ -2234,7 +2234,7 @@ fn draw_redaction_brackets(
     cr.line_to(x, bottom);
     cr.line_to(x, bottom - arm);
     let _ = cr.stroke();
-    cr.restore();
+    let _ = cr.restore();
 }
 
 /// The live box while a selected mask's corner is dragged: the accent wash and
