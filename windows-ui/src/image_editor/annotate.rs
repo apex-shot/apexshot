@@ -193,6 +193,17 @@ struct BaseKey {
 /// A pen-drag frame: base key, action count, re-edited action, raster.
 type CachedDragFrame = (BaseKey, usize, Option<usize>, ImageSurface);
 
+/// The panel cards a look changed, so the editor opens exactly those.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LookPanels {
+    pub transform: bool,
+    pub style: bool,
+    pub shadow: bool,
+}
+
+/// The panel's handler for the cards a look changed.
+type LookPanelListener = Rc<dyn Fn(LookPanels)>;
+
 pub struct EditorHost {
     pub editor: Shared,
     #[cfg(test)]
@@ -239,6 +250,8 @@ pub struct EditorHost {
     /// The catalog wallpaper the running background load will carry, so the
     /// document records which tile the fill came from.
     background_wallpaper: RefCell<Option<String>>,
+    /// Told which cards a look changed, so the panel can open them.
+    look_panel_listener: RefCell<Option<LookPanelListener>>,
     /// Cross-fades the canvas from the frame on screen now to whatever the
     /// next mutation paints; installed by the canvas.
     crossfade: RefCell<Option<Rc<dyn Fn()>>>,
@@ -303,6 +316,7 @@ impl EditorHost {
             background_loading: Cell::new(false),
             background_previous: RefCell::new(None),
             background_wallpaper: RefCell::new(None),
+            look_panel_listener: RefCell::new(None),
             crossfade: RefCell::new(None),
             background_cancel: RefCell::new(None),
             space_pan: Rc::new(Cell::new(false)),
@@ -817,6 +831,19 @@ impl EditorHost {
 
     pub(crate) fn background_loading(&self) -> bool {
         self.background_loading.get()
+    }
+
+    /// Register the panel's handler for the cards a look changed.
+    pub(crate) fn set_look_panel_listener(&self, listener: LookPanelListener) {
+        *self.look_panel_listener.borrow_mut() = Some(listener);
+    }
+
+    /// Say which cards a look changed. Nothing is registered outside the
+    /// editor window, so a headless host ignores it.
+    pub(crate) fn announce_look(&self, panels: LookPanels) {
+        if let Some(listener) = self.look_panel_listener.borrow().as_ref() {
+            listener(panels);
+        }
     }
 
     pub(crate) fn load_background(

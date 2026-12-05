@@ -83,15 +83,21 @@ fn studio_badge(header: &GtkBox) -> Label {
     badge
 }
 
-fn disclosure_row(title: &str, body: &GtkBox, scale: f64) -> GtkBox {
-    disclosure_row_with_badge(title, body, scale, false)
+fn disclosure_row(title: &str, body: &GtkBox, scale: f64, reveal: Option<&RevealAction>) -> GtkBox {
+    disclosure_row_with_badge(title, body, scale, false, reveal)
 }
 
 /// A tool group below the fill tabs: a clickable header row (title and
 /// chevron) over a revealer, collapsed by default. The fill tabs own the top
 /// of the panel; everything else opens on demand, so the sidebar never
 /// becomes one long scroll.
-fn disclosure_row_with_badge(title: &str, body: &GtkBox, scale: f64, studio: bool) -> GtkBox {
+fn disclosure_row_with_badge(
+    title: &str,
+    body: &GtkBox,
+    scale: f64,
+    studio: bool,
+    reveal: Option<&RevealAction>,
+) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     card.add_css_class("image-editor-section");
 
@@ -122,19 +128,26 @@ fn disclosure_row_with_badge(title: &str, body: &GtkBox, scale: f64, studio: boo
     revealer.set_reveal_child(false);
     card.append(&revealer);
 
+    let set_open: Rc<dyn Fn(bool)> = Rc::new({
+        let revealer = revealer.clone();
+        let chevron = chevron.clone();
+        move |open: bool| {
+            revealer.set_reveal_child(open);
+            chevron.set_icon_name(Some(if open {
+                "chevron-down-regular"
+            } else {
+                "chevron-right-regular"
+            }));
+        }
+    });
+    if let Some(reveal) = reveal {
+        *reveal.borrow_mut() = Some(set_open.clone());
+    }
     let click = GestureClick::new();
     click.connect_pressed({
         let revealer = revealer.clone();
-        let chevron = chevron.clone();
-        move |_, _, _, _| {
-            let revealed = revealer.reveals_child();
-            revealer.set_reveal_child(!revealed);
-            chevron.set_icon_name(Some(if revealed {
-                "chevron-right-regular"
-            } else {
-                "chevron-down-regular"
-            }));
-        }
+        let set_open = set_open.clone();
+        move |_, _, _, _| set_open(!revealer.reveals_child())
     });
     header.add_controller(click);
     card
@@ -502,6 +515,7 @@ fn unit_slider(
 pub(super) fn transform_disclosure(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
 
@@ -603,7 +617,7 @@ pub(super) fn transform_disclosure(
             }
         }));
     }
-    let card = disclosure_row_with_badge("Transform", &body, scale, true);
+    let card = disclosure_row_with_badge("Transform", &body, scale, true, reveal);
     let sync = {
         let card = card.clone();
         let host = host.cloned();
@@ -888,6 +902,7 @@ pub(super) fn widget_is_light(widget: &DrawingArea) -> bool {
 pub(super) fn shadow_disclosure(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     let syncing = Rc::new(Cell::new(false));
@@ -972,7 +987,7 @@ pub(super) fn shadow_disclosure(
     let no_background_hint = hint("Add a background and padding to see the shadow.");
     body.append(&no_background_hint);
 
-    let card = disclosure_row_with_badge("Shadow", &body, scale, true);
+    let card = disclosure_row_with_badge("Shadow", &body, scale, true, reveal);
     let sync = {
         let card = card.clone();
         let host = host.cloned();
@@ -1240,6 +1255,7 @@ pub(super) fn style_disclosure(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
     backdrop: Option<BackdropAction>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     let grid = Grid::new();
@@ -1308,7 +1324,7 @@ pub(super) fn style_disclosure(
         grid.attach(&cell, (index % 3) as i32, (index / 3) as i32, 1, 1);
     }
     body.append(&grid);
-    let card = disclosure_row_with_badge("Style", &body, scale, true);
+    let card = disclosure_row_with_badge("Style", &body, scale, true, reveal);
     let sync = {
         let card = card.clone();
         let host = host.cloned();
@@ -1501,6 +1517,7 @@ fn frame_disclosure(
     host: Option<&Rc<EditorHost>>,
     backdrop: Option<BackdropAction>,
     motion: Rc<Cell<bool>>,
+    reveal: Option<&RevealAction>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
 
@@ -1667,7 +1684,7 @@ fn frame_disclosure(
     revealer.set_child(Some(&expanded));
     body.append(&revealer);
 
-    let section = disclosure_row("Frame", &body, scale);
+    let section = disclosure_row("Frame", &body, scale, reveal);
     section.set_sensitive(host.is_some_and(|host| host.has_document()));
     let host = host.cloned();
     let generation = Cell::new(u64::MAX);
@@ -1831,6 +1848,10 @@ type BackdropAction = Rc<dyn Fn()>;
 /// The fill source the Background panel shows: the kind of fill and the
 /// catalog wallpaper it came from.
 type FillSource = (u8, Option<String>);
+
+/// Opens or closes one disclosure card, so a look can show the cards it
+/// changed and leave the rest closed.
+type RevealAction = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 
 /// Every tile and the None row share one selection.
 #[derive(Clone)]
@@ -2422,14 +2443,27 @@ pub(super) fn appearance_panel(
     body.append(&background);
     let (export_quality, export_sync) = export_quality(scale, host, window);
     body.append(&export_quality);
-    let (transform, transform_sync) = transform_disclosure(scale, host);
+    let transform_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let style_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let (transform, transform_sync) = transform_disclosure(scale, host, Some(&transform_reveal));
     body.append(&transform);
-    let (shadow, shadow_sync) = shadow_disclosure(scale, host);
+    let (shadow, shadow_sync) = shadow_disclosure(scale, host, Some(&shadow_reveal));
     body.append(&shadow);
-    let (style, style_sync) = style_disclosure(scale, host, Some(apply_first_wallpaper.clone()));
+    let (style, style_sync) = style_disclosure(
+        scale,
+        host,
+        Some(apply_first_wallpaper.clone()),
+        Some(&style_reveal),
+    );
     body.append(&style);
-    let (frame, frame_sync) =
-        frame_disclosure(scale, host, Some(apply_first_wallpaper), motion.clone());
+    let (frame, frame_sync) = frame_disclosure(
+        scale,
+        host,
+        Some(apply_first_wallpaper),
+        motion.clone(),
+        None,
+    );
     body.append(&frame);
     let sync = Rc::new(move || {
         sync();
@@ -2439,6 +2473,28 @@ pub(super) fn appearance_panel(
         transform_sync();
         export_sync();
     });
+    // A look opens the cards it changed and closes the ones it left alone, so
+    // the hand-off from the canvas to the panel is visible without hunting
+    // through collapsed rows. A chevron click still wins until the next look.
+    if let Some(host) = host {
+        let reveals = [
+            (transform_reveal, 0usize),
+            (style_reveal, 1),
+            (shadow_reveal, 2),
+        ];
+        host.set_look_panel_listener(Rc::new(move |panels| {
+            for (reveal, which) in &reveals {
+                let open = match which {
+                    0 => panels.transform,
+                    1 => panels.style,
+                    _ => panels.shadow,
+                };
+                if let Some(set_open) = reveal.borrow().as_ref() {
+                    set_open(open);
+                }
+            }
+        }));
+    }
     let set_motion: Rc<dyn Fn(bool)> = {
         let sync = sync.clone();
         Rc::new(move |now: bool| {
@@ -2684,6 +2740,62 @@ mod tests {
     }
 
     #[test]
+    fn a_look_opens_the_cards_it_changed() {
+        let Some(()) = crate::test_support::with_gtk(|| {
+            fn find_revealer(widget: &gtk4::Widget) -> Option<Revealer> {
+                if let Some(revealer) = widget.downcast_ref::<Revealer>() {
+                    return Some(revealer.clone());
+                }
+                let mut child = widget.first_child();
+                while let Some(current) = child {
+                    if let Some(found) = find_revealer(&current) {
+                        return Some(found);
+                    }
+                    child = current.next_sibling();
+                }
+                None
+            }
+            let host = EditorHost::new(Rc::new(|| {}), Rc::new(|_| {}), Rc::new(|| (0.0, 0.0)));
+            *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
+            let reveal: RevealAction = Rc::new(RefCell::new(None));
+            let (card, _sync) = shadow_disclosure(1.0, Some(&host), Some(&reveal));
+            let revealer = find_revealer(card.upcast_ref()).expect("the card reveals");
+            assert!(!revealer.reveals_child(), "cards start closed");
+
+            let set_open = reveal
+                .borrow()
+                .clone()
+                .expect("the card hands out its switch");
+            set_open(true);
+            assert!(revealer.reveals_child(), "the switch opens the card");
+            set_open(false);
+            assert!(!revealer.reveals_child(), "the switch closes it again");
+
+            let seen: Rc<RefCell<Option<crate::image_editor::annotate::LookPanels>>> =
+                Rc::new(RefCell::new(None));
+            let captured = seen.clone();
+            host.set_look_panel_listener(Rc::new(move |panels| {
+                *captured.borrow_mut() = Some(panels);
+            }));
+            host.announce_look(crate::image_editor::annotate::LookPanels {
+                transform: false,
+                style: false,
+                shadow: true,
+            });
+            assert_eq!(
+                *seen.borrow(),
+                Some(crate::image_editor::annotate::LookPanels {
+                    transform: false,
+                    style: false,
+                    shadow: true,
+                })
+            );
+        }) else {
+            return;
+        };
+    }
+
+    #[test]
     fn a_fill_applied_outside_the_panel_rings_the_tile_it_came_from() {
         let Some(()) = crate::test_support::with_gtk(|| {
             let none = Button::new();
@@ -2754,7 +2866,7 @@ mod tests {
                 Rc::new(|| (0.0, 0.0)),
             );
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
-            let (section, sync) = shadow_disclosure(1.0, Some(&host));
+            let (section, sync) = shadow_disclosure(1.0, Some(&host), None);
             *refresh.borrow_mut() = Some(sync.clone());
             sync();
             let mut buttons = Vec::new();
@@ -2796,7 +2908,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let host = EditorHost::new(Rc::new(|| {}), Rc::new(|_| {}), Rc::new(|| (0.0, 0.0)));
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
-            let (section, sync) = shadow_disclosure(1.0, Some(&host));
+            let (section, sync) = shadow_disclosure(1.0, Some(&host), None);
             sync();
             let mut sliders = Vec::new();
             let mut pads = Vec::new();
@@ -2853,7 +2965,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let host = EditorHost::new(Rc::new(|| {}), Rc::new(|_| {}), Rc::new(|| (0.0, 0.0)));
             *host.editor.borrow_mut() = Some(EditorState::new(RgbaImage::new(100, 80)));
-            let (section, sync) = style_disclosure(1.0, Some(&host), None);
+            let (section, sync) = style_disclosure(1.0, Some(&host), None, None);
             sync();
             let mut buttons = Vec::new();
             collect_class(
@@ -2914,7 +3026,7 @@ mod tests {
             let mut state = EditorState::new(RgbaImage::new(100, 80));
             state.static_image_transform.yaw = 12.0;
             *host.editor.borrow_mut() = Some(state);
-            let (section, sync) = transform_disclosure(1.0, Some(&host));
+            let (section, sync) = transform_disclosure(1.0, Some(&host), None);
             sync();
             let mut buttons = Vec::new();
             collect_class(
@@ -2951,7 +3063,7 @@ mod tests {
             document.background.padding = 40.0;
             *host.editor.borrow_mut() = Some(document);
             let (section, sync) =
-                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)));
+                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)), None);
             sync();
             let mut tiles = Vec::new();
             let mut entries = Vec::new();
@@ -3014,7 +3126,7 @@ mod tests {
                 Rgba([240, 0, 0, 255]),
             )));
             let (section, sync) =
-                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)));
+                frame_disclosure(1.0, Some(&host), None, Rc::new(Cell::new(false)), None);
             sync();
             let mut tiles = Vec::new();
             let mut entries = Vec::new();
@@ -3086,7 +3198,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let host = test_host();
             let motion = Rc::new(Cell::new(false));
-            let (section, sync) = frame_disclosure(1.0, Some(&host), None, motion.clone());
+            let (section, sync) = frame_disclosure(1.0, Some(&host), None, motion.clone(), None);
             sync();
             let mut labels = Vec::new();
             collect_labels(section.upcast_ref(), &mut labels);
@@ -3208,7 +3320,7 @@ mod tests {
                     });
                 })
             };
-            let (card, _sync) = style_disclosure(1.0, Some(&host), Some(backdrop));
+            let (card, _sync) = style_disclosure(1.0, Some(&host), Some(backdrop), None);
             let buttons = frame_tile_buttons(&card);
             assert_eq!(buttons.len(), FrameStyle::ALL.len());
             let press = |style: FrameStyle| {
@@ -3298,12 +3410,12 @@ mod tests {
                 found.len()
             };
             let body = GtkBox::new(Orientation::Vertical, 0);
-            let studio = disclosure_row_with_badge("Style", &body, 1.0, true);
+            let studio = disclosure_row_with_badge("Style", &body, 1.0, true, None);
             assert_eq!(count(studio.upcast_ref()), 1);
             let body = GtkBox::new(Orientation::Vertical, 0);
-            let free = disclosure_row("Frame", &body, 1.0);
+            let free = disclosure_row("Frame", &body, 1.0, None);
             assert_eq!(count(free.upcast_ref()), 0);
-            let (shadow, _) = shadow_disclosure(1.0, None);
+            let (shadow, _) = shadow_disclosure(1.0, None, None);
             assert_eq!(count(shadow.upcast_ref()), 1);
             let background = section_card("Background", 1.0);
             assert_eq!(count(background.upcast_ref()), 0);

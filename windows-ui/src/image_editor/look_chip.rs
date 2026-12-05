@@ -38,6 +38,7 @@ use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::capture::editor::state::background::{Appearance, Fill};
 use crate::capture::editor::types::FrameStyle;
 use crate::i18n::{t, tfmt};
+use crate::image_editor::annotate::LookPanels;
 use crate::recording::editor::model::{
     MotionSceneShadow, MotionSceneShadowPreset, DEFAULT_MOTION_END_PERSPECTIVE,
 };
@@ -911,6 +912,11 @@ fn start_look(
         })
         .is_some();
     if applied {
+        host.announce_look(LookPanels {
+            transform: look.transform != saved.transform,
+            style: look.frame_style != saved.background.frame_style,
+            shadow: look.shadow.clamped() != saved.shadow,
+        });
         *snapshot.borrow_mut() = Some(saved);
     }
 }
