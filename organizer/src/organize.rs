@@ -9,7 +9,10 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{Index, IndexEntry};
-use crate::naming::{suggest_name, unique_path, NameStyle};
+use crate::naming::{
+    sanitize_stem, styled_subject, suggest_name, unique_path, NameSource, NameStyle,
+    NameSuggestion, MAX_STEM_CHARS,
+};
 use crate::{CaptureContext, OcrPage};
 
 /// What the capture shell knows about one saved capture.
@@ -138,6 +141,38 @@ fn normalize_app(app: &str) -> String {
     app.strip_suffix(".exe").unwrap_or(&app).to_string()
 }
 
+/// The Studio activation status a settings capture states outright, laid out
+/// as its name, or None when the title is not that settings window or the
+/// status would be cut off.
+fn studio_status_stem(
+    suggestion: &NameSuggestion,
+    request: &OrganizeRequest,
+    ctx: &CaptureContext,
+    style: NameStyle,
+) -> Option<String> {
+    if suggestion.sensitivity.withholds_text()
+        || suggestion.source != NameSource::WindowTitle
+        || !ctx
+            .window_title
+            .as_deref()
+            .is_some_and(|title| title.trim().eq_ignore_ascii_case("ApexShot Settings"))
+    {
+        return None;
+    }
+    let topic = crate::ai::studio_activation_topic(&request.page)?;
+    let subject = format!("ApexShot Settings - {topic}");
+    let day = ctx.captured_at.format("%Y-%m-%d").to_string();
+    let styled = styled_subject(
+        &subject,
+        suggestion.app.as_deref(),
+        suggestion.source,
+        style,
+        &day,
+    );
+    let stem = sanitize_stem(&styled, MAX_STEM_CHARS);
+    stem.ends_with(topic).then_some(stem)
+}
+
 /// Name, rename, and index one capture.
 pub fn organize_capture(
     request: &OrganizeRequest,
@@ -180,7 +215,11 @@ pub fn ai_stem_for(
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     // A reply that only repeats a name we already have is not an AI name.
+    let enriched = studio_status_stem(&suggestion, request, &ctx, settings.style);
     if same_name(&stem, &suggestion.stem)
+        || enriched
+            .as_deref()
+            .is_some_and(|enriched| same_name(&stem, enriched))
         || same_name(&stem, without_copy_number(split_density(&current_stem).0))
     {
         return None;
@@ -252,12 +291,14 @@ pub fn organize_capture_with_stem(
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let plain_stem = split_density(&current_stem).0;
+    let studio_stem = studio_status_stem(&suggestion, request, &ctx, settings.style);
     let heuristic_stem = if suggestion.source == crate::naming::NameSource::Heading {
         crate::quality::readable_name(&suggestion.stem)
     } else {
         Some(suggestion.stem.clone())
     };
-    let chosen_stem = ai_stem.clone().or(heuristic_stem);
+    let rule_stem = studio_stem.clone().or(heuristic_stem);
+    let chosen_stem = ai_stem.clone().or(rule_stem);
     let original_name = previous
         .as_ref()
         .map(|entry| entry.original_name.clone())
@@ -319,7 +360,7 @@ pub fn organize_capture_with_stem(
         text,
         auto_named: renamed,
         heuristic_name: if ai_named {
-            Some(suggestion.stem.clone())
+            studio_stem.or_else(|| Some(suggestion.stem.clone()))
         } else {
             None
         },
@@ -831,6 +872,97 @@ mod tests {
 
         assert!(!outcome.ai_named);
         assert_eq!(outcome.path, path);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_positive_model_reply_keeps_a_studio_negative_status() {
+        let dir = temp_dir("studio-negative");
+        let path = dir.join("Screenshot 2026-11-27 at 14.03.09.png");
+        fs::write(&path, b"png").unwrap();
+        let settings = OrganizeSettings {
+            auto_name: true,
+            ..OrganizeSettings::default()
+        };
+        let namer = FixedNamer(Some("Activated on this device".into()));
+        let mut req = request(path, Some("  apexshot settings  "));
+        req.page = page(&["N\u{2019}ot activated on this device"]);
+        req.allow_ai = true;
+
+        let outcome = organize_capture_with_ai(
+            &req,
+            &settings,
+            &dir.join("index.json"),
+            captured_at(),
+            Some(&namer),
+        );
+
+        assert!(!outcome.ai_named);
+        assert_eq!(
+            outcome.path.file_name().unwrap().to_string_lossy(),
+            "ApexShot Settings - Studio not activated.png"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_studio_positive_status_survives_a_matching_reply() {
+        let dir = temp_dir("studio-positive");
+        let path = dir.join("Screenshot 2026-11-27 at 14.03.09.png");
+        fs::write(&path, b"png").unwrap();
+        let settings = OrganizeSettings {
+            auto_name: true,
+            ..OrganizeSettings::default()
+        };
+        let namer = FixedNamer(Some("Activated on this device".into()));
+        let mut req = request(path, Some("ApexShot Settings"));
+        req.page = page(&["Activated on this device"]);
+        req.allow_ai = true;
+
+        let outcome = organize_capture_with_ai(
+            &req,
+            &settings,
+            &dir.join("index.json"),
+            captured_at(),
+            Some(&namer),
+        );
+
+        assert!(outcome.ai_named);
+        assert_eq!(
+            outcome.path.file_name().unwrap().to_string_lossy(),
+            "ApexShot Settings - Activated on this device.png"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_studio_status_needs_its_settings_title() {
+        let dir = temp_dir("studio-title");
+        let path = dir.join("Screenshot 2026-11-27 at 14.03.09.png");
+        fs::write(&path, b"png").unwrap();
+        let settings = OrganizeSettings {
+            auto_name: true,
+            ..OrganizeSettings::default()
+        };
+        let mut req = request(path, Some("Quarterly report - Word"));
+        req.page = page(&["Not activated on this device"]);
+
+        let outcome = organize_capture_with_ai(
+            &req,
+            &settings,
+            &dir.join("index.json"),
+            captured_at(),
+            None,
+        );
+
+        assert!(!outcome.ai_named);
+        assert_eq!(
+            outcome.path.file_name().unwrap().to_string_lossy(),
+            "Quarterly report.png"
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }

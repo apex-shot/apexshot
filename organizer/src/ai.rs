@@ -95,18 +95,54 @@ fn title_subject(window_title: Option<&str>) -> String {
     }
 }
 
-/// The page's scrubbed lines in reading order, with the OCR noise dropped and
-/// the result capped for the prompt.
-fn screen_text(page: &OcrPage) -> String {
+/// The page's scrubbed lines in reading order, with a split negation repaired
+/// and nothing else changed.
+fn screen_lines(page: &OcrPage) -> Vec<String> {
     let mut lines: Vec<&crate::TextLine> = page.lines.iter().collect();
     lines.sort_by_key(|line| (line.y, line.x));
+    lines
+        .iter()
+        .map(|line| join_split_negation(&scrub(line.text.trim())))
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// The page's scrubbed lines with the OCR noise dropped and the result capped
+/// for the prompt.
+fn screen_text(lines: &[String]) -> String {
     let text = lines
         .iter()
-        .map(|line| scrub(line.text.trim()))
-        .filter(|line| !line.is_empty() && reads_as_text(line))
+        .filter(|line| reads_as_text(line.as_str()))
+        .map(|line| line.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     cap_text(&text)
+}
+
+/// Repair the OCR split "N ot activated" into "Not activated" on one line.
+fn join_split_negation(line: &str) -> String {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let split = |window: &[&str]| {
+        matches!(window[0], "N" | "n")
+            && window[1].eq_ignore_ascii_case("ot")
+            && word_form(window[2]) == "activated"
+    };
+    if !tokens.windows(3).any(|window| split(window)) {
+        return line.to_string();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut index = 0;
+    while index < tokens.len() {
+        if index + 2 < tokens.len() && split(&tokens[index..index + 3]) {
+            let initial = if tokens[index] == "N" { 'N' } else { 'n' };
+            out.push(format!("{initial}ot"));
+            index += 2;
+        } else {
+            out.push(tokens[index].to_string());
+            index += 1;
+        }
+    }
+    out.join(" ")
 }
 
 /// True when a line looks like text rather than OCR noise: at least two good
@@ -173,6 +209,7 @@ pub fn clean_reply(raw: &str) -> Option<String> {
     if !find_secrets(text).is_empty() || contains_explicit(text) {
         return None;
     }
+    let text = join_split_negation(text);
     // OCR reads badges and icons as stray letters ("nader dabit O post"); a
     // lone letter is noise unless it is a real one-letter word.
     let words: Vec<&str> = text
@@ -206,6 +243,7 @@ pub fn topic_from_reply(
     screen_text: &str,
 ) -> Option<String> {
     let reply = clean_reply(raw)?;
+    let reply_states = state_signature(&word_states(&reply));
 
     // A topic has to come from the scene: most of its content words appear in
     // the screen text, or in the title the model was told to extend.
@@ -230,9 +268,12 @@ pub fn topic_from_reply(
         .collect();
     let mut words: Vec<&str> = reply
         .split_whitespace()
-        .filter(|word| !skip.contains(&word_form(word)))
+        .filter(|word| is_negation_word(word) || !skip.contains(&word_form(word)))
         .collect();
-    while words.first().is_some_and(|word| is_stopword(word)) {
+    while words
+        .first()
+        .is_some_and(|word| is_stopword(word) && !is_negation_word(word))
+    {
         words.remove(0);
     }
     while words.last().is_some_and(|word| is_stopword(word)) {
@@ -242,7 +283,11 @@ pub fn topic_from_reply(
         return None;
     }
     words.truncate(6);
-    Some(words.join(" "))
+    let topic = words.join(" ");
+    if state_signature(&word_states(&topic)) != reply_states {
+        return None;
+    }
+    Some(topic)
 }
 
 /// True when a content word starts somewhere in the lowercased source, by its
@@ -273,6 +318,165 @@ fn word_form(word: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// True for an exact "not" or "no", the words that carry a negation.
+fn is_negation_word(word: &str) -> bool {
+    matches!(word_form(word).as_str(), "not" | "no")
+}
+
+/// How the surrounding words state a token: negated, unresolved, or plain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Polarity {
+    Positive,
+    Negative,
+    Unknown,
+}
+
+/// Words that negate the "activated" right after them.
+const ACTIVATION_NEGATORS: &[&str] = &[
+    "isnt", "wasnt", "arent", "werent", "dont", "doesnt", "didnt", "hasnt", "havent", "hadnt",
+    "wont", "cant", "couldnt", "shouldnt", "wouldnt", "cannot",
+];
+
+/// Words that leave the "activated" right after them unresolved.
+const ACTIVATION_UNKNOWNS: &[&str] = &["n", "ot", "nt", "no", "maybe"];
+
+/// Words that only follow a negator as grammar, not as a negated subject.
+const NEGATION_FILLERS: &[&str] = &["not", "no", "yet", "currently", "only"];
+
+/// The clauses a line holds: a newline or a sentence separator ends context.
+fn clauses(text: &str) -> impl Iterator<Item = &str> {
+    text.split(" - ")
+        .flat_map(|part| part.split(['\n', '.', '!', '?', ';']))
+}
+
+/// Every token with the state its immediate context gives it.
+fn word_states(text: &str) -> Vec<(String, Polarity)> {
+    let mut states = Vec::new();
+    for clause in clauses(text) {
+        let tokens: Vec<String> = clause
+            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '\u{2019}'))
+            .map(word_form)
+            .filter(|token| !token.is_empty())
+            .collect();
+        for (index, token) in tokens.iter().enumerate() {
+            let previous = index
+                .checked_sub(1)
+                .map(|previous| tokens[previous].as_str());
+            let before = index
+                .checked_sub(2)
+                .map(|previous| tokens[previous].as_str());
+            let polarity = if token.as_str() == "activated" {
+                activation_polarity(previous, before)
+            } else if previous.is_some_and(|word| matches!(word, "not" | "no"))
+                && !NEGATION_FILLERS.contains(&token.as_str())
+            {
+                Polarity::Negative
+            } else {
+                Polarity::Positive
+            };
+            states.push((token.clone(), polarity));
+        }
+    }
+    states
+}
+
+fn activation_polarity(previous: Option<&str>, before: Option<&str>) -> Polarity {
+    match previous {
+        Some("not") => Polarity::Negative,
+        Some(word) if ACTIVATION_NEGATORS.contains(&word) => Polarity::Negative,
+        Some(word)
+            if matches!(word, "yet" | "currently") && before.is_some_and(|word| word == "not") =>
+        {
+            Polarity::Negative
+        }
+        Some(word) if ACTIVATION_UNKNOWNS.contains(&word) => Polarity::Unknown,
+        _ => Polarity::Positive,
+    }
+}
+
+/// The state-bearing tokens: every "activated" and every negative or unknown
+/// token, in order.
+fn state_signature(states: &[(String, Polarity)]) -> Vec<(String, Polarity)> {
+    states
+        .iter()
+        .filter(|state| state.0.as_str() == "activated" || state.1 != Polarity::Positive)
+        .cloned()
+        .collect()
+}
+
+/// The ordered states in `states` for token names the topic tracks.
+fn tracked_states(
+    states: &[(String, Polarity)],
+    tracked: &[(String, Polarity)],
+) -> Vec<(String, Polarity)> {
+    states
+        .iter()
+        .filter(|state| {
+            tracked
+                .iter()
+                .any(|entry| entry.0.as_str() == state.0.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
+/// True when every state-bearing topic token has a matching definite state at
+/// least once on the screen.
+fn states_supported(topic: &str, evidence: &str) -> bool {
+    let observed = word_states(evidence);
+    for (token, polarity) in word_states(topic) {
+        let tracked = token.as_str() == "activated"
+            || polarity != Polarity::Positive
+            || observed
+                .iter()
+                .any(|state| state.0.as_str() == token.as_str() && state.1 != Polarity::Positive);
+        if !tracked {
+            continue;
+        }
+        if polarity == Polarity::Unknown {
+            return false;
+        }
+        let matches: Vec<Polarity> = observed
+            .iter()
+            .filter(|state| state.0.as_str() == token.as_str())
+            .map(|state| state.1)
+            .collect();
+        if matches.is_empty() || matches.iter().any(|state| *state != polarity) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The one activation status a settings capture states outright, or None when
+/// no single line is exactly that sentence or the screen is not definite.
+pub(crate) fn studio_activation_topic(page: &OcrPage) -> Option<&'static str> {
+    let lines = screen_lines(page);
+    let topic = lines.iter().find_map(|line| {
+        let words: Vec<String> = line
+            .split_whitespace()
+            .map(word_form)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["not", "activated", "on", "this", "device"] => Some("Studio not activated"),
+            ["activated", "on", "this", "device"] => Some("Studio activated"),
+            _ => None,
+        }
+    })?;
+    let evidence = lines.join("\n");
+    states_supported(topic, &evidence).then_some(topic)
+}
+
+/// True when the rendered name keeps every state-bearing topic word.
+fn states_preserved(tracked: &[(String, Polarity)], styled: &str, stem: &str) -> bool {
+    if tracked.is_empty() {
+        return true;
+    }
+    tracked_states(&word_states(styled), tracked) == tracked_states(&word_states(stem), tracked)
 }
 
 /// `word` without a trailing "@2x"-style marker.
@@ -350,14 +554,19 @@ pub fn ai_name(
         return None;
     }
     let title = title_subject(window_title);
-    let text = screen_text(page);
+    let lines = screen_lines(page);
+    let text = screen_text(&lines);
     let user = build_user_prompt(suggestion, window_title, &text);
     let reply = namer.complete(SYSTEM_PROMPT, EXAMPLES, &user)?;
     let topic = topic_from_reply(&reply, &title, suggestion.app.as_deref(), &text)?;
+    let topic_states = state_signature(&word_states(&topic));
     // Only the model's words are untrusted, so only the topic goes through the
     // readability pass; the window title leads the name as it was read.
     let topic = crate::quality::readable_name(&topic)?;
     let topic = trim_trailing_stopwords(&topic);
+    if state_signature(&word_states(&topic)) != topic_states {
+        return None;
+    }
     // The name keeps whatever the rule-based pass settled on.
     let base = match suggestion.source {
         NameSource::WindowTitle => crate::naming::name_base(&title, suggestion.app.as_deref()),
@@ -376,6 +585,10 @@ pub fn ai_name(
         day,
     );
     let stem = sanitize_stem(&styled, MAX_STEM_CHARS);
+    let evidence = lines.join("\n");
+    if !states_supported(&topic, &evidence) || !states_preserved(&topic_states, &styled, &stem) {
+        return None;
+    }
     // A cut long enough to leave the topic with one word is not worth a
     // rename: the title alone is a better name than a broken one.
     let lowered = stem.to_lowercase();
@@ -470,10 +683,21 @@ mod tests {
         }
     }
 
+    fn named(reply: &str, page: &OcrPage) -> Option<String> {
+        ai_name(
+            &Fixed(Some(reply.to_string())),
+            &suggestion(),
+            Some("Home / X"),
+            page,
+            NameStyle::Clean,
+            "2026-12-04",
+        )
+    }
+
     #[test]
     fn builds_a_prompt_from_the_suggestion_and_page() {
         let page = page(&[("Second line", 0, 80), ("First line", 0, 20)]);
-        let text = screen_text(&page);
+        let text = screen_text(&screen_lines(&page));
         let prompt = build_user_prompt(&suggestion(), Some("Home / X"), &text);
         assert!(prompt.contains("App: Chrome"));
         assert!(!prompt.contains("Site:"));
@@ -504,7 +728,7 @@ mod tests {
 
     #[test]
     fn an_empty_page_says_none() {
-        let text = screen_text(&OcrPage::default());
+        let text = screen_text(&screen_lines(&OcrPage::default()));
         let prompt = build_user_prompt(&suggestion(), None, &text);
         assert!(prompt.ends_with("Screen text:\n(none)"));
         assert!(prompt.contains("Window title: (unknown)"));
@@ -514,14 +738,14 @@ mod tests {
     fn caps_the_page_text() {
         let long = vec!["text"; 400].join(" ");
         let page = page(&[(long.as_str(), 0, 0)]);
-        let text = screen_text(&page);
+        let text = screen_text(&screen_lines(&page));
         assert_eq!(text.chars().count(), MAX_PROMPT_TEXT_CHARS);
     }
 
     #[test]
     fn noisy_lines_are_dropped_and_clean_ones_kept() {
         let page = page(&[("cc eo rT", 0, 0), ("Settings changed saved", 0, 20)]);
-        assert_eq!(screen_text(&page), "Settings changed saved");
+        assert_eq!(screen_text(&screen_lines(&page)), "Settings changed saved");
     }
 
     #[test]
@@ -707,6 +931,289 @@ mod tests {
             "ApexShot Settings - names setting screenshots"
         );
         assert_eq!(trim_trailing_stopwords("Login required"), "Login required");
+    }
+
+    #[test]
+    fn a_split_negation_is_joined_within_its_line() {
+        for (line, expected) in [
+            (
+                "N ot activated on this device",
+                "Not activated on this device",
+            ),
+            (
+                "n ot activated on this device",
+                "not activated on this device",
+            ),
+            (
+                "N ot activated, on this device.",
+                "Not activated, on this device.",
+            ),
+            (
+                "Not activated on this device",
+                "Not activated on this device",
+            ),
+            ("N ot active on this device", "N ot active on this device"),
+            ("n ot", "n ot"),
+        ] {
+            assert_eq!(join_split_negation(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn activation_claims_must_match_the_screen() {
+        let cases = [
+            (
+                "Not activated on this device",
+                "Not activated on this device",
+                Some("X - Not activated on this device"),
+            ),
+            (
+                "N ot activated on this device",
+                "Not activated on this device",
+                Some("X - Not activated on this device"),
+            ),
+            (
+                "Not activated on this device",
+                "N ot activated on this device",
+                Some("X - Not activated on this device"),
+            ),
+            (
+                "Not activated on this device",
+                "Activated on this device",
+                None,
+            ),
+            (
+                "N ot activated on this device",
+                "Activated on this device",
+                None,
+            ),
+            (
+                "N ot activated on this device",
+                "Activated/on this device",
+                None,
+            ),
+            (
+                "Activated on this device",
+                "Not activated on this device",
+                None,
+            ),
+            (
+                "Activated on this device",
+                "Activated on this device",
+                Some("X - Activated on this device"),
+            ),
+        ];
+        for (screen, reply, expected) in cases {
+            let page = page(&[(screen, 0, 0)]);
+            assert_eq!(
+                named(reply, &page).as_deref(),
+                expected,
+                "{screen} / {reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn unresolved_or_mixed_activation_cannot_license_a_state() {
+        let unresolved = page(&[("ot activated on this device", 0, 0)]);
+        let mixed = page(&[
+            ("Activated on this device", 0, 0),
+            ("Not activated on this device", 0, 20),
+        ]);
+        for screen in [&unresolved, &mixed] {
+            assert_eq!(named("Activated on this device", screen), None);
+            assert_eq!(named("Not activated on this device", screen), None);
+        }
+        let loose = page(&[("Activation settings page", 0, 0)]);
+        assert_eq!(named("Activated settings page", &loose), None);
+    }
+
+    #[test]
+    fn an_unrelated_grounded_topic_ignores_a_negative_state() {
+        let page = page(&[
+            ("Not activated on this device", 0, 0),
+            ("Notifications settings page", 0, 20),
+        ]);
+        assert_eq!(
+            named("Notifications settings page", &page).as_deref(),
+            Some("X - Notifications settings page")
+        );
+    }
+
+    #[test]
+    fn a_negative_line_past_the_prompt_cap_still_blocks_a_positive_claim() {
+        let filler = "Activation settings saved for the account ".repeat(12);
+        let page = page(&[
+            ("Activated settings saved", 0, 0),
+            (filler.as_str(), 0, 10),
+            ("Not activated on this device", 0, 20),
+        ]);
+        assert_eq!(named("Activated settings saved", &page), None);
+    }
+
+    #[test]
+    fn a_noisy_negative_line_still_blocks_a_positive_claim() {
+        let page = page(&[
+            ("N ot activated c c", 0, 0),
+            ("Activated settings saved", 0, 20),
+        ]);
+        assert_eq!(named("Activated settings saved", &page), None);
+    }
+
+    #[test]
+    fn a_cap_that_clips_the_state_is_refused() {
+        let mut long_app = suggestion();
+        long_app.app = Some("ApexShot Capture Editor Suite".to_string());
+        let page = page(&[
+            ("Not activated on this device", 0, 0),
+            ("Device settings page", 0, 20),
+        ]);
+        let namer = Fixed(Some("device settings not activated".into()));
+        assert_eq!(
+            ai_name(
+                &namer,
+                &long_app,
+                Some("Home / X"),
+                &page,
+                NameStyle::ByApp,
+                "2026-12-04",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn immediate_negation_in_the_screen_is_preserved() {
+        let cases = [
+            (
+                "No masks detected in the scan",
+                "No masks detected in the scan",
+                Some("X - No masks detected in the scan"),
+            ),
+            (
+                "No masks detected in the scan",
+                "Masks detected in the scan",
+                None,
+            ),
+            (
+                "Face scan failed no masks yet",
+                "Face scan failed no masks yet",
+                Some("X - Face scan failed no masks yet"),
+            ),
+        ];
+        for (screen, reply, expected) in cases {
+            let page = page(&[(screen, 0, 0)]);
+            assert_eq!(
+                named(reply, &page).as_deref(),
+                expected,
+                "{screen} / {reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_leading_not_is_kept_and_a_lost_state_is_refused() {
+        assert_eq!(
+            topic_from_reply(
+                "Not activated on this device",
+                "ApexShot Settings",
+                None,
+                "Not activated on this device"
+            )
+            .as_deref(),
+            Some("Not activated on this device")
+        );
+        assert_eq!(
+            topic_from_reply(
+                "Not activated prompt dialog",
+                "Not activated settings",
+                None,
+                "Not activated prompt dialog"
+            ),
+            None
+        );
+        assert_eq!(
+            topic_from_reply(
+                "Not prompt activated dialog",
+                "Prompt",
+                None,
+                "Not prompt activated dialog"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_dedup_that_drops_the_state_word_is_refused() {
+        let mut record = suggestion();
+        record.stem = "Not activated settings".to_string();
+        let page = page(&[("Not activated prompt dialog", 0, 0)]);
+        let namer = Fixed(Some("Not activated prompt dialog".into()));
+        assert_eq!(
+            ai_name(
+                &namer,
+                &record,
+                Some("Not activated settings - Chrome"),
+                &page,
+                NameStyle::Clean,
+                "2026-12-04",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_positive_title_over_unrelated_text_is_kept() {
+        let page = page(&[("Search results found", 0, 0)]);
+        assert_eq!(
+            named("Search results found", &page).as_deref(),
+            Some("X - Search results found")
+        );
+    }
+
+    #[test]
+    fn studio_status_comes_from_one_exact_line() {
+        let status = |lines: &[&str]| {
+            let page = page(
+                &lines
+                    .iter()
+                    .enumerate()
+                    .map(|(index, line)| (*line, 0, index as i32 * 20))
+                    .collect::<Vec<_>>(),
+            );
+            studio_activation_topic(&page)
+        };
+        assert_eq!(
+            status(&["Not activated on this device"]),
+            Some("Studio not activated")
+        );
+        assert_eq!(
+            status(&["N ot activated on this device"]),
+            Some("Studio not activated")
+        );
+        assert_eq!(
+            status(&["N'ot activated on this device"]),
+            Some("Studio not activated")
+        );
+        assert_eq!(
+            status(&["N\u{2019}ot activated on this device"]),
+            Some("Studio not activated")
+        );
+        assert_eq!(
+            status(&["Activated on this device"]),
+            Some("Studio activated")
+        );
+        assert_eq!(
+            status(&["Activated on this device", "Not activated on this device"]),
+            None
+        );
+        assert_eq!(
+            status(&["Not activated on this device", "Activated on this device"]),
+            None
+        );
+        assert_eq!(status(&["ot activated on this device"]), None);
+        assert_eq!(status(&["License not activated on this device yet"]), None);
+        assert_eq!(status(&["Not activated", "on this device"]), None);
     }
 }
 
