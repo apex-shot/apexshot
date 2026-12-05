@@ -307,6 +307,7 @@ enum Kind {
     InvalidLicense,
     UpdatesEnded,
     DeviceMismatch,
+    RenewalRequired,
     ConfigurationUnavailable,
     StorageUnavailable,
 }
@@ -319,6 +320,7 @@ fn kind_for(error: &StudioEntitlementError) -> Kind {
         StudioEntitlementError::DeviceMismatch | StudioEntitlementError::UnboundLicenceRetired => {
             Kind::DeviceMismatch
         }
+        StudioEntitlementError::RenewalRequired => Kind::RenewalRequired,
         StudioEntitlementError::ConfigurationUnavailable => Kind::ConfigurationUnavailable,
         StudioEntitlementError::Storage(_) => Kind::StorageUnavailable,
     }
@@ -330,6 +332,7 @@ enum PrimaryAction {
     GetStudioReadyBuild,
     RecoverLicense,
     ManageLicense,
+    RenewLicense,
     KeepEditing,
 }
 
@@ -340,6 +343,7 @@ impl PrimaryAction {
             Self::GetStudioReadyBuild => t("Check Studio availability"),
             Self::RecoverLicense => t("Recover license"),
             Self::ManageLicense => t("Manage license"),
+            Self::RenewLicense => t("Renew license"),
             Self::KeepEditing => t("Keep editing"),
         }
     }
@@ -349,7 +353,8 @@ impl PrimaryAction {
             Self::Upgrade
             | Self::GetStudioReadyBuild
             | Self::RecoverLicense
-            | Self::ManageLicense => Some(studio_page_url()),
+            | Self::ManageLicense
+            | Self::RenewLicense => Some(studio_page_url()),
             Self::KeepEditing => None,
         }
     }
@@ -361,6 +366,7 @@ fn primary_action(error: &StudioEntitlementError) -> PrimaryAction {
         Kind::InvalidLicense => PrimaryAction::RecoverLicense,
         Kind::DeviceMismatch => PrimaryAction::RecoverLicense,
         Kind::UpdatesEnded => PrimaryAction::ManageLicense,
+        Kind::RenewalRequired => PrimaryAction::RenewLicense,
         Kind::ConfigurationUnavailable => PrimaryAction::GetStudioReadyBuild,
         Kind::StorageUnavailable => PrimaryAction::KeepEditing,
     }
@@ -392,6 +398,10 @@ fn card_copy(error: &StudioEntitlementError) -> (String, String) {
         (Kind::UpdatesEnded, _) => (
             t("This version is newer than your license"),
             t("Your license includes updates through an earlier release. Versions it covers keep working offline."),
+        ),
+        (Kind::RenewalRequired, _) => (
+            t("Studio access needs renewing"),
+            t("Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."),
         ),
         (Kind::ConfigurationUnavailable, _) => (
             t("Studio isn't available"),
@@ -728,7 +738,10 @@ fn build_card(
             actions.append(&primary);
             license_row.entry.clone().upcast()
         }
-        Kind::Purchase | Kind::UpdatesEnded | Kind::ConfigurationUnavailable => {
+        Kind::Purchase
+        | Kind::UpdatesEnded
+        | Kind::RenewalRequired
+        | Kind::ConfigurationUnavailable => {
             actions.append(&keep);
             if let Some(button) = &escape_button {
                 actions.append(button);
@@ -1327,6 +1340,20 @@ mod tests {
         assert!(subtitle.contains("Paste a valid license"));
         assert!(!subtitle.contains("purchase"));
         assert!(!action.label().contains("Upgrade"));
+    }
+
+    #[test]
+    fn renewal_required_explains_how_to_renew_without_buying_again() {
+        let error = StudioEntitlementError::RenewalRequired;
+        let (title, subtitle) = card_copy(&error);
+        let action = primary_action(&error);
+
+        assert_eq!(action, PrimaryAction::RenewLicense);
+        assert!(action.label().contains("Renew"));
+        assert!(!action.label().contains("Upgrade"));
+        assert!(!title.contains("Upgrade"));
+        assert!(subtitle.contains("internet"));
+        assert!(subtitle.contains("don't need to buy Studio again"));
     }
 
     #[test]

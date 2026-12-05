@@ -5969,3 +5969,23 @@ msgstr "احتفظ"
 
 msgid "Remove the Studio look"
 msgstr "إزالة مظهر Studio"
+
+msgid ""
+"Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."
+msgstr ""
+"وصّل هذا الجهاز بالإنترنت وجدّد الترخيص من إعدادات Studio. لا تحتاج إلى شراء Studio مرة أخرى."
+
+msgid "Connect to the internet to renew Studio."
+msgstr "اتصل بالإنترنت لتجديد Studio."
+
+msgid "Renew Studio"
+msgstr "تجديد Studio"
+
+msgid "Renew license"
+msgstr "تجديد الترخيص"
+
+msgid "Renewal needed"
+msgstr "يلزم التجديد"
+
+msgid "Studio access needs renewing"
+msgstr "يلزم تجديد الوصول إلى Studio"

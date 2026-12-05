@@ -1,12 +1,12 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
-#[cfg(not(target_os = "windows"))]
 use std::fs::File;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::capture::editor::image_transform::StaticImageTransform;
@@ -21,6 +21,18 @@ const MAX_TOKEN_BYTES: usize = 16 * 1024;
 /// only device-bound schema 2 licences from then on, so a later schema 1
 /// token is refused.
 const UNBOUND_SCHEMA_ISSUED_BEFORE: i64 = 1_795_392_000;
+/// A schema 3 lease may not run longer than 31 days, so a malformed or
+/// mistakenly long lease cannot silently outlive its renewal window.
+const MAX_LEASE_SECONDS: i64 = 31 * 24 * 60 * 60;
+/// The one official endpoint that may receive a stored entitlement for
+/// renewal. It is deliberately not configurable.
+const RENEWAL_URL: &str = "https://api.apexshot.org/v1/studio/renew";
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// A schema 3 lease renews once it has seven days or less left.
+const RENEWAL_WINDOW_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// Automatic and manual attempts share this minimum spacing across processes.
+const RENEWAL_RETRY_SECONDS: i64 = 60 * 60;
+const RENEWAL_STATE_FILE: &str = "renewal-attempt.json";
 #[cfg(not(target_os = "windows"))]
 const IDENTITY_EPSILON: f64 = 1e-7;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -28,6 +40,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 std::thread_local! {
     static TEST_ENTITLEMENT_PATH_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static TEST_DEFAULT_ENTITLEMENT_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static TEST_NOW_OVERRIDE: std::cell::RefCell<Option<i64>> = const { std::cell::RefCell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -64,9 +77,12 @@ pub enum StudioStatus {
     ConfigurationUnavailable,
     NotActivated,
     InvalidEntitlement,
-    /// A schema 2 licence issued to a different machine, or a schema 1 licence
-    /// issued after device binding became mandatory.
+    /// A device-bound licence issued to a different machine, or a schema 1
+    /// licence issued after device binding became mandatory.
     DeviceMismatch,
+    /// A schema 3 licence whose signed lease has run out. Renewing does not
+    /// require another purchase.
+    RenewalRequired,
     Active {
         updates_until: i64,
     },
@@ -90,6 +106,7 @@ impl StudioStatus {
             Self::NotActivated => "Studio isn't activated. Free capture, editing, recording, and clean exports continue to work offline.".into(),
             Self::InvalidEntitlement => "The saved Studio entitlement couldn't be verified. Import a valid entitlement to activate this build.".into(),
             Self::DeviceMismatch => "This licence is bound to another device. Open the Studio settings on this machine, copy its Device ID, and claim the licence for it at apexshot.org/studio.".into(),
+            Self::RenewalRequired => "Studio needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again.".into(),
             Self::Active { updates_until } => format!(
                 "Studio is active for this build. Included updates run through {}.",
                 format_timestamp(updates_until)
@@ -112,6 +129,8 @@ pub enum StudioEntitlementError {
     InvalidEntitlement,
     #[error("This Studio licence is bound to a different device")]
     DeviceMismatch,
+    #[error("This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again.")]
+    RenewalRequired,
     #[error("This licence needs to be claimed for this device. Copy the Device ID from Studio settings and claim the licence at apexshot.org/studio.")]
     UnboundLicenceRetired,
     #[error("This build is outside the entitlement's included update period")]
@@ -134,6 +153,12 @@ struct EntitlementEnvelope {
     signature: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewalResponse {
+    entitlement: serde_json::Value,
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct EntitlementPayload {
@@ -142,14 +167,23 @@ struct EntitlementPayload {
     product: String,
     issued_at: i64,
     updates_until: i64,
-    // Schema 2 only. Optional so schema 1 tokens still deserialize; `deny_unknown_fields`
-    // would otherwise reject every licence issued before device binding existed.
+    // Schema 2 and 3 only. Optional so schema 1 tokens still deserialize;
+    // `deny_unknown_fields` would otherwise reject every licence issued
+    // before device binding existed.
     #[serde(default)]
     install_id: Option<String>,
     #[serde(default)]
     licensee: Option<String>,
     #[serde(default)]
     devices_max: Option<u8>,
+    // Schema 3 only. Optional so schema 1 and schema 2 tokens still
+    // deserialize under `deny_unknown_fields`.
+    #[serde(default)]
+    activation_id: Option<String>,
+    #[serde(default)]
+    lease_issued_at: Option<i64>,
+    #[serde(default)]
+    lease_expires_at: Option<i64>,
 }
 
 pub fn current_status() -> StudioStatus {
@@ -174,6 +208,7 @@ pub fn current_status() -> StudioStatus {
         Ok(None) => StudioStatus::NotActivated,
         Err(StudioEntitlementError::DeviceMismatch)
         | Err(StudioEntitlementError::UnboundLicenceRetired) => StudioStatus::DeviceMismatch,
+        Err(StudioEntitlementError::RenewalRequired) => StudioStatus::RenewalRequired,
         Err(_) => StudioStatus::InvalidEntitlement,
     }
 }
@@ -207,6 +242,247 @@ pub fn activate_token(token: &str) -> Result<(), StudioEntitlementError> {
 pub fn activate_from_url(url: &str) -> Result<(), StudioEntitlementError> {
     let token = decode_activation_url(url)?;
     activate_token(&token)
+}
+
+/// Renews the saved device-bound lease through the one official service.
+///
+/// The network request runs without the entitlement lock. The lock is taken
+/// afterwards only long enough to confirm the stored token has not changed
+/// while the request was in flight and then write the renewed token. Any
+/// network, server, or response-verification failure leaves the stored licence
+/// untouched.
+pub fn renew_saved_lease() -> Result<(), StudioEntitlementError> {
+    renew_saved_lease_with(post_renewal_request)
+}
+
+pub(crate) fn renew_saved_lease_with<F>(request: F) -> Result<(), StudioEntitlementError>
+where
+    F: FnOnce(&str) -> Result<String, StudioEntitlementError>,
+{
+    let configuration = build_configuration()?;
+    let path = entitlement_path()?;
+    let stored = match read_verified_token(&path, &configuration) {
+        Ok(stored) => stored,
+        // Schema 1 licences have no renewal path; leave them alone.
+        Err(StudioEntitlementError::UnboundLicenceRetired) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let Some((token, entitlement)) = stored else {
+        return Ok(());
+    };
+    if entitlement.schema_version == 1 {
+        return Ok(());
+    }
+
+    let envelope: serde_json::Value = serde_json::from_str(token.trim())
+        .map_err(|_| StudioEntitlementError::InvalidEntitlement)?;
+    if !envelope.is_object() {
+        return Err(StudioEntitlementError::InvalidEntitlement);
+    }
+    let body = serde_json::json!({ "entitlement": envelope }).to_string();
+    let response = request(&body)?;
+    let renewed_token = validate_renewal_response(
+        &response,
+        &entitlement,
+        &configuration.verifying_key,
+        current_unix_seconds()?,
+    )?;
+
+    let _lock = lock_entitlement(&path)?;
+    match fs::read_to_string(&path) {
+        Ok(current) if current == token => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(StudioEntitlementError::Storage(error.to_string())),
+    }
+    write_token_atomically(&path, &renewed_token)
+}
+
+/// Runs renewal only when the stored licence can use it and the hourly
+/// throttle permits another attempt. Missing and schema 1 licences are left
+/// alone; a v2 licence is due for migration; a v3 licence is due once seven
+/// days or less remain on its signed lease.
+pub fn renew_saved_lease_if_due() -> Result<(), StudioEntitlementError> {
+    renew_saved_lease_if_due_with(renew_saved_lease)
+}
+
+pub(crate) fn renew_saved_lease_if_due_with<F>(renew: F) -> Result<(), StudioEntitlementError>
+where
+    F: FnOnce() -> Result<(), StudioEntitlementError>,
+{
+    let configuration = build_configuration()?;
+    let path = entitlement_path()?;
+    let stored = match read_verified_token(&path, &configuration) {
+        Ok(stored) => stored,
+        Err(StudioEntitlementError::UnboundLicenceRetired) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let Some((_, entitlement)) = stored else {
+        return Ok(());
+    };
+    if entitlement.schema_version == 1 {
+        return Ok(());
+    }
+    let now = current_unix_seconds()?;
+    if !renewal_is_due(&entitlement, now) {
+        return Ok(());
+    }
+
+    let state_path = renewal_state_path(&path)?;
+    let mut state = lock_renewal_state(&state_path)?;
+    let mut contents = String::new();
+    let _ = state.read_to_string(&mut contents);
+    if renewal_is_throttled(renewal_timestamp(&contents), now) {
+        return Ok(());
+    }
+    let attempt = serde_json::json!({ "last_attempt_unix": now }).to_string();
+    state
+        .set_len(0)
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    state
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    state
+        .write_all(attempt.as_bytes())
+        .and_then(|()| state.sync_all())
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    drop(state);
+
+    renew()
+}
+
+fn renewal_is_due(entitlement: &EntitlementPayload, now: i64) -> bool {
+    match entitlement.schema_version {
+        2 => true,
+        3 => entitlement
+            .lease_expires_at
+            .is_some_and(|expires_at| expires_at.saturating_sub(now) <= RENEWAL_WINDOW_SECONDS),
+        _ => false,
+    }
+}
+
+/// A timestamp later than now is treated as corrupt rather than as a reason to
+/// suppress renewal indefinitely.
+fn renewal_is_throttled(last_attempt: Option<i64>, now: i64) -> bool {
+    last_attempt.is_some_and(|last| {
+        last > 0 && last <= now && now.saturating_sub(last) < RENEWAL_RETRY_SECONDS
+    })
+}
+
+fn renewal_timestamp(contents: &str) -> Option<i64> {
+    serde_json::from_str::<serde_json::Value>(contents)
+        .ok()?
+        .get("last_attempt_unix")?
+        .as_i64()
+}
+
+fn renewal_state_path(entitlement_path: &Path) -> Result<PathBuf, StudioEntitlementError> {
+    entitlement_path
+        .parent()
+        .map(|directory| directory.join(RENEWAL_STATE_FILE))
+        .ok_or_else(|| StudioEntitlementError::Storage("configuration path has no parent".into()))
+}
+
+fn lock_renewal_state(path: &Path) -> Result<File, StudioEntitlementError> {
+    let parent = path.parent().ok_or_else(|| {
+        StudioEntitlementError::Storage("renewal state path has no parent".into())
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    set_private_directory_permissions(parent)?;
+
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    set_private_file_mode(&mut options);
+    let file = options
+        .open(path)
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    file.lock()
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    Ok(file)
+}
+
+fn post_renewal_request(body: &str) -> Result<String, StudioEntitlementError> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(RENEWAL_TIMEOUT)
+        .timeout_read(RENEWAL_TIMEOUT)
+        .timeout_write(RENEWAL_TIMEOUT)
+        // The token travels in the body only, and only to the official origin.
+        .redirects(0)
+        .build();
+    let response = agent
+        .post(RENEWAL_URL)
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json")
+        .send_string(body)
+        // HTTP and transport failures both leave the stored licence in place;
+        // the caller can still report that renewal has not happened.
+        .map_err(|_| StudioEntitlementError::RenewalRequired)?;
+    if !(200..300).contains(&response.status()) {
+        return Err(StudioEntitlementError::RenewalRequired);
+    }
+    if response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_TOKEN_BYTES as u64)
+    {
+        return Err(StudioEntitlementError::InvalidEntitlement);
+    }
+    let mut reader = response.into_reader().take((MAX_TOKEN_BYTES + 1) as u64);
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|_| StudioEntitlementError::RenewalRequired)?;
+    if bytes.len() > MAX_TOKEN_BYTES {
+        return Err(StudioEntitlementError::InvalidEntitlement);
+    }
+    String::from_utf8(bytes).map_err(|_| StudioEntitlementError::InvalidEntitlement)
+}
+
+fn validate_renewal_response(
+    body: &str,
+    previous: &EntitlementPayload,
+    verifying_key: &VerifyingKey,
+    now: i64,
+) -> Result<String, StudioEntitlementError> {
+    let response: RenewalResponse =
+        serde_json::from_str(body).map_err(|_| StudioEntitlementError::InvalidEntitlement)?;
+    if !response.entitlement.is_object() {
+        return Err(StudioEntitlementError::InvalidEntitlement);
+    }
+    let token = serde_json::to_string(&response.entitlement)
+        .map_err(|_| StudioEntitlementError::InvalidEntitlement)?;
+    let renewed = verify_token(&token, verifying_key)
+        .map_err(|_| StudioEntitlementError::InvalidEntitlement)?;
+    if renewed.schema_version != 3 || !same_purchase(previous, &renewed) {
+        return Err(StudioEntitlementError::InvalidEntitlement);
+    }
+    if previous.schema_version == 3 {
+        if renewed.activation_id != previous.activation_id {
+            return Err(StudioEntitlementError::InvalidEntitlement);
+        }
+        let previous_issued = previous
+            .lease_issued_at
+            .ok_or(StudioEntitlementError::InvalidEntitlement)?;
+        let renewed_issued = renewed
+            .lease_issued_at
+            .ok_or(StudioEntitlementError::InvalidEntitlement)?;
+        if renewed_issued < previous_issued {
+            return Err(StudioEntitlementError::InvalidEntitlement);
+        }
+    }
+    ensure_lease_current(&renewed, now)?;
+    Ok(token)
+}
+
+/// Purchase identity a renewal must preserve. The signed licensee email may
+/// change because the owner's account address can be updated.
+fn same_purchase(previous: &EntitlementPayload, renewed: &EntitlementPayload) -> bool {
+    previous.license_id == renewed.license_id
+        && previous.install_id == renewed.install_id
+        && previous.issued_at == renewed.issued_at
+        && previous.updates_until == renewed.updates_until
+        && previous.devices_max == renewed.devices_max
 }
 
 fn decode_activation_url(url: &str) -> Result<String, StudioEntitlementError> {
@@ -308,6 +584,8 @@ fn activate_token_at_path(
         // tell the user why, so this is refused outright.
         return Err(StudioEntitlementError::DeviceMismatch);
     }
+    ensure_lease_current_now(&entitlement)?;
+    let _lock = lock_entitlement(path)?;
     write_token_atomically(path, token)
 }
 
@@ -678,6 +956,9 @@ fn verify_token(
             if entitlement.install_id.is_some()
                 || entitlement.licensee.is_some()
                 || entitlement.devices_max.is_some()
+                || entitlement.activation_id.is_some()
+                || entitlement.lease_issued_at.is_some()
+                || entitlement.lease_expires_at.is_some()
             {
                 return Err(StudioEntitlementError::InvalidEntitlement);
             }
@@ -686,25 +967,62 @@ fn verify_token(
             }
         }
         2 => {
-            let install_id = entitlement
-                .install_id
+            validate_bound_fields(&entitlement)?;
+            if entitlement.activation_id.is_some()
+                || entitlement.lease_issued_at.is_some()
+                || entitlement.lease_expires_at.is_some()
+            {
+                return Err(StudioEntitlementError::InvalidEntitlement);
+            }
+        }
+        3 => {
+            validate_bound_fields(&entitlement)?;
+            let activation_id = entitlement
+                .activation_id
                 .as_deref()
                 .ok_or(StudioEntitlementError::InvalidEntitlement)?;
-            if !is_uuid(install_id)
-                || entitlement
-                    .licensee
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .is_empty()
-                || !matches!(entitlement.devices_max, Some(1..=16))
+            if !is_uuid(activation_id) {
+                return Err(StudioEntitlementError::InvalidEntitlement);
+            }
+            let lease_issued_at = entitlement
+                .lease_issued_at
+                .ok_or(StudioEntitlementError::InvalidEntitlement)?;
+            let lease_expires_at = entitlement
+                .lease_expires_at
+                .ok_or(StudioEntitlementError::InvalidEntitlement)?;
+            if lease_issued_at <= 0 || lease_expires_at <= 0 || lease_expires_at <= lease_issued_at
             {
+                return Err(StudioEntitlementError::InvalidEntitlement);
+            }
+            let lease_seconds = lease_expires_at
+                .checked_sub(lease_issued_at)
+                .ok_or(StudioEntitlementError::InvalidEntitlement)?;
+            if lease_seconds > MAX_LEASE_SECONDS {
                 return Err(StudioEntitlementError::InvalidEntitlement);
             }
         }
         _ => return Err(StudioEntitlementError::InvalidEntitlement),
     }
     Ok(entitlement)
+}
+
+fn validate_bound_fields(entitlement: &EntitlementPayload) -> Result<(), StudioEntitlementError> {
+    let install_id = entitlement
+        .install_id
+        .as_deref()
+        .ok_or(StudioEntitlementError::InvalidEntitlement)?;
+    if !is_uuid(install_id)
+        || entitlement
+            .licensee
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        || !matches!(entitlement.devices_max, Some(1..=16))
+    {
+        return Err(StudioEntitlementError::InvalidEntitlement);
+    }
+    Ok(())
 }
 
 /// This machine's Studio device ID, created on first use.
@@ -715,8 +1033,9 @@ pub fn device_id() -> Option<String> {
     crate::usage_telemetry::ensure_install_id()
 }
 
-/// The official Studio page, carrying this machine's Device ID so a purchase
-/// can be bound to it without the customer copying anything.
+/// The official Studio page, carrying this machine's Device ID and the schema 3
+/// token contract so a purchase can be bound to it without the customer
+/// copying anything.
 ///
 /// Falls back to the plain page when no id is available; the customer can then
 /// still copy the Device ID from Settings and claim the licence by hand.
@@ -732,7 +1051,7 @@ pub fn studio_page_url() -> String {
     } else {
         "linux"
     };
-    format!("https://apexshot.org/studio?device={device_id}&from=app&platform={platform}")
+    format!("https://apexshot.org/studio?device={device_id}&from=app&platform={platform}&token_schema=3")
 }
 
 /// One line a customer can paste into a support request: the licence state and
@@ -749,6 +1068,9 @@ pub fn studio_status_line() -> String {
         StudioStatus::DeviceMismatch => {
             "studio: licence is bound to a different device".to_string()
         }
+        StudioStatus::RenewalRequired => {
+            "studio: licence needs renewal (connect to the internet)".to_string()
+        }
         StudioStatus::Active { updates_until } => {
             format!("studio: active (updates through {updates_until})")
         }
@@ -760,9 +1082,9 @@ pub fn studio_status_line() -> String {
 
 /// Whether a verified entitlement was issued for a machine other than this one.
 ///
-/// Schema 1 licences carry no binding and always pass; only schema 2 binds.
+/// Schema 1 licences carry no binding and always pass; schemas 2 and 3 bind.
 fn bound_to_other_device(entitlement: &EntitlementPayload, local_install_id: Option<&str>) -> bool {
-    if entitlement.schema_version != 2 {
+    if !matches!(entitlement.schema_version, 2 | 3) {
         return false;
     }
     let Some(bound) = entitlement.install_id.as_deref() else {
@@ -826,10 +1148,10 @@ fn entitlement_path() -> Result<PathBuf, StudioEntitlementError> {
         }))
 }
 
-fn read_entitlement(
+fn read_verified_token(
     path: &Path,
     configuration: &BuildConfiguration,
-) -> Result<Option<EntitlementPayload>, StudioEntitlementError> {
+) -> Result<Option<(String, EntitlementPayload)>, StudioEntitlementError> {
     let token = match fs::read_to_string(path) {
         Ok(token) => token,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -843,7 +1165,49 @@ fn read_entitlement(
     if bound_to_other_device(&entitlement, local.as_deref()) {
         return Err(StudioEntitlementError::DeviceMismatch);
     }
-    Ok(Some(entitlement))
+    Ok(Some((token, entitlement)))
+}
+
+fn read_entitlement(
+    path: &Path,
+    configuration: &BuildConfiguration,
+) -> Result<Option<EntitlementPayload>, StudioEntitlementError> {
+    match read_verified_token(path, configuration)? {
+        Some((_, entitlement)) => {
+            ensure_lease_current_now(&entitlement)?;
+            Ok(Some(entitlement))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Hold the entitlement's advisory lock for a short write. The lock file lives
+/// beside the token in its private directory and is never deleted: removing a
+/// lock file that another process may have opened would defeat the lock.
+fn lock_entitlement(path: &Path) -> Result<File, StudioEntitlementError> {
+    let parent = path.parent().ok_or_else(|| {
+        StudioEntitlementError::Storage("configuration path has no parent".into())
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    set_private_directory_permissions(parent)?;
+
+    let mut lock_name = path
+        .file_name()
+        .ok_or_else(|| StudioEntitlementError::Storage("configuration path has no name".into()))?
+        .to_os_string();
+    lock_name.push(".lock");
+    let lock_path = path.with_file_name(lock_name);
+
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    set_private_file_mode(&mut options);
+    let file = options
+        .open(&lock_path)
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    file.lock()
+        .map_err(|error| StudioEntitlementError::Storage(error.to_string()))?;
+    Ok(file)
 }
 
 fn write_token_atomically(path: &Path, token: &str) -> Result<(), StudioEntitlementError> {
@@ -904,6 +1268,51 @@ fn set_private_file_mode(options: &mut OpenOptions) {
 #[cfg(not(unix))]
 fn set_private_file_mode(_options: &mut OpenOptions) {}
 
+/// The current Unix time in whole seconds. A clock that cannot be read fails
+/// closed: a schema 3 lease is never treated as current without a timestamp.
+fn current_unix_seconds() -> Result<i64, StudioEntitlementError> {
+    #[cfg(test)]
+    if let Some(now) = TEST_NOW_OVERRIDE.with(|now| *now.borrow()) {
+        return Ok(now);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| StudioEntitlementError::InvalidEntitlement)?;
+    i64::try_from(now.as_secs()).map_err(|_| StudioEntitlementError::InvalidEntitlement)
+}
+
+/// Whether a verified schema 3 lease has run out at `now_seconds`. The
+/// boundary is inclusive: the lease is spent at its expiry second.
+fn lease_has_expired(entitlement: &EntitlementPayload, now_seconds: i64) -> bool {
+    entitlement.schema_version == 3
+        && entitlement
+            .lease_expires_at
+            .is_some_and(|expires_at| now_seconds >= expires_at)
+}
+
+fn ensure_lease_current(
+    entitlement: &EntitlementPayload,
+    now_seconds: i64,
+) -> Result<(), StudioEntitlementError> {
+    if lease_has_expired(entitlement, now_seconds) {
+        Err(StudioEntitlementError::RenewalRequired)
+    } else {
+        Ok(())
+    }
+}
+
+/// Apply the lease check to a token that was just read or activated. Schemas 1
+/// and 2 carry no lease and never consult the wall clock here, so their
+/// existing behaviour is unchanged.
+fn ensure_lease_current_now(
+    entitlement: &EntitlementPayload,
+) -> Result<(), StudioEntitlementError> {
+    if entitlement.schema_version != 3 {
+        return Ok(());
+    }
+    ensure_lease_current(entitlement, current_unix_seconds()?)
+}
+
 fn format_timestamp(timestamp: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
         .map(|date| date.format("%Y-%m-%d").to_string())
@@ -930,6 +1339,26 @@ impl Drop for TestEntitlementGuard {
             let _ = fs::remove_dir_all(directory);
         }
     }
+}
+
+#[cfg(test)]
+struct TestNowGuard {
+    previous: Option<i64>,
+}
+
+#[cfg(test)]
+impl Drop for TestNowGuard {
+    fn drop(&mut self) {
+        TEST_NOW_OVERRIDE.with(|now| {
+            *now.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+#[cfg(test)]
+fn test_now_scope(now: i64) -> TestNowGuard {
+    let previous = TEST_NOW_OVERRIDE.with(|current| current.replace(Some(now)));
+    TestNowGuard { previous }
 }
 
 #[cfg(test)]
@@ -983,6 +1412,925 @@ fn signed_token_for_test(signing_key: &ed25519_dalek::SigningKey, payload: &[u8]
         "signature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    const LEASE_DEVICE: &str = "8f14e45f-ceea-467f-a1b2-3c5d6e7f8a9b";
+    const OTHER_DEVICE: &str = "11111111-2222-3333-4444-555555555555";
+    const ACTIVATION_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const LEASE_BASE: i64 = 1_800_000_000;
+
+    fn lease_signing_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn schema3_payload(
+        install_id: &str,
+        lease_issued_at: i64,
+        lease_expires_at: i64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": 3,
+            "license_id": "550e8400-e29b-41d4-a716-446655440000",
+            "product": PRODUCT,
+            "issued_at": 100,
+            "updates_until": 3_000_000_000_i64,
+            "install_id": install_id,
+            "licensee": "buyer@example.com",
+            "devices_max": 3,
+            "activation_id": ACTIVATION_ID,
+            "lease_issued_at": lease_issued_at,
+            "lease_expires_at": lease_expires_at,
+        })
+    }
+
+    fn schema2_payload(install_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": 2,
+            "license_id": "550e8400-e29b-41d4-a716-446655440000",
+            "product": PRODUCT,
+            "issued_at": 100,
+            "updates_until": 3_000_000_000_i64,
+            "install_id": install_id,
+            "licensee": "buyer@example.com",
+            "devices_max": 3,
+        })
+    }
+
+    fn schema1_payload() -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": 1,
+            "license_id": "550e8400-e29b-41d4-a716-446655440000",
+            "product": PRODUCT,
+            "issued_at": 100,
+            "updates_until": 3_000_000_000_i64,
+        })
+    }
+
+    fn verify_value(
+        payload: &serde_json::Value,
+    ) -> Result<EntitlementPayload, StudioEntitlementError> {
+        let signing_key = lease_signing_key();
+        let token = signed_token_for_test(&signing_key, payload.to_string().as_bytes());
+        verify_token(&token, &signing_key.verifying_key())
+    }
+
+    fn signed_schema3(install_id: &str, expires_at: i64) -> String {
+        let payload = schema3_payload(install_id, LEASE_BASE, expires_at);
+        signed_token_for_test(&lease_signing_key(), payload.to_string().as_bytes())
+    }
+
+    fn scoped_path() -> (PathBuf, TestEntitlementGuard) {
+        let path = new_test_entitlement_path();
+        let mut scope = test_entitlement_path_scope(path.clone());
+        scope.cleanup_directory = path.parent().map(Path::to_path_buf);
+        (path, scope)
+    }
+
+    #[test]
+    fn signed_schema3_lease_activates_before_it_expires() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let configuration = build_configuration().expect("test build config");
+        let token = signed_schema3(&device, LEASE_BASE + 3_600);
+        let _now = test_now_scope(LEASE_BASE + 3_599);
+
+        assert_eq!(
+            activate_token_at_path(&path, &token, &configuration),
+            Ok(())
+        );
+        assert_eq!(
+            current_status(),
+            StudioStatus::Active {
+                updates_until: 3_000_000_000
+            }
+        );
+        assert!(studio_unlocked());
+    }
+
+    #[test]
+    fn schema3_lease_expiry_is_inclusive() {
+        let entitlement = verify_value(&schema3_payload(
+            LEASE_DEVICE,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ))
+        .expect("schema 3 verifies");
+        assert_eq!(entitlement.schema_version, 3);
+        assert_eq!(entitlement.lease_issued_at, Some(LEASE_BASE));
+        assert_eq!(entitlement.lease_expires_at, Some(LEASE_BASE + 3_600));
+
+        assert_eq!(
+            ensure_lease_current(&entitlement, LEASE_BASE + 3_599),
+            Ok(())
+        );
+        assert!(!lease_has_expired(&entitlement, LEASE_BASE + 3_599));
+        assert_eq!(
+            ensure_lease_current(&entitlement, LEASE_BASE + 3_600),
+            Err(StudioEntitlementError::RenewalRequired)
+        );
+        assert!(lease_has_expired(&entitlement, LEASE_BASE + 3_600));
+        assert_eq!(
+            ensure_lease_current(&entitlement, LEASE_BASE + 3_601),
+            Err(StudioEntitlementError::RenewalRequired)
+        );
+    }
+
+    #[test]
+    fn an_expired_schema3_lease_reports_renewal_required_and_locks_studio() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, signed_schema3(&device, LEASE_BASE + 3_600)).unwrap();
+        let _now = test_now_scope(LEASE_BASE + 3_600);
+
+        assert_eq!(current_status(), StudioStatus::RenewalRequired);
+        assert!(!studio_unlocked());
+    }
+
+    #[test]
+    fn an_expired_schema3_lease_cannot_replace_a_valid_stored_token() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let configuration = build_configuration().expect("test build config");
+        let valid = signed_token_for_test(
+            &lease_signing_key(),
+            schema2_payload(&device).to_string().as_bytes(),
+        );
+        activate_token_at_path(&path, &valid, &configuration).expect("valid token saves");
+
+        let expired = signed_schema3(&device, LEASE_BASE + 3_600);
+        let _now = test_now_scope(LEASE_BASE + 3_600);
+        assert_eq!(
+            activate_token_at_path(&path, &expired, &configuration),
+            Err(StudioEntitlementError::RenewalRequired)
+        );
+        assert_eq!(stored_token(), Some(valid));
+    }
+
+    #[test]
+    fn schema3_tokens_are_bound_to_their_device() {
+        let entitlement = verify_value(&schema3_payload(
+            LEASE_DEVICE,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ))
+        .expect("schema 3 verifies");
+        assert!(!bound_to_other_device(&entitlement, Some(LEASE_DEVICE)));
+        assert!(!bound_to_other_device(
+            &entitlement,
+            Some(&LEASE_DEVICE.to_ascii_uppercase())
+        ));
+        assert!(bound_to_other_device(&entitlement, Some(OTHER_DEVICE)));
+        assert!(bound_to_other_device(&entitlement, None));
+
+        let (path, _scope) = scoped_path();
+        let configuration = build_configuration().expect("test build config");
+        let token = signed_schema3(OTHER_DEVICE, LEASE_BASE + 3_600);
+        let _now = test_now_scope(LEASE_BASE);
+        assert_eq!(
+            activate_token_at_path(&path, &token, &configuration),
+            Err(StudioEntitlementError::DeviceMismatch)
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn schema3_requires_a_signed_uuid_activation_id() {
+        let valid = schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE + 3_600);
+        assert_eq!(
+            verify_value(&valid).unwrap().activation_id.as_deref(),
+            Some(ACTIVATION_ID)
+        );
+
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove("activation_id");
+        assert_eq!(
+            verify_value(&missing),
+            Err(StudioEntitlementError::InvalidEntitlement)
+        );
+
+        for malformed in ["", "not-a-uuid", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa"] {
+            let mut payload = valid.clone();
+            payload["activation_id"] = serde_json::json!(malformed);
+            assert_eq!(
+                verify_value(&payload),
+                Err(StudioEntitlementError::InvalidEntitlement),
+                "{malformed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema3_requires_positive_bounded_lease_fields() {
+        let valid = schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE + 3_600);
+        assert!(verify_value(&valid).is_ok());
+
+        let accepted = schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE + MAX_LEASE_SECONDS);
+        assert!(verify_value(&accepted).is_ok());
+
+        let mut missing_issued = valid.clone();
+        missing_issued
+            .as_object_mut()
+            .unwrap()
+            .remove("lease_issued_at");
+        let mut missing_expires = valid.clone();
+        missing_expires
+            .as_object_mut()
+            .unwrap()
+            .remove("lease_expires_at");
+        let mut wrong_type = valid.clone();
+        wrong_type["lease_expires_at"] = serde_json::json!("soon");
+
+        for broken in [
+            missing_issued,
+            missing_expires,
+            wrong_type,
+            schema3_payload(LEASE_DEVICE, 0, LEASE_BASE),
+            schema3_payload(LEASE_DEVICE, LEASE_BASE, 0),
+            schema3_payload(LEASE_DEVICE, -1, LEASE_BASE),
+            schema3_payload(LEASE_DEVICE, LEASE_BASE, -1),
+            schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE),
+            schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE - 1),
+            schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE + MAX_LEASE_SECONDS + 1),
+            schema3_payload(LEASE_DEVICE, 1, i64::MAX),
+        ] {
+            assert_eq!(
+                verify_value(&broken),
+                Err(StudioEntitlementError::InvalidEntitlement),
+                "{broken}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tampered_schema3_lease_fails_signature_verification() {
+        let payload = schema3_payload(LEASE_DEVICE, LEASE_BASE, LEASE_BASE + 3_600).to_string();
+        let token = signed_token_for_test(&lease_signing_key(), payload.as_bytes());
+        let envelope: EntitlementEnvelope = serde_json::from_str(&token).unwrap();
+        let mut bytes = URL_SAFE_NO_PAD.decode(&envelope.payload).unwrap();
+        let marker = b"lease_expires_at\":";
+        let marker_start = bytes
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .expect("lease field in payload");
+        let digit = marker_start + marker.len();
+        assert!(bytes[digit].is_ascii_digit());
+        bytes[digit] = if bytes[digit] == b'9' { b'8' } else { b'9' };
+        let tampered = serde_json::json!({
+            "key_id": KEY_ID,
+            "payload": URL_SAFE_NO_PAD.encode(&bytes),
+            "signature": envelope.signature,
+        })
+        .to_string();
+
+        assert_eq!(
+            verify_token(&tampered, &lease_signing_key().verifying_key()),
+            Err(StudioEntitlementError::InvalidEntitlement)
+        );
+    }
+
+    #[test]
+    fn schema1_and_schema2_reject_lease_fields() {
+        let cases = [
+            serde_json::json!({
+                "lease_issued_at": LEASE_BASE,
+                "lease_expires_at": LEASE_BASE + 3_600,
+            }),
+            serde_json::json!({ "lease_issued_at": LEASE_BASE }),
+            serde_json::json!({ "lease_expires_at": LEASE_BASE + 3_600 }),
+        ];
+        for lease_fields in cases {
+            for mut payload in [schema1_payload(), schema2_payload(LEASE_DEVICE)] {
+                for (field, value) in lease_fields.as_object().unwrap() {
+                    payload[field.as_str()] = value.clone();
+                }
+                assert_eq!(
+                    verify_value(&payload),
+                    Err(StudioEntitlementError::InvalidEntitlement),
+                    "{payload}"
+                );
+            }
+        }
+
+        for mut payload in [schema1_payload(), schema2_payload(LEASE_DEVICE)] {
+            payload["activation_id"] = serde_json::json!(ACTIVATION_ID);
+            assert_eq!(
+                verify_value(&payload),
+                Err(StudioEntitlementError::InvalidEntitlement)
+            );
+        }
+    }
+
+    #[test]
+    fn schema1_and_schema2_ignore_the_lease_clock() {
+        let schema1 = verify_value(&schema1_payload()).expect("v1 still verifies");
+        let schema2 = verify_value(&schema2_payload(LEASE_DEVICE)).expect("v2 still verifies");
+        for entitlement in [&schema1, &schema2] {
+            assert!(!lease_has_expired(entitlement, i64::MAX));
+            assert_eq!(ensure_lease_current(entitlement, i64::MAX), Ok(()));
+        }
+        assert!(!bound_to_other_device(&schema1, Some(OTHER_DEVICE)));
+        assert!(!bound_to_other_device(&schema2, Some(LEASE_DEVICE)));
+        assert!(bound_to_other_device(&schema2, Some(OTHER_DEVICE)));
+    }
+
+    #[test]
+    fn studio_page_url_declares_the_schema3_token_contract() {
+        let device = device_id().expect("test device id");
+        let url = studio_page_url();
+        assert!(url.contains(&format!("device={device}")));
+        assert!(url.contains("from=app"));
+        assert!(url.contains(if cfg!(target_os = "windows") {
+            "platform=windows"
+        } else {
+            "platform=linux"
+        }));
+        assert!(url.contains("token_schema=3"));
+    }
+
+    #[test]
+    fn renewal_required_keeps_the_same_trial_semantics_as_activation_states() {
+        assert_eq!(
+            access_for_licence_result(Err(StudioEntitlementError::RenewalRequired), 3),
+            StudioAccess::Trial { remaining: 3 }
+        );
+        assert_eq!(
+            access_for_licence_result(Err(StudioEntitlementError::RenewalRequired), 0),
+            StudioAccess::Blocked(StudioEntitlementError::RenewalRequired)
+        );
+    }
+}
+
+#[cfg(test)]
+mod renewal_tests {
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    const OTHER_DEVICE: &str = "11111111-2222-3333-4444-555555555555";
+    const ACTIVATION_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const OTHER_ACTIVATION_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const LEASE_BASE: i64 = 1_800_000_000;
+
+    fn signing_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn v2_payload(install_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": 2,
+            "license_id": "550e8400-e29b-41d4-a716-446655440000",
+            "product": PRODUCT,
+            "issued_at": 100,
+            "updates_until": 3_000_000_000_i64,
+            "install_id": install_id,
+            "licensee": "buyer@example.com",
+            "devices_max": 3,
+        })
+    }
+
+    fn v3_payload(
+        install_id: &str,
+        activation_id: &str,
+        lease_issued_at: i64,
+        lease_expires_at: i64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "schema_version": 3,
+            "license_id": "550e8400-e29b-41d4-a716-446655440000",
+            "product": PRODUCT,
+            "issued_at": 100,
+            "updates_until": 3_000_000_000_i64,
+            "install_id": install_id,
+            "licensee": "buyer@example.com",
+            "devices_max": 3,
+            "activation_id": activation_id,
+            "lease_issued_at": lease_issued_at,
+            "lease_expires_at": lease_expires_at,
+        })
+    }
+
+    fn signed(payload: &serde_json::Value) -> String {
+        signed_token_for_test(&signing_key(), payload.to_string().as_bytes())
+    }
+
+    fn response_for(token: &str) -> String {
+        let envelope: serde_json::Value = serde_json::from_str(token).expect("signed envelope");
+        serde_json::json!({ "entitlement": envelope }).to_string()
+    }
+
+    fn scoped_path() -> (PathBuf, TestEntitlementGuard) {
+        let path = new_test_entitlement_path();
+        let mut scope = test_entitlement_path_scope(path.clone());
+        scope.cleanup_directory = path.parent().map(Path::to_path_buf);
+        (path, scope)
+    }
+
+    fn store(path: &Path, token: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, token).unwrap();
+    }
+
+    fn store_renewal_state(path: &Path, contents: &str) {
+        let state_path = renewal_state_path(path).expect("renewal state path");
+        fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        fs::write(state_path, contents).unwrap();
+    }
+
+    fn stored_renewal_timestamp(path: &Path) -> Option<i64> {
+        let state_path = renewal_state_path(path).expect("renewal state path");
+        fs::read_to_string(state_path)
+            .ok()
+            .and_then(|contents| renewal_timestamp(&contents))
+    }
+
+    #[test]
+    fn a_v2_licence_renews_to_a_current_schema3_lease() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let old = signed(&v2_payload(&device));
+        store(&path, &old);
+        let renewed = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ));
+        let response = response_for(&renewed);
+        let _now = test_now_scope(LEASE_BASE + 1);
+        let mut sent_body = None;
+
+        renew_saved_lease_with(|body| {
+            sent_body = Some(body.to_string());
+            Ok(response.clone())
+        })
+        .expect("renewal succeeds");
+
+        let sent: serde_json::Value =
+            serde_json::from_str(sent_body.as_deref().expect("request sent")).unwrap();
+        assert!(sent["entitlement"].is_object());
+        assert!(sent["entitlement"] == serde_json::from_str::<serde_json::Value>(&old).unwrap());
+        let saved = stored_token().expect("renewed token saved");
+        let saved_payload = verify_token(&saved, &signing_key().verifying_key()).unwrap();
+        assert_eq!(saved_payload.schema_version, 3);
+        assert_eq!(saved_payload.activation_id.as_deref(), Some(ACTIVATION_ID));
+        assert_eq!(
+            current_status(),
+            StudioStatus::Active {
+                updates_until: 3_000_000_000
+            }
+        );
+    }
+
+    #[test]
+    fn a_renewal_may_refresh_the_signed_licensee_email() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let mut old_payload = v3_payload(&device, ACTIVATION_ID, LEASE_BASE, LEASE_BASE + 3_600);
+        old_payload["licensee"] = serde_json::json!("old@example.com");
+        let old = signed(&old_payload);
+        store(&path, &old);
+        let mut renewed_payload =
+            v3_payload(&device, ACTIVATION_ID, LEASE_BASE, LEASE_BASE + 3_600);
+        renewed_payload["licensee"] = serde_json::json!("new@example.com");
+        let renewed = signed(&renewed_payload);
+        let response = response_for(&renewed);
+        let _now = test_now_scope(LEASE_BASE + 1);
+
+        renew_saved_lease_with(|_| Ok(response.clone())).expect("renewal succeeds");
+        let saved = stored_token().expect("renewed token saved");
+        let saved_payload = verify_token(&saved, &signing_key().verifying_key()).unwrap();
+        assert_eq!(saved_payload.licensee.as_deref(), Some("new@example.com"));
+        assert_eq!(
+            current_status(),
+            StudioStatus::Active {
+                updates_until: 3_000_000_000
+            }
+        );
+    }
+
+    #[test]
+    fn an_expired_schema3_licence_can_still_prove_itself_for_renewal() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let old = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ));
+        store(&path, &old);
+        let renewed = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE + 3_600,
+            LEASE_BASE + 7_200,
+        ));
+        let response = response_for(&renewed);
+        let _now = test_now_scope(LEASE_BASE + 5_000);
+
+        assert_eq!(current_status(), StudioStatus::RenewalRequired);
+        renew_saved_lease_with(|_| Ok(response.clone())).expect("renewal succeeds");
+        let saved = stored_token().expect("renewed token saved");
+        let saved_payload = verify_token(&saved, &signing_key().verifying_key()).unwrap();
+        assert_eq!(saved_payload.lease_issued_at, Some(LEASE_BASE + 3_600));
+        assert_eq!(
+            current_status(),
+            StudioStatus::Active {
+                updates_until: 3_000_000_000
+            }
+        );
+    }
+
+    #[test]
+    fn a_network_error_leaves_the_stored_licence_alone() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let old = signed(&v2_payload(&device));
+        store(&path, &old);
+
+        let result = renew_saved_lease_with(|_| Err(StudioEntitlementError::RenewalRequired));
+        assert_eq!(result, Err(StudioEntitlementError::RenewalRequired));
+        assert!(
+            stored_token().as_deref() == Some(old.as_str()),
+            "network failure preserved the stored token"
+        );
+    }
+
+    #[test]
+    fn malformed_and_untrusted_responses_leave_the_stored_licence_alone() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let old = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ));
+        store(&path, &old);
+        let _now = test_now_scope(LEASE_BASE + 1);
+        let wrong_key = {
+            let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+            let payload = v3_payload(&device, ACTIVATION_ID, LEASE_BASE, LEASE_BASE + 3_600);
+            signed_token_for_test(&key, payload.to_string().as_bytes())
+        };
+        let tampered = {
+            let token = signed(&v3_payload(
+                &device,
+                ACTIVATION_ID,
+                LEASE_BASE,
+                LEASE_BASE + 3_600,
+            ));
+            let envelope: serde_json::Value = serde_json::from_str(&token).unwrap();
+            let mut payload = URL_SAFE_NO_PAD
+                .decode(envelope["payload"].as_str().unwrap())
+                .unwrap();
+            payload[0] ^= 1;
+            serde_json::json!({
+                "key_id": KEY_ID,
+                "payload": URL_SAFE_NO_PAD.encode(payload),
+                "signature": envelope["signature"],
+            })
+            .to_string()
+        };
+        let different_licence = {
+            let mut payload = v3_payload(&device, ACTIVATION_ID, LEASE_BASE, LEASE_BASE + 3_600);
+            payload["license_id"] = serde_json::json!("123e4567-e89b-12d3-a456-426614174000");
+            signed(&payload)
+        };
+        let different_device = signed(&v3_payload(
+            OTHER_DEVICE,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ));
+        let different_generation = signed(&v3_payload(
+            &device,
+            OTHER_ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ));
+        let different_purchase_terms = {
+            let mut payload = v3_payload(&device, ACTIVATION_ID, LEASE_BASE, LEASE_BASE + 3_600);
+            payload["updates_until"] = serde_json::json!(3_000_000_001_i64);
+            signed(&payload)
+        };
+        let backwards_lease = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE - 1,
+            LEASE_BASE + 3_600,
+        ));
+        let expired_response = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 1,
+        ));
+
+        for (index, body) in [
+            "not json".to_string(),
+            "{}".to_string(),
+            serde_json::json!({ "entitlement": "not an object" }).to_string(),
+            serde_json::json!({
+                "entitlement": serde_json::from_str::<serde_json::Value>(&old).unwrap(),
+                "extra": true,
+            })
+            .to_string(),
+            response_for(&wrong_key),
+            response_for(&tampered),
+            response_for(&different_licence),
+            response_for(&different_device),
+            response_for(&different_generation),
+            response_for(&different_purchase_terms),
+            response_for(&backwards_lease),
+            response_for(&expired_response),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let result = renew_saved_lease_with(|_| Ok(body.clone()));
+            assert!(result.is_err(), "response {index}");
+            assert!(
+                stored_token().as_deref() == Some(old.as_str()),
+                "response {index} preserved the stored token"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_changed_while_the_request_is_pending_is_not_overwritten() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let old = signed(&v2_payload(&device));
+        store(&path, &old);
+        let mut replacement_payload = v2_payload(&device);
+        replacement_payload["license_id"] =
+            serde_json::json!("123e4567-e89b-12d3-a456-426614174000");
+        let replacement = signed(&replacement_payload);
+        let response = response_for(&signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        )));
+        let _now = test_now_scope(LEASE_BASE + 1);
+
+        let result = renew_saved_lease_with(|_| {
+            store(&path, &replacement);
+            Ok(response.clone())
+        });
+        assert_eq!(result, Ok(()));
+        assert!(
+            stored_token().as_deref() == Some(replacement.as_str()),
+            "pending write kept the newer token"
+        );
+    }
+
+    #[test]
+    fn no_token_and_schema1_are_harmless_no_ops() {
+        let (_first_path, _first_scope) = scoped_path();
+        renew_saved_lease_with(|_| panic!("no token must not make a request"))
+            .expect("no token is a no-op");
+
+        let (path, _second_scope) = scoped_path();
+        let schema1 = signed(&serde_json::json!({
+            "schema_version": 1,
+            "license_id": "550e8400-e29b-41d4-a716-446655440000",
+            "product": PRODUCT,
+            "issued_at": 100,
+            "updates_until": 3_000_000_000_i64,
+        }));
+        store(&path, &schema1);
+        renew_saved_lease_with(|_| panic!("schema 1 must not make a request"))
+            .expect("schema 1 is a no-op");
+        assert!(
+            stored_token().as_deref() == Some(schema1.as_str()),
+            "schema 1 token kept"
+        );
+    }
+
+    #[test]
+    fn a_wrong_device_licence_is_refused_before_any_request() {
+        let (path, _scope) = scoped_path();
+        let old = signed(&v3_payload(
+            OTHER_DEVICE,
+            ACTIVATION_ID,
+            LEASE_BASE,
+            LEASE_BASE + 3_600,
+        ));
+        store(&path, &old);
+
+        let result = renew_saved_lease_with(|_| panic!("wrong device must not make a request"));
+        assert_eq!(result, Err(StudioEntitlementError::DeviceMismatch));
+        assert!(
+            stored_token().as_deref() == Some(old.as_str()),
+            "wrong-device token kept"
+        );
+    }
+
+    #[test]
+    fn renewal_skips_missing_schema1_and_fresh_schema3() {
+        {
+            let (_path, _scope) = scoped_path();
+            renew_saved_lease_if_due_with(|| panic!("missing token must not renew"))
+                .expect("missing token is a no-op");
+        }
+
+        {
+            let (path, _scope) = scoped_path();
+            let schema1 = signed(&serde_json::json!({
+                "schema_version": 1,
+                "license_id": "550e8400-e29b-41d4-a716-446655440000",
+                "product": PRODUCT,
+                "issued_at": 100,
+                "updates_until": 3_000_000_000_i64,
+            }));
+            store(&path, &schema1);
+            renew_saved_lease_if_due_with(|| panic!("schema 1 must not renew"))
+                .expect("schema 1 is a no-op");
+        }
+
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let now = LEASE_BASE;
+        let _now = test_now_scope(now);
+        let fresh = signed(&v3_payload(
+            &device,
+            ACTIVATION_ID,
+            now,
+            now + RENEWAL_WINDOW_SECONDS + 1,
+        ));
+        store(&path, &fresh);
+        renew_saved_lease_if_due_with(|| panic!("a fresh lease must not renew"))
+            .expect("a fresh lease is not due");
+    }
+
+    #[test]
+    fn renewal_is_due_for_schema2_near_expiry_and_expired_schema3() {
+        let device = device_id().expect("test device id");
+        let now = LEASE_BASE;
+        let _now = test_now_scope(now);
+
+        {
+            let (path, _scope) = scoped_path();
+            store(&path, &signed(&v2_payload(&device)));
+            let mut calls = 0;
+            renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .expect("v2 migration is due");
+            assert_eq!(calls, 1);
+        }
+
+        {
+            let (path, _scope) = scoped_path();
+            store(
+                &path,
+                &signed(&v3_payload(
+                    &device,
+                    ACTIVATION_ID,
+                    now,
+                    now + RENEWAL_WINDOW_SECONDS,
+                )),
+            );
+            let mut calls = 0;
+            renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .expect("seven days left is due");
+            assert_eq!(calls, 1);
+        }
+
+        {
+            let (path, _scope) = scoped_path();
+            store(
+                &path,
+                &signed(&v3_payload(&device, ACTIVATION_ID, now - 3_600, now - 1)),
+            );
+            let mut calls = 0;
+            renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .expect("an expired lease is due");
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn a_failed_renewal_keeps_the_token_and_retries_after_an_hour() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let now = LEASE_BASE;
+        let token = signed(&v3_payload(&device, ACTIVATION_ID, now, now + 3_600));
+        store(&path, &token);
+        let mut calls = 0;
+
+        {
+            let _now = test_now_scope(now);
+            let result = renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Err(StudioEntitlementError::RenewalRequired)
+            });
+            assert_eq!(result, Err(StudioEntitlementError::RenewalRequired));
+        }
+        assert!(
+            stored_token().as_deref() == Some(token.as_str()),
+            "failed renewal kept the stored token"
+        );
+        assert_eq!(stored_renewal_timestamp(&path), Some(now));
+
+        {
+            let _now = test_now_scope(now + RENEWAL_RETRY_SECONDS - 1);
+            renew_saved_lease_if_due_with(|| panic!("the hourly throttle must skip"))
+                .expect("throttled renewal is a no-op");
+            assert_eq!(calls, 1);
+        }
+
+        {
+            let _now = test_now_scope(now + RENEWAL_RETRY_SECONDS);
+            let result = renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Err(StudioEntitlementError::RenewalRequired)
+            });
+            assert_eq!(result, Err(StudioEntitlementError::RenewalRequired));
+            assert_eq!(calls, 2);
+        }
+    }
+
+    #[test]
+    fn a_successful_due_renewal_uses_the_same_hourly_throttle() {
+        let (path, _scope) = scoped_path();
+        let device = device_id().expect("test device id");
+        let now = LEASE_BASE;
+        store(
+            &path,
+            &signed(&v3_payload(&device, ACTIVATION_ID, now, now + 3_600)),
+        );
+        let mut calls = 0;
+
+        {
+            let _now = test_now_scope(now);
+            renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .expect("renewal succeeds");
+        }
+        {
+            let _now = test_now_scope(now + RENEWAL_RETRY_SECONDS - 1);
+            renew_saved_lease_if_due_with(|| panic!("the hourly throttle must skip"))
+                .expect("throttled renewal is a no-op");
+            assert_eq!(calls, 1);
+        }
+        {
+            let _now = test_now_scope(now + RENEWAL_RETRY_SECONDS);
+            renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .expect("renewal is due again");
+            assert_eq!(calls, 2);
+        }
+    }
+
+    #[test]
+    fn corrupt_renewal_state_cannot_suppress_retry() {
+        let device = device_id().expect("test device id");
+        let now = LEASE_BASE;
+        let cases = [
+            "not json".to_string(),
+            serde_json::json!({ "last_attempt_unix": now + 86_400 }).to_string(),
+            serde_json::json!({ "last_attempt_unix": 0 }).to_string(),
+            serde_json::json!({ "last_attempt_unix": -1 }).to_string(),
+            serde_json::json!({ "last_attempt_unix": 1 }).to_string(),
+            serde_json::json!({ "last_attempt_unix": "soon" }).to_string(),
+        ];
+
+        for contents in cases {
+            let (path, _scope) = scoped_path();
+            store(
+                &path,
+                &signed(&v3_payload(&device, ACTIVATION_ID, now, now + 3_600)),
+            );
+            store_renewal_state(&path, &contents);
+            let _now = test_now_scope(now);
+            let mut calls = 0;
+            renew_saved_lease_if_due_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .expect("corrupt state still allows an attempt");
+            assert_eq!(calls, 1, "{contents}");
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]

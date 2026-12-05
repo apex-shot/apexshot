@@ -5,6 +5,14 @@
 use apexshot_settings as app;
 
 fn main() {
+    // Hidden helper used by the capture shell. It refreshes the lease and then
+    // publishes the resulting state so an expired lease cannot look unlocked.
+    if std::env::args().any(|argument| argument == "--studio-renew") {
+        let _ = app::studio_entitlement::renew_saved_lease_if_due();
+        let _ = app::settings::sync_shell_settings();
+        return;
+    }
+
     app::platform::prepare_process();
     app::i18n::init_from_config();
 

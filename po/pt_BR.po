@@ -6040,3 +6040,23 @@ msgstr "Manter"
 
 msgid "Remove the Studio look"
 msgstr "Remover o visual Studio"
+
+msgid ""
+"Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."
+msgstr ""
+"Conecte este dispositivo à internet e renove a licença nas configurações do Studio. Você não precisa comprar o Studio novamente."
+
+msgid "Connect to the internet to renew Studio."
+msgstr "Conecte-se à internet para renovar o Studio."
+
+msgid "Renew Studio"
+msgstr "Renovar o Studio"
+
+msgid "Renew license"
+msgstr "Renovar licença"
+
+msgid "Renewal needed"
+msgstr "Renovação necessária"
+
+msgid "Studio access needs renewing"
+msgstr "O acesso ao Studio precisa ser renovado"

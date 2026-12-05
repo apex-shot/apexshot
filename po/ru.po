@@ -6029,3 +6029,23 @@ msgstr "Сохранить"
 
 msgid "Remove the Studio look"
 msgstr "Убрать вид Studio"
+
+msgid ""
+"Connect this device to the internet and renew from Studio settings. You don't need to buy Studio again."
+msgstr ""
+"Подключите это устройство к интернету и продлите лицензию в настройках Studio. Покупать Studio заново не нужно."
+
+msgid "Connect to the internet to renew Studio."
+msgstr "Подключитесь к интернету, чтобы продлить Studio."
+
+msgid "Renew Studio"
+msgstr "Продлить Studio"
+
+msgid "Renew license"
+msgstr "Продлить лицензию"
+
+msgid "Renewal needed"
+msgstr "Требуется продление"
+
+msgid "Studio access needs renewing"
+msgstr "Доступ к Studio требует продления"

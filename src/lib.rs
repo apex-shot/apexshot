@@ -48,9 +48,11 @@ pub(crate) mod studio_trial;
 pub(crate) mod studio_trial_toast;
 pub(crate) mod studio_upsell;
 
-/// The CLI needs this machine's Studio Device ID, status line, and the entry
-/// point for an activation link; nothing else about entitlements is exported.
-pub use studio_entitlement::{activate_from_url, device_id, studio_status_line};
+/// The CLI needs this machine's Studio Device ID, status line, the entry
+/// point for an activation link, and the throttled renewal entry point.
+pub use studio_entitlement::{
+    activate_from_url, device_id, renew_saved_lease_if_due, studio_status_line,
+};
 #[cfg(test)]
 mod test_support;
 mod typography;
