@@ -52,7 +52,17 @@ fn main() {
             }
             return;
         }
+        Some("studio-renew") => {
+            let _ = apexshot::renew_saved_lease_if_due();
+            std::process::exit(0);
+        }
         _ => {}
+    }
+
+    // Normal UI starts refresh the lease in a short-lived child, so renewal
+    // still happens when the tray daemon exits because the tray is disabled.
+    if should_spawn_studio_renewal(&args) {
+        spawn_studio_renewal_helper();
     }
 
     let _ = dotenvy::dotenv();
@@ -319,6 +329,46 @@ fn main() {
     tokio::runtime::Runtime::new()
         .expect("Failed to create tokio runtime")
         .block_on(async_main(args));
+}
+
+/// Normal desktop starts are the no-argument launch and an `apexshot://` link.
+/// Other commands must not start the renewal helper as a side effect.
+fn should_spawn_studio_renewal(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        None => true,
+        Some(argument) if is_app_link(argument) => true,
+        _ => false,
+    }
+}
+
+fn spawn_studio_renewal_helper() {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("studio-renew") | Some("agent") | Some("mcp")
+    ) {
+        return;
+    }
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg("studio-renew")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    // Reap the short-lived child off the UI thread without waiting for it.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
 
 /// Bring up the tray/hotkey daemon before any window that depends on it.

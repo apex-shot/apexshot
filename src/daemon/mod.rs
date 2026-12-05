@@ -463,6 +463,15 @@ pub async fn run_daemon() -> anyhow::Result<()> {
     run_daemon_inner(None).await
 }
 
+/// The renewal client blocks on HTTPS. Running it on a dedicated thread keeps
+/// both the GTK dispatcher and the daemon's async tasks free.
+fn spawn_studio_renewal_worker() {
+    std::thread::spawn(|| loop {
+        let _ = crate::studio_entitlement::renew_saved_lease_if_due();
+        std::thread::sleep(Duration::from_secs(60 * 60));
+    });
+}
+
 pub(super) fn should_quit_on_sigint(recording_active: bool) -> bool {
     !recording_active
 }
@@ -527,6 +536,10 @@ pub(super) async fn run_daemon_inner(
 
     // Anonymous daily heartbeat (opt-out via Settings / APEXSHOT_TELEMETRY=0).
     crate::usage_telemetry::spawn_daemon_telemetry_worker();
+
+    // Renewal uses a blocking HTTPS client, so it gets its own OS thread
+    // rather than the UI thread or the async runtime.
+    spawn_studio_renewal_worker();
 
     std::thread::spawn(|| {
         let removed = crate::capture::unsaved::UnsavedCaptureStore::app_owned()

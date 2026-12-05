@@ -1,8 +1,8 @@
 # Studio entitlement contract
 
-This file defines the desktop entitlement format and its offline behaviour.
-It is separate from Cloud subscriptions and does not impose a licence
-restriction on GPL source builds.
+This file defines the desktop entitlement format, its lease, and its renewal
+behaviour. It is separate from Cloud subscriptions and does not impose a
+licence restriction on GPL source builds.
 
 ## Signed token
 
@@ -18,24 +18,50 @@ The desktop accepts a UTF-8 JSON envelope with exactly these fields:
 
 The decoded `payload` is the original UTF-8 JSON byte sequence. The signature
 is verified strictly over those exact bytes; verification never reserializes
-the JSON. The payload has exactly these fields:
+the JSON. The current payload is schema 3:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 3,
   "license_id": "550e8400-e29b-41d4-a716-446655440000",
   "product": "apexshot-studio",
   "issued_at": 1798761600,
-  "updates_until": 1830297600
+  "updates_until": 1830297600,
+  "install_id": "8f14e45f-ceea-467f-a1b2-3c5d6e7f8a9b",
+  "licensee": "buyer@example.com",
+  "devices_max": 3,
+  "activation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "lease_issued_at": 1798761600,
+  "lease_expires_at": 1801353600
 }
 ```
 
-`schema_version` is the integer `1`; `license_id` is a UUID string; `product`
-is exactly `apexshot-studio`; and both times are positive Unix UTC seconds
-stored as signed 64-bit integers. `updates_until` must be greater than or equal
-to `issued_at`. Unknown fields, malformed base64url, a wrong key id/product,
-an invalid UUID, or an invalid signature reject the token. The payload carries
-no name, email, account, machine identifier, or Cloud tier.
+`license_id`, `install_id`, and `activation_id` are UUID strings. `product` is
+exactly `apexshot-studio`. `issued_at`, `updates_until`, `lease_issued_at`, and
+`lease_expires_at` are positive Unix UTC seconds stored as signed 64-bit
+integers. `updates_until` must be greater than or equal to `issued_at`.
+`lease_expires_at` must be greater than `lease_issued_at`, and the lease may
+not run longer than 31 days. `licensee` is the current signed account email and
+may change when the owner updates it. `devices_max` is 1 through 16.
+
+Schemas 1 and 2 are compatibility formats:
+
+- Schema 1 has no device binding, no lease, and no renewal path. It is accepted
+  only when `issued_at` is before the device-binding cutoff
+  (2026-11-23T00:00:00Z). Existing schema 1 tokens keep their original offline
+  behaviour, but the service does not issue new ones.
+- Schema 2 carries `install_id`, `licensee`, and `devices_max`, binds to that
+  machine, and has no lease. It is accepted offline and is migrated to schema 3
+  by the renewal helper when a connection is available.
+- Schema 3 carries the schema 2 fields plus the signed activation and lease
+  fields. Its lease is the only time-bounded offline authorization for final
+  Studio output.
+
+A schema 1 or 2 payload that carries any schema 3 field is rejected, and a
+schema 3 payload missing a required field is rejected. Unknown fields,
+malformed base64url, a wrong key id or product, an invalid UUID, or an invalid
+signature reject the token. The payload carries no account credential or Cloud
+tier.
 
 The verifier uses `ed25519-dalek` 2.x. Production desktop builds contain only
 the public verification key. The production signing seed never belongs in
@@ -72,9 +98,12 @@ marker is immutable even if the repository variable changes later.
 
 Studio output is eligible exactly when the official build's embedded release
 timestamp is less than or equal to the token's `updates_until`. The app version
-string and current wall clock do not affect eligibility. A covered build keeps
-working indefinitely after the update period; a later build outside the period
-does not unlock Studio output. Reinstalling a covered build restores access.
+string and current wall clock do not affect update coverage. Update coverage is
+independent of the lease: a covered build keeps working offline indefinitely
+for legacy schema 1 and 2 tokens, and for schema 3 only while its signed lease
+is current. A later build outside the period does not unlock Studio output.
+Reinstalling a covered build restores access when the token is still within its
+lease or after a successful renewal.
 
 Update notices compare a verified license with the candidate release's
 `STUDIO_RELEASE_METADATA.json` marker, and only when its schema and tag match
@@ -91,11 +120,46 @@ remain unaffected. Local source builds with no official configuration still
 work as the GPL program; this check is not a restriction on modifying or
 redistributing the source.
 
+## Lease and renewal
+
+The service issues a 30-day lease, and the verifier rejects any lease longer than
+31 days. Once `lease_expires_at` is reached, final Studio output is refused
+until a renewal succeeds, apart from any free trial outputs the machine has
+left. This is a time bound on the signed token, not an instant offline
+revocation. Existing captures, projects, editing, previews, and free exports
+continue to work, and the stored token is kept rather than deleted.
+
+The desktop renews through the official endpoint
+`https://api.apexshot.org/v1/studio/renew`. No sign-in or Cloud account is
+needed. The request carries the stored signed envelope in its JSON body and the
+response carries a new signed schema 3 envelope. The desktop verifies the
+returned signature, schema, lease, and the original purchase identity before
+replacing the stored token. When replacing a schema 3 token, the new token must
+keep the same activation ID and may not move `lease_issued_at` backwards. The
+signed licensee email may be refreshed from the owner's account.
+
+Renewal is attempted automatically on Linux by the desktop startup helper,
+which also covers a disabled tray, and by the tray daemon while it is alive,
+and on Windows by the capture shell while it runs. The shared helper is due for
+a schema 2 migration or when a schema 3 lease has seven days or less left,
+including an expired lease. It does nothing for a missing token, a schema 1 token, or a
+schema 3 token with more than seven days left. A private state file beside the
+entitlement records the last attempt, and a file lock makes the one-hour
+minimum spacing hold across processes. The lock is released before any network
+request.
+
+A failed attempt leaves the signed entitlement in place and permits another
+attempt after one hour. A malformed or future timestamp in the state file is
+ignored rather than allowed to suppress renewal indefinitely. Renewal is
+best-effort: after the lease expires, paid Studio output stays unavailable
+until an attempt succeeds, while the free trial still applies as described
+below.
+
 ## Local activation and recovery
 
 The **Purchase or recover Studio** link opens the official Studio page with
 this machine's Device ID already in the URL:
-`https://apexshot.org/studio?device=<device_id>&from=app&platform=<linux|windows>`.
+`https://apexshot.org/studio?device=<device_id>&from=app&platform=<linux|windows>&token_schema=3`.
 The page binds the purchase to that ID, so the customer no longer copies and
 pastes a Device ID by hand. If the app cannot read a Device ID, the link falls
 back to plain `https://apexshot.org/studio`.
@@ -106,23 +170,26 @@ packages register the `apexshot` URL scheme: the Linux desktop entry declares
 an `x-scheme-handler`, and the Windows installer registers it under the
 per-user `Software\Classes` key. The app receives the link, decodes the token,
 and verifies it offline exactly as if it had been pasted, including the
-signature, the schema 2 device binding, and the token size limit. A link from
-any other website therefore cannot install a licence that this build accepts.
+signature, the schema 2 or 3 device binding, and the token size limit. A link
+from any other website therefore cannot install a licence that this build
+accepts.
 
 Manual activation stays available as the fallback. Open **Settings → Studio**,
 paste the signed entitlement, and select **Activate**. In both paths the token
 is verified locally and stored at
 `${XDG_CONFIG_HOME:-~/.config}/apexshot/studio/entitlement.json` with private
-directory/file permissions and atomic replacement. A malformed or invalid
-replacement does not overwrite a previously valid token. The app reloads and
-verifies the token from disk when checking access, so activation survives
-restart and works offline.
+directory/file permissions, an advisory file lock, and atomic replacement. The
+renewal state is stored beside it at `renewal-attempt.json`. A malformed or
+invalid replacement does not overwrite a previously valid token. The app
+reloads and verifies the token from disk when checking access, so activation
+survives restart. Offline access follows the token schema and lease rules
+above.
 
-The desktop does not call a purchase, account, or recovery API; the person
-providing the token must verify purchase ownership before issuing one.
-Purchases, token issuance, and recovery run in the separate Cloud service,
-with Polar as the merchant of record; the desktop repository contains no
-production signing key or issuance service.
+The desktop calls only the official lease renewal endpoint. It does not call a
+purchase, account, or recovery API; the person providing the token must verify
+purchase ownership before issuing one. Purchases, token issuance, and recovery
+run in the separate Cloud service, with Polar as the merchant of record; the
+desktop repository contains no production signing key or issuance service.
 
 When an export, copy, or upload would use a Studio capability without an
 eligible token, the editor raises an in-window card instead of a desktop
@@ -151,10 +218,10 @@ atomic replacement. A missing or unreadable file means nothing has been used,
 and the stored count saturates at three so a duplicated or edited file cannot
 grant more free outputs.
 
-The trial applies to a refusal that activation could fix: a missing, invalid,
-mismatched, or uncovered licence. A build that cannot verify licences, or
-cannot read its storage, never falls back to the trial, because buying Studio
-alone could not end it.
+The trial applies to a refusal that activation or renewal could fix: a missing,
+invalid, mismatched, uncovered, or expired licence. A build that cannot verify
+licences, or cannot read its storage, never falls back to the trial, because
+buying Studio or renewing alone could not end it.
 
 A trial output must finish to count. A cancelled or failed render, copy, or
 upload never consumes one, and a build with a covering licence never touches
@@ -168,10 +235,33 @@ one) in the editor's normal completion feedback.
 ## Refunds and offline limits
 
 The published policy is a 14-day refund window on the first Studio purchase,
-stated on the website's refund page and in the checkout terms. This offline
-token has no online revocation list or device binding. If a refund is processed
-while a device is offline, the stored token cannot be immediately revoked
-there, and a previously covered build remains usable. Do not promise immediate
-refund revocation or use a Cloud cancellation to revoke a desktop entitlement.
+stated on the website's refund page and in the checkout terms. Schema 2 and 3
+tokens are bound to the claimed device. There is no online revocation list, so
+a refund or a removed device cannot be revoked instantly while that machine is
+offline. A schema 3 token stops authorizing final Studio output at its signed
+lease expiry, and renewal then fails for a licence the service no longer
+recognizes.
+
+A 30-day lease does not mean instant offline revocation. It means that after the
+signed expiry, paid Studio output needs a successful renewal. Free capture,
+editing, project access, previews, and clean exports continue. Do not promise
+immediate refund revocation or use a Cloud cancellation to revoke a desktop
+entitlement.
+
+### Rollout and legacy limitations
+
+- A desktop build must understand schema 3 before it can use a schema 3 token.
+  Older builds treat that schema as invalid, so the service must not issue
+  schema 3 to clients that have not been updated.
+- Schema 2 tokens have no lease and remain usable offline until the machine
+  connects and migrates to schema 3. Schema 1 tokens issued before the
+  device-binding cutoff keep their original unbounded offline behaviour. These
+  compatibility paths cannot be revoked offline.
+- An offline device that is refunded or removed can use a schema 3 token until
+  its lease ends. It cannot renew that token afterwards, and a schema 2 token
+  cannot migrate once the service refuses it.
+- The lease check uses the system clock. A badly wrong clock cannot be fixed by
+  the desktop; the renewal state ignores malformed or future timestamps so a
+  corrupted state file cannot suppress attempts forever.
 
 For release staging and promotion steps, see [`AUR_PUBLISHING.md`](AUR_PUBLISHING.md).

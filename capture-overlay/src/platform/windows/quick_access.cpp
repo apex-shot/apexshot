@@ -691,6 +691,22 @@ void startWhatsNewCheck()
                  .arg(started));
 }
 
+/// The settings binary owns the entitlement and its renewal throttle. Start
+/// its hidden helper without waiting, just as the other background checks do.
+void startStudioRenewalCheck()
+{
+    const QString executable = settingsExecutable();
+    if (executable.isEmpty()) {
+        debugLog(QStringLiteral("studio renewal: no settings executable"));
+        return;
+    }
+    const bool started =
+        QProcess::startDetached(executable, {QStringLiteral("--studio-renew")});
+    debugLog(QStringLiteral("studio renewal: %1 started=%2")
+                 .arg(QDir::toNativeSeparators(executable))
+                 .arg(started));
+}
+
 /// The tray's What's new item reopens the current release's highlights.
 void openWhatsNewWindow()
 {
@@ -5031,6 +5047,18 @@ int run(QApplication& app)
     // The update prompt goes first, so a start that offers a release does not
     // also stack the highlights window on top of it.
     QTimer::singleShot(15000, &app, [] { startWhatsNewCheck(); });
+
+    // Lease renewal is throttled and lock-guarded in the settings process, so
+    // this timer can safely run alongside the daemon and startup helper. Start
+    // it with the first check so a one-hour state throttle does not skip a beat.
+    auto* studioRenewalTimer = new QTimer(&app);
+    studioRenewalTimer->setInterval(60 * 60 * 1000);
+    QObject::connect(studioRenewalTimer, &QTimer::timeout, &app,
+                     [] { startStudioRenewalCheck(); });
+    QTimer::singleShot(20000, &app, [studioRenewalTimer] {
+        startStudioRenewalCheck();
+        studioRenewalTimer->start();
+    });
 
     QObject::connect(settingsAction, &QAction::triggered, shell, [] {
         openSettingsWindow();

@@ -858,6 +858,7 @@ fn status_pill(status: StudioStatus) -> (String, &'static str) {
         StudioStatus::UpdateAccessEnded { .. } => (t("Updates ended"), "studio-pill-warning"),
         StudioStatus::InvalidEntitlement => (t("Needs attention"), "studio-pill-attention"),
         StudioStatus::DeviceMismatch => (t("Other device"), "studio-pill-attention"),
+        StudioStatus::RenewalRequired => (t("Renewal needed"), "studio-pill-warning"),
         StudioStatus::ConfigurationUnavailable => (t("Unavailable"), "studio-pill-neutral"),
     }
 }
@@ -867,6 +868,7 @@ fn action_label(status: StudioStatus) -> String {
         StudioStatus::NotActivated => t("Upgrade to Studio"),
         StudioStatus::InvalidEntitlement => t("Recover license"),
         StudioStatus::DeviceMismatch => t("Claim for this device"),
+        StudioStatus::RenewalRequired => t("Renew Studio"),
         StudioStatus::UpdateAccessEnded { .. } | StudioStatus::Active { .. } => t("Manage license"),
         StudioStatus::ConfigurationUnavailable => t("Check Studio availability"),
     }
@@ -892,6 +894,7 @@ fn short_message(status: StudioStatus) -> String {
         StudioStatus::NotActivated => t("Not activated on this device."),
         StudioStatus::InvalidEntitlement => t("The saved license couldn't be verified."),
         StudioStatus::DeviceMismatch => t("This license belongs to another device."),
+        StudioStatus::RenewalRequired => t("Connect to the internet to renew Studio."),
         StudioStatus::ConfigurationUnavailable => t("This build can't verify Studio licenses."),
     }
 }
@@ -922,6 +925,20 @@ fn install_css() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewal_required_points_to_the_internet_instead_of_a_new_purchase() {
+        assert_eq!(
+            action_label(StudioStatus::RenewalRequired),
+            t("Renew Studio")
+        );
+        assert_eq!(
+            status_pill(StudioStatus::RenewalRequired),
+            (t("Renewal needed"), "studio-pill-warning")
+        );
+        assert!(short_message(StudioStatus::RenewalRequired).contains("internet"));
+        assert!(!short_message(StudioStatus::RenewalRequired).contains("Upgrade"));
+    }
 
     #[test]
     fn every_state_has_a_message_and_an_action() {
