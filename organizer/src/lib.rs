@@ -17,7 +17,8 @@ pub mod organize;
 pub mod quality;
 pub mod secrets;
 pub mod sensitive;
+pub mod text_layout;
 mod types;
 
 pub use sensitive::Sensitivity;
-pub use types::{CaptureContext, OcrPage, TextLine};
+pub use types::{CaptureContext, OcrPage, TextLine, TextWord};

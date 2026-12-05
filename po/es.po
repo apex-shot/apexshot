@@ -5819,6 +5819,12 @@ msgstr "Para este PC, los nombres gratuitos son la mejor opción."
 msgid "AI names need at least 8 GB of memory, 4 processor cores, and AVX2."
 msgstr "Los nombres con IA necesitan al menos 8 GB de memoria, 4 núcleos de procesador y AVX2."
 
+msgid "Keep layout"
+msgstr "Mantener el diseño"
+
+msgid "Copied text keeps tables, code indentation, and paragraphs."
+msgstr "El texto copiado conserva tablas, la indentación del código y los párrafos."
+
 msgid "Search them by their text in History."
 msgstr "Búscalas por su texto en el historial."
 

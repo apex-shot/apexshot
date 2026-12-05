@@ -5716,6 +5716,12 @@ msgstr "このPCには無料の名前付けが適しています。"
 msgid "AI names need at least 8 GB of memory, 4 processor cores, and AVX2."
 msgstr "AIによる名前付けには、8 GB以上のメモリ、4コア以上のプロセッサ、AVX2が必要です。"
 
+msgid "Keep layout"
+msgstr "レイアウトを保持"
+
+msgid "Copied text keeps tables, code indentation, and paragraphs."
+msgstr "コピーしたテキストは表、コードのインデント、段落を保持します。"
+
 msgid "Search them by their text in History."
 msgstr "履歴でテキストから検索できます。"
 

@@ -3,7 +3,8 @@
 //! The capture shell runs this right after saving a screenshot. It reads one
 //! JSON `OrganizeRequest` on stdin, names, renames, and indexes the capture,
 //! and prints the capture's final path on stdout. Any failure prints the
-//! original path, so the shell always gets a usable path.
+//! original path, so the shell always gets a usable path. A `clean_text`
+//! request instead rebuilds the layout of copied OCR text and prints JSON.
 
 use std::io::Read;
 use std::path::Path;
@@ -12,12 +13,20 @@ use std::process::{Command, Stdio};
 use apexshot_organizer::organize::{
     organize_capture_with_ai, parse_name_style, OrganizeOutcome, OrganizeRequest, OrganizeSettings,
 };
+use apexshot_organizer::text_layout::{rebuild, TextKind};
+use apexshot_organizer::OcrPage;
 
 fn main() {
     let started = std::time::Instant::now();
     let mut raw = String::new();
     if std::io::stdin().read_to_string(&mut raw).is_err() {
         std::process::exit(2);
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if value.get("task").and_then(|task| task.as_str()) == Some("clean_text") {
+            clean_text(value);
+            return;
+        }
     }
     let Ok(request) = serde_json::from_str::<OrganizeRequest>(&raw) else {
         std::process::exit(2);
@@ -71,6 +80,38 @@ fn main() {
     }
     show_ai_names_card(&outcome, &config, &index_path);
     println!("{}", display_path(&outcome.path));
+}
+
+/// Rebuild copied OCR text: tables, code indentation, paragraphs, and lists.
+fn clean_text(value: serde_json::Value) {
+    let Some(page) = value
+        .get("page")
+        .cloned()
+        .and_then(|page| serde_json::from_value::<OcrPage>(page).ok())
+    else {
+        println!("{{}}");
+        return;
+    };
+    let config = apexshot_settings::config::load_config();
+    if !config.ocr_keep_layout {
+        println!("{{}}");
+        return;
+    }
+    let layout = rebuild(&page);
+    let kind = match layout.kind {
+        TextKind::Prose => "prose",
+        TextKind::List => "list",
+        TextKind::Code => "code",
+        TextKind::Table => "table",
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "text": layout.text,
+            "html": layout.html,
+            "kind": kind,
+        })
+    );
 }
 
 /// The capture's path as the shell writes it into its own logs and records.
