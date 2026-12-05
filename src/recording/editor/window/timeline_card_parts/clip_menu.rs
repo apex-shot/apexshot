@@ -1,3 +1,5 @@
+use crate::recording::editor::redaction::{MaskEdge, RedactionGroup};
+
 /// Right-click menu for a clip on the video or Zoom track.
 ///
 /// This replaces the sidebar's footer Delete button: a clip is acted on where
@@ -243,6 +245,261 @@ fn duplicate_start(state: &VideoEditState, index: usize) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// What a right-click on the Redact lane found: a whole time group, a single
+/// mask, or the lane's own empty space.
+#[derive(Clone, Debug)]
+pub enum RedactMenuTarget {
+    Group(RedactionGroup),
+    Mask(usize),
+    Lane,
+}
+
+/// Right-click menu for the Redact lane. Groups act on every mask they hold, a
+/// single mask acts on itself, and the empty lane offers the tools that make a
+/// mask in the first place.
+pub fn show_redaction_menu(
+    anchor: &impl IsA<Widget>,
+    target: RedactMenuTarget,
+    x: f64,
+    y: f64,
+    state: Arc<Mutex<VideoEditState>>,
+    on_change: Rc<dyn Fn()>,
+    pause: Rc<dyn Fn()>,
+) -> Popover {
+    let popover = Popover::new();
+    popover.add_css_class("recording-editor-clip-menu-popover");
+    popover.set_parent(anchor);
+    popover.set_has_arrow(false);
+    popover.set_autohide(true);
+    // The menu opens upward: the tracks sit at the bottom of the editor, so a
+    // downward menu would land off the window edge.
+    popover.set_position(PositionType::Top);
+
+    let card = GtkBox::new(Orientation::Vertical, 2);
+    card.add_css_class("recording-editor-clip-menu");
+    card.set_size_request(160, -1);
+
+    let mut items: Vec<MenuItem> = Vec::new();
+    match target {
+        RedactMenuTarget::Group(group) => {
+            let selected = Some((group.start, group.end));
+            let masks = group.masks;
+            items.push(MenuItem {
+                icon: icon_names::custom::BLUR_ALT_SYMBOLIC,
+                label: t("Start at playhead"),
+                action: redaction_trim_action(
+                    state.clone(),
+                    on_change.clone(),
+                    masks.clone(),
+                    MaskEdge::Start,
+                    selected,
+                ),
+            });
+            items.push(MenuItem {
+                icon: icon_names::custom::BLUR_ALT_SYMBOLIC,
+                label: t("End at playhead"),
+                action: redaction_trim_action(
+                    state.clone(),
+                    on_change.clone(),
+                    masks.clone(),
+                    MaskEdge::End,
+                    selected,
+                ),
+            });
+            items.push(MenuItem {
+                icon: icon_names::custom::USER_TRASH_SYMBOLIC,
+                label: t("Delete"),
+                action: {
+                    let state = state.clone();
+                    let on_change = on_change.clone();
+                    Rc::new(move || {
+                        {
+                            let mut guard = state.lock().unwrap();
+                            if guard.redact.scan.is_some() {
+                                return;
+                            }
+                            guard.record_redaction_edit();
+                            guard.delete_redaction_group(&masks);
+                            guard.redact.selected_group = None;
+                            guard.redact.selected = None;
+                            guard.redact.notice = None;
+                        }
+                        on_change();
+                    })
+                },
+            });
+        }
+        RedactMenuTarget::Mask(index) => {
+            items.push(MenuItem {
+                icon: icon_names::custom::BLUR_ALT_SYMBOLIC,
+                label: t("Start at playhead"),
+                action: redaction_trim_action(
+                    state.clone(),
+                    on_change.clone(),
+                    vec![index],
+                    MaskEdge::Start,
+                    None,
+                ),
+            });
+            items.push(MenuItem {
+                icon: icon_names::custom::BLUR_ALT_SYMBOLIC,
+                label: t("End at playhead"),
+                action: redaction_trim_action(
+                    state.clone(),
+                    on_change.clone(),
+                    vec![index],
+                    MaskEdge::End,
+                    None,
+                ),
+            });
+            items.push(MenuItem {
+                icon: icon_names::custom::USER_TRASH_SYMBOLIC,
+                label: t("Delete"),
+                action: {
+                    let state = state.clone();
+                    let on_change = on_change.clone();
+                    Rc::new(move || {
+                        {
+                            let mut guard = state.lock().unwrap();
+                            if guard.redact.scan.is_some() || index >= guard.redactions.len() {
+                                return;
+                            }
+                            guard.record_redaction_edit();
+                            guard.redactions.remove(index);
+                            guard.redact.selected = None;
+                            guard.redact.notice = None;
+                        }
+                        on_change();
+                    })
+                },
+            });
+        }
+        RedactMenuTarget::Lane => {
+            let (has_video, idle) = {
+                let guard = state.lock().unwrap();
+                (
+                    guard.has_source_video(),
+                    guard.redact.scan.is_none() && guard.redact.scan_targets.is_none(),
+                )
+            };
+            if has_video {
+                items.push(MenuItem {
+                    icon: icon_names::DRAW_LINE,
+                    label: t("Draw a mask"),
+                    action: {
+                        let state = state.clone();
+                        let on_change = on_change.clone();
+                        let pause = pause.clone();
+                        Rc::new(move || {
+                            pause();
+                            {
+                                let mut guard = state.lock().unwrap();
+                                guard.selected_tool =
+                                    crate::recording::editor::model::EditorTool::Redact;
+                                guard.redact.drawing = !guard.redact.drawing;
+                                guard.set_add_zoom_tool(false);
+                            }
+                            on_change();
+                        })
+                    },
+                });
+            }
+            if has_video && idle {
+                for (icon, label, targets) in [
+                    (
+                        icon_names::custom::SEARCH,
+                        t("Scan for faces and private text"),
+                        ScanTargets {
+                            faces: true,
+                            text: true,
+                        },
+                    ),
+                    (
+                        icon_names::EYE_REGULAR,
+                        t("Scan for faces"),
+                        ScanTargets {
+                            faces: true,
+                            text: false,
+                        },
+                    ),
+                    (
+                        icon_names::TEXT_T_REGULAR,
+                        t("Scan for private text"),
+                        ScanTargets {
+                            faces: false,
+                            text: true,
+                        },
+                    ),
+                ] {
+                    items.push(MenuItem {
+                        icon,
+                        label,
+                        action: {
+                            let state = state.clone();
+                            let on_change = on_change.clone();
+                            let pause = pause.clone();
+                            Rc::new(move || {
+                                crate::recording::editor::window::redaction_panel::request_redaction_scan(
+                                    state.clone(),
+                                    on_change.clone(),
+                                    pause.clone(),
+                                    targets,
+                                );
+                            })
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    for item in items {
+        card.append(&menu_row(item, &popover));
+    }
+
+    popover.set_child(Some(&card));
+    popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    // `set_parent` hands the popover to the anchor for its lifetime, so it has
+    // to be handed back when the menu closes. Without this, every right-click
+    // leaves another popover parented to the track.
+    popover.connect_closed(|popover| {
+        popover.unparent();
+    });
+    popover.popup();
+    popover
+}
+
+/// One trim row: one undo step, then every mask in `masks` gets its `edge`
+/// moved to the playhead. `selected` is the lane group the row leaves selected,
+/// so the menu's trim reads the same as a drag on the group's own grip.
+fn redaction_trim_action(
+    state: Arc<Mutex<VideoEditState>>,
+    on_change: Rc<dyn Fn()>,
+    masks: Vec<usize>,
+    edge: MaskEdge,
+    selected: Option<(f64, f64)>,
+) -> Rc<dyn Fn()> {
+    Rc::new(move || {
+        {
+            let mut guard = state.lock().unwrap();
+            if guard.redact.scan.is_some()
+                || masks.iter().any(|&index| index >= guard.redactions.len())
+            {
+                return;
+            }
+            guard.record_redaction_edit();
+            let playhead = guard.source_playhead();
+            let min_length = 1.0 / guard.metadata.export_frame_rate();
+            guard.trim_redaction_group(&masks, edge, playhead, min_length);
+            guard.redact.notice = None;
+            if let Some((start, end)) = selected {
+                guard.redact.selected_group = Some((start, end));
+            }
+        }
+        on_change();
+    })
+}
+
 fn menu_row(item: MenuItem, popover: &Popover) -> Button {
     let button = Button::new();
     button.add_css_class("recording-editor-clip-menu-row");
@@ -375,6 +632,70 @@ mod tests {
             eprintln!("skipping: GTK unavailable");
             return;
         };
+    }
+
+    #[test]
+    fn the_redact_menu_edits_masks_and_offers_the_makers() {
+        const ALLOWED: [&str; 7] = [
+            "Delete",
+            "Start at playhead",
+            "End at playhead",
+            "Draw a mask",
+            "Scan for faces and private text",
+            "Scan for faces",
+            "Scan for private text",
+        ];
+        let menu = include_str!("clip_menu.rs");
+        let source = menu
+            .split("#[cfg(test)]")
+            .next()
+            .expect("the menu's production source");
+        let start = source
+            .find("pub fn show_redaction_menu(")
+            .expect("the Redact lane's menu");
+        let rest = &source[start..];
+        let end = rest
+            .find("\nfn menu_row(")
+            .expect("the shared row builder follows the Redact menu");
+        let redact = &rest[..end];
+
+        assert!(
+            redact.contains("RedactMenuTarget::Group(group)")
+                && redact.contains("guard.delete_redaction_group(&masks);"),
+            "a group must offer the delete that removes every mask it holds"
+        );
+        let undo = redact
+            .find("guard.record_redaction_edit();")
+            .expect("the delete's undo step");
+        let remove = redact
+            .find("guard.delete_redaction_group(&masks);")
+            .expect("the group delete");
+        assert!(
+            undo < remove,
+            "the undo step must be recorded before the masks are removed"
+        );
+
+        assert_eq!(
+            redact.matches("request_redaction_scan(").count(),
+            1,
+            "the scan rows must go through the panel's own scan worker"
+        );
+        assert!(
+            !redact.contains(concat!("tfmt", "(")),
+            "no row needs a new string with a placeholder"
+        );
+        let invented: Vec<&str> = redact
+            .match_indices("t(\"")
+            .map(|(at, prefix)| {
+                let label = &redact[at + prefix.len()..];
+                &label[..label.find('"').expect("a closed menu label")]
+            })
+            .filter(|label| !ALLOWED.contains(label))
+            .collect();
+        assert!(
+            invented.is_empty(),
+            "every row must reuse a catalog msgid, so this menu invents none: {invented:?}"
+        );
     }
 
     #[test]
