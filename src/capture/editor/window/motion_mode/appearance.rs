@@ -24,8 +24,6 @@ use crate::recording::editor::window::custom_wallpaper_popover::{
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
-#[cfg(test)]
-use super::session::LookPanels;
 use super::session::MotionRuntime;
 use super::widgets::{
     motion_appearance_slider, motion_reference_percent_slider, motion_rgb888, motion_rgba,
@@ -2815,6 +2813,9 @@ fn paint_image_row_thumb(
     let _ = cr.paint();
     let _ = cr.restore();
 }
+
+#[cfg(test)]
+use super::session::LookPanels;
 
 #[cfg(test)]
 mod tests {
