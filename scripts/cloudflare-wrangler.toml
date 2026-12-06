@@ -29,6 +29,10 @@ routes = [
   # to the origin. The Worker answers with a redirect to the latest release's
   # Windows installer, on the R2 mirror when it has it, else on GitHub.
   { pattern = "apexshot.org/download/windows", zone_name = "apexshot.org" },
+  # Measured download door. The Windows update window fetches
+  # /dl/<tag>/<asset>, and the Worker streams the mirrored object while
+  # counting the download (hashed address, no client telemetry).
+  { pattern = "apexshot.org/dl/*", zone_name = "apexshot.org" },
 ]
 
 # Keep the workers.dev URL alive so the Worker can be tested directly, without
@@ -41,6 +45,11 @@ workers_dev = true
 [triggers]
 crons = ["*/15 * * * *"]
 
+# Unique download counts need one secret: the key that turns an address plus a
+# user agent into a rotating, non-reversible id. Without it downloads are still
+# served and counted, but the unique columns stay empty.
+#   npx wrangler secret put DOWNLOAD_DEDUPE_SALT --config scripts/cloudflare-wrangler.toml
+#
 # The release mirror, served publicly by its custom domain dl.apexshot.org.
 # The Worker also reads installer scripts from the `scripts/` prefix when
 # they are present there.
