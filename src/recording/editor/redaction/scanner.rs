@@ -1150,6 +1150,7 @@ impl FaceDetector {
 
 /// Load the bundled model into a detector for a source frame of this size,
 /// decoding the long side to [`MODEL_LONG_SIDE`].
+#[cfg(test)]
 fn load_face_detector(source_width: u32, source_height: u32) -> anyhow::Result<FaceDetector> {
     load_face_detector_with_long_side(source_width, source_height, MODEL_LONG_SIDE)
 }
@@ -1228,6 +1229,7 @@ fn source_frame_rate(frame_rate: f64) -> f64 {
 
 /// Decode dimensions: the long side is [`MODEL_LONG_SIDE`], source aspect kept,
 /// both dimensions even for the decoder's chroma planes.
+#[cfg(test)]
 fn face_frame_dimensions(width: u32, height: u32) -> (u32, u32) {
     face_frame_dimensions_with_long_side(width, height, MODEL_LONG_SIDE)
 }

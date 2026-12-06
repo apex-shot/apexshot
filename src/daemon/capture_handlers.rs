@@ -67,24 +67,39 @@ pub(super) fn apply_screenshot_after_capture_actions(
     );
     let mode = configured_mode.for_unsaved_capture();
     let unsaved_bitmap_only = mode == crate::utils::clipboard::ScreenshotClipboardMode::ImageOnly;
+    let card_copy = crate::utils::clipboard::card_copy_kind(&config, true);
+
+    // The card is spawned first: when it takes the copy over, its window holds
+    // the focus a Wayland compositor needs before the clipboard selection is
+    // accepted.
+    let mut card_owns_copy = false;
+    if show_quick_access {
+        let child =
+            show_preview_subprocess_with_card_copy(saved_path.clone(), target_display, card_copy);
+        card_owns_copy = child.is_some() && card_copy.is_some();
+        replace_preview_child(&state, child);
+    }
+
     let clip_path = saved_path.clone();
     let clip_config = config.clone();
-    std::thread::spawn(move || {
-        if !clip_config.after_capture_copy_file_to_clipboard {
-            return;
-        }
-        if defer_text_clipboard {
-            if let Err(e) = crate::utils::clipboard::copy_image_to_clipboard(&clip_path) {
-                eprintln!("[daemon] Failed to copy screenshot image to clipboard: {e}");
+    if !card_owns_copy {
+        std::thread::spawn(move || {
+            if !clip_config.after_capture_copy_file_to_clipboard {
+                return;
             }
-        } else if unsaved_bitmap_only {
-            if let Err(e) = crate::utils::clipboard::copy_image_only_to_clipboard(&clip_path) {
-                eprintln!("[daemon] Failed to copy screenshot image to clipboard: {e}");
+            if defer_text_clipboard {
+                if let Err(e) = crate::utils::clipboard::copy_image_to_clipboard(&clip_path) {
+                    eprintln!("[daemon] Failed to copy screenshot image to clipboard: {e}");
+                }
+            } else if unsaved_bitmap_only {
+                if let Err(e) = crate::utils::clipboard::copy_image_only_to_clipboard(&clip_path) {
+                    eprintln!("[daemon] Failed to copy screenshot image to clipboard: {e}");
+                }
+            } else {
+                copy_screenshot_to_clipboard(&clip_path, &clip_config);
             }
-        } else {
-            copy_screenshot_to_clipboard(&clip_path, &clip_config);
-        }
-    });
+        });
+    }
 
     // Upload when Cloud is configured and auto-upload is enabled (manual
     // Upload button on Quick Access still works for re-uploads).
@@ -93,12 +108,7 @@ pub(super) fn apply_screenshot_after_capture_actions(
     if open_annotate {
         // Spawn editor as subprocess to avoid tokio runtime conflicts
         // The editor runs its own GTK main loop which doesn't work inside tokio
-        spawn_editor_subprocess(saved_path.clone());
-    }
-
-    if show_quick_access {
-        let child = show_preview_subprocess(saved_path, target_display);
-        replace_preview_child(&state, child);
+        spawn_editor_subprocess(saved_path);
     }
 }
 
@@ -120,13 +130,17 @@ fn apply_saved_capture_after_capture_actions(
     // arrived: it keeps showing the saved path, so naming must keep that name.
     let keep_original_name = Arc::new(AtomicBool::new(false));
     let mut card_stdin = None;
+    let card_copy = crate::utils::clipboard::card_copy_kind(&config, false);
+    let mut card_owns_copy = false;
 
     if config.after_capture_show_quick_access {
-        match crate::preview_launch::spawn_preview_subprocess_with_renames_on_display(
+        match crate::preview_launch::spawn_preview_subprocess_with_renames_on_display_and_copy(
             &saved_path,
             target_display,
+            card_copy,
         ) {
             Ok(mut child) => {
+                card_owns_copy = card_copy.is_some();
                 card_stdin = child.stdin.take();
                 if let Some(stdout) = child.stdout.take() {
                     watch_preview_card_usage(stdout, keep_original_name.clone());
@@ -162,9 +176,12 @@ fn apply_saved_capture_after_capture_actions(
         use std::io::Write;
 
         // Copy before naming starts, on this thread, so the copy reads the file
-        // under the name it was saved with.
+        // under the name it was saved with. A card that owns the copy does it
+        // itself once it has focus, and follows the rename on its own.
         let saved = saved_path.clone();
-        copy_saved_capture_to_clipboard(&saved, &config);
+        if !card_owns_copy {
+            copy_saved_capture_to_clipboard(&saved, &config);
+        }
 
         let gate = keep_original_name;
         let organized =
@@ -187,7 +204,8 @@ fn apply_saved_capture_after_capture_actions(
         // A copy that carries the file's path follows the rename, unless the
         // person has put something else on the clipboard since. The image
         // bytes of the other modes never change, so they stay as copied.
-        if final_path != saved
+        if !card_owns_copy
+            && final_path != saved
             && config.after_capture_copy_file_to_clipboard
             && crate::utils::clipboard::clipboard_lists_file(&saved)
         {
@@ -662,7 +680,21 @@ pub(super) fn show_preview_subprocess(
     path: std::path::PathBuf,
     target_display: Option<CaptureDisplay>,
 ) -> Option<std::process::Child> {
-    match crate::preview_launch::spawn_preview_subprocess_on_display(&path, target_display) {
+    show_preview_subprocess_with_card_copy(path, target_display, None)
+}
+
+/// Show the card for a capture that just happened, letting it own the
+/// clipboard copy when the session needs the focused card to make it.
+fn show_preview_subprocess_with_card_copy(
+    path: std::path::PathBuf,
+    target_display: Option<CaptureDisplay>,
+    card_copy: Option<crate::utils::clipboard::CardCopy>,
+) -> Option<std::process::Child> {
+    match crate::preview_launch::spawn_preview_subprocess_on_display_with_copy(
+        &path,
+        target_display,
+        card_copy,
+    ) {
         Ok(child) => Some(child),
         Err(e) => {
             eprintln!(

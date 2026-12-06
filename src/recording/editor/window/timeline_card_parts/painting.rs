@@ -1170,13 +1170,13 @@ pub fn draw_redaction_lane(
     // the lane grow in from the left together with the live bars and nothing
     // shows to the right of the head.
     if let Some(head) = scan_head {
-        cr.save();
+        let _ = cr.save();
         cr.rectangle(0.0, 0.0, head.max(0.0), h);
         cr.clip();
     }
     draw_thin_lane_bars(state, &t("Redact"), &bars, cr, width, height);
     if scan_head.is_some() {
-        cr.restore();
+        let _ = cr.restore();
     }
 
     // The label is painted last, on a pill of the lane surface, so neither the
@@ -1340,7 +1340,7 @@ pub fn draw_redaction_open_lane(
     // While a scan runs the head bounds everything the lane draws, so the
     // masks already in the lane grow in from the left with the live pills.
     if let Some(head) = scan_head {
-        cr.save();
+        let _ = cr.save();
         cr.rectangle(0.0, 0.0, head.max(0.0), h);
         cr.clip();
     }
@@ -1379,7 +1379,7 @@ pub fn draw_redaction_open_lane(
     }
 
     if scan_head.is_some() {
-        cr.restore();
+        let _ = cr.restore();
     }
 }
 
@@ -1427,13 +1427,13 @@ fn draw_redaction_group_pill(
     }
     if let Some(minority) = group.minority_kind() {
         let (mr, mg, mb) = redaction_tone(minority, light);
-        cr.save();
+        let _ = cr.save();
         rounded_rect(cr, pill.x0, pill.y, pill_w, pill.h, 5.0);
         cr.clip();
         cr.rectangle(pill.x0, pill.y + pill.h - 2.0, pill_w, 2.0);
         cr.set_source_rgba(mr, mg, mb, tone.fill.3);
         let _ = cr.fill();
-        cr.restore();
+        let _ = cr.restore();
     }
     if group.masks.is_empty() || !tall_enough {
         return;

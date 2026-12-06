@@ -1,6 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// The CMake build directory name for the capture overlay sources at `src_dir`.
+fn capture_overlay_build_dir_name(src_dir: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    src_dir.hash(&mut hasher);
+    format!("capture-overlay-build-{:016x}", hasher.finish())
+}
+
 /// Compile the C++ Qt5 capture overlay binary using CMake.
 /// The compiled binary is placed in OUT_DIR. Debug builds also embed the
 /// build directory for local development; release builds avoid embedding
@@ -13,7 +22,9 @@ fn build_capture_overlay() {
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
 
     let src_dir = PathBuf::from(&manifest_dir).join("capture-overlay");
-    let build_dir = PathBuf::from(&out_dir).join("capture-overlay-build");
+    // CMake ties a build directory to one source tree. Checkouts that share a
+    // Cargo target directory share OUT_DIR, so each source tree gets its own.
+    let build_dir = PathBuf::from(&out_dir).join(capture_overlay_build_dir_name(&src_dir));
 
     // Tell Cargo to re-run this script if C++ sources change
     println!("cargo:rerun-if-changed=capture-overlay/CMakeLists.txt");

@@ -157,10 +157,6 @@ impl<'a> Path<'a> {
             .unwrap_or(0.0)
     }
 
-    fn end_ms(&self) -> f64 {
-        self.points.last().map(|point| point.time_ms).unwrap_or(0.0)
-    }
-
     fn position_at(&self, time_ms: f64) -> (f64, f64) {
         let Some(first) = self.points.first() else {
             return (0.0, 0.0);
@@ -282,10 +278,6 @@ impl LeadKnots {
             Some(cut) => planned.min(cut - time_ms),
             None => planned,
         }
-    }
-
-    fn end_lead(&self) -> f64 {
-        self.knots.last().map(|knot| knot.1).unwrap_or(0.0)
     }
 }
 

@@ -609,6 +609,7 @@ pub fn install_shortcut_editors(widgets: &ShortcutSettingsWidgets, parent: &Appl
 
 pub struct ShortcutSettingsWidgets {
     pub section: GtkBox,
+    #[allow(dead_code)]
     pub status_labels: HashMap<&'static str, Label>,
     pub open_file_btn: Button,
     pub open_clipboard_btn: Button,

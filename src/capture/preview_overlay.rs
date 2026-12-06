@@ -112,6 +112,14 @@ fn preview_renames_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// The after-capture copy this card should make itself, when the daemon asks
+/// for one because the card holds the focus the compositor needs.
+fn preview_card_copy() -> Option<crate::utils::clipboard::CardCopy> {
+    std::env::var(crate::preview_launch::PREVIEW_COPY_ENV)
+        .ok()
+        .and_then(|value| crate::utils::clipboard::CardCopy::from_env_value(&value))
+}
+
 /// Parse one line the daemon writes to the preview's stdin.
 ///
 /// A message is `path<TAB><new path>` for a final name, or
@@ -237,6 +245,20 @@ fn apply_preview_stacking(
             eprintln!("Preview stacking warning: {err}");
         }
     }
+}
+
+/// Keep the fallback surface out of the maximized state.
+///
+/// The fallback covers the whole monitor, so the compositor auto-maximizes it,
+/// and a maximized window ignores always-on-top: it sits in the normal layer
+/// and any window opened later covers the card. Giving up maximization keeps
+/// the same frame and the always-on-top state the card asks for.
+fn keep_fallback_window_unmaximized(window: &Window) {
+    window.connect_maximized_notify(|window| {
+        if window.is_maximized() {
+            window.unmaximize();
+        }
+    });
 }
 
 fn initial_preview_pinned(auto_close_enabled: bool) -> bool {
@@ -388,6 +410,8 @@ fn setup_preview_window(
     let startup = probe.startup;
     let path = path.to_path_buf();
     let renames_enabled = preview_renames_enabled();
+    let card_copy = preview_card_copy();
+    let card_copy_done = Rc::new(Cell::new(false));
     // Every action reads this at the moment it runs, so a rename the daemon
     // reports over stdin moves the whole card to the final file.
     let current_path = Rc::new(RefCell::new(path.clone()));
@@ -610,6 +634,8 @@ fn setup_preview_window(
             card.clone(),
             preview_hint_shown.clone(),
             editor_hint_shown,
+            card_copy,
+            card_copy_done.clone(),
         );
     }
 
@@ -724,6 +750,14 @@ fn setup_preview_window(
     probe.log("before-window-present");
     window.present();
     probe.log("after-window-present");
+    if let Some(kind) = card_copy {
+        crate::utils::clipboard::copy_card_capture_when_window_active(
+            &window,
+            current_path.borrow().as_path(),
+            kind,
+            card_copy_done.clone(),
+        );
+    }
     if is_gnome_wayland_session() {
         register_gnome_preview(target_display);
     }
@@ -732,6 +766,8 @@ fn setup_preview_window(
     install_fallback_input_region_tracking(&window, &card);
 
     if use_fallback_input_region {
+        keep_fallback_window_unmaximized(&window);
+
         let window_fallback_stacking = window.downgrade();
         let pinned_map = pinned.clone();
         window.connect_map(move |_| {
@@ -1628,6 +1664,8 @@ fn start_path_updates(
     card: Overlay,
     preview_hint_shown: Rc<Cell<bool>>,
     editor_hint_shown: bool,
+    card_copy: Option<crate::utils::clipboard::CardCopy>,
+    card_copy_done: Rc<Cell<bool>>,
 ) {
     let (path_tx, path_rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
     std::thread::spawn(move || {
@@ -1647,6 +1685,26 @@ fn start_path_updates(
     glib::timeout_add_local(Duration::from_millis(50), move || loop {
         match path_rx.try_recv() {
             Ok((path, is_final)) => {
+                // A copy that carries the file's path follows the rename, as
+                // long as the card still owns the selection: the image bytes
+                // are unchanged and the user's clipboard has not moved on.
+                if card_copy == Some(crate::utils::clipboard::CardCopy::ImageAndFile)
+                    && card_copy_done.get()
+                {
+                    if let Some(display) = gdk::Display::default() {
+                        let clipboard = display.clipboard();
+                        if clipboard.is_local() {
+                            if let Err(err) =
+                                crate::utils::clipboard::copy_card_capture_to_clipboard(
+                                    &path,
+                                    crate::utils::clipboard::CardCopy::ImageAndFile,
+                                )
+                            {
+                                eprintln!("Preview clipboard warning: {err}");
+                            }
+                        }
+                    }
+                }
                 *current_path.borrow_mut() = path;
                 // The rule-based name is the first moment the name hint can
                 // claim its slot, even when the model may refine it later.
@@ -2421,6 +2479,26 @@ mod tests {
                 && production.contains("preview_should_stay_on_top(now_pinned)")
                 && production.contains("preview_should_stay_on_top(pinned_watchdog.load"),
             "pin must raise the preview; unpin must drop always-on-top without touching other tracked windows"
+        );
+    }
+
+    #[test]
+    fn fallback_preview_window_gives_up_maximization() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            production.contains("keep_fallback_window_unmaximized(&window);"),
+            "the fallback surface must stop the compositor keeping it maximized"
+        );
+        let helper = production
+            .split("fn keep_fallback_window_unmaximized(")
+            .nth(1)
+            .unwrap();
+        assert!(
+            helper.contains("connect_maximized_notify")
+                && helper.contains("is_maximized()")
+                && helper.contains("unmaximize()"),
+            "a maximized window ignores always-on-top, so the card must unmaximize at once"
         );
     }
 

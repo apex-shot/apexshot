@@ -6,6 +6,7 @@ use crate::{
     backend::kde_screenshot,
     capture::{show_capture_preview_overlay, show_capture_preview_overlay_on_display},
     capture_overlay::CaptureDisplay,
+    utils::clipboard::CardCopy,
 };
 
 const PREVIEW_TIMING_ENV: &str = "APEXSHOT_PREVIEW_TIMING";
@@ -15,6 +16,10 @@ const GSK_RENDERER_ENV: &str = "GSK_RENDERER";
 /// Set on a preview subprocess that will receive the capture's final path over
 /// stdin, and report on stdout when its card was used before that path came.
 pub const PREVIEW_RENAMES_ENV: &str = "APEXSHOT_PREVIEW_RENAMES";
+
+/// Set on a preview subprocess that should put the capture's clipboard copy
+/// down itself, once its window is focused: `image` or `image-and-file`.
+pub const PREVIEW_COPY_ENV: &str = "APEXSHOT_PREVIEW_COPY";
 
 /// A line the preview prints when the card's actions ran before the final path
 /// arrived, so the capture keeps the name its card already shows.
@@ -46,7 +51,17 @@ pub fn spawn_preview_subprocess_on_display(
     path: &Path,
     display: Option<CaptureDisplay>,
 ) -> std::io::Result<Child> {
-    preview_command(path, display).spawn()
+    spawn_preview_subprocess_on_display_with_copy(path, display, None)
+}
+
+/// Like [`spawn_preview_subprocess_on_display`], with the card owning the
+/// after-capture clipboard copy.
+pub fn spawn_preview_subprocess_on_display_with_copy(
+    path: &Path,
+    display: Option<CaptureDisplay>,
+    copy: Option<CardCopy>,
+) -> std::io::Result<Child> {
+    preview_command(path, display, copy).spawn()
 }
 
 /// Launch the preview with piped stdin/stdout so the daemon can hand it the
@@ -55,7 +70,17 @@ pub fn spawn_preview_subprocess_with_renames_on_display(
     path: &Path,
     display: Option<CaptureDisplay>,
 ) -> std::io::Result<Child> {
-    let mut command = preview_command(path, display);
+    spawn_preview_subprocess_with_renames_on_display_and_copy(path, display, None)
+}
+
+/// Like [`spawn_preview_subprocess_with_renames_on_display`], with the card
+/// owning the after-capture clipboard copy.
+pub fn spawn_preview_subprocess_with_renames_on_display_and_copy(
+    path: &Path,
+    display: Option<CaptureDisplay>,
+    copy: Option<CardCopy>,
+) -> std::io::Result<Child> {
+    let mut command = preview_command(path, display, copy);
     command
         .env(PREVIEW_RENAMES_ENV, "1")
         .stdin(Stdio::piped())
@@ -195,7 +220,11 @@ fn read_drm_vendor(device: &Path) -> Option<u32> {
     u32::from_str_radix(digits, 16).ok()
 }
 
-fn preview_command(path: &Path, display: Option<CaptureDisplay>) -> Command {
+fn preview_command(
+    path: &Path,
+    display: Option<CaptureDisplay>,
+    copy: Option<CardCopy>,
+) -> Command {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot"));
     let mut command = Command::new(&exe);
     command.arg("preview").arg(path);
@@ -210,6 +239,10 @@ fn preview_command(path: &Path, display: Option<CaptureDisplay>) -> Command {
             .env("APEXSHOT_PREVIEW_SCREEN_Y", display.y.to_string())
             .env("APEXSHOT_PREVIEW_SCREEN_WIDTH", display.width.to_string())
             .env("APEXSHOT_PREVIEW_SCREEN_HEIGHT", display.height.to_string());
+    }
+
+    if let Some(copy) = copy {
+        command.env(PREVIEW_COPY_ENV, copy.to_env_value());
     }
 
     if std::env::var_os(PREVIEW_TIMING_ENV).is_some() {
