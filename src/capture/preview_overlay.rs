@@ -1,7 +1,7 @@
 use crate::capture_overlay::CaptureDisplay;
 use crate::config::load_config;
 use crate::i18n::t;
-use gdk4x11::X11Surface;
+use gdk4x11::{X11Display, X11Surface};
 use gtk4::gdk::Key;
 use gtk4::gio::prelude::ApplicationExtManual;
 use gtk4::{
@@ -91,10 +91,11 @@ impl PreviewStartupProbe {
 }
 
 use thiserror::Error;
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::wrapper::ConnectionExt;
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{self, ConnectionExt as _},
+    protocol::xproto::{self, ClipOrdering, ConnectionExt as _},
 };
 
 /// Generate a unique preview ID based on PID and current timestamp (milliseconds).
@@ -181,23 +182,31 @@ fn report_card_state(name: &str, value: bool) {
 }
 
 /// Tell the daemon how many cards fit on this card's display. The daemon
-/// trims a stack it could not measure itself.
-fn report_card_room(target_display: Option<CaptureDisplay>, slot_height: i32) {
+/// trims a stack it could not measure itself. A compact card overrides the
+/// count because it cannot share the screen with another card.
+fn report_card_room(
+    target_display: Option<CaptureDisplay>,
+    slot_height: i32,
+    room_override: Option<usize>,
+) {
     if std::io::stdout().is_terminal() {
         return;
     }
-    let height = target_display
-        .map(|display| display.height)
-        .filter(|height| *height > 0)
-        .or_else(|| {
-            let display = gdk::Display::default()?;
-            let monitors = display.monitors();
-            (0..monitors.n_items())
-                .filter_map(|index| monitors.item(index)?.downcast::<gdk::Monitor>().ok())
-                .map(|monitor| monitor.geometry().height())
-                .max()
-        });
-    let Some(height) = height else {
+    let room = room_override.or_else(|| {
+        let height = target_display
+            .map(|display| display.height)
+            .filter(|height| *height > 0)
+            .or_else(|| {
+                let display = gdk::Display::default()?;
+                let monitors = display.monitors();
+                (0..monitors.n_items())
+                    .filter_map(|index| monitors.item(index)?.downcast::<gdk::Monitor>().ok())
+                    .map(|monitor| monitor.geometry().height())
+                    .max()
+            });
+        height.map(|height| preview_cards_fitting(height, slot_height))
+    });
+    let Some(room) = room else {
         return;
     };
     let mut stdout = std::io::stdout();
@@ -205,7 +214,7 @@ fn report_card_room(target_display: Option<CaptureDisplay>, slot_height: i32) {
         stdout,
         "{}\t{}",
         crate::preview_launch::PREVIEW_ROOM_SIGNAL,
-        preview_cards_fitting(height, slot_height)
+        room
     );
     let _ = stdout.flush();
 }
@@ -232,6 +241,17 @@ fn report_card_suspended() {
     let _ = stdout.flush();
 }
 
+/// Announce that this card's first frame is on screen, whether or not it is
+/// pinned. The daemon holds the rest of the stack back until it hears this.
+fn report_card_shown() {
+    if std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(stdout, "{}", crate::preview_launch::PREVIEW_SHOWN_SIGNAL);
+    let _ = stdout.flush();
+}
+
 const PREVIEW_WIDTH: i32 = 190;
 const PREVIEW_HEIGHT: i32 = 135;
 const PREVIEW_EDGE_MARGIN: i32 = 24;
@@ -239,6 +259,10 @@ const PREVIEW_BOTTOM_SAFE_OFFSET: i32 = 80;
 const PREVIEW_FRAME_INSET: i32 = 5;
 const PREVIEW_CORNER_MARGIN: i32 = 6;
 const PREVIEW_SHADOW_PAD: i32 = 10;
+/// The card's CSS corner radius, in unscaled pixels.
+const PREVIEW_CARD_RADIUS: i32 = 16;
+/// How often a compact card verifies that its corner and clip still hold.
+const COMPACT_CARD_LAYOUT_CHECK: Duration = Duration::from_millis(250);
 const PREVIEW_STACK_TOP_MARGIN: i32 = 24;
 const PREVIEW_SLOT_MOTION_MS: u64 = 180;
 
@@ -360,6 +384,364 @@ fn apply_preview_stacking(
     }
 }
 
+/// Run `action` once the compositor has presented the first frame of the
+/// window's mapped surface.
+///
+/// A window that is only mapped is not yet a MetaWindow the desktop helper
+/// can find: announcing the card before that frame exists lets a title-only
+/// match pin an older card instead. The second paint request is the earliest
+/// point the first frame is known to be on screen; a surface that never draws
+/// still runs the action after a short fallback.
+fn after_first_presented_frame(window: &Window, action: impl FnOnce() + 'static) {
+    let action: Rc<RefCell<Option<Box<dyn FnOnce()>>>> =
+        Rc::new(RefCell::new(Some(Box::new(action))));
+    let ran = Rc::new(Cell::new(false));
+    let start: Rc<dyn Fn()> = Rc::new(move || {
+        if ran.replace(true) {
+            return;
+        }
+        if let Some(action) = action.borrow_mut().take() {
+            action();
+        }
+    });
+
+    if window.is_mapped() {
+        arm_first_frame_wait(window, start);
+    } else {
+        window.connect_map(move |window| arm_first_frame_wait(window, start.clone()));
+    }
+}
+
+/// Wait through the frame clock, or the fallback when the surface never draws.
+fn arm_first_frame_wait(window: &Window, start: Rc<dyn Fn()>) {
+    if let Some(clock) = window.frame_clock() {
+        let start = start.clone();
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let handler_slot = handler.clone();
+        let painted = Cell::new(false);
+        let id = clock.connect_after_paint(move |clock| {
+            // The frame after this one starts only once the compositor has
+            // presented this one.
+            if !painted.replace(true) {
+                clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+                return;
+            }
+            start();
+            if let Some(id) = handler_slot.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+    }
+    glib::timeout_add_local_once(Duration::from_millis(300), move || start());
+}
+
+/// Whether the card must shrink to a compact window.
+///
+/// A compositing manager is what makes the monitor-sized transparent fallback
+/// surface see-through. Without one, its whole area paints black and covers
+/// the desktop, so the card becomes a small window showing only itself.
+fn compact_x11_card_needed(layer_shell_active: bool) -> bool {
+    if layer_shell_active {
+        return false;
+    }
+    let Some(display) = gdk::Display::default() else {
+        return false;
+    };
+    let Ok(x11_display) = display.downcast::<X11Display>() else {
+        return false;
+    };
+    !x11_display.is_composited()
+}
+
+/// The XID of a window's live X11 surface.
+fn x11_window_id(window: &Window) -> Result<u32, String> {
+    let surface = window
+        .surface()
+        .ok_or_else(|| "missing GTK surface".to_string())?;
+    let x11_surface = surface
+        .downcast::<X11Surface>()
+        .map_err(|_| "surface is not X11 (compositor does not expose X11 backend)".to_string())?;
+    u32::try_from(x11_surface.xid())
+        .map_err(|_| "X11 window id is out of range for xproto window type".to_string())
+}
+
+/// A rounded rectangle as full-width rows: one per row in each corner band
+/// plus one for the straight middle, so the X11 Shape extension can clip the
+/// card to its CSS outline. Each row is `(x, y, width, height)`.
+fn rounded_rect_rows(width: i32, height: i32, radius: i32) -> Vec<(i32, i32, i32, i32)> {
+    if width <= 0 || height <= 0 {
+        return Vec::new();
+    }
+    let radius = radius.clamp(0, width.min(height) / 2);
+    if radius == 0 {
+        return vec![(0, 0, width, height)];
+    }
+
+    let mut rows = Vec::new();
+    for y in 0..radius {
+        // Distance from the corner circle's centre, one radius into the rect.
+        let dy = radius - y;
+        let inset = radius - (f64::from(radius * radius - dy * dy)).sqrt().floor() as i32;
+        rows.push((inset, y, width - inset * 2, 1));
+    }
+    let middle_height = height - radius * 2;
+    if middle_height > 0 {
+        rows.push((0, radius, width, middle_height));
+    }
+    for y in 0..radius {
+        // The bottom band mirrors the top one: the edge row is the narrowest.
+        let dy = y + 1;
+        let inset = radius - (f64::from(radius * radius - dy * dy)).sqrt().floor() as i32;
+        rows.push((inset, height - radius + y, width - inset * 2, 1));
+    }
+    rows
+}
+
+/// The compact card window's top-left corner in logical pixels.
+fn compact_card_target(
+    width: i32,
+    height: i32,
+    side: PreviewSide,
+    monitor: (i32, i32, i32, i32),
+) -> (i32, i32) {
+    let (monitor_x, monitor_y, monitor_width, monitor_height) = monitor;
+    let x = match side {
+        PreviewSide::Left => monitor_x + PREVIEW_EDGE_MARGIN,
+        PreviewSide::Right => monitor_x + monitor_width - PREVIEW_EDGE_MARGIN - width,
+    };
+    let y =
+        monitor_y + monitor_height - (PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET) - height;
+    (x, y)
+}
+
+/// Move a compact card's window to its corner of the chosen monitor.
+///
+/// A compositor-free X11 session has no layer surface and GTK cannot move a
+/// top-level window, so the position is set on the X window itself. GDK works
+/// in logical coordinates and X11 in device pixels, hence the scale factor.
+fn position_compact_card(
+    window: &Window,
+    side: PreviewSide,
+    monitor: (i32, i32, i32, i32),
+) -> Result<(), String> {
+    let xid = x11_window_id(window)?;
+    let (conn, _screen_num) = x11rb::connect(None).map_err(|e| e.to_string())?;
+    let geometry = conn
+        .get_geometry(xid)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+
+    let scale = window.scale_factor().max(1);
+    let (x, y) = compact_card_target(
+        i32::from(geometry.width) / scale,
+        i32::from(geometry.height) / scale,
+        side,
+        monitor,
+    );
+
+    conn.configure_window(
+        xid,
+        &xproto::ConfigureWindowAux::new().x(x * scale).y(y * scale),
+    )
+    .map_err(|e| e.to_string())?
+    .check()
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Whether the compact card is clipped to its outline and sits in its corner.
+///
+/// A window manager can manage or reparent the window well after it mapped and
+/// undo both, so the layout is checked rather than assumed.
+fn compact_card_layout_holds(
+    window: &Window,
+    side: PreviewSide,
+    monitor: (i32, i32, i32, i32),
+) -> Result<bool, String> {
+    let xid = x11_window_id(window)?;
+    let (conn, screen_num) = x11rb::connect(None).map_err(|e| e.to_string())?;
+    let root = conn
+        .setup()
+        .roots
+        .get(screen_num)
+        .map(|screen| screen.root)
+        .ok_or_else(|| "missing X11 root window".to_string())?;
+    let geometry = conn
+        .get_geometry(xid)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+
+    let scale = window.scale_factor().max(1);
+    let (target_x, target_y) = compact_card_target(
+        i32::from(geometry.width) / scale,
+        i32::from(geometry.height) / scale,
+        side,
+        monitor,
+    );
+
+    let shape = conn
+        .shape_query_extents(xid)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    let origin = conn
+        .translate_coordinates(xid, root, 0, 0)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+
+    Ok(shape.bounding_shaped
+        && i32::from(origin.dst_x) == target_x * scale
+        && i32::from(origin.dst_y) == target_y * scale)
+}
+
+/// Clip a compact card's window to the card's rounded outline, so the shadow
+/// padding around it is not painted at all on an uncomposited session.
+fn shape_compact_card(window: &Window) -> Result<(), String> {
+    let xid = x11_window_id(window)?;
+    let (conn, _screen_num) = x11rb::connect(None).map_err(|e| e.to_string())?;
+    let geometry = conn
+        .get_geometry(xid)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+
+    let scale = window.scale_factor().max(1);
+    let pad = PREVIEW_SHADOW_PAD * scale;
+    let width = i32::from(geometry.width) - pad * 2;
+    let height = i32::from(geometry.height) - pad * 2;
+    let rectangles: Vec<xproto::Rectangle> =
+        rounded_rect_rows(width, height, PREVIEW_CARD_RADIUS * scale)
+            .into_iter()
+            .filter_map(|(x, y, rect_width, rect_height)| {
+                Some(xproto::Rectangle {
+                    x: i16::try_from(x + pad).ok()?,
+                    y: i16::try_from(y + pad).ok()?,
+                    width: u16::try_from(rect_width).ok()?,
+                    height: u16::try_from(rect_height).ok()?,
+                })
+            })
+            .collect();
+    if rectangles.is_empty() {
+        return Ok(());
+    }
+
+    conn.shape_rectangles(
+        SO::SET,
+        SK::BOUNDING,
+        ClipOrdering::UNSORTED,
+        xid,
+        0,
+        0,
+        &rectangles,
+    )
+    .map_err(|e| e.to_string())?
+    .check()
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn apply_compact_card_layout(window: &Window, side: PreviewSide, monitor: (i32, i32, i32, i32)) {
+    if let Err(err) = position_compact_card(window, side, monitor) {
+        if !is_non_x11_surface_error(&err) {
+            eprintln!("Preview compact warning: failed to place the card: {err}");
+        }
+    }
+    if let Err(err) = shape_compact_card(window) {
+        if !is_non_x11_surface_error(&err) {
+            eprintln!("Preview compact warning: failed to shape the card: {err}");
+        }
+    }
+}
+
+/// Re-place and re-shape the compact card whenever it maps, then keep checking
+/// it: a window manager can manage or reparent the window long after the map
+/// and undo both the corner and the clip, so a fixed number of passes races it.
+fn schedule_compact_card_layout(window: &Window, side: PreviewSide, monitor: (i32, i32, i32, i32)) {
+    let window_weak = window.downgrade();
+    let checking = Rc::new(Cell::new(false));
+    let warned = Rc::new(Cell::new(false));
+
+    let apply_now = {
+        let window_weak = window_weak.clone();
+        move || {
+            let window_weak = window_weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(window) = window_weak.upgrade() {
+                    apply_compact_card_layout(&window, side, monitor);
+                }
+            });
+        }
+    };
+    let apply_now = Rc::new(apply_now);
+
+    let verify = {
+        let window_weak = window_weak.clone();
+        let checking = checking.clone();
+        let warned = warned.clone();
+        move || {
+            let window_weak = window_weak.clone();
+            let checking = checking.clone();
+            let warned = warned.clone();
+            glib::timeout_add_local(COMPACT_CARD_LAYOUT_CHECK, move || {
+                let Some(window) = window_weak.upgrade() else {
+                    checking.set(false);
+                    return ControlFlow::Break;
+                };
+                // A hidden card is not on screen; its next map starts over.
+                if !window.is_mapped() {
+                    checking.set(false);
+                    return ControlFlow::Break;
+                }
+
+                match compact_card_layout_holds(&window, side, monitor) {
+                    Ok(true) => {}
+                    Ok(false) => apply_compact_card_layout(&window, side, monitor),
+                    Err(err) => {
+                        if !is_non_x11_surface_error(&err) && !warned.replace(true) {
+                            eprintln!(
+                                "Preview compact warning: failed to check the card layout: {err}"
+                            );
+                        }
+                    }
+                }
+                ControlFlow::Continue
+            });
+        }
+    };
+    let verify = Rc::new(verify);
+
+    let start_checking = {
+        let verifying = verify.clone();
+        let checking = checking.clone();
+        move || {
+            if !checking.replace(true) {
+                verifying();
+            }
+        }
+    };
+    let start_checking = Rc::new(start_checking);
+
+    let on_map = {
+        let apply_now = apply_now.clone();
+        let start_checking = start_checking.clone();
+        move || {
+            apply_now();
+            start_checking();
+        }
+    };
+    let on_map = Rc::new(on_map);
+
+    let mapped = on_map.clone();
+    window.connect_map(move |_| mapped());
+    if window.is_mapped() {
+        on_map();
+    }
+}
+
 /// Keep the fallback surface out of the maximized state.
 ///
 /// The fallback covers the whole monitor, so the compositor auto-maximizes it,
@@ -403,6 +785,8 @@ struct CardSlotStack {
     window: glib::WeakRef<Window>,
     chrome: GtkBox,
     layer_shell: bool,
+    /// A compact card keeps its own place, so slots never move it.
+    compact: bool,
     base_bottom: i32,
     slot_height: i32,
     current: Cell<i32>,
@@ -460,6 +844,9 @@ fn card_slot_tick(slot: &Rc<CardSlotStack>) -> ControlFlow {
 /// Glide to a slot. Before the first map, and while the card is suspended,
 /// the slot applies at once.
 fn card_slot_move_to(slot: &Rc<CardSlotStack>, index: usize) {
+    if slot.compact {
+        return;
+    }
     let target = slot.bottom_offset_for(index);
     let Some(window) = slot.window.upgrade() else {
         slot.target.set(target);
@@ -685,6 +1072,7 @@ fn setup_preview_window(
     // time a preview appears creates unnecessary noise in system journals.
 
     let emit_extension_events = should_emit_extension_events(layer_shell_active);
+    let compact_x11 = compact_x11_card_needed(layer_shell_active);
 
     let probe_map = probe.clone();
     window.connect_map(move |_| {
@@ -848,6 +1236,7 @@ fn setup_preview_window(
 
     probe.log("before-window-child-setup");
     let mut slot_base_bottom = PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET;
+    let mut compact_monitor = (0, 0, 1280, 720);
     if layer_shell_active {
         let layer_shell_root = Overlay::new();
         layer_shell_root.set_child(Some(&chrome));
@@ -890,60 +1279,87 @@ fn setup_preview_window(
                 })
             })
             .unwrap_or((0, 0, 1280, 720));
-
-        let fallback_window_width =
-            fallback_width.max(preview_width + chrome_pad + PREVIEW_EDGE_MARGIN * 2);
-        let fallback_window_height = fallback_height.max(
-            preview_height + chrome_pad + (PREVIEW_EDGE_MARGIN * 2) + PREVIEW_BOTTOM_SAFE_OFFSET,
+        compact_monitor = (
+            fallback_min_x,
+            fallback_min_y,
+            fallback_width,
+            fallback_height,
         );
-        window.set_default_size(fallback_window_width, fallback_window_height);
 
-        let fallback_shell = Overlay::new();
-        fallback_shell.set_widget_name("capture-preview-fallback-shell");
-        fallback_shell.set_hexpand(true);
-        fallback_shell.set_vexpand(true);
-        fallback_shell.set_halign(Align::Fill);
-        fallback_shell.set_valign(Align::Fill);
-
-        let fallback_backdrop = GtkBox::new(Orientation::Vertical, 0);
-        fallback_backdrop.set_hexpand(true);
-        fallback_backdrop.set_vexpand(true);
-        fallback_backdrop.set_size_request(fallback_window_width, fallback_window_height);
-        fallback_shell.set_child(Some(&fallback_backdrop));
-        fallback_shell.set_size_request(fallback_window_width, fallback_window_height);
-
-        chrome.set_halign(match side {
-            PreviewSide::Left => Align::Start,
-            PreviewSide::Right => Align::End,
-        });
-        chrome.set_valign(Align::End);
-        let target_left = target_display
-            .map(|display| (display.x - fallback_min_x).max(0))
-            .unwrap_or(0);
-        let target_right = target_display
-            .map(|display| (fallback_min_x + fallback_width - display.x - display.width).max(0))
-            .unwrap_or(0);
-        let target_bottom = target_display
-            .map(|display| (fallback_min_y + fallback_height - display.y - display.height).max(0))
-            .unwrap_or(0);
-        chrome.set_margin_start(if side == PreviewSide::Left {
-            target_left + PREVIEW_EDGE_MARGIN
+        if compact_x11 {
+            // With no compositor a transparent surface paints black, so the
+            // card becomes a small window showing only itself and takes its
+            // corner from the X window rather than from chrome margins.
+            window.set_default_size(preview_width + chrome_pad, preview_height + chrome_pad);
+            slot_base_bottom = 0;
+            chrome.set_margin_start(0);
+            chrome.set_margin_end(0);
+            chrome.set_margin_top(0);
+            chrome.set_margin_bottom(0);
+            let compact_root = Overlay::new();
+            compact_root.set_child(Some(&chrome));
+            add_frame_keeper(&compact_root);
+            window.set_child(Some(&compact_root));
         } else {
-            0
-        });
-        chrome.set_margin_end(if side == PreviewSide::Right {
-            target_right + PREVIEW_EDGE_MARGIN
-        } else {
-            0
-        });
-        chrome.set_margin_top(PREVIEW_EDGE_MARGIN);
-        slot_base_bottom = target_bottom + PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET;
-        chrome.set_margin_bottom(slot_base_bottom);
-        fallback_shell.add_overlay(&chrome);
-        fallback_shell.set_measure_overlay(&chrome, false);
-        add_frame_keeper(&fallback_shell);
+            let fallback_window_width =
+                fallback_width.max(preview_width + chrome_pad + PREVIEW_EDGE_MARGIN * 2);
+            let fallback_window_height = fallback_height.max(
+                preview_height
+                    + chrome_pad
+                    + (PREVIEW_EDGE_MARGIN * 2)
+                    + PREVIEW_BOTTOM_SAFE_OFFSET,
+            );
+            window.set_default_size(fallback_window_width, fallback_window_height);
 
-        window.set_child(Some(&fallback_shell));
+            let fallback_shell = Overlay::new();
+            fallback_shell.set_widget_name("capture-preview-fallback-shell");
+            fallback_shell.set_hexpand(true);
+            fallback_shell.set_vexpand(true);
+            fallback_shell.set_halign(Align::Fill);
+            fallback_shell.set_valign(Align::Fill);
+
+            let fallback_backdrop = GtkBox::new(Orientation::Vertical, 0);
+            fallback_backdrop.set_hexpand(true);
+            fallback_backdrop.set_vexpand(true);
+            fallback_backdrop.set_size_request(fallback_window_width, fallback_window_height);
+            fallback_shell.set_child(Some(&fallback_backdrop));
+            fallback_shell.set_size_request(fallback_window_width, fallback_window_height);
+
+            chrome.set_halign(match side {
+                PreviewSide::Left => Align::Start,
+                PreviewSide::Right => Align::End,
+            });
+            chrome.set_valign(Align::End);
+            let target_left = target_display
+                .map(|display| (display.x - fallback_min_x).max(0))
+                .unwrap_or(0);
+            let target_right = target_display
+                .map(|display| (fallback_min_x + fallback_width - display.x - display.width).max(0))
+                .unwrap_or(0);
+            let target_bottom = target_display
+                .map(|display| {
+                    (fallback_min_y + fallback_height - display.y - display.height).max(0)
+                })
+                .unwrap_or(0);
+            chrome.set_margin_start(if side == PreviewSide::Left {
+                target_left + PREVIEW_EDGE_MARGIN
+            } else {
+                0
+            });
+            chrome.set_margin_end(if side == PreviewSide::Right {
+                target_right + PREVIEW_EDGE_MARGIN
+            } else {
+                0
+            });
+            chrome.set_margin_top(PREVIEW_EDGE_MARGIN);
+            slot_base_bottom = target_bottom + PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET;
+            chrome.set_margin_bottom(slot_base_bottom);
+            fallback_shell.add_overlay(&chrome);
+            fallback_shell.set_measure_overlay(&chrome, false);
+            add_frame_keeper(&fallback_shell);
+
+            window.set_child(Some(&fallback_shell));
+        }
     }
     probe.log("after-window-child-setup");
 
@@ -970,6 +1386,7 @@ fn setup_preview_window(
         window: window.downgrade(),
         chrome: chrome.clone(),
         layer_shell: layer_shell_active,
+        compact: compact_x11,
         base_bottom: slot_base_bottom,
         slot_height,
         current: Cell::new(0),
@@ -996,12 +1413,17 @@ fn setup_preview_window(
             reapply_input_region,
             auto_close_anchor: auto_close_anchor.clone(),
             dismiss_action,
+            compact: compact_x11,
         },
     );
-    report_card_room(target_display, slot_height);
+    report_card_room(target_display, slot_height, compact_x11.then_some(1));
 
     if use_fallback_input_region {
         keep_fallback_window_unmaximized(&window);
+
+        if compact_x11 {
+            schedule_compact_card_layout(&window, side, compact_monitor);
+        }
 
         let window_fallback_stacking = window.downgrade();
         let pinned_map = pinned.clone();
@@ -1511,9 +1933,27 @@ fn setup_preview_window(
 
     // Pin owns always-on-top. Unpinned previews stay in the corner but other
     // windows can cover them. Editor / capture overlay use their own tracked IDs.
-    if preview_should_stay_on_top(start_pinned) {
-        apply_preview_stacking(Some(&window), &preview_id, emit_extension_events, true);
-    }
+    // Both announcements wait for the card's first presented frame: until then
+    // the desktop helper has no window of ours to find, and pinning by title
+    // alone would land on an older card.
+    after_first_presented_frame(&window, report_card_shown);
+
+    let window_stacking = window.downgrade();
+    let preview_id_stacking = preview_id.clone();
+    let pinned_stacking = pinned.clone();
+    after_first_presented_frame(&window, move || {
+        let Some(window) = window_stacking.upgrade() else {
+            return;
+        };
+        if preview_should_stay_on_top(pinned_stacking.load(Ordering::Relaxed)) {
+            apply_preview_stacking(
+                Some(&window),
+                &preview_id_stacking,
+                emit_extension_events,
+                true,
+            );
+        }
+    });
 
     if let Some(surface) = window.surface() {
         if let Ok(_x11_surface) = surface.downcast::<X11Surface>() {
@@ -1904,6 +2344,8 @@ struct CardStdinControls {
     window: glib::WeakRef<Window>,
     chrome: GtkBox,
     suspended: Rc<Cell<bool>>,
+    /// Hiding a compact card means unmapping it; opacity would paint black.
+    compact: bool,
     slot: Rc<CardSlotStack>,
     reapply_input_region: Rc<dyn Fn()>,
     auto_close_anchor: Arc<Mutex<Instant>>,
@@ -2030,6 +2472,21 @@ fn suspend_card(controls: &CardStdinControls) {
         return;
     }
 
+    if controls.compact {
+        // Without a compositor an invisible card still paints its window
+        // black, so the compact card leaves the screen as a whole.
+        controls.chrome.set_can_target(false);
+        (controls.reapply_input_region)();
+        let Some(window) = controls.window.upgrade() else {
+            report_card_suspended();
+            return;
+        };
+        window.set_visible(false);
+        // X11 unmaps at once; the daemon hears as soon as it has.
+        glib::timeout_add_local_once(Duration::from_millis(60), report_card_suspended);
+        return;
+    }
+
     controls.chrome.set_opacity(0.0);
     controls.chrome.set_can_target(false);
     (controls.reapply_input_region)();
@@ -2074,6 +2531,22 @@ fn suspend_card(controls: &CardStdinControls) {
 /// auto-close clock.
 fn resume_card(controls: &CardStdinControls) {
     controls.suspended.set(false);
+
+    if controls.compact {
+        // Showing the window maps it again, and the map handler re-applies
+        // the corner, the shape, and always-on-top. `present()` would ask for
+        // focus, which the capture's next card must not do.
+        if let Some(window) = controls.window.upgrade() {
+            window.set_visible(true);
+        }
+        controls.chrome.set_can_target(true);
+        (controls.reapply_input_region)();
+        if let Ok(mut anchor) = controls.auto_close_anchor.lock() {
+            *anchor = Instant::now();
+        }
+        return;
+    }
+
     controls.chrome.set_opacity(1.0);
     controls.chrome.set_can_target(true);
     (controls.reapply_input_region)();
@@ -2784,6 +3257,47 @@ mod tests {
         assert_eq!(preview_cards_fitting(200, slot), 1);
         assert_eq!(preview_cards_fitting(0, slot), 1);
         assert_eq!(preview_cards_fitting(1080, 0), 1);
+    }
+
+    #[test]
+    fn rounded_rect_rows_clip_the_card_outline() {
+        assert_eq!(rounded_rect_rows(40, 30, 0), vec![(0, 0, 40, 30)]);
+
+        let rows = rounded_rect_rows(40, 30, 4);
+        assert_eq!(
+            rows.len(),
+            4 * 2 + 1,
+            "two corner bands and one straight middle band"
+        );
+        assert_eq!(
+            rows[0],
+            (4, 0, 32, 1),
+            "the top row starts at the full radius"
+        );
+        assert_eq!(
+            rows.last().copied(),
+            Some((4, 29, 32, 1)),
+            "the bottom row mirrors the top one"
+        );
+        assert_eq!(
+            rows[4],
+            (0, 4, 40, 22),
+            "the middle band spans the full width"
+        );
+        for row in &rows {
+            assert!(row.2 > 0 && row.2 <= 40, "every row stays inside the rect");
+        }
+
+        let clamped = rounded_rect_rows(10, 6, 100);
+        assert_eq!(
+            clamped.len(),
+            6,
+            "the radius clamps to half the smaller side"
+        );
+        assert_eq!(clamped[0], (3, 0, 4, 1));
+
+        assert!(rounded_rect_rows(0, 10, 4).is_empty());
+        assert!(rounded_rect_rows(10, 0, 4).is_empty());
     }
 
     #[test]

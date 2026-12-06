@@ -36,6 +36,12 @@ pub const PREVIEW_SUSPENDED_SIGNAL: &str = "apexshot-preview:suspended";
 /// or an upload finishes, so the stack must not wait for the process to exit.
 pub const PREVIEW_CLOSED_SIGNAL: &str = "apexshot-preview:closed";
 
+/// A line the preview prints once the compositor has presented its first
+/// frame. A card spawned during a capture shows itself hundreds of
+/// milliseconds after the others resume, so the stack waits for this line
+/// before bringing the older cards back.
+pub const PREVIEW_SHOWN_SIGNAL: &str = "apexshot-preview:shown";
+
 /// `apexshot-preview:room\t<n>`: how many cards fit on the card's display, as
 /// the card measures it, for stacks whose display the daemon does not know.
 pub const PREVIEW_ROOM_SIGNAL: &str = "apexshot-preview:room";
