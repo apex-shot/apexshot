@@ -7,7 +7,7 @@ shareable image or video.
 
 ![ApexShot screenshot editor and annotation workflow](media/image-editor-tutorial.gif)
 
-[**Download for Windows**](https://github.com/apex-shot/apexshot/releases/latest) ·
+[**Download for Windows**](https://apexshot.org/download/windows) ·
 [**Install on Linux**](#linux) ·
 [Website](https://apexshot.org/) ·
 [Releases](https://github.com/apex-shot/apexshot/releases) ·
@@ -24,8 +24,8 @@ shareable image or video.
 
 Windows 10 or 11, 64-bit. No administrator rights needed.
 
-1. Download `ApexShot-<version>-setup.exe` from the
-   [latest release](https://github.com/apex-shot/apexshot/releases/latest).
+1. Download `ApexShot-<version>-setup.exe` from
+   [apexshot.org/download/windows](https://apexshot.org/download/windows).
 2. Run it. ApexShot installs for your user, adds a Start menu entry, and walks
    you through setup. It then lives in the system tray.
 

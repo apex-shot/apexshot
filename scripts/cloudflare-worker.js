@@ -28,8 +28,14 @@
  * newest older one is deleted, so the bucket stays small without anyone
  * cleaning it up.
  *
- * Only the paths in ROUTES and DOWNLOADS are handled; every other request on the zone
- * falls through to the normal apexshot.org origin untouched.
+ * Measured download door. `/dl/<tag>/<asset>` streams a mirrored asset through
+ * this Worker instead of letting the browser or the update window read the R2
+ * domain directly. The Windows installer is counted there on every download,
+ * with the address hashed at the edge, so installs and updates can be measured
+ * without any client-side telemetry.
+ *
+ * Only the paths in ROUTES, DOWNLOADS and `/dl/` are handled; every other
+ * request on the zone falls through to the normal apexshot.org origin untouched.
  *
  * Config file: scripts/cloudflare-wrangler.toml
  * Deploy:      npx wrangler deploy --config scripts/cloudflare-wrangler.toml
@@ -72,6 +78,17 @@ const DOWNLOADS = {
  */
 const TELEMETRY_URL = 'https://apexshot.org/api/download-telemetry';
 const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|headless|lighthouse|monitor|uptime/i;
+/** The desktop app's own user agent: `ApexShot/0.4.1`. */
+const APP_UA = /^ApexShot\//i;
+/** The only asset counted for now: the Windows installer. */
+const WINDOWS_INSTALLER = /-setup\.exe$/i;
+/**
+ * Measured download door: `apexshot.org/dl/<tag>/<asset>`. The Windows update
+ * window fetches the installer here instead of the bare R2 domain, so the
+ * Worker sees every update before cloud storage does. Bytes are streamed from
+ * R2 with Range support, so a resumed update keeps working.
+ */
+const MEASURED_DOWNLOAD_PREFIX = '/dl/';
 
 /** Public URL path -> script filename inside `scripts/`. */
 const ROUTES = {
@@ -141,7 +158,7 @@ async function downloadRedirect(download, request, env, ctx) {
     const mirrored = await mirroredAsset(env, suffix);
     if (mirrored) {
       if (request.method === 'GET') {
-        ctx.waitUntil(recordDownload(download, mirrored.release, mirrored.asset, request));
+        ctx.waitUntil(recordDownload(env, download, mirrored.release, mirrored.asset, request));
       }
       return redirect(mirrored.url, 'public, max-age=60', 'r2');
     }
@@ -164,7 +181,7 @@ async function downloadRedirect(download, request, env, ctx) {
       );
       if (asset) {
         if (request.method === 'GET') {
-          ctx.waitUntil(recordDownload(download, release, asset, request));
+          ctx.waitUntil(recordDownload(env, download, release, asset, request));
         }
         return redirect(asset.browser_download_url, 'public, max-age=60', 'github');
       }
@@ -178,30 +195,179 @@ async function downloadRedirect(download, request, env, ctx) {
   return redirect(GH_RELEASES_PAGE, 'no-store');
 }
 
-/** Best effort: telemetry must never delay or break the download. */
-async function recordDownload(download, release, asset, request) {
+/** `app` (the updater), `browser`, `bot`, or `other`. */
+function userAgentClass(userAgent) {
+  if (APP_UA.test(userAgent)) return 'app';
+  if (BOT_UA.test(userAgent)) return 'bot';
+  if (/mozilla|chrome|crios|safari|firefox|edg\/|opr\//i.test(userAgent)) return 'browser';
+  return 'other';
+}
+
+/**
+ * One rotation window per calendar month: stable enough for rolling 24-hour and
+ * 7-day unique counts, and short enough that the id cannot follow a client.
+ */
+function utcMonth(date) {
+  return date.toISOString().slice(0, 7);
+}
+
+let dedupeKeyCache = { salt: '', key: null };
+
+/**
+ * A pseudonymous id for one client in one window: HMAC-SHA256 of the address,
+ * user agent and window, keyed by a Worker secret. The address itself never
+ * leaves the edge, so the dashboard can count uniques without storing IPs.
+ */
+async function dedupeId(env, request, window) {
+  const salt = env.DOWNLOAD_DEDUPE_SALT;
+  if (!salt) {
+    console.warn('DOWNLOAD_DEDUPE_SALT is not set; unique download counts stay empty');
+    return null;
+  }
+  if (dedupeKeyCache.salt !== salt) {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(salt),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    dedupeKeyCache = { salt, key };
+  }
+  const address = request.headers.get('cf-connecting-ip') || '';
+  const userAgent = request.headers.get('user-agent') || '';
+  const signature = await crypto.subtle.sign(
+    'HMAC',
+    dedupeKeyCache.key,
+    new TextEncoder().encode(`${window}\n${address}\n${userAgent}`),
+  );
+  return [...new Uint8Array(signature)]
+    .slice(0, 16)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Best effort: telemetry must never delay or break the download. `fields` adds
+ * the event-specific values; attribution (country, network, user-agent class,
+ * hashed client id) is filled in here for every door.
+ */
+async function postDownloadTelemetry(env, request, fields) {
   const userAgent = request.headers.get('user-agent') || '';
   if (!userAgent || BOT_UA.test(userAgent)) return;
+  const cf = request.cf || {};
+  const now = new Date();
+  const dedupe = await dedupeId(env, request, utcMonth(now));
   try {
     await fetch(TELEMETRY_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'user-agent': userAgent.slice(0, 255) },
       body: JSON.stringify({
         event: 'download_started',
-        script: 'website',
-        distro: download.distro,
-        channel: 'install',
-        version: String(release.tag_name || '').replace(/^v/i, '') || null,
-        asset_type: download.assetType,
-        asset_name: asset.name,
         status: 'redirected',
-        size_bytes: typeof asset.size === 'number' ? asset.size : null,
         install_id: null,
+        country: typeof cf.country === 'string' && cf.country ? cf.country : null,
+        asn: Number.isFinite(cf.asn) ? cf.asn : null,
+        as_org: typeof cf.asOrganization === 'string' ? cf.asOrganization.slice(0, 128) : null,
+        ua_class: userAgentClass(userAgent),
+        dedupe_id: dedupe,
+        ...fields,
       }),
     });
   } catch (err) {
     console.error(`download telemetry failed: ${err}`);
   }
+}
+
+/** Best effort: telemetry must never delay or break the download. */
+async function recordDownload(env, download, release, asset, request) {
+  await postDownloadTelemetry(env, request, {
+    script: 'website',
+    distro: download.distro,
+    channel: 'install',
+    version: String(release.tag_name || '').replace(/^v/i, '') || null,
+    asset_type: download.assetType,
+    asset_name: asset.name,
+    size_bytes: typeof asset.size === 'number' ? asset.size : null,
+  });
+}
+
+/** `<tag>/<asset>` under `/dl/`, or null when the path is not a release asset. */
+function measuredDownload(pathname) {
+  if (!pathname.startsWith(MEASURED_DOWNLOAD_PREFIX)) return null;
+  const rest = pathname.slice(MEASURED_DOWNLOAD_PREFIX.length);
+  const parts = rest.split('/');
+  if (parts.length !== 2) return null;
+  const [tag, asset] = parts;
+  if (!RELEASE_TAG.test(tag) || !asset || asset.startsWith('.') || asset.includes('..')) {
+    return null;
+  }
+  return { tag, asset, key: `${tag}/${asset}` };
+}
+
+/**
+ * Serve one mirrored asset through the Worker so the download is counted at the
+ * door. R2 does the storage and the Worker only streams, so `Range` requests
+ * from a resumed update pass through unchanged.
+ */
+async function measuredDownloadResponse(request, download, env, ctx) {
+  const userAgent = request.headers.get('user-agent') || '';
+  const range = request.headers.get('range');
+  // A resumed transfer was already counted by the request that started it.
+  const counts = request.method === 'GET' && (!range || /^bytes=0-/i.test(range));
+
+  if (counts && WINDOWS_INSTALLER.test(download.asset)) {
+    const app = APP_UA.test(userAgent);
+    ctx.waitUntil(
+      postDownloadTelemetry(env, request, {
+        script: 'mirror',
+        distro: 'windows',
+        channel: app ? 'update' : 'install',
+        version: download.tag.replace(/^v/i, ''),
+        asset_type: 'windows_installer',
+        asset_name: download.asset,
+        status: 'streaming',
+        size_bytes: null,
+      }),
+    );
+  }
+
+  try {
+    const object = await env.RELEASES.get(download.key, range ? { range: request.headers } : undefined);
+    if (object) {
+      const headers = new Headers();
+      object.writeHttpMetadata(headers);
+      headers.set('etag', object.httpEtag);
+      headers.set('accept-ranges', 'bytes');
+      headers.set('cache-control', 'no-store');
+      headers.set('x-apexshot-source', 'r2');
+      let status = 200;
+      const objectRange = object.range || {};
+      let offset;
+      let length;
+      if (typeof objectRange.offset === 'number') {
+        offset = objectRange.offset;
+        length = objectRange.length ?? object.size - offset;
+      } else if (typeof objectRange.suffix === 'number') {
+        length = Math.min(objectRange.suffix, object.size);
+        offset = object.size - length;
+      }
+      if (typeof offset === 'number' && typeof length === 'number') {
+        headers.set('content-range', `bytes ${offset}-${offset + length - 1}/${object.size}`);
+        headers.set('content-length', String(length));
+        status = 206;
+      } else {
+        headers.set('content-length', String(object.size));
+      }
+      return new Response(request.method === 'HEAD' ? null : object.body, { status, headers });
+    }
+  } catch (err) {
+    console.error(`mirror read failed for ${download.key}: ${err}`);
+  }
+
+  // The mirror is the source of truth for updates, but a missing object must
+  // not strand anyone: GitHub still has the same file.
+  return redirect(`${GH_RELEASE_DOWNLOADS}/${download.key}`, 'no-store', 'github');
 }
 
 function compareTags(a, b) {
@@ -366,6 +532,11 @@ export default {
     const download = DOWNLOADS[path];
     if (download) {
       return downloadRedirect(download, request, env, ctx);
+    }
+
+    const mirrored = measuredDownload(path);
+    if (mirrored) {
+      return measuredDownloadResponse(request, mirrored, env, ctx);
     }
 
     const file = ROUTES[path];

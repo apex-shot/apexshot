@@ -105,9 +105,11 @@ pub fn start(
 }
 
 const GITHUB_RELEASE_DOWNLOADS: &str = "https://github.com/apex-shot/apexshot/releases/download/";
-/// The Cloudflare mirror holds the latest releases at the same `<tag>/<name>`
-/// paths as GitHub's release downloads.
-const RELEASE_MIRROR: &str = "https://dl.apexshot.org/";
+/// The measured download door holds the latest releases at the same
+/// `<tag>/<name>` paths as GitHub's release downloads. It streams from the
+/// Cloudflare mirror and counts the update, so Windows installs and updates
+/// can be measured without any client-side telemetry.
+const RELEASE_MIRROR: &str = "https://apexshot.org/dl/";
 
 /// The mirror's copy of a GitHub release asset, if `url` is one.
 fn mirror_url(url: &str) -> Option<String> {
@@ -467,7 +469,7 @@ mod tests {
                 "https://github.com/apex-shot/apexshot/releases/download/v0.3.1/ApexShot-0.3.1-setup.exe"
             )
             .as_deref(),
-            Some("https://dl.apexshot.org/v0.3.1/ApexShot-0.3.1-setup.exe")
+            Some("https://apexshot.org/dl/v0.3.1/ApexShot-0.3.1-setup.exe")
         );
         assert_eq!(
             mirror_url("https://example.test/ApexShot-0.3.1-setup.exe"),

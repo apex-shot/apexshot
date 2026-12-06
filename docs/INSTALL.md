@@ -15,8 +15,8 @@ ApexShot runs on Windows and Linux. Pick your platform:
 
 ### Install
 
-1. Download `ApexShot-<version>-setup.exe` from the
-   [latest release](https://github.com/apex-shot/apexshot/releases/latest).
+1. Download `ApexShot-<version>-setup.exe` from
+   [apexshot.org/download/windows](https://apexshot.org/download/windows).
 2. Run it. ApexShot installs to `%LOCALAPPDATA%\Programs\ApexShot`, adds a
    Start menu entry, and opens Settings for first-run onboarding.
 3. After onboarding, ApexShot lives in the system tray. Use the tray icon or
