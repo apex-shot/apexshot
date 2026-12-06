@@ -159,6 +159,7 @@ pub fn install_checkbox_behaviors(
     });
 }
 
+#[cfg(test)]
 fn screenshot_or_general_shortcuts_configured(config: &crate::config::AppConfig) -> bool {
     !crate::hotkeys::hotkey_config_from_app_config(config)
         .bindings
@@ -197,8 +198,8 @@ fn shortcuts_differ(a: &crate::config::AppConfig, b: &crate::config::AppConfig) 
         || a.shortcut_recording_stop_save != b.shortcut_recording_stop_save
 }
 
-fn daemon_needed(config: &crate::config::AppConfig) -> bool {
-    config.show_menu_bar_icon || screenshot_or_general_shortcuts_configured(config)
+fn daemon_needed(_config: &crate::config::AppConfig) -> bool {
+    true
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -560,6 +561,18 @@ mod tests {
             ..Default::default()
         };
         assert!(!screenshot_or_general_shortcuts_configured(&config));
+    }
+
+    #[test]
+    fn daemon_stays_needed_when_the_tray_and_shortcuts_are_off() {
+        let config = crate::config::AppConfig {
+            show_menu_bar_icon: false,
+            shortcut_capture_menu: String::new(),
+            shortcut_capture_area: String::new(),
+            shortcut_open_file: String::new(),
+            ..Default::default()
+        };
+        assert!(super::daemon_needed(&config));
     }
 
     #[test]

@@ -6049,3 +6049,6 @@ msgstr "Требуется продление"
 
 msgid "Studio access needs renewing"
 msgstr "Доступ к Studio требует продления"
+
+msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
+msgstr "Не удалось запустить быстрый захват. Выполните `apexshot capture menu` в терминале."
