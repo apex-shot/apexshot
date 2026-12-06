@@ -519,6 +519,9 @@ export class ShellOverlayService {
     }
 
     _positionQuickAccess(appId, windowTitle, pid, monitorX, monitorY) {
+        // The card asks for placement right after showing, before its window
+        // maps, so remember the window it becomes.
+        this._previewStacker.expectCaptureUiWindow({appId, title: windowTitle, pid});
         let attempts = 0;
         const position = () => {
             const actor = this._findActor([windowTitle], appId, pid);

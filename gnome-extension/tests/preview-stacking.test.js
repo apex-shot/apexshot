@@ -2,6 +2,7 @@
 
 import {
     applyAlwaysOnTop,
+    clearAttention,
     findTrackedWindow,
     PreviewStacker,
 } from '../preview-stacking.js';
@@ -29,6 +30,8 @@ function fakeWindow(overrides = {}) {
     const window = {
         above: false,
         minimized: false,
+        demands_attention: false,
+        urgent: false,
         connect() {
             const signalId = nextSignalId++;
             signalIds.add(signalId);
@@ -55,6 +58,11 @@ function fakeWindow(overrides = {}) {
         raise() {
             calls.push('raise');
         },
+        unset_demands_attention() {
+            calls.push('unset_demands_attention');
+            this.demands_attention = false;
+            this.urgent = false;
+        },
         ...overrides,
     };
     window.calls = calls;
@@ -77,6 +85,45 @@ function trackedWindow(overrides = {}) {
         },
         ...overrides,
     };
+}
+
+/// A MetaWindow stand-in for a card: the window API plus the identity
+/// accessors findTrackedWindow reads.
+function previewMetaWindow(pid, overrides = {}) {
+    return fakeWindow({
+        get_title() {
+            return 'ApexShot Preview';
+        },
+        get_pid() {
+            return pid;
+        },
+        get_gtk_application_id() {
+            return null;
+        },
+        get_wm_class() {
+            return null;
+        },
+        ...overrides,
+    });
+}
+
+/// Show the given MetaWindows to the stacker through Mutter's actor list.
+function withWindowActors(windows, fn) {
+    const previous = globalThis.global;
+    globalThis.global = {
+        get_window_actors() {
+            return windows.map(window => ({
+                get_meta_window() {
+                    return window;
+                },
+            }));
+        },
+    };
+    try {
+        fn();
+    } finally {
+        globalThis.global = previous;
+    }
 }
 
 const previewIdentity = {
@@ -270,4 +317,110 @@ runTest('tracked window rejects an unexpected role or namespace', () => {
         ...previewIdentity,
         role: 'capture-overlay',
     }), null, 'role/title mismatches must not pin an unrelated window');
+});
+
+runTest('a second preview waits for its own window instead of claiming the first card', () => {
+    const stacker = new PreviewStacker();
+    const first = previewMetaWindow(100);
+    const second = previewMetaWindow(200);
+    const windows = [first];
+
+    withWindowActors(windows, () => {
+        stacker._onOpened('first', 100, 'ApexShot Preview', 'preview',
+            'apexshot-capture-preview', '');
+        assertEqual(stacker._tracked.get('first').window, first,
+            'the first card should pin its own window');
+
+        stacker._onOpened('second', 200, 'ApexShot Preview', 'preview',
+            'apexshot-capture-preview', '');
+        assertEqual(stacker._pending.has('second'), true,
+            'a card whose window is not up yet should stay pending');
+        assertEqual(stacker._tracked.has('second'), false,
+            'the older card window must not be claimed by the new card');
+
+        windows.push(second);
+        stacker._onWindowCreated(second);
+    });
+
+    assertEqual(stacker._tracked.has('second'), true,
+        'the new card should pin once its own window appears');
+    assertEqual(stacker._tracked.get('second').window, second,
+        'the new card should pin the window carrying its PID');
+    assertEqual(first.above, true, 'the first card should stay above');
+});
+
+runTest('closing a second preview leaves the first card above', () => {
+    const stacker = new PreviewStacker();
+    const first = previewMetaWindow(100);
+    const second = previewMetaWindow(200);
+    const windows = [first];
+
+    withWindowActors(windows, () => {
+        stacker._onOpened('first', 100, 'ApexShot Preview', 'preview',
+            'apexshot-capture-preview', '');
+        stacker._onOpened('second', 200, 'ApexShot Preview', 'preview',
+            'apexshot-capture-preview', '');
+        windows.push(second);
+        stacker._onWindowCreated(second);
+        stacker._onClosed('second');
+    });
+
+    assertEqual(first.calls.includes('unmake_above'), false,
+        'closing the new card must not release the older card window');
+    assertEqual(first.above, true, 'the older card should remain above');
+    assertEqual(second.calls.includes('unmake_above'), true,
+        'the closing card should drop its own above state');
+});
+
+runTest('registering a capture UI window clears its attention request', () => {
+    const stacker = new PreviewStacker();
+    const window = previewMetaWindow(300, {demands_attention: true});
+
+    stacker.registerCaptureUiWindow(window);
+
+    assertEqual(window.calls.includes('unset_demands_attention'), true,
+        'the pending raise request should be cleared once the card is identified');
+    assertEqual(window.demands_attention, false, 'the window should stop asking for attention');
+    assertEqual(window.urgent, false, 'the urgent flag should be cleared with it');
+});
+
+runTest('an announced Quick Access window clears attention before it is registered', () => {
+    const stacker = new PreviewStacker();
+    const window = previewMetaWindow(300, {demands_attention: true});
+
+    stacker.expectCaptureUiWindow({appId: '', title: 'ApexShot Preview', pid: 300});
+    stacker._onDemandsAttention(window);
+
+    assertEqual(window.calls.includes('unset_demands_attention'), true,
+        'a window matching the announced card should be cleared by title and PID');
+    assertEqual(window.demands_attention, false, 'the card should no longer demand attention');
+});
+
+runTest('attention on an unrelated window is left alone', () => {
+    const stacker = new PreviewStacker();
+    const window = previewMetaWindow(900, {
+        demands_attention: true,
+        get_title() {
+            return 'Terminal';
+        },
+    });
+
+    stacker.expectCaptureUiWindow({appId: '', title: 'ApexShot Preview', pid: 300});
+    stacker._onDemandsAttention(window);
+
+    assertEqual(window.calls.includes('unset_demands_attention'), false,
+        'a window outside the stack must not be touched');
+    assertEqual(window.demands_attention, true, 'the unrelated window keeps its request');
+});
+
+runTest('clearAttention ignores a window that is not asking for attention', () => {
+    const window = previewMetaWindow(300);
+
+    assertEqual(clearAttention(window), false, 'a quiet window should not be touched');
+    assertEqual(window.calls.includes('unset_demands_attention'), false,
+        'no call should reach a window without a request');
+
+    window.urgent = true;
+    assertEqual(clearAttention(window), true, 'an urgent window should have its request cleared');
+    assertEqual(window.urgent, false, 'the urgent flag should be cleared');
 });

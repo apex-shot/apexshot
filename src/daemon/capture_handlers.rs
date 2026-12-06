@@ -110,6 +110,7 @@ pub(super) enum CardEvent {
     Pinned(bool),
     Uploading(bool),
     Suspended,
+    Shown,
     Closed,
     Room(usize),
 }
@@ -121,6 +122,9 @@ pub(super) fn parse_card_event(line: &str) -> Option<CardEvent> {
     }
     if line == crate::preview_launch::PREVIEW_SUSPENDED_SIGNAL {
         return Some(CardEvent::Suspended);
+    }
+    if line == crate::preview_launch::PREVIEW_SHOWN_SIGNAL {
+        return Some(CardEvent::Shown);
     }
     if line == crate::preview_launch::PREVIEW_CLOSED_SIGNAL {
         return Some(CardEvent::Closed);
@@ -234,6 +238,7 @@ pub(super) fn add_preview_card(
         pinned: false,
         uploading: false,
         suspended_ack: false,
+        shown: false,
     }));
 
     let capacity = display.filter(|display| display.height > 0).map(|display| {
@@ -530,6 +535,11 @@ fn watch_preview_card_events(
                 Some(CardEvent::Suspended) => {
                     if let Ok(mut status) = status.lock() {
                         status.suspended_ack = true;
+                    }
+                }
+                Some(CardEvent::Shown) => {
+                    if let Ok(mut status) = status.lock() {
+                        status.shown = true;
                     }
                 }
                 Some(CardEvent::Closed) => {
@@ -877,27 +887,75 @@ pub(super) fn stop_preview_overlay(state: &Arc<Mutex<DaemonState>>) -> bool {
     had_cards
 }
 
+/// How long a returning stack waits for a card the capture just added to
+/// present its first frame.
+const CARD_FIRST_FRAME_WAIT: Duration = Duration::from_millis(1500);
+
+/// The cards a returning stack has to wait for: the ones it did not suspend
+/// that are still listed but have not shown a frame yet.
+fn cards_awaiting_first_frame(suspended_ids: &[u64], listed: &[(u64, bool)]) -> Vec<u64> {
+    listed
+        .iter()
+        .filter(|(id, shown)| !*shown && !suspended_ids.contains(id))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 /// Cards hide while a capture starts, then come back when the guard drops.
 pub(super) struct SuspendPreviewCards {
     state: Arc<Mutex<DaemonState>>,
+    suspended_ids: Vec<u64>,
 }
 
 impl Drop for SuspendPreviewCards {
     fn drop(&mut self) {
+        // A capture can add a card while the others are away. That card shows
+        // itself only once its process has drawn a frame, so resuming at once
+        // would bring the older cards back long before it appears.
+        let deadline = Instant::now() + CARD_FIRST_FRAME_WAIT;
+        loop {
+            let waiting = self
+                .state
+                .lock()
+                .map(|guard| {
+                    let listed: Vec<(u64, bool)> = guard
+                        .preview_cards
+                        .iter()
+                        .map(|card| {
+                            let shown = card
+                                .status
+                                .lock()
+                                .map(|status| status.shown)
+                                .unwrap_or(true);
+                            (card.id, shown)
+                        })
+                        .collect();
+                    cards_awaiting_first_frame(&self.suspended_ids, &listed)
+                })
+                .unwrap_or_default();
+            if waiting.is_empty() || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
         let Ok(mut guard) = self.state.lock() else {
             return;
         };
         let mut displays = Vec::new();
         for card in &guard.preview_cards {
-            write_card_stdin(&card.stdin, crate::preview_launch::PREVIEW_CARD_RESUME);
             if !displays.contains(&card.display) {
                 displays.push(card.display);
             }
         }
-        // A capture may have added a card while the others were away; every
-        // stack closes up again once they are back.
+        // A suspended card follows its slot at once, so send the slots first:
+        // every card then comes back already placed, in the same moment the
+        // new card is visible.
         for display in displays {
             send_stack_slots(&mut guard, display);
+        }
+        for card in &guard.preview_cards {
+            write_card_stdin(&card.stdin, crate::preview_launch::PREVIEW_CARD_RESUME);
         }
     }
 }
@@ -938,8 +996,10 @@ pub(super) fn suspend_preview_cards(state: &Arc<Mutex<DaemonState>>) -> SuspendP
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    let suspended_ids = targets.iter().map(|(id, _)| *id).collect();
     SuspendPreviewCards {
         state: state.clone(),
+        suspended_ids,
     }
 }
 
@@ -1550,6 +1610,39 @@ mod tests {
         assert_eq!(
             parse_card_event("apexshot-preview:suspended\n"),
             Some(CardEvent::Suspended)
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:shown\n"),
+            Some(CardEvent::Shown)
+        );
+    }
+
+    #[test]
+    fn cards_awaiting_first_frame_waits_only_for_cards_the_capture_added() {
+        assert_eq!(
+            cards_awaiting_first_frame(&[1, 2], &[(1, true), (2, true)]),
+            Vec::<u64>::new(),
+            "a stack with no new card resumes at once"
+        );
+        assert_eq!(
+            cards_awaiting_first_frame(&[1, 2], &[(1, true), (2, true), (3, false)]),
+            vec![3],
+            "the card the capture added holds the stack until it shows"
+        );
+        assert_eq!(
+            cards_awaiting_first_frame(&[1, 2], &[(1, true), (2, true), (3, true)]),
+            Vec::<u64>::new(),
+            "a new card that already showed does not delay the stack"
+        );
+        assert_eq!(
+            cards_awaiting_first_frame(&[1, 2], &[(1, true)]),
+            Vec::<u64>::new(),
+            "a card that left the stack does not hold it back"
+        );
+        assert_eq!(
+            cards_awaiting_first_frame(&[1, 2], &[(1, true), (2, false)]),
+            Vec::<u64>::new(),
+            "a card the capture suspended never holds its own stack back"
         );
     }
 

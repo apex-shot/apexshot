@@ -135,6 +135,10 @@ pub(super) struct PreviewCardStatus {
     pub pinned: bool,
     pub uploading: bool,
     pub suspended_ack: bool,
+    /// The card's first frame reached the screen. Cards added during a
+    /// capture show themselves long after the older ones, so the stack waits
+    /// for this before resuming.
+    pub shown: bool,
 }
 
 /// One Quick Access card the daemon owns. Cards with the same display share a

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
 const DBUS_PATH = '/org/apexshot/TrackedWindow';
 const DBUS_INTERFACE = 'org.apexshot.TrackedWindow';
+const EXPECTED_WINDOW_TTL_US = 5 * 1000 * 1000;
 const TRACKED_WINDOW_IDENTITIES = {
     preview: {namespace: 'apexshot-capture-preview'},
     'annotate-editor': {namespace: 'apexshot-annotate-editor'},
@@ -62,6 +64,23 @@ export function findTrackedWindow(candidates, tracked) {
     return byTitle.length === 1 ? byTitle[0] : null;
 }
 
+/// Drop a raise request the compositor put on one of our windows.
+///
+/// Mutter denies a new card focus and asks for attention instead, which the
+/// shell turns into a "ready" notification. Clearing the request removes it;
+/// the shell's handler runs before ours, so it reacts within the same signal
+/// emission and the banner never renders.
+/// Exported for unit tests.
+export function clearAttention(window) {
+    if (!window || (!window.demands_attention && !window.urgent))
+        return false;
+    if (typeof window.unset_demands_attention !== 'function')
+        return false;
+
+    window.unset_demands_attention();
+    return true;
+}
+
 /// Keeps ApexShot's own preview and editor windows above other windows.
 ///
 /// ApexShot announces each window it opens over the session bus, because a
@@ -99,6 +118,10 @@ export class PreviewStacker {
         this._focusWindowId = 0;
         // MetaWindow -> handler id for windows we watch for a late title
         this._titleWatchers = new Map();
+        // Quick Access windows announced before they mapped
+        this._expectedWindows = [];
+        this._demandsAttentionId = 0;
+        this._urgentWindowId = 0;
     }
 
     isCaptureUiWindow(metaWindow) {
@@ -108,6 +131,22 @@ export class PreviewStacker {
     registerCaptureUiWindow(metaWindow) {
         if (metaWindow)
             this._captureUiWindows.add(metaWindow);
+        // The window may have demanded attention before we identified it.
+        clearAttention(metaWindow);
+    }
+
+    /// Remember the window a Quick Access card is about to map. The card
+    /// announces itself right after showing, so the attention request can
+    /// arrive before any tracked or registered identity covers it.
+    expectCaptureUiWindow({appId, title, pid}) {
+        const now = GLib.get_monotonic_time();
+        this._expectedWindows = this._expectedWindows.filter(entry => entry.until > now);
+        this._expectedWindows.push({
+            appId: appId || '',
+            title,
+            pid,
+            until: now + EXPECTED_WINDOW_TTL_US,
+        });
     }
 
     enable(connection) {
@@ -135,6 +174,10 @@ export class PreviewStacker {
             (display, window) => this._onWindowCreated(window));
         this._focusWindowId = global.display.connect('notify::focus-window',
             () => this._raiseTracked());
+        this._demandsAttentionId = global.display.connect('window-demands-attention',
+            (display, window) => this._onDemandsAttention(window));
+        this._urgentWindowId = global.display.connect('window-marked-urgent',
+            (display, window) => this._onDemandsAttention(window));
     }
 
     disable() {
@@ -153,6 +196,16 @@ export class PreviewStacker {
             this._focusWindowId = 0;
         }
 
+        if (this._demandsAttentionId) {
+            global.display.disconnect(this._demandsAttentionId);
+            this._demandsAttentionId = 0;
+        }
+
+        if (this._urgentWindowId) {
+            global.display.disconnect(this._urgentWindowId);
+            this._urgentWindowId = 0;
+        }
+
         for (const [window, handlerId] of this._titleWatchers)
             window.disconnect(handlerId);
         this._titleWatchers.clear();
@@ -161,6 +214,7 @@ export class PreviewStacker {
             this._release(trackedId);
 
         this._pending.clear();
+        this._expectedWindows = [];
         this._captureUiWindows = new WeakSet();
         this._connection = null;
     }
@@ -180,6 +234,41 @@ export class PreviewStacker {
     _onClosed(trackedId) {
         this._pending.delete(trackedId);
         this._release(trackedId);
+    }
+
+    _onDemandsAttention(window) {
+        if (!window)
+            return;
+        if (this.isCaptureUiWindow(window)
+            || this._matchesExpectedWindow(window)
+            || this._tracksWindow(window))
+            clearAttention(window);
+    }
+
+    _matchesExpectedWindow(window) {
+        const now = GLib.get_monotonic_time();
+        this._expectedWindows = this._expectedWindows.filter(entry => entry.until > now);
+
+        const title = typeof window.get_title === 'function' ? window.get_title() : null;
+        const pid = typeof window.get_pid === 'function' ? window.get_pid() : null;
+        return this._expectedWindows.some(entry =>
+            entry.title === title
+            && (entry.pid === pid
+                || (entry.appId && windowApplicationIds(window).includes(entry.appId))));
+    }
+
+    _tracksWindow(window) {
+        for (const tracked of this._tracked.values()) {
+            if (tracked.window === window || findTrackedWindow([window], tracked.identity) === window)
+                return true;
+        }
+
+        for (const identity of this._pending.values()) {
+            if (findTrackedWindow([window], identity) === window)
+                return true;
+        }
+
+        return false;
     }
 
     _onWindowCreated(window) {
@@ -270,11 +359,19 @@ export class PreviewStacker {
     }
 
     _findWindow(identity) {
+        // A window that already belongs to another tracked id is never a
+        // candidate for this one. Two cards share a title, and a card that
+        // announces itself before its own window exists would otherwise claim
+        // the older card's window by title alone.
+        const claimed = new Set();
+        for (const tracked of this._tracked.values())
+            claimed.add(tracked.window);
+
         const candidates = [];
 
         for (const actor of global.get_window_actors()) {
             const window = actor.get_meta_window();
-            if (window)
+            if (window && !claimed.has(window))
                 candidates.push(window);
         }
 
