@@ -6080,3 +6080,6 @@ msgstr "Renouvellement nécessaire"
 
 msgid "Studio access needs renewing"
 msgstr "L'accès à Studio doit être renouvelé"
+
+msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
+msgstr "Impossible de lancer la capture rapide. Exécutez `apexshot capture menu` dans un terminal."

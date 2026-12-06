@@ -5955,3 +5955,6 @@ msgstr "需要续订"
 
 msgid "Studio access needs renewing"
 msgstr "Studio 访问权限需要续订"
+
+msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
+msgstr "无法启动快速捕获。请在终端中运行 `apexshot capture menu`。"

@@ -25,8 +25,6 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::Application;
 
-use crate::config::load_config;
-
 /// Native History keeps its existing logical dimensions.
 pub(super) fn window_scale() -> f64 {
     1.0
@@ -81,11 +79,7 @@ pub fn show_history_window() -> anyhow::Result<()> {
             return;
         }
 
-        // Start the daemon if the tray should be visible, matching Settings.
-        let config = load_config();
-        if config.show_menu_bar_icon {
-            let _ = crate::daemon::start_daemon_subprocess();
-        }
+        let _ = crate::daemon::start_daemon_subprocess();
 
         window::build_history_window(application);
     });

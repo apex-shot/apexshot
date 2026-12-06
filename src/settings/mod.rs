@@ -90,8 +90,29 @@ fn show_settings_toast(
     text: &str,
     auto_hide: Option<Duration>,
 ) {
+    show_settings_toast_with_class(toast, generation, text, "settings-toast-success", auto_hide);
+}
+
+fn show_settings_error_toast(toast: &Label, generation: &Rc<Cell<u32>>, text: &str) {
+    show_settings_toast_with_class(
+        toast,
+        generation,
+        text,
+        "settings-toast-error",
+        Some(Duration::from_secs(6)),
+    );
+}
+
+fn show_settings_toast_with_class(
+    toast: &Label,
+    generation: &Rc<Cell<u32>>,
+    text: &str,
+    style_class: &'static str,
+    auto_hide: Option<Duration>,
+) {
     toast.remove_css_class("settings-toast-success");
-    toast.add_css_class("settings-toast-success");
+    toast.remove_css_class("settings-toast-error");
+    toast.add_css_class(style_class);
     toast.set_text(text);
     toast.set_opacity(1.0);
     toast.queue_draw();
@@ -105,10 +126,72 @@ fn show_settings_toast(
         gtk4::glib::timeout_add_local_once(delay, move || {
             if generation.get() == gen {
                 toast.set_opacity(0.0);
-                toast.remove_css_class("settings-toast-success");
+                toast.remove_css_class(style_class);
             }
         });
     }
+}
+
+fn quick_capture_command(exe: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command.arg("capture").arg("menu");
+    command
+}
+
+fn spawn_quick_capture() -> std::io::Result<std::sync::mpsc::Receiver<Option<i32>>> {
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("apexshot"));
+    let mut child = quick_capture_command(&exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let code = child.wait().ok().and_then(|status| status.code());
+        let _ = exit_tx.send(code);
+    });
+    Ok(exit_rx)
+}
+
+fn capture_exit_is_failure(code: Option<i32>) -> bool {
+    code != Some(0)
+}
+
+fn show_capture_failure(
+    window: &gtk4::glib::WeakRef<ApplicationWindow>,
+    toast: &gtk4::glib::WeakRef<Label>,
+    generation: &Rc<Cell<u32>>,
+) {
+    let (Some(window), Some(toast)) = (window.upgrade(), toast.upgrade()) else {
+        return;
+    };
+    window.unminimize();
+    window.present();
+    show_settings_error_toast(
+        &toast,
+        generation,
+        &t("Could not start Quick Capture. Run `apexshot capture menu` from a terminal."),
+    );
+}
+
+fn watch_quick_capture_exit(
+    exit_rx: std::sync::mpsc::Receiver<Option<i32>>,
+    window: gtk4::glib::WeakRef<ApplicationWindow>,
+    toast: gtk4::glib::WeakRef<Label>,
+    generation: Rc<Cell<u32>>,
+) {
+    gtk4::glib::timeout_add_local(Duration::from_millis(100), move || {
+        match exit_rx.try_recv() {
+            Ok(code) => {
+                if capture_exit_is_failure(code) {
+                    show_capture_failure(&window, &toast, &generation);
+                }
+                gtk4::glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+        }
+    });
 }
 
 /// The page a freshly opened Settings window starts on.
@@ -168,11 +251,7 @@ fn show_settings_window_with(initial_page: InitialPage) -> anyhow::Result<()> {
             return;
         }
 
-        // Start daemon if config shows tray should be visible
-        let config = load_config();
-        if config.show_menu_bar_icon {
-            let _ = crate::daemon::start_daemon_subprocess();
-        }
+        let _ = crate::daemon::start_daemon_subprocess();
 
         let page = match wants_page {
             InitialPage::Cloud => Some("6"),
@@ -330,6 +409,12 @@ fn build_settings_window_at(
     drag_handle.set_vexpand(false);
     toolbar.append(&drag_handle);
 
+    let capture_btn = Button::with_label(&t("Quick Capture"));
+    capture_btn.add_css_class("settings-capture-btn");
+    capture_btn.set_valign(Align::Center);
+    capture_btn.update_property(&[gtk4::accessible::Property::Label(&t("Quick Capture"))]);
+    toolbar.append(&capture_btn);
+
     let close_btn = traffic_light_button("traffic-light-red", &t("Close"));
     close_btn.remove_css_class("recent-captures-wm-btn");
     close_btn.remove_css_class("recent-captures-wm-close");
@@ -371,6 +456,32 @@ fn build_settings_window_at(
     toast.set_visible(true);
     toast.set_can_target(false);
     let toast_generation = Rc::new(Cell::new(0u32));
+
+    {
+        let window = window.clone();
+        let toast = toast.clone();
+        let toast_generation = Rc::clone(&toast_generation);
+        capture_btn.connect_clicked(move |_| {
+            window.minimize();
+            let window = window.downgrade();
+            let toast = toast.downgrade();
+            let toast_generation = Rc::clone(&toast_generation);
+            gtk4::glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                match spawn_quick_capture() {
+                    Ok(exit_rx) => watch_quick_capture_exit(
+                        exit_rx,
+                        window.clone(),
+                        toast.clone(),
+                        Rc::clone(&toast_generation),
+                    ),
+                    Err(error) => {
+                        eprintln!("[settings] Failed to start Quick Capture: {error}");
+                        show_capture_failure(&window, &toast, &toast_generation);
+                    }
+                }
+            });
+        });
+    }
 
     let save_error_bar = GtkBox::new(Orientation::Horizontal, 10);
     save_error_bar.add_css_class("settings-toast");
@@ -980,4 +1091,41 @@ fn install_save_dirty_tracking(inputs: &Rc<SaveInputs>, mark_dirty: Rc<dyn Fn()>
     wire_entry(&inputs.xbackbone_url);
     wire_entry(&inputs.xbackbone_api_token);
     wire_theme(&inputs.ui_theme);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capture_exit_is_failure, quick_capture_command};
+
+    #[test]
+    fn capture_exit_status_keeps_cancel_and_success_quiet() {
+        assert!(!capture_exit_is_failure(Some(0)));
+        assert!(capture_exit_is_failure(Some(1)));
+        assert!(capture_exit_is_failure(None));
+    }
+
+    #[test]
+    fn capture_button_launches_the_existing_cli_menu_path() {
+        let command = quick_capture_command(std::path::Path::new("/usr/bin/apexshot"));
+        assert_eq!(command.get_program().to_str(), Some("/usr/bin/apexshot"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["capture", "menu"]);
+    }
+
+    #[test]
+    fn capture_button_is_accessible_and_keeps_settings_open() {
+        let production = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("capture_btn.add_css_class(\"settings-capture-btn\")"));
+        assert!(production.contains("gtk4::accessible::Property::Label"));
+        assert!(production.contains("window.minimize()"));
+        assert!(production.contains("spawn_quick_capture()"));
+        assert!(production.contains("watch_quick_capture_exit("));
+        assert!(production.contains("capture_exit_is_failure(code)"));
+        assert!(production.contains(
+            "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
+        ));
+    }
 }

@@ -224,8 +224,8 @@ pub fn install_autostart_entry_smart() -> anyhow::Result<std::path::PathBuf> {
         .display()
         .to_string();
 
-    // The daemon itself reads config and decides whether to show the tray icon.
-    // We always start the daemon — it exits immediately if show_menu_bar_icon is false.
+    // The daemon backs capture, IPC, and hotkeys as well as the tray icon.
+    // It always starts and only shows the tray when settings ask for it.
     let desktop_content = format!(
         "[Desktop Entry]\n\
          Type=Application\n\

@@ -72,6 +72,33 @@
                 color: white;
             }
 
+            .editor-root.linux-settings .settings-window-controls button.settings-capture-btn {
+                background-image: none;
+                background-color: #ff670d;
+                color: white;
+                border: none;
+                border-radius: 8px;
+                min-height: 28px;
+                padding: 0 14px;
+                margin-right: 8px;
+                font-size: 13px;
+                font-weight: 600;
+                box-shadow: none;
+            }
+
+            .editor-root.linux-settings .settings-window-controls button.settings-capture-btn:hover,
+            .editor-root.linux-settings .settings-window-controls button.settings-capture-btn:focus {
+                background-image: none;
+                background-color: #ff7c2f;
+                color: white;
+            }
+
+            .editor-root.linux-settings .settings-window-controls button.settings-capture-btn:active {
+                background-image: none;
+                background-color: #e85d0b;
+                color: white;
+            }
+
             /* File-manager-style icon items: flat until hovered, then a soft
                rounded highlight behind thumbnail + filename (no fade). */
             .history-root button.recent-captures-card {

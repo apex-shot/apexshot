@@ -61,7 +61,7 @@ fn main() {
     }
 
     // Normal UI starts refresh the lease in a short-lived child, so renewal
-    // still happens when the tray daemon exits because the tray is disabled.
+    // still happens when no daemon is running.
     if should_spawn_studio_renewal(&args) {
         spawn_studio_renewal_helper();
     }
@@ -1046,6 +1046,31 @@ mod tests {
         capture_daemon_action, is_record_control_action, record_daemon_action,
     };
     use crate::cli::install::{package_uninstall_command_for, uninstall_binary_paths};
+
+    #[test]
+    fn normal_launch_still_opens_settings() {
+        let startup = include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let launch = startup.split("fn launch_ui()").nth(1).unwrap();
+        assert!(launch.contains("let _ = show_settings_window();"));
+    }
+
+    #[test]
+    fn capture_menu_keeps_daemon_dispatch_then_in_process_fallback() {
+        let startup = include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let capture = startup
+            .split("\"capture\" => {")
+            .nth(1)
+            .and_then(|rest| rest.split("\"record\" =>").next())
+            .unwrap();
+        assert!(capture.contains("if trigger_daemon_action(action).await {"));
+        assert!(capture.contains("cli::handlers::run_capture(&args);"));
+    }
 
     #[test]
     fn crosshair_capture_type_delegates_to_daemon() {
