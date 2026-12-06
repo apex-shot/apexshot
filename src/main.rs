@@ -41,6 +41,7 @@ use apexshot::{
 use std::path::PathBuf;
 
 fn main() {
+    apexshot::capture_launch_context();
     let args: Vec<String> = std::env::args().collect();
 
     match args.get(1).map(String::as_str) {

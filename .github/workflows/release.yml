@@ -65,12 +65,15 @@ jobs:
           set -euo pipefail
           sh -n scripts/install.sh
           sh -n scripts/update.sh
+          bash -n scripts/arch-install.sh
+          bash -n scripts/ubuntu-install.sh
           bash -n scripts/fedora-install.sh
           bash -n scripts/opensuse-install.sh
           python3 scripts/test_distro_dispatch.py
           python3 scripts/test_rpm_assets.py
           python3 scripts/test_release_gate.py
           python3 scripts/test_fedora_dependencies.py
+          python3 scripts/test_linux_installers.py
 
       # Every UI string has to reach every shipped catalog, so a new control
       # cannot land untranslated. Covers the Linux app and the Windows app.

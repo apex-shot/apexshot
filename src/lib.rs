@@ -31,6 +31,7 @@ pub(crate) mod graceful_close;
 pub mod history;
 pub mod hotkeys;
 pub mod i18n;
+pub(crate) mod launch_telemetry;
 pub mod ocr;
 pub mod onboarding;
 pub mod organizer_hook;
@@ -47,6 +48,8 @@ pub(crate) mod studio_offer;
 pub(crate) mod studio_trial;
 pub(crate) mod studio_trial_toast;
 pub(crate) mod studio_upsell;
+
+pub use launch_telemetry::capture_launch_context;
 
 /// The CLI needs this machine's Studio Device ID, status line, the entry
 /// point for an activation link, and the throttled renewal entry point.

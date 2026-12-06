@@ -22,6 +22,11 @@ TELEMETRY_CHANNEL="install"
 TELEMETRY_URL="${APEXSHOT_TELEMETRY_URL:-https://apexshot.org/api/download-telemetry}"
 MIRROR_URL="${APEXSHOT_MIRROR_URL-https://dl.apexshot.org}"
 INSTALL_ID=""
+ATTEMPT_ID=""
+INSTALL_STARTED=0
+INSTALL_COMPLETE=0
+INSTALL_PHASE="starting"
+LOCK_HOLDER_PID=""
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
 SCRIPT_DIR=""
@@ -37,6 +42,27 @@ handoff_if_wrong_distro() {
         fi
         exec bash -c "$(curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/ubuntu-install.sh)"
     fi
+}
+
+# A fresh UUID for this installer run. It joins the download, install, and
+# launch events of one attempt and is never written to disk.
+generate_attempt_id() {
+    if command -v uuidgen >/dev/null 2>&1; then
+        uuidgen
+        return
+    fi
+    if [[ -r /proc/sys/kernel/random/uuid ]]; then
+        cat /proc/sys/kernel/random/uuid
+        return
+    fi
+    if [[ -r /dev/urandom ]] && command -v od >/dev/null 2>&1; then
+        local hex
+        hex=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        printf '%s-%s-%s-%s-%s\n' \
+            "${hex:0:8}" "${hex:8:4}" "${hex:12:4}" "${hex:16:4}" "${hex:20:12}"
+        return
+    fi
+    printf '%08x-%04x-%04x-%04x-%012x\n' "$$" "$RANDOM" "$RANDOM" "$RANDOM" "$((RANDOM * RANDOM))"
 }
 
 # SteamOS ships pacman and sets ID_LIKE=arch, but it is an immutable image.
@@ -68,6 +94,227 @@ refuse_if_steamos() {
     echo "If you want Steam Deck / SteamOS support, please open an issue:" >&2
     echo "https://github.com/${REPO}/issues" >&2
     exit 1
+}
+
+
+# --- Concurrent-install guard -------------------------------------------------
+#
+# One installer at a time per desktop user, shared by every distro script. The
+# lock helper runs in the desktop user's context and owns every path operation
+# on ~/.apexshot-install, so a sudo/root run never opens, stats, chowns, or
+# chmods a path in a user-controlled home. A root-side wrapper only supervises
+# that helper and kills it when this installer exits, including SIGKILL. The
+# guard path ignores XDG_STATE_HOME so normal and sudo runs of the same user
+# share it. Unsafe or unavailable guards fail closed with instructions.
+LOCK_DIR=""
+LOCK_FILE=""
+LOCK_HOLDER_PID=""
+LOCK_BASH="/bin/bash"
+if [[ ! -x "$LOCK_BASH" ]]; then
+    LOCK_BASH="$(command -v bash 2>/dev/null || true)"
+fi
+
+install_lock_dir_for() {
+    printf '%s/.apexshot-install' "$1"
+}
+
+lock_home() {
+    local user="${SUDO_USER:-}"
+    local home=""
+    if [[ $EUID -eq 0 && -n "$user" && "$user" != "root" ]]; then
+        home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
+    fi
+    if [[ -z "$home" ]]; then
+        home="${HOME:-}"
+    fi
+    printf '%s' "$home"
+}
+
+lock_user() {
+    if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+        printf '%s' "${SUDO_USER}"
+    else
+        printf '%s' "${USER:-}"
+    fi
+}
+
+lock_guard_failure() {
+    err "Cannot start the ApexShot install guard: $1."
+    info "Resolve the problem above, then run this installer again."
+    exit 1
+}
+
+lock_holder_helper() {
+    local lock_file=$1
+    local lock_dir=${lock_file%/*}
+    local fd mode
+    if ! command -v flock >/dev/null 2>&1; then
+        printf 'unsafe:no-flock\n'
+        return 3
+    fi
+    if [[ -L "$lock_dir" ]]; then
+        printf 'unsafe:symlink-dir\n'
+        return 3
+    fi
+    if [[ -e "$lock_dir" && ! -d "$lock_dir" ]]; then
+        printf 'unsafe:not-dir\n'
+        return 3
+    fi
+    if [[ ! -d "$lock_dir" ]]; then
+        if ! mkdir -m 700 "$lock_dir" 2>/dev/null; then
+            printf 'unsafe:create\n'
+            return 3
+        fi
+    fi
+    if [[ ! -O "$lock_dir" ]]; then
+        printf 'unsafe:owner\n'
+        return 3
+    fi
+    mode=$(stat -c '%a' "$lock_dir" 2>/dev/null || true)
+    if [[ "$mode" != "700" ]]; then
+        printf 'unsafe:mode\n'
+        return 3
+    fi
+    if [[ -L "$lock_file" ]]; then
+        printf 'unsafe:lock-symlink\n'
+        return 3
+    fi
+    if [[ -e "$lock_file" && ! -f "$lock_file" ]]; then
+        printf 'unsafe:lock-type\n'
+        return 3
+    fi
+    exec {fd}>>"$lock_file" || { printf 'unsafe:open\n'; return 3; }
+    chmod 600 "$lock_file" 2>/dev/null || { printf 'unsafe:lock-mode\n'; return 3; }
+    if flock -n "$fd"; then
+        printf 'locked\n'
+        while read -t 0.2 -r _ || [[ $? -gt 128 ]]; do :; done
+        return 0
+    fi
+    printf 'busy\n'
+    return 1
+}
+
+lock_holder_message() {
+    case "$1" in
+        unsafe:no-flock)
+            printf 'flock is not installed; install util-linux (or the package that provides flock) and re-run'
+            ;;
+        unsafe:symlink-dir)
+            printf '%s is a symlink; remove it and re-run' "$LOCK_DIR"
+            ;;
+        unsafe:not-dir)
+            printf '%s is not a directory; remove it and re-run' "$LOCK_DIR"
+            ;;
+        unsafe:create)
+            printf 'could not create %s; make sure the home directory is writable' "$LOCK_DIR"
+            ;;
+        unsafe:owner)
+            printf '%s is not owned by the desktop user; remove it and re-run' "$LOCK_DIR"
+            ;;
+        unsafe:mode)
+            printf '%s must be a 0700 directory; run: chmod 700 %s' "$LOCK_DIR" "$LOCK_DIR"
+            ;;
+        unsafe:lock-symlink)
+            printf '%s is a symlink; remove it and re-run' "$LOCK_FILE"
+            ;;
+        unsafe:lock-type)
+            printf '%s is not a regular file; remove it and re-run' "$LOCK_FILE"
+            ;;
+        unsafe:open)
+            printf 'could not open %s as the desktop user; remove it and re-run' "$LOCK_FILE"
+            ;;
+        unsafe:lock-mode)
+            printf 'could not make %s private; run: chmod 600 %s' "$LOCK_FILE" "$LOCK_FILE"
+            ;;
+        unsafe:priv-drop)
+            printf 'could not switch to the desktop user; run this installer as your desktop user and re-run'
+            ;;
+        *)
+            printf 'could not start the install lock as the desktop user; run this installer as your desktop user and re-run'
+            ;;
+    esac
+}
+
+acquire_install_lock() {
+    local home user
+    home=$(lock_home)
+    user=$(lock_user)
+    if [[ -z "$home" ]]; then
+        lock_guard_failure "no home directory was found; set HOME or run as your desktop user"
+    fi
+    if [[ -z "$LOCK_BASH" || ! -x "$LOCK_BASH" ]]; then
+        lock_guard_failure "bash was not found; run this installer with bash and re-run"
+    fi
+
+    LOCK_DIR=$(install_lock_dir_for "$home")
+    LOCK_FILE="${LOCK_DIR}/install.lock"
+
+    if ! coproc APEXSHOT_LOCK_HOLD {
+        local parent_pid=$$
+        local helper_pid=""
+        local holder_code
+        holder_code=$(declare -f lock_holder_helper)
+        trap 'if [[ -n "$helper_pid" ]]; then kill "$helper_pid" 2>/dev/null || true; wait "$helper_pid" 2>/dev/null || true; fi; exit 0' TERM INT HUP
+        if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+            if command -v runuser >/dev/null 2>&1; then
+                runuser -u "$SUDO_USER" -- "$LOCK_BASH" -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin
+$holder_code
+lock_holder_helper \"\$@\"" bash "$LOCK_FILE" &
+            elif command -v sudo >/dev/null 2>&1; then
+                sudo -u "$SUDO_USER" -- "$LOCK_BASH" -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin
+$holder_code
+lock_holder_helper \"\$@\"" bash "$LOCK_FILE" &
+            else
+                printf 'unsafe:priv-drop\n'
+                exit 3
+            fi
+        else
+            "$LOCK_BASH" -c "$holder_code
+lock_holder_helper \"\$@\"" bash "$LOCK_FILE" &
+        fi
+        helper_pid=$!
+        while kill -0 "$parent_pid" 2>/dev/null && kill -0 "$helper_pid" 2>/dev/null; do
+            read -t 0.2 -r _ || true
+        done
+        if kill -0 "$helper_pid" 2>/dev/null; then
+            kill "$helper_pid" 2>/dev/null || true
+        fi
+        wait "$helper_pid"
+        exit $?
+    }; then
+        LOCK_HOLDER_PID=""
+        lock_guard_failure "could not start the install lock helper; run this installer as your desktop user"
+    fi
+    LOCK_HOLDER_PID=$APEXSHOT_LOCK_HOLD_PID
+    local holder_read=${APEXSHOT_LOCK_HOLD[0]}
+    local held=""
+    read -r held <&"$holder_read" || true
+    exec {holder_read}<&- || true
+
+    case "$held" in
+        locked)
+            ;;
+        busy)
+            wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+            LOCK_HOLDER_PID=""
+            err "Another ApexShot installation is already running${user:+ for ${user}}."
+            info "Wait for it to finish, then run this installer again."
+            exit 1
+            ;;
+        *)
+            wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+            LOCK_HOLDER_PID=""
+            lock_guard_failure "$(lock_holder_message "$held")"
+            ;;
+    esac
+}
+
+release_install_lock() {
+    if [[ -n "${LOCK_HOLDER_PID:-}" ]]; then
+        kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+        wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+    fi
+    LOCK_HOLDER_PID=""
 }
 
 # --- ANSI colours & styles ---------------------------------------------------
@@ -234,9 +481,11 @@ send_download_telemetry() {
 
     local install_id_json="null"
     [[ -n "$INSTALL_ID" ]] && install_id_json="\"$(json_escape "$INSTALL_ID")\""
+    local attempt_id_json="null"
+    [[ -n "${ATTEMPT_ID:-}" ]] && attempt_id_json="\"$(json_escape "$ATTEMPT_ID")\""
 
     local payload
-    payload=$(printf '{"event":"%s","script":"%s","distro":"%s","channel":"%s","version":"%s","asset_type":"%s","asset_name":"%s","status":"%s","size_bytes":%s,"install_id":%s}' \
+    payload=$(printf '{"event":"%s","script":"%s","distro":"%s","channel":"%s","version":"%s","asset_type":"%s","asset_name":"%s","status":"%s","size_bytes":%s,"install_id":%s,"attempt_id":%s}' \
         "$(json_escape "$event")" \
         "$(json_escape "$SCRIPT_NAME")" \
         "$(json_escape "$distro")" \
@@ -246,9 +495,23 @@ send_download_telemetry() {
         "$(json_escape "$asset_name")" \
         "$(json_escape "$status")" \
         "$size_bytes" \
-        "$install_id_json")
+        "$install_id_json" \
+        "$attempt_id_json")
 
-    (curl -fsS -m 2 -H "Content-Type: application/json" -A "ApexShotDownloadTelemetry/${SCRIPT_NAME}" -d "$payload" "$TELEMETRY_URL" >/dev/null 2>&1 || true) &
+    (
+        curl -fsS -m 2 -H "Content-Type: application/json" -A "ApexShotDownloadTelemetry/${SCRIPT_NAME}" -d "$payload" "$TELEMETRY_URL" >/dev/null 2>&1 || true
+    ) &
+}
+
+send_install_telemetry() {
+    send_download_telemetry "$1" "" "${2:-}" 0 ""
+}
+
+install_failure_status() {
+    local phase=${1:-unknown}
+    local code=${2:-1}
+    [[ "$code" =~ ^[0-9]+$ ]] || code=1
+    printf '%s_exit_%s' "$phase" "$code"
 }
 
 # Release assets are mirrored to Cloudflare (dl.apexshot.org) within minutes of
@@ -465,6 +728,7 @@ select_install_method() {
 
 install_from_aur() {
     step "Installing from AUR"
+    INSTALL_PHASE="package"
 
     if pacman -Qq base-devel >/dev/null 2>&1; then
         ok "base-devel group found"
@@ -490,7 +754,7 @@ install_from_aur() {
     fi
     
     info "Installing apexshot via $aur_helper..."
-    $aur_helper -S --noconfirm apexshot
+    "$aur_helper" -S --noconfirm apexshot
     
     ok "ApexShot installed from AUR"
 }
@@ -516,6 +780,7 @@ install_yay() {
 
 install_from_release() {
     step "Installing from GitHub release"
+    INSTALL_PHASE="download"
 
     fetch_version
     TMPDIR=$(mktemp -d -t apexshot-arch-install.XXXXXX)
@@ -534,16 +799,19 @@ install_from_release() {
 
     local pkg_file="${TMPDIR}/apexshot_${VERSION}_x86_64.pkg.tar.zst"
     info "Downloading Arch package:"
-    if ! download_file "$pkg_url" "$pkg_file" "arch_package"; then
+    if download_file "$pkg_url" "$pkg_file" "arch_package"; then
+        ok "Package saved to ${pkg_file}"
+    else
+        local rc=$?
         err "Could not download the Arch package. Check your internet connection."
-        exit 1
+        exit "$rc"
     fi
-    ok "Package saved to ${pkg_file}"
 
     info "Stopping any running ApexShot daemon..."
     killall -9 apexshot 2>/dev/null || true
 
     prime_sudo
+    INSTALL_PHASE="package"
     info "Installing package with pacman:"
     ${SUDO} pacman -U --noconfirm --overwrite 'usr/share/apexshot/sounds/*.ogg' "${pkg_file}"
     INSTALL_PATH="/usr/bin/apexshot"
@@ -566,6 +834,7 @@ install_from_source() {
     
     # Install build dependencies
     prime_sudo
+    INSTALL_PHASE="dependencies"
     
     local deps=(
         rust
@@ -632,6 +901,7 @@ install_from_source() {
     ok "Dependencies installed"
     
     # Clone and build
+    INSTALL_PHASE="build"
     step "Cloning repository"
     run_spinner "Cloning..." \
         bash -c "git clone --depth 1 'https://github.com/${REPO}.git' '$TMPDIR/apexshot'"
@@ -640,6 +910,7 @@ install_from_source() {
     run_spinner "Compiling (this may take several minutes)..." \
         bash -c "cd '$TMPDIR/apexshot' && cargo build --release"
     
+    INSTALL_PHASE="package"
     step "Installing"
     prime_sudo
     run_spinner "Installing to /usr/local/bin..." bash -c "${SUDO} cp '$TMPDIR/apexshot/target/release/apexshot' /usr/local/bin/"
@@ -799,6 +1070,31 @@ cleanup() {
     fi
 }
 
+begin_install_attempt() {
+    INSTALL_STARTED=1
+    INSTALL_COMPLETE=0
+    INSTALL_PHASE="download"
+    send_install_telemetry "install_started" "started"
+}
+
+complete_install_attempt() {
+    INSTALL_COMPLETE=1
+    INSTALL_PHASE="complete"
+    send_install_telemetry "install_completed" "success"
+}
+
+on_exit() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    cleanup || true
+    if [[ ${INSTALL_STARTED:-0} -eq 1 && ${INSTALL_COMPLETE:-0} -eq 0 ]]; then
+        send_install_telemetry "install_failed" \
+            "$(install_failure_status "${INSTALL_PHASE:-unknown}" "$rc")"
+    fi
+    release_install_lock
+    exit "$rc"
+}
+
 capture_backend_summary() {
     if is_gnome_session; then
         printf '%s' "GNOME Shell D-Bus API for screenshots; ScreenCast portal + PipeWire for recording."
@@ -829,29 +1125,57 @@ run_as_desktop_user() {
     target_uid=$(id -u "$user" 2>/dev/null || true)
     runtime_dir="${XDG_RUNTIME_DIR:-/run/user/${target_uid}}"
     bus_address="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${runtime_dir}/bus}"
+    local -a session_env=(
+        "DISPLAY=${DISPLAY:-}"
+        "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
+        "XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-}"
+        "XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-}"
+        "XDG_RUNTIME_DIR=${runtime_dir}"
+        "DBUS_SESSION_BUS_ADDRESS=${bus_address}"
+    )
+    # Preserve an explicit opt-out or endpoint override; leave an unset
+    # variable unset so the app keeps its configured default.
+    if [[ -n "${APEXSHOT_TELEMETRY+x}" ]]; then
+        session_env+=("APEXSHOT_TELEMETRY=${APEXSHOT_TELEMETRY}")
+    fi
+    if [[ -n "${APEXSHOT_TELEMETRY_URL+x}" ]]; then
+        session_env+=("APEXSHOT_TELEMETRY_URL=${APEXSHOT_TELEMETRY_URL}")
+    fi
+    if [[ -n "${APEXSHOT_LAUNCH_ATTEMPT_ID:-}" ]]; then
+        session_env+=(
+            "APEXSHOT_LAUNCH_ATTEMPT_ID=${APEXSHOT_LAUNCH_ATTEMPT_ID}"
+            "APEXSHOT_LAUNCH_SCRIPT=${APEXSHOT_LAUNCH_SCRIPT:-}"
+            "APEXSHOT_LAUNCH_VERSION=${APEXSHOT_LAUNCH_VERSION:-}"
+        )
+    fi
     if command -v sudo >/dev/null 2>&1; then
-        sudo -u "$user" \
-            env \
-            DISPLAY="${DISPLAY:-}" \
-            WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
-            XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-}" \
-            XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-}" \
-            XDG_RUNTIME_DIR="${runtime_dir}" \
-            DBUS_SESSION_BUS_ADDRESS="${bus_address}" \
-            "$@"
+        sudo -u "$user" env "${session_env[@]}" "$@"
     elif command -v runuser >/dev/null 2>&1; then
-        runuser -u "$user" -- \
-            env \
-            DISPLAY="${DISPLAY:-}" \
-            WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
-            XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-}" \
-            XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-}" \
-            XDG_RUNTIME_DIR="${runtime_dir}" \
-            DBUS_SESSION_BUS_ADDRESS="${bus_address}" \
-            "$@"
+        runuser -u "$user" -- env "${session_env[@]}" "$@"
     else
         return 1
     fi
+}
+
+# Report that a launch was requested, not that a window is visible. A detached
+# process cannot confirm a mapped window; only an immediate spawn failure is
+# reported as launch_failed.
+spawn_desktop_ui() {
+    local bin=$1
+    run_as_desktop_user bash -c '
+        bin=$1
+        APEXSHOT_LAUNCH_ATTEMPT_ID= APEXSHOT_LAUNCH_SCRIPT= APEXSHOT_LAUNCH_VERSION= nohup "$bin" daemon >/dev/null 2>&1 &
+        sleep 0.6
+        nohup "$bin" >/dev/null 2>&1 &
+        ui=$!
+        sleep 0.4
+        if [[ -r "/proc/${ui}/stat" ]]; then
+            read -r _ _ state _ < "/proc/${ui}/stat"
+            [[ "$state" == "Z" ]] || exit 0
+        fi
+        wait "$ui"
+        exit $?
+    ' bash "$bin"
 }
 
 post_install_launch() {
@@ -859,6 +1183,7 @@ post_install_launch() {
 
     if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
         info "No graphical session detected. Open ApexShot from the app menu after login."
+        send_install_telemetry "launch_skipped" "no_display"
         return 0
     fi
 
@@ -868,31 +1193,37 @@ post_install_launch() {
             bin="$(command -v apexshot)"
         else
             warn "apexshot binary not found; open it from the app menu after install."
+            send_install_telemetry "launch_skipped" "binary_missing"
             return 0
         fi
     fi
 
-    if ! run_as_desktop_user bash -c "
-        '${bin}' daemon >/dev/null 2>&1 &
-        sleep 0.6
-        '${bin}' >/dev/null 2>&1 &
-        true
-    "; then
-        if [[ $EUID -ne 0 ]]; then
-            nohup "$bin" daemon >/dev/null 2>&1 &
-            disown 2>/dev/null || true
-            sleep 0.6
-            nohup "$bin" >/dev/null 2>&1 &
-            disown 2>/dev/null || true
-            ok "Opened ApexShot (tray daemon + setup window)"
-        else
-            info "Could not launch GUI as a desktop user. Open ApexShot from the app menu."
-        fi
+    unset APEXSHOT_LAUNCH_ATTEMPT_ID APEXSHOT_LAUNCH_SCRIPT APEXSHOT_LAUNCH_VERSION
+    if telemetry_enabled; then
+        export APEXSHOT_LAUNCH_ATTEMPT_ID="${ATTEMPT_ID:-}"
+        export APEXSHOT_LAUNCH_SCRIPT="${SCRIPT_NAME}"
+        export APEXSHOT_LAUNCH_VERSION="${VERSION:-}"
+    fi
+
+    if spawn_desktop_ui "$bin"; then
+        ok "Requested ApexShot to start."
+        info "Look for the tray icon, or finish setup in the window if it opens."
+        send_install_telemetry "launch_requested" "requested"
+        return 0
+    else
+        local rc=$?
+    fi
+
+    if [[ $EUID -eq 0 && -z "${SUDO_USER:-}" ]]; then
+        info "Could not launch the GUI as a desktop user. Open ApexShot from the app menu."
+        send_install_telemetry "launch_skipped" "no_desktop_user"
         return 0
     fi
 
-    ok "Opened ApexShot (tray daemon + setup window)"
-    info "Look for the tray icon, or finish setup in the window that opened."
+    warn "ApexShot is installed, but its graphical launch could not start."
+    info "Open ApexShot from the app menu."
+    send_install_telemetry "launch_failed" "launch_exit_${rc}"
+    return 0
 }
 
 summary() {
@@ -915,7 +1246,10 @@ summary() {
 # --- Main --------------------------------------------------------------------
 
 main() {
-    trap cleanup EXIT
+    trap on_exit EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
 
     handoff_if_wrong_distro "$@"
     refuse_if_steamos
@@ -933,6 +1267,9 @@ main() {
         shift
     done
 
+    acquire_install_lock
+    ATTEMPT_ID="$(generate_attempt_id)"
+
     header
     check_prereqs
     fetch_version
@@ -943,14 +1280,21 @@ main() {
     if [[ $FORCE_REINSTALL -eq 0 && -n "$current_ver" && "$current_ver" == "$latest_ver" ]]; then
         ok "ApexShot ${BOLD}${current_ver}${RESET} is already installed"
         info "Skipping re-download. Use --force to reinstall the package."
+        # No install_started for this attempt: the existing install already
+        # satisfies it, so report that instead of a new installation.
+        send_install_telemetry "install_completed" "already_installed"
         post_install_launch
         summary
         return 0
     fi
 
+    begin_install_attempt
     select_install_method "${passthrough[@]+"${passthrough[@]}"}"
+    INSTALL_PHASE="setup"
     install_gnome_extension
     setup_browser_host
+    complete_install_attempt
+    INSTALL_PHASE="launch"
     post_install_launch
     summary
 }
