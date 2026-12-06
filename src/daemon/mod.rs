@@ -131,9 +131,26 @@ impl From<TrayAction> for DaemonAction {
     }
 }
 
+pub(super) struct PreviewCardStatus {
+    pub pinned: bool,
+    pub uploading: bool,
+    pub suspended_ack: bool,
+}
+
+/// One Quick Access card the daemon owns. Cards with the same display share a
+/// stack, newest at the bottom slot.
+pub(super) struct PreviewCard {
+    pub id: u64,
+    pub child: std::process::Child,
+    pub stdin: Arc<Mutex<std::process::ChildStdin>>,
+    pub display: Option<crate::capture_overlay::CaptureDisplay>,
+    pub status: Arc<Mutex<PreviewCardStatus>>,
+}
+
 pub(super) struct DaemonState {
     pub(super) last_capture_path: Option<std::path::PathBuf>,
-    pub(super) preview_child: Option<std::process::Child>,
+    pub(super) preview_cards: Vec<PreviewCard>,
+    pub(super) preview_card_sequence: u64,
     pub(super) save_capture_child: Option<std::process::Child>,
     /// Whether a recording session reported itself through this daemon. The
     /// session usually runs in another process, so the daemon cannot ask its
@@ -516,7 +533,8 @@ pub(super) async fn run_daemon_inner(
 
     let state = Arc::new(Mutex::new(DaemonState {
         last_capture_path: None,
-        preview_child: None,
+        preview_cards: Vec::new(),
+        preview_card_sequence: 0,
         save_capture_child: None,
         recording_active: false,
         gtk_tx,

@@ -1,5 +1,8 @@
+use std::io::Write;
+use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::{
     capture::{
@@ -35,6 +38,241 @@ pub(super) fn screenshot_save_config_from(app_config: &crate::config::AppConfig)
     }
 
     save_config
+}
+
+/// One card as the stack decisions see it: identity for numbering, the display
+/// it belongs to, and the two states that save it from dismissal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CardStackEntry {
+    pub id: u64,
+    pub display: Option<CaptureDisplay>,
+    pub pinned: bool,
+    pub uploading: bool,
+}
+
+/// Slot numbers for every card: the newest card of each display sits in the
+/// bottom slot (0) and older cards stack above it. Displays never affect each
+/// other.
+pub(super) fn stack_slot_assignments(entries: &[CardStackEntry]) -> Vec<(u64, usize)> {
+    let mut displays: Vec<Option<CaptureDisplay>> = Vec::new();
+    for entry in entries {
+        if !displays.contains(&entry.display) {
+            displays.push(entry.display);
+        }
+    }
+
+    let mut assignments = Vec::new();
+    for display in displays {
+        let mut stack: Vec<&CardStackEntry> = entries
+            .iter()
+            .filter(|entry| entry.display == display)
+            .collect();
+        stack.sort_by_key(|entry| std::cmp::Reverse(entry.id));
+        for (slot, entry) in stack.iter().enumerate() {
+            assignments.push((entry.id, slot));
+        }
+    }
+    assignments
+}
+
+/// The cards that must leave so the newest one fits on its display. The oldest
+/// unpinned card goes first; a card that is uploading is never dismissed, and
+/// a pinned or uploading stack may overflow instead.
+pub(super) fn cards_to_dismiss(
+    entries: &[CardStackEntry],
+    display: Option<CaptureDisplay>,
+    capacity: usize,
+) -> Vec<u64> {
+    let mut stack: Vec<&CardStackEntry> = entries
+        .iter()
+        .filter(|entry| entry.display == display)
+        .collect();
+    stack.sort_by_key(|entry| entry.id);
+
+    let mut dismissed = Vec::new();
+    while stack.len() + 1 > capacity.max(1) {
+        let leaving = stack
+            .iter()
+            .position(|entry| !entry.pinned && !entry.uploading)
+            .or_else(|| stack.iter().position(|entry| !entry.uploading));
+        let Some(index) = leaving else {
+            break;
+        };
+        dismissed.push(stack.remove(index).id);
+    }
+    dismissed
+}
+
+/// One line a card writes on stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CardEvent {
+    Used,
+    Pinned(bool),
+    Uploading(bool),
+    Suspended,
+    Closed,
+    Room(usize),
+}
+
+pub(super) fn parse_card_event(line: &str) -> Option<CardEvent> {
+    let line = line.trim_end_matches(['\n', '\r']);
+    if line == crate::preview_launch::PREVIEW_USED_SIGNAL {
+        return Some(CardEvent::Used);
+    }
+    if line == crate::preview_launch::PREVIEW_SUSPENDED_SIGNAL {
+        return Some(CardEvent::Suspended);
+    }
+    if line == crate::preview_launch::PREVIEW_CLOSED_SIGNAL {
+        return Some(CardEvent::Closed);
+    }
+    if let Some(value) = line
+        .strip_prefix(crate::preview_launch::PREVIEW_ROOM_SIGNAL)
+        .and_then(|rest| rest.strip_prefix('\t'))
+    {
+        return value.trim().parse().ok().map(CardEvent::Room);
+    }
+    if let Some(value) = line
+        .strip_prefix(crate::preview_launch::PREVIEW_PINNED_SIGNAL)
+        .and_then(|rest| rest.strip_prefix('\t'))
+    {
+        return parse_card_flag(value).map(CardEvent::Pinned);
+    }
+    if let Some(value) = line
+        .strip_prefix(crate::preview_launch::PREVIEW_UPLOADING_SIGNAL)
+        .and_then(|rest| rest.strip_prefix('\t'))
+    {
+        return parse_card_flag(value).map(CardEvent::Uploading);
+    }
+    None
+}
+
+fn parse_card_flag(value: &str) -> Option<bool> {
+    match value.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn write_card_stdin(stdin: &Arc<Mutex<ChildStdin>>, message: &str) {
+    if let Ok(mut stdin) = stdin.lock() {
+        let _ = writeln!(stdin, "{message}");
+        let _ = stdin.flush();
+    }
+}
+
+fn card_stack_entries(state: &DaemonState) -> Vec<CardStackEntry> {
+    state
+        .preview_cards
+        .iter()
+        .map(|card| {
+            let (pinned, uploading) = card
+                .status
+                .lock()
+                .map(|status| (status.pinned, status.uploading))
+                .unwrap_or((false, false));
+            CardStackEntry {
+                id: card.id,
+                display: card.display,
+                pinned,
+                uploading,
+            }
+        })
+        .collect()
+}
+
+fn send_stack_slots(state: &mut DaemonState, display: Option<CaptureDisplay>) {
+    let entries = card_stack_entries(state);
+    for (id, slot) in stack_slot_assignments(&entries) {
+        let Some(card) = state
+            .preview_cards
+            .iter()
+            .find(|card| card.id == id && card.display == display)
+        else {
+            continue;
+        };
+        write_card_stdin(
+            &card.stdin,
+            &format!("{}\t{slot}", crate::preview_launch::PREVIEW_CARD_SLOT),
+        );
+    }
+}
+
+fn dismiss_card_locked(state: &mut DaemonState, id: u64) {
+    let Some(index) = state.preview_cards.iter().position(|card| card.id == id) else {
+        return;
+    };
+    let card = state.preview_cards.remove(index);
+    write_card_stdin(&card.stdin, crate::preview_launch::PREVIEW_CARD_DISMISS);
+    let mut child = card.child;
+    // The card closes itself; reap it without holding up the caller.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+pub(super) struct AddedPreviewCard {
+    pub stdin: Arc<Mutex<ChildStdin>>,
+}
+
+/// Add a card to its display's stack: make room first, then renumber every
+/// card there so the newest sits at slot 0.
+pub(super) fn add_preview_card(
+    state: &Arc<Mutex<DaemonState>>,
+    mut child: Child,
+    display: Option<CaptureDisplay>,
+    used: Option<Arc<AtomicBool>>,
+) -> Option<AddedPreviewCard> {
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let stdout = child.stdout.take();
+    let stdin = Arc::new(Mutex::new(stdin));
+    let status = Arc::new(Mutex::new(PreviewCardStatus {
+        pinned: false,
+        uploading: false,
+        suspended_ack: false,
+    }));
+
+    let capacity = display.filter(|display| display.height > 0).map(|display| {
+        let scale = load_config().sanitized().quick_access_overlay_size;
+        let slot_height = crate::capture::preview_card_slot_height(scale);
+        (
+            display,
+            crate::capture::preview_cards_fitting(display.height, slot_height),
+        )
+    });
+
+    let id = {
+        let mut guard = state.lock().ok()?;
+        guard.preview_card_sequence += 1;
+        let id = guard.preview_card_sequence;
+
+        if let Some((display, capacity)) = capacity {
+            let entries = card_stack_entries(&guard);
+            for card_id in cards_to_dismiss(&entries, Some(display), capacity) {
+                dismiss_card_locked(&mut guard, card_id);
+            }
+        }
+
+        guard.preview_cards.push(PreviewCard {
+            id,
+            child,
+            stdin: stdin.clone(),
+            display,
+            status: status.clone(),
+        });
+        send_stack_slots(&mut guard, display);
+        id
+    };
+
+    if let Some(stdout) = stdout {
+        watch_preview_card_events(id, stdout, used, status, state.clone());
+    }
+
+    Some(AddedPreviewCard { stdin })
 }
 
 pub(super) fn apply_screenshot_after_capture_actions(
@@ -74,10 +312,25 @@ pub(super) fn apply_screenshot_after_capture_actions(
     // accepted.
     let mut card_owns_copy = false;
     if show_quick_access {
-        let child =
-            show_preview_subprocess_with_card_copy(saved_path.clone(), target_display, card_copy);
-        card_owns_copy = child.is_some() && card_copy.is_some();
-        replace_preview_child(&state, child);
+        match crate::preview_launch::spawn_preview_subprocess_piped_on_display(
+            &saved_path,
+            target_display,
+            card_copy,
+        ) {
+            Ok(child) => {
+                let added = add_preview_card(&state, child, target_display, None);
+                card_owns_copy = added.is_some() && card_copy.is_some();
+            }
+            Err(error) => {
+                eprintln!(
+                    "[daemon] Failed to spawn preview subprocess: {error}, falling back to in-app preview"
+                );
+                crate::preview_launch::show_preview_direct_on_display(
+                    saved_path.clone(),
+                    target_display,
+                );
+            }
+        }
     }
 
     let clip_path = saved_path.clone();
@@ -139,13 +392,17 @@ fn apply_saved_capture_after_capture_actions(
             target_display,
             card_copy,
         ) {
-            Ok(mut child) => {
-                card_owns_copy = card_copy.is_some();
-                card_stdin = child.stdin.take();
-                if let Some(stdout) = child.stdout.take() {
-                    watch_preview_card_usage(stdout, keep_original_name.clone());
+            Ok(child) => {
+                let added = add_preview_card(
+                    &state,
+                    child,
+                    target_display,
+                    Some(keep_original_name.clone()),
+                );
+                card_owns_copy = added.is_some() && card_copy.is_some();
+                if let Some(card) = added {
+                    card_stdin = Some(card.stdin);
                 }
-                replace_preview_child(&state, Some(child));
             }
             Err(error) => {
                 // The in-process fallback builds every action on this path and
@@ -173,8 +430,6 @@ fn apply_saved_capture_after_capture_actions(
     }
 
     std::thread::spawn(move || {
-        use std::io::Write;
-
         // Copy before naming starts, on this thread, so the copy reads the file
         // under the name it was saved with. A card that owns the copy does it
         // itself once it has focus, and follows the rename on its own.
@@ -196,9 +451,8 @@ fn apply_saved_capture_after_capture_actions(
 
         // Tell the card where the capture lives now. Naming is settled by this
         // point, so the card gets one path and nothing moves afterwards.
-        if let Some(stdin) = card_stdin.as_mut() {
-            let _ = writeln!(stdin, "path\t{}", final_path.display());
-            let _ = stdin.flush();
+        if let Some(stdin) = card_stdin.as_ref() {
+            write_card_stdin(stdin, &format!("path\t{}", final_path.display()));
         }
 
         // A copy that carries the file's path follows the rename, unless the
@@ -240,22 +494,101 @@ fn copy_saved_capture_to_clipboard(path: &std::path::Path, config: &crate::confi
     }
 }
 
-/// Read the card's stdout until it exits. Only its "used" line matters; every
-/// other line is ignored.
-fn watch_preview_card_usage(stdout: std::process::ChildStdout, used: Arc<AtomicBool>) {
+/// Read a card's stdout until it exits: the used line, its pin and upload
+/// state, the suspend acknowledgement, and the exit that removes it from the
+/// stack.
+fn watch_preview_card_events(
+    card_id: u64,
+    stdout: ChildStdout,
+    used: Option<Arc<AtomicBool>>,
+    status: Arc<Mutex<PreviewCardStatus>>,
+    state: Arc<Mutex<DaemonState>>,
+) {
     std::thread::spawn(move || {
         use std::io::BufRead;
+        let mut removed_child = None;
         for line in std::io::BufReader::new(stdout).lines() {
             let Ok(line) = line else {
                 break;
             };
-            if line.trim_end_matches(|c| c == '\n' || c == '\r')
-                == crate::preview_launch::PREVIEW_USED_SIGNAL
-            {
-                used.store(true, Ordering::Relaxed);
+            match parse_card_event(&line) {
+                Some(CardEvent::Used) => {
+                    if let Some(used) = used.as_ref() {
+                        used.store(true, Ordering::Relaxed);
+                    }
+                }
+                Some(CardEvent::Pinned(pinned)) => {
+                    if let Ok(mut status) = status.lock() {
+                        status.pinned = pinned;
+                    }
+                }
+                Some(CardEvent::Uploading(uploading)) => {
+                    if let Ok(mut status) = status.lock() {
+                        status.uploading = uploading;
+                    }
+                }
+                Some(CardEvent::Suspended) => {
+                    if let Ok(mut status) = status.lock() {
+                        status.suspended_ack = true;
+                    }
+                }
+                Some(CardEvent::Closed) => {
+                    if let Some(child) = remove_preview_card(&state, card_id) {
+                        removed_child = Some(child);
+                    }
+                }
+                Some(CardEvent::Room(capacity)) => make_room_for_card(&state, card_id, capacity),
+                None => {}
             }
         }
+
+        // stdout closing means the card is gone; the rest of its stack closes
+        // up without it.
+        if let Some(mut child) = removed_child.or_else(|| remove_preview_card(&state, card_id)) {
+            let _ = child.wait();
+        }
     });
+}
+
+/// Take a card out of the stack and close the gap it leaves. Returns its
+/// process so the caller can reap it once it exits.
+fn remove_preview_card(state: &Arc<Mutex<DaemonState>>, card_id: u64) -> Option<Child> {
+    let mut guard = state.lock().ok()?;
+    let index = guard
+        .preview_cards
+        .iter()
+        .position(|card| card.id == card_id)?;
+    let card = guard.preview_cards.remove(index);
+    send_stack_slots(&mut guard, card.display);
+    Some(card.child)
+}
+
+/// The card measured how many cards fit on its display: dismiss the oldest
+/// others there until it fits, the same way a new card makes room.
+fn make_room_for_card(state: &Arc<Mutex<DaemonState>>, card_id: u64, capacity: usize) {
+    let Ok(mut guard) = state.lock() else {
+        return;
+    };
+    let Some(display) = guard
+        .preview_cards
+        .iter()
+        .find(|card| card.id == card_id)
+        .map(|card| card.display)
+    else {
+        return;
+    };
+    let others: Vec<CardStackEntry> = card_stack_entries(&guard)
+        .into_iter()
+        .filter(|entry| entry.id != card_id)
+        .collect();
+    let leaving = cards_to_dismiss(&others, display, capacity);
+    if leaving.is_empty() {
+        return;
+    }
+    for id in leaving {
+        dismiss_card_locked(&mut guard, id);
+    }
+    send_stack_slots(&mut guard, display);
 }
 
 pub fn copy_screenshot_to_clipboard(path: &std::path::Path, config: &crate::config::AppConfig) {
@@ -494,40 +827,28 @@ pub(super) fn should_show_preview_after_toggle(
     !preview_visible && has_last_capture
 }
 
-pub(super) fn refresh_preview_child_state(state: &mut DaemonState) -> bool {
-    match state.preview_child.as_mut() {
-        Some(child) => match child.try_wait() {
-            Ok(Some(_)) => {
-                state.preview_child = None;
-                false
-            }
-            Ok(None) => true,
-            Err(_) => {
-                state.preview_child = None;
-                false
-            }
-        },
-        None => false,
-    }
-}
-
-pub(super) fn replace_preview_child(
-    state: &Arc<Mutex<DaemonState>>,
-    child: Option<std::process::Child>,
-) {
-    if let Ok(mut guard) = state.lock() {
-        if let Some(mut existing) = guard.preview_child.take() {
-            let _ = existing.kill();
-            let _ = existing.wait();
+/// Drop cards whose process ended and renumber the stacks they left.
+pub(super) fn refresh_preview_cards(state: &mut DaemonState) -> bool {
+    let mut removed = Vec::new();
+    let mut index = 0;
+    while index < state.preview_cards.len() {
+        let exited = !matches!(state.preview_cards[index].child.try_wait(), Ok(None));
+        if exited {
+            removed.push(state.preview_cards.remove(index).display);
+        } else {
+            index += 1;
         }
-        guard.preview_child = child;
     }
+    for display in removed {
+        send_stack_slots(state, display);
+    }
+    !state.preview_cards.is_empty()
 }
 
 pub(super) fn preview_visible(state: &Arc<Mutex<DaemonState>>) -> bool {
     state
         .lock()
-        .map(|mut guard| refresh_preview_child_state(&mut guard))
+        .map(|mut guard| refresh_preview_cards(&mut guard))
         .unwrap_or(false)
 }
 
@@ -538,23 +859,88 @@ pub(super) fn last_capture_path(state: &Arc<Mutex<DaemonState>>) -> Option<std::
         .and_then(|guard| guard.last_capture_path.clone())
 }
 
+/// Close every live card, as the preview toggle does today.
 pub(super) fn stop_preview_overlay(state: &Arc<Mutex<DaemonState>>) -> bool {
-    let mut guard = match state.lock() {
-        Ok(guard) => guard,
+    let cards = match state.lock() {
+        Ok(mut guard) => {
+            refresh_preview_cards(&mut guard);
+            std::mem::take(&mut guard.preview_cards)
+        }
         Err(_) => return false,
     };
 
-    if !refresh_preview_child_state(&mut guard) {
-        return false;
+    let had_cards = !cards.is_empty();
+    for mut card in cards {
+        let _ = card.child.kill();
+        let _ = card.child.wait();
+    }
+    had_cards
+}
+
+/// Cards hide while a capture starts, then come back when the guard drops.
+pub(super) struct SuspendPreviewCards {
+    state: Arc<Mutex<DaemonState>>,
+}
+
+impl Drop for SuspendPreviewCards {
+    fn drop(&mut self) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        let mut displays = Vec::new();
+        for card in &guard.preview_cards {
+            write_card_stdin(&card.stdin, crate::preview_launch::PREVIEW_CARD_RESUME);
+            if !displays.contains(&card.display) {
+                displays.push(card.display);
+            }
+        }
+        // A capture may have added a card while the others were away; every
+        // stack closes up again once they are back.
+        for display in displays {
+            send_stack_slots(&mut guard, display);
+        }
+    }
+}
+
+/// Hide every card and wait for each to confirm it is out of the picture, up
+/// to 400 ms in total. A card that exits counts as hidden.
+pub(super) fn suspend_preview_cards(state: &Arc<Mutex<DaemonState>>) -> SuspendPreviewCards {
+    let mut targets: Vec<(u64, Arc<Mutex<PreviewCardStatus>>)> = Vec::new();
+    if let Ok(mut guard) = state.lock() {
+        refresh_preview_cards(&mut guard);
+        for card in &guard.preview_cards {
+            if let Ok(mut status) = card.status.lock() {
+                status.suspended_ack = false;
+            }
+            write_card_stdin(&card.stdin, crate::preview_launch::PREVIEW_CARD_SUSPEND);
+            targets.push((card.id, card.status.clone()));
+        }
     }
 
-    if let Some(mut child) = guard.preview_child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return true;
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        let all_hidden = state
+            .lock()
+            .map(|guard| {
+                targets.iter().all(|(id, status)| {
+                    let listed = guard.preview_cards.iter().any(|card| card.id == *id);
+                    !listed
+                        || status
+                            .lock()
+                            .map(|status| status.suspended_ack)
+                            .unwrap_or(false)
+                })
+            })
+            .unwrap_or(true);
+        if all_hidden {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 
-    false
+    SuspendPreviewCards {
+        state: state.clone(),
+    }
 }
 
 /// Ask for a destination for the last capture and write it there.
@@ -619,10 +1005,16 @@ pub(super) fn show_preview_for_path(
     path: std::path::PathBuf,
     state: &Arc<Mutex<DaemonState>>,
 ) -> bool {
-    let child = show_preview_subprocess(path, None);
-    let shown = child.is_some();
-    replace_preview_child(state, child);
-    shown
+    match crate::preview_launch::spawn_preview_subprocess_piped_on_display(&path, None, None) {
+        Ok(child) => add_preview_card(state, child, None, None).is_some(),
+        Err(error) => {
+            eprintln!(
+                "[daemon] Failed to spawn preview subprocess: {error}, falling back to in-app preview"
+            );
+            crate::preview_launch::show_preview_direct_on_display(path, None);
+            false
+        }
+    }
 }
 
 pub(super) fn toggle_preview_overlay(state: &Arc<Mutex<DaemonState>>) -> bool {
@@ -673,37 +1065,6 @@ pub(super) fn notify_screenshot_capture_failed(context: &str, err: &impl std::fm
     eprintln!("[daemon] {context} capture failed: {technical}");
     let body = user_facing_capture_failure_message(&technical);
     send_desktop_notification(&crate::i18n::t("Screenshot failed"), &body);
-}
-
-/// Spawn `apexshot preview <path>` as a subprocess so it gets its own GTK context.
-pub(super) fn show_preview_subprocess(
-    path: std::path::PathBuf,
-    target_display: Option<CaptureDisplay>,
-) -> Option<std::process::Child> {
-    show_preview_subprocess_with_card_copy(path, target_display, None)
-}
-
-/// Show the card for a capture that just happened, letting it own the
-/// clipboard copy when the session needs the focused card to make it.
-fn show_preview_subprocess_with_card_copy(
-    path: std::path::PathBuf,
-    target_display: Option<CaptureDisplay>,
-    card_copy: Option<crate::utils::clipboard::CardCopy>,
-) -> Option<std::process::Child> {
-    match crate::preview_launch::spawn_preview_subprocess_on_display_with_copy(
-        &path,
-        target_display,
-        card_copy,
-    ) {
-        Ok(child) => Some(child),
-        Err(e) => {
-            eprintln!(
-                "[daemon] Failed to spawn preview subprocess: {e}, falling back to in-app preview"
-            );
-            crate::preview_launch::show_preview_direct_on_display(path, target_display);
-            None
-        }
-    }
 }
 
 pub(super) fn show_settings_subprocess() {
@@ -837,8 +1198,8 @@ pub(super) fn handle_capture_area(
     let Some(_session_guard) = validate_capture_session_guard("area", session_guard) else {
         return;
     };
-    // Close any existing preview before starting capture (single-instance behavior)
-    let _ = stop_preview_overlay(&state);
+    // Cards step out of the way for the capture and return when it ends.
+    let _cards = suspend_preview_cards(&state);
     handle_capture_area_with_active_session(state);
 }
 
@@ -850,7 +1211,7 @@ pub(super) fn handle_quick_capture(
     else {
         return;
     };
-    let _ = stop_preview_overlay(&state);
+    let _cards = suspend_preview_cards(&state);
     let gtk_tx = state.lock().unwrap().gtk_tx.clone();
     let layer_shell_menu = gtk_tx.as_ref().and_then(|gtk_tx| {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(0);
@@ -879,8 +1240,8 @@ pub(super) fn handle_capture_crosshair(
     let Some(_session_guard) = validate_capture_session_guard("crosshair", session_guard) else {
         return;
     };
-    // Close any existing preview before starting capture
-    let _ = stop_preview_overlay(&state);
+    // Cards step out of the way for the capture and return when it ends.
+    let _cards = suspend_preview_cards(&state);
     handle_capture_crosshair_with_active_session(state);
 }
 
@@ -1057,8 +1418,8 @@ pub(super) fn handle_capture_screen(
     let Some(_session_guard) = validate_capture_session_guard("screen", session_guard) else {
         return;
     };
-    // Close any existing preview before starting capture
-    let _ = stop_preview_overlay(&state);
+    // Cards step out of the way for the capture and return when it ends.
+    let _cards = suspend_preview_cards(&state);
     handle_capture_screen_with_active_session(state);
 }
 
@@ -1130,5 +1491,170 @@ fn validate_capture_session_guard(
             );
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DISPLAY_A: CaptureDisplay = CaptureDisplay {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    const DISPLAY_B: CaptureDisplay = CaptureDisplay {
+        x: 1920,
+        y: 0,
+        width: 2560,
+        height: 1440,
+    };
+
+    fn entry(
+        id: u64,
+        display: Option<CaptureDisplay>,
+        pinned: bool,
+        uploading: bool,
+    ) -> CardStackEntry {
+        CardStackEntry {
+            id,
+            display,
+            pinned,
+            uploading,
+        }
+    }
+
+    #[test]
+    fn card_event_reads_every_line_a_card_writes() {
+        assert_eq!(
+            parse_card_event("apexshot-preview:used\n"),
+            Some(CardEvent::Used)
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:pinned\t1\n"),
+            Some(CardEvent::Pinned(true))
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:pinned\t0\r\n"),
+            Some(CardEvent::Pinned(false))
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:uploading\t1"),
+            Some(CardEvent::Uploading(true))
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:uploading\t0"),
+            Some(CardEvent::Uploading(false))
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:suspended\n"),
+            Some(CardEvent::Suspended)
+        );
+    }
+
+    #[test]
+    fn card_event_ignores_garbage() {
+        assert_eq!(parse_card_event(""), None);
+        assert_eq!(parse_card_event("apexshot-preview:pinned"), None);
+        assert_eq!(parse_card_event("apexshot-preview:pinned\t2"), None);
+        assert_eq!(parse_card_event("apexshot-preview:pinned\ttrue"), None);
+        assert_eq!(parse_card_event("apexshot-preview:uploading\t"), None);
+        assert_eq!(parse_card_event("suspend"), None);
+        assert_eq!(parse_card_event("apexshot-preview:done"), None);
+        assert_eq!(
+            parse_card_event("apexshot-preview:closed\n"),
+            Some(CardEvent::Closed)
+        );
+        assert_eq!(
+            parse_card_event("apexshot-preview:room\t4"),
+            Some(CardEvent::Room(4))
+        );
+        assert_eq!(parse_card_event("apexshot-preview:room\tmany"), None);
+        assert_eq!(parse_card_event("apexshot-preview:room"), None);
+    }
+
+    #[test]
+    fn stack_slots_put_the_newest_card_at_the_bottom() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), false, false),
+            entry(2, Some(DISPLAY_A), false, false),
+            entry(3, Some(DISPLAY_A), false, false),
+        ];
+
+        let assignments = stack_slot_assignments(&entries);
+
+        assert_eq!(assignments, vec![(3, 0), (2, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn stack_slots_keep_displays_apart() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), false, false),
+            entry(2, Some(DISPLAY_B), false, false),
+            entry(3, Some(DISPLAY_A), false, false),
+            entry(4, None, false, false),
+            entry(5, None, false, false),
+        ];
+
+        let mut assignments = stack_slot_assignments(&entries);
+        assignments.sort_unstable();
+
+        assert_eq!(assignments, vec![(1, 1), (2, 0), (3, 0), (4, 1), (5, 0)]);
+    }
+
+    #[test]
+    fn room_dismisses_the_oldest_unpinned_card_first() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), false, false),
+            entry(2, Some(DISPLAY_A), false, false),
+            entry(3, Some(DISPLAY_A), false, false),
+        ];
+
+        // Two slots, so the two oldest cards leave to seat the newest.
+        assert_eq!(cards_to_dismiss(&entries, Some(DISPLAY_A), 2), vec![1, 2]);
+    }
+
+    #[test]
+    fn room_pins_only_hold_while_an_unpinned_card_can_leave() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), true, false),
+            entry(2, Some(DISPLAY_A), false, false),
+            entry(3, Some(DISPLAY_A), true, false),
+        ];
+
+        // The unpinned card goes first, then the fallback takes the oldest.
+        assert_eq!(cards_to_dismiss(&entries, Some(DISPLAY_A), 2), vec![2, 1]);
+    }
+
+    #[test]
+    fn room_never_dismisses_an_uploading_card() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), false, true),
+            entry(2, Some(DISPLAY_A), true, true),
+        ];
+
+        assert!(cards_to_dismiss(&entries, Some(DISPLAY_A), 1).is_empty());
+    }
+
+    #[test]
+    fn room_leaves_an_uploading_card_and_dismisses_the_rest() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), false, true),
+            entry(2, Some(DISPLAY_A), true, false),
+        ];
+
+        assert_eq!(cards_to_dismiss(&entries, Some(DISPLAY_A), 1), vec![2]);
+    }
+
+    #[test]
+    fn room_only_touches_the_incoming_cards_display() {
+        let entries = [
+            entry(1, Some(DISPLAY_A), false, false),
+            entry(2, Some(DISPLAY_B), false, false),
+        ];
+
+        assert!(cards_to_dismiss(&entries, Some(DISPLAY_A), 2).is_empty());
+        assert_eq!(cards_to_dismiss(&entries, Some(DISPLAY_A), 1), vec![1]);
     }
 }

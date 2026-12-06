@@ -13,6 +13,7 @@ use gtk4::{
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
+use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -127,7 +128,7 @@ fn preview_card_copy() -> Option<crate::utils::clipboard::CardCopy> {
 /// background refine may still rename the file. The flag says which. Anything
 /// else is ignored, and an empty path is not a location.
 fn parse_preview_message(line: &str) -> Option<(PathBuf, bool)> {
-    let line = line.trim_end_matches(|c| c == '\n' || c == '\r');
+    let line = line.trim_end_matches(['\n', '\r']);
     for (prefix, is_final) in [("path-interim\t", false), ("path\t", true)] {
         let Some(path) = line.strip_prefix(prefix) else {
             continue;
@@ -140,6 +141,97 @@ fn parse_preview_message(line: &str) -> Option<(PathBuf, bool)> {
     None
 }
 
+/// One line the daemon writes to a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreviewInput {
+    Path { path: PathBuf, is_final: bool },
+    Slot(usize),
+    Suspend,
+    Resume,
+    Dismiss,
+}
+
+/// Parse any daemon message. Path lines keep their existing shape; the
+/// stack and lifecycle messages are plain words.
+fn parse_preview_input(line: &str) -> Option<PreviewInput> {
+    let line = line.trim_end_matches(['\n', '\r']);
+    if let Some((path, is_final)) = parse_preview_message(line) {
+        return Some(PreviewInput::Path { path, is_final });
+    }
+    if let Some(slot) = line.strip_prefix("slot\t") {
+        return slot.trim().parse().ok().map(PreviewInput::Slot);
+    }
+    match line {
+        "suspend" => Some(PreviewInput::Suspend),
+        "resume" => Some(PreviewInput::Resume),
+        "dismiss" => Some(PreviewInput::Dismiss),
+        _ => None,
+    }
+}
+
+/// Report one piece of card state to the daemon on stdout. Lines stay quiet
+/// when the card was started from a terminal instead of the daemon.
+fn report_card_state(name: &str, value: bool) {
+    if std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(stdout, "{name}\t{}", u8::from(value));
+    let _ = stdout.flush();
+}
+
+/// Tell the daemon how many cards fit on this card's display. The daemon
+/// trims a stack it could not measure itself.
+fn report_card_room(target_display: Option<CaptureDisplay>, slot_height: i32) {
+    if std::io::stdout().is_terminal() {
+        return;
+    }
+    let height = target_display
+        .map(|display| display.height)
+        .filter(|height| *height > 0)
+        .or_else(|| {
+            let display = gdk::Display::default()?;
+            let monitors = display.monitors();
+            (0..monitors.n_items())
+                .filter_map(|index| monitors.item(index)?.downcast::<gdk::Monitor>().ok())
+                .map(|monitor| monitor.geometry().height())
+                .max()
+        });
+    let Some(height) = height else {
+        return;
+    };
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(
+        stdout,
+        "{}\t{}",
+        crate::preview_launch::PREVIEW_ROOM_SIGNAL,
+        preview_cards_fitting(height, slot_height)
+    );
+    let _ = stdout.flush();
+}
+
+fn report_card_closed() {
+    if std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(stdout, "{}", crate::preview_launch::PREVIEW_CLOSED_SIGNAL);
+    let _ = stdout.flush();
+}
+
+fn report_card_suspended() {
+    if std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(
+        stdout,
+        "{}",
+        crate::preview_launch::PREVIEW_SUSPENDED_SIGNAL
+    );
+    let _ = stdout.flush();
+}
+
 const PREVIEW_WIDTH: i32 = 190;
 const PREVIEW_HEIGHT: i32 = 135;
 const PREVIEW_EDGE_MARGIN: i32 = 24;
@@ -147,6 +239,8 @@ const PREVIEW_BOTTOM_SAFE_OFFSET: i32 = 80;
 const PREVIEW_FRAME_INSET: i32 = 5;
 const PREVIEW_CORNER_MARGIN: i32 = 6;
 const PREVIEW_SHADOW_PAD: i32 = 10;
+const PREVIEW_STACK_TOP_MARGIN: i32 = 24;
+const PREVIEW_SLOT_MOTION_MS: u64 = 180;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewSide {
@@ -168,6 +262,25 @@ fn preview_dimensions(scale: f64) -> (i32, i32) {
 
 fn preview_chrome_padding() -> i32 {
     PREVIEW_FRAME_INSET * 2 + PREVIEW_SHADOW_PAD * 2
+}
+
+/// One card's height in the stack, including the chrome padding the CSS
+/// reserves around the framed image.
+pub(crate) fn preview_card_slot_height(scale: f64) -> i32 {
+    preview_dimensions(scale).1 + preview_chrome_padding()
+}
+
+/// How many cards fit between the bottom slot and the top of the screen. A
+/// display always keeps room for the newest card, even when it is shorter than
+/// one slot.
+pub(crate) fn preview_cards_fitting(display_height: i32, slot_height: i32) -> usize {
+    if slot_height <= 0 {
+        return 1;
+    }
+    let available = display_height
+        - (PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET)
+        - PREVIEW_STACK_TOP_MARGIN;
+    (available / slot_height).max(1) as usize
 }
 
 fn preview_side(position: &str) -> PreviewSide {
@@ -279,6 +392,96 @@ fn should_dismiss_for_behavior(currently_pinned: bool, behavior_enabled: bool) -
 /// Whether a successful Quick Access upload should dismiss the preview overlay.
 fn should_close_preview_after_upload(close_after_uploading: bool) -> bool {
     close_after_uploading
+}
+
+/// Where a card sits in its stack, and the glide between slots.
+///
+/// A card moves up by growing its bottom offset: the fallback surface uses the
+/// chrome's bottom margin, a layer surface its bottom edge margin. Both are
+/// plain values, so the glide runs on frame-clock ticks instead of CSS.
+struct CardSlotStack {
+    window: glib::WeakRef<Window>,
+    chrome: GtkBox,
+    layer_shell: bool,
+    base_bottom: i32,
+    slot_height: i32,
+    current: Cell<i32>,
+    target: Cell<i32>,
+    start_offset: Cell<i32>,
+    started: Cell<Instant>,
+    ticking: Cell<bool>,
+    suspended: Rc<Cell<bool>>,
+}
+
+impl CardSlotStack {
+    fn bottom_offset_for(&self, slot: usize) -> i32 {
+        self.slot_height
+            .saturating_mul(i32::try_from(slot).unwrap_or(i32::MAX))
+    }
+}
+
+fn ease_out_cubic(progress: f64) -> f64 {
+    let remaining = 1.0 - progress.clamp(0.0, 1.0);
+    1.0 - remaining * remaining * remaining
+}
+
+fn card_slot_apply(slot: &CardSlotStack, offset: i32) {
+    let Some(window) = slot.window.upgrade() else {
+        return;
+    };
+    let bottom = slot.base_bottom + offset;
+    if slot.layer_shell {
+        window.set_margin(Edge::Bottom, bottom);
+    } else {
+        slot.chrome.set_margin_bottom(bottom);
+    }
+    slot.current.set(offset);
+}
+
+fn card_slot_tick(slot: &Rc<CardSlotStack>) -> ControlFlow {
+    if slot.suspended.get() {
+        slot.ticking.set(false);
+        return ControlFlow::Break;
+    }
+    let total = PREVIEW_SLOT_MOTION_MS as f64 / 1000.0;
+    let progress = (slot.started.get().elapsed().as_secs_f64() / total).min(1.0);
+    let eased = ease_out_cubic(progress);
+    let start = slot.start_offset.get() as f64;
+    let target = slot.target.get() as f64;
+    card_slot_apply(slot, (start + (target - start) * eased).round() as i32);
+    if progress >= 1.0 {
+        slot.ticking.set(false);
+        ControlFlow::Break
+    } else {
+        ControlFlow::Continue
+    }
+}
+
+/// Glide to a slot. Before the first map, and while the card is suspended,
+/// the slot applies at once.
+fn card_slot_move_to(slot: &Rc<CardSlotStack>, index: usize) {
+    let target = slot.bottom_offset_for(index);
+    let Some(window) = slot.window.upgrade() else {
+        slot.target.set(target);
+        return;
+    };
+    if !window.is_mapped() || slot.suspended.get() {
+        slot.target.set(target);
+        card_slot_apply(slot, target);
+        return;
+    }
+    if !slot.ticking.get() && slot.current.get() == target {
+        return;
+    }
+    slot.start_offset.set(slot.current.get());
+    slot.target.set(target);
+    slot.started.set(Instant::now());
+    if !slot.ticking.get() {
+        slot.ticking.set(true);
+        let tick_slot = slot.clone();
+        slot.chrome
+            .add_tick_callback(move |_, _| card_slot_tick(&tick_slot));
+    }
 }
 
 #[derive(Debug, Error)]
@@ -451,6 +654,7 @@ fn setup_preview_window(
     probe.log("after-load-config");
     let side = preview_side(&config.quick_access_position);
     let (preview_width, preview_height) = preview_dimensions(config.quick_access_overlay_size);
+    let slot_height = preview_card_slot_height(config.quick_access_overlay_size);
     let chrome_pad = preview_chrome_padding();
     let dismiss_action = preview_dismiss_action(&config.quick_access_auto_close_action);
     let dismiss_after_dragging = config.quick_access_close_after_dragging;
@@ -522,6 +726,8 @@ fn setup_preview_window(
     let save_chooser: Rc<RefCell<Option<FileChooserNative>>> = Rc::new(RefCell::new(None));
     let auto_close_anchor = Arc::new(Mutex::new(Instant::now()));
     let source_bytes = Arc::new(Mutex::new(None::<Arc<Vec<u8>>>));
+    let suspended = Rc::new(Cell::new(false));
+    report_card_state(crate::preview_launch::PREVIEW_PINNED_SIGNAL, start_pinned);
 
     probe.log("before-build-preview-area");
     let preview_area = build_preview_area(
@@ -627,18 +833,6 @@ fn setup_preview_window(
     }
     let preview_hint_shown = Rc::new(Cell::new(editor_hint_shown || name_hint_shown));
 
-    if renames_enabled {
-        start_path_updates(
-            current_path.clone(),
-            final_path_received.clone(),
-            card.clone(),
-            preview_hint_shown.clone(),
-            editor_hint_shown,
-            card_copy,
-            card_copy_done.clone(),
-        );
-    }
-
     let chrome = GtkBox::new(Orientation::Vertical, 0);
     chrome.set_widget_name("capture-preview-chrome");
     chrome.set_hexpand(false);
@@ -653,8 +847,12 @@ fn setup_preview_window(
     probe.log("after-card-assembly");
 
     probe.log("before-window-child-setup");
+    let mut slot_base_bottom = PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET;
     if layer_shell_active {
-        window.set_child(Some(&chrome));
+        let layer_shell_root = Overlay::new();
+        layer_shell_root.set_child(Some(&chrome));
+        add_frame_keeper(&layer_shell_root);
+        window.set_child(Some(&layer_shell_root));
     } else {
         // Keep a monitor-sized transparent fallback surface so the card can stay
         // bottom-left even when layer-shell is unavailable.
@@ -739,9 +937,11 @@ fn setup_preview_window(
             0
         });
         chrome.set_margin_top(PREVIEW_EDGE_MARGIN);
-        chrome.set_margin_bottom(target_bottom + PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET);
+        slot_base_bottom = target_bottom + PREVIEW_EDGE_MARGIN + PREVIEW_BOTTOM_SAFE_OFFSET;
+        chrome.set_margin_bottom(slot_base_bottom);
         fallback_shell.add_overlay(&chrome);
         fallback_shell.set_measure_overlay(&chrome, false);
+        add_frame_keeper(&fallback_shell);
 
         window.set_child(Some(&fallback_shell));
     }
@@ -753,7 +953,7 @@ fn setup_preview_window(
     if let Some(kind) = card_copy {
         crate::utils::clipboard::copy_card_capture_when_window_active(
             &window,
-            current_path.borrow().as_path(),
+            current_path.clone(),
             kind,
             card_copy_done.clone(),
         );
@@ -763,7 +963,42 @@ fn setup_preview_window(
     }
 
     let use_fallback_input_region = !layer_shell_active;
-    install_fallback_input_region_tracking(&window, &card);
+    let reapply_input_region =
+        install_fallback_input_region_tracking(&window, &card, suspended.clone());
+
+    let card_slot = Rc::new(CardSlotStack {
+        window: window.downgrade(),
+        chrome: chrome.clone(),
+        layer_shell: layer_shell_active,
+        base_bottom: slot_base_bottom,
+        slot_height,
+        current: Cell::new(0),
+        target: Cell::new(0),
+        start_offset: Cell::new(0),
+        started: Cell::new(Instant::now()),
+        ticking: Cell::new(false),
+        suspended: suspended.clone(),
+    });
+
+    start_card_updates(
+        current_path.clone(),
+        final_path_received.clone(),
+        card.clone(),
+        preview_hint_shown.clone(),
+        editor_hint_shown,
+        card_copy,
+        card_copy_done.clone(),
+        CardStdinControls {
+            window: window.downgrade(),
+            chrome: chrome.clone(),
+            suspended: suspended.clone(),
+            slot: card_slot,
+            reapply_input_region,
+            auto_close_anchor: auto_close_anchor.clone(),
+            dismiss_action,
+        },
+    );
+    report_card_room(target_display, slot_height);
 
     if use_fallback_input_region {
         keep_fallback_window_unmaximized(&window);
@@ -920,6 +1155,7 @@ fn setup_preview_window(
         pin_btn_actions.connect_clicked(move |_| {
             let now_pinned = !pin_state.load(Ordering::Relaxed);
             pin_state.store(now_pinned, Ordering::Relaxed);
+            report_card_state(crate::preview_launch::PREVIEW_PINNED_SIGNAL, now_pinned);
 
             if !now_pinned {
                 if let Ok(mut anchor) = auto_close_anchor_pin.lock() {
@@ -1027,6 +1263,7 @@ fn setup_preview_window(
                     heads_up,
                 }) => {
                     uploading_poll.set(false);
+                    report_card_state(crate::preview_launch::PREVIEW_UPLOADING_SIGNAL, false);
                     upload_btn_poll.set_sensitive(true);
                     if let Some(share_url) = share_url {
                         if let Err(error) =
@@ -1096,6 +1333,7 @@ fn setup_preview_window(
 
             uploading_click.set(true);
             upload_btn_click.set_sensitive(false);
+            report_card_state(crate::preview_launch::PREVIEW_UPLOADING_SIGNAL, true);
 
             // Live Settings value so Quick Access toggles apply without reopening.
             let close_after_upload = config.quick_access_close_after_uploading;
@@ -1209,10 +1447,16 @@ fn setup_preview_window(
     let edit_opened_timeout = edit_opened.clone();
     let save_dialog_open_timeout = save_dialog_open.clone();
     let auto_close_anchor_timeout = auto_close_anchor.clone();
+    let suspended_timeout = suspended.clone();
     let timeout_dismiss_action = dismiss_action;
     glib::timeout_add_seconds_local(1, move || {
         if edit_opened_timeout.load(Ordering::Relaxed) {
             return ControlFlow::Break;
+        }
+
+        // A capture is in progress: the card waits without counting down.
+        if suspended_timeout.get() {
+            return ControlFlow::Continue;
         }
 
         if save_dialog_open_timeout.get() {
@@ -1241,6 +1485,7 @@ fn setup_preview_window(
     let edit_opened_close = edit_opened.clone();
     let preview_id_close = preview_id.clone();
     window.connect_close_request(move |_| {
+        report_card_closed();
         // A card opened from the preview (sign-in, Cloud nudge) is its own
         // window, so the preview closing must not take it down with the
         // application. With the preview alone, this quits as before.
@@ -1653,12 +1898,26 @@ fn add_name_hint(card: &Overlay) {
     });
 }
 
-/// Follow the daemon's path lines on stdin and move the card's actions to the
-/// current file. An interim line means the rule-based name is in place but a
-/// background refine may still rename it; only a final line means no further
-/// rename can follow. The card was built before the rename, so this is also
-/// the first moment the name hint can claim its slot.
-fn start_path_updates(
+/// What the card can change from a daemon message: its place in the stack and
+/// the suspend/resume/dismiss lifecycle.
+struct CardStdinControls {
+    window: glib::WeakRef<Window>,
+    chrome: GtkBox,
+    suspended: Rc<Cell<bool>>,
+    slot: Rc<CardSlotStack>,
+    reapply_input_region: Rc<dyn Fn()>,
+    auto_close_anchor: Arc<Mutex<Instant>>,
+    dismiss_action: PreviewDismissAction,
+}
+
+/// Follow the daemon's lines on stdin. Path lines move the card's actions to
+/// the current file: an interim line means the rule-based name is in place but
+/// a background refine may still rename it, and only a final line means no
+/// further rename can follow. The card was built before the rename, so this is
+/// also the first moment the name hint can claim its slot. The same reader
+/// carries the stack slot and the capture lifecycle messages; a card started
+/// from a terminal has no pipe and simply skips all of it.
+fn start_card_updates(
     current_path: Rc<RefCell<PathBuf>>,
     final_path_received: Rc<Cell<bool>>,
     card: Overlay,
@@ -1666,16 +1925,21 @@ fn start_path_updates(
     editor_hint_shown: bool,
     card_copy: Option<crate::utils::clipboard::CardCopy>,
     card_copy_done: Rc<Cell<bool>>,
+    controls: CardStdinControls,
 ) {
-    let (path_tx, path_rx) = std::sync::mpsc::channel::<(PathBuf, bool)>();
+    if std::io::stdin().is_terminal() {
+        return;
+    }
+
+    let (message_tx, message_rx) = std::sync::mpsc::channel::<PreviewInput>();
     std::thread::spawn(move || {
         use std::io::BufRead;
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else {
                 break;
             };
-            if let Some(message) = parse_preview_message(&line) {
-                if path_tx.send(message).is_err() {
+            if let Some(message) = parse_preview_input(&line) {
+                if message_tx.send(message).is_err() {
                     break;
                 }
             }
@@ -1683,8 +1947,8 @@ fn start_path_updates(
     });
 
     glib::timeout_add_local(Duration::from_millis(50), move || loop {
-        match path_rx.try_recv() {
-            Ok((path, is_final)) => {
+        match message_rx.try_recv() {
+            Ok(PreviewInput::Path { path, is_final }) => {
                 // A copy that carries the file's path follows the rename, as
                 // long as the card still owns the selection: the image bytes
                 // are unchanged and the user's clipboard has not moved on.
@@ -1693,13 +1957,19 @@ fn start_path_updates(
                 {
                     if let Some(display) = gdk::Display::default() {
                         let clipboard = display.clipboard();
-                        if clipboard.is_local() {
-                            if let Err(err) =
-                                crate::utils::clipboard::copy_card_capture_to_clipboard(
-                                    &path,
-                                    crate::utils::clipboard::CardCopy::ImageAndFile,
-                                )
-                            {
+                        // Either GDK or the external helper may own the
+                        // selection, and the file reference has to follow the
+                        // rename through whichever one does.
+                        let owned_by_gdk = clipboard.is_local();
+                        let previous = current_path.borrow().clone();
+                        let still_ours = owned_by_gdk
+                            || crate::utils::clipboard::clipboard_lists_file(&previous);
+                        if still_ours {
+                            if let Err(err) = crate::utils::clipboard::recopy_card_capture(
+                                &path,
+                                crate::utils::clipboard::CardCopy::ImageAndFile,
+                                owned_by_gdk,
+                            ) {
                                 eprintln!("Preview clipboard warning: {err}");
                             }
                         }
@@ -1721,10 +1991,98 @@ fn start_path_updates(
                     final_path_received.set(true);
                 }
             }
+            Ok(PreviewInput::Slot(slot)) => card_slot_move_to(&controls.slot, slot),
+            Ok(PreviewInput::Suspend) => suspend_card(&controls),
+            Ok(PreviewInput::Resume) => resume_card(&controls),
+            Ok(PreviewInput::Dismiss) => {
+                if let Some(window) = controls.window.upgrade() {
+                    dismiss_preview_window(&window, controls.dismiss_action);
+                }
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => return ControlFlow::Continue,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => return ControlFlow::Break,
         }
     });
+}
+
+/// GTK presents nothing for a frame in which no widget draws, so the
+/// compositor would keep showing a suspended card's last frame. A one-pixel
+/// area that draws nothing keeps every frame reaching the screen.
+fn add_frame_keeper(overlay: &Overlay) {
+    let keeper = DrawingArea::new();
+    keeper.set_content_width(1);
+    keeper.set_content_height(1);
+    keeper.set_halign(Align::Start);
+    keeper.set_valign(Align::Start);
+    keeper.set_can_target(false);
+    keeper.set_can_focus(false);
+    keeper.set_draw_func(|_, _, _, _| {});
+    overlay.add_overlay(&keeper);
+    overlay.set_measure_overlay(&keeper, false);
+}
+
+/// Step out of the way of a starting capture without leaving the stack. The
+/// daemon hears about it only once the compositor has shown the card hidden,
+/// so a capture never picks the card up.
+fn suspend_card(controls: &CardStdinControls) {
+    if controls.suspended.replace(true) {
+        report_card_suspended();
+        return;
+    }
+
+    controls.chrome.set_opacity(0.0);
+    controls.chrome.set_can_target(false);
+    (controls.reapply_input_region)();
+
+    let Some(window) = controls.window.upgrade() else {
+        report_card_suspended();
+        return;
+    };
+    window.queue_draw();
+
+    let acknowledged = Rc::new(Cell::new(false));
+    if let Some(clock) = window.frame_clock() {
+        let after_paint_ack = acknowledged.clone();
+        let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let handler_slot = handler.clone();
+        let painted = Cell::new(false);
+        let id = clock.connect_after_paint(move |clock| {
+            // The frame after the hidden one starts only when the compositor
+            // has presented the hidden one.
+            if !painted.replace(true) {
+                clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+                return;
+            }
+            if !after_paint_ack.replace(true) {
+                report_card_suspended();
+            }
+            if let Some(id) = handler_slot.borrow_mut().take() {
+                clock.disconnect(id);
+            }
+        });
+        *handler.borrow_mut() = Some(id);
+    }
+    // A surface that is not drawing at all still answers the daemon in time.
+    glib::timeout_add_local_once(Duration::from_millis(120), move || {
+        if !acknowledged.replace(true) {
+            report_card_suspended();
+        }
+    });
+}
+
+/// The capture is over: come back where the card was and restart the
+/// auto-close clock.
+fn resume_card(controls: &CardStdinControls) {
+    controls.suspended.set(false);
+    controls.chrome.set_opacity(1.0);
+    controls.chrome.set_can_target(true);
+    (controls.reapply_input_region)();
+    if let Ok(mut anchor) = controls.auto_close_anchor.lock() {
+        *anchor = Instant::now();
+    }
+    if let Some(window) = controls.window.upgrade() {
+        window.queue_draw();
+    }
 }
 
 /// Count this Copy and offer the Cloud card when the nudge counters allow it.
@@ -1869,18 +2227,22 @@ fn card_input_region_rect(window: &Window, card: &Overlay) -> Option<(i32, i32, 
     Some((x, y, width, height))
 }
 
-/// Restrict pointer hit-testing to the preview card on full-surface fallback windows.
-/// Returns `true` when the region was applied to a live surface.
-fn apply_fallback_input_region(window: &Window, card: &Overlay) -> bool {
+/// Restrict pointer hit-testing to the preview card on full-surface fallback
+/// windows, or make the surface click-through with an empty region while the
+/// card is suspended. Returns `true` when the region was applied to a live
+/// surface.
+fn apply_card_input_region(window: &Window, region: Option<(i32, i32, i32, i32)>) -> bool {
     let Some(surface) = window.surface() else {
         return false;
     };
-    let Some((x, y, width, height)) = card_input_region_rect(window, card) else {
-        return false;
-    };
 
-    let region_rect = gtk4::cairo::RectangleInt::new(x, y, width, height);
-    let input_region = gtk4::cairo::Region::create_rectangle(&region_rect);
+    let input_region = match region {
+        Some((x, y, width, height)) => {
+            let region_rect = gtk4::cairo::RectangleInt::new(x, y, width, height);
+            gtk4::cairo::Region::create_rectangle(&region_rect)
+        }
+        None => gtk4::cairo::Region::create(),
+    };
     surface.set_input_region(&input_region);
     // On Wayland GDK only sends a new input region with the next surface
     // commit. The card is static once laid out, so without a redraw the
@@ -1891,22 +2253,34 @@ fn apply_fallback_input_region(window: &Window, card: &Overlay) -> bool {
     true
 }
 
-fn install_fallback_input_region_tracking(window: &Window, card: &Overlay) {
+fn install_fallback_input_region_tracking(
+    window: &Window,
+    card: &Overlay,
+    suspended: Rc<Cell<bool>>,
+) -> Rc<dyn Fn()> {
     let window_weak = window.downgrade();
     let card_weak = card.downgrade();
-    let last_region = Rc::new(RefCell::new(None::<(i32, i32, i32, i32)>));
+    let last_region = Rc::new(RefCell::new(None::<Option<(i32, i32, i32, i32)>>));
 
     let reapply_region: Rc<dyn Fn()> = Rc::new({
         let window_weak = window_weak.clone();
         let card_weak = card_weak.clone();
         let last_region = last_region.clone();
+        let suspended = suspended.clone();
         move || {
             let (Some(window), Some(card)) = (window_weak.upgrade(), card_weak.upgrade()) else {
                 return;
             };
 
-            let Some(next_region) = card_input_region_rect(&window, &card) else {
-                return;
+            // A suspended card has no hit area at all, so clicks land on
+            // whatever is behind the invisible surface.
+            let next_region = if suspended.get() {
+                None
+            } else {
+                let Some(region) = card_input_region_rect(&window, &card) else {
+                    return;
+                };
+                Some(region)
             };
 
             if last_region.borrow().as_ref() == Some(&next_region) {
@@ -1915,7 +2289,7 @@ fn install_fallback_input_region_tracking(window: &Window, card: &Overlay) {
 
             // Only cache the region after a successful apply. Caching before the
             // GdkSurface exists would permanently skip reapplication.
-            if apply_fallback_input_region(&window, &card) {
+            if apply_card_input_region(&window, next_region) {
                 *last_region.borrow_mut() = Some(next_region);
             }
         }
@@ -1937,14 +2311,19 @@ fn install_fallback_input_region_tracking(window: &Window, card: &Overlay) {
         }
     });
 
-    glib::timeout_add_local(Duration::from_millis(250), move || {
-        if window_weak.upgrade().is_none() || card_weak.upgrade().is_none() {
-            return ControlFlow::Break;
-        }
+    glib::timeout_add_local(Duration::from_millis(250), {
+        let reapply_region = reapply_region.clone();
+        move || {
+            if window_weak.upgrade().is_none() || card_weak.upgrade().is_none() {
+                return ControlFlow::Break;
+            }
 
-        reapply_region();
-        ControlFlow::Continue
+            reapply_region();
+            ControlFlow::Continue
+        }
     });
+
+    reapply_region
 }
 
 fn is_non_x11_surface_error(err: &str) -> bool {
@@ -2334,6 +2713,77 @@ mod tests {
         assert_eq!(parse_preview_message("apexshot-preview:used\n"), None);
         assert_eq!(parse_preview_message("path /tmp/a.png\n"), None);
         assert_eq!(parse_preview_message(""), None);
+    }
+
+    #[test]
+    fn preview_input_reads_every_daemon_message() {
+        assert_eq!(
+            parse_preview_input("path\t/tmp/Capture.png\n"),
+            Some(PreviewInput::Path {
+                path: PathBuf::from("/tmp/Capture.png"),
+                is_final: true,
+            })
+        );
+        assert_eq!(
+            parse_preview_input("path-interim\t/tmp/Capture.png\n"),
+            Some(PreviewInput::Path {
+                path: PathBuf::from("/tmp/Capture.png"),
+                is_final: false,
+            })
+        );
+        assert_eq!(
+            parse_preview_input("slot\t0\n"),
+            Some(PreviewInput::Slot(0))
+        );
+        assert_eq!(
+            parse_preview_input("slot\t3\r\n"),
+            Some(PreviewInput::Slot(3))
+        );
+        assert_eq!(
+            parse_preview_input("suspend\n"),
+            Some(PreviewInput::Suspend)
+        );
+        assert_eq!(parse_preview_input("resume\n"), Some(PreviewInput::Resume));
+        assert_eq!(
+            parse_preview_input("dismiss\n"),
+            Some(PreviewInput::Dismiss)
+        );
+    }
+
+    #[test]
+    fn preview_input_ignores_garbage() {
+        assert_eq!(parse_preview_input(""), None);
+        assert_eq!(parse_preview_input("slot\t"), None);
+        assert_eq!(parse_preview_input("slot\tabc"), None);
+        assert_eq!(parse_preview_input("slot -1"), None);
+        assert_eq!(parse_preview_input("suspend please"), None);
+        assert_eq!(parse_preview_input("apexshot-preview:used\n"), None);
+        assert_eq!(parse_preview_input("path /tmp/a.png\n"), None);
+    }
+
+    #[test]
+    fn card_slot_height_matches_the_laid_out_card() {
+        // 135px image + 5px inset on each side + 10px shadow room on each side.
+        assert_eq!(preview_card_slot_height(1.0), 165);
+        assert_eq!(
+            preview_card_slot_height(1.0),
+            preview_dimensions(1.0).1 + preview_chrome_padding()
+        );
+        assert_eq!(
+            preview_card_slot_height(2.0),
+            270 + preview_chrome_padding()
+        );
+    }
+
+    #[test]
+    fn cards_fitting_respects_margins_and_keeps_one_slot() {
+        let slot = preview_card_slot_height(1.0);
+        // 1080 - (24 + 80) - 24 = 952, which holds five 165px slots.
+        assert_eq!(preview_cards_fitting(1080, slot), 5);
+        assert_eq!(preview_cards_fitting(720, slot), 3);
+        assert_eq!(preview_cards_fitting(200, slot), 1);
+        assert_eq!(preview_cards_fitting(0, slot), 1);
+        assert_eq!(preview_cards_fitting(1080, 0), 1);
     }
 
     #[test]
