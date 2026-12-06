@@ -317,6 +317,10 @@ fn build_onboarding_window_at(app: &Application, cloud_connect: bool) {
     };
     let widgets = install_at(&window, animations, initial_step, cloud_connect);
     ONBOARDING_WIDGETS.with(|slot| *slot.borrow_mut() = Some(widgets));
+    crate::launch_telemetry::watch_window_map(
+        &window,
+        crate::launch_telemetry::LaunchWindow::Onboarding,
+    );
     window.present();
 }
 

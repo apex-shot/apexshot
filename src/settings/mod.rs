@@ -977,6 +977,10 @@ fn build_settings_window_at(
         }
     });
 
+    crate::launch_telemetry::watch_window_map(
+        &window,
+        crate::launch_telemetry::LaunchWindow::Settings,
+    );
     window.present();
     crate::update_ui::present_if_needed(&window_overlay);
 }
