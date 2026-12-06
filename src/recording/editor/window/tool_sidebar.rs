@@ -2947,4 +2947,68 @@ mod tests {
             "the click sound must have a volume and a preview that plays it"
         );
     }
+
+    #[test]
+    fn the_background_image_row_lets_only_one_chooser_through() {
+        let chooser = super::OpenBackgroundImageChooser::default();
+        assert!(chooser.claim(), "the first click must raise a chooser");
+        assert!(
+            !chooser.claim(),
+            "a click while one is up must not raise a second chooser"
+        );
+        chooser.release();
+        assert!(
+            chooser.claim(),
+            "the slot must free once the chooser's response has landed"
+        );
+    }
+
+    #[test]
+    fn the_background_image_pick_claims_before_it_builds_the_chooser() {
+        let panel = include_str!("tool_sidebar_background.rs");
+        let start = panel
+            .find("fn pick_background_image(")
+            .expect("the background image picker");
+        let picker = &panel[start..];
+        let claim = picker
+            .find("if !open_image_chooser.claim()")
+            .expect("the picker must claim the chooser slot");
+        let build = picker
+            .find("pick_image_chooser(widget)")
+            .expect("the picker must build a chooser");
+        assert!(
+            claim < build,
+            "the slot must be claimed before the chooser is built"
+        );
+        assert!(
+            picker.contains("open_image_chooser.release();"),
+            "a failed chooser setup must not leave the slot claimed"
+        );
+        assert!(
+            panel.contains("OpenBackgroundImageChooser(chooser_slot).release()")
+                && panel.contains("open_image_chooser.retain(&chooser)"),
+            "the chooser's response must free the slot for the next click"
+        );
+        assert!(
+            panel.contains("Rc::downgrade(&open_image_chooser.0)"),
+            "the chooser must be retained without a response-closure cycle"
+        );
+        let slot_gate = picker
+            .find("let Some(chooser_slot) = chooser_slot.upgrade() else {")
+            .expect("the response must require its panel");
+        let release = picker
+            .find("OpenBackgroundImageChooser(chooser_slot).release()")
+            .expect("the response must release the slot");
+        let write = picker
+            .find("state.lock().unwrap().background = VideoBackground::Wallpaper(path);")
+            .expect("the response must write the chosen image");
+        assert!(
+            slot_gate < release && release < write,
+            "the slot must free before the response writes the image"
+        );
+        assert!(
+            picker.contains("Rc::downgrade(&on_change)") && picker.contains("on_change.upgrade()"),
+            "the response must not retain the editor refresh closure"
+        );
+    }
 }

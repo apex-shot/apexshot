@@ -403,10 +403,19 @@ fn build_background_panel(
         on_change.clone(),
     );
 
+    let open_image_chooser = OpenBackgroundImageChooser::default();
     image_row.connect_clicked({
         let state = state.clone();
         let on_change = on_change.clone();
-        move |button| pick_background_image(button, state.clone(), on_change.clone())
+        let open_image_chooser = open_image_chooser.clone();
+        move |button| {
+            pick_background_image(
+                button,
+                state.clone(),
+                on_change.clone(),
+                open_image_chooser.clone(),
+            )
+        }
     });
 
     let refresh = {
@@ -673,23 +682,71 @@ fn bind_bg_value(
     });
 }
 
+/// The one background-image chooser the panel may have up at a time.
+#[derive(Clone, Default)]
+struct OpenBackgroundImageChooser(Rc<RefCell<OpenBackgroundImageChooserState>>);
+
+#[derive(Default)]
+struct OpenBackgroundImageChooserState {
+    active: bool,
+    chooser: Option<gtk4::FileChooserNative>,
+}
+
+impl OpenBackgroundImageChooser {
+    fn claim(&self) -> bool {
+        let mut state = self.0.borrow_mut();
+        if state.active {
+            return false;
+        }
+        state.active = true;
+        true
+    }
+
+    fn retain(&self, chooser: &gtk4::FileChooserNative) {
+        self.0.borrow_mut().chooser = Some(chooser.clone());
+    }
+
+    fn release(&self) {
+        let mut state = self.0.borrow_mut();
+        state.active = false;
+        state.chooser.take();
+    }
+}
+
 /// Pick any image from disk to sit behind the video.
 fn pick_background_image(
     widget: &impl IsA<Widget>,
     state: Arc<Mutex<VideoEditState>>,
     on_change: Rc<dyn Fn()>,
+    open_image_chooser: OpenBackgroundImageChooser,
 ) {
+    if !open_image_chooser.claim() {
+        return;
+    }
     let Some(chooser) = pick_image_chooser(widget) else {
+        open_image_chooser.release();
         return;
     };
+    let chooser_slot = Rc::downgrade(&open_image_chooser.0);
+    let on_change = Rc::downgrade(&on_change);
     chooser.connect_response(move |dialog, response| {
-        if response == gtk4::ResponseType::Accept {
-            if let Some(path) = dialog.file().and_then(|file| file.path()) {
-                state.lock().unwrap().background = VideoBackground::Wallpaper(path);
-                on_change();
-            }
+        let selected_path = (response == gtk4::ResponseType::Accept)
+            .then(|| dialog.file().and_then(|file| file.path()))
+            .flatten();
+        dialog.hide();
+        let Some(chooser_slot) = chooser_slot.upgrade() else {
+            return;
+        };
+        OpenBackgroundImageChooser(chooser_slot).release();
+        let Some(path) = selected_path else {
+            return;
+        };
+        state.lock().unwrap().background = VideoBackground::Wallpaper(path);
+        if let Some(on_change) = on_change.upgrade() {
+            on_change();
         }
     });
+    open_image_chooser.retain(&chooser);
     chooser.show();
 }
 
