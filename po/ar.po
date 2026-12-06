@@ -5989,3 +5989,6 @@ msgstr "يلزم التجديد"
 
 msgid "Studio access needs renewing"
 msgstr "يلزم تجديد الوصول إلى Studio"
+
+msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
+msgstr "تعذّر بدء الالتقاط السريع. شغّل `apexshot capture menu` من الطرفية."

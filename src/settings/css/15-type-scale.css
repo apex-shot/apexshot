@@ -27,7 +27,7 @@
                size. Shapes that already define their own geometry keep it: the
                sidebar save button, dropdown triggers, window controls, the
                sidebar refresh, text links, chips, pills and shortcut keycaps. */
-            .editor-root.linux-settings button:not(.settings-select):not(.settings-save-btn):not(.settings-action-button):not(.shortcuts-record-btn):not(.history-header-refresh):not(.about-link-button):not(.settings-account-chip):not(.settings-save-error-retry):not(.filename-tag-pill):not(.recording-editor-traffic-btn):not(.recent-captures-wm-btn):not(.history-action-btn) {
+            .editor-root.linux-settings button:not(.settings-select):not(.settings-save-btn):not(.settings-action-button):not(.shortcuts-record-btn):not(.history-header-refresh):not(.about-link-button):not(.settings-account-chip):not(.settings-save-error-retry):not(.filename-tag-pill):not(.recording-editor-traffic-btn):not(.recent-captures-wm-btn):not(.history-action-btn):not(.settings-capture-btn) {
                 min-height: 30px;
                 padding-left: 14px;
                 padding-right: 14px;

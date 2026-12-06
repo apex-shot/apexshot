@@ -3,6 +3,30 @@ use super::recording_handlers;
 use super::{spawn_daemon_tray, ApexShotTray, DaemonAction, DaemonState, HOTKEY_SUPPRESSED};
 use std::sync::{Arc, Mutex};
 
+#[derive(Debug, PartialEq, Eq)]
+enum TrayVisibilityAction {
+    Show,
+    Hide,
+    DeferWhileRecording,
+}
+
+fn tray_visibility_action(desired_visible: bool, recording_active: bool) -> TrayVisibilityAction {
+    if desired_visible {
+        TrayVisibilityAction::Show
+    } else if recording_active {
+        TrayVisibilityAction::DeferWhileRecording
+    } else {
+        TrayVisibilityAction::Hide
+    }
+}
+
+fn hide_tray(tray_handle: &mut Option<ksni::Handle<ApexShotTray>>) {
+    if let Some(handle) = tray_handle.take() {
+        handle.shutdown();
+        eprintln!("[daemon] Tray icon disabled live.");
+    }
+}
+
 /// Dispatch one daemon action. Returns `false` when the daemon should quit.
 pub(super) fn dispatch_daemon_action(
     action: DaemonAction,
@@ -147,7 +171,7 @@ pub(super) fn dispatch_daemon_action(
                     daemon_state.recording_active = false;
                 }
                 eprintln!("[daemon] No active recording available for stop/save.");
-                idle_recording_tray(tray_handle, recording_tray_state);
+                idle_recording_tray(state, tray_handle, recording_tray_state);
             }
             std::thread::spawn(crate::gnome_shell::hide_recording_mask_best_effort);
         }
@@ -235,26 +259,30 @@ pub(super) fn dispatch_daemon_action(
             tokio::task::spawn_blocking(capture_handlers::show_settings_subprocess);
         }
         DaemonAction::SetTrayVisible(visible) => {
-            if visible {
-                if tray_handle.is_none() {
-                    match spawn_daemon_tray(action_tx) {
-                        Ok(handle) => {
-                            *tray_handle = Some(handle);
-                            recording_handlers::update_tray_recording_state(
-                                tray_handle,
-                                recording_tray_state.as_ref(),
-                            );
-                            eprintln!("[daemon] Tray icon enabled live.");
-                        }
-                        Err(e) => {
-                            eprintln!("[daemon] Failed to enable tray icon live: {e}");
+            if let Ok(mut daemon_state) = state.lock() {
+                daemon_state.tray_visible = visible;
+            }
+            match tray_visibility_action(visible, recording_tray_state.is_some()) {
+                TrayVisibilityAction::Show => {
+                    if tray_handle.is_none() {
+                        match spawn_daemon_tray(action_tx) {
+                            Ok(handle) => {
+                                *tray_handle = Some(handle);
+                                recording_handlers::update_tray_recording_state(
+                                    tray_handle,
+                                    recording_tray_state.as_ref(),
+                                );
+                                eprintln!("[daemon] Tray icon enabled live.");
+                            }
+                            Err(e) => {
+                                eprintln!("[daemon] Failed to enable tray icon live: {e}");
+                            }
                         }
                     }
                 }
-            } else if recording_tray_state.is_none() {
-                if let Some(handle) = tray_handle.take() {
-                    handle.shutdown();
-                    eprintln!("[daemon] Tray icon disabled live.");
+                TrayVisibilityAction::Hide => hide_tray(tray_handle),
+                TrayVisibilityAction::DeferWhileRecording => {
+                    eprintln!("[daemon] Tray will hide when the recording ends.");
                 }
             }
         }
@@ -302,7 +330,7 @@ pub(super) fn dispatch_daemon_action(
             if let Ok(mut daemon_state) = state.lock() {
                 daemon_state.recording_active = false;
             }
-            idle_recording_tray(tray_handle, recording_tray_state);
+            idle_recording_tray(state, tray_handle, recording_tray_state);
         }
         DaemonAction::SetHotkeySuppressed(suppressed) => {
             HOTKEY_SUPPRESSED.store(suppressed, std::sync::atomic::Ordering::Relaxed);
@@ -321,6 +349,7 @@ pub(super) fn dispatch_daemon_action(
 }
 
 fn idle_recording_tray(
+    state: &Arc<Mutex<DaemonState>>,
     tray_handle: &mut Option<ksni::Handle<ApexShotTray>>,
     recording_tray_state: &mut Option<recording_handlers::RecordingTrayState>,
 ) {
@@ -329,6 +358,13 @@ fn idle_recording_tray(
     // in the middle of a re-register left the icon gone.
     *recording_tray_state = None;
     recording_handlers::update_tray_recording_state(tray_handle, None);
+    let desired_visible = state
+        .lock()
+        .map(|daemon_state| daemon_state.tray_visible)
+        .unwrap_or(true);
+    if tray_visibility_action(desired_visible, false) == TrayVisibilityAction::Hide {
+        hide_tray(tray_handle);
+    }
 }
 
 fn dispatch_recording_control(
@@ -345,7 +381,7 @@ fn dispatch_recording_control(
             daemon_state.recording_active = false;
         }
         eprintln!("[daemon] No active recording available for {label}.");
-        idle_recording_tray(tray_handle, recording_tray_state);
+        idle_recording_tray(state, tray_handle, recording_tray_state);
         return;
     }
 
@@ -361,7 +397,7 @@ fn dispatch_recording_control(
             if let Ok(mut daemon_state) = state.lock() {
                 daemon_state.recording_active = false;
             }
-            idle_recording_tray(tray_handle, recording_tray_state);
+            idle_recording_tray(state, tray_handle, recording_tray_state);
         }
         crate::recording::RecordingControlCommand::StopSave => {}
     }
@@ -379,7 +415,7 @@ fn dispatch_toggle_recording_pause(
             daemon_state.recording_active = false;
         }
         eprintln!("[daemon] No active recording available for toggle-pause.");
-        idle_recording_tray(tray_handle, recording_tray_state);
+        idle_recording_tray(state, tray_handle, recording_tray_state);
         return;
     }
 
@@ -405,4 +441,33 @@ fn sync_tray_paused_state(
         }
     }
     recording_handlers::update_recording_tray(tray_handle, recording_tray_state.as_ref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tray_visibility_action, TrayVisibilityAction};
+
+    #[test]
+    fn hiding_the_tray_waits_for_an_active_recording_to_end() {
+        assert_eq!(
+            tray_visibility_action(false, true),
+            TrayVisibilityAction::DeferWhileRecording
+        );
+        assert_eq!(
+            tray_visibility_action(false, false),
+            TrayVisibilityAction::Hide
+        );
+    }
+
+    #[test]
+    fn showing_the_tray_is_immediate_even_while_recording() {
+        assert_eq!(
+            tray_visibility_action(true, true),
+            TrayVisibilityAction::Show
+        );
+        assert_eq!(
+            tray_visibility_action(true, false),
+            TrayVisibilityAction::Show
+        );
+    }
 }

@@ -5963,3 +5963,6 @@ msgstr "更新が必要です"
 
 msgid "Studio access needs renewing"
 msgstr "Studio へのアクセスを更新する必要があります"
+
+msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
+msgstr "クイックキャプチャを開始できませんでした。ターミナルで `apexshot capture menu` を実行してください。"

@@ -160,6 +160,7 @@ pub(super) struct DaemonState {
     /// session usually runs in another process, so the daemon cannot ask its
     /// own in-process state alone.
     pub(super) recording_active: bool,
+    pub(super) tray_visible: bool,
     /// Channel to send GTK work to the main OS thread. `None` when the daemon
     /// owns the main thread itself (legacy / test mode).
     pub(super) gtk_tx: Option<std::sync::mpsc::Sender<GtkWork>>,
@@ -406,6 +407,16 @@ pub fn trigger_daemon_action_sync(action: &str) -> bool {
     trigger_daemon_action_blocking(action)
 }
 
+fn tray_started_or_none<T>(result: anyhow::Result<T>) -> Option<T> {
+    match result {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("[daemon] Failed to start tray icon: {error}");
+            None
+        }
+    }
+}
+
 pub(super) fn spawn_daemon_tray(
     action_tx: &std::sync::mpsc::Sender<DaemonAction>,
 ) -> anyhow::Result<ksni::Handle<ApexShotTray>> {
@@ -535,25 +546,19 @@ pub(super) async fn run_daemon_inner(
         }
     }
 
+    let initial_config = load_config().sanitized();
     let state = Arc::new(Mutex::new(DaemonState {
         last_capture_path: None,
         preview_cards: Vec::new(),
         preview_card_sequence: 0,
         save_capture_child: None,
         recording_active: false,
+        tray_visible: initial_config.show_menu_bar_icon,
         gtk_tx,
     }));
 
-    // ── Early exit if tray icon is disabled ─────────────────────────────────
-    // The daemon is primarily needed for the tray icon and hotkey listening.
-    // If the user has disabled the tray icon, exit early to avoid wasting resources.
-    let initial_config = load_config().sanitized();
     if let Err(err) = sync_hotkeys_from_app_config(&initial_config) {
         eprintln!("[daemon] Failed to refresh configured hotkeys: {err}");
-    }
-    if !initial_config.show_menu_bar_icon {
-        eprintln!("[daemon] Tray icon disabled by settings — exiting.");
-        return Ok(());
     }
 
     // Anonymous daily heartbeat (opt-out via Settings / APEXSHOT_TELEMETRY=0).
@@ -577,15 +582,17 @@ pub(super) async fn run_daemon_inner(
     // ── Tray icon ────────────────────────────────────────────────────────────
     let mut recording_tray_state: Option<recording_handlers::RecordingTrayState> = None;
     let mut tray_handle = if initial_config.show_menu_bar_icon {
-        let handle = spawn_daemon_tray(&action_tx)?;
-        eprintln!("[daemon] Tray icon active.");
-        Some(handle)
+        let handle = tray_started_or_none(spawn_daemon_tray(&action_tx));
+        if handle.is_some() {
+            eprintln!("[daemon] Tray icon active.");
+        }
+        handle
     } else {
         eprintln!("[daemon] Tray icon disabled by settings.");
         None
     };
 
-    // Updates are deliberately checked after the tray is live. A newer release
+    // Updates are deliberately checked after tray setup. A newer release
     // adds a persistent menu item and one low-friction desktop notification.
     let update_tx = action_tx.clone();
     crate::update::spawn_update_check(move |update| {
@@ -593,7 +600,7 @@ pub(super) async fn run_daemon_inner(
     });
 
     // Release highlights are due once per upgrade. The decision is taken now,
-    // after the tray is live; the window itself waits a moment so an update
+    // after tray setup; the window itself waits a moment so an update
     // prompt opened by the same start goes first.
     std::thread::spawn(|| {
         let current = env!("CARGO_PKG_VERSION");
@@ -693,9 +700,14 @@ pub(super) async fn run_daemon_inner(
     }
 
     if native_gnome_session {
-        eprintln!("[daemon] Ready. Tray active; GNOME hotkeys use custom keybindings + D-Bus IPC.");
+        eprintln!("[daemon] Ready. GNOME hotkeys use custom keybindings + D-Bus IPC.");
     } else {
-        eprintln!("[daemon] Ready. Tray and D-Bus actions available; shortcut registration runs separately.");
+        eprintln!(
+            "[daemon] Ready. D-Bus actions available; shortcut registration runs separately."
+        );
+    }
+    if tray_handle.is_none() {
+        eprintln!("[daemon] Tray icon unavailable or hidden; capture and hotkeys stay active.");
     }
 
     // ── Action loop ──────────────────────────────────────────────────────────
@@ -950,6 +962,23 @@ mod tests {
         assert!(startup.contains("if native_gnome_session {"));
         assert!(startup.contains("hotkey_listener::run_hotkey_listener(hotkey_tx).await"));
         assert!(startup.contains("tray and foreground capture remain available"));
+    }
+
+    #[test]
+    fn daemon_startup_keeps_running_without_a_tray() {
+        let startup = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!startup.contains("Tray icon disabled by settings — exiting."));
+        assert!(startup.contains("tray_visible: initial_config.show_menu_bar_icon"));
+        assert!(startup.contains("tray_started_or_none(spawn_daemon_tray(&action_tx))"));
+        assert!(startup.contains("spawn_daemon_telemetry_worker"));
+    }
+
+    #[test]
+    fn a_tray_start_failure_leaves_the_daemon_running() {
+        assert!(tray_started_or_none::<()>(Ok(())).is_some());
+        assert!(
+            tray_started_or_none::<()>(Err(anyhow::anyhow!("no StatusNotifier host"))).is_none()
+        );
     }
 
     use super::audio::*;
