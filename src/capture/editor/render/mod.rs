@@ -1250,10 +1250,11 @@ pub fn paint_frame_underlay(
 /// The glass is drawn over whatever is already painted under the band, with
 /// blend operators: the wallpaper seen through a lifted, vivid band with a
 /// bright lip along the outer edge (strongest at the top, where the light
-/// comes from) and a faint contact line against the card. Everything is
-/// vector paint on the card's own outline, so the preview, a drag, a tilted
-/// pose, the inspector swatches and the export all look the same and stay
-/// anti-aliased at the corners.
+/// comes from) and a faint contact line against the card. Frost is the
+/// exception: one even milky veil with a crisp edge and no lip, rim or
+/// contact line of its own. Everything is vector paint on the card's own
+/// outline, so the preview, a drag, a tilted pose, the inspector swatches
+/// and the export all look the same and stay anti-aliased at the corners.
 pub struct LiquidFrame {
     style: crate::capture::editor::types::FrameStyle,
     /// Band width: the preset's border plus its outer rim.
@@ -1338,42 +1339,23 @@ impl LiquidFrame {
                 let _ = context.fill();
             }
             _ => {
-                // Frost: a milky veil, whitest at the outer edge and easing
-                // toward the card, the wallpaper tinting it from beneath.
                 band(context);
-                context.set_source_rgba(1.0, 1.0, 1.0, 0.40);
+                context.set_source_rgba(1.0, 1.0, 1.0, 0.45);
                 let _ = context.fill();
-                context.new_path();
-                path(context, gap * 0.75);
-                context.set_line_width(gap * 0.5);
-                context.set_source_rgba(1.0, 1.0, 1.0, 0.16);
-                let _ = context.stroke();
-                context.new_path();
-                path(context, gap * 0.15);
-                context.set_line_width(gap * 0.3);
-                context.set_source_rgba(0.0, 0.0, 0.0, 0.06);
-                let _ = context.stroke();
+                let _ = context.restore();
+                return;
             }
         }
         context.set_fill_rule(FillRule::Winding);
 
         // Bright outer lip, one band-pixel in from the outer edge. Smoke has
-        // none, and Frost's veil is its own highlight, so it keeps a soft one.
+        // none, and Frost's veil is its own edge, so only Prism keeps one.
         if self.style != FrameStyle::GlassDark {
-            context.set_operator(if self.style == FrameStyle::GlassLight {
-                Operator::Over
-            } else {
-                Operator::Add
-            });
+            context.set_operator(Operator::Add);
             context.new_path();
             path(context, gap - 0.75 * self.unit.clamp(1.0, 1.5));
             context.set_line_width(1.5);
-            let lip = if self.style == FrameStyle::Liquid {
-                lit(0.30, 0.10)
-            } else {
-                lit(0.10, 0.04)
-            };
-            let _ = context.set_source(lip);
+            let _ = context.set_source(lit(0.30, 0.10));
             let _ = context.stroke();
         }
 
@@ -1523,6 +1505,57 @@ mod tests {
         paint_surface_with_filter(&context, &surface, 0.0, 0.0, gtk4::cairo::Filter::Nearest);
 
         assert_eq!(context.source().filter(), gtk4::cairo::Filter::Nearest);
+    }
+
+    #[test]
+    fn frost_paints_one_even_veil_across_the_band() {
+        let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 200, 200)
+            .expect("surface");
+        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        context.set_source_rgb(60.0 / 255.0, 90.0 / 255.0, 200.0 / 255.0);
+        context.paint().expect("fill");
+        let frame = LiquidFrame::resolve(FrameStyle::GlassLight, 2.5, 1.0).expect("frost frame");
+        frame.paint(&context, 50.0, 150.0, |path, expand| {
+            rounded_rect_path(
+                path,
+                50.0 - expand,
+                50.0 - expand,
+                100.0 + expand * 2.0,
+                100.0 + expand * 2.0,
+                16.0 + expand,
+            );
+        });
+        drop(context);
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.data().expect("data");
+        let image = cairo_argb_to_rgba_image(200, 200, stride, &data);
+
+        let base = *image.get_pixel(20, 20);
+        let veil = |channel: usize| 0.45 * 255.0 + 0.55 * f64::from(base[channel]);
+        let assert_veil = |label: &str, pixel: &image::Rgba<u8>| {
+            for channel in 0..3 {
+                assert!(
+                    (f64::from(pixel[channel]) - veil(channel)).abs() <= 2.0,
+                    "{label} at {pixel:?}: channel {channel} should be one 45% white veil over {base:?}"
+                );
+            }
+        };
+        for x in [80, 100, 120] {
+            for y in [47, 48, 151, 152] {
+                assert_veil("horizontal band", image.get_pixel(x, y));
+            }
+        }
+        for y in [80, 100, 120] {
+            for x in [47, 48, 151, 152] {
+                assert_veil("vertical band", image.get_pixel(x, y));
+            }
+        }
+        assert_eq!(
+            *image.get_pixel(47, 47),
+            base,
+            "Frost must follow the rounded corner instead of filling its cut-out"
+        );
     }
 
     #[test]

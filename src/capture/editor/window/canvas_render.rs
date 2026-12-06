@@ -1464,7 +1464,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 let _ = context.save();
                 context.set_operator(gtk4::cairo::Operator::Source);
                 if context.set_source_surface(&frame, 0.0, 0.0).is_ok() {
-                    context.source().set_filter(gtk4::cairo::Filter::Fast);
+                    context.source().set_filter(gtk4::cairo::Filter::Bilinear);
                     let _ = context.paint();
                     base_painted = true;
                 }

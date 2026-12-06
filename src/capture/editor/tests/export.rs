@@ -1232,6 +1232,142 @@ fn glass_frost_siblings_share_the_3px_edge_with_opposite_tints() {
 }
 
 #[test]
+fn frost_band_is_one_even_veil_from_edge_to_edge() {
+    let base = [60u8, 90, 200];
+    let mut state = EditorState::new(RgbaImage::from_pixel(
+        400,
+        400,
+        image::Rgba([25, 25, 25, 255]),
+    ));
+    state.background_style = BackgroundStyle::PlainColor(DrawColor::new(
+        f64::from(base[0]) / 255.0,
+        f64::from(base[1]) / 255.0,
+        f64::from(base[2]) / 255.0,
+        1.0,
+    ));
+    state.background_padding = 80.0;
+    state.shadow_opacity = 0.0;
+    state.background_corner_radius = 20.0;
+    state.frame_style = FrameStyle::GlassLight;
+    state.border_thickness = FrameStyle::GlassLight.spec().border_thickness;
+    let frame = state.render_final_image().expect("final image");
+
+    let fill = *frame.get_pixel(40, 40);
+    let expected = |channel: usize| 0.45 * 255.0 + 0.55 * f64::from(fill[channel]);
+    let assert_veil = |label: &str, pixel: &image::Rgba<u8>| {
+        for channel in 0..3 {
+            let got = f64::from(pixel[channel]);
+            assert!(
+                (got - expected(channel)).abs() <= 2.0,
+                "{label} at {pixel:?}: channel {channel} should be one 45% white veil over {fill:?}"
+            );
+        }
+    };
+    let (card_lo, card_hi) = (80u32, 480u32);
+    for x in [160, 280, 400] {
+        for y in [card_lo - 2, card_lo - 3, card_hi + 1, card_hi + 2] {
+            assert_veil("horizontal band", frame.get_pixel(x, y));
+        }
+    }
+    for y in [160, 280, 400] {
+        for x in [card_lo - 2, card_lo - 3, card_hi + 1, card_hi + 2] {
+            assert_veil("vertical band", frame.get_pixel(x, y));
+        }
+    }
+    assert_eq!(
+        *frame.get_pixel(78, 78),
+        fill,
+        "Frost must follow the rounded corner instead of filling its cut-out"
+    );
+}
+
+#[test]
+fn smoke_and_prism_keep_their_own_glass_recipe() {
+    let base = [60u8, 90, 200];
+    let render = |style: FrameStyle| {
+        let mut state = EditorState::new(RgbaImage::from_pixel(
+            400,
+            400,
+            image::Rgba([25, 25, 25, 255]),
+        ));
+        state.background_style = BackgroundStyle::PlainColor(DrawColor::new(
+            f64::from(base[0]) / 255.0,
+            f64::from(base[1]) / 255.0,
+            f64::from(base[2]) / 255.0,
+            1.0,
+        ));
+        state.background_padding = 80.0;
+        state.shadow_opacity = 0.0;
+        state.background_corner_radius = 20.0;
+        state.frame_style = style;
+        state.border_thickness = style.spec().border_thickness;
+        state.render_final_image().expect("final image")
+    };
+    let (card_lo, card_hi) = (80u32, 480u32);
+
+    let smoke = render(FrameStyle::GlassDark);
+    let fill = *smoke.get_pixel(40, 40);
+    let smoked = |channel: usize| f64::from(fill[channel]) * 0.40;
+    let assert_smoke = |label: &str, pixel: &image::Rgba<u8>| {
+        for channel in 0..3 {
+            assert!(
+                (f64::from(pixel[channel]) - smoked(channel)).abs() <= 2.0,
+                "{label} at {pixel:?}: channel {channel} should stay multiplied over {fill:?}"
+            );
+        }
+    };
+    for x in [160, 280, 400] {
+        assert_smoke("top", smoke.get_pixel(x, card_lo - 3));
+        assert_smoke("bottom", smoke.get_pixel(x, card_hi + 2));
+    }
+    for y in [160, 280, 400] {
+        assert_smoke("left", smoke.get_pixel(card_lo - 3, y));
+        assert_smoke("right", smoke.get_pixel(card_hi + 2, y));
+    }
+
+    let prism = render(FrameStyle::Liquid);
+    let gap = FrameStyle::Liquid.spec().border_thickness
+        + FrameStyle::Liquid
+            .spec()
+            .outer1
+            .expect("glass specular rim")
+            .thickness;
+    let top = f64::from(card_lo) - gap;
+    let bottom = f64::from(card_hi) + gap;
+    let washed = |center_y: f64, channel: usize| {
+        let t = (center_y - top) / (bottom - top);
+        let alpha = 0.16 + (0.09 - 0.16) * t;
+        (f64::from(fill[channel]) + alpha * 255.0).min(255.0)
+    };
+    let assert_prism = |label: &str, center_y: f64, pixel: &image::Rgba<u8>| {
+        for channel in 0..3 {
+            let expected = washed(center_y, channel);
+            assert!(
+                (f64::from(pixel[channel]) - expected).abs() <= 3.0,
+                "{label} at {pixel:?}: channel {channel} should stay the additive wash {expected}"
+            );
+        }
+    };
+    for x in [160, 280, 400] {
+        assert_prism(
+            "top",
+            f64::from(card_lo - 2) + 0.5,
+            prism.get_pixel(x, card_lo - 2),
+        );
+        assert_prism(
+            "bottom",
+            f64::from(card_hi + 1) + 0.5,
+            prism.get_pixel(x, card_hi + 1),
+        );
+    }
+    for y in [160, 280, 400] {
+        let center_y = f64::from(y) + 0.5;
+        assert_prism("left", center_y, prism.get_pixel(card_lo - 2, y));
+        assert_prism("right", center_y, prism.get_pixel(card_hi + 1, y));
+    }
+}
+
+#[test]
 fn dump_liquid_glass_preview() {
     let sample_input = std::env::var_os("APEXSHOT_GLASS_SAMPLE_INPUT");
     let padding = if sample_input.is_some() { 30.0 } else { 60.0 };
