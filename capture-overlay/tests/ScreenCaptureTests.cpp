@@ -9,6 +9,8 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <initializer_list>
+
 class ScreenCaptureTests : public QObject
 {
     Q_OBJECT
@@ -16,8 +18,10 @@ class ScreenCaptureTests : public QObject
 private Q_SLOTS:
     void parsesReadyWithStreamMetadata();
     void parsesReadyWithMissingMetadata();
+    void parsesReadyWithRgbaTransport();
     void parsesCancelledAndFailedErrors();
     void parsesFrameReply();
+    void parsesRawFrameMetadataOnlyForRawResponses();
     void rejectsMalformedReplies();
     void acceptsNegativeOriginMatchingPosition();
     void rejectsStreamOnAnotherMonitor();
@@ -42,6 +46,14 @@ private Q_SLOTS:
     void cropsEachSyntheticMonitorFromVirtualDesktop();
     void tempPngUsesRealCompression();
     void portalRoutePreparesAndCapturesThroughHelper();
+    void portalRouteRequestsLegacyCaptureWithoutCapability();
+    void portalRouteTransportsRawRgbaFrames();
+    void portalRouteTransportsRawRgbaForScreenCapture();
+    void portalRouteUsesPngFallbackForRawRequest();
+    void portalRouteRejectsUnsupportedRawFormat();
+    void portalRouteRejectsTruncatedRawFrame();
+    void portalRouteRejectsOversizedRawFrame();
+    void portalRouteRejectsMalformedRawDimensions();
     void portalRouteMapsHelperCancellation();
     void portalRouteMapsHelperFailure();
     void portalRouteRejectsMismatchedStream();
@@ -66,11 +78,26 @@ case "$FAKE_HELPER_MODE" in
   cancel) printf '%s\n' '{"error":"user dismissed","cancelled":true}'; exit 0 ;;
   fail) printf '%s\n' '{"error":"portal broke","cancelled":false}'; exit 0 ;;
   mismatch) printf '%s\n' '{"ready":true,"position":[9999,9999],"size":null}' ;;
+  raw|png-fallback|truncated|oversized|bad-format|bad-dimensions)
+    printf '%s\n' '{"ready":true,"position":null,"size":null,"frame-format":"rgba8"}' ;;
   *) printf '%s\n' '{"ready":true,"position":null,"size":null}' ;;
 esac
 while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$FAKE_HELPER_COMMANDS_PATH"
   if [ "$line" = "capture" ]; then
     printf '{"path":"%s","width":8,"height":6}\n' "$FAKE_FRAME_PATH"
+  fi
+  if [ "$line" = "capture-rgba" ]; then
+    case "$FAKE_HELPER_MODE" in
+      png-fallback)
+        printf '{"path":"%s"}\n' "$FAKE_FRAME_PATH" ;;
+      bad-format)
+        printf '{"path":"%s","width":%s,"height":%s,"format":"bgra8"}\n' "$FAKE_FRAME_PATH" "$FAKE_FRAME_WIDTH" "$FAKE_FRAME_HEIGHT" ;;
+      bad-dimensions)
+        printf '{"path":"%s","width":0,"height":%s,"format":"rgba8"}\n' "$FAKE_FRAME_PATH" "$FAKE_FRAME_HEIGHT" ;;
+      *)
+        printf '{"path":"%s","width":%s,"height":%s,"format":"rgba8"}\n' "$FAKE_FRAME_PATH" "$FAKE_FRAME_WIDTH" "$FAKE_FRAME_HEIGHT" ;;
+    esac
   fi
 done
 exit 0
@@ -82,6 +109,7 @@ struct FakePortalHelper
     QString helperPath;
     QString framePath;
     QString argsPath;
+    QString commandsPath;
 
     bool install()
     {
@@ -91,6 +119,7 @@ struct FakePortalHelper
         helperPath = dir.filePath(QStringLiteral("apexshot-fake-helper"));
         framePath = dir.filePath(QStringLiteral("frame.png"));
         argsPath = dir.filePath(QStringLiteral("helper-args.txt"));
+        commandsPath = dir.filePath(QStringLiteral("helper-commands.txt"));
         QFile script(helperPath);
         if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             return false;
@@ -104,6 +133,7 @@ struct FakePortalHelper
         qputenv("APEXSHOT_PORTAL_HELPER", helperPath.toUtf8());
         qputenv("FAKE_FRAME_PATH", framePath.toUtf8());
         qputenv("FAKE_HELPER_ARGS_PATH", argsPath.toUtf8());
+        qputenv("FAKE_HELPER_COMMANDS_PATH", commandsPath.toUtf8());
         qputenv("FLATPAK_ID", QByteArrayLiteral("org.apexshot.ApexShot"));
         return true;
     }
@@ -115,12 +145,34 @@ struct FakePortalHelper
         frame.save(framePath, "PNG");
     }
 
+    void writeRawFrame(const QByteArray& bytes, int width, int height)
+    {
+        QFile frame(framePath);
+        if (frame.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            frame.write(bytes);
+        }
+        qputenv("FAKE_FRAME_WIDTH", QByteArray::number(width));
+        qputenv("FAKE_FRAME_HEIGHT", QByteArray::number(height));
+    }
+
+    QByteArray commands() const
+    {
+        QFile file(commandsPath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            return QByteArray();
+        }
+        return file.readAll();
+    }
+
     ~FakePortalHelper()
     {
         qunsetenv("APEXSHOT_PORTAL_HELPER");
         qunsetenv("FAKE_FRAME_PATH");
         qunsetenv("FAKE_HELPER_ARGS_PATH");
+        qunsetenv("FAKE_HELPER_COMMANDS_PATH");
         qunsetenv("FAKE_HELPER_MODE");
+        qunsetenv("FAKE_FRAME_WIDTH");
+        qunsetenv("FAKE_FRAME_HEIGHT");
         qunsetenv("FLATPAK_ID");
     }
 };
@@ -151,6 +203,15 @@ QImage highFrequencyFixture(int width, int height)
     return image;
 }
 
+QByteArray rgbaBytes(std::initializer_list<int> values)
+{
+    QByteArray bytes;
+    for (const int value : values) {
+        bytes.append(static_cast<char>(value));
+    }
+    return bytes;
+}
+
 }
 
 void ScreenCaptureTests::parsesReadyWithStreamMetadata()
@@ -171,6 +232,16 @@ void ScreenCaptureTests::parsesReadyWithMissingMetadata()
     QCOMPARE(static_cast<int>(message.kind), static_cast<int>(HelperMessage::Kind::Ready));
     QVERIFY(!message.hasPosition);
     QVERIFY(!message.hasSize);
+    QVERIFY(!message.supportsRgba8);
+}
+
+void ScreenCaptureTests::parsesReadyWithRgbaTransport()
+{
+    const HelperMessage message = ScreenCapture::parseHelperMessage(
+      QByteArrayLiteral("{\"ready\":true,\"position\":null,\"size\":null,"
+                        "\"frame-format\":\"rgba8\"}"));
+    QCOMPARE(static_cast<int>(message.kind), static_cast<int>(HelperMessage::Kind::Ready));
+    QVERIFY(message.supportsRgba8);
 }
 
 void ScreenCaptureTests::parsesCancelledAndFailedErrors()
@@ -193,6 +264,30 @@ void ScreenCaptureTests::parsesFrameReply()
       QByteArrayLiteral("{\"path\":\"/tmp/frame.png\",\"width\":3840,\"height\":2160}\n"));
     QCOMPARE(static_cast<int>(message.kind), static_cast<int>(HelperMessage::Kind::Frame));
     QCOMPARE(message.path, QStringLiteral("/tmp/frame.png"));
+    QVERIFY(!message.hasWidth);
+    QVERIFY(!message.hasHeight);
+    QVERIFY(!message.hasFormat);
+}
+
+void ScreenCaptureTests::parsesRawFrameMetadataOnlyForRawResponses()
+{
+    const QByteArray line = QByteArrayLiteral(
+      "{\"path\":\"/tmp/frame.rgba\",\"width\":3840,\"height\":2160,\"format\":\"rgba8\"}");
+
+    const HelperMessage legacy = ScreenCapture::parseHelperMessage(line);
+    QCOMPARE(static_cast<int>(legacy.kind), static_cast<int>(HelperMessage::Kind::Frame));
+    QVERIFY(!legacy.hasWidth);
+    QVERIFY(!legacy.hasHeight);
+    QVERIFY(!legacy.hasFormat);
+
+    const HelperMessage raw = ScreenCapture::parseHelperMessage(line, true);
+    QCOMPARE(static_cast<int>(raw.kind), static_cast<int>(HelperMessage::Kind::Frame));
+    QVERIFY(raw.hasWidth);
+    QCOMPARE(raw.width, 3840);
+    QVERIFY(raw.hasHeight);
+    QCOMPARE(raw.height, 2160);
+    QVERIFY(raw.hasFormat);
+    QCOMPARE(raw.format, QStringLiteral("rgba8"));
 }
 
 void ScreenCaptureTests::rejectsMalformedReplies()
@@ -627,6 +722,156 @@ void ScreenCaptureTests::portalRoutePreparesAndCapturesThroughHelper()
     QImage frame;
     QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Ok);
     QCOMPARE(frame.size(), QSize(8, 6));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteRequestsLegacyCaptureWithoutCapability()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("ready"));
+    helper.writeFrame(8, 6);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Ok);
+    QCOMPARE(frame.size(), QSize(8, 6));
+    QCOMPARE(helper.commands(), QByteArrayLiteral("capture\n"));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteTransportsRawRgbaFrames()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("raw"));
+    const QByteArray pixels = rgbaBytes({
+      10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
+    });
+    helper.writeRawFrame(pixels, 2, 2);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Ok);
+    QCOMPARE(helper.commands(), QByteArrayLiteral("capture-rgba\n"));
+    QCOMPARE(frame.size(), QSize(2, 2));
+    QCOMPARE(frame.format(), QImage::Format_RGBA8888);
+    QCOMPARE(frame.bytesPerLine(), 8);
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(frame.constBits()), 16), pixels);
+    QCOMPARE(frame.pixelColor(0, 0), QColor(10, 20, 30, 40));
+    QCOMPARE(frame.pixelColor(1, 0), QColor(50, 60, 70, 80));
+    QCOMPARE(frame.pixelColor(0, 1), QColor(90, 100, 110, 120));
+    QCOMPARE(frame.pixelColor(1, 1), QColor(130, 140, 150, 160));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteTransportsRawRgbaForScreenCapture()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("raw"));
+    const QByteArray pixels = rgbaBytes({1, 2, 3, 4});
+    helper.writeRawFrame(pixels, 1, 1);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepare(QGuiApplication::primaryScreen(), true, error),
+             ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Ok);
+    QCOMPARE(helper.commands(), QByteArrayLiteral("capture-rgba\n"));
+    QCOMPARE(frame.size(), QSize(1, 1));
+    QCOMPARE(frame.pixelColor(0, 0), QColor(1, 2, 3, 4));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteUsesPngFallbackForRawRequest()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("png-fallback"));
+    helper.writeFrame(8, 6);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Ok);
+    QCOMPARE(helper.commands(), QByteArrayLiteral("capture-rgba\n"));
+    QCOMPARE(frame.size(), QSize(8, 6));
+    QCOMPARE(frame.pixelColor(2, 2), QColor(Qt::green));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteRejectsUnsupportedRawFormat()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("bad-format"));
+    helper.writeRawFrame(rgbaBytes({0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255}),
+                         2, 2);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Failed);
+    QVERIFY(error.contains(QStringLiteral("unsupported")));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteRejectsTruncatedRawFrame()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("truncated"));
+    helper.writeRawFrame(rgbaBytes({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}), 2, 2);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Failed);
+    QVERIFY(error.contains(QStringLiteral("raw frame")));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteRejectsOversizedRawFrame()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("oversized"));
+    helper.writeRawFrame(rgbaBytes({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+                                    18, 19, 20}),
+                         2, 2);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Failed);
+    QVERIFY(error.contains(QStringLiteral("raw frame")));
+    QVERIFY(!QFile::exists(helper.framePath));
+}
+
+void ScreenCaptureTests::portalRouteRejectsMalformedRawDimensions()
+{
+    FakePortalHelper helper;
+    QVERIFY(helper.install());
+    qputenv("FAKE_HELPER_MODE", QByteArrayLiteral("bad-dimensions"));
+    helper.writeRawFrame(rgbaBytes({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
+                         2, 2);
+
+    ScreenCapture::CaptureSession session;
+    QString error;
+    QCOMPARE(session.prepareWindow(true, error), ScreenCapture::CaptureStatus::Ok);
+    QImage frame;
+    QCOMPARE(session.captureFresh(frame, error), ScreenCapture::CaptureStatus::Failed);
+    QVERIFY(error.contains(QStringLiteral("dimensions")));
     QVERIFY(!QFile::exists(helper.framePath));
 }
 
