@@ -234,13 +234,53 @@ fn post(payload: &LaunchPayload) {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use std::sync::{Mutex, OnceLock};
 
     const ID: &str = "2f0c1b9e-7d6a-4c3b-8a21-0e9f5d4c2b11";
+    // Environment-mutating cases run in a fresh test-binary child. The parent
+    // test process never changes its own environment, so parallel tests in
+    // other modules cannot observe a transient value.
+    const CHILD_MARKER: &str = "APEXSHOT_LAUNCH_TELEMETRY_TEST_CHILD";
+    const ISOLATED_ENV: &[&str] = &[
+        "APEXSHOT_LAUNCH_ATTEMPT_ID",
+        "APEXSHOT_LAUNCH_SCRIPT",
+        "APEXSHOT_LAUNCH_VERSION",
+        "APEXSHOT_TELEMETRY",
+        "APEXSHOT_TELEMETRY_URL",
+    ];
 
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
+    fn in_isolated_child() -> bool {
+        std::env::var_os(CHILD_MARKER).is_some()
+    }
+
+    fn run_isolated(test: &str, set: &[(&str, &str)]) -> std::process::Output {
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("test binary path"));
+        command
+            .arg("--test-threads=1")
+            .arg("--exact")
+            .arg(format!("launch_telemetry::tests::{test}"))
+            .env(CHILD_MARKER, "1");
+        for &name in ISOLATED_ENV {
+            command.env_remove(name);
+        }
+        for &(name, value) in set {
+            command.env(name, value);
+        }
+        command.output().expect("run isolated test")
+    }
+
+    fn assert_isolated(test: &str, set: &[(&str, &str)]) {
+        let output = run_isolated(test, set);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "isolated `{test}` failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains(test),
+            "isolated `{test}` did not run\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
     }
 
     fn attempt() -> LaunchAttempt {
@@ -310,7 +350,13 @@ mod tests {
 
     #[test]
     fn context_environment_is_optional_and_scoped() {
-        let _guard = env_lock().lock().unwrap();
+        if in_isolated_child() {
+            return context_environment_is_optional_and_scoped_body();
+        }
+        assert_isolated("context_environment_is_optional_and_scoped", &[]);
+    }
+
+    fn context_environment_is_optional_and_scoped_body() {
         reset_launch_state();
         assert_eq!(launch_attempt_from_env(), None);
 
@@ -331,12 +377,20 @@ mod tests {
 
     #[test]
     fn capture_stores_context_once_and_removes_it_from_the_environment() {
-        let _guard = env_lock().lock().unwrap();
+        if in_isolated_child() {
+            return capture_stores_context_once_and_removes_it_from_the_environment_body();
+        }
+        assert_isolated(
+            "capture_stores_context_once_and_removes_it_from_the_environment",
+            &[("APEXSHOT_TELEMETRY_URL", "https://example.invalid/api")],
+        );
+    }
+
+    fn capture_stores_context_once_and_removes_it_from_the_environment_body() {
         reset_launch_state();
         std::env::set_var("APEXSHOT_LAUNCH_ATTEMPT_ID", ID);
         std::env::set_var("APEXSHOT_LAUNCH_SCRIPT", "ubuntu-install");
         std::env::set_var("APEXSHOT_LAUNCH_VERSION", "v9.9.9");
-        std::env::set_var("APEXSHOT_TELEMETRY_URL", "https://example.invalid/api");
 
         capture_launch_context();
 
@@ -354,7 +408,16 @@ mod tests {
 
     #[test]
     fn captured_context_is_not_inherited_by_a_child_started_before_a_map() {
-        let _guard = env_lock().lock().unwrap();
+        if in_isolated_child() {
+            return captured_context_is_not_inherited_by_a_child_started_before_a_map_body();
+        }
+        assert_isolated(
+            "captured_context_is_not_inherited_by_a_child_started_before_a_map",
+            &[],
+        );
+    }
+
+    fn captured_context_is_not_inherited_by_a_child_started_before_a_map_body() {
         reset_launch_state();
         std::env::set_var("APEXSHOT_LAUNCH_ATTEMPT_ID", ID);
         std::env::set_var("APEXSHOT_LAUNCH_SCRIPT", "ubuntu-install");
@@ -370,7 +433,13 @@ mod tests {
 
     #[test]
     fn capture_without_context_stores_nothing() {
-        let _guard = env_lock().lock().unwrap();
+        if in_isolated_child() {
+            return capture_without_context_stores_nothing_body();
+        }
+        assert_isolated("capture_without_context_stores_nothing", &[]);
+    }
+
+    fn capture_without_context_stores_nothing_body() {
         reset_launch_state();
         capture_launch_context();
         assert_eq!(take_launch_attempt(), None);
@@ -379,7 +448,16 @@ mod tests {
 
     #[test]
     fn endpoint_uses_the_override_and_ignores_empty_or_wrong_endpoints() {
-        let _guard = env_lock().lock().unwrap();
+        if in_isolated_child() {
+            return endpoint_uses_the_override_and_ignores_empty_or_wrong_endpoints_body();
+        }
+        assert_isolated(
+            "endpoint_uses_the_override_and_ignores_empty_or_wrong_endpoints",
+            &[],
+        );
+    }
+
+    fn endpoint_uses_the_override_and_ignores_empty_or_wrong_endpoints_body() {
         std::env::set_var("APEXSHOT_TELEMETRY_URL", "https://example.invalid/launch");
         assert_eq!(endpoint(), "https://example.invalid/launch");
         std::env::set_var("APEXSHOT_TELEMETRY_URL", "  ");
