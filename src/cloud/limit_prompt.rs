@@ -145,6 +145,19 @@ pub fn allow_near_prompt(kind: CloudLimitKind, month: &str) -> bool {
 /// tier, an XBackBone destination, a failed fetch, or an account comfortably
 /// under both limits.
 pub fn usage_heads_up(config: &AppConfig) -> Option<UploadHeadsUp> {
+    usage_heads_up_with_cards(config, true)
+}
+
+/// Like [`usage_heads_up`], but only the usage lines.
+///
+/// Quick Access puts the remaining-use lines in its completion notification
+/// and must not pop the once-a-month near-limit card, so it also must not
+/// consume that card's prompt slot.
+pub fn usage_heads_up_without_cards(config: &AppConfig) -> Option<UploadHeadsUp> {
+    usage_heads_up_with_cards(config, false)
+}
+
+fn usage_heads_up_with_cards(config: &AppConfig, include_cards: bool) -> Option<UploadHeadsUp> {
     if Destination::from_config(config) != Destination::ApexShot {
         return None;
     }
@@ -166,7 +179,8 @@ pub fn usage_heads_up(config: &AppConfig) -> Option<UploadHeadsUp> {
                 &[("used", &used.to_string()), ("max", &max.to_string())],
             ));
         }
-        if percentage >= max.saturating_mul(90)
+        if include_cards
+            && percentage >= max.saturating_mul(90)
             && allow_near_prompt(CloudLimitKind::MonthlyUploads, &month)
         {
             heads_up.cards.push(CloudLimit {
@@ -191,7 +205,8 @@ pub fn usage_heads_up(config: &AppConfig) -> Option<UploadHeadsUp> {
                 &[("used", &used_text), ("max", &max_text)],
             ));
         }
-        if percentage >= max.saturating_mul(90)
+        if include_cards
+            && percentage >= max.saturating_mul(90)
             && allow_near_prompt(CloudLimitKind::Storage, &month)
         {
             heads_up.cards.push(CloudLimit {
