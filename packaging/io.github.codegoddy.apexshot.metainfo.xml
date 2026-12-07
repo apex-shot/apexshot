@@ -44,6 +44,9 @@
   <url type="donation">https://apexshot.org/pricing</url>
   <launchable type="desktop-id">io.github.codegoddy.apexshot.desktop</launchable>
   <releases>
+    <release version="0.4.1" date="2026-12-07">
+      <description><p>Quick Access cards stack on Linux, stay above other windows, and glide as they close; Quick Access uploads show progress with a Cancel button and confirm the copied share link; Wayland screenshots reach the selector without a PNG encode in between; and the video editor redacts faces and private text frame by frame for Studio.</p></description>
+    </release>
     <release version="0.4.0" date="2026-11-28">
       <description><p>Screenshots name themselves from their window and on-screen text, and History finds a screenshot by any word it showed; Cloud sign-in fills in its code for you; multi-monitor recording on Hyprland, Sway, and Niri records the display you picked; and AI names (Beta) for Studio write clearer names with a small model on your computer.</p></description>
     </release>

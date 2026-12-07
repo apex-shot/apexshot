@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "apexshot-windows-settings"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "apexshot-organizer",

@@ -1,5 +1,5 @@
 Name:           apexshot
-Version:        0.4.0
+Version:        0.4.1
 Release:        0
 Summary:        Linux screenshot, annotation, OCR, and screen recording tool
 License:        GPL-3.0-or-later
@@ -161,6 +161,12 @@ fi
 %{_datadir}/apexshot/
 
 %changelog
+* Mon Dec 07 2026 codegoddy <codegoddy@gmail.com> - 0.4.1-0
+- Quick Access cards stack on Linux, stay above other windows, and glide as they close
+- Quick Access uploads show progress with a Cancel button and confirm the copied share link
+- Wayland screenshots reach the selector without a PNG encode in between
+- Redact faces and private text in the video editor (Studio)
+- Studio licences renew their device lease before it runs out
 * Sat Nov 28 2026 codegoddy <codegoddy@gmail.com> - 0.4.0-0
 - Screenshots are named from their window and on-screen text
 - Search History by any word a screenshot showed

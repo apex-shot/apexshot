@@ -62,6 +62,68 @@ pub struct ReleaseNotes {
 /// the window leads with what every copy gains.
 pub const RELEASES: &[ReleaseNotes] = &[
     ReleaseNotes {
+        version: "0.4.1",
+        subtitle: None,
+        highlights: &[
+            Highlight {
+                title: "Quick Access cards stack up",
+                body: "Each capture's card stacks on the last, stays above your windows, and glides up as cards close.",
+                studio: false,
+                without_studio_only: false,
+                platform: Platform::Linux,
+            },
+            Highlight {
+                title: "Uploads show their progress",
+                body: "A Quick Access upload shows its progress and a Cancel button, then tells you the share link is on your clipboard.",
+                studio: false,
+                without_studio_only: false,
+                platform: Platform::Linux,
+            },
+            Highlight {
+                title: "Screenshots land faster",
+                body: "The frame reaches the selector without a PNG encode in between, so a Wayland screenshot appears sooner.",
+                studio: false,
+                without_studio_only: false,
+                platform: Platform::Linux,
+            },
+            Highlight {
+                title: "Looks switch in one frame",
+                body: "A styled look's wallpaper is ready before the switch, so the whole frame cross-fades instead of the wallpaper arriving late.",
+                studio: false,
+                without_studio_only: false,
+                platform: Platform::Windows,
+            },
+            Highlight {
+                title: "Copy text in its layout",
+                body: "Copied text keeps its layout: tables become columns, code keeps its indentation, and paragraphs stay whole.",
+                studio: false,
+                without_studio_only: false,
+                platform: Platform::Windows,
+            },
+            Highlight {
+                title: "Edit before the name settles",
+                body: "Opening the editor right after a capture waits for its final name, so the file you edit is the file you keep.",
+                studio: false,
+                without_studio_only: false,
+                platform: Platform::Windows,
+            },
+            Highlight {
+                title: "Redact faces and private text",
+                body: "The video editor finds faces and private text frame by frame and covers them as Pixelate, Blur, or Solid.",
+                studio: true,
+                without_studio_only: false,
+                platform: Platform::All,
+            },
+            Highlight {
+                title: "Activations renew themselves",
+                body: "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key.",
+                studio: true,
+                without_studio_only: false,
+                platform: Platform::All,
+            },
+        ],
+    },
+    ReleaseNotes {
         version: "0.4.0",
         subtitle: None,
         highlights: &[
@@ -344,13 +406,13 @@ mod tests {
 
     #[test]
     fn the_newest_qualifying_entry_is_the_one_returned() {
-        let notes = notes_to_show("0.4.0", Some("0.1.0")).expect("the release qualifies");
+        let notes = notes_to_show("0.4.1", Some("0.1.0")).expect("the release qualifies");
         assert_eq!(notes.version, RELEASES[0].version);
     }
 
     #[test]
     fn the_current_release_leads_with_free_improvements_and_has_no_subtitle() {
-        let notes = notes_for("0.4.0").expect("the current release");
+        let notes = notes_for("0.4.1").expect("the current release");
         assert_eq!(notes.subtitle, None);
         // Free improvements come before anything Studio-related.
         let first_studio = notes
@@ -369,7 +431,8 @@ mod tests {
         assert_eq!(notes_for("0.3.2").map(|notes| notes.version), Some("0.3.2"));
         assert_eq!(notes_for("0.3.9").map(|notes| notes.version), Some("0.3.2"));
         assert_eq!(notes_for("0.4.0").map(|notes| notes.version), Some("0.4.0"));
-        assert_eq!(notes_for("0.5.0").map(|notes| notes.version), Some("0.4.0"));
+        assert_eq!(notes_for("0.4.1").map(|notes| notes.version), Some("0.4.1"));
+        assert_eq!(notes_for("0.5.0").map(|notes| notes.version), Some("0.4.1"));
         assert_eq!(notes_for("0.3.1"), None);
     }
 
@@ -524,28 +587,28 @@ mod tests {
         assert_eq!(
             titles(false, Platform::Linux),
             [
-                "Screenshots name themselves",
-                "Search what was on screen",
-                "Share links in fewer steps",
-                "Record the display you picked",
-                "AI names (Beta)",
+                "Quick Access cards stack up",
+                "Uploads show their progress",
+                "Screenshots land faster",
+                "Redact faces and private text",
+                "Activations renew themselves",
             ]
         );
         assert_eq!(
             titles(false, Platform::Windows),
             [
-                "Screenshots name themselves",
-                "Search what was on screen",
-                "Share links in fewer steps",
-                "Recording is ready from the first start",
-                "AI names (Beta)",
+                "Looks switch in one frame",
+                "Copy text in its layout",
+                "Edit before the name settles",
+                "Redact faces and private text",
+                "Activations renew themselves",
             ]
         );
-        // Owners keep AI names, their own Studio feature.
+        // Owners keep the Studio features they already pay for.
         for build in [Platform::Linux, Platform::Windows] {
             let owners = titles(true, build);
             assert_eq!(owners.len(), 5);
-            assert!(owners.contains(&"AI names (Beta)"));
+            assert!(owners.contains(&"Redact faces and private text"));
         }
     }
 }
