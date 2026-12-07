@@ -374,49 +374,75 @@ fn find_connector_in_logical_monitor(lm_text: &str) -> Option<&str> {
     Some(&lm_text[connector_start..connector_start + connector_end])
 }
 
+/// The current mode of `connector`, as (physical width, physical height,
+/// logical width, logical height).
+///
+/// The mode tuple carries the size after the mode name (`('1920x1200@60.026',
+/// 1920, 1200, 60.02, 1.25, [scales], {'is-current': <true>})`), so the tuple
+/// is scanned whole: stopping at the name's closing quote reads only the name
+/// and silently falls back to 1080p on every panel.
 fn find_monitor_mode(after_modes: &str, connector: &str) -> (i32, i32, i32, i32) {
+    const FALLBACK: (i32, i32, i32, i32) = (1920, 1080, 1920, 1080);
     let mut pos = 0;
-    while pos < after_modes.len() {
-        let remaining = &after_modes[pos..];
-        if !remaining.starts_with("(('") {
-            pos += 1;
+    while let Some(offset) = after_modes[pos..].find("(('") {
+        let name_start = pos + offset + 3;
+        let Some(name_len) = after_modes[name_start..].find('\'') else {
+            break;
+        };
+        let name = &after_modes[name_start..name_start + name_len];
+        pos = name_start + name_len;
+        if name != connector {
             continue;
         }
-        let conn_start = pos + 3;
-        if let Some(conn_end) = after_modes[conn_start..].find('\'') {
-            let found_connector = &after_modes[conn_start..conn_start + conn_end];
-            if found_connector == connector {
-                let after_conn = &after_modes[conn_start + conn_end..];
-                if let Some(is_current) = after_conn.find("is-current") {
-                    let after_current = &after_conn[is_current..];
-                    if after_current.contains("true") {
-                        let mode_start = match after_conn.find("('") {
-                            Some(s) => s,
-                            None => return (1920, 1080, 1920, 1080),
-                        };
-                        let mode_section = &after_conn[mode_start..];
-                        let mode_close = match mode_section.find("')") {
-                            Some(s) => s,
-                            None => return (1920, 1080, 1920, 1080),
-                        };
-                        let mode_str = &mode_section[..mode_close + 2];
-                        let values = parse_nested_values(mode_str);
-                        let phys_w = values.get(1).and_then(|v| v.parse().ok()).unwrap_or(1920);
-                        let phys_h = values.get(2).and_then(|v| v.parse().ok()).unwrap_or(1080);
-                        let scale = values
-                            .get(4)
-                            .and_then(|v| v.parse::<f64>().ok())
-                            .unwrap_or(1.0);
-                        let log_w = (phys_w as f64 / scale).round() as i32;
-                        let log_h = (phys_h as f64 / scale).round() as i32;
-                        return (phys_w, phys_h, log_w, log_h);
-                    }
+        let Some(rest) = after_modes.get(pos..) else {
+            break;
+        };
+        let Some(array_start) = rest.find('[') else {
+            return FALLBACK;
+        };
+        let modes = bracketed_section(&rest[array_start..]);
+        for mode in extract_top_level_array(&modes).unwrap_or_default() {
+            if !mode.contains("is-current': <true>") {
+                continue;
+            }
+            let values = parse_nested_values(&mode);
+            let physical_w = values
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(FALLBACK.0);
+            let physical_h = values
+                .get(2)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(FALLBACK.1);
+            let scale = values
+                .get(4)
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(1.0);
+            let logical_w = (f64::from(physical_w) / scale).round() as i32;
+            let logical_h = (f64::from(physical_h) / scale).round() as i32;
+            return (physical_w, physical_h, logical_w, logical_h);
+        }
+        return FALLBACK;
+    }
+    FALLBACK
+}
+
+/// `text` up to and including the bracket that closes its first `[`.
+fn bracketed_section(text: &str) -> String {
+    let mut depth = 0i32;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return text[..=index].to_string();
                 }
             }
+            _ => {}
         }
-        pos += 1;
     }
-    (1920, 1080, 1920, 1080)
+    text.to_string()
 }
 
 pub fn logical_to_physical_crop(
@@ -837,5 +863,27 @@ mod tests {
     fn countdown_handle_reports_when_the_shell_did_not_show_it() {
         assert!(!CountdownHandle { shown: false }.is_shown());
         assert!(CountdownHandle { shown: true }.is_shown());
+    }
+
+    /// Mutter reports a mode as `('name', width, height, refresh, scale,
+    /// [allowed scales], {'is-current': <true>})`. The size lives after the
+    /// name, and the current mode need not be listed first.
+    #[test]
+    fn mutter_state_reports_the_current_mode_not_its_name_or_1080p() {
+        let response = "(uint32 1, [(('eDP-1', 'AUO', '0xf99b', '0x00000000'), \
+            [('1920x1080@59.934', 1920, 1080, 59.933879852294922, 1.0, [1.0, 1.25], {}), \
+            ('1920x1200@60.026', 1920, 1200, 60.025901794433594, 1.25, \
+            [1.0, 1.25, 1.5, 2.0], {'is-current': <true>, 'is-preferred': <true>})])], \
+            [(0, 0, 1.25, 0, true, [('eDP-1', 'AUO', '0xf99b', '0x00000000')])], \
+            @a(ss) {}, @a{sv} {})";
+        let monitors = parse_mutter_monitor_configs(response).expect("state parses");
+        assert_eq!(monitors.len(), 1);
+        let monitor = monitors[0];
+        assert_eq!(
+            (monitor.physical_width, monitor.physical_height),
+            (1920, 1200)
+        );
+        assert_eq!((monitor.logical_width, monitor.logical_height), (1536, 960));
+        assert_eq!(monitor.scale, 1.25);
     }
 }

@@ -105,6 +105,43 @@ pub(in crate::recording) fn fit_within_max_resolution(
     (out_w.max(2), out_h.max(2))
 }
 
+/// Largest framebuffer among the attached monitors, in device pixels.
+///
+/// A window stream arrives at the *client's* buffer scale, which is free to
+/// differ from the monitor showing the window: a scale-2 client on a
+/// 1.25-scaled 1920×1200 panel streams 2744×1458. No monitor can display
+/// those pixels, and copying and encoding them costs four times the work at
+/// 60fps, so a window recording is capped to this budget.
+pub(in crate::recording) fn monitor_pixel_budget() -> Option<(u32, u32)> {
+    crate::gnome_shell::query_mutter_monitor_configs()
+        .ok()?
+        .into_iter()
+        .filter(|monitor| monitor.physical_width >= 2 && monitor.physical_height >= 2)
+        .max_by_key(|monitor| {
+            u64::from(monitor.physical_width as u32) * u64::from(monitor.physical_height as u32)
+        })
+        .map(|monitor| {
+            (
+                monitor.physical_width as u32,
+                monitor.physical_height as u32,
+            )
+        })
+}
+
+/// Resolution cap for a window recording: the Settings → Resolution box and
+/// the panel's pixel budget, whichever is smaller. `None` means no cap.
+pub(in crate::recording) fn window_max_resolution(
+    configured: Option<(u32, u32)>,
+    budget: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    match (configured, budget) {
+        (Some((width, height)), Some((panel_width, panel_height))) => {
+            Some((width.min(panel_width), height.min(panel_height)))
+        }
+        (configured, budget) => configured.or(budget),
+    }
+}
+
 pub(in crate::recording) fn wayland_video_filter(max_resolution: Option<(u32, u32)>) -> String {
     // Lanczos keeps downscaled text sharper than the default scaler. swscale
     // defaults RGB->YUV to the BT.601 matrix; force BT.709 so the encoded
@@ -453,33 +490,52 @@ pub(super) fn normalize_window_frame(
     let source_len = (crop.width as usize)
         .checked_mul(crop.height as usize)?
         .checked_mul(4)?;
-    let mut source_pixels = Vec::new();
+    // Sized up front and written through exact-size chunk iterators: this runs
+    // for every pixel of every frame (4.4M of them for a window stream), and a
+    // growable push per pixel costs more than the rest of the capture path at
+    // 60fps.
+    let mut source_pixels: Vec<u8> = Vec::new();
     source_pixels.try_reserve_exact(source_len).ok()?;
+    source_pixels.resize(source_len, 0);
     let source_x = (crop.x as usize).checked_mul(4)?;
+    let row_bytes = (crop.width as usize).checked_mul(4)?;
+    let mut written = 0usize;
     for y in crop.y as usize..(crop.y as usize).checked_add(crop.height as usize)? {
         let row_start = y
             .checked_mul(frame.stride as usize)?
             .checked_add(source_x)?;
-        for pixel in frame
+        let row = frame
             .pixels
-            .get(row_start..row_start.checked_add(crop.width as usize * 4)?)?
-            .chunks_exact(4)
-        {
-            match frame.video_format {
-                pipewire::spa::param::video::VideoFormat::BGRA => {
-                    source_pixels.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+            .get(row_start..row_start.checked_add(row_bytes)?)?;
+        let target = source_pixels.get_mut(written..written.checked_add(row_bytes)?)?;
+        written = written.checked_add(row_bytes)?;
+        match frame.video_format {
+            pipewire::spa::param::video::VideoFormat::BGRA => {
+                for (source, pixel) in row.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
+                    pixel[0] = source[2];
+                    pixel[1] = source[1];
+                    pixel[2] = source[0];
+                    pixel[3] = source[3];
                 }
-                pipewire::spa::param::video::VideoFormat::BGRx => {
-                    source_pixels.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-                }
-                pipewire::spa::param::video::VideoFormat::RGBA => {
-                    source_pixels.extend_from_slice(pixel);
-                }
-                pipewire::spa::param::video::VideoFormat::RGBx => {
-                    source_pixels.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-                }
-                _ => return None,
             }
+            pipewire::spa::param::video::VideoFormat::BGRx => {
+                for (source, pixel) in row.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
+                    pixel[0] = source[2];
+                    pixel[1] = source[1];
+                    pixel[2] = source[0];
+                    pixel[3] = 255;
+                }
+            }
+            pipewire::spa::param::video::VideoFormat::RGBA => target.copy_from_slice(row),
+            pipewire::spa::param::video::VideoFormat::RGBx => {
+                for (source, pixel) in row.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
+                    pixel[0] = source[0];
+                    pixel[1] = source[1];
+                    pixel[2] = source[2];
+                    pixel[3] = 255;
+                }
+            }
+            _ => return None,
         }
     }
 
@@ -694,6 +750,71 @@ mod tests {
 
         assert_eq!((first_frame.width, first_frame.height), (5, 3));
         assert_eq!((first_crop.width, first_crop.height), (5, 3));
+    }
+
+    /// A window stream carries the client's buffer scale, which can be larger
+    /// than the panel (a scale-2 client on a 1.25-scaled 1920×1200 panel
+    /// streams 2744×1458). The recording is capped to the panel, and to the
+    /// Resolution setting when that is smaller.
+    #[test]
+    fn window_recordings_are_capped_to_the_smaller_of_settings_and_panel() {
+        assert_eq!(
+            window_max_resolution(None, Some((1920, 1200))),
+            Some((1920, 1200))
+        );
+        assert_eq!(
+            window_max_resolution(Some((3840, 2160)), Some((1920, 1200))),
+            Some((1920, 1200))
+        );
+        assert_eq!(
+            window_max_resolution(Some((1280, 720)), Some((1920, 1200))),
+            Some((1280, 720))
+        );
+        assert_eq!(
+            window_max_resolution(Some((1280, 720)), None),
+            Some((1280, 720))
+        );
+        assert_eq!(window_max_resolution(None, None), None);
+    }
+
+    /// The stream's native pixel order is BGRA on GNOME; the pipe is RGBA, so
+    /// the crop conversion has to swap and keep alpha (or make it opaque).
+    #[test]
+    fn window_frames_convert_native_pixel_order_to_rgba() {
+        for (format, source, expected) in [
+            (
+                pipewire::spa::param::video::VideoFormat::BGRA,
+                [10u8, 20, 30, 200],
+                [30u8, 20, 10, 200],
+            ),
+            (
+                pipewire::spa::param::video::VideoFormat::BGRx,
+                [10, 20, 30, 7],
+                [30, 20, 10, 255],
+            ),
+            (
+                pipewire::spa::param::video::VideoFormat::RGBA,
+                [10, 20, 30, 90],
+                [10, 20, 30, 90],
+            ),
+            (
+                pipewire::spa::param::video::VideoFormat::RGBx,
+                [10, 20, 30, 7],
+                [10, 20, 30, 255],
+            ),
+        ] {
+            let frame = frame(3, 2, format, FrameCropMetadata::Missing, source);
+            let crop = window_frame_crop(&frame).unwrap();
+            let pixels =
+                normalize_window_frame(&frame, crop, crop.width as u32, crop.height as u32)
+                    .unwrap();
+            assert_eq!(pixels.len(), crop.width as usize * crop.height as usize * 4);
+            assert!(
+                pixels.chunks_exact(4).all(|pixel| pixel == expected),
+                "{format:?} became {:?}",
+                &pixels[..4]
+            );
+        }
     }
 
     #[test]

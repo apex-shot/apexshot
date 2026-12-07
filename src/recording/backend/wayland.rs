@@ -240,6 +240,14 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         }
     };
     let fps = config.fps.max(1);
+    // A window arrives at its client's buffer scale, and nothing on screen can
+    // show more pixels than the panel: cap window recordings to the panel's
+    // framebuffer so the file matches what the user saw.
+    let max_resolution = if window_target {
+        super::window_max_resolution(config.max_resolution, super::monitor_pixel_budget())
+    } else {
+        config.max_resolution
+    };
     // Native SPA bytes — no channel swap (see PipeWireCapture::pix_fmt).
     let pix_fmt = if window_target {
         "rgba"
@@ -325,9 +333,9 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
 
     if use_nvenc {
         // NVENC recording settings: RC=CQP, profile high.
-        let filter = wayland_video_filter(config.max_resolution);
+        let filter = wayland_video_filter(max_resolution);
         let (fit_w, fit_h) =
-            super::fit_within_max_resolution(input_width, input_height, config.max_resolution);
+            super::fit_within_max_resolution(input_width, input_height, max_resolution);
         let cqp = config
             .crf
             .saturating_sub(super::crf_resolution_reduction(fit_w, fit_h));
@@ -378,7 +386,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         video_desc = format!("h264_nvenc CQP{cqp} preset=p5 tune=hq multipass=qres AQ");
     } else if use_vaapi {
         let (vaapi_width, vaapi_height) =
-            fit_within_max_resolution(input_width, input_height, config.max_resolution);
+            fit_within_max_resolution(input_width, input_height, max_resolution);
         // Tier-derived QP like the other encoders (was a fixed 20/24).
         let qp = config
             .crf
@@ -410,7 +418,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         // YUV420P for broad MP4/player compatibility. Tagging H.264 as full
         // range can make some Linux players display lifted blacks / a washed
         // layer, so use normal video range while preserving correct RGB input.
-        let filter = wayland_video_filter(config.max_resolution);
+        let filter = wayland_video_filter(max_resolution);
         ffmpeg_cmd
             .arg("-vf")
             .arg(super::timestamped_video::cfr_filter(fps, &filter))
@@ -432,7 +440,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             // Resolution-compensated CRF: the tier base minus the output-size
             // reduction, so capped resolutions stay sharp.
             let (fit_w, fit_h) =
-                super::fit_within_max_resolution(input_width, input_height, config.max_resolution);
+                super::fit_within_max_resolution(input_width, input_height, max_resolution);
             let crf = config
                 .crf
                 .saturating_sub(super::crf_resolution_reduction(fit_w, fit_h));
@@ -526,8 +534,12 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             .arg("1");
     }
 
+    let cap = match max_resolution {
+        Some((width, height)) => format!("{width}x{height}"),
+        None => String::from("none"),
+    };
     eprintln!(
-        "[recording] video: {video_desc} | pipe {input_width}x{input_height} {pix_fmt} @ {fps}fps -> {}",
+        "[recording] video: {video_desc} | pipe {input_width}x{input_height} {pix_fmt} @ {fps}fps | cap {cap} -> {}",
         final_path.display()
     );
 
