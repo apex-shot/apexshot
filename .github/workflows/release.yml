@@ -464,7 +464,12 @@ jobs:
       - name: Install build dependencies
         run: |
           zypper --non-interactive refresh
-          zypper --non-interactive install --no-recommends \
+          # The tumbleweed image and the repository drift apart: the image can
+          # ship libselinux1 newer than the libselinux-devel in the repo, which
+          # makes the gtk4/gstreamer devel stack resolve onto a build-only
+          # glib2-stage1 package that nothing provides. Without --allow-downgrade
+          # zypper stops at a solution prompt, and a non-interactive run exits 4.
+          zypper --non-interactive install --no-recommends --allow-downgrade \
             cargo \
             rust \
             git \
@@ -509,7 +514,7 @@ jobs:
       - name: Smoke test the installed openSUSE package
         run: |
           rpm=$(find target/opensuse-rpmbuild/RPMS -name 'apexshot-[0-9]*.rpm' ! -name '*debug*' | head -1)
-          zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm "$rpm" xvfb-run dbus-1 ffmpeg
+          zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm --allow-downgrade "$rpm" xvfb-run dbus-1 ffmpeg
           bash scripts/smoke-linux-package.sh
 
       - name: Upload openSUSE RPM build artifacts
