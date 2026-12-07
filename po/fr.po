@@ -3167,9 +3167,6 @@ msgstr "Export terminé, mais la session de modification n’a pas pu être enre
 msgid "Motion will play a snapshot of your annotations. Returning to Static restores the live tools. The original image stays unchanged unless you enable overwrite in Settings → Annotate."
 msgstr "Motion affichera un instantané de vos annotations. Le retour à Static restaure les outils actifs. L’image d’origine reste inchangée sauf si vous activez le remplacement dans Paramètres → Annoter."
 
-msgid "14-day refund on your first purchase."
-msgstr "Remboursement sous 14 jours pour votre premier achat."
-
 msgid "Activate"
 msgstr "Activer"
 
@@ -3193,9 +3190,6 @@ msgstr "12 $ en une fois"
 
 msgid "12 months of updates"
 msgstr "12 mois de mises à jour"
-
-msgid "14-day refund"
-msgstr "Remboursement sous 14 jours"
 
 msgid "Versions you get keep working forever."
 msgstr "Les versions que vous obtenez continuent de fonctionner pour toujours."

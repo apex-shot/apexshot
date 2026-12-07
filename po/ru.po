@@ -3153,9 +3153,6 @@ msgstr "Экспорт завершён, но не удалось сохрани
 msgid "Motion will play a snapshot of your annotations. Returning to Static restores the live tools. The original image stays unchanged unless you enable overwrite in Settings → Annotate."
 msgstr "В режиме Motion будет показан снимок аннотаций. При возврате в Static восстановятся обычные инструменты. Исходное изображение останется без изменений, если не включить перезапись в настройках → Аннотации."
 
-msgid "14-day refund on your first purchase."
-msgstr "Возврат в течение 14 дней для вашей первой покупки."
-
 msgid "Activate"
 msgstr "Активировать"
 
@@ -3179,9 +3176,6 @@ msgstr "12 $ единоразово"
 
 msgid "12 months of updates"
 msgstr "12 месяцев обновлений"
-
-msgid "14-day refund"
-msgstr "Возврат в течение 14 дней"
 
 msgid "Versions you get keep working forever."
 msgstr "Полученные вами версии продолжают работать навсегда."

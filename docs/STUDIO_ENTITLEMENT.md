@@ -232,21 +232,20 @@ upgrade card appears with the title "You've used your 3 free Studio exports".
 Successful trial outputs also say how many remain (or that it was the last
 one) in the editor's normal completion feedback.
 
-## Refunds and offline limits
+## Purchases and offline limits
 
-The published policy is a 14-day refund window on the first Studio purchase,
-stated on the website's refund page and in the checkout terms. Schema 2 and 3
-tokens are bound to the claimed device. There is no online revocation list, so
-a refund or a removed device cannot be revoked instantly while that machine is
-offline. A schema 3 token stops authorizing final Studio output at its signed
-lease expiry, and renewal then fails for a licence the service no longer
-recognizes.
+Studio purchases are final; there is no refund window, and no copy may offer
+one. Schema 2 and 3 tokens are bound to the claimed device, and there is no
+online revocation list, so a purchase that was refunded could not be disabled
+on a machine that is offline. A schema 3 token stops authorizing final Studio
+output at its signed lease expiry, and renewal then fails for a licence the
+service no longer recognizes.
 
 A 30-day lease does not mean instant offline revocation. It means that after the
 signed expiry, paid Studio output needs a successful renewal. Free capture,
-editing, project access, previews, and clean exports continue. Do not promise
-immediate refund revocation or use a Cloud cancellation to revoke a desktop
-entitlement.
+editing, project access, previews, and clean exports continue. Never promise
+immediate revocation of a stored token, and never use a Cloud cancellation to
+revoke a desktop entitlement.
 
 ### Rollout and legacy limitations
 
@@ -257,8 +256,8 @@ entitlement.
   connects and migrates to schema 3. Schema 1 tokens issued before the
   device-binding cutoff keep their original unbounded offline behaviour. These
   compatibility paths cannot be revoked offline.
-- An offline device that is refunded or removed can use a schema 3 token until
-  its lease ends. It cannot renew that token afterwards, and a schema 2 token
+- An offline device whose licence is removed can use a schema 3 token until its
+  lease ends. It cannot renew that token afterwards, and a schema 2 token
   cannot migrate once the service refuses it.
 - The lease check uses the system clock. A badly wrong clock cannot be fixed by
   the desktop; the renewal state ignores malformed or future timestamps so a

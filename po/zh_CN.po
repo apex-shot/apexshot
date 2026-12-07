@@ -3105,9 +3105,6 @@ msgstr "导出已完成，但无法保存编辑会话：{error}"
 msgid "Motion will play a snapshot of your annotations. Returning to Static restores the live tools. The original image stays unchanged unless you enable overwrite in Settings → Annotate."
 msgstr "Motion 会播放注释快照。返回 Static 后会恢复实时编辑工具。除非在“设置 → 注释”中启用覆盖，否则原始图像不会更改。"
 
-msgid "14-day refund on your first purchase."
-msgstr "首次购买享 14 天退款。"
-
 msgid "Activate"
 msgstr "激活"
 
@@ -3131,9 +3128,6 @@ msgstr "一次性 $12"
 
 msgid "12 months of updates"
 msgstr "12 个月更新"
-
-msgid "14-day refund"
-msgstr "14 天退款"
 
 msgid "Versions you get keep working forever."
 msgstr "你获得的版本将永远可用。"

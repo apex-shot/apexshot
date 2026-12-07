@@ -56,11 +56,11 @@ appropriate transition entitlement rather than silently changing that promise.
 This repository change does not inspect or revise the separate website or
 payment service.
 
-The refund window is 14 days on the first Studio purchase, published on the
-website's refund page and in the checkout terms. An offline entitlement has no live
-revocation channel: a refund cannot immediately disable a token already stored
-on a disconnected device, and a covered build remains usable. Do not promise
-instant revocation.
+A Studio purchase is final: there is no refund window, and no copy in the app,
+the store page, or the checkout terms may offer one. An offline entitlement has
+no live revocation channel, so a purchase that was refunded could not be
+disabled on a disconnected device and a covered build would stay usable. Do not
+promise instant revocation.
 
 ## Release readiness
 

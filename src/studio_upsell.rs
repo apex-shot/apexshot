@@ -949,14 +949,6 @@ fn offer_meta(capabilities: StudioCapabilities, dark: bool) -> GtkBox {
         Some(t("Versions you get keep working forever.")),
         false,
     ));
-    if used.is_empty() {
-        items.push((
-            t("14-day refund"),
-            custom::CHECK_SYMBOLIC,
-            Some(t("14-day refund on your first purchase.")),
-            false,
-        ));
-    }
 
     for (index, (text, icon_name, tooltip, accent)) in items.into_iter().enumerate() {
         if index > 0 {

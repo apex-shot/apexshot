@@ -20,7 +20,7 @@ distribution and version, desktop and compositor with the session type
 log excerpt. A green CI run is not evidence about a user's desktop, so treat
 their report as the primary artifact.
 
-Purchase and refund questions belong to the payment provider, not this
+Purchase questions belong to the payment provider, not this
 repository. The desktop app can validate a signed entitlement and nothing else:
 it cannot look up an order, reissue a token, or revoke one. Never ask a
 reporter to paste an entitlement into an issue; it is a credential. Ask for the
@@ -71,8 +71,8 @@ Studio status line in Settings instead.
    self-review would make promotion impossible. The workflow's actor check and
    exact confirmation string remain required anyway.
 5. **Reconcile the public copy.** The store page, checkout terms, and the
-   release notes preface must state the same price, update window, and
-   refund window before the draft goes public.
+   release notes preface must state the same price and update window, and none
+   of them may offer a refund, before the draft goes public.
 
 ## Tagging and promotion
 
@@ -110,8 +110,8 @@ Cost rises sharply with each window. Decide which one you are in before acting.
 Two things a rollback cannot do. It cannot recall an installed package: the GPL
 grant and offline entitlement both survive, so say "fixed in the next build",
 never "we removed the affected version". And it cannot revoke an entitlement
-already stored on a disconnected device, which is why refund copy promises a
-server-side stop, not remote disabling.
+already stored on a disconnected device, which is why a Studio purchase is
+final and the copy never offers a refund.
 
 Record the run URL, the environment output above, and the asset checksums with
 the release so a later audit can tell which revision produced what.
@@ -119,5 +119,5 @@ the release so a later audit can tell which revision produced what.
 ## Out of scope
 
 Flatpak and Flathub submission are separate and human-led; the local manifest
-is not the submission. Backend deployment, product configuration, and refund
-handling live in the apexshot-cloud repository.
+is not the submission. Backend deployment and product configuration live in
+the apexshot-cloud repository.

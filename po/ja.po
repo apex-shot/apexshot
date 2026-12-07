@@ -3110,9 +3110,6 @@ msgstr "エクスポートは完了しましたが、編集セッションを保
 msgid "Motion will play a snapshot of your annotations. Returning to Static restores the live tools. The original image stays unchanged unless you enable overwrite in Settings → Annotate."
 msgstr "Motion では注釈のスナップショットが再生されます。Static に戻ると通常のツールが復元されます。設定 → 注釈で上書きを有効にしない限り、元の画像は変更されません。"
 
-msgid "14-day refund on your first purchase."
-msgstr "初回のご購入は14日間返金に対応します。"
-
 msgid "Activate"
 msgstr "有効化"
 
@@ -3136,9 +3133,6 @@ msgstr "買い切り $12"
 
 msgid "12 months of updates"
 msgstr "12か月分のアップデート"
-
-msgid "14-day refund"
-msgstr "14日間返金"
 
 msgid "Versions you get keep working forever."
 msgstr "入手したバージョンはずっと使い続けられます。"

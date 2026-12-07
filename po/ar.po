@@ -3123,9 +3123,6 @@ msgstr "اكتمل التصدير، ولكن تعذر حفظ جلسة التحر
 msgid "Motion will play a snapshot of your annotations. Returning to Static restores the live tools. The original image stays unchanged unless you enable overwrite in Settings → Annotate."
 msgstr "سيعرض Motion لقطة من التعليقات التوضيحية. يؤدي الرجوع إلى الوضع الثابت إلى استعادة الأدوات المباشرة. تظل الصورة الأصلية دون تغيير ما لم تفعّل الاستبدال في الإعدادات ← التعليق التوضيحي."
 
-msgid "14-day refund on your first purchase."
-msgstr "استرداد المبلغ خلال 14 يومًا عن أول عملية شراء."
-
 msgid "Activate"
 msgstr "تفعيل"
 
@@ -3149,9 +3146,6 @@ msgstr "12 دولارًا لمرة واحدة"
 
 msgid "12 months of updates"
 msgstr "تحديثات لمدة 12 شهرًا"
-
-msgid "14-day refund"
-msgstr "استرداد خلال 14 يومًا"
 
 msgid "Versions you get keep working forever."
 msgstr "الإصدارات التي تحصل عليها تستمر في العمل إلى الأبد."
