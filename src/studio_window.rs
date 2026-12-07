@@ -85,10 +85,18 @@ fn build_window(app: &Application) {
     window.present();
 }
 
-/// The per-build theme and text preparation the other cards use.
+/// The per-build theme, text, and icon preparation the other cards use.
+///
+/// The purchase card draws the bundled check marks, and those names only
+/// resolve once this process has registered the icon resource; without this
+/// call they fall back to the missing-image box.
 #[cfg(not(target_os = "windows"))]
 fn prepare_ui() {
     crate::capture::editor::ui_support::apply_theme_to_gtk();
+    relm4_icons::initialize_icons(
+        crate::capture::editor::window::icon_names::GRESOURCE_BYTES,
+        crate::capture::editor::window::icon_names::RESOURCE_PREFIX,
+    );
 }
 
 #[cfg(target_os = "windows")]
@@ -105,4 +113,29 @@ fn prefers_dark() -> bool {
 #[cfg(target_os = "windows")]
 fn prefers_dark() -> bool {
     crate::settings::windowing::prefers_dark_glass_theme()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The card's check marks are bundled icon names, so the window has to
+    /// register their resource before it builds anything; without it they
+    /// render as the missing-image box.
+    #[test]
+    fn the_card_icons_resolve_once_the_window_prepares() {
+        let Some(found) = crate::test_support::with_gtk(|| {
+            prepare_ui();
+            let display = gtk4::gdk::Display::default()?;
+            let theme = gtk4::IconTheme::for_display(&display);
+            Some(theme.has_icon(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC))
+        }) else {
+            return;
+        };
+        assert_eq!(
+            found,
+            Some(true),
+            "the purchase card's check marks must resolve to a real icon"
+        );
+    }
 }

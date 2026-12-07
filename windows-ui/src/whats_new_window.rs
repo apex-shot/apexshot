@@ -108,7 +108,13 @@ fn show(
                 existing.present();
                 return;
             }
-            build_window(application, notes, &highlights, studio_active, &acknowledged);
+            build_window(
+                application,
+                notes,
+                &highlights,
+                studio_active,
+                &acknowledged,
+            );
         }
     });
 
