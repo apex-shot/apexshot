@@ -257,6 +257,37 @@ pub(super) fn window_frame_crop(frame: &PipeWireFrame) -> Option<FrameCrop> {
     {
         return None;
     }
+    // A window stream carries the drop shadow in the buffer, and the portal's
+    // crop is the window rect at the buffer's corner, so the shadow margin ends
+    // up inside the recording and the window is cut on two edges. The solid body
+    // is the window itself; a crop that sits inside the body agrees with the
+    // pixels and stays, and a translucent window has no body and keeps the crop.
+    if let Some((x, y, width, height)) = crate::window_bounds::solid_body_bounds(
+        &frame.pixels,
+        frame.width,
+        frame.height,
+        frame.stride,
+        4,
+    ) {
+        let crop_x = crop.x as u32;
+        let crop_y = crop.y as u32;
+        let inside_body = crop_x >= x
+            && crop_y >= y
+            && crop_x + crop.width <= x + width
+            && crop_y + crop.height <= y + height;
+        if inside_body {
+            return Some(crop);
+        }
+        if width >= 2 && height >= 2 {
+            return Some(FrameCrop {
+                x: x as i32,
+                y: y as i32,
+                width,
+                height,
+            });
+        }
+    }
+
     visible_alpha_bounds(frame, crop)
         .filter(|bounds| bounds.width >= 2 && bounds.height >= 2)
         .or(Some(crop))
@@ -521,6 +552,49 @@ mod tests {
             color_space: ColorSpace::default(),
             captured_at_us: 0,
         }
+    }
+
+    /// A GNOME window buffer: the window body inside a soft shadow ramp, with
+    /// the portal's crop covering the body's reported size from the frame's
+    /// corner. The recording must be the window, not the corner slice.
+    #[test]
+    fn window_crop_skips_the_shadow_and_keeps_the_window_body() {
+        let (width, height, margin, body) = (22u32, 18u32, 3u32, (16u32, 12u32));
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let inside =
+                    x >= margin && x < margin + body.0 && y >= margin && y < margin + body.1;
+                let alpha = if inside { 255 } else { 20 };
+                pixels.extend_from_slice(&[30, 30, 30, alpha]);
+            }
+        }
+        let frame = PipeWireFrame {
+            pixels,
+            width,
+            height,
+            stride: width * 4,
+            video_format: pipewire::spa::param::video::VideoFormat::RGBA,
+            crop: FrameCropMetadata::Present(FrameCrop {
+                x: 0,
+                y: 0,
+                width: body.0,
+                height: body.1,
+            }),
+            cursor: None,
+            cursor_metadata: CursorMetadataState::Missing,
+            color_space: ColorSpace::default(),
+            captured_at_us: 0,
+        };
+        assert_eq!(
+            window_frame_crop(&frame),
+            Some(FrameCrop {
+                x: margin as i32,
+                y: margin as i32,
+                width: body.0,
+                height: body.1,
+            })
+        );
     }
 
     #[test]

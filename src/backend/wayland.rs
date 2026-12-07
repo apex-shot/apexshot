@@ -752,38 +752,14 @@ impl WaylandBackend {
         if data.format != PixelFormat::RGBA32 {
             return None;
         }
-        let width = data.width as usize;
-        let height = data.height as usize;
-        if width == 0 || height == 0 || data.pixels.len() < width * height * 4 {
-            return None;
-        }
-
-        const SOLID: u8 = 240;
-        let solid = |x: usize, y: usize| data.pixels[(y * width + x) * 4 + 3] >= SOLID;
-
-        let row_is_body = |y: usize| {
-            let count = (0..width).filter(|x| solid(*x, y)).count();
-            count * 2 >= width
-        };
-        let column_is_body = |x: usize| {
-            let count = (0..height).filter(|y| solid(x, *y)).count();
-            count * 2 >= height
-        };
-
-        let top = (0..height).find(|y| row_is_body(*y))?;
-        let bottom = (0..height).rev().find(|y| row_is_body(*y))?;
-        let left = (0..width).find(|x| column_is_body(*x))?;
-        let right = (0..width).rev().find(|x| column_is_body(*x))?;
-        if bottom < top || right < left {
-            return None;
-        }
-
-        Some((
-            left as i32,
-            top as i32,
-            (right - left + 1) as i32,
-            (bottom - top + 1) as i32,
-        ))
+        let (x, y, width, height) = crate::window_bounds::solid_body_bounds(
+            &data.pixels,
+            data.width,
+            data.height,
+            data.stride,
+            data.format.bytes_per_pixel as u32,
+        )?;
+        Some((x as i32, y as i32, width as i32, height as i32))
     }
 
     fn capture_monitor_via_screencast() -> DisplayResult<CaptureData> {

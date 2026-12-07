@@ -67,6 +67,7 @@ pub mod usage_telemetry;
 pub mod utils;
 pub mod whats_new;
 pub mod whats_new_window;
+pub mod window_bounds;
 
 // Re-export commonly used types
 pub use backend::{CaptureData, DisplayBackend, DisplayError, DisplayResult, PixelFormat};
