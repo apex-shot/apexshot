@@ -29,6 +29,19 @@ pub fn desktop_notification_important(summary: &str, body: &str) {
     let _ = desktop_notification_with_options(summary, body, Urgency::Critical, 0);
 }
 
+/// Post a notification over D-Bus only, with the body sent over IPC.
+///
+/// Use this for a private share link: unlike the `notify-send` path, the body
+/// never becomes a process argument that other local users can read. Returns
+/// whether the notification server accepted the call; there is deliberately no
+/// `notify-send` fallback here.
+pub fn desktop_notification_dbus(summary: &str, body: &str, urgency: Urgency) -> bool {
+    if summary.is_empty() && body.is_empty() {
+        return false;
+    }
+    notify_via_dbus(summary, body, urgency, 0).is_ok()
+}
+
 /// Replace a previous notification where the backend supports it.
 pub fn desktop_notification_replace(replaces_id: u32, summary: &str, body: &str) -> u32 {
     // Upload results use this path. Critical notifications intentionally stay

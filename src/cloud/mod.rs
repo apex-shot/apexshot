@@ -1,12 +1,14 @@
 pub mod account;
 pub mod apexshot;
 pub mod auth;
+pub mod copy_link_notice;
 pub mod destination;
 pub mod limit_prompt;
 pub mod listing;
 pub mod sign_in;
 pub mod upgrade;
 pub mod upload;
+pub mod upload_helper;
 pub(crate) mod upload_text;
 pub mod usage;
 pub mod xbackbone;

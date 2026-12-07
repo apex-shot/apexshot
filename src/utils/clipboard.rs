@@ -4,7 +4,7 @@
 //! (area, fullscreen, crosshair, OCR, preview overlay, editor).
 
 use std::cell::{Cell, RefCell};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -313,10 +313,100 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Copy text through an external helper that keeps serving after this process
+/// exits.
+///
+/// A GDK or arboard selection dies with its owner, so a window that may close
+/// before the user pastes must use this instead. The caller learns whether a
+/// helper took the copy; there is no in-process fallback that would report
+/// success and then lose the text.
+pub fn copy_text_via_persistent_helper(text: &str) -> Result<(), String> {
+    let mime_type = "text/plain;charset=utf-8";
+    // `xclip` stores exactly one target, so it has to be the one offered here:
+    // without `-t` it claims UTF8_STRING and a reader asking for the MIME type
+    // finds nothing.
+    copy_bytes_via_external(
+        mime_type,
+        text.as_bytes(),
+        &["-selection", "clipboard", "-t", mime_type, "-i"],
+    )?;
+    // `xclip` reports success once it has read stdin, not once it owns the
+    // selection. Read the text back so a copy that never landed is reported as
+    // a failure instead of a success the card cannot honour.
+    // xclip is still starting on the first check: give it a few hundred
+    // milliseconds to take the selection before calling the copy failed.
+    for _ in 0..8 {
+        if clipboard_text_matches(text) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err("The clipboard helper did not take the link".to_string())
+}
+
+/// Read `program`'s clipboard text, giving up instead of blocking forever on a
+/// clipboard owner that never answers.
+fn read_clipboard_text(program: &str, args: &[&str]) -> Option<String> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut bytes = Vec::new();
+                stdout.read_to_end(&mut bytes).ok()?;
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Whether the clipboard currently holds exactly `text`, read through the same
+/// helper the copy used.
+fn clipboard_text_matches(text: &str) -> bool {
+    let mime_type = "text/plain;charset=utf-8";
+    let has_display = std::env::var_os("DISPLAY").is_some();
+    let xclip_args = ["-selection", "clipboard", "-t", mime_type, "-o"];
+    let wl_args = ["--no-newline", "--type", mime_type];
+    let prefer_wl = prefer_wl_copy(
+        on_wayland_session(),
+        has_display,
+        crate::gnome_extension::is_gnome_session(),
+    );
+    let listed = if prefer_wl {
+        read_clipboard_text("wl-paste", &wl_args).or_else(|| {
+            has_display
+                .then(|| read_clipboard_text("xclip", &xclip_args))
+                .flatten()
+        })
+    } else {
+        read_clipboard_text("xclip", &xclip_args)
+            .or_else(|| read_clipboard_text("wl-paste", &wl_args))
+    };
+    listed.is_some_and(|listed| listed == text || listed.trim_end_matches(['\r', '\n']) == text)
+}
+
 /// Copy text through GTK's clipboard on its main thread.
 ///
-/// This is the non-command path used by Quick Access and both editors so a
-/// successful upload never launches a visible `wl-copy` helper notification.
+/// This is the non-command path the editors use so a successful upload never
+/// launches a visible `wl-copy` helper notification.
 pub fn copy_text_to_gtk_clipboard(text: &str) -> Result<(), String> {
     let display = gtk4::gdk::Display::default()
         .ok_or_else(|| "No GTK display is available for clipboard access".to_string())?;

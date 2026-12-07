@@ -9,13 +9,14 @@ use gtk4::{
     glib::{self, ControlFlow},
     prelude::*,
     Align, ApplicationWindow, Box as GtkBox, Button, CssProvider, DragSource, DrawingArea,
-    EventControllerKey, FileChooserNative, Label, Orientation, Overlay, WidgetPaintable, Window,
+    EventControllerKey, FileChooserNative, Label, Orientation, Overlay, ProgressBar,
+    WidgetPaintable, Window,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -23,15 +24,592 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Messages from the upload worker back to the GTK main loop.
-enum UploadUiEvent {
-    /// Upload finished (success or failure). Re-enable the button; dismiss only on success when configured.
-    Finished {
-        dismiss: bool,
-        share_url: Option<String>,
-        upgrade_message: Option<crate::cloud::upload::CloudLimit>,
-        heads_up: Option<crate::cloud::limit_prompt::UploadHeadsUp>,
-    },
+/// The explicit upload's lifecycle. Every terminal state returns to `Idle`
+/// after the card has shown its result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+enum PreviewUploadPhase {
+    Idle,
+    Uploading,
+    Done,
+    Failed,
+}
+
+/// The upload child the card supervises, so cancellation can kill it.
+struct PreviewUploadSupervisor {
+    generation: u64,
+    child: Rc<RefCell<Option<std::process::Child>>>,
+}
+
+/// The accepted upload a delivery failure can retry. It is present only while
+/// the card waits for a safe delivery and is cleared by settle or close.
+#[derive(Clone)]
+struct PendingDelivery {
+    url: String,
+    heads_up: Option<crate::cloud::limit_prompt::UploadHeadsUp>,
+}
+
+/// What the delivery worker managed to do. Either path is enough to keep the
+/// link recoverable; when both fail the card must stay and offer a retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeliveryOutcome {
+    copied: bool,
+    notified: bool,
+}
+
+impl DeliveryOutcome {
+    fn safe(self) -> bool {
+        self.copied || self.notified
+    }
+}
+
+/// One card's upload state, shared by its button, poll, keyboard and close
+/// paths. The generation makes a late line from a cancelled or replaced child
+/// harmless.
+#[derive(Clone)]
+struct PreviewUploadState {
+    phase: Rc<Cell<PreviewUploadPhase>>,
+    generation: Rc<Cell<u64>>,
+    supervisor: Rc<RefCell<Option<PreviewUploadSupervisor>>>,
+    /// Whether the daemon currently sees this card as busy. Clearing it is
+    /// idempotent, so every close path can call it.
+    signal_raised: Rc<Cell<bool>>,
+    /// The accepted upload while a delivery failure is retryable.
+    delivery: Rc<RefCell<Option<PendingDelivery>>>,
+    /// True while a background delivery attempt is in flight.
+    delivering: Rc<Cell<bool>>,
+}
+
+impl PreviewUploadState {
+    fn new() -> Self {
+        Self {
+            phase: Rc::new(Cell::new(PreviewUploadPhase::Idle)),
+            generation: Rc::new(Cell::new(0)),
+            supervisor: Rc::new(RefCell::new(None)),
+            signal_raised: Rc::new(Cell::new(false)),
+            delivery: Rc::new(RefCell::new(None)),
+            delivering: Rc::new(Cell::new(false)),
+        }
+    }
+
+    /// Tell the daemon whether the card is busy. The card stays marked busy
+    /// through its brief result so the stack never pulls it away mid-upload.
+    fn signal(&self, busy: bool) {
+        if self.signal_raised.get() == busy {
+            return;
+        }
+        self.signal_raised.set(busy);
+        report_card_state(crate::preview_launch::PREVIEW_UPLOADING_SIGNAL, busy);
+    }
+
+    fn is_idle(&self) -> bool {
+        self.phase.get() == PreviewUploadPhase::Idle
+    }
+
+    /// Claim the card for an upload, or `None` while one is already active.
+    fn begin(&self) -> Option<u64> {
+        if !self.is_idle() {
+            return None;
+        }
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        self.delivery.borrow_mut().take();
+        self.delivering.set(false);
+        self.phase.set(PreviewUploadPhase::Uploading);
+        Some(generation)
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.get() == generation
+    }
+
+    fn transition(&self, generation: u64, phase: PreviewUploadPhase) -> bool {
+        if !self.is_current(generation) || self.phase.get() != PreviewUploadPhase::Uploading {
+            return false;
+        }
+        self.phase.set(phase);
+        true
+    }
+
+    /// Show the result for a moment, then hand the ordinary controls back.
+    fn settle(&self, generation: u64) -> bool {
+        if !self.is_current(generation) || self.is_idle() {
+            return false;
+        }
+        self.delivery.borrow_mut().take();
+        self.delivering.set(false);
+        self.phase.set(PreviewUploadPhase::Idle);
+        true
+    }
+
+    fn supervise(&self, generation: u64, child: Rc<RefCell<Option<std::process::Child>>>) {
+        *self.supervisor.borrow_mut() = Some(PreviewUploadSupervisor { generation, child });
+    }
+
+    /// Abort the request by killing its process. Returns false when nothing was
+    /// in flight, so a closing card after success leaves the child alone.
+    fn cancel(&self) -> bool {
+        if self.phase.get() != PreviewUploadPhase::Uploading {
+            return false;
+        }
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.delivery.borrow_mut().take();
+        self.delivering.set(false);
+        self.phase.set(PreviewUploadPhase::Idle);
+        self.signal(false);
+        self.kill_child();
+        true
+    }
+
+    fn kill_child(&self) {
+        if let Some(supervisor) = self.supervisor.borrow_mut().take() {
+            if let Some(mut child) = supervisor.child.borrow_mut().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// Whether `generation` still owns the card and is in `phase`. Every queued
+/// event gets this check before it may touch the UI, the clipboard or a prompt.
+fn preview_upload_event_is_live(
+    state: &PreviewUploadState,
+    generation: u64,
+    phase: PreviewUploadPhase,
+) -> bool {
+    state.is_current(generation) && state.phase.get() == phase
+}
+
+/// Take an upload out of service when the window closes. Unlike the Cancel
+/// button this also kills a child that is past `Uploading`, and it invalidates
+/// an in-flight copy through the generation.
+fn shutdown_preview_upload(state: &PreviewUploadState) {
+    state.generation.set(state.generation.get().wrapping_add(1));
+    state.delivery.borrow_mut().take();
+    state.delivering.set(false);
+    state.phase.set(PreviewUploadPhase::Idle);
+    state.signal(false);
+    state.kill_child();
+}
+
+/// The dimmed surface the card shows over its screenshot while uploading.
+/// It follows the Windows result card: a centered status, a thin bar along the
+/// bottom beside a round X, then a check or X glyph over the result.
+#[derive(Clone)]
+struct PreviewUploadUi {
+    card: Overlay,
+    dim: Overlay,
+    uploading: GtkBox,
+    terminal: GtkBox,
+    glyph: gtk4::Image,
+    title: Label,
+    status: Label,
+    bar: ProgressBar,
+    cancel: Button,
+    retry: Button,
+    close: Button,
+    actions: GtkBox,
+    upload: Button,
+    controls: Rc<Vec<Button>>,
+}
+
+impl PreviewUploadUi {
+    /// Keep the dim above hints that were added after it was constructed.
+    fn raise(&self) {
+        if self.dim.parent().is_some() {
+            self.card.remove_overlay(&self.dim);
+        }
+        self.card.add_overlay(&self.dim);
+        self.card.set_measure_overlay(&self.dim, false);
+    }
+
+    fn show_uploading(&self) {
+        self.raise();
+        self.uploading.set_visible(true);
+        self.terminal.set_visible(false);
+        self.title.set_text(&t("Uploading…"));
+        self.glyph.set_visible(false);
+        self.bar.set_fraction(0.0);
+        self.bar.set_visible(true);
+        self.cancel.set_visible(true);
+        self.actions.set_visible(false);
+        self.dim.set_visible(true);
+        self.upload.set_sensitive(false);
+        for control in self.controls.iter() {
+            control.set_visible(false);
+        }
+    }
+
+    fn show_progress(&self, sent: u64, total: u64) {
+        self.bar.set_fraction(preview_upload_fraction(sent, total));
+    }
+
+    /// The upload was accepted. The delivery worker carries the link to the
+    /// notification; the card states only the upload result.
+    fn show_upload_complete(&self) {
+        self.raise();
+        self.uploading.set_visible(false);
+        self.terminal.set_visible(true);
+        self.glyph.set_icon_name(Some(
+            crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC,
+        ));
+        self.glyph.set_visible(true);
+        self.status.set_text(&t("Upload complete"));
+        self.status.set_visible(true);
+        self.bar.set_visible(false);
+        self.cancel.set_visible(false);
+        self.actions.set_visible(false);
+        self.dim.set_visible(true);
+    }
+
+    /// The verified copy failed, so the check becomes an X. The link and the
+    /// delivery outcome stay off the card.
+    fn show_copy_failed(&self) {
+        self.raise();
+        self.uploading.set_visible(false);
+        self.terminal.set_visible(true);
+        self.glyph.set_icon_name(Some(
+            crate::capture::editor::window::icon_names::DISMISS_REGULAR,
+        ));
+        self.glyph.set_visible(true);
+        self.status.set_text(&t("Copy failed"));
+        self.status.set_visible(true);
+        self.bar.set_visible(false);
+        self.cancel.set_visible(false);
+        self.actions.set_visible(false);
+        self.dim.set_visible(true);
+    }
+
+    /// Both the clipboard and the notification failed. Keep one generic
+    /// status and two accessible actions: retry the delivery, or close.
+    fn show_delivery_failed(&self) {
+        self.show_copy_failed();
+        self.actions.set_visible(true);
+        self.retry.set_sensitive(true);
+        self.close.set_visible(true);
+    }
+
+    /// A delivery retry is running in the background. Keep the close action so
+    /// the user is never trapped; the retry waits for the outcome.
+    fn show_delivering(&self) {
+        self.show_copy_failed();
+        self.actions.set_visible(true);
+        self.retry.set_sensitive(false);
+        self.close.set_visible(true);
+    }
+
+    fn show_failure(&self) {
+        self.raise();
+        self.uploading.set_visible(false);
+        self.terminal.set_visible(true);
+        self.glyph.set_icon_name(Some(
+            crate::capture::editor::window::icon_names::DISMISS_REGULAR,
+        ));
+        self.glyph.set_visible(true);
+        self.status.set_text(&t("Upload failed"));
+        self.status.set_visible(true);
+        self.bar.set_visible(false);
+        self.cancel.set_visible(false);
+        self.actions.set_visible(false);
+        self.dim.set_visible(true);
+    }
+
+    fn restore(&self) {
+        self.dim.set_visible(false);
+        self.uploading.set_visible(true);
+        self.terminal.set_visible(false);
+        self.bar.set_visible(false);
+        self.cancel.set_visible(false);
+        self.actions.set_visible(false);
+        self.glyph.set_visible(false);
+        self.title.set_text(&t("Uploading…"));
+        self.upload.set_sensitive(true);
+        for control in self.controls.iter() {
+            control.set_visible(true);
+        }
+    }
+}
+
+/// The share of the body already sent, clamped for the progress bar.
+fn preview_upload_fraction(sent: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    (sent as f64 / total as f64).clamp(0.0, 1.0)
+}
+
+fn cancel_preview_upload(state: &PreviewUploadState, ui: &PreviewUploadUi) {
+    if !state.cancel() {
+        return;
+    }
+    ui.restore();
+}
+
+fn fail_preview_upload(state: &PreviewUploadState, ui: &PreviewUploadUi, message: &str) {
+    let generation = state.generation.get();
+    if !state.transition(generation, PreviewUploadPhase::Failed) {
+        return;
+    }
+    state.signal(false);
+    ui.show_failure();
+    // The card only says the upload failed; the reason goes to the
+    // notification with the rest of the detail.
+    let reason = message.to_string();
+    std::thread::spawn(move || {
+        crate::utils::notify::desktop_notification_replace(0, &t("Upload failed"), &reason);
+    });
+    finish_preview_upload(
+        state,
+        ui,
+        generation,
+        PREVIEW_UPLOAD_FAILURE_MS,
+        None,
+        PreviewDismissAction::Close,
+    );
+}
+
+fn finish_preview_upload(
+    state: &PreviewUploadState,
+    ui: &PreviewUploadUi,
+    generation: u64,
+    delay_ms: u64,
+    dismiss: Option<glib::WeakRef<Window>>,
+    action: PreviewDismissAction,
+) {
+    let state = state.clone();
+    let ui = ui.clone();
+    glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+        if !state.settle(generation) {
+            return;
+        }
+        state.signal(false);
+        ui.restore();
+        if let Some(window) = dismiss.and_then(|window| window.upgrade()) {
+            dismiss_preview_window(&window, action);
+        }
+    });
+}
+
+/// Run the clipboard copy, the one D-Bus notification and any retry on a
+/// worker. The GTK thread only receives the typed outcome; it never waits on
+/// the clipboard helper or the notification transport.
+///
+/// The copy starts after `done` was accepted as current, so a cancelled or
+/// stale result cannot overwrite the clipboard. When neither delivery path
+/// succeeds the card stays with a generic status and accessible retry/close
+/// actions; it is never auto-closed over an undelivered link.
+fn start_preview_upload_delivery(
+    url: String,
+    heads_up: Option<crate::cloud::limit_prompt::UploadHeadsUp>,
+    retrying: bool,
+    state: PreviewUploadState,
+    ui: PreviewUploadUi,
+    window: glib::WeakRef<Window>,
+    action: PreviewDismissAction,
+) {
+    let generation = state.generation.get();
+    if state.phase.get() != PreviewUploadPhase::Done
+        || !state.is_current(generation)
+        || state.delivering.replace(true)
+    {
+        return;
+    }
+    *state.delivery.borrow_mut() = Some(PendingDelivery {
+        url: url.clone(),
+        heads_up: heads_up.clone(),
+    });
+    if retrying {
+        ui.show_delivering();
+    }
+    let (sender, receiver) = std::sync::mpsc::channel::<DeliveryOutcome>();
+    std::thread::spawn(move || {
+        let copied = crate::utils::clipboard::copy_text_via_persistent_helper(&url).is_ok();
+        let notified =
+            crate::cloud::copy_link_notice::notify_result(&url, heads_up.as_ref(), copied);
+        let _ = sender.send(DeliveryOutcome { copied, notified });
+    });
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        if window.upgrade().is_none() {
+            state.delivering.set(false);
+            return ControlFlow::Break;
+        }
+        let outcome = match receiver.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.delivering.set(false);
+                if preview_upload_event_is_live(&state, generation, PreviewUploadPhase::Done) {
+                    ui.show_copy_failed();
+                    ui.show_delivery_failed();
+                }
+                return ControlFlow::Break;
+            }
+        };
+        state.delivering.set(false);
+        if !preview_upload_event_is_live(&state, generation, PreviewUploadPhase::Done) {
+            return ControlFlow::Break;
+        }
+        if outcome.copied {
+            ui.show_upload_complete();
+        } else {
+            ui.show_copy_failed();
+        }
+        if !outcome.safe() {
+            // Both the clipboard and the notification failed: keep the card,
+            // the retry action and the busy signal until a delivery succeeds
+            // or the user explicitly closes. Never auto-close here.
+            ui.show_delivery_failed();
+            return ControlFlow::Break;
+        }
+        *state.delivery.borrow_mut() = None;
+        // Live Settings value, so the toggle applies without reopening the
+        // card.
+        let close_after = load_config().sanitized().quick_access_close_after_uploading;
+        let dismiss = should_close_preview_after_upload(close_after).then(|| window.clone());
+        finish_preview_upload(
+            &state,
+            &ui,
+            generation,
+            PREVIEW_UPLOAD_SUCCESS_MS,
+            dismiss,
+            action,
+        );
+        ControlFlow::Break
+    });
+}
+
+/// True when `focus` is one of the dim's visible buttons, so the card must let
+/// Return/Space reach it instead of swallowing them.
+fn upload_action_focused(ui: &PreviewUploadUi, focus: Option<&gtk4::Widget>) -> bool {
+    let Some(focus) = focus else {
+        return false;
+    };
+    [&ui.cancel, &ui.retry, &ui.close]
+        .into_iter()
+        .any(|button| button.is_visible() && button.upcast_ref::<gtk4::Widget>() == focus)
+}
+
+fn focused_upload_action(window: &Window, ui: &PreviewUploadUi) -> bool {
+    upload_action_focused(ui, gtk4::prelude::GtkWindowExt::focus(window).as_ref())
+}
+
+fn poll_preview_upload(
+    receiver: std::sync::mpsc::Receiver<(u64, crate::cloud::upload_helper::UploadEvent)>,
+    child: Rc<RefCell<Option<std::process::Child>>>,
+    state: PreviewUploadState,
+    ui: PreviewUploadUi,
+    window: glib::WeakRef<Window>,
+    action: PreviewDismissAction,
+    generation: u64,
+) {
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        if window.upgrade().is_none() {
+            return ControlFlow::Break;
+        }
+        loop {
+            match receiver.try_recv() {
+                Ok((event_generation, event)) => {
+                    // A cancelled upload's queued lines must not reach a newer
+                    // upload: both the poll's generation and the card's current
+                    // generation have to agree before any side effect.
+                    if event_generation != generation || !state.is_current(generation) {
+                        continue;
+                    }
+                    match event {
+                        crate::cloud::upload_helper::UploadEvent::Progress { sent, total } => {
+                            if preview_upload_event_is_live(
+                                &state,
+                                generation,
+                                PreviewUploadPhase::Uploading,
+                            ) {
+                                ui.show_progress(sent, total);
+                            }
+                        }
+                        crate::cloud::upload_helper::UploadEvent::Done { url, heads_up } => {
+                            if !state.transition(generation, PreviewUploadPhase::Done) {
+                                continue;
+                            }
+                            ui.show_upload_complete();
+                            start_preview_upload_delivery(
+                                url,
+                                heads_up,
+                                false,
+                                state.clone(),
+                                ui.clone(),
+                                window.clone(),
+                                action,
+                            );
+                        }
+                        crate::cloud::upload_helper::UploadEvent::Failed { error, limit } => {
+                            if !state.transition(generation, PreviewUploadPhase::Failed) {
+                                continue;
+                            }
+                            state.signal(false);
+                            ui.show_failure();
+                            match limit.as_ref() {
+                                Some(limit) => {
+                                    // A hard limit keeps its structured upgrade
+                                    // prompt; the notification states it too.
+                                    let headline = crate::cloud::upgrade::headline(limit);
+                                    std::thread::spawn(move || {
+                                        crate::utils::notify::desktop_notification_replace(
+                                            0,
+                                            &t("Not uploaded"),
+                                            &headline,
+                                        );
+                                    });
+                                    if let Some(window) = window.upgrade() {
+                                        crate::cloud::upgrade::show_prompt(&window, limit);
+                                    }
+                                }
+                                None => {
+                                    std::thread::spawn(move || {
+                                        crate::utils::notify::desktop_notification_replace(
+                                            0,
+                                            &t("Upload failed"),
+                                            &error,
+                                        );
+                                    });
+                                }
+                            }
+                            finish_preview_upload(
+                                &state,
+                                &ui,
+                                generation,
+                                PREVIEW_UPLOAD_FAILURE_MS,
+                                None,
+                                action,
+                            );
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(mut child) = child.borrow_mut().take() {
+                        let _ = child.wait();
+                    }
+                    let current = state
+                        .supervisor
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|supervisor| supervisor.generation == generation);
+                    if current {
+                        state.supervisor.borrow_mut().take();
+                    }
+                    if state.is_current(generation) {
+                        fail_preview_upload(
+                            &state,
+                            &ui,
+                            &t("ApexShot lost contact with the upload worker."),
+                        );
+                    }
+                    return ControlFlow::Break;
+                }
+            }
+        }
+        ControlFlow::Continue
+    });
 }
 
 const PREVIEW_TIMING_ENV: &str = "APEXSHOT_PREVIEW_TIMING";
@@ -258,6 +836,10 @@ const PREVIEW_EDGE_MARGIN: i32 = 24;
 const PREVIEW_BOTTOM_SAFE_OFFSET: i32 = 80;
 const PREVIEW_FRAME_INSET: i32 = 5;
 const PREVIEW_CORNER_MARGIN: i32 = 6;
+/// The upload bar starts this far from the frame's left edge.
+const PREVIEW_UPLOAD_BAR_INSET: i32 = 14;
+/// Space between the bar and the round cancel button.
+const PREVIEW_UPLOAD_BAR_GAP: i32 = 10;
 const PREVIEW_SHADOW_PAD: i32 = 10;
 /// The card's CSS corner radius, in unscaled pixels.
 const PREVIEW_CARD_RADIUS: i32 = 16;
@@ -265,6 +847,10 @@ const PREVIEW_CARD_RADIUS: i32 = 16;
 const COMPACT_CARD_LAYOUT_CHECK: Duration = Duration::from_millis(250);
 const PREVIEW_STACK_TOP_MARGIN: i32 = 24;
 const PREVIEW_SLOT_MOTION_MS: u64 = 180;
+/// How long a finished upload keeps its result on the card, matching the
+/// Windows card's own success and failure pauses.
+const PREVIEW_UPLOAD_SUCCESS_MS: u64 = 1600;
+const PREVIEW_UPLOAD_FAILURE_MS: u64 = 2200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewSide {
@@ -1221,6 +1807,165 @@ fn setup_preview_window(
     }
     let preview_hint_shown = Rc::new(Cell::new(editor_hint_shown || name_hint_shown));
 
+    // The explicit upload's dimmed surface. It follows the Windows card: the
+    // status sits in the upper half, a thin bar runs along the bottom beside a
+    // round X, and a check or X glyph tops the result. It covers only the
+    // framed capture and is measure-transparent, so placement geometry holds.
+    let upload_dim = Overlay::new();
+    upload_dim.set_widget_name("capture-preview-upload");
+    upload_dim.set_halign(Align::Fill);
+    upload_dim.set_valign(Align::Fill);
+    upload_dim.set_margin_start(PREVIEW_FRAME_INSET);
+    upload_dim.set_margin_end(PREVIEW_FRAME_INSET);
+    upload_dim.set_margin_top(PREVIEW_FRAME_INSET);
+    upload_dim.set_margin_bottom(PREVIEW_FRAME_INSET);
+    upload_dim.set_visible(false);
+
+    // Uploading: the label fills the room above the bottom row, whose 30 px
+    // cancel button leaves it about 99 px; its 0.56 text alignment puts the
+    // text centre near the Windows card's 0.41 of the frame.
+    let upload_title = Label::new(Some(&t("Uploading…")));
+    upload_title.add_css_class("preview-upload-title");
+    upload_title.set_halign(Align::Center);
+    upload_title.set_justify(gtk4::Justification::Center);
+    upload_title.set_wrap(true);
+    upload_title.set_max_width_chars(24);
+    upload_title.set_vexpand(true);
+    upload_title.set_yalign(0.56);
+
+    let upload_bar = ProgressBar::new();
+    upload_bar.add_css_class("preview-upload-progress");
+    upload_bar.set_hexpand(true);
+    upload_bar.set_valign(Align::Center);
+    upload_bar.set_size_request(0, 6);
+
+    let upload_cancel = Button::new();
+    let upload_cancel_icon =
+        gtk4::Image::from_icon_name(crate::capture::editor::window::icon_names::DISMISS_REGULAR);
+    upload_cancel_icon.set_pixel_size(14);
+    upload_cancel.set_child(Some(&upload_cancel_icon));
+    upload_cancel.add_css_class("preview-upload-x");
+    upload_cancel.set_halign(Align::End);
+    upload_cancel.set_valign(Align::Center);
+    upload_cancel.set_tooltip_text(Some(&t("Cancel")));
+    upload_cancel.update_property(&[gtk4::accessible::Property::Label(&t("Cancel"))]);
+
+    let upload_bottom = GtkBox::new(Orientation::Horizontal, PREVIEW_UPLOAD_BAR_GAP);
+    upload_bottom.set_margin_start(PREVIEW_UPLOAD_BAR_INSET);
+    upload_bottom.set_margin_end(PREVIEW_CORNER_MARGIN);
+    upload_bottom.set_margin_bottom(PREVIEW_CORNER_MARGIN);
+    upload_bottom.append(&upload_bar);
+    upload_bottom.append(&upload_cancel);
+
+    let upload_uploading = GtkBox::new(Orientation::Vertical, 0);
+    upload_uploading.set_halign(Align::Fill);
+    upload_uploading.set_valign(Align::Fill);
+    upload_uploading.append(&upload_title);
+    upload_uploading.append(&upload_bottom);
+    upload_dim.add_overlay(&upload_uploading);
+
+    // The terminal result: a glyph over one short status. The link, the usage
+    // lines and any error detail go to the notification instead.
+    let upload_glyph = gtk4::Image::from_icon_name(
+        crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC,
+    );
+    upload_glyph.add_css_class("preview-upload-glyph");
+    upload_glyph.set_pixel_size(26);
+    upload_glyph.set_visible(false);
+
+    let upload_status = Label::new(None);
+    upload_status.add_css_class("preview-upload-title");
+    upload_status.set_halign(Align::Center);
+    upload_status.set_justify(gtk4::Justification::Center);
+    upload_status.set_wrap(true);
+    upload_status.set_max_width_chars(24);
+
+    let upload_retry = Button::with_label(&t("Copy link"));
+    upload_retry.add_css_class("preview-upload-action");
+    upload_retry.set_tooltip_text(Some(&t("Copy link")));
+    let upload_close = Button::with_label(&t("Close"));
+    upload_close.add_css_class("preview-upload-action");
+    upload_close.set_tooltip_text(Some(&t("Close")));
+    let upload_actions = GtkBox::new(Orientation::Horizontal, 6);
+    upload_actions.set_halign(Align::Center);
+    upload_actions.set_visible(false);
+    upload_actions.append(&upload_retry);
+    upload_actions.append(&upload_close);
+
+    let upload_terminal = GtkBox::new(Orientation::Vertical, 6);
+    upload_terminal.set_halign(Align::Center);
+    upload_terminal.set_valign(Align::Center);
+    upload_terminal.set_margin_start(10);
+    upload_terminal.set_margin_end(10);
+    upload_terminal.set_margin_bottom(8);
+    upload_terminal.set_visible(false);
+    upload_terminal.append(&upload_glyph);
+    upload_terminal.append(&upload_status);
+    upload_terminal.append(&upload_actions);
+    upload_dim.add_overlay(&upload_terminal);
+
+    card.add_overlay(&upload_dim);
+    card.set_measure_overlay(&upload_dim, false);
+
+    let upload_ui = PreviewUploadUi {
+        card: card.clone(),
+        dim: upload_dim,
+        uploading: upload_uploading,
+        terminal: upload_terminal,
+        glyph: upload_glyph,
+        title: upload_title,
+        status: upload_status,
+        bar: upload_bar,
+        cancel: upload_cancel,
+        retry: upload_retry,
+        close: upload_close,
+        actions: upload_actions,
+        upload: upload_btn.clone(),
+        controls: Rc::new(vec![
+            close_btn.clone(),
+            pin_btn.clone(),
+            upload_btn.clone(),
+            edit_btn.clone(),
+            copy_btn.clone(),
+            save_btn.clone(),
+        ]),
+    };
+    let upload_state = PreviewUploadState::new();
+    let upload_state_cancel = upload_state.clone();
+    let upload_ui_cancel = upload_ui.clone();
+    upload_ui
+        .cancel
+        .connect_clicked(move |_| cancel_preview_upload(&upload_state_cancel, &upload_ui_cancel));
+
+    let upload_state_retry = upload_state.clone();
+    let upload_ui_retry = upload_ui.clone();
+    let window_retry = window.downgrade();
+    let action_retry = dismiss_action;
+    upload_ui.retry.connect_clicked(move |_| {
+        if upload_state_retry.delivering.get() {
+            return;
+        }
+        let Some(payload) = upload_state_retry.delivery.borrow().clone() else {
+            return;
+        };
+        start_preview_upload_delivery(
+            payload.url,
+            payload.heads_up,
+            true,
+            upload_state_retry.clone(),
+            upload_ui_retry.clone(),
+            window_retry.clone(),
+            action_retry,
+        );
+    });
+
+    let window_close = window.downgrade();
+    upload_ui.close.connect_clicked(move |_| {
+        if let Some(window) = window_close.upgrade() {
+            window.close();
+        }
+    });
+
     let chrome = GtkBox::new(Orientation::Vertical, 0);
     chrome.set_widget_name("capture-preview-chrome");
     chrome.set_hexpand(false);
@@ -1508,6 +2253,8 @@ fn setup_preview_window(
     let emit_extension_events_actions = emit_extension_events;
     let save_dialog_open_actions = save_dialog_open.clone();
     let save_chooser_actions = save_chooser.clone();
+    let upload_state_actions = upload_state.clone();
+    let upload_ui_actions = upload_ui.clone();
 
     glib::idle_add_local_once(move || {
         let Some(window) = window_actions.upgrade() else {
@@ -1516,6 +2263,7 @@ fn setup_preview_window(
 
         let current_path_drag = current_path_actions.clone();
         let mark_used_drag = mark_used_actions.clone();
+        let upload_state_drag = upload_state_actions.clone();
         let drag_source = DragSource::new();
         drag_source.set_actions(gdk::DragAction::COPY);
         // The content is rebuilt when a drag starts so it names the file the
@@ -1525,6 +2273,11 @@ fn setup_preview_window(
             drag_source.set_content(Some(&drag_content_provider(&uri)));
         }
         drag_source.connect_prepare(move |_, _, _| {
+            // Windows starts a card drag only while it is idle: a drag would
+            // otherwise dismiss the card and take an active upload with it.
+            if upload_state_drag.phase.get() != PreviewUploadPhase::Idle {
+                return None;
+            }
             mark_used_drag();
             let path = current_path_drag.borrow();
             file_uri(path.as_path())
@@ -1537,8 +2290,12 @@ fn setup_preview_window(
         let window_weak_drag = window.downgrade();
         let pinned_drag = pinned_actions.clone();
         let edit_opened_drag = edit_opened_actions.clone();
+        let upload_state_drag_end = upload_state_actions.clone();
         drag_source.connect_drag_end(move |_, _, _| {
             if edit_opened_drag.load(Ordering::Relaxed) {
+                return;
+            }
+            if upload_state_drag_end.phase.get() != PreviewUploadPhase::Idle {
                 return;
             }
             if !should_dismiss_for_behavior(
@@ -1668,62 +2425,13 @@ fn setup_preview_window(
 
         let current_path_upload = current_path_actions.clone();
         let mark_used_upload = mark_used_actions.clone();
-        // Worker thread signals the GTK main loop via this channel (GTK widgets
-        // are !Send, so we cannot touch the window/button from the upload thread).
-        let (upload_ui_tx, upload_ui_rx) = std::sync::mpsc::channel::<UploadUiEvent>();
-        let uploading = Rc::new(Cell::new(false));
-        let window_weak_upload_poll = window.downgrade();
-        let dismiss_action_upload_poll = dismiss_action_actions;
-        let upload_btn_poll = upload_btn_actions.clone();
-        let uploading_poll = uploading.clone();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            match upload_ui_rx.try_recv() {
-                Ok(UploadUiEvent::Finished {
-                    dismiss,
-                    share_url,
-                    upgrade_message,
-                    heads_up,
-                }) => {
-                    uploading_poll.set(false);
-                    report_card_state(crate::preview_launch::PREVIEW_UPLOADING_SIGNAL, false);
-                    upload_btn_poll.set_sensitive(true);
-                    if let Some(share_url) = share_url {
-                        if let Err(error) =
-                            crate::utils::clipboard::copy_text_to_gtk_clipboard(&share_url)
-                        {
-                            eprintln!("[preview] Failed to copy share link: {error}");
-                        }
-                    }
-                    if dismiss {
-                        if let Some(window) = window_weak_upload_poll.upgrade() {
-                            dismiss_preview_window(&window, dismiss_action_upload_poll);
-                        }
-                    }
-                    if let Some(limit) = upgrade_message {
-                        if let Some(window) = window_weak_upload_poll.upgrade() {
-                            crate::cloud::upgrade::show_prompt(&window, &limit);
-                        }
-                    }
-                    if let Some(heads_up) = heads_up {
-                        if let Some(window) = window_weak_upload_poll.upgrade() {
-                            for limit in &heads_up.cards {
-                                crate::cloud::upgrade::show_prompt_almost(&window, limit);
-                            }
-                        }
-                    }
-                    // Keep listening so a later upload (after a failure) can still finish/dismiss.
-                    ControlFlow::Continue
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ControlFlow::Continue,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => ControlFlow::Break,
-            }
-        });
-        let uploading_click = uploading.clone();
-        let upload_btn_click = upload_btn_actions.clone();
         let upload_btn_retry = upload_btn_actions.downgrade();
+        let upload_ui_click = upload_ui_actions.clone();
+        let upload_state_click = upload_state_actions.clone();
+        let window_weak_upload = window.downgrade();
+        let dismiss_action_upload = dismiss_action_actions;
         upload_btn_actions.connect_clicked(move |_| {
-            // Ignore re-entrant clicks while an upload is already in flight.
-            if uploading_click.get() {
+            if !upload_state_click.is_idle() {
                 return;
             }
 
@@ -1753,43 +2461,68 @@ fn setup_preview_window(
                 return;
             }
 
-            uploading_click.set(true);
-            upload_btn_click.set_sensitive(false);
-            report_card_state(crate::preview_launch::PREVIEW_UPLOADING_SIGNAL, true);
+            let Some(generation) = upload_state_click.begin() else {
+                return;
+            };
+            upload_ui_click.show_uploading();
+            upload_state_click.signal(true);
 
-            // Live Settings value so Quick Access toggles apply without reopening.
-            let close_after_upload = config.quick_access_close_after_uploading;
             let path = current_path_upload.borrow().clone();
-            let upload_ui_tx = upload_ui_tx.clone();
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot"));
+            let mut command = Command::new(exe);
+            command
+                .arg("upload-internal")
+                .arg(&path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let mut child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    // A missing helper or a spawn refusal is a normal failed
+                    // upload: restore the card and let the user retry.
+                    fail_preview_upload(&upload_state_click, &upload_ui_click, &error.to_string());
+                    return;
+                }
+            };
+            let Some(stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                fail_preview_upload(
+                    &upload_state_click,
+                    &upload_ui_click,
+                    &t("ApexShot lost contact with the upload worker."),
+                );
+                return;
+            };
+            let child_slot = Rc::new(RefCell::new(Some(child)));
+            upload_state_click.supervise(generation, child_slot.clone());
+            let (sender, receiver) =
+                std::sync::mpsc::channel::<(u64, crate::cloud::upload_helper::UploadEvent)>();
             std::thread::spawn(move || {
-                // Shared upload path (logs + notifications). Auto-upload after
-                // capture uses the same helper so behavior stays consistent.
-                let outcome =
-                    crate::cloud::upload::upload_file_with_notifications_without_clipboard(
-                        &config, &path,
-                    );
-                let (dismiss, share_url, upgrade_message) = match outcome.result {
-                    Ok(result) => {
-                        // Honor Quick Access "Close window after uploading".
-                        // Failed uploads never dismiss the preview.
-                        (
-                            should_close_preview_after_upload(close_after_upload),
-                            Some(result.share_url),
-                            None,
-                        )
+                use std::io::BufRead;
+                let reader = std::io::BufReader::new(stdout);
+                for line in reader.lines() {
+                    let Ok(line) = line else {
+                        break;
+                    };
+                    let Some(event) = crate::cloud::upload_helper::parse_line(&line) else {
+                        continue;
+                    };
+                    if sender.send((generation, event)).is_err() {
+                        return;
                     }
-                    Err(crate::cloud::upload::UploadError::UpgradeRequired(limit)) => {
-                        (false, None, Some(limit))
-                    }
-                    Err(_) => (false, None, None),
-                };
-                let _ = upload_ui_tx.send(UploadUiEvent::Finished {
-                    dismiss,
-                    share_url,
-                    upgrade_message,
-                    heads_up: outcome.heads_up,
-                });
+                }
             });
+            poll_preview_upload(
+                receiver,
+                child_slot,
+                upload_state_click.clone(),
+                upload_ui_click.clone(),
+                window_weak_upload.clone(),
+                dismiss_action_upload,
+                generation,
+            );
         });
 
         let current_path_edit = current_path_actions.clone();
@@ -1850,14 +2583,29 @@ fn setup_preview_window(
         .build();
 
     let window_weak_esc = window.downgrade();
+    let upload_state_esc = upload_state.clone();
+    let upload_ui_esc = upload_ui.clone();
     key_controller.connect_key_pressed(move |_, key, _, _| {
         if key == Key::Escape {
+            // Escape aborts the request itself while it is still running,
+            // instead of hiding the card over an upload that keeps going.
+            if upload_state_esc.phase.get() == PreviewUploadPhase::Uploading {
+                cancel_preview_upload(&upload_state_esc, &upload_ui_esc);
+                return glib::Propagation::Stop;
+            }
             if let Some(window) = window_weak_esc.upgrade() {
                 window.close();
             }
             return glib::Propagation::Stop;
         }
         if key == Key::Return || key == Key::KP_Enter || key == Key::space {
+            // Let a focused upload button activate itself. The card otherwise
+            // swallows these keys so no background action can fire from them.
+            if let Some(window) = window_weak_esc.upgrade() {
+                if focused_upload_action(&window, &upload_ui_esc) {
+                    return glib::Propagation::Proceed;
+                }
+            }
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
@@ -1870,6 +2618,7 @@ fn setup_preview_window(
     let save_dialog_open_timeout = save_dialog_open.clone();
     let auto_close_anchor_timeout = auto_close_anchor.clone();
     let suspended_timeout = suspended.clone();
+    let upload_state_timeout = upload_state.clone();
     let timeout_dismiss_action = dismiss_action;
     glib::timeout_add_seconds_local(1, move || {
         if edit_opened_timeout.load(Ordering::Relaxed) {
@@ -1878,6 +2627,15 @@ fn setup_preview_window(
 
         // A capture is in progress: the card waits without counting down.
         if suspended_timeout.get() {
+            return ControlFlow::Continue;
+        }
+
+        // An upload and its result pause auto-close just as the Windows card
+        // restarts its timer in every non-idle state.
+        if !upload_state_timeout.is_idle() {
+            if let Ok(mut anchor) = auto_close_anchor_timeout.lock() {
+                *anchor = Instant::now();
+            }
             return ControlFlow::Continue;
         }
 
@@ -1906,7 +2664,12 @@ fn setup_preview_window(
     let app_close = app.clone();
     let edit_opened_close = edit_opened.clone();
     let preview_id_close = preview_id.clone();
+    let upload_state_close = upload_state.clone();
     window.connect_close_request(move |_| {
+        // Closing the card takes an in-flight request and any copy attempt with
+        // it, and releases the daemon's uploading signal before the window
+        // disappears.
+        shutdown_preview_upload(&upload_state_close);
         report_card_closed();
         // A card opened from the preview (sign-in, Cloud nudge) is its own
         // window, so the preview closing must not take it down with the
@@ -1918,6 +2681,13 @@ fn setup_preview_window(
             crate::gnome_integration::emit_tracked_window_closed(&preview_id_close);
         }
         glib::Propagation::Proceed
+    });
+
+    let upload_state_destroy = upload_state.clone();
+    window.connect_destroy(move |_| {
+        // A destroyed window may skip close-request; the child must still die
+        // and the signal must not stay raised for the stack.
+        shutdown_preview_upload(&upload_state_destroy);
     });
 
     let current_path_source_bytes = current_path.clone();
@@ -2236,6 +3006,133 @@ fn install_preview_css() {
             button.preview-hint:focus-visible {
                 outline: none;
                 box-shadow: none;
+            }
+
+            /* The explicit upload dims the framed capture and shows its own
+             * progress and result, matching the Windows result card: a thin
+             * bottom bar beside a round X, then a glyph over the status. */
+            #capture-preview-upload {
+                background-color: rgba(10, 10, 10, 0.70);
+                border-radius: 12px;
+            }
+
+            .preview-upload-title {
+                color: #ffffff;
+                font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                font-size: 13px;
+                font-weight: 600;
+                text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+            }
+
+            .preview-upload-glyph {
+                color: #ffffff;
+            }
+
+            /* GTK's progressbar style carries a large minimum width. Clear it
+             * on the widget and its parts so the bar can stop at the cancel
+             * button instead of pushing it past the framed image. */
+            progressbar.preview-upload-progress {
+                min-width: 0;
+            }
+
+            progressbar.preview-upload-progress trough {
+                min-width: 0;
+                min-height: 6px;
+                border-radius: 999px;
+                border: none;
+                outline: none;
+                box-shadow: none;
+                background-color: rgba(255, 255, 255, 0.22);
+                background-image: none;
+            }
+
+            progressbar.preview-upload-progress progress {
+                min-width: 0;
+                min-height: 6px;
+                border-radius: 999px;
+                border: none;
+                outline: none;
+                box-shadow: none;
+                background-color: #ffffff;
+                background-image: none;
+            }
+
+            /* The 28 px minimum plus the 1 px border makes the 30 px round
+             * cancel the Windows card puts in the bottom-right corner. */
+            button.preview-upload-action {
+                min-height: 22px;
+                padding: 0 12px;
+                border-radius: 999px;
+                border: 1px solid rgba(255, 255, 255, 0.22);
+                background: rgba(18, 18, 18, 0.86);
+                background-image: none;
+                color: #ffffff;
+                font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
+                font-size: 11px;
+                font-weight: 600;
+                box-shadow: none;
+            }
+
+            button.preview-upload-action:hover {
+                background: rgba(42, 42, 42, 0.94);
+                background-image: none;
+                color: #ffffff;
+            }
+
+            button.preview-upload-action:active {
+                background: rgba(12, 12, 12, 0.94);
+                background-image: none;
+                color: rgba(255, 255, 255, 0.88);
+            }
+
+            button.preview-upload-action:focus {
+                outline: none;
+                box-shadow: none;
+            }
+
+            button.preview-upload-action:focus-visible {
+                outline: 2px solid rgba(255, 255, 255, 0.7);
+                outline-offset: 1px;
+            }
+
+            button.preview-upload-action:disabled {
+                color: rgba(255, 255, 255, 0.45);
+                background: rgba(18, 18, 18, 0.60);
+            }
+
+            button.preview-upload-x {
+                min-width: 28px;
+                min-height: 28px;
+                padding: 0;
+                border-radius: 999px;
+                border: 1px solid rgba(255, 255, 255, 0.22);
+                background: rgba(18, 18, 18, 0.86);
+                background-image: none;
+                color: #ffffff;
+                box-shadow: none;
+                outline-width: 0;
+            }
+
+            button.preview-upload-x:hover {
+                background: rgba(42, 42, 42, 0.94);
+                background-image: none;
+                color: #ffffff;
+            }
+
+            button.preview-upload-x:active {
+                background: rgba(12, 12, 12, 0.94);
+                background-image: none;
+                color: rgba(255, 255, 255, 0.88);
+            }
+
+            button.preview-upload-x:focus {
+                outline: none;
+                box-shadow: none;
+            }
+
+            button.preview-upload-x:focus-visible {
+                outline: 2px solid rgba(255, 255, 255, 0.7);
+                outline-offset: 1px;
             }
 
             /* ── Light theme ──
@@ -3478,5 +4375,659 @@ mod tests {
             css.contains("box-shadow: none") && !css.contains("box-shadow: 0"),
             "corner and copy buttons must not paint a drop shadow"
         );
+    }
+
+    #[test]
+    fn upload_state_rejects_a_second_start_and_returns_to_idle() {
+        let state = PreviewUploadState::new();
+        let generation = state.begin().expect("the card is idle");
+        assert_eq!(state.phase.get(), PreviewUploadPhase::Uploading);
+        assert!(
+            state.begin().is_none(),
+            "a second click must not start another upload"
+        );
+        assert!(state.transition(generation, PreviewUploadPhase::Done));
+        assert!(
+            !state.transition(generation, PreviewUploadPhase::Failed),
+            "a result is shown once"
+        );
+        assert!(state.settle(generation));
+        assert!(state.is_idle());
+        assert!(state.begin().is_some(), "the card is retryable");
+    }
+
+    #[test]
+    fn a_cancelled_upload_ignores_its_late_result() {
+        let state = PreviewUploadState::new();
+        let generation = state.begin().expect("the card is idle");
+        assert!(state.cancel());
+        assert!(state.is_idle());
+        assert!(!state.is_current(generation));
+        assert!(
+            !state.transition(generation, PreviewUploadPhase::Done),
+            "a completion that raced the cancel must not report success"
+        );
+        assert!(!state.settle(generation));
+        assert!(!state.cancel(), "nothing is left to cancel");
+    }
+
+    #[test]
+    fn cancelling_kills_the_supervised_child() {
+        let state = PreviewUploadState::new();
+        let generation = state.begin().expect("the card is idle");
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep starts");
+        let child_slot = Rc::new(RefCell::new(Some(child)));
+        state.supervise(generation, child_slot.clone());
+        assert!(state.cancel());
+        assert!(
+            child_slot.borrow().is_none(),
+            "cancel must take the child so it is killed and reaped"
+        );
+    }
+
+    #[test]
+    fn a_finished_upload_is_settled_before_the_card_restores() {
+        let state = PreviewUploadState::new();
+        let generation = state.begin().expect("the card is idle");
+        assert!(state.transition(generation, PreviewUploadPhase::Failed));
+        assert!(
+            !state.cancel(),
+            "closing after a result must not kill the child that is finishing its heads-up"
+        );
+        assert!(state.settle(generation));
+        assert!(state.is_idle());
+    }
+
+    #[test]
+    fn the_upload_progress_bar_can_shrink_beside_the_cancel() {
+        let source = include_str!("preview_overlay.rs");
+        for selector in [
+            "progressbar.preview-upload-progress {",
+            "progressbar.preview-upload-progress trough {",
+            "progressbar.preview-upload-progress progress {",
+        ] {
+            let block = source
+                .split(selector)
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or("");
+            assert!(
+                block.contains("min-width: 0"),
+                "{selector} must clear GTK's large progressbar minimum width"
+            );
+        }
+        for selector in [
+            "progressbar.preview-upload-progress trough {",
+            "progressbar.preview-upload-progress progress {",
+        ] {
+            let block = source
+                .split(selector)
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or("");
+            assert!(
+                block.contains("border: none")
+                    && block.contains("background-image: none")
+                    && block.contains("box-shadow: none"),
+                "{selector} must not inherit the desktop theme's coloured border"
+            );
+        }
+    }
+
+    #[test]
+    fn the_upload_buttons_suppress_the_theme_focus_ring() {
+        let source = include_str!("preview_overlay.rs");
+        for selector in [
+            "button.preview-upload-action:focus {",
+            "button.preview-upload-x:focus {",
+        ] {
+            let block = source
+                .split(selector)
+                .nth(1)
+                .and_then(|rest| rest.split('}').next())
+                .unwrap_or("");
+            assert!(
+                block.contains("outline: none") && block.contains("box-shadow: none"),
+                "{selector} must suppress the desktop theme's focus outline"
+            );
+        }
+    }
+
+    const PREVIEW_UPLOAD_CANCEL: i32 = 30;
+
+    #[test]
+    fn the_upload_row_fits_the_frame_at_every_overlay_scale() {
+        for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+            let (width, _) = preview_dimensions(scale);
+            let bar = width
+                - PREVIEW_UPLOAD_BAR_INSET
+                - PREVIEW_UPLOAD_BAR_GAP
+                - PREVIEW_UPLOAD_CANCEL
+                - PREVIEW_CORNER_MARGIN;
+            assert!(bar > 0, "scale {scale} leaves no room for the bar");
+            assert_eq!(
+                PREVIEW_UPLOAD_BAR_INSET
+                    + bar
+                    + PREVIEW_UPLOAD_BAR_GAP
+                    + PREVIEW_UPLOAD_CANCEL
+                    + PREVIEW_CORNER_MARGIN,
+                width,
+                "the cancel and its margin must stay inside the frame at scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn upload_progress_fraction_is_clamped() {
+        assert_eq!(preview_upload_fraction(0, 0), 0.0);
+        assert_eq!(preview_upload_fraction(1, 4), 0.25);
+        assert_eq!(preview_upload_fraction(4, 4), 1.0);
+        assert_eq!(preview_upload_fraction(9, 4), 1.0);
+    }
+
+    #[test]
+    fn upload_card_states_show_only_the_brief_result() {
+        let Some((uploading, completed, copy_failed, failure, restored)) =
+            crate::test_support::with_gtk(|| {
+                let ui = test_upload_ui();
+                ui.show_uploading();
+                let uploading = ui.dim.is_visible()
+                    && ui.uploading.is_visible()
+                    && !ui.terminal.is_visible()
+                    && ui.bar.is_visible()
+                    && ui.cancel.is_visible()
+                    && !ui.actions.is_visible()
+                    && !ui.upload.is_visible();
+                ui.show_upload_complete();
+                let completed = ui.status.text().to_string() == t("Upload complete")
+                    && ui.glyph.is_visible()
+                    && ui.glyph.icon_name().as_deref()
+                        == Some(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC)
+                    && ui.terminal.is_visible()
+                    && !ui.bar.is_visible()
+                    && !ui.actions.is_visible()
+                    && !ui.title.text().to_string().contains("http")
+                    && !ui.status.text().to_string().contains("http");
+                ui.show_copy_failed();
+                let copy_failed = ui.status.text().to_string() == t("Copy failed")
+                    && ui.glyph.icon_name().as_deref()
+                        == Some(crate::capture::editor::window::icon_names::DISMISS_REGULAR)
+                    && ui.terminal.is_visible()
+                    && !ui.actions.is_visible();
+                ui.show_failure();
+                let failure = ui.status.text().to_string() == t("Upload failed")
+                    && ui.glyph.icon_name().as_deref()
+                        == Some(crate::capture::editor::window::icon_names::DISMISS_REGULAR)
+                    && !ui.actions.is_visible();
+                ui.restore();
+                let restored = !ui.dim.is_visible()
+                    && ui.uploading.get_visible()
+                    && !ui.terminal.get_visible()
+                    && !ui.actions.get_visible()
+                    && ui.controls.iter().all(|control| control.get_visible())
+                    && ui.upload.is_sensitive();
+                (uploading, completed, copy_failed, failure, restored)
+            })
+        else {
+            return;
+        };
+        assert!(
+            uploading,
+            "the upload state must show progress and Cancel and hide the ordinary controls"
+        );
+        assert!(
+            completed,
+            "an accepted upload shows the check glyph over a brief success status"
+        );
+        assert!(
+            copy_failed,
+            "a failed copy turns the result into the X glyph and a brief failure status"
+        );
+        assert!(
+            failure,
+            "an upload failure shows the X glyph and a brief status"
+        );
+        assert!(restored, "the card must be usable again");
+    }
+
+    #[test]
+    fn a_delivery_failure_offers_retry_and_close() {
+        let Some((failed, retrying, focused)) = crate::test_support::with_gtk(|| {
+            let ui = test_upload_ui();
+            ui.show_delivery_failed();
+            let failed = ui.status.text().to_string() == t("Copy failed")
+                && ui.glyph.icon_name().as_deref()
+                    == Some(crate::capture::editor::window::icon_names::DISMISS_REGULAR)
+                && ui.actions.is_visible()
+                && ui.retry.is_visible()
+                && ui.retry.is_sensitive()
+                && ui.close.is_visible()
+                && ![&ui.title, &ui.status]
+                    .iter()
+                    .any(|label| label.text().contains("http"));
+            let retry = ui.retry.clone().upcast::<gtk4::Widget>();
+            let focused = upload_action_focused(&ui, Some(&retry));
+            ui.show_delivering();
+            let retrying =
+                ui.actions.is_visible() && !ui.retry.is_sensitive() && ui.close.is_visible();
+            (failed, retrying, focused)
+        }) else {
+            return;
+        };
+        assert!(
+            failed,
+            "an undelivered result keeps a generic status with retry and close"
+        );
+        assert!(
+            retrying,
+            "a retry keeps close available and disables a second click"
+        );
+        assert!(focused, "the delivery retry must receive Return/Space");
+    }
+
+    #[test]
+    fn the_preview_keeps_results_and_delivery_actions_generic() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            !production.contains("upload_detail") && !production.contains("copy_retry"),
+            "the card must not render a link or an old URL retry"
+        );
+        assert!(
+            production.contains("show_delivery_failed")
+                && production.contains("Button::with_label(&t(\"Copy link\"))")
+                && production.contains("Button::with_label(&t(\"Close\"))"),
+            "an undelivered result offers only generic retry and close actions"
+        );
+        assert!(
+            production.contains("copy_link_notice::notify_result"),
+            "the link belongs to the one result notification"
+        );
+        assert!(
+            !production.contains("show_prompt_almost"),
+            "near-limit usage belongs in the notification, not a separate card"
+        );
+    }
+
+    fn test_upload_ui() -> PreviewUploadUi {
+        let card = Overlay::new();
+        let dim = Overlay::new();
+        card.add_overlay(&dim);
+        let uploading = GtkBox::new(Orientation::Vertical, 0);
+        let terminal = GtkBox::new(Orientation::Vertical, 4);
+        dim.add_overlay(&uploading);
+        dim.add_overlay(&terminal);
+        let close = Button::with_label("Close card");
+        let pin = Button::with_label("Pin");
+        let upload = Button::with_label("Upload");
+        let edit = Button::with_label("Edit");
+        let copy = Button::with_label("Copy");
+        let save = Button::with_label("Save");
+        let controls_row = GtkBox::new(Orientation::Horizontal, 6);
+        for control in [&close, &pin, &upload, &edit, &copy, &save] {
+            controls_row.append(control);
+        }
+        card.add_overlay(&controls_row);
+        PreviewUploadUi {
+            card,
+            dim,
+            uploading,
+            terminal,
+            glyph: gtk4::Image::new(),
+            title: Label::new(None),
+            status: Label::new(None),
+            bar: ProgressBar::new(),
+            cancel: Button::with_label("Cancel"),
+            retry: Button::with_label("Copy link"),
+            close: Button::with_label("Close"),
+            actions: GtkBox::new(Orientation::Horizontal, 6),
+            upload: upload.clone(),
+            controls: Rc::new(vec![close, pin, upload, edit, copy, save]),
+        }
+    }
+
+    #[test]
+    fn a_visible_cancel_holds_the_activation_key() {
+        let Some((visible, hidden)) = crate::test_support::with_gtk(|| {
+            let ui = test_upload_ui();
+            ui.show_uploading();
+            let cancel = ui.cancel.clone().upcast::<gtk4::Widget>();
+            let ordinary = ui.upload.clone().upcast::<gtk4::Widget>();
+            (
+                upload_action_focused(&ui, Some(&cancel)),
+                upload_action_focused(&ui, Some(&ordinary)),
+            )
+        }) else {
+            return;
+        };
+        assert!(visible, "the visible cancel X must receive Return/Space");
+        assert!(
+            !hidden,
+            "a hidden ordinary control must not swallow the activation keys"
+        );
+    }
+
+    #[test]
+    fn uploading_hides_every_ordinary_card_control() {
+        let Some((controls_visible, controls_hidden, only_cancel, dim_topmost)) =
+            crate::test_support::with_gtk(|| {
+                let ui = test_upload_ui();
+                // A hint added above the dim must end up beneath it again once the
+                // upload raises the dim over the card.
+                let hint = Button::with_label("Hint");
+                ui.card.add_overlay(&hint);
+                let controls_visible = ui.controls.iter().all(|control| control.is_visible());
+                ui.show_uploading();
+                let controls_hidden = ui.controls.iter().all(|control| !control.is_visible());
+                let only_cancel =
+                    ui.cancel.is_visible() && !ui.terminal.is_visible() && !ui.actions.is_visible();
+                let dim_widget = ui.dim.clone().upcast::<gtk4::Widget>();
+                let dim_topmost = ui.card.last_child().is_some_and(|last| last == dim_widget);
+                (controls_visible, controls_hidden, only_cancel, dim_topmost)
+            })
+        else {
+            return;
+        };
+        assert!(
+            controls_visible,
+            "the ordinary controls start visible, so hiding them means something"
+        );
+        assert!(
+            controls_hidden,
+            "Uploading must hide Close, pin, edit, upload, Copy and Save"
+        );
+        assert!(
+            only_cancel,
+            "Uploading must show the progress bar and the cancel X only"
+        );
+        assert!(
+            dim_topmost,
+            "the dim must sit above hints and every ordinary control"
+        );
+    }
+
+    #[test]
+    fn activation_keys_reach_a_focused_upload_button() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let handler = production
+            .split("key_controller.connect_key_pressed")
+            .nth(1)
+            .and_then(|rest| rest.split("window.add_controller(key_controller)").next())
+            .unwrap_or("");
+        assert!(
+            handler.contains("focused_upload_action")
+                && handler.contains("glib::Propagation::Proceed"),
+            "the capture-phase handler must let a focused upload button activate"
+        );
+    }
+
+    #[test]
+    fn the_upload_card_supervises_a_cancellable_child_and_copies_durably() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(production.contains("\"upload-internal\""));
+        assert!(
+            production.contains("child.kill()") && production.contains("child.wait()"),
+            "cancellation must kill and reap the upload child"
+        );
+        assert!(
+            production.contains("shutdown_preview_upload"),
+            "close and destroy must take the child and an in-flight copy down"
+        );
+        assert!(
+            production.contains("state.signal(false)"),
+            "every exit must release the daemon's busy signal"
+        );
+        assert!(
+            production.contains("copy_text_via_persistent_helper"),
+            "the card copies through the helper that outlives it"
+        );
+        assert!(
+            !production.contains("copy_text_to_gtk_clipboard"),
+            "a GDK selection would die with the card"
+        );
+        assert!(
+            !production.contains("upload_file_with_notifications"),
+            "the card relies on its own result and notification path"
+        );
+    }
+
+    #[test]
+    fn stale_upload_events_never_touch_a_newer_upload() {
+        let state = PreviewUploadState::new();
+        let first = state.begin().expect("the card is idle");
+        assert!(preview_upload_event_is_live(
+            &state,
+            first,
+            PreviewUploadPhase::Uploading
+        ));
+        state.cancel();
+        let second = state.begin().expect("the card is idle after a cancel");
+        assert!(
+            !preview_upload_event_is_live(&state, first, PreviewUploadPhase::Uploading),
+            "a cancelled upload's queued progress must not move the new bar"
+        );
+        assert!(preview_upload_event_is_live(
+            &state,
+            second,
+            PreviewUploadPhase::Uploading
+        ));
+        assert!(state.transition(second, PreviewUploadPhase::Done));
+        assert!(
+            !preview_upload_event_is_live(&state, first, PreviewUploadPhase::Done),
+            "a cancelled upload's queued result must not reach the card"
+        );
+        assert!(preview_upload_event_is_live(
+            &state,
+            second,
+            PreviewUploadPhase::Done
+        ));
+    }
+
+    #[test]
+    fn a_closed_uploads_copy_result_is_ignored() {
+        let state = PreviewUploadState::new();
+        let generation = state.begin().expect("the card is idle");
+        assert!(state.transition(generation, PreviewUploadPhase::Done));
+        assert!(preview_upload_event_is_live(
+            &state,
+            generation,
+            PreviewUploadPhase::Done
+        ));
+        shutdown_preview_upload(&state);
+        assert!(
+            !preview_upload_event_is_live(&state, generation, PreviewUploadPhase::Done),
+            "a copy result must not touch a card that has closed"
+        );
+        assert!(state.is_idle());
+    }
+
+    #[test]
+    fn closing_a_finished_upload_kills_its_child() {
+        let state = PreviewUploadState::new();
+        let generation = state.begin().expect("the card is idle");
+        assert!(state.transition(generation, PreviewUploadPhase::Done));
+        let child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep starts");
+        let child_slot = Rc::new(RefCell::new(Some(child)));
+        state.supervise(generation, child_slot.clone());
+        shutdown_preview_upload(&state);
+        assert!(
+            child_slot.borrow().is_none(),
+            "a close after success must still kill and reap the child"
+        );
+    }
+
+    #[test]
+    fn auto_close_waits_for_an_upload_to_finish() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let timer = production
+            .split("glib::timeout_add_seconds_local(1")
+            .nth(1)
+            .and_then(|rest| rest.split("let app_close = app.clone();").next())
+            .unwrap_or("");
+        assert!(
+            timer.contains("upload_state_timeout.is_idle()"),
+            "the auto-close countdown restarts while an upload shows its result"
+        );
+    }
+
+    #[test]
+    fn drags_stay_idle_while_the_card_uploads() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let prepare = production
+            .split("drag_source.connect_prepare(")
+            .nth(1)
+            .and_then(|rest| rest.split("let drag_paintable").next())
+            .unwrap_or("");
+        assert!(
+            prepare.contains("PreviewUploadPhase::Idle"),
+            "a drag must not start during an upload"
+        );
+        let end = production
+            .split("drag_source.connect_drag_end(")
+            .nth(1)
+            .and_then(|rest| rest.split("// Keep drag on the full card").next())
+            .unwrap_or("");
+        assert!(
+            end.contains("PreviewUploadPhase::Idle"),
+            "a late drag end must not dismiss an upload"
+        );
+    }
+
+    #[test]
+    fn the_upload_result_starts_the_copy_only_after_the_generation_is_accepted() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let done = production
+            .split("UploadEvent::Done")
+            .nth(1)
+            .and_then(|rest| rest.split("UploadEvent::Failed").next())
+            .unwrap_or("");
+        let transition = done
+            .find("state.transition(generation, PreviewUploadPhase::Done)")
+            .expect("the done arm must claim the generation");
+        let copy = done
+            .find("start_preview_upload_delivery(")
+            .expect("the done arm must hand the link to the delivery worker");
+        assert!(
+            transition < copy,
+            "an accepted result must be claimed before any clipboard work"
+        );
+        assert!(
+            !done.contains("copy_text"),
+            "the upload arm itself must never touch the clipboard"
+        );
+        assert!(
+            !done.contains("copy_link_notice::notify_result"),
+            "the result notification waits for the verified copy outcome"
+        );
+    }
+
+    #[test]
+    fn the_delivery_worker_keeps_gtk_free_and_blocks_auto_close_when_undelivered() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let delivery = production
+            .split("fn start_preview_upload_delivery(")
+            .nth(1)
+            .and_then(|rest| rest.split("fn upload_action_focused").next())
+            .unwrap_or("");
+        assert!(
+            delivery.contains("ui.show_copy_failed()") && delivery.contains("show_delivery_failed"),
+            "the outcome owns the brief result and the undelivered state"
+        );
+        assert_eq!(
+            delivery.matches("finish_preview_upload(").count(),
+            1,
+            "one settle path serves a safe delivery"
+        );
+        assert!(
+            delivery.contains("should_close_preview_after_upload"),
+            "close-after-upload still follows the setting"
+        );
+        let notify = delivery
+            .find("notify_result(")
+            .expect("the delivery worker posts the one notification");
+        let settle = delivery
+            .find("finish_preview_upload(")
+            .expect("a safe delivery settles the card");
+        assert!(
+            notify < settle,
+            "the notification is attempted before the close timer starts"
+        );
+        let unsafe_branch = delivery
+            .split("if !outcome.safe() {")
+            .nth(1)
+            .and_then(|rest| rest.split("return ControlFlow::Break;").next())
+            .unwrap_or("");
+        assert!(
+            unsafe_branch.contains("show_delivery_failed"),
+            "both deliveries failing keeps the retry state visible"
+        );
+        assert!(
+            !unsafe_branch.contains("finish_preview_upload"),
+            "an undelivered link must never auto-close the card"
+        );
+        let worker = delivery
+            .split("glib::timeout_add_local")
+            .next()
+            .unwrap_or("");
+        let poll = delivery
+            .split("glib::timeout_add_local")
+            .nth(1)
+            .unwrap_or("");
+        assert!(
+            worker.contains("copy_text_via_persistent_helper") && worker.contains("notify_result"),
+            "the clipboard and D-Bus waits run on the delivery worker"
+        );
+        assert!(
+            !poll.contains("copy_text_via_persistent_helper") && !poll.contains("notify_result"),
+            "the GTK poll must never wait on the clipboard or D-Bus"
+        );
+        assert!(poll.contains("try_recv"));
+
+        let retry = production
+            .split("upload_ui.retry.connect_clicked")
+            .nth(1)
+            .and_then(|rest| rest.split("upload_ui.close.connect_clicked").next())
+            .unwrap_or("");
+        assert!(
+            retry.contains("start_preview_upload_delivery(")
+                && !retry.contains("copy_text_via_persistent_helper")
+                && !retry.contains("notify_result"),
+            "the retry action must start another worker, not block the click handler"
+        );
+        assert!(
+            retry.contains("delivering.get()"),
+            "a second click while retrying must be ignored"
+        );
+    }
+
+    #[test]
+    fn a_delivery_outcome_is_safe_when_either_path_succeeds() {
+        assert!(DeliveryOutcome {
+            copied: true,
+            notified: false
+        }
+        .safe());
+        assert!(DeliveryOutcome {
+            copied: false,
+            notified: true
+        }
+        .safe());
+        assert!(!DeliveryOutcome {
+            copied: false,
+            notified: false
+        }
+        .safe());
     }
 }

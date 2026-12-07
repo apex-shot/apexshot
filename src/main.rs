@@ -111,6 +111,13 @@ fn main() {
         }
     }
 
+    // The Quick Access card starts this child for an explicit upload. It moves
+    // bytes and reports progress on stdout; it must not touch the desktop or
+    // open a second application, so it runs before any UI recovery work.
+    if args.get(1).map(String::as_str) == Some("upload-internal") {
+        std::process::exit(apexshot::cloud::upload_helper::run_command(&args[2..]));
+    }
+
     apexshot::recording::dnd::recover_stale_gnome_dnd();
 
     if args.len() < 2 {
