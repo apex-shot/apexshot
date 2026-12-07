@@ -42,8 +42,30 @@ impl Platform {
         Platform::Linux
     };
 
+    /// The build whose highlights to show.
+    ///
+    /// `APEXSHOT_WHATS_NEW_BUILD` previews the other build's window from either
+    /// binary, which is how a release's Windows copy gets read on a Linux
+    /// desktop. Shipping builds leave it unset and show their own.
+    pub fn current() -> Platform {
+        current_from(std::env::var("APEXSHOT_WHATS_NEW_BUILD").ok().as_deref())
+    }
+
     fn includes(self, build: Platform) -> bool {
         self == Platform::All || self == build
+    }
+}
+
+/// The build named by `APEXSHOT_WHATS_NEW_BUILD`, or this binary's own.
+fn current_from(requested: Option<&str>) -> Platform {
+    match requested
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("windows") => Platform::Windows,
+        Some("linux") => Platform::Linux,
+        _ => Platform::CURRENT,
     }
 }
 
@@ -232,7 +254,7 @@ pub const RELEASES: &[ReleaseNotes] = &[
 /// the ones that only matter before buying, and each build skips the other
 /// build's features.
 pub fn visible_highlights(notes: &ReleaseNotes, studio_active: bool) -> Vec<&Highlight> {
-    highlights_for(notes, studio_active, Platform::CURRENT)
+    highlights_for(notes, studio_active, Platform::current())
 }
 
 fn highlights_for(notes: &ReleaseNotes, studio_active: bool, build: Platform) -> Vec<&Highlight> {
@@ -535,6 +557,16 @@ mod tests {
         };
         assert_eq!(titles(false), ["Free", "Trial", "New Studio tool"]);
         assert_eq!(titles(true), ["Free", "New Studio tool"]);
+    }
+
+    #[test]
+    fn the_preview_build_override_names_either_build() {
+        assert_eq!(current_from(Some("windows")), Platform::Windows);
+        assert_eq!(current_from(Some(" Windows ")), Platform::Windows);
+        assert_eq!(current_from(Some("linux")), Platform::Linux);
+        assert_eq!(current_from(None), Platform::CURRENT);
+        // Anything else is a typo, not a request to hide this build's own list.
+        assert_eq!(current_from(Some("macos")), Platform::CURRENT);
     }
 
     #[test]

@@ -6158,3 +6158,49 @@ msgstr "Il reste {left} noms IA sur {total}. Renouvelez Studio pour continuer à
 
 msgid "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that."
 msgstr "Il reste {left} noms IA sur {total}. Installez une version couverte ou prolongez les mises à jour de votre licence pour continuer à utiliser les noms IA ensuite."
+
+msgid "Quick Access cards stack up"
+msgstr "Les cartes d'accès rapide s'empilent"
+
+msgid "Each capture's card stacks on the last, stays above your windows, and glides up as cards close."
+msgstr "La carte de chaque capture se pose sur la précédente, reste au-dessus de vos fenêtres et remonte quand des cartes se ferment."
+
+msgid "Uploads show their progress"
+msgstr "Les envois affichent leur progression"
+
+msgid "A Quick Access upload shows its progress and a Cancel button, then tells you the share link is on your clipboard."
+msgstr "Un envoi depuis l'accès rapide affiche sa progression et un bouton Annuler, puis indique que le lien de partage est dans le presse-papiers."
+
+msgid "Screenshots land faster"
+msgstr "Les captures arrivent plus vite"
+
+msgid "The frame reaches the selector without a PNG encode in between, so a Wayland screenshot appears sooner."
+msgstr "L'image atteint le sélecteur sans encodage PNG intermédiaire : une capture Wayland apparaît plus tôt."
+
+msgid "Looks switch in one frame"
+msgstr "Les looks changent en une image"
+
+msgid "A styled look's wallpaper is ready before the switch, so the whole frame cross-fades instead of the wallpaper arriving late."
+msgstr "Le fond d'un look est prêt avant le changement : toute l'image se fond au lieu d'attendre le fond."
+
+msgid "Copy text in its layout"
+msgstr "Copier le texte avec sa mise en page"
+
+msgid "Copied text keeps its layout: tables become columns, code keeps its indentation, and paragraphs stay whole."
+msgstr "Le texte copié garde sa mise en page : les tableaux deviennent des colonnes, le code garde son indentation et les paragraphes restent entiers."
+
+msgid "Edit before the name settles"
+msgstr "Modifier avant que le nom soit fixé"
+
+msgid "Opening the editor right after a capture waits for its final name, so the file you edit is the file you keep."
+msgstr "Ouvrir l'éditeur juste après une capture attend son nom définitif : le fichier que vous modifiez est celui que vous gardez."
+
+msgid "The video editor finds faces and private text frame by frame and covers them as Pixelate, Blur, or Solid."
+msgstr "L'éditeur vidéo trouve les visages et le texte privé image par image et les couvre en Pixelisation, Flou ou Aplat."
+
+msgid "Activations renew themselves"
+msgstr "Les activations se renouvellent"
+
+msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
+msgstr "Une licence Studio active renouvelle son jeton d'appareil une semaine avant l'expiration et continue sans nouvelle clé."
+

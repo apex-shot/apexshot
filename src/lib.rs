@@ -56,6 +56,7 @@ pub use launch_telemetry::capture_launch_context;
 pub use studio_entitlement::{
     activate_from_url, device_id, renew_saved_lease_if_due, studio_status_line,
 };
+pub mod studio_window;
 #[cfg(test)]
 mod test_support;
 mod typography;

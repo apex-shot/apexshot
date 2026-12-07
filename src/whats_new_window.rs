@@ -6,6 +6,9 @@
 //! so a second launch presents the window that is already open instead of
 //! building another.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gtk4::prelude::*;
 use gtk4::{
     gdk, glib, Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
@@ -74,17 +77,32 @@ pub fn show(notes: &'static ReleaseNotes) -> anyhow::Result<()> {
         return Ok(());
     };
 
-    app.connect_activate(move |application| {
-        crate::capture::editor::ui_support::apply_theme_to_gtk();
-        if let Some(existing) = application.windows().first() {
-            existing.present();
-            return;
+    // Only an explicit acknowledgement hands over to the Studio offer: a
+    // window closed some other way is not an invitation to sell anything.
+    let acknowledged = Rc::new(Cell::new(false));
+    app.connect_activate({
+        let acknowledged = Rc::clone(&acknowledged);
+        move |application| {
+            crate::capture::editor::ui_support::apply_theme_to_gtk();
+            if let Some(existing) = application.windows().first() {
+                existing.present();
+                return;
+            }
+            build_window(
+                application,
+                notes,
+                &highlights,
+                studio_active,
+                &acknowledged,
+            );
         }
-        build_window(application, notes, &highlights, studio_active);
     });
 
     let _ = app.run_with_args::<String>(&[]);
     drop(slot);
+    if acknowledged.get() && !studio_active {
+        crate::studio_window::show()?;
+    }
     Ok(())
 }
 
@@ -93,6 +111,7 @@ fn build_window(
     notes: &'static ReleaseNotes,
     highlights: &[&'static whats_new::Highlight],
     studio_active: bool,
+    acknowledged: &Rc<Cell<bool>>,
 ) {
     install_css();
 
@@ -136,7 +155,11 @@ fn build_window(
     got_it.add_css_class("apexshot-whats-new-action");
     got_it.connect_clicked({
         let window = window.clone();
-        move |_| window.close()
+        let acknowledged = Rc::clone(acknowledged);
+        move |_| {
+            acknowledged.set(true);
+            window.close();
+        }
     });
 
     let has_studio_highlight = highlights.iter().any(|highlight| highlight.studio);

@@ -26,6 +26,8 @@ pub const KIND_CLOUD_INVITE: &str = "cloud_invite";
 pub const KIND_AI_NAMES: &str = "ai_names";
 /// The release-highlights window.
 pub const KIND_WHATS_NEW: &str = "whats_new";
+/// The Studio offer the release highlights hand over to.
+pub const KIND_STUDIO_OFFER: &str = "studio_offer";
 
 /// A claim older than this is taken over even when its process still answers:
 /// ten minutes is longer than any of these cards can stay up.

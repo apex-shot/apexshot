@@ -6033,3 +6033,49 @@ msgstr "还剩 {left}/{total} 个 AI 名称。续订 Studio 以便之后继续�
 
 msgid "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that."
 msgstr "还剩 {left}/{total} 个 AI 名称。安装受覆盖的版本或延长许可证的更新期限，以便之后继续使用 AI 名称。"
+
+msgid "Quick Access cards stack up"
+msgstr "快速访问卡片会堆叠"
+
+msgid "Each capture's card stacks on the last, stays above your windows, and glides up as cards close."
+msgstr "每张截图卡片都叠在前一张上，始终位于窗口之上，卡片关闭时自动上移。"
+
+msgid "Uploads show their progress"
+msgstr "上传显示进度"
+
+msgid "A Quick Access upload shows its progress and a Cancel button, then tells you the share link is on your clipboard."
+msgstr "快速访问上传会显示进度和取消按钮，完成后告诉你分享链接已复制到剪贴板。"
+
+msgid "Screenshots land faster"
+msgstr "截图显示更快"
+
+msgid "The frame reaches the selector without a PNG encode in between, so a Wayland screenshot appears sooner."
+msgstr "画面无需中间的 PNG 编码即可送达选择器，因此 Wayland 截图出现得更快。"
+
+msgid "Looks switch in one frame"
+msgstr "风格在一个画面内切换"
+
+msgid "A styled look's wallpaper is ready before the switch, so the whole frame cross-fades instead of the wallpaper arriving late."
+msgstr "风格壁纸在切换前已准备好，因此整个画面交叉淡入，而不是壁纸迟到。"
+
+msgid "Copy text in its layout"
+msgstr "按版式复制文本"
+
+msgid "Copied text keeps its layout: tables become columns, code keeps its indentation, and paragraphs stay whole."
+msgstr "复制的文本保留版式：表格变为分列，代码保留缩进，段落保持完整。"
+
+msgid "Edit before the name settles"
+msgstr "在名称定下来之前编辑"
+
+msgid "Opening the editor right after a capture waits for its final name, so the file you edit is the file you keep."
+msgstr "截图后立即打开编辑器会等最终名称确定，因此你编辑的文件就是你保留的文件。"
+
+msgid "The video editor finds faces and private text frame by frame and covers them as Pixelate, Blur, or Solid."
+msgstr "视频编辑器逐帧查找人脸和隐私文本，并以马赛克、模糊或纯色遮盖。"
+
+msgid "Activations renew themselves"
+msgstr "激活会自动续期"
+
+msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
+msgstr "有效的 Studio 许可会在到期前一周自动续期设备租约，无需新密钥即可继续使用。"
+

@@ -229,6 +229,13 @@ fn main() {
             }
             return;
         }
+        "studio-offer" => {
+            if let Err(error) = apexshot::studio_window::show() {
+                eprintln!("Failed to open the Studio offer window: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         "cloud-limit" => {
             let (limit, almost) = match apexshot::cloud::upgrade::parse_cli_limit(&args[2..]) {
                 Ok(parsed) => parsed,
@@ -901,6 +908,7 @@ pub(crate) fn print_usage() {
     println!("  update            Update ApexShot to the latest published release");
     println!("  update-window     Open the standalone update window (--force ignores snooze)");
     println!("  whats-new         Open the latest release's highlights");
+    println!("  studio-offer      Open the Studio offer window");
     println!("  cloud-limit <kind> [--used N] [--max N] [--resets-at RFC3339] [--message TEXT]");
     println!("                    Open the standalone Cloud limit card (--almost for near-limit)");
     println!("  --version / -V    Print version");

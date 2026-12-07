@@ -639,6 +639,26 @@ fn present(
     });
 }
 
+/// The purchase card hosted by a window of its own: the release highlights
+/// hand over to it once the reader acknowledges them. The dismiss closure runs
+/// for every way the card offers to close.
+pub(crate) fn standalone_purchase_card(dark: bool, dismiss: Rc<dyn Fn()>) -> GtkBox {
+    install_css();
+    let retry: Rc<dyn Fn()> = Rc::new(|| {});
+    let (card, _) = build_card(
+        &StudioEntitlementError::NotActivated,
+        StudioCapabilities::default(),
+        dark,
+        &dismiss,
+        &retry,
+        None,
+    );
+    if !dark {
+        card.add_css_class(LIGHT_CLASS);
+    }
+    card
+}
+
 fn build_card(
     error: &StudioEntitlementError,
     capabilities: StudioCapabilities,

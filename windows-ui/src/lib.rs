@@ -72,3 +72,6 @@ pub mod utils;
 pub mod video_editor;
 pub mod whats_new;
 pub mod whats_new_window;
+#[path = "../../src/studio_window.rs"]
+#[rustfmt::skip]
+pub mod studio_window;
