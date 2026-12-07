@@ -172,19 +172,23 @@ sudo -v
 # PackageKit is D-Bus activated on desktop systems and can hold dpkg's lock
 # while checking for updates. Stop it before changing the package database;
 # never remove the lock files themselves.
-echo "Stopping PackageKit so dpkg can acquire its lock..."
-sudo systemctl stop packagekit.service
+# unattended-upgrades runs from a timer and can hold the same lock for minutes
+# while it walks the upgrade list, so stop it too and let the running dpkg call
+# finish before waiting on the lock.
+echo "Stopping PackageKit and unattended-upgrades so dpkg can acquire its lock..."
+sudo systemctl stop packagekit.service || true
+sudo systemctl stop unattended-upgrades.service || true
 for lock_file in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock; do
-  for attempt in {1..20}; do
+  for attempt in {1..120}; do
     if ! sudo fuser "$lock_file" >/dev/null 2>&1; then
       break
     fi
-    if [ "$attempt" -eq 20 ]; then
-      echo "error: $lock_file is still held after stopping PackageKit" >&2
+    if [ "$attempt" -eq 120 ]; then
+      echo "error: $lock_file is still held after stopping PackageKit and unattended-upgrades" >&2
       sudo fuser -v "$lock_file" >&2 || true
       exit 1
     fi
-    sleep 0.25
+    sleep 0.5
   done
 done
 
