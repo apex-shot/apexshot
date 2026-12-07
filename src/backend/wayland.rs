@@ -629,14 +629,27 @@ impl WaylandBackend {
                 "[capture] Window capture: stream_size={:?}, stream_position={:?}",
                 stream_size, stream_position
             );
+            let data = capture?;
+            // The portal describes the window, while the buffer may carry its
+            // drop shadow too: on GNOME the shadow ramp is in the buffer and the
+            // reported corner is the buffer's, so the window body is the only
+            // trustworthy geometry. Crop to it when it is not the whole frame.
+            if let Some((x, y, w, h)) = Self::window_body_bounds(&data) {
+                if x != 0 || y != 0 || w != data.width as i32 || h != data.height as i32 {
+                    eprintln!(
+                        "[capture] Window capture: cropping to the window body {}x{} at ({}, {}) from {}x{}",
+                        w, h, x, y, data.width, data.height
+                    );
+                    return Ok(crop_capture(data, x, y, w, h)?);
+                }
+            }
             if let (Some((win_width, win_height)), Some((win_x, win_y))) =
                 (stream_size, stream_position)
             {
                 if win_width > 0 && win_height > 0 && win_x >= 0 && win_y >= 0 {
-                    let data = capture?;
                     eprintln!(
-                        "[capture] Window capture: cropping from {}x{} to {}x{} at ({}, {})",
-                        data.width, data.height, win_width, win_height, win_x, win_y
+                        "[capture] Window capture: cropping to the reported window {}x{} at ({}, {})",
+                        win_width, win_height, win_x, win_y
                     );
                     return Ok(crop_capture(data, win_x, win_y, win_width, win_height)?);
                 }
@@ -644,7 +657,6 @@ impl WaylandBackend {
 
             // If stream_position is None (common on GNOME), try to detect content bounds
             // by finding non-transparent/non-black pixels
-            let data = capture?;
             if let Some((x, y, w, h)) = Self::detect_content_bounds(&data) {
                 eprintln!(
                     "[capture] Window capture: auto-detected content bounds {}x{} at ({}, {}) from {}x{}",
@@ -720,6 +732,58 @@ impl WaylandBackend {
         } else {
             None
         }
+    }
+
+    /// The window's solid body inside a window-capture frame.
+    ///
+    /// The portal reports the window's own size and position, which on GNOME
+    /// describe the frame's corner, not the buffer: the buffer also carries the
+    /// window's drop shadow as a soft alpha ramp around it. Cropping to the
+    /// reported size from that corner therefore keeps the shadow at the top and
+    /// left and cuts the window at the bottom and right. Find the rows and
+    /// columns the window body actually occupies instead, so the crop lands on
+    /// the window itself.
+    ///
+    /// A row or column belongs to the body when most of it is fully opaque,
+    /// which skips the shadow ramp and the rounded corners without mistaking a
+    /// genuinely translucent window for padding (that case finds no body and
+    /// keeps the portal's geometry).
+    fn window_body_bounds(data: &CaptureData) -> Option<(i32, i32, i32, i32)> {
+        if data.format != PixelFormat::RGBA32 {
+            return None;
+        }
+        let width = data.width as usize;
+        let height = data.height as usize;
+        if width == 0 || height == 0 || data.pixels.len() < width * height * 4 {
+            return None;
+        }
+
+        const SOLID: u8 = 240;
+        let solid = |x: usize, y: usize| data.pixels[(y * width + x) * 4 + 3] >= SOLID;
+
+        let row_is_body = |y: usize| {
+            let count = (0..width).filter(|x| solid(*x, y)).count();
+            count * 2 >= width
+        };
+        let column_is_body = |x: usize| {
+            let count = (0..height).filter(|y| solid(x, *y)).count();
+            count * 2 >= height
+        };
+
+        let top = (0..height).find(|y| row_is_body(*y))?;
+        let bottom = (0..height).rev().find(|y| row_is_body(*y))?;
+        let left = (0..width).find(|x| column_is_body(*x))?;
+        let right = (0..width).rev().find(|x| column_is_body(*x))?;
+        if bottom < top || right < left {
+            return None;
+        }
+
+        Some((
+            left as i32,
+            top as i32,
+            (right - left + 1) as i32,
+            (bottom - top + 1) as i32,
+        ))
     }
 
     fn capture_monitor_via_screencast() -> DisplayResult<CaptureData> {
@@ -1256,6 +1320,62 @@ mod tests {
             Some("x11"),
             Some("KDE")
         ));
+    }
+
+    /// A frame with the window body inside a soft shadow ramp, the shape GNOME
+    /// returns for a window capture.
+    fn shadowed_window_frame(body_width: usize, body_height: usize, margin: usize) -> CaptureData {
+        let width = body_width + margin * 2;
+        let height = body_height + margin * 2;
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let inside_x = x >= margin && x < margin + body_width;
+                let inside_y = y >= margin && y < margin + body_height;
+                let index = (y * width + x) * 4;
+                let colour = if inside_x && inside_y { 30 } else { 10 };
+                pixels[index] = colour;
+                pixels[index + 1] = colour;
+                pixels[index + 2] = colour;
+                pixels[index + 3] = if inside_x && inside_y { 255 } else { 20 };
+            }
+        }
+        CaptureData::new(pixels, width as u32, height as u32, PixelFormat::RGBA32)
+    }
+
+    #[test]
+    fn window_body_bounds_skip_the_drop_shadow() {
+        let data = shadowed_window_frame(16, 12, 3);
+        let bounds = WaylandBackend::window_body_bounds(&data).expect("the body is opaque");
+        assert_eq!(bounds, (3, 3, 16, 12));
+    }
+
+    #[test]
+    fn window_body_bounds_keep_a_window_with_rounded_corners() {
+        // A rounded corner leaves a translucent wedge, which must not shrink the
+        // body: the row is kept because most of it is opaque.
+        let mut data = shadowed_window_frame(16, 12, 0);
+        let width = data.width as usize;
+        for y in 0..2usize {
+            for x in 0..2usize {
+                let index = (y * width + x) * 4;
+                data.pixels[index + 3] = 0;
+            }
+        }
+        assert_eq!(
+            WaylandBackend::window_body_bounds(&data),
+            Some((0, 0, 16, 12))
+        );
+    }
+
+    #[test]
+    fn window_body_bounds_leave_a_translucent_window_to_the_portal() {
+        // Nothing is fully opaque, so there is no body to trust.
+        let mut data = shadowed_window_frame(8, 8, 0);
+        for alpha in data.pixels.iter_mut().skip(3).step_by(4) {
+            *alpha = 200;
+        }
+        assert_eq!(WaylandBackend::window_body_bounds(&data), None);
     }
 
     #[test]
