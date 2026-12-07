@@ -5286,6 +5286,9 @@ msgstr "Загрузка видео"
 msgid "{sent} of {total}"
 msgstr "{sent} из {total}"
 
+msgid "Link copied"
+msgstr "Ссылка скопирована"
+
 msgid "Link copied to clipboard"
 msgstr "Ссылка скопирована в буфер обмена"
 

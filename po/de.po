@@ -5306,6 +5306,9 @@ msgstr "Video wird hochgeladen"
 msgid "{sent} of {total}"
 msgstr "{sent} von {total}"
 
+msgid "Link copied"
+msgstr "Link kopiert"
+
 msgid "Link copied to clipboard"
 msgstr "Link in die Zwischenablage kopiert"
 

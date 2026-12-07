@@ -245,9 +245,11 @@ impl PreviewUploadUi {
         self.bar.set_fraction(preview_upload_fraction(sent, total));
     }
 
-    /// The upload was accepted. The delivery worker carries the link to the
-    /// notification; the card states only the upload result.
-    fn show_upload_complete(&self) {
+    /// The upload was accepted; `link_copied` reports whether the delivery
+    /// worker has already put the share link on the clipboard. The link itself
+    /// travels in the notification, and the card never claims a copy that has
+    /// not happened.
+    fn show_upload_complete(&self, link_copied: bool) {
         self.raise();
         self.uploading.set_visible(false);
         self.terminal.set_visible(true);
@@ -255,7 +257,11 @@ impl PreviewUploadUi {
             crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC,
         ));
         self.glyph.set_visible(true);
-        self.status.set_text(&t("Upload complete"));
+        self.status.set_text(&if link_copied {
+            t("Link copied")
+        } else {
+            t("Upload complete")
+        });
         self.status.set_visible(true);
         self.bar.set_visible(false);
         self.cancel.set_visible(false);
@@ -451,7 +457,7 @@ fn start_preview_upload_delivery(
             return ControlFlow::Break;
         }
         if outcome.copied {
-            ui.show_upload_complete();
+            ui.show_upload_complete(true);
         } else {
             ui.show_copy_failed();
         }
@@ -530,7 +536,7 @@ fn poll_preview_upload(
                             if !state.transition(generation, PreviewUploadPhase::Done) {
                                 continue;
                             }
-                            ui.show_upload_complete();
+                            ui.show_upload_complete(false);
                             start_preview_upload_delivery(
                                 url,
                                 heads_up,
@@ -4530,7 +4536,7 @@ mod tests {
 
     #[test]
     fn upload_card_states_show_only_the_brief_result() {
-        let Some((uploading, completed, copy_failed, failure, restored)) =
+        let Some((uploading, accepted, completed, copy_failed, failure, restored)) =
             crate::test_support::with_gtk(|| {
                 let ui = test_upload_ui();
                 ui.show_uploading();
@@ -4541,8 +4547,8 @@ mod tests {
                     && ui.cancel.is_visible()
                     && !ui.actions.is_visible()
                     && !ui.upload.is_visible();
-                ui.show_upload_complete();
-                let completed = ui.status.text().to_string() == t("Upload complete")
+                ui.show_upload_complete(false);
+                let accepted = ui.status.text().to_string() == t("Upload complete")
                     && ui.glyph.is_visible()
                     && ui.glyph.icon_name().as_deref()
                         == Some(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC)
@@ -4551,6 +4557,8 @@ mod tests {
                     && !ui.actions.is_visible()
                     && !ui.title.text().to_string().contains("http")
                     && !ui.status.text().to_string().contains("http");
+                ui.show_upload_complete(true);
+                let completed = accepted && ui.status.text().to_string() == t("Link copied");
                 ui.show_copy_failed();
                 let copy_failed = ui.status.text().to_string() == t("Copy failed")
                     && ui.glyph.icon_name().as_deref()
@@ -4569,7 +4577,14 @@ mod tests {
                     && !ui.actions.get_visible()
                     && ui.controls.iter().all(|control| control.get_visible())
                     && ui.upload.is_sensitive();
-                (uploading, completed, copy_failed, failure, restored)
+                (
+                    uploading,
+                    accepted,
+                    completed,
+                    copy_failed,
+                    failure,
+                    restored,
+                )
             })
         else {
             return;
@@ -4579,8 +4594,12 @@ mod tests {
             "the upload state must show progress and Cancel and hide the ordinary controls"
         );
         assert!(
-            completed,
+            accepted,
             "an accepted upload shows the check glyph over a brief success status"
+        );
+        assert!(
+            completed,
+            "a verified copy states the link is on the clipboard"
         );
         assert!(
             copy_failed,

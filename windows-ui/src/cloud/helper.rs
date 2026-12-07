@@ -160,14 +160,16 @@ fn upload_now(path: &Path, automatic: bool, report_progress: bool) -> i32 {
                 return 0;
             }
             let heads_up = crate::cloud::limit_prompt::usage_heads_up(&config);
-            let mut body = match copied {
-                Ok(()) => tfmt("Copied to clipboard\n{url}", &[("url", &result.share_url)]),
-                Err(_) => result.share_url.clone(),
-            };
+            let mut body = result.share_url.clone();
             if let Some(heads_up) = &heads_up {
                 body = heads_up.append_to(&body);
             }
-            notify::desktop_notification_and_wait(&t("Upload complete"), &body, false);
+            let summary = if copied.is_ok() {
+                t("Link copied")
+            } else {
+                t("Upload complete")
+            };
+            notify::desktop_notification_and_wait(&summary, &body, false);
             if let Some(heads_up) = &heads_up {
                 for limit in &heads_up.cards {
                     crate::cloud::limit_prompt::spawn_card(limit, true);

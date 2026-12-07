@@ -5203,6 +5203,9 @@ msgstr "動画をアップロード中"
 msgid "{sent} of {total}"
 msgstr "{sent} / {total}"
 
+msgid "Link copied"
+msgstr "リンクをコピーしました"
+
 msgid "Link copied to clipboard"
 msgstr "リンクをクリップボードにコピーしました"
 

@@ -5228,6 +5228,9 @@ msgstr "جارٍ رفع الفيديو"
 msgid "{sent} of {total}"
 msgstr "{sent} من {total}"
 
+msgid "Link copied"
+msgstr "تم نسخ الرابط"
+
 msgid "Link copied to clipboard"
 msgstr "تم نسخ الرابط إلى الحافظة"
 

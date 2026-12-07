@@ -5316,6 +5316,9 @@ msgstr "Envoi de la vidéo"
 msgid "{sent} of {total}"
 msgstr "{sent} sur {total}"
 
+msgid "Link copied"
+msgstr "Lien copié"
+
 msgid "Link copied to clipboard"
 msgstr "Lien copié dans le presse-papiers"
 

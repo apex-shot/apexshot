@@ -17,12 +17,13 @@ use std::time::Duration;
 use super::limit_prompt::UploadHeadsUp;
 use crate::utils::notify::Urgency;
 
-/// The copied result's body: the copied link plus the usage lines.
+/// The copied result's body: the link the summary says was copied, plus the
+/// usage lines. The summary carries the copy outcome, so the body does not
+/// repeat it.
 pub fn success_body(url: &str, heads_up: Option<&UploadHeadsUp>) -> String {
-    let base = format!("{}\n{url}", crate::i18n::t("Link copied to clipboard"));
     heads_up
-        .map(|heads_up| heads_up.append_to(&base))
-        .unwrap_or(base)
+        .map(|heads_up| heads_up.append_to(url))
+        .unwrap_or_else(|| url.to_string())
 }
 
 /// The copy-failure body: the upload succeeded, the copy did not, and here is
@@ -43,7 +44,7 @@ pub fn failure_body(url: &str, heads_up: Option<&UploadHeadsUp>) -> String {
 pub fn notify_result(url: &str, heads_up: Option<&UploadHeadsUp>, copied: bool) -> bool {
     let (summary, body, urgency) = if copied {
         (
-            crate::i18n::t("Upload complete"),
+            crate::i18n::t("Link copied"),
             success_body(url, heads_up),
             Urgency::Normal,
         )
@@ -84,11 +85,14 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_result_carries_the_link_usage_and_the_verified_copy() {
+    fn a_copied_result_carries_the_link_and_the_usage_lines() {
         let body = success_body("https://cloud.example/s/abc", Some(&heads_up()));
-        assert!(body.contains("https://cloud.example/s/abc"));
-        assert!(body.contains(crate::i18n::t("Link copied to clipboard").as_str()));
+        assert!(body.starts_with("https://cloud.example/s/abc"));
         assert!(body.contains("9 of 10 free uploads used this month."));
+        assert!(
+            !body.contains(crate::i18n::t("Link copied to clipboard").as_str()),
+            "the summary already says the link was copied"
+        );
         assert!(
             !body.contains("monthly_uploads"),
             "the structured limit card stays off the notification"

@@ -143,8 +143,16 @@ pub fn upload_to_cloud(entry: &CaptureEntry) -> Result<String, String> {
         return Err(format!("{title}. {body}"));
     }
 
-    crate::cloud::upload::upload_file_with_notifications(&config, &entry.path)
-        .map(|_| tfmt("Uploaded {name}", &[("name", &entry.display_name)]))
+    let crate::cloud::upload::UploadOutcome { result, copied, .. } =
+        crate::cloud::upload::upload_file_with_notifications(&config, &entry.path);
+    result
+        .map(|_| {
+            if copied {
+                t("Link copied")
+            } else {
+                tfmt("Uploaded {name}", &[("name", &entry.display_name)])
+            }
+        })
         .map_err(|e| tfmt("Upload failed: {message}", &[("message", &e.to_string())]))
 }
 

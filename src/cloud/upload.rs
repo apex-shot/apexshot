@@ -65,6 +65,8 @@ impl std::fmt::Display for CloudLimit {
 pub struct UploadOutcome {
     pub result: Result<UploadResult, UploadError>,
     pub heads_up: Option<super::limit_prompt::UploadHeadsUp>,
+    /// Whether the share link reached the clipboard, so callers can say so.
+    pub copied: bool,
 }
 
 #[derive(Debug)]
@@ -168,11 +170,8 @@ pub fn not_configured_notification(config: &AppConfig) -> (String, String) {
 ///
 /// `replaces_notification_id` is the server id of a prior "Uploading…" toast
 /// (if any) so GNOME replaces it with the final result instead of stacking.
-pub fn upload_file_with_notifications(
-    config: &AppConfig,
-    path: &Path,
-) -> Result<UploadResult, UploadError> {
-    upload_and_notify(config, path, 0, true, true).result
+pub fn upload_file_with_notifications(config: &AppConfig, path: &Path) -> UploadOutcome {
+    upload_and_notify(config, path, 0, true, true)
 }
 
 /// Run an upload and notify, leaving clipboard ownership to a GTK UI caller.
@@ -201,7 +200,11 @@ pub fn upload_file_with_progress_and_heads_up(
         Ok(_) => super::limit_prompt::usage_heads_up(config),
         Err(_) => None,
     };
-    UploadOutcome { result, heads_up }
+    UploadOutcome {
+        result,
+        heads_up,
+        copied: false,
+    }
 }
 
 fn upload_and_notify(
@@ -228,35 +231,31 @@ fn upload_and_notify(
                     eprintln!("[cloud] Failed to copy share link to clipboard: {e}");
                 } else {
                     copied = true;
-                    body = crate::i18n::tfmt(
-                        "Copied to clipboard\n{url}",
-                        &[("url", &result.share_url)],
-                    );
                 }
             }
             if should_show_link_expiry_notice(config) {
-                body = if copied {
-                    crate::i18n::tfmt(
-                        "Link copied. Free links stay up for 7 days.\n{url}",
-                        &[("url", &result.share_url)],
-                    )
-                } else {
-                    crate::i18n::tfmt(
-                        "Free links stay up for 7 days.\n{url}",
-                        &[("url", &result.share_url)],
-                    )
-                };
+                body = crate::i18n::tfmt(
+                    "Free links stay up for 7 days.\n{url}",
+                    &[("url", &result.share_url)],
+                );
                 let mut updated = load_config().sanitized();
                 updated.cloud_link_expiry_notice_shown = true;
                 if let Err(error) = crate::config::save_config(&updated) {
                     eprintln!("[cloud] Could not remember the link expiry notice: {error}");
                 }
             }
+            // The summary states the outcome that matters to the user: the link
+            // is on the clipboard, or the upload completed without it.
+            let summary = if copied {
+                crate::i18n::t("Link copied")
+            } else {
+                crate::i18n::t("Upload complete")
+            };
             // Always include the URL in the body so the toast is useful even if
             // the user misses the clipboard.
             let notification_id = crate::utils::notify::desktop_notification_replace(
                 replaces_notification_id,
-                &crate::i18n::t("Upload complete"),
+                &summary,
                 &body,
             );
 
@@ -267,7 +266,7 @@ fn upload_and_notify(
                 if !heads_up.lines.is_empty() {
                     let _ = crate::utils::notify::desktop_notification_replace(
                         notification_id,
-                        &crate::i18n::t("Upload complete"),
+                        &summary,
                         &heads_up.append_to(&body),
                     );
                 }
@@ -281,6 +280,7 @@ fn upload_and_notify(
             UploadOutcome {
                 result: Ok(result),
                 heads_up,
+                copied,
             }
         }
         Err(error) => {
@@ -312,6 +312,7 @@ fn upload_and_notify(
             UploadOutcome {
                 result: Err(error),
                 heads_up: None,
+                copied: false,
             }
         }
     }

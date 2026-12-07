@@ -171,12 +171,15 @@ pub fn upload_to_cloud(entry: &CaptureEntry) -> Result<String, String> {
         let (title, body) = crate::cloud::upload::not_configured_notification(&config);
         return Err(format!("{title}\n{body}"));
     }
-    crate::cloud::upload::upload_file_with_notifications(&config, &entry.path)
+    let crate::cloud::upload::UploadOutcome { result, copied, .. } =
+        crate::cloud::upload::upload_file_with_notifications(&config, &entry.path);
+    result
         .map(|_| {
-            tfmt(
-                "Uploaded {name} and copied its share link",
-                &[("name", &entry.display_name)],
-            )
+            if copied {
+                t("Link copied")
+            } else {
+                tfmt("Uploaded {name}", &[("name", &entry.display_name)])
+            }
         })
         .map_err(|error| error.to_string())
 }
