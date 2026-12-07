@@ -1,5 +1,5 @@
 use super::crop::{
-    normalize_window_frame, stream_cursor_from_metadata, stream_cursor_update,
+    normalize_validated_window_frame, stream_cursor_from_metadata, stream_cursor_update,
     window_cursor_from_metadata, window_cursor_update, window_frame_crop,
 };
 use super::*;
@@ -110,6 +110,45 @@ fn update_pending_video_frame(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NvencRateControl {
+    multipass: &'static str,
+    lookahead: u32,
+    b_frames: u32,
+}
+
+/// NVENC rate-control options for one stream: 50/60fps window captures use
+/// the lean settings, every other stream keeps multipass and lookahead.
+fn nvenc_rate_control(window_target: bool, fps: u32) -> NvencRateControl {
+    if window_target && fps >= 50 {
+        NvencRateControl {
+            multipass: "disabled",
+            lookahead: 0,
+            b_frames: 0,
+        }
+    } else {
+        NvencRateControl {
+            multipass: "qres",
+            lookahead: 8,
+            b_frames: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameProgress {
+    Written,
+    Skipped,
+    StopRequested,
+}
+
+fn frame_progress(outcome: super::gst_video::FrameOutcome) -> FrameProgress {
+    match outcome {
+        super::gst_video::FrameOutcome::Accepted => FrameProgress::Written,
+        super::gst_video::FrameOutcome::Skipped => FrameProgress::Skipped,
+    }
+}
+
 /// Wayland recording: native PipeWire frame capture + ffmpeg pipe for encoding.
 pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     mut wayland_source: WaylandSource,
@@ -205,9 +244,12 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         let height = crop.height;
         first_window_cursor = window_cursor_update(&frame, crop, width, height)
             .map(|cursor| (frame.captured_at_us, cursor));
-        let pixels = normalize_window_frame(&frame, crop, width, height).ok_or_else(|| {
-            RecordError::GStreamerError("The selected window frame could not be normalized".into())
-        })?;
+        let pixels =
+            normalize_validated_window_frame(&frame, crop, width, height).ok_or_else(|| {
+                RecordError::GStreamerError(
+                    "The selected window frame could not be normalized".into(),
+                )
+            })?;
         first_window_frame = Some((pixels, frame.captured_at_us));
         window_output_size = Some((width, height));
         None
@@ -240,14 +282,6 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         }
     };
     let fps = config.fps.max(1);
-    // A window arrives at its client's buffer scale, and nothing on screen can
-    // show more pixels than the panel: cap window recordings to the panel's
-    // framebuffer so the file matches what the user saw.
-    let max_resolution = if window_target {
-        super::window_max_resolution(config.max_resolution, super::monitor_pixel_budget())
-    } else {
-        config.max_resolution
-    };
     // Native SPA bytes — no channel swap (see PipeWireCapture::pix_fmt).
     let pix_fmt = if window_target {
         "rgba"
@@ -255,6 +289,51 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         crate::pipewire_engine::pix_fmt_for_format(format.video_format)
     };
     let stream_header = super::timestamped_video::header(input_width, input_height, fps, pix_fmt)?;
+
+    // Encoder preference: NVENC CQP > VAAPI QP > x264 CRF. All auto when HW present.
+    let use_nvenc = super::wf_recorder::should_use_nvenc()
+        && encoder_name != "libvpx-vp9"
+        && encoder_name != "libvpx"
+        && encoder_name != "libtheora";
+    let use_vaapi = !use_nvenc && super::wf_recorder::should_use_vaapi();
+    // Encode 50/60fps window captures in-process and let ffmpeg copy the
+    // compressed stream; any failure falls back to the raw pipe below.
+    let inprocess_request = super::gst_video::NvencVideoRequest {
+        width: input_width,
+        height: input_height,
+        fps,
+        qp: config
+            .crf
+            .saturating_sub(super::crf_resolution_reduction(input_width, input_height)),
+    };
+    let mut gst_video = if super::gst_video::nvenc_inprocess_eligible(
+        inprocess_request,
+        window_target,
+        final_path
+            .extension()
+            .is_some_and(|extension| extension == "mp4"),
+        use_nvenc,
+        config.max_resolution,
+        encoder_props,
+    ) {
+        match super::gst_video::GstNvencVideo::start(inprocess_request) {
+            Ok(video) => {
+                eprintln!(
+                    "[recording] video: in-process nvh264enc {}x{} @ {fps}fps",
+                    input_width, input_height
+                );
+                Some(video)
+            }
+            Err(err) => {
+                eprintln!(
+                    "[recording] in-process nvenc unavailable ({err}); using the ffmpeg pipe"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     // Start audio only after the video capture stream is negotiated. This
     // keeps the encoded audio timeline aligned with the first video frame.
@@ -265,12 +344,6 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     };
 
     // Build ffmpeg command
-    // Encoder preference: NVENC CQP > VAAPI QP > x264 CRF. All auto when HW present.
-    let use_nvenc = super::wf_recorder::should_use_nvenc()
-        && encoder_name != "libvpx-vp9"
-        && encoder_name != "libvpx"
-        && encoder_name != "libtheora";
-    let use_vaapi = !use_nvenc && super::wf_recorder::should_use_vaapi();
     let mut ffmpeg_cmd = Command::new("ffmpeg");
     ffmpeg_cmd
         .arg("-y")
@@ -331,14 +404,27 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     // Without this every "blurry recording" report is blind guessing.
     let mut video_desc = String::from("unknown");
 
-    if use_nvenc {
+    if gst_video.is_some() {
+        // The stream is already H.264 in Matroska, so ffmpeg only remuxes it
+        // with the audio and the existing VUI rewrite stays authoritative.
+        ffmpeg_cmd
+            .arg("-c:v")
+            .arg("copy")
+            .arg("-bsf:v")
+            .arg("h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1");
+        video_desc = format!(
+            "nvh264enc(GStreamer) CQP{} bf=0 lookahead=0 copy",
+            inprocess_request.qp
+        );
+    } else if use_nvenc {
         // NVENC recording settings: RC=CQP, profile high.
-        let filter = wayland_video_filter(max_resolution);
+        let filter = wayland_video_filter(config.max_resolution);
         let (fit_w, fit_h) =
-            super::fit_within_max_resolution(input_width, input_height, max_resolution);
+            super::fit_within_max_resolution(input_width, input_height, config.max_resolution);
         let cqp = config
             .crf
             .saturating_sub(super::crf_resolution_reduction(fit_w, fit_h));
+        let rate_control = nvenc_rate_control(window_target, fps);
         ffmpeg_cmd
             .arg("-vf")
             .arg(super::timestamped_video::cfr_filter(fps, &filter))
@@ -355,17 +441,15 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             .arg("-tune")
             .arg("hq")
             .arg("-multipass")
-            .arg("qres")
-            // Lookahead (8 frames) with adaptive I/B frames; without it motion
-            // re-allocates bits less smoothly.
+            .arg(rate_control.multipass)
             .arg("-rc-lookahead")
-            .arg("8")
+            .arg(rate_control.lookahead.to_string())
             .arg("-spatial-aq")
             .arg("1")
             .arg("-temporal-aq")
             .arg("1")
             .arg("-bf")
-            .arg("2")
+            .arg(rate_control.b_frames.to_string())
             .arg("-g")
             .arg((fps * 2).to_string())
             // Match the bt709 conversion in the filter; untagged NVENC output
@@ -383,10 +467,13 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             // rewrite the H.264 VUI so all four fields are tagged bt709/tv.
             .arg("-bsf:v")
             .arg("h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1");
-        video_desc = format!("h264_nvenc CQP{cqp} preset=p5 tune=hq multipass=qres AQ");
+        video_desc = format!(
+            "h264_nvenc CQP{cqp} preset=p5 tune=hq multipass={} lookahead={} bf={} AQ",
+            rate_control.multipass, rate_control.lookahead, rate_control.b_frames
+        );
     } else if use_vaapi {
         let (vaapi_width, vaapi_height) =
-            fit_within_max_resolution(input_width, input_height, max_resolution);
+            fit_within_max_resolution(input_width, input_height, config.max_resolution);
         // Tier-derived QP like the other encoders (was a fixed 20/24).
         let qp = config
             .crf
@@ -418,7 +505,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         // YUV420P for broad MP4/player compatibility. Tagging H.264 as full
         // range can make some Linux players display lifted blacks / a washed
         // layer, so use normal video range while preserving correct RGB input.
-        let filter = wayland_video_filter(max_resolution);
+        let filter = wayland_video_filter(config.max_resolution);
         ffmpeg_cmd
             .arg("-vf")
             .arg(super::timestamped_video::cfr_filter(fps, &filter))
@@ -440,7 +527,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             // Resolution-compensated CRF: the tier base minus the output-size
             // reduction, so capped resolutions stay sharp.
             let (fit_w, fit_h) =
-                super::fit_within_max_resolution(input_width, input_height, max_resolution);
+                super::fit_within_max_resolution(input_width, input_height, config.max_resolution);
             let crf = config
                 .crf
                 .saturating_sub(super::crf_resolution_reduction(fit_w, fit_h));
@@ -520,11 +607,15 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         }
     }
 
-    ffmpeg_cmd
-        .arg("-fps_mode")
-        .arg("cfr")
-        .arg("-r")
-        .arg(fps.to_string());
+    // The in-process encoder already emits CFR through videorate; asking
+    // ffmpeg to force it again would re-time a copied stream.
+    if gst_video.is_none() {
+        ffmpeg_cmd
+            .arg("-fps_mode")
+            .arg("cfr")
+            .arg("-r")
+            .arg(fps.to_string());
+    }
 
     if final_path.extension().is_some_and(|e| e == "mp4") {
         ffmpeg_cmd
@@ -534,12 +625,8 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             .arg("1");
     }
 
-    let cap = match max_resolution {
-        Some((width, height)) => format!("{width}x{height}"),
-        None => String::from("none"),
-    };
     eprintln!(
-        "[recording] video: {video_desc} | pipe {input_width}x{input_height} {pix_fmt} @ {fps}fps | cap {cap} -> {}",
+        "[recording] video: {video_desc} | pipe {input_width}x{input_height} {pix_fmt} @ {fps}fps -> {}",
         final_path.display()
     );
 
@@ -550,6 +637,9 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
 
     let mut disk_guard = super::disk_space::DiskSpaceGuard::new(&final_path);
     if disk_guard.refuse_start() {
+        if let Some(mut video) = gst_video.take() {
+            video.abort();
+        }
         if let Some(mut audio) = active_audio.take() {
             audio.abort();
         }
@@ -561,6 +651,9 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     let mut child = match ffmpeg_cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
+            if let Some(mut video) = gst_video.take() {
+                video.abort();
+            }
             if let Some(mut audio) = active_audio.take() {
                 audio.abort();
             }
@@ -570,12 +663,18 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         }
     };
 
-    let mut stdin = child.stdin.take().expect("stdin should be piped");
-    set_child_stdin_nonblocking(&stdin).map_err(|e| {
+    let ffmpeg_stdin = child.stdin.take().expect("stdin should be piped");
+    set_child_stdin_nonblocking(&ffmpeg_stdin).map_err(|e| {
         let _ = child.kill();
         let _ = child.wait();
         RecordError::GStreamerError(format!("Failed to make ffmpeg input cancellable: {e}"))
     })?;
+    let mut stdin = if let Some(video) = gst_video.as_mut() {
+        video.attach_writer(ffmpeg_stdin);
+        None
+    } else {
+        Some(ffmpeg_stdin)
+    };
     let mut stderr = child.stderr.take().expect("stderr should be piped");
     let stderr_reader = std::thread::spawn(move || {
         const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1024;
@@ -607,6 +706,11 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     let mut dropped_frames = 0u64;
     let mut last_drop_log = std::time::Instant::now();
     let mut first_written_at: Option<std::time::Instant> = None;
+    let mut window_frames = 0u64;
+    let mut window_resized_frames = 0u64;
+    let mut window_receive_time = std::time::Duration::ZERO;
+    let mut window_crop_time = std::time::Duration::ZERO;
+    let mut window_normalize_time = std::time::Duration::ZERO;
     let mut last_pixels = None;
     let mut pending_frame_at_us = None;
     update_pending_video_frame(
@@ -637,6 +741,9 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     // A failed write means ffmpeg stopped reading; teardown below reports its
     // stderr instead of returning the bare pipe error.
     let mut ffmpeg_write_error: Option<std::io::Error> = None;
+    // An in-process encoder failure is reported on its own terms: ffmpeg is
+    // only copying the compressed stream and its stderr would not explain it.
+    let mut gst_video_error: Option<String> = None;
 
     loop {
         // Check for control commands
@@ -692,6 +799,24 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
                 }
                 _ => {}
             }
+        }
+
+        // The compressed stream is the only video input ffmpeg has in this
+        // mode, so a pipeline error ends the recording instead of truncating.
+        if let Some(err) = gst_video.as_ref().and_then(|video| video.poll_bus_error()) {
+            eprintln!("[recording] GStreamer NVENC video failed: {err}");
+            gst_video_error = Some(format!("GStreamer NVENC video failed: {err}"));
+            break;
+        }
+        if let Some(err) = gst_video
+            .as_ref()
+            .and_then(|video| video.take_write_error())
+        {
+            eprintln!("[recording] ffmpeg stopped reading the encoded video stream: {err}");
+            gst_video_error = Some(format!(
+                "ffmpeg stopped reading the encoded video stream: {err}"
+            ));
+            break;
         }
 
         // An audio pipeline error truncates the audio track but must not kill
@@ -758,19 +883,38 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             }
         }
 
-        match capture.try_recv_frame() {
+        let receive_started = std::time::Instant::now();
+        let received = capture.try_recv_frame();
+        let receive_elapsed = receive_started.elapsed();
+        match received {
             Ok(Some(frame)) => {
                 let captured_at_us = frame.captured_at_us;
                 let expected = input_width as usize * input_height as usize * 4;
                 let mut cursor_update = None;
                 let pixels = if window_target {
-                    window_frame_crop(&frame).and_then(|crop| {
+                    window_frames += 1;
+                    window_receive_time += receive_elapsed;
+                    let crop_started = std::time::Instant::now();
+                    let crop = window_frame_crop(&frame);
+                    window_crop_time += crop_started.elapsed();
+                    crop.and_then(|crop| {
                         last_window_crop = Some(crop);
                         if cursor_metadata_enabled {
                             cursor_update =
                                 window_cursor_update(&frame, crop, input_width, input_height);
                         }
-                        normalize_window_frame(&frame, crop, input_width, input_height)
+                        if crop.width != input_width || crop.height != input_height {
+                            window_resized_frames += 1;
+                        }
+                        let normalize_started = std::time::Instant::now();
+                        let pixels = normalize_validated_window_frame(
+                            &frame,
+                            crop,
+                            input_width,
+                            input_height,
+                        );
+                        window_normalize_time += normalize_started.elapsed();
+                        pixels
                     })
                 } else if frame.video_format == format.video_format
                     && frame.width == format.width
@@ -828,7 +972,11 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
 
         let Some(pixels) = last_pixels.as_ref() else {
             if std::time::Instant::now() > first_frame_deadline {
-                drop(stdin);
+                if let Some(mut video) = gst_video.take() {
+                    let _ = child.kill();
+                    video.abort();
+                }
+                drop(stdin.take());
                 let _ = child.kill();
                 let _ = child.wait();
                 if let Some(mut audio) = active_audio.take() {
@@ -844,6 +992,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         };
         let Some(frame_at_us) = pending_frame_at_us else {
             next_frame_at = Some(std::time::Instant::now() + frame_interval);
+            std::thread::sleep(std::time::Duration::from_millis(1));
             continue;
         };
 
@@ -902,21 +1051,45 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         } else {
             &[]
         };
-        match write_ffmpeg_frame_interruptible(
-            &mut stdin,
-            &[initial_header, &frame_header, pixels],
-            &mut FfmpegFrameControl {
-                command_rx: &mut command_rx,
-                stop_action: &mut stop_action,
-                paused: &mut paused,
-                active_audio: &mut active_audio,
-                timeline: &mut timeline,
-                notify: super::notify_daemon_event,
-                disk_guard: &mut disk_guard,
-            },
-        ) {
-            Ok(keep_recording) => {
-                if !keep_recording && stop_action != super::RecordingTerminalAction::Save {
+        let submission: std::io::Result<FrameProgress> = if let Some(video) = gst_video.as_mut() {
+            match video.submit_frame(pixels, pts_us) {
+                Ok(outcome) => Ok(frame_progress(outcome)),
+                Err(err) => {
+                    gst_video_error = Some(err.clone());
+                    Err(std::io::Error::other(err))
+                }
+            }
+        } else {
+            write_ffmpeg_frame_interruptible(
+                stdin.as_mut().expect("raw ffmpeg input"),
+                &[initial_header, &frame_header, pixels],
+                &mut FfmpegFrameControl {
+                    command_rx: &mut command_rx,
+                    stop_action: &mut stop_action,
+                    paused: &mut paused,
+                    active_audio: &mut active_audio,
+                    timeline: &mut timeline,
+                    notify: super::notify_daemon_event,
+                    disk_guard: &mut disk_guard,
+                },
+            )
+            .map(|keep_recording| {
+                if keep_recording {
+                    FrameProgress::Written
+                } else {
+                    FrameProgress::StopRequested
+                }
+            })
+        };
+        match submission {
+            Ok(FrameProgress::Skipped) => {
+                pending_frame_at_us = None;
+                next_frame_at = Some(now + frame_interval);
+            }
+            Ok(progress) => {
+                if progress == FrameProgress::StopRequested
+                    && stop_action != super::RecordingTerminalAction::Save
+                {
                     break;
                 }
                 frames_written += 1;
@@ -956,17 +1129,19 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
                 if frames_written.is_multiple_of(30) {
                     eprintln!("[recording] {} frames written", frames_written);
                 }
-                if !keep_recording {
+                if progress == FrameProgress::StopRequested {
                     break;
                 }
             }
             Err(e) => {
-                if e.kind() == std::io::ErrorKind::BrokenPipe {
-                    eprintln!("ffmpeg pipe broken (likely exited)");
-                } else {
-                    eprintln!("Failed to write to ffmpeg: {e}");
+                if gst_video_error.is_none() {
+                    if e.kind() == std::io::ErrorKind::BrokenPipe {
+                        eprintln!("ffmpeg pipe broken (likely exited)");
+                    } else {
+                        eprintln!("Failed to write to ffmpeg: {e}");
+                    }
+                    ffmpeg_write_error = Some(e);
                 }
-                ffmpeg_write_error = Some(e);
                 break;
             }
         }
@@ -984,6 +1159,16 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     // identical to a compositor that never granted metadata without it.
     let buffer_stats = capture.buffer_stats();
     let stream_cursor_samples = timeline.stream_cursor_sample_count();
+    if window_frames > 0 {
+        let average_ms =
+            |duration: std::time::Duration| duration.as_secs_f64() * 1_000.0 / window_frames as f64;
+        eprintln!(
+            "[recording] window processing: frames={window_frames} resized={window_resized_frames} receive={:.2}ms crop={:.2}ms normalize={:.2}ms",
+            average_ms(window_receive_time),
+            average_ms(window_crop_time),
+            average_ms(window_normalize_time)
+        );
+    }
     eprintln!(
         "[recording] pipewire buffers: pixel_frames={} cursor_only={} corrupted={} empty={} cursor_present={} cursor_hidden={} cursor_missing={} stream_cursor_samples={stream_cursor_samples}",
         buffer_stats.pixel_frames,
@@ -1037,32 +1222,62 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     }
     drop(audio_exclusive.take());
 
-    if stop_action == super::RecordingTerminalAction::Save && ffmpeg_write_error.is_none() {
+    // Only a normal save writes the closing frame: it holds the file open
+    // until the stop instant instead of ending on the last captured frame.
+    let mut gst_video_tail = None;
+    if stop_action == super::RecordingTerminalAction::Save
+        && ffmpeg_write_error.is_none()
+        && gst_video_error.is_none()
+    {
         if let (Some(pixels), Some(last_frame_at_us)) = (&last_encoded_pixels, last_frame_at_us) {
             let end_pts = timeline.frame_time_us(stopped_at_us);
             let tail_pts = end_pts.saturating_sub(1_000_000 / u64::from(fps));
             let last_pts = timeline.frame_time_us(last_frame_at_us);
             if tail_pts > last_pts {
-                let tail_header = super::timestamped_video::frame_header(tail_pts, pixels.len());
-                if let Err(err) = write_ffmpeg_frame_interruptible(
-                    &mut stdin,
-                    &[&tail_header, pixels],
-                    &mut FfmpegFrameControl {
-                        command_rx: &mut command_rx,
-                        stop_action: &mut stop_action,
-                        paused: &mut paused,
-                        active_audio: &mut active_audio,
-                        timeline: &mut timeline,
-                        notify: super::notify_daemon_event,
-                        disk_guard: &mut disk_guard,
-                    },
-                ) {
-                    // Fall through to the shared teardown so the failure is
-                    // reported with ffmpeg's own stderr, not a bare pipe error.
-                    eprintln!("Failed to write the final frame to ffmpeg: {err}");
-                    ffmpeg_write_error = Some(err);
+                if gst_video.is_some() {
+                    gst_video_tail = Some((std::sync::Arc::clone(pixels), tail_pts));
+                } else {
+                    let tail_header =
+                        super::timestamped_video::frame_header(tail_pts, pixels.len());
+                    if let Err(err) = write_ffmpeg_frame_interruptible(
+                        stdin.as_mut().expect("raw ffmpeg input"),
+                        &[&tail_header, pixels],
+                        &mut FfmpegFrameControl {
+                            command_rx: &mut command_rx,
+                            stop_action: &mut stop_action,
+                            paused: &mut paused,
+                            active_audio: &mut active_audio,
+                            timeline: &mut timeline,
+                            notify: super::notify_daemon_event,
+                            disk_guard: &mut disk_guard,
+                        },
+                    ) {
+                        // Fall through to the shared teardown so the failure is
+                        // reported with ffmpeg's own stderr, not a bare pipe error.
+                        eprintln!("Failed to write the final frame to ffmpeg: {err}");
+                        ffmpeg_write_error = Some(err);
+                    }
                 }
             }
+        }
+    }
+
+    if let Some(video) = gst_video.as_ref() {
+        let (accepted, skipped) = video.frame_counts();
+        eprintln!("[recording] in-process video frames accepted={accepted} skipped={skipped}");
+    }
+
+    if let Some(mut video) = gst_video.take() {
+        if stop_action == super::RecordingTerminalAction::Save && gst_video_error.is_none() {
+            if let Err(err) = video.finish(gst_video_tail) {
+                eprintln!("[recording] in-process video failed: {err}");
+                gst_video_error = Some(err);
+            }
+        } else {
+            if stop_action != super::RecordingTerminalAction::Save {
+                let _ = child.kill();
+            }
+            video.abort();
         }
     }
 
@@ -1077,8 +1292,9 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
     }
 
     // Deterministic encoder stop: close video stdin so ffmpeg finalizes once
-    // both inputs are at EOF (audio already EOFed above).
-    drop(stdin);
+    // both inputs are at EOF (audio already EOFed above). The in-process
+    // writer already closed its stdin when it drained.
+    drop(stdin.take());
     if stop_action != super::RecordingTerminalAction::Save {
         let _ = child.kill();
     }
@@ -1093,6 +1309,22 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             action: stop_action,
             timeline: Some(timeline),
         });
+    }
+
+    if let Some(err) = gst_video_error {
+        eprintln!("[recording] in-process video failed: {err}");
+        let keep_output = std::fs::metadata(&final_path)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false);
+        if !keep_output {
+            let _ = std::fs::remove_file(&final_path);
+        }
+        let message = if ffmpeg_stderr.trim().is_empty() {
+            err
+        } else {
+            format!("{err}.{}", ffmpeg_error_detail(&ffmpeg_stderr))
+        };
+        return Err(RecordError::GStreamerError(message));
     }
 
     // ffmpeg stopped reading the video pipe. ffmpeg has now exited and its
@@ -1274,6 +1506,59 @@ mod tests {
         assert!(
             reanchor > write,
             "the re-anchor must follow the frame write it belongs to",
+        );
+    }
+
+    #[test]
+    fn a_skipped_in_process_frame_does_not_count_as_written() {
+        use super::super::gst_video::FrameOutcome;
+
+        assert_eq!(
+            frame_progress(FrameOutcome::Accepted),
+            FrameProgress::Written
+        );
+        assert_eq!(
+            frame_progress(FrameOutcome::Skipped),
+            FrameProgress::Skipped
+        );
+    }
+
+    #[test]
+    fn a_high_frame_rate_window_stream_skips_multipass_and_lookahead() {
+        let window_60 = nvenc_rate_control(true, 60);
+        assert_eq!(window_60.multipass, "disabled");
+        assert_eq!(window_60.lookahead, 0);
+        assert_eq!(window_60.b_frames, 0);
+        assert_eq!(nvenc_rate_control(true, 50), window_60);
+
+        let unchanged = NvencRateControl {
+            multipass: "qres",
+            lookahead: 8,
+            b_frames: 2,
+        };
+        assert_eq!(nvenc_rate_control(true, 30), unchanged);
+        assert_eq!(nvenc_rate_control(true, 49), unchanged);
+        assert_eq!(nvenc_rate_control(false, 60), unchanged);
+        assert_eq!(nvenc_rate_control(false, 30), unchanged);
+    }
+
+    #[test]
+    fn a_window_recording_still_honours_the_configured_resolution_cap() {
+        let source = include_str!("wayland.rs");
+        let source = source.split("#[cfg(test)]").next().unwrap();
+        assert!(source.contains("wayland_video_filter(config.max_resolution)"));
+        assert!(!source.contains("monitor_pixel_budget"));
+
+        let filter = super::super::wayland_video_filter(Some((1920, 1200)));
+        assert!(filter.contains("min(iw,1920)"));
+        assert!(filter.contains("min(ih,1200)"));
+        assert_eq!(
+            super::super::fit_within_max_resolution(2744, 1458, Some((1920, 1200))),
+            (1920, 1020)
+        );
+        assert_eq!(
+            super::super::fit_within_max_resolution(2744, 1458, None),
+            (2744, 1458)
         );
     }
 

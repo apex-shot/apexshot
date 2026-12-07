@@ -106,12 +106,8 @@ pub(in crate::recording) fn fit_within_max_resolution(
 }
 
 /// Largest framebuffer among the attached monitors, in device pixels.
-///
-/// A window stream arrives at the *client's* buffer scale, which is free to
-/// differ from the monitor showing the window: a scale-2 client on a
-/// 1.25-scaled 1920×1200 panel streams 2744×1458. No monitor can display
-/// those pixels, and copying and encoding them costs four times the work at
-/// 60fps, so a window recording is capped to this budget.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(in crate::recording) fn monitor_pixel_budget() -> Option<(u32, u32)> {
     crate::gnome_shell::query_mutter_monitor_configs()
         .ok()?
@@ -130,6 +126,7 @@ pub(in crate::recording) fn monitor_pixel_budget() -> Option<(u32, u32)> {
 
 /// Resolution cap for a window recording: the Settings → Resolution box and
 /// the panel's pixel budget, whichever is smaller. `None` means no cap.
+#[cfg(test)]
 pub(in crate::recording) fn window_max_resolution(
     configured: Option<(u32, u32)>,
     budget: Option<(u32, u32)>,
@@ -484,7 +481,28 @@ pub(super) fn normalize_window_frame(
     output_width: u32,
     output_height: u32,
 ) -> Option<Vec<u8>> {
-    if output_width < 2 || output_height < 2 || window_frame_crop(frame)? != crop {
+    if window_frame_crop(frame)? != crop {
+        return None;
+    }
+    normalize_validated_window_frame(frame, crop, output_width, output_height)
+}
+
+pub(super) fn normalize_validated_window_frame(
+    frame: &PipeWireFrame,
+    crop: FrameCrop,
+    output_width: u32,
+    output_height: u32,
+) -> Option<Vec<u8>> {
+    let x = u32::try_from(crop.x).ok()?;
+    let y = u32::try_from(crop.y).ok()?;
+    if output_width < 2
+        || output_height < 2
+        || crop.width < 2
+        || crop.height < 2
+        || x.checked_add(crop.width)? > frame.width
+        || y.checked_add(crop.height)? > frame.height
+        || frame.stride < frame.width.checked_mul(4)?
+    {
         return None;
     }
     let source_len = (crop.width as usize)
@@ -813,6 +831,42 @@ mod tests {
                 pixels.chunks_exact(4).all(|pixel| pixel == expected),
                 "{format:?} became {:?}",
                 &pixels[..4]
+            );
+        }
+    }
+
+    #[test]
+    fn prevalidated_window_crop_matches_checked_normalization() {
+        let frame = frame(
+            5,
+            4,
+            pipewire::spa::param::video::VideoFormat::BGRA,
+            FrameCropMetadata::Present(FrameCrop {
+                x: 1,
+                y: 1,
+                width: 3,
+                height: 2,
+            }),
+            [10, 20, 30, 255],
+        );
+        let crop = window_frame_crop(&frame).unwrap();
+        for (width, height) in [(3, 2), (6, 4), (5, 3)] {
+            assert_eq!(
+                normalize_validated_window_frame(&frame, crop, width, height),
+                normalize_window_frame(&frame, crop, width, height)
+            );
+        }
+        for invalid in [
+            FrameCrop { x: -1, ..crop },
+            FrameCrop {
+                width: frame.width,
+                ..crop
+            },
+            FrameCrop { height: 0, ..crop },
+        ] {
+            assert_eq!(
+                normalize_validated_window_frame(&frame, invalid, 3, 2),
+                None
             );
         }
     }

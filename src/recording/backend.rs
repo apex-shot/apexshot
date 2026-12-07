@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 mod crop;
 mod disk_space;
 mod ffmpeg_process;
+mod gst_video;
 mod profile;
 mod session;
 mod source;
@@ -17,9 +18,7 @@ use crop::{
     compute_wayland_crop, resolve_wayland_stream_position, wayland_area_crop_or_full, CropMargins,
 };
 use crop::{crop_rgba_frame, even_crop_output, scale_crop_to_frame};
-pub(super) use crop::{
-    fit_within_max_resolution, monitor_pixel_budget, wayland_video_filter, window_max_resolution,
-};
+pub(super) use crop::{fit_within_max_resolution, wayland_video_filter};
 #[cfg(unix)]
 pub(super) use ffmpeg_process::{attach_audio_pipe_as_fd3, attach_pipe_as_fd};
 #[cfg(not(unix))]
