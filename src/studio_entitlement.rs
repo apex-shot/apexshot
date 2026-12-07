@@ -10,6 +10,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::capture::editor::image_transform::StaticImageTransform;
+use crate::i18n::{t, tfmt};
 #[cfg(not(target_os = "windows"))]
 use crate::recording::editor::model::{VideoEditState, ZoomCameraSettings, ZoomClip};
 
@@ -137,6 +138,39 @@ pub enum StudioEntitlementError {
     UpdateAccessEnded,
     #[error("Studio entitlement storage failed: {0}")]
     Storage(String),
+}
+
+impl StudioEntitlementError {
+    /// The message a person should see for this failure. `Display` stays the
+    /// stable English text the CLI and logs print; every UI surface shows this
+    /// localized form instead.
+    pub fn localized_message(&self) -> String {
+        match self {
+            Self::ConfigurationUnavailable => {
+                t("Studio activation is unavailable in this build configuration")
+            }
+            Self::NotActivated => t("Studio isn't activated on this device"),
+            Self::InvalidEntitlement => {
+                t("The Studio entitlement is invalid or could not be verified")
+            }
+            Self::DeviceMismatch => t(
+                "This Studio licence is bound to a different device. Copy this machine's Device ID from Studio settings and claim the licence at apexshot.org/studio.",
+            ),
+            Self::RenewalRequired => t(
+                "This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again.",
+            ),
+            Self::UnboundLicenceRetired => t(
+                "This licence needs to be claimed for this device. Copy the Device ID from Studio settings and claim the licence at apexshot.org/studio.",
+            ),
+            Self::UpdateAccessEnded => {
+                t("This build is outside the entitlement's included update period")
+            }
+            Self::Storage(detail) => tfmt(
+                "Studio entitlement storage failed: {detail}",
+                &[("detail", detail)],
+            ),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -3348,5 +3382,33 @@ mod tests {
             );
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn user_facing_errors_localize_without_changing_display() {
+        let renewal = StudioEntitlementError::RenewalRequired;
+        assert_eq!(
+            renewal.to_string(),
+            "This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again."
+        );
+        assert_eq!(
+            renewal.localized_message(),
+            t("This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again.")
+        );
+
+        let mismatch = StudioEntitlementError::DeviceMismatch;
+        assert_eq!(
+            mismatch.to_string(),
+            "This Studio licence is bound to a different device"
+        );
+        assert!(mismatch.localized_message().contains("Device ID"));
+        assert!(mismatch.localized_message().contains("apexshot.org/studio"));
+
+        let storage = StudioEntitlementError::Storage("disk full".into());
+        assert_eq!(
+            storage.to_string(),
+            "Studio entitlement storage failed: disk full"
+        );
+        assert!(storage.localized_message().contains("disk full"));
     }
 }

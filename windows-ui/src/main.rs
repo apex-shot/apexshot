@@ -95,7 +95,7 @@ fn main() {
                         eprintln!("{error}");
                         app::utils::notify::desktop_notification_and_wait(
                             &app::i18n::t("Studio activation failed"),
-                            &error.to_string(),
+                            &error.localized_message(),
                             true,
                         );
                         std::process::exit(1);

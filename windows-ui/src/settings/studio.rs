@@ -11,9 +11,7 @@ use crate::ai_names::{
 };
 use crate::config::{load_config, save_config};
 use crate::i18n::{t, tfmt};
-use crate::studio_entitlement::{
-    activate_token, current_status, StudioEntitlementError, StudioStatus,
-};
+use crate::studio_entitlement::{activate_token, current_status, StudioStatus};
 use gtk4::prelude::*;
 use gtk4::{
     glib, Align, Box as GtkBox, Button, Entry, Label, Orientation, Overlay, ProgressBar, Revealer,
@@ -299,7 +297,7 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
     let hint = if !supported {
         t("This PC is better off with the free names.")
     } else if locked {
-        t("Your free AI names are used. Upgrade to Studio to keep them.")
+        ai_names_locked_hint(status)
     } else {
         t("Runs on this PC. Nothing is uploaded.")
     };
@@ -473,14 +471,13 @@ fn ai_names_rows(frame: &GtkBox, root: &GtkBox, status: StudioStatus) {
         let remaining = trial_remaining();
         let left = remaining.to_string();
         let total = TRIAL_NAMES.to_string();
-        let hint = t_args(
-            "{} of {} AI names left. After that, names stay rule-based until you upgrade.",
-            &[left.as_str(), total.as_str()],
-        );
+        let hint = ai_names_trial_hint(status, &left, &total);
         row.append(&row_text(&t("Free trial"), Some(&hint)));
         if remaining == 0 {
-            let upgrade = Button::with_label(&t("Upgrade to Studio"));
-            upgrade.add_css_class("settings-primary-btn");
+            let upgrade = Button::with_label(&action_label(status));
+            if matches!(status, StudioStatus::NotActivated) {
+                upgrade.add_css_class("settings-primary-btn");
+            }
             upgrade.set_valign(Align::Center);
             upgrade.connect_clicked(|_| {
                 std::thread::spawn(|| {
@@ -765,7 +762,7 @@ fn key_form(root: &GtkBox) -> GtkBox {
                     StudioStatus::UpdateAccessEnded { .. } => Some(t(
                         "Entitlement saved. This build isn't covered by the included updates; install a covered build to use Studio output.",
                     )),
-                    other => Some(other.message()),
+                    other => Some(short_message(other)),
                 };
                 if let Some(root) = root.upgrade() {
                     // Rebuilding drops this form; let the click finish first.
@@ -773,12 +770,7 @@ fn key_form(root: &GtkBox) -> GtkBox {
                 }
             }
             Err(error) => {
-                feedback.set_text(&match error {
-                    StudioEntitlementError::DeviceMismatch => {
-                        StudioStatus::DeviceMismatch.message()
-                    }
-                    error => error.to_string(),
-                });
+                feedback.set_text(&error.localized_message());
                 feedback.set_visible(true);
             }
         }
@@ -863,6 +855,62 @@ fn status_pill(status: StudioStatus) -> (String, &'static str) {
     }
 }
 
+/// The switch hint once the free trial is spent. Only a device that never had
+/// a license is sold Studio; a saved license gets the recovery,
+/// renewal, or management step its own state names.
+fn ai_names_locked_hint(status: StudioStatus) -> String {
+    match status {
+        StudioStatus::NotActivated => {
+            t("Your free AI names are used. Upgrade to Studio to keep them.")
+        }
+        StudioStatus::InvalidEntitlement => {
+            t("Your free AI names are used. Recover your license to keep them.")
+        }
+        StudioStatus::DeviceMismatch => {
+            t("Your free AI names are used. Claim this license for this device to keep them.")
+        }
+        StudioStatus::RenewalRequired => {
+            t("Your free AI names are used. Renew Studio to keep them.")
+        }
+        StudioStatus::UpdateAccessEnded { .. } => {
+            t("Your free AI names are used. This build is newer than your license's updates; install a covered build to keep them.")
+        }
+        StudioStatus::Active { .. } | StudioStatus::ConfigurationUnavailable => {
+            short_message(status)
+        }
+    }
+}
+
+/// The trial counter under the AI names, with the step for a license that
+/// needs one. An unlicensed device keeps the first-purchase wording.
+fn ai_names_trial_hint(status: StudioStatus, left: &str, total: &str) -> String {
+    match status {
+        StudioStatus::NotActivated => t_args(
+            "{} of {} AI names left. After that, names stay rule-based until you upgrade.",
+            &[left, total],
+        ),
+        StudioStatus::InvalidEntitlement => tfmt(
+            "{left} of {total} AI names left. Recover your license to keep using AI names after that.",
+            &[("left", left), ("total", total)],
+        ),
+        StudioStatus::DeviceMismatch => tfmt(
+            "{left} of {total} AI names left. Claim this license for this device to keep using AI names after that.",
+            &[("left", left), ("total", total)],
+        ),
+        StudioStatus::RenewalRequired => tfmt(
+            "{left} of {total} AI names left. Renew Studio to keep using AI names after that.",
+            &[("left", left), ("total", total)],
+        ),
+        StudioStatus::UpdateAccessEnded { .. } => tfmt(
+            "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that.",
+            &[("left", left), ("total", total)],
+        ),
+        StudioStatus::Active { .. } | StudioStatus::ConfigurationUnavailable => {
+            short_message(status)
+        }
+    }
+}
+
 fn action_label(status: StudioStatus) -> String {
     match status {
         StudioStatus::NotActivated => t("Upgrade to Studio"),
@@ -874,8 +922,7 @@ fn action_label(status: StudioStatus) -> String {
     }
 }
 
-/// One short sentence per state; the long explanations stay in
-/// `StudioStatus::message` for the places that have room for them.
+/// One short sentence per state for the status card and activation feedback.
 fn short_message(status: StudioStatus) -> String {
     let date = |timestamp: i64| {
         chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
@@ -957,6 +1004,68 @@ mod tests {
             action_label(StudioStatus::NotActivated),
             t("Upgrade to Studio")
         );
+    }
+
+    #[test]
+    fn a_used_trial_sends_licensed_users_to_recovery_instead_of_a_purchase() {
+        for (status, action, phrase) in [
+            (
+                StudioStatus::InvalidEntitlement,
+                t("Recover license"),
+                "Recover your license",
+            ),
+            (
+                StudioStatus::DeviceMismatch,
+                t("Claim for this device"),
+                "Claim this license for this device",
+            ),
+            (
+                StudioStatus::RenewalRequired,
+                t("Renew Studio"),
+                "Renew Studio to keep",
+            ),
+            (
+                StudioStatus::UpdateAccessEnded { updates_until: 1 },
+                t("Manage license"),
+                "install a covered build",
+            ),
+        ] {
+            assert_eq!(action_label(status), action);
+            let hint = ai_names_locked_hint(status);
+            assert!(hint.contains(phrase), "{hint}");
+            assert!(!hint.contains("Upgrade"), "{hint}");
+            let count = ai_names_trial_hint(status, "0", "6");
+            assert!(count.starts_with("0 of 6 AI names left."), "{count}");
+            assert!(
+                count.to_lowercase().contains(&phrase.to_lowercase()),
+                "{count}"
+            );
+            assert!(!count.contains("upgrade"), "{count}");
+        }
+    }
+
+    #[test]
+    fn a_used_trial_still_offers_the_first_purchase_when_unlicensed() {
+        assert_eq!(
+            action_label(StudioStatus::NotActivated),
+            t("Upgrade to Studio")
+        );
+        assert_eq!(
+            ai_names_locked_hint(StudioStatus::NotActivated),
+            t("Your free AI names are used. Upgrade to Studio to keep them.")
+        );
+        let count = ai_names_trial_hint(StudioStatus::NotActivated, "2", "6");
+        assert!(count.starts_with("2 of 6 AI names left."), "{count}");
+        assert!(count.contains("until you upgrade"), "{count}");
+    }
+
+    #[test]
+    fn an_active_license_keeps_management_copy_without_a_purchase_pitch() {
+        let status = StudioStatus::Active { updates_until: 1 };
+        assert_eq!(action_label(status), t("Manage license"));
+        let hint = ai_names_locked_hint(status);
+        assert!(hint.contains("Updates included"), "{hint}");
+        assert!(!hint.contains("Upgrade"), "{hint}");
     }
 
     #[test]

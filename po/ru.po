@@ -6052,3 +6052,75 @@ msgstr "Доступ к Studio требует продления"
 
 msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
 msgstr "Не удалось запустить быстрый захват. Выполните `apexshot capture menu` в терминале."
+
+msgid "Studio activation is unavailable in this build configuration"
+msgstr "Активация Studio недоступна в этой конфигурации сборки"
+
+msgid "Studio isn't activated on this device"
+msgstr "Studio не активирована на этом устройстве"
+
+msgid "The Studio entitlement is invalid or could not be verified"
+msgstr "Лицензия Studio недействительна или не может быть проверена"
+
+msgid "This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again."
+msgstr "Эту лицензию Studio нужно продлить. Подключите это устройство к интернету и продлите её в настройках Studio; покупать Studio заново не нужно."
+
+msgid "This licence needs to be claimed for this device. Copy the Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "Эту лицензию нужно запросить для этого устройства. Скопируйте идентификатор устройства в настройках Studio и запросите лицензию на apexshot.org/studio."
+
+msgid "This build is outside the entitlement's included update period"
+msgstr "Эта сборка выходит за пределы включённого в лицензию периода обновлений"
+
+msgid "Studio entitlement storage failed: {detail}"
+msgstr "Не удалось сохранить лицензию Studio: {detail}"
+
+msgid "The Studio build marker for ApexShot v{version} is beyond your included updates. Studio exports will not be available on that version, but you can still install the update."
+msgstr "Маркер сборки Studio для ApexShot v{version} выходит за пределы включённых у вас обновлений. Экспорт Studio не будет доступен в этой версии, но обновление всё равно можно установить."
+
+msgid "Studio update coverage for ApexShot v{version} could not be confirmed from its published build marker. Check your license; the update will not be blocked."
+msgstr "Не удалось подтвердить охват обновлений Studio для ApexShot v{version} по опубликованному маркеру сборки. Проверьте лицензию; обновление не будет заблокировано."
+
+msgid "Get Studio to keep using Studio tools."
+msgstr "Получите Studio, чтобы продолжать пользоваться инструментами Studio."
+
+msgid "Recover your Studio license to keep using Studio tools."
+msgstr "Восстановите лицензию Studio, чтобы продолжать пользоваться инструментами Studio."
+
+msgid "Claim this license for this device to keep using Studio tools."
+msgstr "Запросите эту лицензию для этого устройства, чтобы продолжать пользоваться инструментами Studio."
+
+msgid "Renew Studio to keep using Studio tools."
+msgstr "Продлите Studio, чтобы продолжать пользоваться инструментами Studio."
+
+msgid "Install a covered build or extend your license's updates to keep using Studio tools."
+msgstr "Установите охваченную сборку или продлите период обновлений лицензии, чтобы продолжать пользоваться инструментами Studio."
+
+msgid "Studio is active on this device."
+msgstr "Studio активна на этом устройстве."
+
+msgid "This Studio licence is bound to a different device. Copy this machine's Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "Эта лицензия Studio привязана к другому устройству. Скопируйте идентификатор этого устройства в настройках Studio и запросите лицензию на apexshot.org/studio."
+
+msgid "Your free AI names are used. Recover your license to keep them."
+msgstr "Бесплатные ИИ-имена израсходованы. Восстановите лицензию, чтобы сохранить их."
+
+msgid "Your free AI names are used. Claim this license for this device to keep them."
+msgstr "Бесплатные ИИ-имена израсходованы. Запросите эту лицензию для этого устройства, чтобы сохранить их."
+
+msgid "Your free AI names are used. Renew Studio to keep them."
+msgstr "Бесплатные ИИ-имена израсходованы. Продлите Studio, чтобы сохранить их."
+
+msgid "Your free AI names are used. This build is newer than your license's updates; install a covered build to keep them."
+msgstr "Бесплатные ИИ-имена израсходованы. Эта сборка новее обновлений вашей лицензии; установите охваченную сборку, чтобы сохранить их."
+
+msgid "{left} of {total} AI names left. Recover your license to keep using AI names after that."
+msgstr "Осталось {left} из {total} ИИ-имён. Восстановите лицензию, чтобы продолжить пользоваться ИИ-именами."
+
+msgid "{left} of {total} AI names left. Claim this license for this device to keep using AI names after that."
+msgstr "Осталось {left} из {total} ИИ-имён. Запросите эту лицензию для этого устройства, чтобы продолжить пользоваться ИИ-именами."
+
+msgid "{left} of {total} AI names left. Renew Studio to keep using AI names after that."
+msgstr "Осталось {left} из {total} ИИ-имён. Продлите Studio, чтобы продолжить пользоваться ИИ-именами."
+
+msgid "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that."
+msgstr "Осталось {left} из {total} ИИ-имён. Установите охваченную сборку или продлите период обновлений лицензии, чтобы продолжить пользоваться ИИ-именами."

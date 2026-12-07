@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::i18n::{t, tfmt};
+use crate::studio_entitlement::{current_status, StudioStatus};
 
 /// The Studio outputs a computer may make before activation.
 pub const STUDIO_FREE_EXPORTS: u32 = 3;
@@ -26,6 +27,8 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 std::thread_local! {
     static TEST_TRIAL_PATH_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_STATUS_OVERRIDE: std::cell::RefCell<Option<StudioStatus>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -116,25 +119,66 @@ pub fn indicator_text(access: crate::studio_entitlement::StudioAccess) -> Option
     }
 }
 
+/// How many free exports remain, as one complete sentence.
+pub(crate) fn export_count_line(remaining: u32) -> String {
+    match remaining {
+        0 => t("That was your last free Studio export."),
+        1 => t("1 free Studio export left."),
+        count => {
+            let count = count.to_string();
+            tfmt("{count} free Studio exports left.", &[("count", &count)])
+        }
+    }
+}
+
+/// The Studio copy that belongs to the licence state a trial export finished
+/// under: a first purchase only when nothing is activated, otherwise the
+/// recovery, renewal, or management step the state needs.
+pub(crate) fn licence_state_line(status: StudioStatus) -> String {
+    match status {
+        StudioStatus::NotActivated => t("Get Studio to keep using Studio tools."),
+        StudioStatus::InvalidEntitlement => {
+            t("Recover your Studio license to keep using Studio tools.")
+        }
+        StudioStatus::DeviceMismatch => {
+            t("Claim this license for this device to keep using Studio tools.")
+        }
+        StudioStatus::RenewalRequired => t("Renew Studio to keep using Studio tools."),
+        StudioStatus::UpdateAccessEnded { .. } => t(
+            "Install a covered build or extend your license's updates to keep using Studio tools.",
+        ),
+        StudioStatus::Active { .. } => t("Studio is active on this device."),
+        StudioStatus::ConfigurationUnavailable => t("This build can't verify Studio licenses."),
+    }
+}
+
 /// The line an editor adds after a trial export finished.
-///
-/// The last one tells the user why the next export will ask for activation.
 pub fn finished_feedback(was_trial: bool) -> Option<String> {
     if !was_trial {
         return None;
     }
-    match trial_remaining() {
-        0 => Some(t(
-            "That was your last free Studio export. Get Studio to keep these styles.",
-        )),
-        1 => Some(t("Exported with Studio. 1 free Studio export left.")),
-        remaining => {
-            let count = remaining.to_string();
-            Some(tfmt(
-                "Exported with Studio. {count} free Studio exports left.",
-                &[("count", &count)],
-            ))
+    Some(finished_feedback_for(feedback_status(), trial_remaining()))
+}
+
+fn feedback_status() -> StudioStatus {
+    #[cfg(test)]
+    {
+        if let Some(status) = TEST_STATUS_OVERRIDE.with(|status| *status.borrow()) {
+            return status;
         }
+    }
+    current_status()
+}
+
+fn finished_feedback_for(status: StudioStatus, remaining: u32) -> String {
+    let count = export_count_line(remaining);
+    let state = licence_state_line(status);
+    if remaining == 0 {
+        format!("{count} {state}")
+    } else if matches!(status, StudioStatus::NotActivated) {
+        format!("{} {count}", t("Exported with Studio."))
+    } else {
+        format!("{} {count} {state}", t("Exported with Studio."))
     }
 }
 
@@ -273,6 +317,24 @@ fn set_private_file_mode(options: &mut OpenOptions) {
 fn set_private_file_mode(_options: &mut OpenOptions) {}
 
 #[cfg(test)]
+struct TestStatusGuard {
+    previous: Option<StudioStatus>,
+}
+
+#[cfg(test)]
+impl Drop for TestStatusGuard {
+    fn drop(&mut self) {
+        TEST_STATUS_OVERRIDE.with(|status| *status.borrow_mut() = self.previous);
+    }
+}
+
+#[cfg(test)]
+fn test_status_scope(status: StudioStatus) -> TestStatusGuard {
+    let previous = TEST_STATUS_OVERRIDE.with(|current| current.replace(Some(status)));
+    TestStatusGuard { previous }
+}
+
+#[cfg(test)]
 pub(crate) struct TestTrialGuard {
     previous_path: Option<PathBuf>,
     cleanup_directory: Option<PathBuf>,
@@ -378,7 +440,75 @@ mod tests {
     }
 
     #[test]
+    fn trial_feedback_keeps_the_count_and_recovery_without_a_purchase_pitch() {
+        for (status, phrase) in [
+            (
+                StudioStatus::InvalidEntitlement,
+                t("Recover your Studio license to keep using Studio tools."),
+            ),
+            (
+                StudioStatus::DeviceMismatch,
+                t("Claim this license for this device to keep using Studio tools."),
+            ),
+            (
+                StudioStatus::RenewalRequired,
+                t("Renew Studio to keep using Studio tools."),
+            ),
+            (
+                StudioStatus::UpdateAccessEnded { updates_until: 1 },
+                t("Install a covered build or extend your license's updates to keep using Studio tools."),
+            ),
+        ] {
+            let remaining = finished_feedback_for(status, 2);
+            assert!(
+                remaining.starts_with("Exported with Studio. 2 free Studio exports left."),
+                "{remaining}"
+            );
+            assert!(remaining.contains(phrase.as_str()), "{remaining}");
+            assert!(!remaining.contains("Get Studio"), "{remaining}");
+            let last = finished_feedback_for(status, 0);
+            assert!(
+                last.starts_with("That was your last free Studio export."),
+                "{last}"
+            );
+            assert!(last.contains(phrase.as_str()), "{last}");
+            assert!(!last.contains("Upgrade"), "{last}");
+        }
+    }
+
+    #[test]
+    fn an_active_license_keeps_the_count_in_trial_feedback() {
+        let feedback = finished_feedback_for(StudioStatus::Active { updates_until: 1 }, 1);
+
+        assert_eq!(
+            feedback,
+            format!(
+                "{} {} {}",
+                t("Exported with Studio."),
+                t("1 free Studio export left."),
+                t("Studio is active on this device.")
+            )
+        );
+    }
+
+    #[test]
+    fn the_last_export_feedback_stays_feature_agnostic() {
+        let feedback = finished_feedback_for(StudioStatus::NotActivated, 0);
+
+        assert_eq!(
+            feedback,
+            format!(
+                "{} {}",
+                t("That was your last free Studio export."),
+                t("Get Studio to keep using Studio tools.")
+            )
+        );
+        assert!(!feedback.contains("styles"));
+    }
+
+    #[test]
     fn the_finished_line_names_the_remaining_exports() {
+        let _status = test_status_scope(StudioStatus::NotActivated);
         let _trial = test_trial_path_scope();
         assert_eq!(finished_feedback(false), None);
 
@@ -398,8 +528,10 @@ mod tests {
         record_trial_export();
         assert_eq!(
             finished_feedback(true),
-            Some(t(
-                "That was your last free Studio export. Get Studio to keep these styles."
+            Some(format!(
+                "{} {}",
+                t("That was your last free Studio export."),
+                t("Get Studio to keep using Studio tools.")
             ))
         );
     }

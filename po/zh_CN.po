@@ -5958,3 +5958,75 @@ msgstr "Studio 访问权限需要续订"
 
 msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
 msgstr "无法启动快速捕获。请在终端中运行 `apexshot capture menu`。"
+
+msgid "Studio activation is unavailable in this build configuration"
+msgstr "此构建配置中无法激活 Studio"
+
+msgid "Studio isn't activated on this device"
+msgstr "此设备上未激活 Studio"
+
+msgid "The Studio entitlement is invalid or could not be verified"
+msgstr "Studio 许可证无效或无法验证"
+
+msgid "This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again."
+msgstr "此 Studio 许可证需要续订。请将此设备连接到互联网，并在 Studio 设置中续订；无需再次购买 Studio。"
+
+msgid "This licence needs to be claimed for this device. Copy the Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "此许可证需要为此设备申请。请在 Studio 设置中复制设备 ID，并在 apexshot.org/studio 申请许可证。"
+
+msgid "This build is outside the entitlement's included update period"
+msgstr "此构建不在许可证包含的更新期限内"
+
+msgid "Studio entitlement storage failed: {detail}"
+msgstr "保存 Studio 许可证失败：{detail}"
+
+msgid "The Studio build marker for ApexShot v{version} is beyond your included updates. Studio exports will not be available on that version, but you can still install the update."
+msgstr "ApexShot v{version} 的 Studio 构建标记超出了你包含的更新范围。该版本将无法使用 Studio 导出，但你仍可以安装此更新。"
+
+msgid "Studio update coverage for ApexShot v{version} could not be confirmed from its published build marker. Check your license; the update will not be blocked."
+msgstr "无法从已发布的构建标记确认 ApexShot v{version} 的 Studio 更新覆盖范围。请检查你的许可证；更新不会被阻止。"
+
+msgid "Get Studio to keep using Studio tools."
+msgstr "获取 Studio 以继续使用 Studio 工具。"
+
+msgid "Recover your Studio license to keep using Studio tools."
+msgstr "找回你的 Studio 许可证以继续使用 Studio 工具。"
+
+msgid "Claim this license for this device to keep using Studio tools."
+msgstr "为此设备申请此许可证以继续使用 Studio 工具。"
+
+msgid "Renew Studio to keep using Studio tools."
+msgstr "续订 Studio 以继续使用 Studio 工具。"
+
+msgid "Install a covered build or extend your license's updates to keep using Studio tools."
+msgstr "安装受覆盖的版本或延长许可证的更新期限，以继续使用 Studio 工具。"
+
+msgid "Studio is active on this device."
+msgstr "Studio 已在此设备上启用。"
+
+msgid "This Studio licence is bound to a different device. Copy this machine's Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "此 Studio 许可证已绑定到另一台设备。请在 Studio 设置中复制此设备的 ID，并在 apexshot.org/studio 申请许可证。"
+
+msgid "Your free AI names are used. Recover your license to keep them."
+msgstr "你的免费 AI 名称已用完。找回你的许可证以保留这些名称。"
+
+msgid "Your free AI names are used. Claim this license for this device to keep them."
+msgstr "你的免费 AI 名称已用完。为此设备申请此许可证以保留这些名称。"
+
+msgid "Your free AI names are used. Renew Studio to keep them."
+msgstr "你的免费 AI 名称已用完。续订 Studio 以保留这些名称。"
+
+msgid "Your free AI names are used. This build is newer than your license's updates; install a covered build to keep them."
+msgstr "你的免费 AI 名称已用完。此版本比许可证的更新期限更新；请安装受覆盖的版本以保留这些名称。"
+
+msgid "{left} of {total} AI names left. Recover your license to keep using AI names after that."
+msgstr "还剩 {left}/{total} 个 AI 名称。找回你的许可证以便之后继续使用 AI 名称。"
+
+msgid "{left} of {total} AI names left. Claim this license for this device to keep using AI names after that."
+msgstr "还剩 {left}/{total} 个 AI 名称。为此设备申请此许可证以便之后继续使用 AI 名称。"
+
+msgid "{left} of {total} AI names left. Renew Studio to keep using AI names after that."
+msgstr "还剩 {left}/{total} 个 AI 名称。续订 Studio 以便之后继续使用 AI 名称。"
+
+msgid "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that."
+msgstr "还剩 {left}/{total} 个 AI 名称。安装受覆盖的版本或延长许可证的更新期限，以便之后继续使用 AI 名称。"
