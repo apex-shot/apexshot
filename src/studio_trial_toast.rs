@@ -9,7 +9,9 @@
 //! [`show_anchored`]; the editors without one keep the bottom-centre card from
 //! [`show`].
 
-use crate::i18n::{t, tfmt};
+use crate::i18n::t;
+use crate::studio_entitlement::{current_status, StudioStatus};
+use crate::studio_trial::{export_count_line, licence_state_line};
 use gtk4::{
     glib, prelude::*, Align, Box as GtkBox, EventControllerMotion, Label, Orientation, Overlay,
     Revealer, RevealerTransitionType, Window,
@@ -47,21 +49,49 @@ impl Anchor {
     }
 }
 
-/// The bold line and the muted line the card shows for `remaining`.
+/// The bold line and the muted line the card shows for `remaining` while the
+/// free trial is the only thing that allowed the export. The copy stays
+/// generic because the card is raised for every Studio feature, not just
+/// styles.
 pub(crate) fn toast_lines(remaining: u32) -> (String, String) {
     match remaining {
         0 => (
             t("That was your last free Studio export."),
-            t("Get Studio to keep these styles."),
+            t("Get Studio to keep using Studio tools."),
         ),
-        1 => (t("Exported with Studio."), t("1 free Studio export left.")),
-        count => {
-            let count = count.to_string();
-            (
-                t("Exported with Studio."),
-                tfmt("{count} free Studio exports left.", &[("count", &count)]),
-            )
-        }
+        count => (t("Exported with Studio."), export_count_line(count)),
+    }
+}
+
+/// The card's lines for the licence state read when it is raised. A trial can
+/// finish an export while an invalid, mismatched, or uncovered licence is
+/// saved, so those states keep the trial count and add their recovery step
+/// instead of a purchase pitch. An activation that lands in the meantime is
+/// reported as active without suggesting a purchase.
+fn toast_copy(status: StudioStatus, remaining: u32) -> (String, String) {
+    match status {
+        StudioStatus::NotActivated => toast_lines(remaining),
+        _ => (
+            t("Exported with Studio."),
+            format!(
+                "{} {}",
+                export_count_line(remaining),
+                licence_state_line(status)
+            ),
+        ),
+    }
+}
+
+/// The card's one action: a first purchase only while nothing is licensed,
+/// otherwise the recovery, renewal, or management step the state needs.
+fn toast_action_label(status: StudioStatus) -> String {
+    match status {
+        StudioStatus::NotActivated => t("Get Studio"),
+        StudioStatus::InvalidEntitlement => t("Recover license"),
+        StudioStatus::DeviceMismatch => t("Claim for this device"),
+        StudioStatus::RenewalRequired => t("Renew Studio"),
+        StudioStatus::UpdateAccessEnded { .. } | StudioStatus::Active { .. } => t("Manage license"),
+        StudioStatus::ConfigurationUnavailable => t("Check Studio availability"),
     }
 }
 
@@ -113,7 +143,8 @@ fn raise(overlay: &Overlay, anchor: Option<AnchorPosition>, remaining: u32) {
         Some(window) => crate::studio_upsell::theme_is_dark(&window),
         None => crate::studio_upsell::theme_is_dark(overlay),
     };
-    let (title_text, count_text) = toast_lines(remaining);
+    let status = current_status();
+    let (title_text, count_text) = toast_copy(status, remaining);
 
     let card = GtkBox::new(Orientation::Vertical, 0);
     card.add_css_class("apexshot-studio-toast");
@@ -158,7 +189,7 @@ fn raise(overlay: &Overlay, anchor: Option<AnchorPosition>, remaining: u32) {
     copy.append(&count);
     row.append(&copy);
 
-    let get_studio = crate::studio_upsell::primary_button(&t("Get Studio"));
+    let get_studio = crate::studio_upsell::primary_button(&toast_action_label(status));
     get_studio.add_css_class("apexshot-studio-toast-action");
     get_studio.set_valign(Align::Center);
     row.append(&get_studio);
@@ -359,6 +390,7 @@ fn cancel(timer: &Rc<RefCell<Option<glib::SourceId>>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::tfmt;
 
     #[test]
     fn the_toast_names_the_remaining_exports() {
@@ -377,8 +409,78 @@ mod tests {
             toast_lines(0),
             (
                 t("That was your last free Studio export."),
-                t("Get Studio to keep these styles."),
+                t("Get Studio to keep using Studio tools."),
             )
+        );
+    }
+
+    #[test]
+    fn the_last_export_copy_stays_feature_agnostic() {
+        let (title, subtitle) = toast_lines(0);
+
+        assert_eq!(title, t("That was your last free Studio export."));
+        assert_eq!(subtitle, t("Get Studio to keep using Studio tools."));
+        assert!(!subtitle.contains("styles"));
+    }
+
+    #[test]
+    fn a_recoverable_license_keeps_the_count_and_its_recovery_action() {
+        for (status, label, phrase) in [
+            (
+                StudioStatus::InvalidEntitlement,
+                t("Recover license"),
+                t("Recover your Studio license to keep using Studio tools."),
+            ),
+            (
+                StudioStatus::DeviceMismatch,
+                t("Claim for this device"),
+                t("Claim this license for this device to keep using Studio tools."),
+            ),
+            (
+                StudioStatus::RenewalRequired,
+                t("Renew Studio"),
+                t("Renew Studio to keep using Studio tools."),
+            ),
+            (
+                StudioStatus::UpdateAccessEnded { updates_until: 1 },
+                t("Manage license"),
+                t("Install a covered build or extend your license's updates to keep using Studio tools."),
+            ),
+        ] {
+            assert_eq!(toast_action_label(status), label);
+            let (_, remaining) = toast_copy(status, 2);
+            assert!(remaining.contains("2 free Studio exports left."), "{remaining}");
+            assert!(remaining.contains(phrase.as_str()), "{remaining}");
+            assert!(!remaining.contains("Get Studio"), "{remaining}");
+            assert!(!remaining.contains("Upgrade"), "{remaining}");
+            let (_, last) = toast_copy(status, 0);
+            assert!(
+                last.starts_with("That was your last free Studio export."),
+                "{last}"
+            );
+            assert!(last.contains(phrase.as_str()), "{last}");
+        }
+    }
+
+    #[test]
+    fn an_active_license_keeps_the_count_without_a_purchase_pitch() {
+        let status = StudioStatus::Active { updates_until: 1 };
+        let (title, subtitle) = toast_copy(status, 0);
+
+        assert_eq!(title, t("Exported with Studio."));
+        assert_eq!(
+            subtitle,
+            format!(
+                "{} {}",
+                t("That was your last free Studio export."),
+                t("Studio is active on this device.")
+            )
+        );
+        assert_eq!(toast_action_label(status), t("Manage license"));
+        let (_, remaining) = toast_copy(status, 2);
+        assert!(
+            remaining.contains("2 free Studio exports left."),
+            "{remaining}"
         );
     }
 

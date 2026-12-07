@@ -5966,3 +5966,75 @@ msgstr "Studio へのアクセスを更新する必要があります"
 
 msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
 msgstr "クイックキャプチャを開始できませんでした。ターミナルで `apexshot capture menu` を実行してください。"
+
+msgid "Studio activation is unavailable in this build configuration"
+msgstr "このビルド構成では Studio を有効化できません"
+
+msgid "Studio isn't activated on this device"
+msgstr "このデバイスでは Studio が有効化されていません"
+
+msgid "The Studio entitlement is invalid or could not be verified"
+msgstr "Studio ライセンスが無効か、検証できませんでした"
+
+msgid "This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again."
+msgstr "この Studio ライセンスは更新が必要です。このデバイスをインターネットに接続し、Studio 設定から更新してください。Studio を買い直す必要はありません。"
+
+msgid "This licence needs to be claimed for this device. Copy the Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "このライセンスはこのデバイス用に申請する必要があります。Studio 設定でデバイス ID をコピーし、apexshot.org/studio でライセンスを申請してください。"
+
+msgid "This build is outside the entitlement's included update period"
+msgstr "このビルドはライセンスに含まれるアップデート期間外です"
+
+msgid "Studio entitlement storage failed: {detail}"
+msgstr "Studio ライセンスの保存に失敗しました: {detail}"
+
+msgid "The Studio build marker for ApexShot v{version} is beyond your included updates. Studio exports will not be available on that version, but you can still install the update."
+msgstr "ApexShot v{version} の Studio ビルドマーカーは、含まれるアップデートの範囲外です。そのバージョンでは Studio のエクスポートは利用できませんが、アップデートはインストールできます。"
+
+msgid "Studio update coverage for ApexShot v{version} could not be confirmed from its published build marker. Check your license; the update will not be blocked."
+msgstr "ApexShot v{version} の Studio アップデート対象範囲を、公開されたビルドマーカーから確認できませんでした。ライセンスを確認してください。アップデートはブロックされません。"
+
+msgid "Get Studio to keep using Studio tools."
+msgstr "Studio のツールを使い続けるには Studio を入手してください。"
+
+msgid "Recover your Studio license to keep using Studio tools."
+msgstr "Studio のツールを使い続けるには、Studio ライセンスを復元してください。"
+
+msgid "Claim this license for this device to keep using Studio tools."
+msgstr "Studio のツールを使い続けるには、このライセンスをこのデバイス用に申請してください。"
+
+msgid "Renew Studio to keep using Studio tools."
+msgstr "Studio のツールを使い続けるには、Studio を更新してください。"
+
+msgid "Install a covered build or extend your license's updates to keep using Studio tools."
+msgstr "Studio のツールを使い続けるには、対象のビルドをインストールするか、ライセンスのアップデート期間を延長してください。"
+
+msgid "Studio is active on this device."
+msgstr "Studio はこのデバイスで有効です。"
+
+msgid "This Studio licence is bound to a different device. Copy this machine's Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "この Studio ライセンスは別のデバイスに紐付いています。Studio 設定でこのデバイスの ID をコピーし、apexshot.org/studio でライセンスを申請してください。"
+
+msgid "Your free AI names are used. Recover your license to keep them."
+msgstr "無料の AI 名は使い切りました。ライセンスを復元して、引き続き使えるようにしてください。"
+
+msgid "Your free AI names are used. Claim this license for this device to keep them."
+msgstr "無料の AI 名は使い切りました。このライセンスをこのデバイス用に申請して、引き続き使えるようにしてください。"
+
+msgid "Your free AI names are used. Renew Studio to keep them."
+msgstr "無料の AI 名は使い切りました。Studio を更新して、引き続き使えるようにしてください。"
+
+msgid "Your free AI names are used. This build is newer than your license's updates; install a covered build to keep them."
+msgstr "無料の AI 名は使い切りました。このビルドはライセンスのアップデート期間より新しいため、対象のビルドをインストールして引き続き使えるようにしてください。"
+
+msgid "{left} of {total} AI names left. Recover your license to keep using AI names after that."
+msgstr "AI 名は残り {left}/{total} 個です。その後も使うには、ライセンスを復元してください。"
+
+msgid "{left} of {total} AI names left. Claim this license for this device to keep using AI names after that."
+msgstr "AI 名は残り {left}/{total} 個です。その後も使うには、このライセンスをこのデバイス用に申請してください。"
+
+msgid "{left} of {total} AI names left. Renew Studio to keep using AI names after that."
+msgstr "AI 名は残り {left}/{total} 個です。その後も使うには、Studio を更新してください。"
+
+msgid "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that."
+msgstr "AI 名は残り {left}/{total} 個です。その後も使うには、対象のビルドをインストールするか、ライセンスのアップデート期間を延長してください。"

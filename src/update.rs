@@ -6,6 +6,7 @@
 //! the app version to GitHub as part of the standard User-Agent header.  The
 //! result is cached locally so offline launches and GitHub outages are quiet.
 
+use crate::i18n::tfmt;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -281,11 +282,13 @@ fn studio_coverage_notice(
     use crate::studio_entitlement::StudioUpdateCoverage;
 
     match coverage {
-        StudioUpdateCoverage::NotIncluded => Some(format!(
-            "The Studio build marker for ApexShot v{version} is beyond your included updates. Studio exports will not be available on that version, but you can still install the update."
+        StudioUpdateCoverage::NotIncluded => Some(tfmt(
+            "The Studio build marker for ApexShot v{version} is beyond your included updates. Studio exports will not be available on that version, but you can still install the update.",
+            &[("version", version)],
         )),
-        StudioUpdateCoverage::Unknown => Some(format!(
-            "Studio update coverage for ApexShot v{version} could not be confirmed from its published build marker. Check your license; the update will not be blocked."
+        StudioUpdateCoverage::Unknown => Some(tfmt(
+            "Studio update coverage for ApexShot v{version} could not be confirmed from its published build marker. Check your license; the update will not be blocked.",
+            &[("version", version)],
         )),
         StudioUpdateCoverage::Included | StudioUpdateCoverage::NotApplicable => None,
     }

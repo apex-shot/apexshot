@@ -406,7 +406,7 @@ fn activate_studio_from_url(url: &str) -> ! {
             eprintln!("{error}");
             apexshot::utils::notify::desktop_notification_important(
                 &apexshot::i18n::t("Studio activation failed"),
-                &error.to_string(),
+                &error.localized_message(),
             );
             std::process::exit(1);
         }

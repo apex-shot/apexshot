@@ -4,7 +4,7 @@ use crate::capture::editor::window::icon_names::custom;
 use crate::i18n::{t, tfmt};
 use crate::studio_entitlement::{
     activate_token, ensure_export_allowed, studio_page_url, StudioCapabilities,
-    StudioEntitlementError, StudioStatus,
+    StudioEntitlementError,
 };
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CssProvider, Entry,
@@ -407,7 +407,7 @@ fn card_copy(error: &StudioEntitlementError) -> (String, String) {
             t("Studio isn't available"),
             t("This build can't verify Studio licenses. Check the official Studio page for build availability or license recovery; buying a license alone can't enable this build."),
         ),
-        (Kind::StorageUnavailable, _) => (t("Studio isn't available"), error.to_string()),
+        (Kind::StorageUnavailable, _) => (t("Studio isn't available"), error.localized_message()),
     }
 }
 
@@ -419,6 +419,7 @@ enum Feature {
     Camera,
     Captions,
     Cutout,
+    Redaction,
     Upscale,
 }
 
@@ -431,6 +432,7 @@ impl Feature {
             Self::Camera => capabilities.advanced_zoom,
             Self::Captions => capabilities.keystroke_captions,
             Self::Cutout => capabilities.camera_cutout,
+            Self::Redaction => capabilities.video_redaction,
             Self::Upscale => capabilities.image_upscale,
         }
     }
@@ -444,6 +446,7 @@ fn features_for(capabilities: StudioCapabilities) -> Vec<(Feature, bool)> {
         Feature::Camera,
         Feature::Captions,
         Feature::Cutout,
+        Feature::Redaction,
         Feature::Upscale,
     ]
     .map(|feature| (feature, feature.is_used_by(capabilities)))
@@ -493,7 +496,7 @@ pub(crate) fn gate_with(
     let Some(overlay) = overlay_for(window) else {
         crate::utils::notify::desktop_notification_important(
             &t("Studio export unavailable"),
-            &error.to_string(),
+            &error.localized_message(),
         );
         return false;
     };
@@ -1032,6 +1035,11 @@ fn feature_copy(feature: Feature, dark: bool) -> (String, String, &'static str) 
             t("Cut yourself out of the camera and set yourself on the screen."),
             custom::WEBCAM_SYMBOLIC,
         ),
+        Feature::Redaction => (
+            t("Redact"),
+            t("Redact faces and private text"),
+            custom::BLUR_ALT_SYMBOLIC,
+        ),
         Feature::Upscale => (
             t("Neural upscaling"),
             t("Enhance small screenshots locally before image and Motion exports."),
@@ -1100,10 +1108,10 @@ fn license_entry(
                 Err(StudioEntitlementError::InvalidEntitlement) => {
                     t("That license couldn't be verified. Make sure you pasted all of it.")
                 }
-                Err(error) => error.to_string(),
+                Err(error) => error.localized_message(),
                 Ok(()) => match ensure_export_allowed(capabilities) {
                     Err(StudioEntitlementError::DeviceMismatch) => {
-                        StudioStatus::DeviceMismatch.message()
+                        card_copy(&StudioEntitlementError::DeviceMismatch).1
                     }
                     Ok(()) => {
                         settled.set(true);
@@ -1115,7 +1123,7 @@ fn license_entry(
                     Err(StudioEntitlementError::UpdateAccessEnded) => t(
                         "License saved, but this version is newer than the updates it includes.",
                     ),
-                    Err(error) => error.to_string(),
+                    Err(error) => error.localized_message(),
                 },
             };
             feedback.set_text(&message);
@@ -1371,6 +1379,7 @@ mod tests {
                 (Feature::Placement, false),
                 (Feature::Captions, false),
                 (Feature::Cutout, false),
+                (Feature::Redaction, false),
                 (Feature::Upscale, false),
             ]
         );
@@ -1397,6 +1406,7 @@ mod tests {
                 (Feature::Camera, false),
                 (Feature::Captions, false),
                 (Feature::Cutout, false),
+                (Feature::Redaction, false),
                 (Feature::Upscale, false),
             ]
         );
@@ -1406,7 +1416,7 @@ mod tests {
     fn no_feature_is_marked_when_the_export_uses_none() {
         let features = features_for(StudioCapabilities::default());
         assert!(features.iter().all(|(_, used)| !used));
-        assert_eq!(features.len(), 7);
+        assert_eq!(features.len(), 8);
     }
 
     #[test]
@@ -1429,6 +1439,33 @@ mod tests {
         });
         assert_eq!(features[0], (Feature::Style, true));
         assert!(features[1..].iter().all(|(_, used)| !used));
+    }
+
+    #[test]
+    fn a_redaction_only_export_names_redaction() {
+        let features = features_for(StudioCapabilities {
+            video_redaction: true,
+            ..StudioCapabilities::default()
+        });
+
+        assert_eq!(features[0], (Feature::Redaction, true));
+        assert!(features[1..].iter().all(|(_, used)| !used));
+        let (title, subtitle, _) = feature_copy(Feature::Redaction, true);
+        assert_eq!(title, t("Redact"));
+        assert_eq!(subtitle, t("Redact faces and private text"));
+    }
+
+    #[test]
+    fn redaction_follows_captions_when_both_are_used() {
+        let features = features_for(StudioCapabilities {
+            keystroke_captions: true,
+            video_redaction: true,
+            ..StudioCapabilities::default()
+        });
+
+        assert_eq!(features[0], (Feature::Captions, true));
+        assert_eq!(features[1], (Feature::Redaction, true));
+        assert!(features[2..].iter().all(|(_, used)| !used));
     }
 
     #[test]

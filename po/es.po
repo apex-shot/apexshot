@@ -6070,3 +6070,75 @@ msgstr "El acceso a Studio necesita renovarse"
 
 msgid "Could not start Quick Capture. Run `apexshot capture menu` from a terminal."
 msgstr "No se pudo iniciar la captura rápida. Ejecuta `apexshot capture menu` en una terminal."
+
+msgid "Studio activation is unavailable in this build configuration"
+msgstr "La activación de Studio no está disponible en esta configuración de compilación"
+
+msgid "Studio isn't activated on this device"
+msgstr "Studio no está activado en este dispositivo"
+
+msgid "The Studio entitlement is invalid or could not be verified"
+msgstr "La licencia de Studio no es válida o no se pudo verificar"
+
+msgid "This Studio licence needs to be renewed. Connect this device to the internet and renew from Studio settings; you don't need to buy Studio again."
+msgstr "Esta licencia de Studio necesita renovarse. Conecta este dispositivo a internet y renueva desde los ajustes de Studio; no necesitas comprar Studio de nuevo."
+
+msgid "This licence needs to be claimed for this device. Copy the Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "Esta licencia debe solicitarse para este dispositivo. Copia el ID del dispositivo en los ajustes de Studio y solicítala en apexshot.org/studio."
+
+msgid "This build is outside the entitlement's included update period"
+msgstr "Esta compilación está fuera del periodo de actualizaciones incluido en la licencia"
+
+msgid "Studio entitlement storage failed: {detail}"
+msgstr "Error al guardar la licencia de Studio: {detail}"
+
+msgid "The Studio build marker for ApexShot v{version} is beyond your included updates. Studio exports will not be available on that version, but you can still install the update."
+msgstr "El marcador de compilación de Studio para ApexShot v{version} supera tus actualizaciones incluidas. Las exportaciones de Studio no estarán disponibles en esa versión, pero puedes instalar la actualización."
+
+msgid "Studio update coverage for ApexShot v{version} could not be confirmed from its published build marker. Check your license; the update will not be blocked."
+msgstr "No se pudo confirmar la cobertura de Studio para ApexShot v{version} desde su marcador de compilación publicado. Revisa tu licencia; la actualización no se bloqueará."
+
+msgid "Get Studio to keep using Studio tools."
+msgstr "Consigue Studio para seguir usando las herramientas de Studio."
+
+msgid "Recover your Studio license to keep using Studio tools."
+msgstr "Recupera tu licencia de Studio para seguir usando las herramientas de Studio."
+
+msgid "Claim this license for this device to keep using Studio tools."
+msgstr "Solicita esta licencia para este dispositivo para seguir usando las herramientas de Studio."
+
+msgid "Renew Studio to keep using Studio tools."
+msgstr "Renueva Studio para seguir usando las herramientas de Studio."
+
+msgid "Install a covered build or extend your license's updates to keep using Studio tools."
+msgstr "Instala una compilación cubierta o amplía las actualizaciones de tu licencia para seguir usando las herramientas de Studio."
+
+msgid "Studio is active on this device."
+msgstr "Studio está activo en este dispositivo."
+
+msgid "This Studio licence is bound to a different device. Copy this machine's Device ID from Studio settings and claim the licence at apexshot.org/studio."
+msgstr "Esta licencia de Studio está vinculada a otro dispositivo. Copia el ID de este dispositivo en los ajustes de Studio y solicita la licencia en apexshot.org/studio."
+
+msgid "Your free AI names are used. Recover your license to keep them."
+msgstr "Tus nombres con IA gratuitos están usados. Recupera tu licencia para conservarlos."
+
+msgid "Your free AI names are used. Claim this license for this device to keep them."
+msgstr "Tus nombres con IA gratuitos están usados. Solicita esta licencia para este dispositivo para conservarlos."
+
+msgid "Your free AI names are used. Renew Studio to keep them."
+msgstr "Tus nombres con IA gratuitos están usados. Renueva Studio para conservarlos."
+
+msgid "Your free AI names are used. This build is newer than your license's updates; install a covered build to keep them."
+msgstr "Tus nombres con IA gratuitos están usados. Esta compilación es más reciente que las actualizaciones de tu licencia; instala una compilación cubierta para conservarlos."
+
+msgid "{left} of {total} AI names left. Recover your license to keep using AI names after that."
+msgstr "Quedan {left} de {total} nombres con IA. Recupera tu licencia para seguir usando nombres con IA después."
+
+msgid "{left} of {total} AI names left. Claim this license for this device to keep using AI names after that."
+msgstr "Quedan {left} de {total} nombres con IA. Solicita esta licencia para este dispositivo para seguir usando nombres con IA después."
+
+msgid "{left} of {total} AI names left. Renew Studio to keep using AI names after that."
+msgstr "Quedan {left} de {total} nombres con IA. Renueva Studio para seguir usando nombres con IA después."
+
+msgid "{left} of {total} AI names left. Install a covered build or extend your license's updates to keep using AI names after that."
+msgstr "Quedan {left} de {total} nombres con IA. Instala una compilación cubierta o amplía las actualizaciones de tu licencia para seguir usando nombres con IA después."
