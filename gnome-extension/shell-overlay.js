@@ -327,8 +327,20 @@ export class ShellOverlayService {
             return;
         this._destroyCountdown();
         this._countdownOwner = daemonName;
-        if (width <= 0 || height <= 0 || seconds <= 0)
+        if (seconds <= 0)
             return;
+        // A window recording has no screen rect until the portal resolves the
+        // window, so centre the countdown on the primary monitor instead of
+        // dropping it (which made the app open its own countdown window).
+        if (width <= 0 || height <= 0) {
+            const monitor = Main.layoutManager.primaryMonitor;
+            if (!monitor)
+                return;
+            x = monitor.x;
+            y = monitor.y;
+            width = monitor.width;
+            height = monitor.height;
+        }
 
         let remaining = seconds;
         const label = new St.Label({

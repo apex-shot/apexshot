@@ -526,11 +526,10 @@ pub fn show_recording_countdown(
     geometry: RecordingMaskGeometry,
     seconds: u32,
 ) -> anyhow::Result<CountdownHandle> {
-    if geometry.width <= 0
-        || geometry.height <= 0
-        || seconds == 0
-        || !current_session_supports_gnome_shell_mask()
-    {
+    // An empty rect is a window recording before the portal resolves the
+    // window: the shell centres the countdown on the primary monitor, which
+    // keeps the app's own countdown window off screen and out of the frames.
+    if seconds == 0 || !current_session_supports_gnome_shell_mask() {
         return Ok(CountdownHandle { shown: false });
     }
 
