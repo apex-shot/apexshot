@@ -13,6 +13,23 @@
 /// The share of a row or column that must be fully opaque for it to count.
 const SOLID_ALPHA: u8 = 240;
 
+fn at_least_half_solid(length: u32, mut is_solid: impl FnMut(u32) -> bool) -> bool {
+    let required = length / 2 + length % 2;
+    let mut count = 0;
+    for index in 0..length {
+        if is_solid(index) {
+            count += 1;
+            if count >= required {
+                return true;
+            }
+        }
+        if count + (length - index - 1) < required {
+            return false;
+        }
+    }
+    false
+}
+
 /// The opaque window body as `(x, y, width, height)`, in frame pixels.
 ///
 /// The alpha channel is the fourth byte of every pixel, which is true for both
@@ -41,14 +58,8 @@ pub fn solid_body_bounds(
     }
 
     let solid = |x: u32, y: u32| pixels[y as usize * stride + x as usize * bpp + 3] >= SOLID_ALPHA;
-    let row_is_body = |y: u32| {
-        let count = (0..width).filter(|x| solid(*x, y)).count() as u32;
-        count * 2 >= width
-    };
-    let column_is_body = |x: u32| {
-        let count = (0..height).filter(|y| solid(x, *y)).count() as u32;
-        count * 2 >= height
-    };
+    let row_is_body = |y: u32| at_least_half_solid(width, |x| solid(x, y));
+    let column_is_body = |x: u32| at_least_half_solid(height, |y| solid(x, y));
 
     let top = (0..height).find(|y| row_is_body(*y))?;
     let bottom = (0..height).rev().find(|y| row_is_body(*y))?;
@@ -64,6 +75,54 @@ pub fn solid_body_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn majority_short_circuit_matches_a_complete_scan() {
+        for length in 1..=12u32 {
+            for mask in 0..(1u32 << length) {
+                let actual = at_least_half_solid(length, |index| mask & (1 << index) != 0);
+                let expected = mask.count_ones() * 2 >= length;
+                assert_eq!(actual, expected, "length={length} mask={mask}");
+            }
+        }
+    }
+
+    #[test]
+    fn body_bounds_match_complete_scans_for_small_padded_frames() {
+        for width in 1..=3u32 {
+            for height in 1..=3u32 {
+                let stride = width * 4 + 4;
+                for mask in 0..(1u32 << (width * height)) {
+                    let mut pixels = vec![0u8; (stride * height) as usize];
+                    for y in 0..height {
+                        for x in 0..width {
+                            let set = mask & (1 << (y * width + x)) != 0;
+                            pixels[(y * stride + x * 4 + 3) as usize] =
+                                if set { SOLID_ALPHA } else { SOLID_ALPHA - 1 };
+                        }
+                    }
+                    let solid =
+                        |x: u32, y: u32| pixels[(y * stride + x * 4 + 3) as usize] >= SOLID_ALPHA;
+                    let row =
+                        |y: u32| (0..width).filter(|x| solid(*x, y)).count() as u32 * 2 >= width;
+                    let column =
+                        |x: u32| (0..height).filter(|y| solid(x, *y)).count() as u32 * 2 >= height;
+                    let expected = (|| {
+                        let top = (0..height).find(|y| row(*y))?;
+                        let bottom = (0..height).rev().find(|y| row(*y))?;
+                        let left = (0..width).find(|x| column(*x))?;
+                        let right = (0..width).rev().find(|x| column(*x))?;
+                        Some((left, top, right - left + 1, bottom - top + 1))
+                    })();
+                    assert_eq!(
+                        solid_body_bounds(&pixels, width, height, stride, 4),
+                        expected,
+                        "{width}x{height} mask={mask}"
+                    );
+                }
+            }
+        }
+    }
 
     /// A frame with the window body inside a soft shadow ramp, the shape GNOME
     /// returns for a window capture.
