@@ -48,10 +48,11 @@ function fakeBucket(objects, latest) {
       let offset = 0;
       let length = bytes.byteLength;
       const range = options?.range?.get?.('range');
-      const match = typeof range === 'string' ? range.match(/^bytes=(\d+)-$/) : null;
+      const match = typeof range === 'string' ? range.match(/^bytes=(\d+)-(\d*)$/) : null;
       if (match) {
         offset = Number(match[1]);
-        length = bytes.byteLength - offset;
+        const last = match[2] === '' ? bytes.byteLength - 1 : Number(match[2]);
+        length = Math.min(last, bytes.byteLength - 1) - offset + 1;
       }
       return {
         body: new Response(bytes.slice(offset, offset + length)).body,
@@ -159,6 +160,20 @@ test('a resumed transfer is not counted twice', async () => {
   assert.equal(response.headers.get('content-range'), 'bytes 4-14/15');
   assert.equal(await response.text(), 'aller-bytes');
   assert.equal(events.length, 0);
+});
+
+test('a segmented update counts its probe, not its pieces', async () => {
+  const probe = await call(`/dl/${INSTALLER}`, { range: 'bytes=0-0' });
+  assert.equal(probe.response.status, 206);
+  assert.equal(probe.response.headers.get('content-range'), 'bytes 0-0/15');
+  assert.equal(await probe.response.text(), 'i');
+  assert.equal(probe.events.length, 1);
+  assert.equal(probe.events[0].channel, 'update');
+
+  const piece = await call(`/dl/${INSTALLER}`, { range: 'bytes=0-3' });
+  assert.equal(piece.response.status, 206);
+  assert.equal(piece.response.headers.get('content-range'), 'bytes 0-3/15');
+  assert.equal(piece.events.length, 0);
 });
 
 test('bots are served but not counted', async () => {

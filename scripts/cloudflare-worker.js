@@ -313,8 +313,9 @@ function measuredDownload(pathname) {
 async function measuredDownloadResponse(request, download, env, ctx) {
   const userAgent = request.headers.get('user-agent') || '';
   const range = request.headers.get('range');
-  // A resumed transfer was already counted by the request that started it.
-  const counts = request.method === 'GET' && (!range || /^bytes=0-/i.test(range));
+  // A resumed transfer was already counted by the request that started it, and
+  // the update window's later pieces by its one-byte probe (`bytes=0-0`).
+  const counts = request.method === 'GET' && (!range || /^bytes=0-0?$/i.test(range.trim()));
 
   if (counts && WINDOWS_INSTALLER.test(download.asset)) {
     const app = APP_UA.test(userAgent);
