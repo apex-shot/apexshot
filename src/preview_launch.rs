@@ -21,9 +21,21 @@ pub const PREVIEW_RENAMES_ENV: &str = "APEXSHOT_PREVIEW_RENAMES";
 /// down itself, once its window is focused: `image` or `image-and-file`.
 pub const PREVIEW_COPY_ENV: &str = "APEXSHOT_PREVIEW_COPY";
 
+/// Set on a card whose daemon will post the upload result notification. The
+/// card closes shortly after a successful upload, and the notification server
+/// drops a notification when the process that posted it exits, so the result
+/// travels to the long-lived daemon instead.
+pub const PREVIEW_NOTICE_ENV: &str = "APEXSHOT_PREVIEW_DAEMON_NOTICE";
+
 /// A line the preview prints when the card's actions ran before the final path
 /// arrived, so the capture keeps the name its card already shows.
 pub const PREVIEW_USED_SIGNAL: &str = "apexshot-preview:used";
+
+/// `apexshot-preview:upload-notice\t<json>`: a finished upload's result for the
+/// daemon to post as its notification. The JSON carries the share link, so the
+/// line only ever goes to the daemon over the pipe, never through a process
+/// argument or a log.
+pub const PREVIEW_UPLOAD_NOTICE_SIGNAL: &str = "apexshot-preview:upload-notice";
 
 /// Card state lines: `apexshot-preview:pinned\t0|1`,
 /// `apexshot-preview:uploading\t0|1`, and the bare
@@ -51,6 +63,11 @@ pub const PREVIEW_CARD_SLOT: &str = "slot";
 pub const PREVIEW_CARD_SUSPEND: &str = "suspend";
 pub const PREVIEW_CARD_RESUME: &str = "resume";
 pub const PREVIEW_CARD_DISMISS: &str = "dismiss";
+
+/// `upload-notice\t0|1`: the daemon's answer to an upload notice, 1 when the
+/// notification server accepted its `Notify` call. Anything else tells the card
+/// to post the notification itself.
+pub const PREVIEW_CARD_UPLOAD_NOTICE_RESULT: &str = "upload-notice";
 
 pub fn should_use_direct_preview_launch() -> bool {
     kde_screenshot::is_kde_wayland_session()
@@ -99,7 +116,10 @@ pub fn spawn_preview_subprocess_piped_on_display(
     copy: Option<CardCopy>,
 ) -> std::io::Result<Child> {
     let mut command = preview_command(path, display, copy);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    command
+        .env(PREVIEW_NOTICE_ENV, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
     command.spawn()
 }
 
@@ -122,6 +142,7 @@ pub fn spawn_preview_subprocess_with_renames_on_display_and_copy(
     let mut command = preview_command(path, display, copy);
     command
         .env(PREVIEW_RENAMES_ENV, "1")
+        .env(PREVIEW_NOTICE_ENV, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     command.spawn()
