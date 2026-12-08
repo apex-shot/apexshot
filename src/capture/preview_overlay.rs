@@ -397,14 +397,16 @@ fn finish_preview_upload(
     });
 }
 
-/// Run the clipboard copy, the one D-Bus notification and any retry on a
+/// Run the clipboard copy, the one result notification and any retry on a
 /// worker. The GTK thread only receives the typed outcome; it never waits on
 /// the clipboard helper or the notification transport.
 ///
 /// The copy starts after `done` was accepted as current, so a cancelled or
-/// stale result cannot overwrite the clipboard. When neither delivery path
-/// succeeds the card stays with a generic status and accessible retry/close
-/// actions; it is never auto-closed over an undelivered link.
+/// stale result cannot overwrite the clipboard. The notification goes through
+/// the daemon when it asked to carry it, because the card closes after a
+/// successful upload and the notification would close with it. When neither
+/// delivery path succeeds the card stays with a generic status and accessible
+/// retry/close actions; it is never auto-closed over an undelivered link.
 fn start_preview_upload_delivery(
     url: String,
     heads_up: Option<crate::cloud::limit_prompt::UploadHeadsUp>,
@@ -432,7 +434,8 @@ fn start_preview_upload_delivery(
     std::thread::spawn(move || {
         let copied = crate::utils::clipboard::copy_text_via_persistent_helper(&url).is_ok();
         let notified =
-            crate::cloud::copy_link_notice::notify_result(&url, heads_up.as_ref(), copied);
+            crate::cloud::copy_link_notice::relay_result_to_daemon(&url, heads_up.as_ref(), copied)
+                || crate::cloud::copy_link_notice::notify_result(&url, heads_up.as_ref(), copied);
         let _ = sender.send(DeliveryOutcome { copied, notified });
     });
     glib::timeout_add_local(Duration::from_millis(50), move || {
@@ -734,6 +737,20 @@ enum PreviewInput {
     Suspend,
     Resume,
     Dismiss,
+}
+
+/// `upload-notice\t0|1`: the daemon's answer to this card's result relay, true
+/// when its `Notify` call was accepted.
+fn parse_upload_notice_reply(line: &str) -> Option<bool> {
+    let line = line.trim_end_matches(['\n', '\r']);
+    let value = line
+        .strip_prefix(crate::preview_launch::PREVIEW_CARD_UPLOAD_NOTICE_RESULT)?
+        .strip_prefix('\t')?;
+    match value.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
 }
 
 /// Parse any daemon message. Path lines keep their existing shape; the
@@ -3283,6 +3300,10 @@ fn start_card_updates(
             let Ok(line) = line else {
                 break;
             };
+            if let Some(accepted) = parse_upload_notice_reply(&line) {
+                crate::cloud::copy_link_notice::deliver_upload_notice_reply(accepted);
+                continue;
+            }
             if let Some(message) = parse_preview_input(&line) {
                 if message_tx.send(message).is_err() {
                     break;
@@ -4123,6 +4144,25 @@ mod tests {
         assert_eq!(
             parse_preview_input("dismiss\n"),
             Some(PreviewInput::Dismiss)
+        );
+    }
+
+    #[test]
+    fn the_daemon_notice_reply_needs_its_signal_and_flag() {
+        assert_eq!(parse_upload_notice_reply("upload-notice\t1"), Some(true));
+        assert_eq!(
+            parse_upload_notice_reply("upload-notice\t0\r\n"),
+            Some(false)
+        );
+        assert_eq!(parse_upload_notice_reply("upload-notice\n"), None);
+        assert_eq!(parse_upload_notice_reply("upload-notice"), None);
+        assert_eq!(parse_upload_notice_reply("upload-notice\t2"), None);
+        assert_eq!(parse_upload_notice_reply("upload-notice\ttrue"), None);
+        assert_eq!(parse_upload_notice_reply("suspend\n"), None);
+        assert_eq!(parse_upload_notice_reply("slot\t1"), None);
+        assert_eq!(
+            parse_upload_notice_reply("apexshot-preview:upload-notice\t1"),
+            None
         );
     }
 

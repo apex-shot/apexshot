@@ -16,6 +16,7 @@ use crate::{
         reserve_capture_session, user_facing_capture_failure_message, validate_capture_session,
         AreaCapturePathResult, CaptureDisplay, CaptureOverlayGuard,
     },
+    cloud::copy_link_notice::UploadNotice,
     config::load_config,
     ocr::{extract_text, OcrConfig},
     recording::run_overlay_recording_request_with_gtk,
@@ -104,7 +105,7 @@ pub(super) fn cards_to_dismiss(
 }
 
 /// One line a card writes on stdout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CardEvent {
     Used,
     Pinned(bool),
@@ -113,6 +114,7 @@ pub(super) enum CardEvent {
     Shown,
     Closed,
     Room(usize),
+    UploadNotice(UploadNotice),
 }
 
 pub(super) fn parse_card_event(line: &str) -> Option<CardEvent> {
@@ -146,6 +148,12 @@ pub(super) fn parse_card_event(line: &str) -> Option<CardEvent> {
         .and_then(|rest| rest.strip_prefix('\t'))
     {
         return parse_card_flag(value).map(CardEvent::Uploading);
+    }
+    if let Some(value) = line
+        .strip_prefix(crate::preview_launch::PREVIEW_UPLOAD_NOTICE_SIGNAL)
+        .and_then(|rest| rest.strip_prefix('\t'))
+    {
+        return UploadNotice::parse(value).map(CardEvent::UploadNotice);
     }
     None
 }
@@ -500,8 +508,8 @@ fn copy_saved_capture_to_clipboard(path: &std::path::Path, config: &crate::confi
 }
 
 /// Read a card's stdout until it exits: the used line, its pin and upload
-/// state, the suspend acknowledgement, and the exit that removes it from the
-/// stack.
+/// state, the suspend acknowledgement, a finished upload's result for the
+/// daemon to post, and the exit that removes it from the stack.
 fn watch_preview_card_events(
     card_id: u64,
     stdout: ChildStdout,
@@ -548,6 +556,9 @@ fn watch_preview_card_events(
                     }
                 }
                 Some(CardEvent::Room(capacity)) => make_room_for_card(&state, card_id, capacity),
+                Some(CardEvent::UploadNotice(notice)) => {
+                    post_upload_notice(&state, card_id, notice);
+                }
                 None => {}
             }
         }
@@ -558,6 +569,39 @@ fn watch_preview_card_events(
             let _ = child.wait();
         }
     });
+}
+
+/// Post a card's finished upload result from this long-lived process, then tell
+/// the card whether the notification server accepted it.
+///
+/// The notification server drops a notification when its sender leaves the
+/// bus, and the card exits after a successful upload, so the post happens
+/// here. The D-Bus call blocks, and the card's reply needs the state lock, so
+/// the card's stdin handle is cloned out and the lock released before either.
+fn post_upload_notice(state: &Arc<Mutex<DaemonState>>, card_id: u64, notice: UploadNotice) {
+    let UploadNotice { url, lines, copied } = notice;
+    let heads_up = (!lines.is_empty()).then(|| crate::cloud::limit_prompt::UploadHeadsUp {
+        lines,
+        cards: Vec::new(),
+    });
+    let stdin = state.lock().ok().and_then(|guard| {
+        guard
+            .preview_cards
+            .iter()
+            .find(|card| card.id == card_id)
+            .map(|card| card.stdin.clone())
+    });
+    let accepted = crate::cloud::copy_link_notice::notify_result(&url, heads_up.as_ref(), copied);
+    if let Some(stdin) = stdin {
+        write_card_stdin(
+            &stdin,
+            &format!(
+                "{}\t{}",
+                crate::preview_launch::PREVIEW_CARD_UPLOAD_NOTICE_RESULT,
+                u8::from(accepted)
+            ),
+        );
+    }
 }
 
 /// Take a card out of the stack and close the gap it leaves. Returns its
@@ -1615,6 +1659,31 @@ mod tests {
             parse_card_event("apexshot-preview:shown\n"),
             Some(CardEvent::Shown)
         );
+    }
+
+    #[test]
+    fn card_event_reads_an_upload_notice_and_rejects_bad_json() {
+        let payload = r#"{"url":"https://cloud.example/s/abc","lines":["9 of 10 free uploads\nused this month."],"copied":true}"#;
+        let line = format!(
+            "{}\t{}",
+            crate::preview_launch::PREVIEW_UPLOAD_NOTICE_SIGNAL,
+            payload
+        );
+        assert_eq!(
+            parse_card_event(&line),
+            Some(CardEvent::UploadNotice(UploadNotice {
+                url: "https://cloud.example/s/abc".to_string(),
+                lines: vec!["9 of 10 free uploads\nused this month.".to_string()],
+                copied: true,
+            }))
+        );
+        let broken = format!(
+            "{}\t{{\"url\":}}",
+            crate::preview_launch::PREVIEW_UPLOAD_NOTICE_SIGNAL
+        );
+        assert_eq!(parse_card_event(&broken), None);
+        let bare = crate::preview_launch::PREVIEW_UPLOAD_NOTICE_SIGNAL;
+        assert_eq!(parse_card_event(bare), None);
     }
 
     #[test]

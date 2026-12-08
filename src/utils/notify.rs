@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 use zbus::zvariant::Value;
 
@@ -157,14 +158,60 @@ fn urgency_flag(urgency: Urgency) -> &'static str {
     }
 }
 
+/// The session connection every notification call reuses.
+///
+/// The notification server ties a notification to the bus name of the process
+/// that posted it, and drops the whole notification when that name leaves the
+/// bus. A connection opened per call is closed as the call returns, so the
+/// banner would disappear moments after it appeared; this one lives as long as
+/// the process does.
+fn notification_connection() -> &'static Mutex<Option<zbus::blocking::Connection>> {
+    static SLOT: OnceLock<Mutex<Option<zbus::blocking::Connection>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
 fn notify_via_dbus(
     summary: &str,
     body: &str,
     urgency: Urgency,
     replaces_id: u32,
 ) -> Result<u32, String> {
-    let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+    let mut slot = notification_connection()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_none() {
+        *slot = Some(zbus::blocking::Connection::session().map_err(|e| e.to_string())?);
+    }
+    let first = send_notify(
+        slot.as_ref().expect("the connection was just opened"),
+        summary,
+        body,
+        urgency,
+        replaces_id,
+    );
+    match first {
+        Ok(id) => Ok(id),
+        Err(first_error) => {
+            // One reconnect covers a session bus that restarted or a
+            // connection the server closed; a real refusal fails again here.
+            *slot = None;
+            let connection = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+            let retried = send_notify(&connection, summary, body, urgency, replaces_id);
+            if retried.is_ok() {
+                *slot = Some(connection);
+            }
+            retried.map_err(|retry_error| format!("{first_error}; retried once: {retry_error}"))
+        }
+    }
+}
 
+fn send_notify(
+    conn: &zbus::blocking::Connection,
+    summary: &str,
+    body: &str,
+    urgency: Urgency,
+    replaces_id: u32,
+) -> Result<u32, String> {
     let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
     hints.insert("desktop-entry", Value::from(desktop_entry()));
     hints.insert("urgency", Value::U8(urgency_byte(urgency)));
