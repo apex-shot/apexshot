@@ -31,8 +31,10 @@ when the user agent is the app (`ApexShot/<version>`) or `install` when it is
 a browser. It also sends the Cloudflare country, ASN and organisation, a user
 agent class, and `HMAC-SHA256(DOWNLOAD_DEDUPE_SALT, window + address + user
 agent) truncated to 32 hex characters as `dedupe_id`, rotating once a calendar
-month. The address itself never leaves the edge. A resumed request (`Range`
-not starting at byte zero) is served but not counted again.
+month. The address itself never leaves the edge. Only a request without
+`Range`, or with `bytes=0-` or `bytes=0-0`, is counted. A resumed request and
+the update window's ranged pieces are served but not counted again; the window
+counts once through its one-byte `bytes=0-0` probe.
 
 ## How the mirror stays current
 
@@ -65,7 +67,7 @@ account's 10 GB free R2 storage, which the `apexshot-cloud` bucket shares.
 |---|---|
 | Website "Download for Windows" (`/download/windows`) | Redirects to the mirror's installer, else GitHub's |
 | Linux install/update scripts | `download_file` checks the mirror for the same `<tag>/<name>` and uses it when present, else GitHub. `APEXSHOT_MIRROR_URL=` (empty) forces GitHub |
-| Windows in-app updater | Downloads `apexshot.org/dl/<tag>/<asset>` first (counted there); any failure restarts the download from GitHub |
+| Windows in-app updater | Splits the installer into ranged pieces fetched over several connections from `apexshot.org/dl/<tag>/<asset>` (counted there) and GitHub at once, and checks the result against GitHub's `SHA256SUMS`; the mirror is left out when the checksum is unavailable, and a server without range support falls back to one stream |
 
 Release discovery (which version is latest) still reads GitHub in every
 client, so GitHub remains the source of truth.
