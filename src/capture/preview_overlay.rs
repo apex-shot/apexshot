@@ -3589,16 +3589,17 @@ fn drag_content_provider(uri: &str) -> gdk::ContentProvider {
 }
 
 /// A drag starts over the card, so the card is a drop destination for its own
-/// drag too. A refusal it sends late, after the pointer has entered another
-/// window, still reaches the drag and clears that window's acceptance; a target
-/// that accepts only on enter then loses the drop. Accepting here makes those
-/// late replies agree with the target instead.
+/// drag too, and a stacked card is one for a sibling's drag that passes over it.
+/// A refusal sent late, after the pointer has entered another window, still
+/// reaches the drag and clears that window's acceptance; a target that accepts
+/// only on enter then loses the drop. Accepting here keeps those replies in
+/// agreement, and the drop itself is still refused.
 fn own_drag_drop_target() -> DropTargetAsync {
     let target = DropTargetAsync::new(
         Some(gdk::ContentFormats::new(&["text/uri-list"])),
         gdk::DragAction::COPY,
     );
-    target.connect_accept(|_, drop| drop.drag().is_some());
+    target.connect_accept(|_, _| true);
     target.connect_drag_enter(|_, _, _, _| gdk::DragAction::COPY);
     target.connect_drag_motion(|_, _, _, _| gdk::DragAction::COPY);
     target.connect_drop(|_, _, _, _| false);
@@ -4995,8 +4996,8 @@ mod tests {
             .and_then(|rest| rest.split("fn copy_screenshot_to_clipboard").next())
             .unwrap_or("");
         assert!(
-            target.contains("drop.drag().is_some()"),
-            "the card must accept a drag only when it started in this process"
+            target.contains("connect_accept(|_, _| true)"),
+            "every card in a stack must accept a drag instead of refusing it late"
         );
         let drop = target
             .split("connect_drop(")
