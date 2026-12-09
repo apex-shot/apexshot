@@ -3585,21 +3585,29 @@ fn drag_content_provider(uri: &str) -> gdk::ContentProvider {
         &glib::Bytes::from_owned(format!("{uri}\r\n").into_bytes()),
     );
     let text_provider = gdk::ContentProvider::for_value(&glib::Value::from(uri));
-    gdk::ContentProvider::new_union(&[uri_provider, text_provider])
+    let card_provider =
+        gdk::ContentProvider::for_bytes(CARD_DRAG_MIME, &glib::Bytes::from_static(b"card"));
+    gdk::ContentProvider::new_union(&[uri_provider, text_provider, card_provider])
 }
+
+/// A card drag is offered with this type so a sibling card can recognise it.
+/// GDK's own local marker only reaches a drag inside one process.
+const CARD_DRAG_MIME: &str = "application/x-apexshot-quick-access";
 
 /// A drag starts over the card, so the card is a drop destination for its own
 /// drag too, and a stacked card is one for a sibling's drag that passes over it.
 /// A refusal sent late, after the pointer has entered another window, still
 /// reaches the drag and clears that window's acceptance; a target that accepts
-/// only on enter then loses the drop. Accepting here keeps those replies in
-/// agreement, and the drop itself is still refused.
+/// only on enter then loses the drop. Accepting a card's own drag keeps those
+/// replies in agreement, and the drop itself is still refused.
 fn own_drag_drop_target() -> DropTargetAsync {
     let target = DropTargetAsync::new(
-        Some(gdk::ContentFormats::new(&["text/uri-list"])),
+        Some(gdk::ContentFormats::new(&["text/uri-list", CARD_DRAG_MIME])),
         gdk::DragAction::COPY,
     );
-    target.connect_accept(|_, _| true);
+    target.connect_accept(|_, drop| {
+        drop.drag().is_some() || drop.formats().contain_mime_type(CARD_DRAG_MIME)
+    });
     target.connect_drag_enter(|_, _, _, _| gdk::DragAction::COPY);
     target.connect_drag_motion(|_, _, _, _| gdk::DragAction::COPY);
     target.connect_drop(|_, _, _, _| false);
@@ -4996,8 +5004,8 @@ mod tests {
             .and_then(|rest| rest.split("fn copy_screenshot_to_clipboard").next())
             .unwrap_or("");
         assert!(
-            target.contains("connect_accept(|_, _| true)"),
-            "every card in a stack must accept a drag instead of refusing it late"
+            target.contains("drop.formats().contain_mime_type(CARD_DRAG_MIME)"),
+            "every card in a stack must accept a sibling card's drag instead of refusing it"
         );
         let drop = target
             .split("connect_drop(")
