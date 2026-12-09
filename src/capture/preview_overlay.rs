@@ -9,8 +9,8 @@ use gtk4::{
     glib::{self, ControlFlow},
     prelude::*,
     Align, ApplicationWindow, Box as GtkBox, Button, CssProvider, DragSource, DrawingArea,
-    EventControllerKey, FileChooserNative, Label, Orientation, Overlay, ProgressBar,
-    WidgetPaintable, Window,
+    DropTargetAsync, EventControllerKey, FileChooserNative, Label, Orientation, Overlay,
+    ProgressBar, WidgetPaintable, Window,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -2334,6 +2334,8 @@ fn setup_preview_window(
         // Keep drag on the full card. Overlay buttons still win short clicks;
         // only a drag past the threshold starts DND.
         card_actions.add_controller(drag_source);
+        // The card accepts its own drag so late replies cannot cancel a drop.
+        window.add_controller(own_drag_drop_target());
 
         let window_weak_close = window.downgrade();
         close_btn_actions.connect_clicked(move |_| {
@@ -3583,7 +3585,33 @@ fn drag_content_provider(uri: &str) -> gdk::ContentProvider {
         &glib::Bytes::from_owned(format!("{uri}\r\n").into_bytes()),
     );
     let text_provider = gdk::ContentProvider::for_value(&glib::Value::from(uri));
-    gdk::ContentProvider::new_union(&[uri_provider, text_provider])
+    let card_provider =
+        gdk::ContentProvider::for_bytes(CARD_DRAG_MIME, &glib::Bytes::from_static(b"card"));
+    gdk::ContentProvider::new_union(&[uri_provider, text_provider, card_provider])
+}
+
+/// A card drag is offered with this type so a sibling card can recognise it.
+/// GDK's own local marker only reaches a drag inside one process.
+const CARD_DRAG_MIME: &str = "application/x-apexshot-quick-access";
+
+/// A drag starts over the card, so the card is a drop destination for its own
+/// drag too, and a stacked card is one for a sibling's drag that passes over it.
+/// A refusal sent late, after the pointer has entered another window, still
+/// reaches the drag and clears that window's acceptance; a target that accepts
+/// only on enter then loses the drop. Accepting a card's own drag keeps those
+/// replies in agreement, and the drop itself is still refused.
+fn own_drag_drop_target() -> DropTargetAsync {
+    let target = DropTargetAsync::new(
+        Some(gdk::ContentFormats::new(&["text/uri-list", CARD_DRAG_MIME])),
+        gdk::DragAction::COPY,
+    );
+    target.connect_accept(|_, drop| {
+        drop.drag().is_some() || drop.formats().contain_mime_type(CARD_DRAG_MIME)
+    });
+    target.connect_drag_enter(|_, _, _, _| gdk::DragAction::COPY);
+    target.connect_drag_motion(|_, _, _, _| gdk::DragAction::COPY);
+    target.connect_drop(|_, _, _, _| false);
+    target
 }
 
 fn copy_screenshot_to_clipboard(path: &Path) -> Result<(), CapturePreviewError> {
@@ -4959,6 +4987,34 @@ mod tests {
         assert!(
             end.contains("PreviewUploadPhase::Idle"),
             "a late drag end must not dismiss an upload"
+        );
+    }
+
+    #[test]
+    fn the_card_accepts_its_own_drag_so_late_replies_cannot_cancel_a_drop() {
+        let source = include_str!("preview_overlay.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            production.contains("window.add_controller(own_drag_drop_target())"),
+            "the card's window must take its own drag as a drop destination"
+        );
+        let target = production
+            .split("fn own_drag_drop_target()")
+            .nth(1)
+            .and_then(|rest| rest.split("fn copy_screenshot_to_clipboard").next())
+            .unwrap_or("");
+        assert!(
+            target.contains("drop.formats().contain_mime_type(CARD_DRAG_MIME)"),
+            "every card in a stack must accept a sibling card's drag instead of refusing it"
+        );
+        let drop = target
+            .split("connect_drop(")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or("");
+        assert!(
+            drop.trim_end().ends_with("false);"),
+            "the card must refuse a drop so a release over it still cancels"
         );
     }
 
