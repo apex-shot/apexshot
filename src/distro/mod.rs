@@ -5,8 +5,6 @@
 //! path. Distro-specific code here is for detection, dependency guidance,
 //! packaging, and small integration differences.
 
-pub mod arch;
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
