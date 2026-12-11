@@ -111,6 +111,8 @@ pub(in crate::capture::editor::window) struct PreviewResult {
 pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) snapshot: Option<RgbaImage>,
     pub(in crate::capture::editor::window) card: Option<gtk4::cairo::ImageSurface>,
+    pub(in crate::capture::editor::window) card_revision: u64,
+    pub(in crate::capture::editor::window) background_revision: u64,
     /// Downscaled card texture built once per snapshot for the live preview.
     /// Scrubbing samples the card on every pointer event; sampling the
     /// full-resolution still dominated scrub frame time. Export keeps `card`.
@@ -174,6 +176,8 @@ impl MotionRuntime {
         Self {
             snapshot: None,
             card: None,
+            card_revision: 0,
+            background_revision: 0,
             card_preview: None,
             card_scale: 1.0,
             background_surface: None,
@@ -267,6 +271,9 @@ impl MotionRuntime {
         surface: Option<gtk4::cairo::ImageSurface>,
         is_preview: bool,
     ) {
+        // Retire any queued composite of the thumbnail or previous selection.
+        self.preview_content_gen = self.preview_content_gen.wrapping_add(1);
+        self.background_revision = self.background_revision.wrapping_add(1);
         self.background_surface = surface;
         self.background_surface_path = path;
         self.background_surface_is_preview = is_preview;
@@ -475,6 +482,9 @@ pub(in crate::capture::editor::window) struct MotionSession {
     /// Told which cards a look changed. Shared by every clone of the session,
     /// the same way the runtime is, so the chip's copies reach the one panel.
     look_panels: Rc<RefCell<Option<LookPanelListener>>>,
+    /// The frame picker handed over by the rebuilt Appearance panel, shown
+    /// in the frame button's popover.
+    frame_picker: Rc<RefCell<Option<gtk4::Box>>>,
 }
 
 impl MotionSession {
@@ -497,6 +507,7 @@ impl MotionSession {
             source_state: Rc::new(RefCell::new(None)),
             prefers_dark,
             look_panels: Rc::new(RefCell::new(None)),
+            frame_picker: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -515,6 +526,14 @@ impl MotionSession {
         if let Some(listener) = listener {
             listener(panels);
         }
+    }
+
+    pub(in crate::capture::editor::window) fn frame_picker(&self) -> Option<gtk4::Box> {
+        self.frame_picker.borrow().clone()
+    }
+
+    pub(in crate::capture::editor::window) fn set_frame_picker(&self, picker: gtk4::Box) {
+        *self.frame_picker.borrow_mut() = Some(picker);
     }
 
     pub(in crate::capture::editor::window) fn source_snapshot(
@@ -667,6 +686,7 @@ impl MotionSession {
 
 fn refresh_motion_card_snapshot(runtime: &mut MotionRuntime, state: &EditorState) {
     let snapshot = state.to_motion_card_image().ok();
+    runtime.card_revision = runtime.card_revision.wrapping_add(1);
     runtime.card = snapshot.as_ref().and_then(rgba_image_to_surface);
     runtime.card_preview = None;
     runtime.card_scale = 1.0;
@@ -960,6 +980,8 @@ mod crop_tests {
             start,
             end,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: x,
             zoom_anchor_y: y,
@@ -1006,6 +1028,8 @@ mod crop_tests {
             start: 0.0,
             end: 1.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: 0.5,
             zoom_anchor_y: 0.5,
@@ -1414,6 +1438,7 @@ mod tests {
             source_state: Rc::new(RefCell::new(None)),
             prefers_dark: true,
             look_panels: Rc::new(RefCell::new(None)),
+            frame_picker: Rc::new(RefCell::new(None)),
         };
         session.clear_snapshot();
         assert!(session.runtime.borrow().pending_auto_preview.is_none());

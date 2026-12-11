@@ -7,6 +7,7 @@ use gtk4::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -20,10 +21,11 @@ use crate::recording::editor::model::{
     MotionSceneShadow, MotionSceneShadowPreset, VideoGradient,
 };
 use crate::recording::editor::window::custom_wallpaper_popover::{
-    build_custom_fill_popover, FillOps,
+    build_custom_fill_popover_with_eyedropper, FillOps,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
+use super::appearance_tabs::{appearance_tab_strip, AppearanceTab};
 use super::session::MotionRuntime;
 use super::widgets::{
     motion_appearance_slider, motion_reference_percent_slider, motion_rgb888, motion_rgba,
@@ -126,7 +128,7 @@ fn build_light_pad(
                 size,
                 size * 0.10,
             );
-            context.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+            context.set_source_rgba(0.235, 0.235, 0.243, 1.0);
             context.fill().ok();
 
             let (lx, ly) = light.get();
@@ -225,96 +227,127 @@ fn appearance_frame_size(runtime: &MotionRuntime, motion_export: bool) -> (i32, 
 }
 
 /// Motion appearance is a scene-level inspector rather than an
-/// Mini preview for one frame-style preset: gray card with the preset's
-/// outside border (and accent strokes) drawn around it, matching the static
-/// and motion card renderers.
-fn frame_style_preset_area(style: FrameStyle) -> DrawingArea {
+const SWATCH_INSET: f64 = 4.0;
+const SWATCH_RADIUS: f64 = 9.0;
+
+/// Cache the swatch artwork at the widget's scale. The selection ring sits
+/// just outside the artwork and can be redrawn without rendering it again.
+fn swatch_area(
+    artwork_width: i32,
+    artwork_height: i32,
+    is_selected: impl Fn() -> bool + 'static,
+    paint: impl Fn(&Context, f64, f64) + 'static,
+) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(56);
-    area.set_content_height(44);
+    let padding = (SWATCH_INSET * 2.0) as i32;
+    area.set_content_width(artwork_width + padding);
+    area.set_content_height(artwork_height + padding);
     area.set_can_target(false);
-    area.set_hexpand(false);
-    area.set_halign(Align::Center);
-    area.set_valign(Align::Center);
-    // Each swatch runs a whole frame preview (backings, liquid gradient, border
-    // strokes). The Style disclosure slides open by re-snapshotting its tiles
-    // every frame, so render a swatch once per size and blit it after that
-    // instead of re-running that cairo mid-animation, which is what made the
-    // reveal stutter.
-    let cache: Rc<RefCell<Option<(i32, i32, ImageSurface)>>> = Rc::new(RefCell::new(None));
-    area.set_draw_func(move |_, cr, width, height| {
-        let surface = {
-            let mut cache = cache.borrow_mut();
-            let stale = !matches!(cache.as_ref(), Some((w, h, _)) if *w == width && *h == height);
-            if stale {
-                *cache = render_frame_style_swatch(style, width, height)
-                    .map(|surface| (width, height, surface));
-            }
-            cache.as_ref().map(|(_, _, surface)| surface.clone())
-        };
-        if let Some(surface) = surface {
-            let _ = cr.set_source_surface(&surface, 0.0, 0.0);
+    let cache = RefCell::new(None::<((i32, i32, i32), ImageSurface)>);
+    area.set_draw_func(move |widget, cr, width, height| {
+        let scale = widget.scale_factor();
+        let key = (width, height, scale);
+        let mut cache = cache.borrow_mut();
+        if !matches!(cache.as_ref(), Some((size, _)) if *size == key) {
+            *cache = render_frame_style_swatch(width, height, scale, &paint)
+                .map(|surface| (key, surface));
+        }
+        if let Some((_, surface)) = cache.as_ref() {
+            let _ = cr.set_source_surface(surface, 0.0, 0.0);
             let _ = cr.paint();
+        }
+        if is_selected() {
+            cr.set_source_rgb(1.0, 0.404, 0.051);
+            cr.set_line_width(2.0);
+            motion_thumbnail_rounded_rectangle(
+                cr,
+                3.0,
+                3.0,
+                f64::from(width) - 6.0,
+                f64::from(height) - 6.0,
+                SWATCH_RADIUS + 3.0,
+            );
+            cr.stroke().ok();
         }
     });
     area
 }
 
-/// Render one frame-style swatch at `width`x`height` into a fresh surface, so
-/// the draw func only ever blits it.
-fn render_frame_style_swatch(style: FrameStyle, width: i32, height: i32) -> Option<ImageSurface> {
-    let surface = ImageSurface::create(Format::ARgb32, width.max(1), height.max(1)).ok()?;
+fn render_frame_style_swatch(
+    width: i32,
+    height: i32,
+    scale: i32,
+    paint: &impl Fn(&Context, f64, f64),
+) -> Option<ImageSurface> {
+    let surface = ImageSurface::create(Format::ARgb32, width * scale, height * scale).ok()?;
+    surface.set_device_scale(f64::from(scale), f64::from(scale));
     let cr = Context::new(&surface).ok()?;
-    paint_frame_style_swatch(&cr, style, f64::from(width), f64::from(height));
+    cr.translate(SWATCH_INSET, SWATCH_INSET);
+    let w = (f64::from(width) - SWATCH_INSET * 2.0).max(1.0);
+    let h = (f64::from(height) - SWATCH_INSET * 2.0).max(1.0);
+    motion_thumbnail_rounded_rectangle(&cr, 0.0, 0.0, w, h, SWATCH_RADIUS);
+    cr.clip();
+    paint(&cr, w, h);
     surface.flush();
     Some(surface)
 }
 
-/// Swatch body: a gray card with the preset's backings, liquid rim and
-/// outside/inset border strokes, scaled to the tile.
+fn frame_style_preset_area(style: FrameStyle, session: &MotionSession) -> DrawingArea {
+    let runtime = session.runtime.clone();
+    swatch_area(
+        58,
+        43,
+        move || runtime.borrow().motion.appearance.frame_style == style,
+        move |cr, w, h| paint_frame_style_swatch(cr, style, w, h),
+    )
+}
+
+/// Show the lower left corner of the card, where the rim and layers meet.
 fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
-    // No tile backdrop: the chromeless button shows the panel behind the
-    // preview, so the style swatch itself is the tile.
     let spec = style.spec();
-    let card_w = 34.0;
-    let card_h = 22.0;
-    let card_x = (w - card_w) / 2.0;
-    let card_y = (h - card_h) / 2.0;
-    let card_r = 5.0;
+    let scale = w / 64.0;
+    let card_x = w * 0.25;
+    let card_w = w * 2.4;
+    let card_h = h * 2.4;
+    let card_y = h * 0.64 - card_h;
+    let card_r = w * 0.27;
+    let well = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h * 0.4);
+    well.add_color_stop_rgb(0.0, 0.80, 0.80, 0.81);
+    well.add_color_stop_rgb(0.45, 0.72, 0.72, 0.73);
+    well.add_color_stop_rgb(1.0, 0.52, 0.52, 0.53);
+    cr.set_source(well).ok();
+    cr.paint().ok();
     for backing in [spec.backing1, spec.backing2].into_iter().flatten() {
         let _ = cr.save();
+        let offset_x = backing.offset_x * 0.30 * scale;
+        let offset_y = backing.offset_y.abs() * 0.30 * scale;
         if backing.center_pivot {
             cr.translate(
-                card_x + card_w / 2.0 + backing.offset_x * 0.32,
-                card_y + card_h / 2.0 + backing.offset_y * 0.32,
+                card_x + card_w / 2.0 + offset_x,
+                card_y + card_h / 2.0 + offset_y,
             );
-            cr.rotate(backing.rotation_deg.to_radians());
+            cr.rotate((backing.rotation_deg * 2.5).to_radians());
             cr.translate(-card_w / 2.0, -card_h / 2.0);
         } else {
-            cr.translate(
-                card_x + backing.offset_x * 0.32 + card_w,
-                card_y + backing.offset_y * 0.32 + card_h,
-            );
-            cr.rotate(backing.rotation_deg.to_radians());
+            cr.translate(card_x + offset_x + card_w, card_y + offset_y + card_h);
+            cr.rotate((backing.rotation_deg.abs() * 1.5).to_radians());
             cr.translate(-card_w, -card_h);
         }
-        cr.set_source_rgba(
-            backing.color.r,
-            backing.color.g,
-            backing.color.b,
-            backing.color.a,
-        );
+        paint_frame_style_card_shadow(cr, 0.0, 0.0, card_w, card_h, card_r, scale);
+        let c = style.backing_color(&backing, true);
+        cr.set_source_rgba(c.r, c.g, c.b, c.a);
         motion_thumbnail_rounded_rectangle(cr, 0.0, 0.0, card_w, card_h, card_r);
         cr.fill().ok();
         cr.restore().ok();
     }
-    cr.set_source_rgba(0.82, 0.82, 0.84, 1.0);
+    paint_frame_style_card_shadow(cr, card_x, card_y, card_w, card_h, card_r, scale);
+    cr.set_source_rgb(0.94, 0.94, 0.95);
     motion_thumbnail_rounded_rectangle(cr, card_x, card_y, card_w, card_h, card_r);
     cr.fill().ok();
     // Glass presets: same band + rim recipe as the renderers, scaled
     // down to the tile.
     if let Some(liquid) =
-        crate::capture::editor::render::LiquidFrame::resolve(style, spec.border_thickness, 0.32)
+        crate::capture::editor::render::LiquidFrame::resolve(style, spec.border_thickness, scale)
     {
         let path = |path_context: &gtk4::cairo::Context, expand: f64| {
             crate::capture::editor::render::rounded_rect_path(
@@ -326,11 +359,11 @@ fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
                 if card_r <= 0.0 { 0.0 } else { card_r + expand },
             );
         };
-        liquid.paint(cr, card_y, card_y + card_h, path);
+        liquid.paint(cr, 0.0, card_y + card_h, path);
     }
     let mut expand = 0.0;
     let draw_stroke = |thickness: f64, r: f64, g: f64, b: f64, a: f64, extra: f64| {
-        let t = (thickness * 0.32).max(1.0);
+        let t = (thickness * scale).max(0.75);
         let e = extra + t / 2.0;
         cr.set_source_rgba(r, g, b, a);
         cr.set_line_width(t);
@@ -350,7 +383,7 @@ fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
         expand = draw_stroke(spec.border_thickness, c.r, c.g, c.b, c.a, expand);
     }
     if !spec.liquid && spec.inset_border && spec.border_thickness > 0.0 {
-        let t = (spec.border_thickness * 0.32).max(1.0);
+        let t = (spec.border_thickness * scale).max(1.0);
         let c = spec.border_color;
         cr.set_source_rgba(c.r, c.g, c.b, c.a);
         cr.set_line_width(t);
@@ -373,7 +406,7 @@ fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
             },
             card_r,
             t,
-            0.32,
+            scale,
             style,
         );
     }
@@ -382,10 +415,73 @@ fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
         .flatten()
         .filter(|_| !spec.liquid)
     {
-        expand += outer.gap * 0.32;
+        expand += outer.gap * scale;
         let c = outer.color;
         expand = draw_stroke(outer.thickness, c.r, c.g, c.b, c.a, expand);
     }
+}
+
+fn paint_frame_style_card_shadow(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, scale: f64) {
+    for step in 1..=6 {
+        let step = f64::from(step) * scale;
+        let spread = step * 0.45;
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.035);
+        motion_thumbnail_rounded_rectangle(
+            cr,
+            x - spread,
+            y - spread + step * 0.35,
+            w + spread * 2.0,
+            h + spread * 2.0,
+            r + spread,
+        );
+        cr.fill().ok();
+    }
+}
+
+fn shadow_preset_area(preset: MotionSceneShadowPreset, session: &MotionSession) -> DrawingArea {
+    let runtime = session.runtime.clone();
+    swatch_area(
+        43,
+        38,
+        move || runtime.borrow().motion.scene_shadow.preset == preset,
+        move |cr, w, h| paint_shadow_preset_swatch(cr, preset, w, h),
+    )
+}
+
+fn paint_shadow_preset_swatch(cr: &Context, preset: MotionSceneShadowPreset, w: f64, h: f64) {
+    let card_x = w * 0.30;
+    let card_w = w * 2.4;
+    let card_h = h * 2.4;
+    let card_y = h * 0.56 - card_h;
+    let card_r = w * 0.27;
+    let well = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h);
+    well.add_color_stop_rgb(0.0, 0.89, 0.89, 0.91);
+    well.add_color_stop_rgb(1.0, 0.80, 0.80, 0.83);
+    cr.set_source(well).ok();
+    cr.paint().ok();
+
+    // Keep the preset comparison stable while the user adjusts the actual light.
+    let (blur, offset, alpha) = preset.style();
+    let blur = blur * h;
+    let offset = offset * h;
+    if alpha > 0.0 {
+        for step in 0..28 {
+            let spread = (f64::from(step) / 27.0 - 0.15) * blur;
+            cr.set_source_rgba(0.0, 0.0, 0.0, alpha * 0.55 / 28.0);
+            motion_thumbnail_rounded_rectangle(
+                cr,
+                card_x - spread - offset * 0.4,
+                card_y - spread + offset,
+                card_w + spread * 2.0,
+                card_h + spread * 2.0,
+                (card_r + spread).max(0.0),
+            );
+            cr.fill().ok();
+        }
+    }
+    cr.set_source_rgb(0.99, 0.99, 1.0);
+    motion_thumbnail_rounded_rectangle(cr, card_x, card_y, card_w, card_h, card_r);
+    cr.fill().ok();
 }
 
 /// animation clip. The five fill controls map one-to-one to the
@@ -396,7 +492,7 @@ pub(in crate::capture::editor::window) fn build_motion_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
-    build_appearance_panel(window, session, preview, on_interact, None)
+    build_appearance_panel(window, session, preview, on_interact, None, None)
 }
 
 pub(in crate::capture::editor::window) fn build_static_appearance_panel(
@@ -405,6 +501,7 @@ pub(in crate::capture::editor::window) fn build_static_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
     static_transform: GtkBox,
+    eyedrop: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
     build_appearance_panel(
         window,
@@ -412,6 +509,7 @@ pub(in crate::capture::editor::window) fn build_static_appearance_panel(
         preview,
         on_interact,
         Some(static_transform),
+        eyedrop,
     )
 }
 
@@ -421,6 +519,7 @@ fn build_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
     static_transform: Option<GtkBox>,
+    eyedrop: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
     let motion_export = static_transform.is_none();
     let still_panel = static_transform.is_some();
@@ -453,6 +552,7 @@ fn build_appearance_panel(
     let root = GtkBox::new(Orientation::Vertical, 12);
     root.add_css_class("editor-inspector-placeholder-shell");
     root.add_css_class("editor-motion-inspector");
+    root.add_css_class("editor-appearance-pages");
     root.set_hexpand(false);
     root.set_vexpand(false);
     // Any pointer interaction in Appearance deactivates the Static tool.
@@ -465,10 +565,28 @@ fn build_appearance_panel(
         root.add_controller(capture);
     }
 
-    let title = Label::new(Some(&t("Appearance")));
-    title.add_css_class("editor-inspector-title");
-    title.set_xalign(0.0);
-    root.append(&title);
+    // The panel's groups live behind icon tabs at its top: the Background
+    // page (fill source, padding and the card border), a Style page keeping
+    // frame and shadow together, and a Transform page for the still pose
+    // and the export size. Static stills hide the Transform tab: their pose
+    // edits live in the left Transform panel instead.
+    let page_stack = Stack::new();
+    page_stack.set_vhomogeneous(false);
+    // Homogeneous horizontally: every page takes the widest page's width
+    // (Background's), so switching to Style does not shrink the panel.
+    page_stack.set_hhomogeneous(true);
+    let background_page = appearance_page(12);
+    let style_page = appearance_page(18);
+    let layout_page = appearance_page(12);
+    page_stack.add_named(
+        &background_page,
+        Some(AppearanceTab::Background.page_name()),
+    );
+    page_stack.add_named(&style_page, Some(AppearanceTab::Style.page_name()));
+    page_stack.add_named(&layout_page, Some(AppearanceTab::Transform.page_name()));
+    let (tab_strip, select_tab) = appearance_tab_strip(&page_stack, !still_panel);
+    root.append(&tab_strip);
+    root.append(&page_stack);
 
     // Fill-source tabs, matching the video editor's Background sidebar: one
     // pill tray that swaps the whole fill UI instead of stacking every source
@@ -585,7 +703,11 @@ fn build_appearance_panel(
         })
     };
 
-    let background_section = motion_appearance_section("Background");
+    let background_section = GtkBox::new(Orientation::Vertical, 8);
+    let background_heading = Label::new(Some(&t("Background")));
+    background_heading.add_css_class("editor-background-section-title");
+    background_heading.set_xalign(0.0);
+    background_section.append(&background_heading);
     let none_button = Button::with_label(&t("None"));
     none_button.set_has_frame(false);
     none_button.set_hexpand(true);
@@ -753,16 +875,21 @@ fn build_appearance_panel(
     // one row tall and stay there.
     let wallpaper_page = GtkBox::new(Orientation::Vertical, 0);
     wallpaper_page.set_hexpand(true);
-    wallpaper_page.append(
-        &ScrolledWindow::builder()
-            .hscrollbar_policy(PolicyType::Never)
-            .vscrollbar_policy(PolicyType::Automatic)
-            .propagate_natural_width(false)
-            .propagate_natural_height(false)
-            .height_request(WALLPAPER_PAGE_HEIGHT)
-            .child(&wallpaper_catalog)
-            .build(),
-    );
+    let wallpaper_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .height_request(WALLPAPER_PAGE_HEIGHT)
+        .child(&wallpaper_catalog)
+        .build();
+    // The grid reopens at its first row every time the page shows; a
+    // focus-driven scroll must not leave it parked rows down the catalog.
+    wallpaper_scroll.connect_map(|scroll| {
+        let scroll = scroll.clone();
+        glib::idle_add_local_once(move || scroll.vadjustment().set_value(0.0));
+    });
+    wallpaper_page.append(&wallpaper_scroll);
 
     // One source at a time, chosen by the tab tray. This mirrors the video
     // editor's Background panel: tabs pick the fill source, and Padding/Radius
@@ -797,12 +924,13 @@ fn build_appearance_panel(
     // Motion's fields sit behind the shared fill closures.
     let frame_background_color = fill_ops.set_color.clone();
     let frame_background_changed = fill_changed.clone();
-    build_custom_fill_popover(
+    build_custom_fill_popover_with_eyedropper(
         &custom_page,
         &custom_edit,
         &t("Custom"),
         fill_ops,
         fill_changed,
+        eyedrop,
     );
 
     let image_page = GtkBox::new(Orientation::Vertical, 6);
@@ -838,7 +966,7 @@ fn build_appearance_panel(
     // onto a radius the glass highlights can play on (the Style tiles below
     // read it back on click).
     let radius_slider_slot: Rc<RefCell<Option<FillSlider>>> = Rc::new(RefCell::new(None));
-    let radius = motion_reference_percent_slider("Border Radius", 0.0, 40.0, initial_border_radius);
+    let radius = motion_reference_percent_slider("Radius", 0.0, 40.0, initial_border_radius);
     *radius_slider_slot.borrow_mut() = Some(radius.clone());
     radius.connect_value_changed({
         let runtime = session.runtime.clone();
@@ -853,41 +981,28 @@ fn build_appearance_panel(
             preview.queue_draw();
         }
     });
-    background_section.append(&radius.widget());
-    let radius_hint = appearance_hint(
-        "Border Radius needs a background, an outer frame style, or a transformed image.",
-    );
-    background_section.append(&radius_hint);
+    let radius_hint = appearance_hint("Border, padding and noise need a background.");
     background_section.append(&noise.widget());
-    let background_hint = appearance_hint("Add a background to enable padding and noise.");
     let blur_hint = appearance_hint("");
-    background_section.append(&background_hint);
     background_section.append(&blur_hint);
     // Paint the Custom summary chip once so it is correct before any edit.
     redraw_summary();
-    root.append(&background_section);
+    background_page.append(&background_section);
     let (export_quality, refresh_upscale) =
         export_quality_section(window, session, motion_export, notify_interact.clone());
     export_quality.add_tick_callback(move |_, _| {
         refresh_upscale();
         glib::ControlFlow::Continue
     });
-    root.append(&export_quality);
-    // Late-bound switches so a look can open the cards it changed. Only the
-    // still panel carries the Transform card, so only it wires the listener.
-    let transform_reveal: RevealAction = Rc::new(RefCell::new(None));
+    // Late-bound switch so a look can open the card it changed. Only the
+    // still panel carries the Transform page, so only it wires the listener;
+    // that page is shown directly, so a look has no revealer to open there.
     let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
-    let style_reveal: RevealAction = Rc::new(RefCell::new(None));
     if let Some(static_transform) = static_transform {
-        root.append(&motion_disclosure_row_with_badge(
-            "Transform",
-            &static_transform,
-            true,
-            Some(&transform_reveal),
-        ));
+        layout_page.append(&static_transform);
     }
 
-    let shadow_section = motion_appearance_body();
+    let shadow_section = appearance_section("Shadow");
     // One shadow, cast by the image onto the background. The image is the
     // window, so nothing is drawn across the scene on its own: every style is
     // the card's own silhouette, blurred and pushed away from the light.
@@ -899,9 +1014,11 @@ fn build_appearance_panel(
     let shadow_card_short = card_short_edge(session);
     // The model is the shadow. The compositor's card-shadow fields are derived
     // from it here, so preview, still export and MP4 all read one description.
+    let shadow_preset_areas: Rc<RefCell<Vec<DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
     let apply_shadow: Rc<dyn Fn(MotionSceneShadow)> = Rc::new({
         let runtime = session.runtime.clone();
         let preview = preview.clone();
+        let shadow_preset_areas = shadow_preset_areas.clone();
         move |layer| {
             let (opacity, blur, offset) = layer.resolved(shadow_card_short);
             let mut runtime = runtime.borrow_mut();
@@ -912,6 +1029,9 @@ fn build_appearance_panel(
             runtime.motion.appearance.shadow_position = offset;
             runtime.preview_frame = None;
             preview.queue_draw();
+            for area in shadow_preset_areas.borrow().iter() {
+                area.queue_draw();
+            }
         }
     });
     let current_shadow: Rc<dyn Fn() -> MotionSceneShadow> = Rc::new({
@@ -921,13 +1041,26 @@ fn build_appearance_panel(
 
     let shadow_preset_buttons: Rc<RefCell<Vec<(MotionSceneShadowPreset, ToggleButton)>>> =
         Rc::new(RefCell::new(Vec::new()));
-    let preset_row = GtkBox::new(Orientation::Horizontal, 6);
-    preset_row.set_homogeneous(true);
-    for preset in MotionSceneShadowPreset::ALL {
-        let button = ToggleButton::with_label(&t(preset.label()));
+    // Preview tiles like the frame styles: card art inside the button, the
+    // preset's name under it. The selected tile's ring is painted with the
+    // preview, so the tiles re-draw whenever the layer changes.
+    let preset_grid = Grid::new();
+    preset_grid.set_column_homogeneous(true);
+    preset_grid.set_column_spacing(2);
+    preset_grid.set_hexpand(true);
+    for (index, preset) in MotionSceneShadowPreset::ALL.iter().enumerate() {
+        let preset = *preset;
+        let cell = GtkBox::new(Orientation::Vertical, 4);
+        cell.set_hexpand(true);
+        cell.set_halign(Align::Fill);
+        let button = ToggleButton::new();
         button.set_has_frame(false);
         button.set_hexpand(true);
-        button.add_css_class("recording-editor-zoom-easing-btn");
+        button.add_css_class("editor-frame-style-tile");
+        button.set_tooltip_text(Some(&t(preset.label())));
+        let area = shadow_preset_area(preset, session);
+        shadow_preset_areas.borrow_mut().push(area.clone());
+        button.set_child(Some(&area));
         button.set_active(initial_shadow.preset == preset);
         button.connect_toggled({
             let syncing = shadow_syncing.clone();
@@ -950,9 +1083,16 @@ fn build_appearance_panel(
         shadow_preset_buttons
             .borrow_mut()
             .push((preset, button.clone()));
-        preset_row.append(&button);
+        cell.append(&button);
+        let label = Label::new(Some(&t(preset.label())));
+        label.add_css_class("editor-frame-style-label");
+        label.set_xalign(0.5);
+        label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        label.set_max_width_chars(9);
+        cell.append(&label);
+        preset_grid.attach(&cell, index as i32, 0, 1, 1);
     }
-    shadow_section.append(&preset_row);
+    shadow_section.append(&preset_grid);
 
     let shadow_opacity = motion_appearance_slider("Opacity", 0.0, 1.0, initial_shadow.opacity, "%");
     shadow_opacity.connect_value_changed({
@@ -976,6 +1116,7 @@ fn build_appearance_panel(
     // so a dot at the bottom left casts toward the top right.
     let light_title = Label::new(Some(&t("Adjust Light")));
     light_title.add_css_class("editor-background-section-title");
+    light_title.add_css_class("editor-appearance-subtitle");
     light_title.set_xalign(0.0);
     shadow_section.append(&light_title);
     let light = Rc::new(Cell::new(initial_shadow.light));
@@ -997,37 +1138,87 @@ fn build_appearance_panel(
     );
     light_pad.set_hexpand(true);
     shadow_section.append(&light_pad);
-    let shadow_hint = appearance_hint("");
-    shadow_section.append(&shadow_hint);
-    root.append(&motion_disclosure_row_with_badge(
-        "Shadow",
-        &shadow_section,
-        true,
-        Some(&shadow_reveal),
-    ));
+    // The shadow warning wears the same card as the Radius notice: it stays
+    // until a background exists, whatever the preset or pose.
+    let shadow_notice = GtkBox::new(Orientation::Vertical, 8);
+    shadow_notice.add_css_class("editor-appearance-notice");
+    let shadow_notice_row = GtkBox::new(Orientation::Horizontal, 8);
+    let shadow_warning_mark = DrawingArea::new();
+    shadow_warning_mark.set_content_width(18);
+    shadow_warning_mark.set_content_height(18);
+    shadow_warning_mark.set_can_target(false);
+    shadow_warning_mark.set_valign(Align::Start);
+    shadow_warning_mark.set_draw_func(|_, context, width, height| {
+        let cx = f64::from(width) / 2.0;
+        let cy = f64::from(height) / 2.0;
+        context.arc(cx, cy, 8.0, 0.0, std::f64::consts::TAU);
+        context.set_source_rgba(1.0, 0.698, 0.141, 1.0);
+        context.fill().ok();
+        context.set_source_rgba(0.16, 0.1, 0.02, 0.9);
+        context.set_line_width(2.0);
+        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        context.move_to(cx, cy - 4.5);
+        context.line_to(cx, cy + 1.5);
+        context.stroke().ok();
+        context.arc(cx, cy + 4.5, 1.1, 0.0, std::f64::consts::TAU);
+        context.fill().ok();
+    });
+    shadow_notice_row.append(&shadow_warning_mark);
+    let shadow_notice_text = Label::new(Some(&t(
+        "The shadow needs a background to show in the export.",
+    )));
+    shadow_notice_text.add_css_class("editor-appearance-notice-text");
+    shadow_notice_text.set_hexpand(true);
+    shadow_notice_text.set_xalign(0.0);
+    shadow_notice_text.set_wrap(true);
+    shadow_notice_row.append(&shadow_notice_text);
+    shadow_notice.append(&shadow_notice_row);
+    let shadow_add_background_btn = Button::with_label(&t("Add Background"));
+    shadow_add_background_btn.add_css_class("editor-appearance-notice-action");
+    shadow_add_background_btn.set_hexpand(true);
+    shadow_add_background_btn.connect_clicked({
+        let runtime = session.runtime.clone();
+        let custom_tab = custom_tab.clone();
+        let frame_background_color = frame_background_color.clone();
+        let frame_background_changed = frame_background_changed.clone();
+        move |_| {
+            let color = motion_rgb888(motion_rgba(
+                runtime.borrow().motion.appearance.background_color,
+            ));
+            frame_background_color(color);
+            frame_background_changed();
+            custom_tab.set_active(true);
+        }
+    });
+    shadow_notice.append(&shadow_add_background_btn);
+    shadow_section.append(&shadow_notice);
 
-    let border_section = motion_appearance_body();
+    let border_section = appearance_section("Style");
     let style_grid = Grid::new();
     style_grid.set_column_homogeneous(true);
-    style_grid.set_column_spacing(6);
+    style_grid.set_column_spacing(4);
     style_grid.set_row_spacing(8);
     style_grid.set_hexpand(false);
     style_grid.set_halign(Align::Fill);
     let style_buttons: Rc<RefCell<Vec<(FrameStyle, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let frame_areas: Rc<RefCell<Vec<DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let style_buttons = style_buttons.clone();
+        let frame_areas = frame_areas.clone();
         let radius_slider_slot = radius_slider_slot.clone();
         for (index, style) in FrameStyle::ALL.iter().enumerate() {
             let style = *style;
-            let cell = GtkBox::new(Orientation::Vertical, 4);
-            cell.set_hexpand(false);
-            cell.set_halign(Align::Center);
+            let cell = GtkBox::new(Orientation::Vertical, 6);
+            cell.set_hexpand(true);
+            cell.set_halign(Align::Fill);
             let button = Button::new();
             button.set_has_frame(false);
-            button.set_size_request(56, 44);
+            button.set_hexpand(true);
             button.add_css_class("editor-frame-style-tile");
             button.set_tooltip_text(Some(&t(style.label())));
-            button.set_child(Some(&frame_style_preset_area(style)));
+            let area = frame_style_preset_area(style, session);
+            frame_areas.borrow_mut().push(area.clone());
+            button.set_child(Some(&area));
             if style == initial_frame_style {
                 button.add_css_class("active-background-option");
             }
@@ -1036,6 +1227,7 @@ fn build_appearance_panel(
                 let runtime = session.runtime.clone();
                 let preview = preview.clone();
                 let style_buttons = style_buttons.clone();
+                let frame_areas = frame_areas.clone();
                 let radius_slider_slot = radius_slider_slot.clone();
                 let notify = notify_interact.clone();
                 move |_| {
@@ -1079,11 +1271,14 @@ fn build_appearance_panel(
                             btn.remove_css_class("active-background-option");
                         }
                     }
+                    for area in frame_areas.borrow().iter() {
+                        area.queue_draw();
+                    }
                 }
             });
             cell.append(&button);
             let label = Label::new(Some(&t(style.label())));
-            label.add_css_class("editor-frame-tile-label");
+            label.add_css_class("editor-frame-style-label");
             label.set_xalign(0.5);
             label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             label.set_max_width_chars(9);
@@ -1092,31 +1287,175 @@ fn build_appearance_panel(
         }
     }
     border_section.append(&style_grid);
-    root.append(&motion_disclosure_row_with_badge(
-        "Style",
-        &border_section,
-        true,
-        Some(&style_reveal),
-    ));
+    style_page.append(&border_section);
+    let style_divider = Separator::new(Orientation::Horizontal);
+    style_divider.add_css_class("editor-appearance-divider");
+    style_page.append(&style_divider);
+    style_page.append(&shadow_section);
+
+    // Border: the corner tray sets the radius slider in steps, the slider
+    // itself stays the fine control, and the notice below it names the
+    // missing background (with the button that adds one) while the radius
+    // cannot apply.
+    let border_heading = Label::new(Some(&t("Border")));
+    border_heading.add_css_class("editor-background-section-title");
+    border_heading.set_xalign(0.0);
+    background_page.append(&border_heading);
+    let corner_row = GtkBox::new(Orientation::Horizontal, 2);
+    corner_row.add_css_class("editor-border-corner-row");
+    corner_row.set_homogeneous(true);
+    let corner_options: Rc<RefCell<Vec<(f64, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for (corner_label, corner_value) in [("Sharp", 0.0), ("Curved", 20.0), ("Round", 40.0)] {
+        let cell = GtkBox::new(Orientation::Vertical, 2);
+        cell.set_halign(Align::Center);
+        let glyph = DrawingArea::new();
+        glyph.set_content_width(28);
+        glyph.set_content_height(18);
+        glyph.set_can_target(false);
+        glyph.set_draw_func(move |widget, context, width, height| {
+            let color = widget.color();
+            context.set_source_rgba(
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                f64::from(color.alpha()),
+            );
+            context.set_line_width(1.8);
+            context.set_line_cap(gtk4::cairo::LineCap::Round);
+            let cx = f64::from(width) - 6.0;
+            let cy = 4.0;
+            match corner_label {
+                "Sharp" => {
+                    context.move_to(cx - 16.0, cy);
+                    context.line_to(cx, cy);
+                    context.line_to(cx, cy + 12.0);
+                }
+                "Curved" => {
+                    context.move_to(cx - 16.0, cy);
+                    context.curve_to(cx - 3.0, cy, cx, cy + 3.0, cx, cy + 12.0);
+                }
+                _ => {
+                    context.move_to(cx - 16.0, cy);
+                    context.line_to(cx - 8.0, cy);
+                    context.arc(cx - 8.0, cy + 8.0, 8.0, -FRAC_PI_2, 0.0);
+                    context.line_to(cx, cy + 12.0);
+                }
+            }
+            let _ = context.stroke();
+        });
+        cell.append(&glyph);
+        let corner_text = Label::new(Some(&t(corner_label)));
+        corner_text.set_xalign(0.5);
+        cell.append(&corner_text);
+        let button = Button::new();
+        button.set_has_frame(false);
+        button.set_hexpand(true);
+        button.add_css_class("editor-border-corner-option");
+        button.set_child(Some(&cell));
+        if (initial_border_radius - corner_value).abs() < 0.5 {
+            button.add_css_class("active-background-option");
+        }
+        corner_options
+            .borrow_mut()
+            .push((corner_value, button.clone()));
+        button.connect_clicked({
+            let notify = notify_interact.clone();
+            let radius_slider_slot = radius_slider_slot.clone();
+            let corner_options = corner_options.clone();
+            move |_| {
+                notify();
+                if let Some(slider) = radius_slider_slot.borrow().as_ref() {
+                    slider.set_value(corner_value);
+                }
+                for (candidate, btn) in corner_options.borrow().iter() {
+                    if *candidate == corner_value {
+                        btn.add_css_class("active-background-option");
+                    } else {
+                        btn.remove_css_class("active-background-option");
+                    }
+                }
+            }
+        });
+        corner_row.append(&button);
+    }
+    background_page.append(&corner_row);
+    background_page.append(&radius.widget());
+
+    let radius_notice = GtkBox::new(Orientation::Vertical, 8);
+    radius_notice.add_css_class("editor-appearance-notice");
+    let notice_row = GtkBox::new(Orientation::Horizontal, 8);
+    let warning_mark = DrawingArea::new();
+    warning_mark.set_content_width(18);
+    warning_mark.set_content_height(18);
+    warning_mark.set_can_target(false);
+    warning_mark.set_valign(Align::Start);
+    warning_mark.set_draw_func(|_, context, width, height| {
+        let cx = f64::from(width) / 2.0;
+        let cy = f64::from(height) / 2.0;
+        context.arc(cx, cy, 8.0, 0.0, std::f64::consts::TAU);
+        context.set_source_rgba(1.0, 0.698, 0.141, 1.0);
+        context.fill().ok();
+        context.set_source_rgba(0.16, 0.1, 0.02, 0.9);
+        context.set_line_width(2.0);
+        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        context.move_to(cx, cy - 4.5);
+        context.line_to(cx, cy + 1.5);
+        context.stroke().ok();
+        context.arc(cx, cy + 4.5, 1.1, 0.0, std::f64::consts::TAU);
+        context.fill().ok();
+    });
+    notice_row.append(&warning_mark);
+    radius_hint.remove_css_class("editor-select-inspector-hint");
+    radius_hint.add_css_class("editor-appearance-notice-text");
+    radius_hint.set_hexpand(true);
+    notice_row.append(&radius_hint);
+    radius_notice.append(&notice_row);
+    let add_background_btn = Button::with_label(&t("Add Background"));
+    add_background_btn.add_css_class("editor-appearance-notice-action");
+    add_background_btn.set_hexpand(true);
+    add_background_btn.connect_clicked({
+        let runtime = session.runtime.clone();
+        let custom_tab = custom_tab.clone();
+        let frame_background_color = frame_background_color.clone();
+        let frame_background_changed = frame_background_changed.clone();
+        move |_| {
+            let color = motion_rgb888(motion_rgba(
+                runtime.borrow().motion.appearance.background_color,
+            ));
+            frame_background_color(color);
+            frame_background_changed();
+            custom_tab.set_active(true);
+        }
+    });
+    radius_notice.append(&add_background_btn);
+    background_page.append(&radius_notice);
 
     // Frame section: collapsed W/H inputs plus an expandable ratio grid.
     // Collapsed shows the output size for Motion (original dims for Static's
     // Standard frame) and an arrow reveals aspect-correct shape tiles.
     // The 3-column grid is sized to the fixed sidebar width so expanding
     // never widens the panel. Selection paints only on the diagram itself.
-    fn frame_ratio_shape(aspect: f64, selected: Rc<Cell<bool>>, light: bool) -> DrawingArea {
+    fn frame_ratio_shape(
+        aspect: f64,
+        selected: Rc<Cell<bool>>,
+        light: bool,
+        scale: f64,
+    ) -> DrawingArea {
         const MAX_W: f64 = 44.0;
         const MAX_H: f64 = 46.0;
         let (w, h) = if aspect >= 1.0 {
-            let w = MAX_W;
+            let w = MAX_W * scale;
             (w, (w / aspect).max(10.0))
         } else {
-            let h = MAX_H;
+            let h = MAX_H * scale;
             ((h * aspect).max(10.0), h)
         };
+        // Every shape gets the same slot, so the labels under a row of
+        // differently shaped tiles line up on one baseline.
+        let (slot_w, slot_h) = ((MAX_W * scale).ceil(), (MAX_H * scale).ceil());
         let area = DrawingArea::new();
-        area.set_content_width(w.ceil() as i32);
-        area.set_content_height(h.ceil() as i32);
+        area.set_content_width(slot_w as i32);
+        area.set_content_height(slot_h as i32);
         area.set_can_target(false);
         area.set_hexpand(false);
         area.set_halign(Align::Center);
@@ -1124,28 +1463,46 @@ fn build_appearance_panel(
         area.add_css_class("editor-frame-tile-shape");
         area.set_draw_func(move |_, cr, width, height| {
             let is_selected = selected.get();
-            let w = f64::from(width);
-            let h = f64::from(height);
-            // The tiles sit directly on the inspector surface, which is light
-            // in the light theme, so the diagram has to invert with it.
+            // Pixel-aligned so the 1px edge stays crisp at any scale.
+            let x = ((f64::from(width) - w) / 2.0).round() + 0.5;
+            let y = ((f64::from(height) - h) / 2.0).round() + 0.5;
+            let (w, h) = (w.round() - 1.0, h.round() - 1.0);
+            let radius = (7.0 * scale.sqrt()).min(w / 2.0).min(h / 2.0);
+            // The tiles sit directly on the panel surface, which is light in
+            // the light theme, so the diagram has to invert with it.
             let tone = if light { 0.07 } else { 1.0 };
+            let fill = match (is_selected, light) {
+                (true, true) => 0.12,
+                (true, false) => 0.11,
+                (false, true) => 0.06,
+                (false, false) => 0.06,
+            };
+            motion_thumbnail_rounded_rectangle(cr, x, y, w, h, radius);
+            cr.set_source_rgba(tone, tone, tone, fill);
+            cr.fill_preserve().ok();
+            cr.set_source_rgba(tone, tone, tone, if light { 0.12 } else { 0.10 });
+            cr.set_line_width(1.0);
+            cr.stroke().ok();
             if is_selected {
-                cr.set_source_rgba(tone, tone, tone, if light { 0.16 } else { 0.18 });
-            } else {
-                cr.set_source_rgba(tone, tone, tone, if light { 0.10 } else { 0.13 });
-            }
-            motion_thumbnail_rounded_rectangle(cr, 0.5, 0.5, w - 1.0, h - 1.0, 8.0);
-            cr.fill().ok();
-            if is_selected {
-                cr.set_source_rgb(0.75, 0.40, 0.25);
+                cr.set_source_rgb(1.0, 0.486, 0.184);
                 cr.set_line_width(2.0);
-                motion_thumbnail_rounded_rectangle(cr, 1.5, 1.5, w - 3.0, h - 3.0, 7.0);
+                motion_thumbnail_rounded_rectangle(
+                    cr,
+                    x + 0.5,
+                    y + 0.5,
+                    w - 1.0,
+                    h - 1.0,
+                    (radius - 0.5).max(0.0),
+                );
                 cr.stroke().ok();
             }
         });
         area
     }
     let frame_section = motion_appearance_body();
+    // The still editor's frame picker is a wide popover, so its ratio shapes
+    // are drawn about twice the sidebar's size.
+    let frame_tile_scale = if still_panel { 1.75 } else { 1.0 };
     let initial_frame: MotionFrame = {
         let runtime = session.runtime.borrow();
         runtime.motion.frame.clone()
@@ -1243,6 +1600,8 @@ fn build_appearance_panel(
     } else {
         "Image presets change the aspect ratio, not a fixed pixel size. W/H shows the export size. Click the selected preset again to reset."
     });
+    // The still editor's popover lets the tiles speak for themselves.
+    frame_size_hint.set_visible(!still_panel);
     frame_section.append(&frame_size_hint);
     let frame_error = appearance_hint("");
     frame_error.set_visible(false);
@@ -1507,7 +1866,7 @@ fn build_appearance_panel(
             cell.set_halign(Align::Center);
             cell.add_css_class("editor-frame-tile-cell");
             let selected: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-            let shape = frame_ratio_shape(aspect, selected.clone(), light_theme);
+            let shape = frame_ratio_shape(aspect, selected.clone(), light_theme, frame_tile_scale);
             cell.append(&shape);
             let top = Label::new(Some(&line1));
             top.add_css_class("editor-frame-tile-label");
@@ -1792,18 +2151,33 @@ fn build_appearance_panel(
     sync_frame_selection(&initial_frame);
     frame_section.append(&dim_row);
     frame_section.append(&frame_revealer);
-    let frame_row = motion_disclosure_row("Frame", &frame_section);
+    let frame_row = if still_panel {
+        let body = GtkBox::new(Orientation::Vertical, 10);
+        body.add_css_class("editor-frame-popover-body");
+        // Focusable so the popover can hold focus itself on open, rather than
+        // dropping the caret into the width field.
+        body.set_focusable(true);
+        body.append(&frame_section);
+        frame_revealer.set_reveal_child(true);
+        expand_button.set_visible(false);
+        body
+    } else {
+        motion_disclosure_row("Frame", &frame_section)
+    };
     if still_panel {
         // A look opens the cards it changed and closes the ones it left alone,
         // so the hand-off from the canvas to the panel is visible without
         // hunting through collapsed rows. A chevron click still wins until the
-        // next look.
+        // next look. Style has no card of its own any more: its page opens.
+        let select_tab = select_tab.clone();
         session.set_look_panel_listener(Rc::new(move |panels| {
-            for (reveal, open) in [
-                (&transform_reveal, panels.transform),
-                (&style_reveal, panels.style),
-                (&shadow_reveal, panels.shadow),
-            ] {
+            if panels.style {
+                select_tab(AppearanceTab::Style);
+            }
+            if panels.transform {
+                select_tab(AppearanceTab::Transform);
+            }
+            for (reveal, open) in [(&shadow_reveal, panels.shadow)] {
                 let set_open = reveal.borrow().clone();
                 if let Some(set_open) = set_open {
                     set_open(open);
@@ -1835,7 +2209,11 @@ fn build_appearance_panel(
         }
     });
     frame_notice.append(&add_background);
-    frame_row.insert_child_after(&frame_notice, frame_row.first_child().as_ref());
+    if still_panel {
+        frame_row.prepend(&frame_notice);
+    } else {
+        frame_row.insert_child_after(&frame_notice, frame_row.first_child().as_ref());
+    }
     let refresh_frame_availability: Rc<dyn Fn()> = Rc::new({
         let runtime = session.runtime.clone();
         let dim_row = dim_row.clone();
@@ -1858,13 +2236,21 @@ fn build_appearance_panel(
         refresh_frame_availability();
         glib::ControlFlow::Continue
     });
-    root.append(&frame_row);
+    if still_panel {
+        session.set_frame_picker(frame_row.clone());
+    } else {
+        style_page.append(&frame_row);
+    }
+    layout_page.append(&export_quality);
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
         let previous = Cell::new(None);
         let light_value = light.clone();
         let pad = light_pad.clone();
+        let radius_hint = radius_hint.clone();
+        let shadow_notice = shadow_notice.clone();
+        let shadow_preset_areas = shadow_preset_areas.clone();
         move || {
             let transformed = session
                 .source_state
@@ -1907,6 +2293,9 @@ fn build_appearance_panel(
                 for (preset, button) in shadow_preset_buttons.borrow().iter() {
                     button.set_active(*preset == layer.preset);
                 }
+                for area in shadow_preset_areas.borrow().iter() {
+                    area.queue_draw();
+                }
                 shadow_syncing.set(false);
                 if light_value.get() != layer.light {
                     light_value.set(layer.light);
@@ -1920,7 +2309,6 @@ fn build_appearance_panel(
                 (!has_background).then_some("Add a background to use this control.");
             set_slider_availability(&padding, background_reason);
             set_slider_availability(&noise, background_reason);
-            background_hint.set_visible(!has_background);
             let blur_reason = (!can_blur).then_some(if motion_export {
                 "Background blur needs a wallpaper or image in Motion."
             } else {
@@ -1932,14 +2320,35 @@ fn build_appearance_panel(
                 blur_hint.set_text(&t(reason));
             }
             set_slider_availability(&radius, (!can_radius).then_some("Add a background, choose an outer frame style, or transform the image to round its corners."));
-            radius_hint.set_visible(!can_radius);
+            if std::env::var_os("APEXSHOT_DEBUG_WIDTHS").is_some() {
+                let runtime = session.runtime.borrow();
+                let appearance = &runtime.motion.appearance;
+                let pose = session
+                    .source_state
+                    .borrow()
+                    .as_ref()
+                    .map(|state| state.lock().unwrap().static_image_transform);
+                eprintln!(
+                    "[radius] motion_export={motion_export} has_background={has_background} can_radius={can_radius} transformed={transformed} fill={:?} frame_style={:?} thickness={} pose={pose:?}",
+                    appearance.background_fill_type,
+                    appearance.frame_style,
+                    appearance.border_thickness,
+                );
+            }
+            // The notice covers padding and noise too, which a tilt or an
+            // outer frame does not rescue: it stays until a background
+            // exists, only its wording drops "Border," once the Radius
+            // slider itself works without one.
+            radius_notice.set_visible(!motion_export && !has_background);
+            radius_hint.set_text(&t(if can_radius {
+                "Padding and noise need a background."
+            } else {
+                "Border, padding and noise need a background."
+            }));
             let shadow_reason = (!can_shadow)
                 .then_some("Add a background so the shadow appears in the exported result.");
             set_slider_availability(&shadow_opacity, shadow_reason);
-            shadow_hint.set_visible(shadow_reason.is_some());
-            if let Some(reason) = shadow_reason {
-                shadow_hint.set_text(&t(reason));
-            }
+            shadow_notice.set_visible(!motion_export && !has_background);
         }
     });
     refresh_dependencies();
@@ -1947,6 +2356,42 @@ fn build_appearance_panel(
         refresh_dependencies();
         glib::ControlFlow::Continue
     });
+    if std::env::var_os("APEXSHOT_DEBUG_WIDTHS").is_some() {
+        fn probe(widget: &impl gtk4::glib::object::IsA<gtk4::Widget>, depth: usize, label: &str) {
+            let widget = widget.upcast_ref::<gtk4::Widget>();
+            let (min, _, _, _) = widget.measure(Orientation::Horizontal, -1);
+            eprintln!(
+                "[widths2] {}{} min={} classes={:?}",
+                "  ".repeat(depth),
+                label,
+                min,
+                widget.css_classes()
+            );
+            if depth < 6 {
+                let mut child = widget.first_child();
+                while let Some(c) = child {
+                    probe(&c, depth + 1, "");
+                    child = c.next_sibling();
+                }
+            }
+        }
+        let page_stack = page_stack.clone();
+        let background_section = background_section.clone();
+        let style_page = style_page.clone();
+        let layout_page = layout_page.clone();
+        root.connect_map(move |_| {
+            let page_stack = page_stack.clone();
+            let background_section = background_section.clone();
+            let style_page = style_page.clone();
+            let layout_page = layout_page.clone();
+            glib::idle_add_local_once(move || {
+                probe(&page_stack, 0, "page_stack");
+                probe(&background_section, 0, "background_section");
+                probe(&style_page, 0, "style_page");
+                probe(&layout_page, 0, "layout_page");
+            });
+        });
+    }
     root
 }
 
@@ -2050,6 +2495,7 @@ fn export_quality_section(
     compare_icon.add_css_class("editor-upscale-compare-icon");
     let compare_label = Label::new(Some(&t("Compare before / after")));
     compare_label.add_css_class("editor-upscale-compare-label");
+    compare_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     compare_label.set_xalign(0.0);
     compare_label.set_hexpand(true);
     let compare_chevron = Image::from_icon_name(icon_names::CHEVRON_RIGHT_REGULAR);
@@ -2196,7 +2642,29 @@ fn motion_source_tab(label: &str) -> ToggleButton {
     button.add_css_class("recording-editor-bg-tab");
     button.set_has_frame(false);
     button.set_hexpand(true);
+    // Ellipsize so the tray fits the panel's 210px content width instead
+    // of forcing the Appearance page (and sidebar) 6px wider.
+    if let Some(label) = button.child().and_downcast::<Label>() {
+        label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    }
     button
+}
+
+fn appearance_page(spacing: i32) -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, spacing);
+    page.set_hexpand(false);
+    page.set_halign(Align::Fill);
+    page
+}
+
+/// A group with a heading inside an Appearance tab page.
+fn appearance_section(title: &str) -> GtkBox {
+    let section = motion_appearance_body();
+    let heading = Label::new(Some(&t(title)));
+    heading.add_css_class("editor-background-section-title");
+    heading.set_xalign(0.0);
+    section.append(&heading);
+    section
 }
 
 /// Body of a disclosure row. The row draws the section title, so the body is
@@ -2311,10 +2779,12 @@ thread_local! {
 /// Bundled wallpaper thumbs are 256px wide; previews in the strip are 56px.
 const WALLPAPER_THUMB_MAX_EDGE: u32 = 256;
 
-/// Fixed height for the bounded wallpaper grid. Tall enough for a few rows of
-/// 56px thumbs (plus spacing), short enough that the tools below stay reachable
-/// without scrolling the whole sidebar.
-const WALLPAPER_PAGE_HEIGHT: i32 = 260;
+/// Thumbs are short and wide (the cell width at the 210px content width),
+/// and the grid viewport shows exactly this many rows: the tools below stay
+/// reachable without scrolling the whole sidebar.
+const WALLPAPER_THUMB_HEIGHT: i32 = 36;
+const WALLPAPER_VISIBLE_ROWS: i32 = 4;
+const WALLPAPER_PAGE_HEIGHT: i32 = WALLPAPER_VISIBLE_ROWS * (WALLPAPER_THUMB_HEIGHT + 4);
 
 pub(in crate::capture::editor::window) fn cached_wallpaper_preview_surface(
     path: &str,
@@ -2351,8 +2821,8 @@ fn motion_wallpaper_catalog_section(
     let grid = Grid::new();
     grid.add_css_class("editor-motion-wallpaper-grid");
     grid.add_css_class("recording-editor-bg-wallpaper-grid");
-    grid.set_column_spacing(8);
-    grid.set_row_spacing(8);
+    grid.set_column_spacing(6);
+    grid.set_row_spacing(4);
     grid.set_column_homogeneous(true);
     grid.set_hexpand(false);
     grid.set_halign(Align::Fill);
@@ -2420,15 +2890,14 @@ fn motion_wallpaper_thumbnail(
 ) -> Button {
     let button = Button::new();
     button.set_has_frame(false);
-    button.set_size_request(56, 56);
+    button.set_size_request(-1, WALLPAPER_THUMB_HEIGHT);
     button.add_css_class("editor-background-gradient-button");
     button.add_css_class("editor-background-preview-size-regular");
     button.add_css_class("editor-motion-wallpaper-thumbnail");
-    // Pinned to 56px and centred in its grid cell, exactly as the video
-    // editor's tiles are: without this a homogeneous column stretches the tile
-    // to fill the sidebar and the thumbnails stop matching.
-    button.set_hexpand(false);
-    button.set_halign(Align::Center);
+    // Short and wide, filling the homogeneous column: the cell width is
+    // already fixed by the 210px content width and four columns.
+    button.set_hexpand(true);
+    button.set_halign(Align::Fill);
     button.set_valign(Align::Start);
     button.set_tooltip_text(path.file_stem().and_then(|name| name.to_str()));
     let path = path.to_path_buf();
@@ -2516,7 +2985,8 @@ fn paint_wallpaper_thumb(
     let _ = context.save();
     let width = f64::from(width);
     let height = f64::from(height);
-    let radius = 11.0_f64.min(width / 2.0).min(height / 2.0).max(0.0);
+    // The picture's corner sits 4px inside the tile's 6px border radius.
+    let radius = 4.0_f64.min(width / 2.0).min(height / 2.0).max(0.0);
     context.new_sub_path();
     for (x, y, start) in [
         (width - radius, radius, -std::f64::consts::FRAC_PI_2),
@@ -2540,8 +3010,10 @@ fn paint_wallpaper_thumb(
 
 fn motion_wallpaper_thumbnail_area(surface: Option<gtk4::cairo::ImageSurface>) -> DrawingArea {
     let thumbnail = DrawingArea::new();
-    thumbnail.set_content_width(56);
-    thumbnail.set_content_height(56);
+    // The tile's 2px border sits outside the picture, so the picture is
+    // 4px shorter than the tile row the grid budgets for.
+    thumbnail.set_content_height(WALLPAPER_THUMB_HEIGHT - 4);
+    thumbnail.set_hexpand(true);
     thumbnail.set_draw_func(move |_, context, width, height| {
         let Some(surface) = surface.as_ref() else {
             return;
@@ -2565,6 +3037,22 @@ pub(in crate::capture::editor::window) fn load_motion_wallpaper_asynchronously(
     session: MotionSession,
     preview: DrawingArea,
 ) {
+    let revision = session.runtime.borrow().background_revision;
+    // Show the cached tile immediately and coalesce rapid wallpaper picks.
+    glib::timeout_add_local_once(Duration::from_millis(55), move || {
+        if session.runtime.borrow().background_revision != revision {
+            return;
+        }
+        decode_selected_wallpaper(path, session, preview, revision);
+    });
+}
+
+fn decode_selected_wallpaper(
+    path: PathBuf,
+    session: MotionSession,
+    preview: DrawingArea,
+    revision: u64,
+) {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn({
         let path = path.clone();
@@ -2583,8 +3071,9 @@ pub(in crate::capture::editor::window) fn load_motion_wallpaper_asynchronously(
         match receiver.try_recv() {
             Ok((loaded_path, Some(image))) => {
                 let mut runtime = session.runtime.borrow_mut();
-                let still_selected = runtime.motion.appearance.background_fill_type
-                    == MotionBackgroundFillType::Wallpaper
+                let still_selected = runtime.background_revision == revision
+                    && runtime.motion.appearance.background_fill_type
+                        == MotionBackgroundFillType::Wallpaper
                     && runtime.motion.appearance.wallpaper_image_name.as_deref()
                         == Some(loaded_path.to_string_lossy().as_ref());
                 if still_selected {
@@ -2929,13 +3418,17 @@ mod tests {
     fn background_sliders_are_parented_into_the_background_section() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        for control in ["padding", "blur", "radius", "noise"] {
+        for control in ["padding", "blur", "noise"] {
             let needle = format!("background_section.append(&{control}.widget());");
             assert!(
                 production_source.contains(&needle),
                 "Background {control} slider must be appended to the Background section",
             );
         }
+        assert!(
+            production_source.contains("background_page.append(&radius.widget());"),
+            "The radius slider follows the border tiles on the Background page",
+        );
     }
 
     #[test]
@@ -2993,8 +3486,8 @@ mod tests {
         assert!(
             production_source.contains("fn render_frame_style_swatch(")
                 && production_source.contains("fn paint_frame_style_swatch(")
-                && production_source.contains("set_source_surface(&surface, 0.0, 0.0)")
-                && production_source.contains("Some((w, h, _)) if *w == width && *h == height"),
+                && production_source.contains("set_source_surface(surface, 0.0, 0.0)")
+                && production_source.contains("Some((size, _)) if *size == key"),
             "frame-style swatches must render once per size and blit during the reveal",
         );
         assert!(production_source.contains("capture.connect_pressed(move |_, _, _, _| notify());"));
@@ -3172,11 +3665,7 @@ mod tests {
     fn a_look_drives_the_cards_it_changed() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        for (title, reveal) in [
-            ("Transform", "Some(&transform_reveal)"),
-            ("Style", "Some(&style_reveal)"),
-            ("Shadow", "Some(&shadow_reveal)"),
-        ] {
+        for (title, reveal) in [("Shadow", "Some(&shadow_reveal)")] {
             let call = production_source
                 .find(&format!("\"{title}\","))
                 .unwrap_or_else(|| panic!("the {title} card is built"));
@@ -3198,7 +3687,9 @@ mod tests {
             production_source.contains("session.set_look_panel_listener(Rc::new(move |panels| {")
                 && production_source.contains("panels.transform")
                 && production_source.contains("panels.style")
-                && production_source.contains("panels.shadow"),
+                && production_source.contains("panels.shadow")
+                && production_source.contains("select_tab(AppearanceTab::Style)")
+                && production_source.contains("select_tab(AppearanceTab::Transform)"),
             "the still panel must map every announced card onto its revealer",
         );
         let chip = include_str!("../look_chip.rs");

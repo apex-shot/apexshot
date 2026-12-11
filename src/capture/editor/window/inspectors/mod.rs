@@ -11,8 +11,7 @@ mod stroke;
 mod text;
 
 use gtk4::{
-    prelude::*, Box as GtkBox, Button, Image, Label, Orientation, PolicyType, ScrolledWindow,
-    Spinner, Stack,
+    prelude::*, Box as GtkBox, Button, Image, Label, Orientation, PolicyType, ScrolledWindow, Stack,
 };
 
 use super::icon_names;
@@ -27,7 +26,7 @@ use stroke::{
 };
 use text::{build_text_inspector, TextInspectorInputs};
 
-const INSPECTOR_SIDEBAR_WIDTH: i32 = 320;
+const INSPECTOR_SIDEBAR_WIDTH: i32 = 242;
 
 pub(super) struct InspectorParts {
     pub inspector_tabs: GtkBox,
@@ -71,10 +70,19 @@ pub(super) struct InspectorContentInputs<'a> {
     pub motion_appearance_inspector: &'a GtkBox,
     pub motion_watermark_inspector: &'a GtkBox,
     pub motion_text_inspector: &'a GtkBox,
-    pub copy_btn: &'a Button,
-    pub upload_btn: &'a Button,
-    pub save_btn: &'a Button,
-    pub save_spinner: &'a Spinner,
+}
+
+/// The left sidebar's empty shell: the night Transform panel (and the font
+/// previews that replace it on the Text tab) mount their own rows and
+/// scroll area into it. Width comes from the shell CSS's min-width, matching
+/// the right inspector's 210px content column.
+pub(super) fn build_empty_left_inspector() -> GtkBox {
+    let shell = GtkBox::new(Orientation::Vertical, 0);
+    shell.add_css_class("editor-left-inspector");
+    shell.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
+    shell.set_hexpand(false);
+    shell.set_vexpand(true);
+    shell
 }
 
 pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> InspectorParts {
@@ -215,6 +223,55 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     inspector_stack.add_named(input.motion_text_inspector, Some("motion-text"));
     inspector_stack.set_visible_child_name("placeholder");
 
+    if std::env::var_os("APEXSHOT_DEBUG_WIDTHS").is_some() {
+        let (min, _, _, _) = inspector.measure(Orientation::Horizontal, -1);
+        eprintln!("[widths] inspector min={min}");
+        let (min, _, _, _) = inspector_tabs.measure(Orientation::Horizontal, -1);
+        eprintln!("[widths] inspector_tabs min={min}");
+        let (min, _, _, _) = inspector_stack.measure(Orientation::Horizontal, -1);
+        eprintln!("[widths] inspector_stack min={min}");
+        for name in [
+            "background",
+            "colors",
+            "placeholder",
+            "motion",
+            "motion-appearance",
+            "motion-watermark",
+            "motion-text",
+            "select",
+            "text",
+        ] {
+            if let Some(w) = inspector_stack.child_by_name(name) {
+                let (m, _, _, _) = w.measure(Orientation::Horizontal, -1);
+                eprintln!("[widths] page {name} min={m}");
+            }
+        }
+        // The build-time measures above run before CSS applies; re-measure
+        // once mapped, when the shell's real allocation is visible.
+        let mapped_stack = inspector_stack.clone();
+        inspector.connect_map(move |_| {
+            let mapped_stack = mapped_stack.clone();
+            gtk4::glib::idle_add_local_once(move || {
+                let (m, _, _, _) = mapped_stack.measure(Orientation::Horizontal, -1);
+                eprintln!("[widths] mapped inspector_stack min={m}");
+                for name in [
+                    "background",
+                    "colors",
+                    "placeholder",
+                    "motion",
+                    "motion-appearance",
+                    "motion-watermark",
+                    "motion-text",
+                ] {
+                    if let Some(w) = mapped_stack.child_by_name(name) {
+                        let (m, _, _, _) = w.measure(Orientation::Horizontal, -1);
+                        eprintln!("[widths] mapped page {name} min={m}");
+                    }
+                }
+            });
+        });
+    }
+
     let scroll = ScrolledWindow::new();
     scroll.add_css_class("editor-inspector-scroll");
     scroll.add_css_class("recording-editor-zoom-scroll");
@@ -226,17 +283,6 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     scroll.set_overlay_scrolling(true);
     scroll.set_child(Some(&inspector_stack));
     inspector.append(&scroll);
-
-    let sidebar_actions = GtkBox::new(Orientation::Horizontal, 8);
-    sidebar_actions.add_css_class("editor-sidebar-actions");
-    let sidebar_action_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    sidebar_action_spacer.set_hexpand(true);
-    sidebar_actions.append(input.copy_btn);
-    sidebar_actions.append(input.upload_btn);
-    sidebar_actions.append(&sidebar_action_spacer);
-    sidebar_actions.append(input.save_spinner);
-    sidebar_actions.append(input.save_btn);
-    inspector.append(&sidebar_actions);
 
     InspectorParts {
         inspector_tabs,
@@ -274,19 +320,14 @@ mod tests {
     }
 
     #[test]
-    fn inspector_body_scrolls_and_keeps_copy_cloud_done_pinned() {
+    fn inspector_body_scrolls_without_a_bottom_action_row() {
         let shell = include_str!("mod.rs");
-        let scroll_at = shell
-            .find("inspector.append(&scroll);")
-            .expect("inspector stack must live in a scroller");
-        let actions_at = shell
-            .find("inspector.append(&sidebar_actions);")
-            .expect("copy/cloud/done stay on the inspector, not in the scroller");
         assert!(
-            shell.contains("scroll.set_child(Some(&inspector_stack));")
+            shell.contains("inspector.append(&scroll);")
+                && shell.contains("scroll.set_child(Some(&inspector_stack));")
                 && shell.contains("set_propagate_natural_height(false)")
-                && scroll_at < actions_at,
-            "inspector content should scroll; copy, cloud, and Export stay pinned below"
+                && !shell.contains("sidebar_actions"),
+            "inspector content should scroll; Export lives in the top utility row"
         );
     }
 }

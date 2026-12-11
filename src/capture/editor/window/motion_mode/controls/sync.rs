@@ -3,9 +3,8 @@ use std::rc::Rc;
 
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionState, MotionTextAnimation, MotionTimingKind, MAX_MOTION_DURATION_SECONDS,
-    MAX_MOTION_TEXT_TRANSITION_SECONDS, MIN_MOTION_TEXT_TRANSITION_SECONDS,
-    MIN_MOTION_TRANSITION_SECONDS,
+    MotionState, MotionTimingKind, MAX_MOTION_DURATION_SECONDS, MAX_MOTION_TEXT_TRANSITION_SECONDS,
+    MIN_MOTION_TEXT_TRANSITION_SECONDS, MIN_MOTION_TRANSITION_SECONDS,
 };
 
 use super::super::widgets::format_duration_label;
@@ -16,6 +15,7 @@ pub(super) fn make_redraw(
     parts: &MotionModeParts,
     session: &MotionSession,
     chrome: Rc<MotionModeChrome>,
+    camera: super::camera::Camera,
 ) -> Redraw {
     let preview = parts.shell.preview.clone();
     let ruler = parts.timeline.ruler.clone();
@@ -36,9 +36,11 @@ pub(super) fn make_redraw(
     let blur_shutter_slider = parts.shared.blur_shutter_slider.clone();
     let blur_shutter_value = parts.shared.blur_shutter_value.clone();
     let clip_box = parts.transform.clip_box.clone();
+    let text_title = parts.text.text_title.clone();
     let text_empty_box = parts.text.text_empty_box.clone();
     let text_editor_box = parts.text.text_editor_box.clone();
-    let text_view = parts.text.text_view.clone();
+    let text_views = parts.text.text_views.clone();
+    let text_new_btn = parts.text.text_new_btn.clone();
     let text_pos_pad = parts.text.text_pos_pad.clone();
     let text_pos_readout = parts.text.text_pos_readout.clone();
     let text_attach_buttons = parts.text.text_attach_buttons.clone();
@@ -49,6 +51,12 @@ pub(super) fn make_redraw(
     let text_opacity_slider = parts.text.text_opacity_slider.clone();
     let text_alignment_buttons = parts.text.text_alignment_buttons.clone();
     let text_width_slider = parts.text.text_width_slider.clone();
+    let gallery = parts.text.gallery.clone();
+    let text_phase = parts.text.text_phase.clone();
+    let text_mirror_switch = parts.text.text_mirror_switch.clone();
+    let text_gap_slider = parts.text.text_gap_slider.clone();
+    let text_anchor_buttons = parts.text.text_anchor_buttons.clone();
+    let text_direction_buttons = parts.text.text_direction_buttons.clone();
     let text_size_slider = parts.text.text_size_slider.clone();
     let text_size_value = parts.text.text_size_value.clone();
     let text_line_spacing_slider = parts.text.text_line_spacing_slider.clone();
@@ -83,19 +91,6 @@ pub(super) fn make_redraw(
     let ease_slider = parts.transform.ease_slider.clone();
     let ease_value = parts.transform.ease_value.clone();
     let timing_kind_buttons = parts.transform.timing_kind_buttons.clone();
-    let custom_timing_btn = parts.transform.custom_timing_btn.clone();
-    let custom_easing_rows = parts.transform.custom_easing_rows.clone();
-    let custom_spring_rows = parts.transform.custom_spring_rows.clone();
-    let spring_bounce_slider = parts.transform.spring_bounce_slider.clone();
-    let spring_bounce_value = parts.transform.spring_bounce_value.clone();
-    let easing_x1_slider = parts.transform.easing_x1_slider.clone();
-    let easing_x1_value = parts.transform.easing_x1_value.clone();
-    let easing_y1_slider = parts.transform.easing_y1_slider.clone();
-    let easing_y1_value = parts.transform.easing_y1_value.clone();
-    let easing_x2_slider = parts.transform.easing_x2_slider.clone();
-    let easing_x2_value = parts.transform.easing_x2_value.clone();
-    let easing_y2_slider = parts.transform.easing_y2_slider.clone();
-    let easing_y2_value = parts.transform.easing_y2_value.clone();
     let syncing = parts.shared.inspector_syncing.clone();
     let last_had_text = Rc::new(std::cell::Cell::new(false));
     let last_had_clip = Rc::new(std::cell::Cell::new(false));
@@ -128,6 +123,13 @@ pub(super) fn make_redraw(
         }
         let selected = runtime.motion.selected_segment().cloned();
         let selected_text = runtime.motion.selected_text_segment().cloned();
+        // With text anywhere in the timeline the Text page shows its editor
+        // (bound to the first clip when none is selected), never the
+        // Add Text empty state.
+        let has_any_text = !runtime.motion.text_segments.is_empty();
+        let display_text = selected_text
+            .clone()
+            .or_else(|| runtime.motion.text_segments.first().cloned());
         let anchor_surface = runtime
             .card_preview
             .clone()
@@ -138,6 +140,12 @@ pub(super) fn make_redraw(
         let perspective_intensity = runtime.motion.perspective_intensity;
         let duration = runtime.motion.duration;
         let transform_timing = runtime.motion.selected_transform_timing().clamped();
+        let segments: Vec<_> = runtime
+            .motion
+            .text_group_indices()
+            .map(|i| runtime.motion.text_segments[i].clone())
+            .collect();
+        gallery.refresh(&segments, 0);
         drop(runtime);
         syncing.set(true);
         duration_slider.set_value(duration);
@@ -158,26 +166,29 @@ pub(super) fn make_redraw(
         blur_value.set_label(&format!("{:.0}%", blur * 100.0));
         blur_shutter_slider.set_value(blur_settings.shutter_angle);
         blur_shutter_value.set_label(&format!("{:.0}°", blur_settings.shutter_angle));
-        easing_x1_slider.set_value(transform_timing.easing_x1);
-        easing_x1_value.set_label(&format!("{:.0}%", transform_timing.easing_x1 * 100.0));
-        easing_y1_slider.set_value(transform_timing.easing_y1);
-        easing_y1_value.set_label(&format!("{:.0}%", transform_timing.easing_y1 * 100.0));
-        easing_x2_slider.set_value(transform_timing.easing_x2);
-        easing_x2_value.set_label(&format!("{:.0}%", transform_timing.easing_x2 * 100.0));
-        easing_y2_slider.set_value(transform_timing.easing_y2);
-        easing_y2_value.set_label(&format!("{:.0}%", transform_timing.easing_y2 * 100.0));
-        for (kind, button) in &timing_kind_buttons {
-            button.set_active(*kind == transform_timing.kind);
+        for (preset, button) in &timing_kind_buttons {
+            let active = preset.kind == transform_timing.kind
+                && match preset.kind {
+                    MotionTimingKind::Ease => {
+                        [
+                            preset.easing_x1,
+                            preset.easing_y1,
+                            preset.easing_x2,
+                            preset.easing_y2,
+                        ] == [
+                            transform_timing.easing_x1,
+                            transform_timing.easing_y1,
+                            transform_timing.easing_x2,
+                            transform_timing.easing_y2,
+                        ]
+                    }
+                    MotionTimingKind::Spring => {
+                        preset.spring_bounce == transform_timing.spring_bounce
+                    }
+                };
+            button.set_active(active);
         }
-        // Custom discloses the sliders for whichever family is active.
-        custom_easing_rows.set_visible(
-            transform_timing.kind == MotionTimingKind::Ease && custom_timing_btn.is_active(),
-        );
-        custom_spring_rows.set_visible(
-            transform_timing.kind == MotionTimingKind::Spring && custom_timing_btn.is_active(),
-        );
-        spring_bounce_slider.set_value(transform_timing.spring_bounce);
-        spring_bounce_value.set_label(&format!("{:.0}%", transform_timing.spring_bounce * 100.0));
+        camera.sync(selected.as_ref(), perspective_intensity);
         let has_clip = selected.is_some();
         let has_text = selected_text.is_some();
         // Selecting a clip reveals its page, so clicking a title or a motion
@@ -198,16 +209,25 @@ pub(super) fn make_redraw(
         // Text is its own page now, so it shows its empty state instead of
         // hiding: the panel is reachable with nothing selected, and a text
         // clip selects it.
-        text_empty_box.set_visible(!has_text);
-        text_editor_box.set_visible(has_text);
+        text_title.set_visible(has_any_text);
+        text_empty_box.set_visible(!has_any_text);
+        text_editor_box.set_visible(has_any_text);
         clip_hint.set_visible(!has_clip && !has_text);
-        if let Some(segment) = selected_text {
-            let buffer = text_view.buffer();
-            if !text_view.has_focus()
-                && buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) != segment.text
-            {
-                buffer.set_text(&segment.text);
+        // Only show fields for the lines sharing this clip’s timing.
+        for (index, view) in text_views.iter().enumerate() {
+            let field_visible = index < segments.len();
+            if let Some(parent) = view.parent() {
+                parent.set_visible(field_visible);
             }
+            if let Some(segment) = segments.get(index) {
+                let buffer = view.buffer();
+                if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) != segment.text {
+                    buffer.set_text(&segment.text);
+                }
+            }
+        }
+        text_new_btn.set_visible(segments.len() < 3);
+        if let Some(segment) = display_text {
             let canvas = segment.annotation_coordinate_space.is_canvas();
             text_pos_pad.set_attachment(canvas);
             text_pos_pad.set_text_pos(segment.pos_x, segment.pos_y);
@@ -227,6 +247,13 @@ pub(super) fn make_redraw(
                 button.set_active(*alignment == segment.format.alignment);
             }
             text_width_slider.set_value(segment.format.wrap_width);
+            text_gap_slider.set_value(segment.format.outside_gap);
+            for (index, button) in text_anchor_buttons.iter().enumerate() {
+                button.set_active(index == usize::from(segment.format.outside_anchor));
+            }
+            for (index, button) in text_direction_buttons.iter().enumerate() {
+                button.set_active(index == usize::from(segment.format.outside_alignment));
+            }
             text_size_slider.set_value(segment.size);
             text_size_value.set_label(&format!("{:.0}%", segment.size * 100.0));
             text_line_spacing_slider.set_value(segment.format.line_spacing);
@@ -235,19 +262,13 @@ pub(super) fn make_redraw(
             text_outline_slider.set_value(segment.format.outline_width);
             text_shadow_btn.set_active(segment.format.shadow);
             for (animation, button) in &text_anim_buttons {
-                button.set_active(*animation == segment.animation);
+                let effect = segment.phase_effect(text_phase.get());
+                button.set_active(*animation == effect);
             }
-            let is_typewriter = segment.animation == MotionTextAnimation::Typewriter;
-            text_scope_box.set_visible(is_typewriter);
-            text_typewriter_box.set_visible(is_typewriter);
-            text_transition_slider.widget().set_visible(matches!(
-                segment.animation,
-                MotionTextAnimation::Fade
-                    | MotionTextAnimation::SlideFromLeft
-                    | MotionTextAnimation::SlideFromRight
-                    | MotionTextAnimation::SlideTop
-                    | MotionTextAnimation::SlideBottom
-            ));
+            text_mirror_switch.set_active(segment.format.mirror_enter_exit);
+            text_scope_box.set_visible(true);
+            text_typewriter_box.set_visible(false);
+            text_transition_slider.widget().set_visible(true);
             let text_duration = segment.duration();
             let text_transition_max_ms = text_duration.clamp(
                 MIN_MOTION_TEXT_TRANSITION_SECONDS,
@@ -268,19 +289,17 @@ pub(super) fn make_redraw(
                     MAX_MOTION_TEXT_TRANSITION_SECONDS,
                 )
                 .min(text_duration);
-            let effective_text_transition = segment
-                .transition_duration
-                .clamp(
-                    MIN_MOTION_TEXT_TRANSITION_SECONDS,
-                    MAX_MOTION_TEXT_TRANSITION_SECONDS,
-                )
-                .min(text_duration);
             text_typewriter_slider.set_value(effective_typewriter * 1000.0);
-            text_transition_slider.set_value(effective_text_transition * 1000.0);
+            let phase = text_phase.get();
+            let mirrored = phase == 2 && segment.format.mirror_enter_exit;
+            let movement = segment.format.movement[if mirrored { 0 } else { phase as usize }];
+            gallery.sync(phase, movement);
+            let duration = segment.phase_duration(phase);
+            text_transition_slider.set_value(duration * 1000.0);
             for (scope, button) in &text_scope_buttons {
                 button.set_active(*scope == segment.scope);
             }
-            preview.set_tooltip_text(Some(&t("Drag on the preview to place the title")));
+            preview.set_tooltip_text(None);
         } else {
             preview.set_tooltip_text(None);
         }

@@ -433,6 +433,32 @@
                 box-shadow: none;
             }
 
+            .recording-editor-custom-body.recording-editor-custom-fill {
+                padding-top: 8px;
+                background: #0f0f0f;
+                border-radius: 16px;
+                border: 1px solid alpha(white, 0.08);
+            }
+
+            .editor-theme-light .recording-editor-custom-body.recording-editor-custom-fill {
+                background: #ffffff;
+                border-color: alpha(#111827, 0.18);
+            }
+
+            .recording-editor-custom-fill > .recording-editor-bg-tabs {
+                margin: 0 8px 10px 8px;
+                padding: 3px;
+                border-radius: 9px;
+                background: alpha(white, 0.06);
+            }
+
+            .recording-editor-custom-fill button.recording-editor-bg-tab {
+                min-height: 28px;
+                padding: 0 8px;
+                border-radius: 6px;
+                font-size: 13px;
+            }
+
             .recording-editor-custom-header {
                 padding: 8px 8px 6px 8px;
             }
@@ -472,19 +498,53 @@
              * Cairo) sits clear of the card's edge instead of poking through
              * its corners. */
             .recording-editor-custom-field {
-                margin: 0 8px 8px 8px;
+                margin: 0 8px 10px 8px;
             }
 
             .recording-editor-custom-spectrum {
-                margin: 0 8px 8px 8px;
+                margin: 0 8px 10px 8px;
+            }
+
+            button.recording-editor-custom-eyedropper {
+                min-width: 36px;
+                min-height: 36px;
+                padding: 0;
+                border: none;
+                border-radius: 8px;
+                background: transparent;
+                box-shadow: none;
+                color: alpha(white, 0.78);
+            }
+
+            button.recording-editor-custom-eyedropper:hover {
+                background: alpha(white, 0.08);
+                color: white;
+            }
+
+            .editor-theme-light button.recording-editor-custom-eyedropper {
+                color: alpha(#111827, 0.72);
+            }
+
+            .editor-theme-light button.recording-editor-custom-eyedropper:hover {
+                background: alpha(#111827, 0.06);
+                color: #111827;
             }
 
             .recording-editor-custom-value-row {
-                margin: 0 8px 10px 8px;
+                margin: 0 8px 8px 8px;
                 padding: 0 10px;
                 min-height: 34px;
                 border-radius: 8px;
                 background: alpha(white, 0.06);
+            }
+
+            /* The fill card's last row: the hex pill beside the eyedropper. */
+            .recording-editor-custom-bottom-row {
+                margin: 0 8px 8px 8px;
+            }
+
+            .recording-editor-custom-bottom-row > .recording-editor-custom-value-row {
+                margin: 0;
             }
 
             /* The value row is already the pill, so the entry inside it must be
@@ -495,8 +555,8 @@
                 min-width: 0;
                 min-height: 30px;
                 padding: 0 2px;
-                font-size: 12px;
-                color: alpha(white, 0.78);
+                font-size: 13px;
+                color: alpha(white, 0.9);
                 background: transparent;
                 background-image: none;
                 border: none;

@@ -34,6 +34,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let panel = GtkBox::new(Orientation::Vertical, 12);
     panel.add_css_class("editor-inspector-placeholder-shell");
     panel.add_css_class("editor-motion-inspector");
+    panel.add_css_class("editor-motion-tool-page");
     panel.add_css_class("editor-motion-watermark-section");
     panel.set_hexpand(false);
     panel.set_vexpand(false);

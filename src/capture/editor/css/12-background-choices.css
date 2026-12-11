@@ -89,27 +89,300 @@
                 border-radius: 12px;
             }
 
+            /* Appearance wallpaper tiles are small landscape thumbnails that
+             * fill a four-column grid. The 2px border is always there, clear
+             * until the tile is picked, so selecting one never shifts the
+             * grid; the picture's 4px corner sits inside the 6px border. */
+            button.editor-motion-wallpaper-thumbnail.editor-background-preview-size-regular {
+                min-width: 0;
+                min-height: 0;
+                border: 2px solid transparent;
+                border-radius: 6px;
+                background-color: transparent;
+            }
+
             /* Frame style tiles are chromeless: the preview itself is the
-             * tile, with no surrounding box. Only the active ring remains. */
+             * tile, with no surrounding box. Only the selection ring, drawn
+             * just outside the tile, remains. */
             button.editor-frame-style-tile {
+                min-width: 0;
+                min-height: 0;
                 padding: 0;
                 background: transparent;
                 background-color: transparent;
-                border: 1px solid transparent;
+                border: none;
                 border-radius: 12px;
                 box-shadow: none;
+                outline: 2px solid transparent;
+                outline-offset: 0;
             }
 
             button.editor-frame-style-tile:hover {
-                border-color: alpha(white, 0.16);
-                box-shadow: none;
+                outline-color: alpha(white, 0.28);
             }
 
-            button.editor-frame-style-tile.active-background-option {
-                border: 1px solid transparent;
+            /* The selected tile's ring is painted with the tile so the two
+             * corners are concentric; CSS only has to stay out of its way. */
+            button.editor-frame-style-tile.active-background-option,
+            button.editor-frame-style-tile:checked {
                 background: transparent;
                 background-color: transparent;
-                box-shadow: inset 0 0 0 2px #ff670d;
+                box-shadow: none;
+                outline-color: transparent;
+            }
+
+            .editor-frame-style-label {
+                min-width: 0;
+                color: alpha(white, 0.55);
+                font-size: 11px;
+                font-weight: 500;
+            }
+
+            button.editor-frame-style-tile.active-background-option + .editor-frame-style-label,
+            button.editor-frame-style-tile:checked + .editor-frame-style-label {
+                color: white;
+                font-weight: 600;
+            }
+
+            /* The redesigned tab pages name each group in sentence case at
+             * body size, like a settings pane, rather than with the small
+             * uppercase caption the old disclosure rows used. */
+            .editor-appearance-pages .editor-background-section-title {
+                color: alpha(white, 0.9);
+                font-size: 14px;
+                font-weight: 600;
+                letter-spacing: 0;
+                text-transform: none;
+                margin-top: 0;
+                margin-bottom: 4px;
+            }
+
+            .editor-appearance-pages .editor-background-section-title.editor-appearance-subtitle {
+                color: alpha(white, 0.6);
+                font-size: 12px;
+                font-weight: 500;
+                margin-top: 6px;
+                margin-bottom: 0;
+            }
+
+            /* Hints on the tab pages sit flush with the controls above them,
+             * without the inspector hint's inset box, so a page keeps its
+             * height when a control explains why it is off. */
+            .editor-appearance-pages .editor-select-inspector-hint {
+                padding: 0 2px;
+                font-size: 11px;
+                line-height: 1.3;
+            }
+
+            /* The tab pages space their rows with the box spacing alone; the
+             * video editor's slider margin would double every gap here. */
+            .editor-appearance-pages .recording-editor-fill-slider {
+                margin: 0;
+            }
+
+            /* A notice on a tab page: a warm card with the warning mark and
+             * one line, over the button that fixes it. */
+            .editor-appearance-notice {
+                padding: 10px;
+                border-radius: 10px;
+                background-color: alpha(#ffb224, 0.08);
+            }
+
+            .editor-appearance-notice-text {
+                color: alpha(white, 0.9);
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            button.editor-appearance-notice-action {
+                min-height: 30px;
+                padding: 0 10px;
+                border: none;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                box-shadow: none;
+                color: #ffb224;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            button.editor-appearance-notice-action:hover {
+                background: alpha(white, 0.10);
+            }
+
+            .editor-root.editor-theme-light .editor-appearance-notice {
+                background-color: alpha(#b45309, 0.08);
+            }
+
+            .editor-root.editor-theme-light .editor-appearance-notice-text {
+                color: alpha(#1d2129, 0.9);
+            }
+
+            .editor-root.editor-theme-light button.editor-appearance-notice-action {
+                background: alpha(#111827, 0.06);
+                color: #b45309;
+            }
+
+            .editor-root.editor-theme-light button.editor-appearance-notice-action:hover {
+                background: alpha(#111827, 0.10);
+            }
+
+            separator.editor-appearance-divider {
+                min-height: 1px;
+                margin: 2px 0;
+                background-color: alpha(white, 0.07);
+            }
+
+            /* Transform page: a mode pill decides what a drag on the preview
+             * card does, so the pose controls are never six rows at once. */
+            .editor-transform-mode-row {
+                padding: 2px;
+                background-color: alpha(white, 0.05);
+            }
+
+            button.editor-transform-mode {
+                min-height: 0;
+                padding: 5px 0;
+                border: none;
+                background: transparent;
+                box-shadow: none;
+                color: alpha(white, 0.55);
+                font-size: 12px;
+            }
+
+            button.editor-transform-mode:hover {
+                color: alpha(white, 0.85);
+                background-color: alpha(white, 0.04);
+            }
+
+            button.editor-transform-mode:checked {
+                color: white;
+                background-color: alpha(white, 0.13);
+            }
+
+            button.editor-transform-reset-icon,
+            button.editor-transform-cloud-icon {
+                min-width: 30px;
+                min-height: 30px;
+                padding: 0;
+                border: none;
+                border-radius: 999px;
+                background: alpha(white, 0.05);
+                box-shadow: none;
+                color: alpha(white, 0.55);
+            }
+
+            button.editor-transform-reset-icon:hover,
+            button.editor-transform-cloud-icon:hover {
+                color: white;
+                background-color: alpha(white, 0.06);
+            }
+
+            button.editor-transform-reset-icon:disabled,
+            button.editor-transform-cloud-icon:disabled {
+                color: alpha(white, 0.22);
+            }
+
+            /* The top-row Share pill: room for a labelled button instead of
+             * an icon squeezed into the tool row. */
+            button.editor-transform-cloud-icon {
+                min-width: 64px;
+                padding: 0 14px;
+                border-radius: 10px;
+                background: alpha(white, 0.10);
+                color: white;
+                font-size: 13px;
+            }
+
+            button.editor-transform-cloud-icon:hover {
+                background: alpha(white, 0.16);
+                color: white;
+            }
+
+            button.editor-transform-copy-icon {
+                min-width: 30px;
+                min-height: 30px;
+                padding: 0;
+                border: none;
+                border-radius: 10px;
+                background: alpha(white, 0.10);
+                box-shadow: none;
+                color: white;
+            }
+
+            button.editor-transform-copy-icon:hover {
+                background: alpha(white, 0.16);
+                color: white;
+            }
+
+            button.editor-transform-copy-icon:disabled {
+                color: alpha(white, 0.22);
+            }
+
+            /* The success face runs while the button is held insensitive so
+             * a second action cannot race its restore timer; keep it bright
+             * instead of GTK's disabled dimming. */
+            button.editor-button-success:disabled,
+            button.editor-button-success:disabled label {
+                color: white;
+                opacity: 1;
+            }
+
+            /* Export in the former color chip's top-row slot: the slider
+             * track's 8px radius at the row's 28px control height, so the
+             * row does not grow. */
+            button.editor-export-pill {
+                min-width: 72px;
+                min-height: 28px;
+                padding: 0 12px;
+                border-radius: 8px;
+            }
+
+            button.editor-transform-layout {
+                padding: 0;
+                border: none;
+                border-radius: 12px;
+                background: transparent;
+                box-shadow: none;
+                outline: 2px solid transparent;
+                outline-offset: 0;
+            }
+
+            button.editor-transform-layout:hover {
+                outline-color: alpha(white, 0.28);
+            }
+
+            /* Border corner picker: one tray, three segments, the matching
+             * one lit like a selected pill. */
+            .editor-border-corner-row {
+                padding: 3px;
+                border-radius: 12px;
+                background-color: alpha(white, 0.05);
+            }
+
+            button.editor-border-corner-option {
+                min-height: 0;
+                padding: 7px 0 5px 0;
+                border: none;
+                border-radius: 9px;
+                background: transparent;
+                box-shadow: none;
+                color: alpha(white, 0.5);
+            }
+
+            button.editor-border-corner-option label {
+                font-size: 12px;
+            }
+
+            button.editor-border-corner-option:hover {
+                color: alpha(white, 0.8);
+                background-color: alpha(white, 0.04);
+            }
+
+            button.editor-border-corner-option:checked,
+            button.editor-border-corner-option.active-background-option {
+                color: white;
+                background-color: alpha(white, 0.13);
             }
 
             button.editor-background-gradient-button:hover {
@@ -128,7 +401,14 @@
             button.editor-motion-wallpaper-thumbnail.active-background-option:hover,
             button.editor-motion-wallpaper-thumbnail.active-background-option:active {
                 border: 2px solid #ff7c2f;
-                box-shadow: 0 0 0 1px #ff7c2f;
+                box-shadow: none;
+            }
+
+            /* The light theme recolours every gradient tile's border with a
+             * more specific rule; the picked wallpaper keeps the accent. */
+            .editor-root.editor-theme-light button.editor-motion-wallpaper-thumbnail.active-background-option,
+            .editor-root.editor-theme-light button.editor-motion-wallpaper-thumbnail.active-background-option:hover {
+                border-color: #ff7c2f;
             }
 
             .editor-canvas {
@@ -249,8 +529,9 @@
                 outline-offset: 0;
             }
 
+            /* Hover lights the shape itself (drawn in code), not the cell. */
             button.editor-frame-tile:hover {
-                background: alpha(white, 0.05);
+                background: transparent;
             }
 
             .editor-frame-tile-cell {
@@ -289,6 +570,16 @@
                 min-height: 1px;
             }
 
+            .editor-transform-mode-row,
+            .editor-motion-inspector .recording-editor-bg-tabs {
+                border-radius: 8px;
+            }
+
+            button.editor-transform-mode,
+            .editor-motion-inspector .recording-editor-bg-tab {
+                border-radius: 6px;
+            }
+
             /* Fill-source tabs reuse the video editor's Background tab tray
              * classes. This inspector is narrower than that sidebar, so the
              * tray keeps its own compact sizing here: a 26px pill in an 8px
@@ -296,14 +587,18 @@
             .editor-motion-inspector .recording-editor-bg-tabs {
                 margin: 0 0 12px 0;
                 padding: 3px;
-                border-radius: 8px;
                 background: rgba(255, 255, 255, 0.06);
+            }
+
+            /* Tighter easing buttons: the Timing row otherwise forces the
+             * Motion sidebar wider than Static's 242px. */
+            .editor-motion-inspector button.recording-editor-zoom-easing-btn {
+                padding: 0 4px;
             }
 
             .editor-motion-inspector .recording-editor-bg-tab {
                 min-height: 26px;
                 padding: 0 6px;
-                border-radius: 6px;
                 color: rgba(255, 255, 255, 0.52);
                 font-size: 11px;
                 font-weight: 500;
@@ -324,6 +619,22 @@
                 font-size: 11px;
             }
 
+            /* The Custom card's tray is part of the card, not the sidebar: it
+             * keeps the card's 8px inset and larger labels. */
+            .editor-motion-inspector .recording-editor-custom-fill .recording-editor-bg-tabs {
+                margin: 0 8px 10px 8px;
+                border-radius: 9px;
+            }
+
+            .editor-motion-inspector .recording-editor-custom-fill .recording-editor-bg-tab {
+                min-height: 28px;
+                font-size: 13px;
+            }
+
+            .editor-motion-inspector .recording-editor-custom-fill .recording-editor-bg-tab label {
+                font-size: 13px;
+            }
+
             .editor-root.editor-theme-light .editor-motion-inspector .recording-editor-bg-tabs {
                 background: rgba(17, 24, 39, 0.06);
             }
@@ -341,6 +652,251 @@
             .editor-root.editor-theme-light .editor-motion-inspector .recording-editor-bg-tab:checked:hover {
                 background: rgba(17, 24, 39, 0.08);
                 color: rgba(29, 33, 41, 0.92);
+            }
+
+            /* The Appearance tab tray keeps the fill tabs' pill look, but its
+             * buttons carry a drawn 18px icon instead of a label: they take
+             * the full tray height and drop the label padding. The icon
+             * inherits the button's colour, so the checked and hover rules
+             * above brighten it along with the pill. */
+            .editor-motion-inspector .editor-appearance-tabs {
+                margin: 0 0 8px 0;
+            }
+
+            .editor-motion-inspector .editor-appearance-tab {
+                min-height: 28px;
+                padding: 0;
+            }
+
+            /* Typography icon toggles: quiet squares with a glyph instead of
+             * labelled pills. The checked state stays neutral (no accent
+             * fill), so the glyph colour carries the state. */
+            .editor-motion-inspector .editor-text-icon-row {
+                margin-top: 8px;
+            }
+
+            .editor-motion-inspector button.editor-text-icon-btn {
+                min-height: 28px;
+                padding: 0 6px;
+                border: none;
+                border-radius: 6px;
+                background: alpha(white, 0.06);
+                color: alpha(white, 0.62);
+            }
+
+            .editor-motion-inspector button.editor-text-icon-btn:hover {
+                background: alpha(white, 0.10);
+                color: alpha(white, 0.92);
+            }
+
+            .editor-motion-inspector button.editor-text-icon-btn:checked,
+            .editor-motion-inspector button.editor-text-icon-btn:checked:hover {
+                background: alpha(white, 0.14);
+                color: #ffffff;
+            }
+
+            .editor-motion-inspector button.editor-text-icon-btn label {
+                color: inherit;
+            }
+
+            .editor-text-bold-glyph {
+                font-size: 14px;
+                font-weight: 700;
+            }
+
+            .editor-text-italic-glyph {
+                font-size: 14px;
+                font-style: italic;
+            }
+
+            /* Alignment sits in one quiet tray; only the active segment is
+             * lifted, the way the Background fill tabs behave. */
+            .editor-motion-inspector .editor-text-align-row {
+                margin-top: 8px;
+                padding: 3px;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+            }
+
+            .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn {
+                min-height: 26px;
+                background: transparent;
+            }
+
+            .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn:hover {
+                background: transparent;
+                color: alpha(white, 0.92);
+            }
+
+            .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn:checked,
+            .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn:checked:hover {
+                background: alpha(white, 0.10);
+                color: alpha(white, 0.96);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-icon-btn {
+                background: rgba(17, 24, 39, 0.06);
+                color: rgba(29, 33, 41, 0.55);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-icon-btn:hover {
+                background: rgba(17, 24, 39, 0.08);
+                color: rgba(29, 33, 41, 0.88);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-icon-btn:checked,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-icon-btn:checked:hover {
+                background: rgba(17, 24, 39, 0.10);
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-align-row {
+                background: rgba(17, 24, 39, 0.06);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn {
+                background: transparent;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn:hover {
+                background: transparent;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn:checked,
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-align-row button.editor-text-icon-btn:checked:hover {
+                background: rgba(17, 24, 39, 0.08);
+            }
+
+            /* Position anchor squares: tall buttons with the "Aa" glyph at
+             * the anchored edge; the checked square keeps the reference's
+             * bright outline instead of a fill. */
+            .editor-motion-inspector button.editor-position-anchor-btn {
+                min-height: 40px;
+                padding: 0;
+                border-radius: 8px;
+                border: 1px solid transparent;
+            }
+
+            .editor-motion-inspector button.editor-position-anchor-btn:checked,
+            .editor-motion-inspector button.editor-position-anchor-btn:checked:hover {
+                background: alpha(white, 0.08);
+                border-color: alpha(white, 0.55);
+                color: #ffffff;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-position-anchor-btn:checked,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-position-anchor-btn:checked:hover {
+                background: rgba(17, 24, 39, 0.08);
+                border-color: rgba(17, 24, 39, 0.45);
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-position-anchor-label {
+                font-size: 11px;
+                font-weight: 500;
+                color: alpha(white, 0.62);
+            }
+
+            .editor-root.editor-theme-light .editor-position-anchor-label {
+                color: rgba(29, 33, 41, 0.55);
+            }
+
+            /* The width row's Auto pill: a solid light chip beside the
+             * slider, matching the reference's white Auto button. */
+            .editor-motion-inspector button.editor-position-auto-btn {
+                min-height: 32px;
+                padding: 0 14px;
+                border: none;
+                border-radius: 8px;
+                background: #ffffff;
+                color: #111111;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            .editor-motion-inspector button.editor-position-auto-btn:hover {
+                background: alpha(white, 0.88);
+            }
+
+            /* The tab pages are flat: the tab already names the group, so the
+             * groups sit straight on the sidebar instead of on cards. Scoped
+             * to the pages because the Motion tool panels share the class. */
+            .editor-motion-inspector .editor-appearance-pages .editor-motion-settings-section,
+            .editor-root.editor-theme-light .editor-appearance-pages .editor-motion-settings-section {
+                padding: 0;
+                background: none;
+            }
+
+            .editor-root .editor-transform-panel-shell .editor-motion-settings-section,
+            .editor-root.editor-theme-light .editor-transform-panel-shell .editor-motion-settings-section {
+                padding: 0;
+                background: none;
+            }
+
+            /* The Motion tool pages (Move, Text, Watermark) are flat the
+             * same way: title and controls straight on the sidebar, no
+             * section cards behind them. */
+            .editor-root .editor-motion-tool-page .editor-motion-settings-section {
+                padding: 0;
+                background: none;
+            }
+
+            /* Text page empty state: centered glyph, subtitle, and an
+             * orange add button at the UI's 8px radius. */
+            .editor-text-empty-glyph {
+                color: #ff670d;
+                font-size: 28px;
+                font-weight: 700;
+            }
+
+            .editor-text-empty-subtitle {
+                color: alpha(white, 0.55);
+                font-size: 13px;
+            }
+
+            button.editor-text-add-button {
+                min-height: 32px;
+                padding: 0 16px;
+                border: none;
+                border-radius: 8px;
+                background: #ff670d;
+                box-shadow: none;
+                color: white;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            button.editor-text-add-button:hover {
+                background: #f25f0a;
+                color: white;
+            }
+
+            /* Font preview tiles in the left panel: typed lines rendered
+             * in each candidate family, first line large. */
+            button.editor-font-preview-tile {
+                min-height: 76px;
+                padding: 12px;
+                border: none;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                box-shadow: none;
+            }
+
+            button.editor-font-preview-tile:hover {
+                background: alpha(white, 0.10);
+            }
+
+            button.editor-font-preview-tile.editor-text-preset {
+                min-height: 58px;
+                padding: 8px;
+            }
+
+            .editor-font-preview-title {
+                color: white;
+            }
+
+            .editor-font-preview-body {
+                color: alpha(white, 0.55);
             }
 
             /* Tool groups below the fill tabs: a clickable header row over a
@@ -367,4 +923,67 @@
                 color: rgba(255, 255, 255, 0.5);
                 font-size: 14px;
                 font-weight: 600;
+            }
+
+            .editor-motion-inspector .editor-text-page-tabs button label {
+                font-size: 12px;
+                font-weight: 600;
+                color: inherit;
+            }
+
+            .editor-motion-inspector button.editor-text-scope-button {
+                border: none;
+                box-shadow: none;
+                background: alpha(currentColor, 0.06);
+            }
+            .editor-motion-inspector button.editor-text-scope-button:hover {
+                background: alpha(currentColor, 0.10);
+            }
+            .editor-motion-inspector button.editor-text-scope-button:checked,
+            button.editor-font-preview-tile:checked {
+                background: alpha(currentColor, 0.16);
+            }
+            .editor-motion-inspector .editor-text-animation-group {
+                margin-top: 6px;
+            }
+            .editor-motion-inspector .editor-text-mirror-row {
+                padding: 6px 9px;
+                border-radius: 10px;
+                background-color: alpha(currentColor, 0.05);
+                font-size: 12px;
+            }
+            .editor-motion-inspector .editor-text-mirror-row switch {
+                min-width: 32px;
+                min-height: 18px;
+                padding: 2px;
+            }
+            .editor-motion-inspector .editor-text-mirror-row switch slider {
+                min-width: 16px;
+                min-height: 16px;
+                margin: 0;
+            }
+
+            .editor-motion-inspector .editor-text-animation-heading {
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            .editor-motion-inspector .editor-text-animation-caption {
+                font-size: 11px;
+                font-weight: 600;
+            }
+
+            .editor-motion-inspector button.editor-text-scope-button {
+                padding: 6px 8px;
+                min-height: 42px;
+                border-radius: 9px;
+            }
+
+            .editor-motion-inspector .editor-text-scope-sample {
+                font-size: 11px;
+            }
+
+            .editor-motion-inspector .editor-text-scope-letters {
+                font-size: 15px;
+                letter-spacing: 1px;
             }

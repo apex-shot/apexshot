@@ -10,6 +10,7 @@ use crate::recording::editor::model::MotionState;
 use super::session::AutoPreviewLane;
 use super::{MotionModeChrome, MotionModeParts, MotionRuntime, MotionSession};
 
+mod camera;
 mod clip_menu;
 mod playback;
 mod sync;
@@ -31,7 +32,8 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     in_motion: Rc<Cell<bool>>,
     refresh_history_inspectors: Rc<dyn Fn(&MotionState)>,
 ) {
-    let redraw = sync::make_redraw(parts, session, chrome.clone());
+    let camera = camera::Camera::new(parts, session);
+    let redraw = sync::make_redraw(parts, session, chrome.clone(), camera.clone());
     // Playhead changes do not alter the inspector or track geometry. Updating
     // only the moving pieces avoids running every slider sync and a full
     // timeline repaint for each scrub event or animation frame.
@@ -151,26 +153,18 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
         let redraw_playhead = redraw_playhead.clone();
         Rc::new(move |text_start: f64, entrance_seconds: f64| {
             let mut runtime = session.borrow_mut();
-            let preview = runtime
-                .motion
-                .selected_text_segment()
-                .filter(|segment| (segment.start - text_start).abs() <= 1e-6)
-                .map(|segment| {
-                    let start = segment.start.clamp(0.0, runtime.motion.duration);
-                    let entrance = entrance_seconds.max(0.0);
-                    let pose_time = if entrance <= f64::EPSILON {
-                        (start + segment.duration().min(0.001)).min(segment.end)
-                    } else {
-                        (start + entrance).min(segment.end)
-                    }
-                    .min(runtime.motion.duration);
-                    let end = if entrance_seconds <= f64::EPSILON {
-                        start
-                    } else {
-                        motion_text_preview_range(&runtime.motion, text_start, entrance_seconds).1
-                    };
-                    (start, end, pose_time)
-                });
+            let preview = runtime.motion.selected_text_segment().map(|segment| {
+                let start = text_start.clamp(segment.start, segment.end);
+                let entrance = entrance_seconds.max(0.35);
+                let pose_time = if entrance <= f64::EPSILON {
+                    (start + segment.duration().min(0.001)).min(segment.end)
+                } else {
+                    (start + entrance).min(segment.end)
+                }
+                .min(runtime.motion.duration);
+                let end = motion_text_preview_range(&runtime.motion, text_start, entrance).1;
+                (start, end, pose_time)
+            });
             if let Some((start, end, pose_time)) = preview {
                 runtime.queue_auto_preview(
                     AutoPreviewLane::Text,
@@ -204,12 +198,19 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
 
     text::install(
         parts,
+        chrome,
         session,
         redraw.clone(),
         request_live_preview.clone(),
         request_text_transition_preview.clone(),
     );
 
+    camera.install(
+        session,
+        redraw.clone(),
+        request_live_preview.clone(),
+        request_transition_preview.clone(),
+    );
     transform::install(
         parts,
         session,

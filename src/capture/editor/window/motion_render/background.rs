@@ -11,11 +11,7 @@ fn paint_backdrop(
     prefers_dark: bool,
     canvas: Option<(f64, f64)>,
 ) {
-    let appearance = &motion.appearance;
-    // The editor canvas keeps its checkerboard; a chosen fill paints inside a
-    // bounded scene panel so the fill reads as a layer with visible
-    // boundaries. Exports have no canvas: fills cover the full frame.
-    let scene = if checkerboard {
+    if checkerboard {
         crate::capture::editor::render::draw_canvas_checkerboard_background(
             context,
             width,
@@ -23,6 +19,31 @@ fn paint_backdrop(
             None,
             !prefers_dark,
         );
+    }
+    paint_scene_background(
+        context,
+        width,
+        height,
+        motion,
+        background_surface,
+        checkerboard,
+        canvas,
+    );
+}
+
+// The interactive preview already has a full-size checkerboard beneath it.
+// Leave its margins transparent at every render density.
+pub(super) fn paint_scene_background(
+    context: &Context,
+    width: i32,
+    height: i32,
+    motion: &MotionState,
+    background_surface: Option<&ImageSurface>,
+    checkerboard: bool,
+    canvas: Option<(f64, f64)>,
+) {
+    let appearance = &motion.appearance;
+    let scene = if checkerboard {
         let (canvas_w, canvas_h) = canvas.unwrap_or((f64::from(width), f64::from(height)));
         Some(motion_preview_scene_rect(
             f64::from(width),
@@ -33,6 +54,19 @@ fn paint_backdrop(
     } else {
         None
     };
+    if let Some((x, y, w, h)) = scene {
+        let _ = context.save();
+        rounded_rectangle(context, x, y, w, h, 12.0);
+        context.clip();
+        // Keep the existing checks visible; a slight lift marks the output frame.
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.025);
+        context.paint().ok();
+        context.restore().ok();
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.20);
+        context.set_line_width(1.0);
+        rounded_rectangle(context, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 12.0);
+        context.stroke().ok();
+    }
     // The preview shows the plain checkerboard until a fill is chosen;
     // the black scene for an unset fill only applies to exports.
     if checkerboard
@@ -45,7 +79,7 @@ fn paint_backdrop(
     }
     let _ = context.save();
     if let Some((x, y, scene_w, scene_h)) = scene {
-        context.rectangle(x, y, scene_w, scene_h);
+        rounded_rectangle(context, x, y, scene_w, scene_h, 12.0);
         context.clip();
     }
     match appearance.background_fill_type {

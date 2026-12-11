@@ -29,6 +29,8 @@ use crate::recording::editor::model::{
 };
 use crate::settings::ui_support::align_popover_to_trigger;
 
+mod point_gradient;
+
 /// Corner radius shared by the color field, the hue bar, and the hex row, so
 /// the popover reads as one set of stacked surfaces.
 const FIELD_RADIUS: f64 = 8.0;
@@ -422,6 +424,33 @@ pub(crate) fn build_custom_fill_popover(
     fill: FillOps,
     on_change: Rc<dyn Fn()>,
 ) -> Popover {
+    build_fill_popover(sidebar, edit, title, fill, on_change, None, false)
+}
+
+/// The fill card with a screen eyedropper beside its hex pill.
+///
+/// `eyedrop` is the host's own picker activation. Only the image editor has
+/// one today, so the card keeps its titled swatch layout where there is none.
+pub(crate) fn build_custom_fill_popover_with_eyedropper(
+    sidebar: &GtkBox,
+    edit: &Button,
+    title: &str,
+    fill: FillOps,
+    on_change: Rc<dyn Fn()>,
+    eyedrop: Option<Rc<dyn Fn()>>,
+) -> Popover {
+    build_fill_popover(sidebar, edit, title, fill, on_change, eyedrop, true)
+}
+
+fn build_fill_popover(
+    sidebar: &GtkBox,
+    edit: &Button,
+    title: &str,
+    fill: FillOps,
+    on_change: Rc<dyn Fn()>,
+    eyedrop: Option<Rc<dyn Fn()>>,
+    compact: bool,
+) -> Popover {
     let popover = Popover::new();
     popover.add_css_class("recording-editor-custom-popover");
     popover.set_has_arrow(false);
@@ -461,27 +490,33 @@ pub(crate) fn build_custom_fill_popover(
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("recording-editor-custom-body");
 
-    // ── Header: title + close, like the reference. ──
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.add_css_class("recording-editor-custom-header");
-    let title_label = Label::new(Some(title));
-    title_label.add_css_class("recording-editor-custom-title");
-    title_label.set_xalign(0.0);
-    title_label.set_hexpand(true);
-    let close = Button::new();
-    close.add_css_class("recording-editor-custom-close");
-    close.set_has_frame(false);
-    close.set_tooltip_text(Some(&t("Close")));
-    let close_icon = Image::from_icon_name("window-close-symbolic");
-    close_icon.set_pixel_size(13);
-    close.set_child(Some(&close_icon));
-    {
-        let popover = popover.clone();
-        close.connect_clicked(move |_| popover.popdown());
+    // The eyedropper card has no title row: the reference's tabs open the
+    // card. The titled layout stays for hosts that pass no picker, whose card
+    // keeps its close button because nothing else dismisses it.
+    if compact {
+        root.add_css_class("recording-editor-custom-fill");
+    } else {
+        let header = GtkBox::new(Orientation::Horizontal, 8);
+        header.add_css_class("recording-editor-custom-header");
+        let title_label = Label::new(Some(title));
+        title_label.add_css_class("recording-editor-custom-title");
+        title_label.set_xalign(0.0);
+        title_label.set_hexpand(true);
+        let close = Button::new();
+        close.add_css_class("recording-editor-custom-close");
+        close.set_has_frame(false);
+        close.set_tooltip_text(Some(&t("Close")));
+        let close_icon = Image::from_icon_name("window-close-symbolic");
+        close_icon.set_pixel_size(13);
+        close.set_child(Some(&close_icon));
+        {
+            let popover = popover.clone();
+            close.connect_clicked(move |_| popover.popdown());
+        }
+        header.append(&title_label);
+        header.append(&close);
+        root.append(&header);
     }
-    header.append(&title_label);
-    header.append(&close);
-    root.append(&header);
 
     // ── Sub-tabs. ──
     let tabs = GtkBox::new(Orientation::Horizontal, 0);
@@ -506,8 +541,44 @@ pub(crate) fn build_custom_fill_popover(
     pages.set_hexpand(true);
     root.append(&pages);
 
-    let color_page = build_color_page(&fill, &notify);
-    let gradient_page = build_gradient_page(&fill, &notify, &root, sidebar);
+    // The pick happens on the canvas, and this card's dismissal controller
+    // claims every press on the toplevel while it is up, so the card has to
+    // come down before the host arms its crosshair.
+    let eyedrop = eyedrop.map(|activate| {
+        let popover = popover.downgrade();
+        Rc::new(move || {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+            activate();
+        }) as Rc<dyn Fn()>
+    });
+    let color_page = if compact {
+        let eyedrop = eyedrop.or_else(|| {
+            let set_color = fill.set_color.clone();
+            let notify = notify.clone();
+            Some(Rc::new(move || {
+                let set_color = set_color.clone();
+                let notify = notify.clone();
+                pick_screen_color(move |color| {
+                    set_color(color);
+                    notify();
+                });
+            }))
+        });
+        build_color_page(&fill, &notify, eyedrop)
+    } else {
+        build_color_page(&fill, &notify, None)
+    };
+    let (gradient_page, activate_points) = if compact {
+        let page = point_gradient::build_point_gradient_page(&fill, &notify);
+        (
+            GradientPage { widget: page.widget, repaint: page.repaint, dismiss: Rc::new(|| {}) },
+            Some(page.activate),
+        )
+    } else {
+        (build_gradient_page(&fill, &notify, &root, sidebar), None)
+    };
     pages.append(&color_page.widget);
     pages.append(&gradient_page.widget);
 
@@ -546,6 +617,9 @@ pub(crate) fn build_custom_fill_popover(
     gradient_tab.connect_toggled(move |b| {
         if b.is_active() {
             set_page(true);
+            if let Some(activate) = &activate_points {
+                activate();
+            }
         }
     });
 
@@ -736,6 +810,18 @@ pub(crate) fn build_color_picker(
     set: Rc<dyn Fn((u8, u8, u8))>,
     notify: Rc<dyn Fn()>,
 ) -> ColorPicker {
+    build_color_picker_with_last_row(get, set, notify, None)
+}
+
+/// What the picker's last row carries. The shared text-colour and gradient-stop
+/// pickers keep the swatch + hex + "rgb" bar; the fill card puts its hex pill
+/// beside a screen eyedropper instead.
+fn build_color_picker_with_last_row(
+    get: Rc<dyn Fn() -> (u8, u8, u8)>,
+    set: Rc<dyn Fn((u8, u8, u8))>,
+    notify: Rc<dyn Fn()>,
+    eyedrop: Option<Rc<dyn Fn()>>,
+) -> ColorPicker {
     let widget = GtkBox::new(Orientation::Vertical, 0);
     widget.set_hexpand(true);
 
@@ -746,7 +832,8 @@ pub(crate) fn build_color_picker(
     field.add_css_class("recording-editor-custom-field");
     // The reference's plane is the tallest thing in the popover, roughly
     // square against the popover's width.
-    field.set_content_height(190);
+    let compact = eyedrop.is_some();
+    field.set_content_height(if compact { 150 } else { 190 });
     field.set_hexpand(true);
     field.set_cursor(gtk4::gdk::Cursor::from_name("crosshair", None).as_ref());
     widget.append(&field);
@@ -759,15 +846,24 @@ pub(crate) fn build_color_picker(
     spectrum.set_content_height(SPECTRUM_CONTENT_HEIGHT);
     widget.append(&spectrum);
 
-    // Swatch + hex + "rgb", on one rounded bar.
+    // The last row. The fill card is a hex pill beside the eyedropper; the
+    // shared picker keeps its swatch + hex + "rgb" bar.
     let value_row = GtkBox::new(Orientation::Horizontal, 8);
     value_row.add_css_class("recording-editor-custom-value-row");
-    let swatch = DrawingArea::new();
-    swatch.add_css_class("recording-editor-custom-swatch");
-    swatch.set_content_width(22);
-    swatch.set_content_height(22);
-    swatch.set_valign(Align::Center);
-    swatch.set_can_target(false);
+    value_row.set_hexpand(true);
+    let swatch = match eyedrop {
+        Some(_) => None,
+        None => {
+            let swatch = DrawingArea::new();
+            swatch.add_css_class("recording-editor-custom-swatch");
+            swatch.set_content_width(22);
+            swatch.set_content_height(22);
+            swatch.set_valign(Align::Center);
+            swatch.set_can_target(false);
+            value_row.append(&swatch);
+            Some(swatch)
+        }
+    };
     let hex = Entry::new();
     hex.add_css_class("recording-editor-custom-hex");
     hex.set_valign(Align::Center);
@@ -778,13 +874,25 @@ pub(crate) fn build_color_picker(
     // "#RRGGBB"; the entry still expands to fill whatever the row has left.
     hex.set_width_chars(7);
     hex.set_max_width_chars(7);
-    let unit = Label::new(Some(&t("rgb")));
-    unit.add_css_class("recording-editor-custom-unit");
-    unit.set_valign(Align::Center);
-    value_row.append(&swatch);
+    if compact {
+        hex.set_has_frame(false);
+        gtk4::prelude::EditableExt::set_alignment(&hex, 0.5);
+    }
     value_row.append(&hex);
-    value_row.append(&unit);
-    widget.append(&value_row);
+    if let Some(eyedrop) = eyedrop {
+        let bottom_row = GtkBox::new(Orientation::Horizontal, 8);
+        bottom_row.add_css_class("recording-editor-custom-bottom-row");
+        bottom_row.set_hexpand(true);
+        bottom_row.append(&value_row);
+        bottom_row.append(&eyedropper_button(move || eyedrop()));
+        widget.append(&bottom_row);
+    } else {
+        let unit = Label::new(Some(&t("rgb")));
+        unit.add_css_class("recording-editor-custom-unit");
+        unit.set_valign(Align::Center);
+        value_row.append(&unit);
+        widget.append(&value_row);
+    }
 
     // A guard so pushing state into the entry does not look like a user edit
     // and re-commit the value we just set.
@@ -875,7 +983,7 @@ pub(crate) fn build_color_picker(
 
     // Dragging inside the plane sets saturation (across) and value (down);
     // dragging the bar sets the hue the plane is built from.
-    attach_plane_drag(&field, hsv.clone(), set_hsv.clone());
+    attach_plane_drag(&field, hsv.clone(), set_hsv.clone(), compact);
     attach_hue_drag(&spectrum, hsv.clone(), set_hsv.clone());
 
     let refresh: Rc<dyn Fn()> = {
@@ -899,22 +1007,33 @@ pub(crate) fn build_color_picker(
             let plane_hsv = (hue, saturation, value);
             field.set_draw_func({
                 move |_, cr, width, height| {
+                    if compact {
+                        let _ = cr.save();
+                        cr.translate(f64::from(width), 0.0);
+                        cr.scale(-1.0, 1.0);
+                    }
                     draw_plane(cr, width as f64, height as f64, plane_hsv);
+                    if compact {
+                        let _ = cr.restore();
+                    }
                 }
             });
             field.queue_draw();
             spectrum.set_draw_func({
                 move |_, cr, width, height| {
-                    draw_spectrum(cr, width as f64, height as f64, hue, color);
+                    let thumb_color = if compact { hsv_to_rgb(hue, 1.0, 1.0) } else { color };
+                    draw_spectrum(cr, width as f64, height as f64, hue, thumb_color);
                 }
             });
             spectrum.queue_draw();
-            swatch.set_draw_func({
-                move |_, cr, width, height| {
-                    fill_rounded(cr, 0.0, 0.0, width as f64, height as f64, 5.0, color);
-                }
-            });
-            swatch.queue_draw();
+            if let Some(swatch) = &swatch {
+                swatch.set_draw_func({
+                    move |_, cr, width, height| {
+                        fill_rounded(cr, 0.0, 0.0, width as f64, height as f64, 5.0, color);
+                    }
+                });
+                swatch.queue_draw();
+            }
             syncing.set(true);
             hex.set_text(&hex_string(color));
             syncing.set(false);
@@ -927,12 +1046,77 @@ pub(crate) fn build_color_picker(
     }
 }
 
+fn eyedropper_button(on_click: impl Fn() + 'static) -> Button {
+    let button = Button::new();
+    button.add_css_class("recording-editor-custom-eyedropper");
+    button.set_has_frame(false);
+    button.set_focusable(false);
+    button.set_valign(Align::Center);
+    button.set_tooltip_text(Some(&t("Pick from screen")));
+    button.update_property(&[gtk4::accessible::Property::Label(&t("Pick from screen"))]);
+    let icon = Image::from_icon_name("data-icons-pipette-symbolic");
+    icon.set_pixel_size(16);
+    button.set_child(Some(&icon));
+    button.connect_clicked(move |_| on_click());
+    button
+}
+
+fn draw_handle_ring(cr: &gtk4::cairo::Context, x: f64, y: f64, radius: f64) {
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+}
+
+fn pick_screen_color(on_pick: impl Fn((u8, u8, u8)) + 'static) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let picked = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .and_then(|runtime| {
+                runtime.block_on(async {
+                    let color = ashpd::desktop::Color::pick()
+                        .send()
+                        .await
+                        .ok()?
+                        .response()
+                        .ok()?;
+                    let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    Some((
+                        channel(color.red()),
+                        channel(color.green()),
+                        channel(color.blue()),
+                    ))
+                })
+            });
+        let _ = sender.send(picked);
+    });
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || match receiver
+        .try_recv()
+    {
+        Ok(Some(color)) => {
+            on_pick(color);
+            gtk4::glib::ControlFlow::Break
+        }
+        Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            gtk4::glib::ControlFlow::Break
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+    });
+}
+
 /// The Color tab: the shared picker bound to the flat background fill.
-fn build_color_page(fill: &FillOps, notify: &Rc<dyn Fn()>) -> ColorPage {
-    let picker = build_color_picker(
+fn build_color_page(
+    fill: &FillOps,
+    notify: &Rc<dyn Fn()>,
+    eyedrop: Option<Rc<dyn Fn()>>,
+) -> ColorPage {
+    let picker = build_color_picker_with_last_row(
         fill.get_color.clone(),
         fill.set_color.clone(),
         notify.clone(),
+        eyedrop,
     );
     ColorPage {
         widget: picker.widget,
@@ -1005,8 +1189,10 @@ fn draw_plane(cr: &gtk4::cairo::Context, w: f64, h: f64, hsv: (f64, f64, f64)) {
     let _ = cr.restore();
 
     // The handle, ringed so it reads against any part of the plane.
+    let r = HANDLE_RADIUS + 2.0;
     let (cx, cy) = plane_handle(saturation, value, w, h);
-    let r = 7.0;
+    let cx = cx.clamp(r, (w - r).max(r));
+    let cy = cy.clamp(r, (h - r).max(r));
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
     let _ = cr.fill();
@@ -1167,6 +1353,7 @@ fn attach_plane_drag(
     field: &DrawingArea,
     hsv: Rc<Cell<(f64, f64, f64)>>,
     set_hsv: Rc<dyn Fn(f64, f64, f64)>,
+    mirrored: bool,
 ) {
     let drag = GestureDrag::new();
     drag.set_button(1);
@@ -1174,7 +1361,7 @@ fn attach_plane_drag(
         let hsv = hsv.clone();
         let set_hsv = set_hsv.clone();
         move |gesture, x, y| {
-            apply_plane(gesture, x, y, &hsv, &set_hsv);
+            apply_plane(gesture, x, y, &hsv, &set_hsv, mirrored);
         }
     });
     drag.connect_drag_update({
@@ -1185,7 +1372,7 @@ fn attach_plane_drag(
                 return;
             };
             let (x, y) = resolve_drag_position(start, (offset_x, offset_y));
-            apply_plane(gesture, x, y, &hsv, &set_hsv);
+            apply_plane(gesture, x, y, &hsv, &set_hsv, mirrored);
         }
     });
     field.add_controller(drag);
@@ -1197,11 +1384,13 @@ fn apply_plane(
     y: f64,
     hsv: &Rc<Cell<(f64, f64, f64)>>,
     set_hsv: &Rc<dyn Fn(f64, f64, f64)>,
+    mirrored: bool,
 ) {
     let Some(widget) = gesture.widget() else {
         return;
     };
     let (width, height) = drawn_size(&widget);
+    let x = if mirrored { width - x } else { x };
     let (saturation, value) = plane_sv_at(x, y, width, height);
     // The hue rides along from the picker's own triple rather than from the
     // committed RGB: black has no hue to recover, so deriving it here reset the
@@ -1390,6 +1579,7 @@ fn kind_label(kind: GradientKind) -> String {
         GradientKind::Radial => t("Radial"),
         GradientKind::Angular => t("Angular"),
         GradientKind::Diamond => t("Diamond"),
+        GradientKind::Points => t("Gradient"),
     }
 }
 

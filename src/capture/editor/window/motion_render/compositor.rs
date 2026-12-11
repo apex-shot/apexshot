@@ -4,7 +4,7 @@
 /// selected a coarse mesh (and changed it again once the scale passed 1.75x),
 /// so the perspective approximation visibly rippled even though the only
 /// property being edited was timing.
-const CARD_MESH_DIVISIONS: usize = 8;
+pub(super) const CARD_MESH_DIVISIONS: usize = 8;
 
 /// Subframe mesh density for temporal accumulation. Subframes are averaged,
 /// so their individual mesh error is divided by the sample count; the coarser
@@ -15,22 +15,29 @@ const MOTION_BLUR_MESH_DIVISIONS: usize = 4;
 /// The preview never draws the card larger than its scene panel, so sampling a
 /// multi-megapixel source down to that panel dominated scrub frame time.
 /// Export keeps the full-resolution card.
-pub const PREVIEW_CARD_MAX_EDGE: i32 = 1600;
+pub const PREVIEW_CARD_MAX_EDGE: i32 = 4096;
 
 /// Build the downscaled card texture used by the editor preview. Returns the
 /// surface and the pixel scale applied to it; callers pass the scale through
 /// to the renderer so card-space values (corner radius, title size) stay
 /// visually identical to the full-resolution export.
 pub fn scaled_card_preview(card: &ImageSurface) -> Option<(ImageSurface, f64)> {
+    scaled_card_texture(card, PREVIEW_CARD_MAX_EDGE)
+}
+
+pub(super) fn scaled_card_texture(
+    card: &ImageSurface,
+    max_edge: i32,
+) -> Option<(ImageSurface, f64)> {
     let (width, height) = (card.width(), card.height());
     if width < 1 || height < 1 {
         return None;
     }
     let long_edge = f64::from(width.max(height));
-    if long_edge <= f64::from(PREVIEW_CARD_MAX_EDGE) {
+    if long_edge <= f64::from(max_edge) {
         return None;
     }
-    let factor = f64::from(PREVIEW_CARD_MAX_EDGE) / long_edge;
+    let factor = f64::from(max_edge) / long_edge;
     if f64::from(width.min(height)) * factor < 16.0 {
         return None;
     }
@@ -157,6 +164,7 @@ pub(super) fn draw_motion_foreground(
         checkerboard,
         live_preview,
         card_scale,
+        None,
     );
 }
 
@@ -184,6 +192,7 @@ pub(super) fn draw_motion_output_foreground(
         false,
         false,
         card_scale,
+        None,
     );
 }
 
@@ -225,7 +234,7 @@ pub(super) fn draw_motion_output_frame(
     );
 }
 
-fn paint_motion_foreground(
+pub(super) fn paint_motion_foreground(
     context: &Context,
     width: i32,
     height: i32,
@@ -237,18 +246,30 @@ fn paint_motion_foreground(
     checkerboard: bool,
     live_preview: bool,
     card_scale: f64,
+    fixed_pose: Option<MotionTransform>,
 ) {
     let (source_w, source_h) = motion_source_size(surface, card_scale);
     let composition = motion_canvas(source_w, source_h, &motion.appearance, &motion.frame);
     let _ = context.save();
-    context.rectangle(
-        stage.center_x - stage.bounds_w * 0.5,
-        stage.center_y - stage.bounds_h * 0.5,
-        stage.bounds_w,
-        stage.bounds_h,
-    );
+    if checkerboard {
+        rounded_rectangle(
+            context,
+            stage.center_x - stage.bounds_w * 0.5,
+            stage.center_y - stage.bounds_h * 0.5,
+            stage.bounds_w,
+            stage.bounds_h,
+            12.0,
+        );
+    } else {
+        context.rectangle(
+            stage.center_x - stage.bounds_w * 0.5,
+            stage.center_y - stage.bounds_h * 0.5,
+            stage.bounds_w,
+            stage.bounds_h,
+        );
+    }
     context.clip();
-    let current_transform = motion.sample(time);
+    let current_transform = fixed_pose.unwrap_or_else(|| motion.sample(time));
     let current_anchor = motion.zoom_anchor_at(time);
     // The editor preview draws a downscaled card texture into a panel-sized
     // canvas. Cairo's Good filter convolves the source on every downscale,
@@ -260,6 +281,13 @@ fn paint_motion_foreground(
     // permanently soft still. Export (checkerboard = false) always uses Good.
     let card_filter = if checkerboard && live_preview {
         Filter::Bilinear
+    } else if checkerboard
+        && current_transform.rotation_x.abs()
+            + current_transform.rotation_y.abs()
+            + current_transform.rotation_z.abs()
+            < 0.05
+    {
+        Filter::Best
     } else {
         Filter::Good
     };
@@ -276,7 +304,9 @@ fn paint_motion_foreground(
         motion.appearance.border_radius * surface_long / 400.0,
     );
     let card_surface = rounded.as_ref().unwrap_or(surface);
-    let card_layout = CardLayout::new(composition, stage, current_transform, current_anchor);
+    let text_group = outside_text_layout_at(context, stage, motion, time, composition);
+    let card_stage = text_group.as_ref().map_or(stage, |group| group.card_stage);
+    let card_layout = CardLayout::new(composition, card_stage, current_transform, current_anchor);
     // True motion blur is the average of every instant of the exposure.
     // Cairo has no CIMotionBlur/CIZoomBlur, so ApexShot reaches the same
     // result with temporal accumulation: the card is rendered at a dense set
@@ -285,7 +315,7 @@ fn paint_motion_foreground(
     let frame_rate = f64::from(MOTION_EXPORT_FPS);
     let blur_settings = motion.motion_blur_settings.clamped();
     let exposure = blur_settings.exposure_seconds(frame_rate);
-    let sample_offsets = if exposure > f64::EPSILON {
+    let sample_offsets = if fixed_pose.is_none() && exposure > f64::EPSILON {
         let exposure_start = (time - exposure).max(0.0);
         let travel = card_corner_travel(
             card_layout,
@@ -329,7 +359,9 @@ fn paint_motion_foreground(
             card_filter,
         );
     }
-    paint_motion_text(context, card_layout, motion, time);
+    if let Some(group) = &text_group {
+        paint_outside_motion_text(context, card_layout, stage, motion, time, group);
+    }
     // ApexShot keeps the user-selected mark above card content and Motion
     // titles. Its card-space projection makes the layer track zoom and
     // perspective identically in preview and export.

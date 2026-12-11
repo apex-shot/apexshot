@@ -29,6 +29,10 @@ pub(super) struct MotionHost {
     /// window-open state.
     appearance_slot: Rc<RefCell<GtkBox>>,
     watermark_slot: Rc<RefCell<GtkBox>>,
+    /// Sidebar screen-picker activation, wired by the window once the canvas
+    /// eyedropper exists. The fill card asks for it when Motion hands the
+    /// inspector back to Static.
+    pub(super) sidebar_eyedropper: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 pub(super) struct MotionHostInstallInputs<'a> {
@@ -73,6 +77,7 @@ impl MotionHost {
             in_motion: Rc::new(Cell::new(false)),
             appearance_slot,
             watermark_slot,
+            sidebar_eyedropper: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -160,8 +165,30 @@ impl MotionHost {
         ];
         for (active_btn, page) in &tool_tabs {
             let chrome = motion_chrome.clone();
+            let session = self.session.clone();
+            let text_title = self.parts.text.text_title.clone();
+            let text_empty_box = self.parts.text.text_empty_box.clone();
+            let text_editor_box = self.parts.text.text_editor_box.clone();
             let page = *page;
             active_btn.connect_clicked(move |_| {
+                // Opening Text with clips in the timeline binds the first
+                // one when nothing is selected, so its editor is live. The
+                // visibility swap happens here because the notch click does
+                // not itself run the inspector sync.
+                if page == motion_mode::TEXT_PAGE {
+                    let has_any_text = {
+                        let mut runtime = session.runtime.borrow_mut();
+                        if runtime.motion.selected_text.is_none()
+                            && !runtime.motion.text_segments.is_empty()
+                        {
+                            runtime.motion.selected_text = Some(0);
+                        }
+                        !runtime.motion.text_segments.is_empty()
+                    };
+                    text_title.set_visible(has_any_text);
+                    text_empty_box.set_visible(!has_any_text);
+                    text_editor_box.set_visible(has_any_text);
+                }
                 motion_mode::show_motion_tool_page(&chrome, page);
             });
         }
@@ -293,6 +320,7 @@ impl MotionHost {
             let static_interact_leave = static_appearance_interact.clone();
             let state_leave = Arc::clone(state);
             let static_transform_sync_leave = static_transform_sync_slot.clone();
+            let sidebar_eyedropper_leave = self.sidebar_eyedropper.clone();
             Rc::new(move || {
                 // Fresh Static panel from the Motion runtime first, so it
                 // shows current values instead of window-open state.
@@ -305,6 +333,7 @@ impl MotionHost {
                         &state_leave,
                         static_interact_leave.clone(),
                         &static_transform_sync_leave,
+                        sidebar_eyedropper_leave.borrow().clone(),
                     );
                     fresh.set_visible(true);
                     inspector_stack_leave.remove(&old_panel);

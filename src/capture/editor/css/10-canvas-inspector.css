@@ -16,6 +16,13 @@
                 padding: 0;
             }
 
+            .editor-left-inspector {
+                min-width: 210px;
+                background: alpha(black, 0.25);
+                border-right: none;
+                padding: 0;
+            }
+
             /* The Motion timeline is canvas chrome, not the video editor's
              * opaque dock: reuse the Motion inspector surface so the two read
              * as the same panel. */
@@ -41,32 +48,31 @@
             }
 
             .editor-inspector-scroll,
-            .editor-inspector-scroll > viewport,
-            .editor-inspector-scroll scrollbar {
+            .editor-inspector-scroll > viewport {
                 background: transparent;
                 border: none;
             }
 
-            .editor-right-inspector scrollbar,
-            .editor-right-inspector scrollbar.overlay-indicator {
+            .editor-inspector-scroll scrollbar,
+            .editor-inspector-scroll scrollbar.overlay-indicator {
                 padding: 0;
                 margin: 0;
                 border: none;
                 background: transparent;
             }
 
-            .editor-right-inspector scrollbar.vertical {
+            .editor-inspector-scroll scrollbar.vertical {
                 min-width: 6px;
             }
 
-            .editor-right-inspector scrollbar.vertical:hover,
-            .editor-right-inspector scrollbar.vertical.hovering,
-            .editor-right-inspector scrollbar.vertical.dragging {
+            .editor-inspector-scroll scrollbar.vertical:hover,
+            .editor-inspector-scroll scrollbar.vertical.hovering,
+            .editor-inspector-scroll scrollbar.vertical.dragging {
                 min-width: 10px;
             }
 
-            .editor-right-inspector scrollbar contents,
-            .editor-right-inspector scrollbar trough {
+            .editor-inspector-scroll scrollbar contents,
+            .editor-inspector-scroll scrollbar trough {
                 min-width: 0;
                 min-height: 0;
                 padding: 0;
@@ -75,7 +81,7 @@
                 background: transparent;
             }
 
-            .editor-right-inspector scrollbar slider {
+            .editor-inspector-scroll scrollbar slider {
                 background-color: alpha(white, 0.18);
                 border-radius: 999px;
                 min-width: 5px;
@@ -85,18 +91,18 @@
                 border: none;
             }
 
-            .editor-right-inspector scrollbar:hover slider,
-            .editor-right-inspector scrollbar.hovering slider,
-            .editor-right-inspector scrollbar.dragging slider {
+            .editor-inspector-scroll scrollbar:hover slider,
+            .editor-inspector-scroll scrollbar.hovering slider,
+            .editor-inspector-scroll scrollbar.dragging slider {
                 min-width: 8px;
                 min-height: 8px;
             }
 
-            .editor-right-inspector scrollbar slider:hover {
+            .editor-inspector-scroll scrollbar slider:hover {
                 background-color: alpha(white, 0.28);
             }
 
-            .editor-right-inspector scrollbar slider:active {
+            .editor-inspector-scroll scrollbar slider:active {
                 background-color: alpha(white, 0.35);
             }
 
@@ -140,11 +146,22 @@
                 padding: 16px;
             }
 
-            /* Motion borrows the recording editor's 288px sidebar controls.
-             * The widget does not expand horizontally, so this establishes the
-             * panel width without relying on unsupported GTK max-width CSS. */
+            /* The left top row mirrors the right sidebar's pinned utility
+             * row: full-width, same 12px/16px/10px padding, faint divider
+             * below. It lives outside the scroller, like the window
+             * controls on the right. */
+            .editor-left-inspector .editor-transform-share-row {
+                padding: 12px 16px 10px;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+            }
+
+            /* The Motion and Appearance panels share the tool inspectors'
+             * 210px content width (242px with the 16px shell padding), so the
+             * sidebar keeps one width as the tools change. The widget does not
+             * expand horizontally, so this establishes the panel width without
+             * relying on unsupported GTK max-width CSS. */
             .editor-motion-inspector {
-                min-width: 288px;
+                min-width: 210px;
             }
 
             .editor-motion-settings-section {
@@ -200,6 +217,30 @@
             textview.editor-motion-content-text text selection {
                 background: alpha(#ff7c2f, 0.35);
                 color: #ffffff;
+            }
+
+            /* Three-text Content: stacked fields, the middle (title) one
+             * larger and bolder; "New text" under them below three. */
+            .editor-motion-text-field-1 textview.editor-motion-content-text,
+            .editor-motion-text-field-1 textview.editor-motion-content-text text {
+                font-size: 18px;
+                font-weight: 700;
+            }
+
+            button.editor-text-new-button {
+                min-height: 28px;
+                padding: 0 6px;
+                border: none;
+                border-radius: 8px;
+                background: transparent;
+                box-shadow: none;
+                color: alpha(white, 0.55);
+                font-size: 12px;
+            }
+
+            button.editor-text-new-button:hover {
+                background: alpha(white, 0.06);
+                color: white;
             }
 
             button.editor-motion-font-button,

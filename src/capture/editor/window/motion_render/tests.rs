@@ -1,6 +1,64 @@
 #[cfg(test)]
 mod tests {
     #[test]
+    fn outside_text_reserves_image_space_for_all_anchors_and_frame_shapes() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        for (width, height) in [
+            (1920.0, 1080.0),
+            (600.0, 900.0),
+            (320.0, 180.0),
+            (500.0, 500.0),
+        ] {
+            for anchor in 0..4 {
+                let mut motion = crate::recording::editor::model::MotionState::default();
+                motion.add_text_at(0.0);
+                motion.text_segments[0].text = "A long headline that wraps within the frame".into();
+                motion.text_segments[0].format.outside_anchor = anchor;
+                for gap in [0.0, 150.0, 300.0] {
+                    motion.text_segments[0].format.outside_gap = gap;
+                    let stage = super::MotionStage::output(width, height);
+                    let group = super::outside_text_layout(&context, stage, &motion).unwrap();
+                    assert!(group.card_stage.bounds_w > 0.0 && group.card_stage.bounds_h > 0.0);
+                    assert!(group.card_stage.center_x + group.card_stage.bounds_w / 2.0 <= width);
+                    assert!(group.card_stage.center_y + group.card_stage.bounds_h / 2.0 <= height);
+                    assert!(group.heights.iter().sum::<f64>() <= height);
+                    if anchor == 0 || anchor == 2 {
+                        assert!(group.text_width + group.gap + group.card_stage.bounds_w <= width);
+                    } else {
+                        assert!(
+                            group.heights.iter().sum::<f64>()
+                                + group.gap
+                                + group.card_stage.bounds_h
+                                <= height
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outside_text_ignores_disabled_titles_and_obeys_width_and_gap() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        assert!(super::outside_text_layout(&context, stage, &motion).is_none());
+        motion.add_text_at(0.0);
+        motion.text_segments[0].format.wrap_width = 0.2;
+        motion.text_segments[0].format.outside_gap = 0.0;
+        let narrow = super::outside_text_layout(&context, stage, &motion).unwrap();
+        motion.text_segments[0].format.wrap_width = 0.5;
+        motion.text_segments[0].format.outside_gap = 150.0;
+        let wide = super::outside_text_layout(&context, stage, &motion).unwrap();
+        assert!(wide.text_width > narrow.text_width);
+        assert!(wide.gap > narrow.gap);
+        motion.text_segments[0].is_disabled = true;
+        assert!(super::outside_text_layout(&context, stage, &motion).is_none());
+    }
+
+    #[test]
     fn background_noise_without_a_fill_matches_the_preview_and_export() {
         use gtk4::cairo::{Context, Format, ImageSurface};
         for checkerboard in [false, true] {
@@ -810,12 +868,9 @@ mod tests {
                 let (bounds_w, bounds_h) = (1600.0 - 48.0, 1000.0 - 48.0);
                 assert!(scene.2 > composition.canvas_width);
                 assert!(scene.2 <= bounds_w + 1e-9 && scene.3 <= bounds_h + 1e-9);
+                assert!((scene.2 - bounds_w).abs() < 1e-9 || (scene.3 - bounds_h).abs() < 1e-9);
                 assert!(
-                    (scene.2 - bounds_w).abs() < 1e-9 || (scene.3 - bounds_h).abs() < 1e-9
-                );
-                assert!(
-                    (scene.2 / scene.3
-                        - composition.canvas_width / composition.canvas_height)
+                    (scene.2 / scene.3 - composition.canvas_width / composition.canvas_height)
                         .abs()
                         < 1e-9
                 );

@@ -607,19 +607,17 @@ pub(super) fn build_shared_background_panel(
     state: &Arc<Mutex<EditorState>>,
     on_interact: Option<Rc<dyn Fn()>>,
     static_transform_sync: &Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    eyedrop: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
-    let static_transform = super::static_transform_panel::build_static_transform_panel(
-        state,
-        preview,
-        on_interact.clone(),
-        static_transform_sync,
-    );
+    let _ = (state, static_transform_sync);
+    let static_transform = GtkBox::new(gtk4::Orientation::Vertical, 0);
     super::motion_mode::build_static_appearance_panel(
         window,
         session,
         preview,
         on_interact,
         static_transform,
+        eyedrop,
     )
 }
 
@@ -794,9 +792,8 @@ mod tests {
         assert!(
             production_source.contains("build_shared_background_panel")
                 && production_source.contains("build_static_appearance_panel")
-                && production_source.contains("build_static_transform_panel")
                 && production_source.contains("sync_motion_appearance_to_static"),
-            "static Appearance must reuse the shared builder and add its own transform section",
+            "static Appearance must reuse the shared builder and synchronize its state",
         );
     }
 

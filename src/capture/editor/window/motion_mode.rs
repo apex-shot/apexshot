@@ -6,6 +6,7 @@
 
 mod anchor_pad;
 pub(in crate::capture::editor::window) mod appearance;
+pub(in crate::capture::editor::window) mod appearance_tabs;
 mod build;
 mod controls;
 mod pad_handle;
@@ -29,6 +30,7 @@ pub(super) use controls::wire_motion_controls;
 pub(super) use parts::MotionModeParts;
 pub(in crate::capture::editor::window) use position_pad::MotionPositionPad;
 use preview::draw_motion_preview;
+pub(super) use preview::{preview_time, same_backdrop_appearance};
 pub(super) use session::{LookPanels, MotionHoverTrack, MotionRuntime, MotionSession};
 pub(super) use transition::{
     apply_editor_mode, install_confirm_overlay, is_long_image, long_image_motion_tooltip,
@@ -48,21 +50,31 @@ pub(super) const WATERMARK_PAGE: &str = "motion-watermark";
 #[cfg(test)]
 mod tests {
     #[test]
-    fn text_panel_orders_content_placement_typography_and_animation() {
+    fn text_panel_shows_content_and_position_only() {
         let build = include_str!("motion_mode/build.rs");
         let content = build
             .find("text_editor_box.append(&text_content_section)")
             .unwrap();
-        let placement = build
-            .find("text_editor_box.append(&text_placement_section)")
+        let position = build
+            .find("text_editor_box.append(&text_position_section)")
             .unwrap();
-        let typography = build
-            .find("text_editor_box.append(&typography_section)")
-            .unwrap();
-        let animation = build
-            .find("text_editor_box.append(&text_animation_section)")
-            .unwrap();
-        assert!(content < placement && placement < typography && typography < animation);
+        assert!(content < position, "Position sits below the content");
+        assert!(
+            build.contains("text_position_section.append(&text_alignment_row)")
+                && build.contains("text_position_section.append(&text_width_row)")
+                && build.contains(
+                    "TextPositionAnchor::Left | TextPositionAnchor::Right"
+                ),
+            "the wired alignment and width controls live in Position; side \
+             anchors show the direction row, top/bottom only alignment"
+        );
+        assert!(
+            !build.contains("text_editor_box.append(&typography_section)")
+                && !build.contains("text_editor_box.append(&text_animation_section)")
+                && !build.contains("motion_settings_section(\"Placement\")"),
+            "Typography, Animation and Placement stay out of the text panel \
+             until their icon controls land; their controls stay built"
+        );
     }
 
     #[test]
@@ -431,24 +443,25 @@ mod tests {
         );
     }
 
-    /// Text placement is a 2D pad, not two percentage sliders: the pad is the
-    /// control the preview drag and the timeline selection both drive.
+    /// Text placement keeps its 2D pad wiring (preview drag and timeline
+    /// selection both drive it) but the pad is no longer shown in the panel:
+    /// the Placement section returns with icon position controls later.
     #[test]
-    fn text_placement_is_a_pad_rather_than_x_y_sliders() {
+    fn text_placement_controls_stay_built_but_out_of_the_panel() {
         let build = include_str!("motion_mode/build.rs");
         let controls = include_str!("motion_mode/controls/text.rs");
         let sync = include_str!("motion_mode/controls/sync.rs");
 
         assert!(
             build.contains("let text_pos_pad = MotionTextPad::new()")
-                && build.contains("text_placement_section.append(&text_pos_pad.widget())")
+                && !build.contains("text_placement_section")
                 && build.contains("motion_text_pos_readout")
                 && controls.contains("text_pos_pad.connect_value_changed")
                 && controls.contains("text_pos_pad.set_text_pos(pos_x, pos_y)")
                 && sync.contains("text_pos_pad.set_text_pos(segment.pos_x, segment.pos_y)")
                 && !build.contains("span_slider_row(\n        &t(\"X\")")
                 && !sync.contains("text_pos_x_slider"),
-            "Text placement should be one 2D pad with a readout, not X/Y sliders"
+            "Text placement wiring stays built, but no Placement section is shown"
         );
     }
 
@@ -509,5 +522,70 @@ mod tests {
                 && sync.contains("show_motion_tool_page(&chrome, super::super::MOTION_PAGE)"),
             "a motion selection should reveal the Motion page on the transition only"
         );
+    }
+
+    #[test]
+    fn motion_pages_share_the_static_sidebar_width() {
+        use gtk4::prelude::*;
+        let Some(()) = crate::test_support::with_gtk(|| {
+            crate::capture::editor::ui_support::install_editor_css();
+            crate::recording::editor::ui_support::install_recording_editor_css();
+            let app = crate::test_support::test_app();
+            let window = gtk4::ApplicationWindow::builder().application(&app).build();
+            let host = super::super::motion_host::MotionHost::new(&window, true, false, 0.0);
+            fn walk(widget: &gtk4::Widget, depth: usize, out: &mut Vec<(i32, String)>) {
+                // Popovers realize popups; measuring them outside a native
+                // surface crashes, and they never count toward panel width.
+                if widget.type_().name() == "GtkPopover" {
+                    return;
+                }
+                widget.set_visible(true);
+                let (minimum, _, _, _) = widget.measure(gtk4::Orientation::Horizontal, -1);
+                let label_text = widget
+                    .clone()
+                    .downcast::<gtk4::Label>()
+                    .map(|label| label.text().to_string())
+                    .unwrap_or_default();
+                out.push((
+                    minimum,
+                    format!(
+                        "{}{} [{}] {}",
+                        " ".repeat(depth),
+                        widget.type_().name(),
+                        widget.css_classes().join(" "),
+                        label_text
+                    ),
+                ));
+                let mut child = widget.first_child();
+                while let Some(current) = child {
+                    walk(&current, depth + 1, out);
+                    child = current.next_sibling();
+                }
+            }
+            let panels = [
+                ("move", &host.parts.panels.inspector),
+                ("text", &host.parts.panels.text_inspector),
+                ("appearance", &host.parts.panels.appearance_inspector),
+                ("watermark", &host.parts.panels.watermark_inspector),
+            ];
+            let mut minimums = Vec::new();
+            for (name, panel) in panels {
+                let mut rows = Vec::new();
+                walk(panel.upcast_ref::<gtk4::Widget>(), 0, &mut rows);
+                let (minimum, natural, _, _) = panel.measure(gtk4::Orientation::Horizontal, -1);
+                eprintln!("{name}: minimum {minimum}px natural {natural}px");
+                minimums.push((name, minimum));
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                for (min, what) in rows.iter().take(12) {
+                    eprintln!("  {min:4}px {what}");
+                }
+            }
+            assert!(
+                minimums.windows(2).all(|pair| pair[0].1 == pair[1].1),
+                "every Motion page must keep the sidebar at one width: {minimums:?}"
+            );
+        }) else {
+            return;
+        };
     }
 }

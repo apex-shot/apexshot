@@ -1083,17 +1083,22 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
         runtime.motion.selected
     };
     let has_selection = selected.is_some();
-    // Name each clip by its kind. Echoing the typed title here never fit:
-    // long strings were cropped mid-word and short ones left the block
-    // looking half-drawn, while the preview and the inspector show the text.
-    let label = t(if text { "Text" } else { "Motion" });
-    for (index, (start, end, disabled)) in lane_clips(runtime, text).into_iter().enumerate() {
+    let clips = lane_clips(runtime, text);
+    for (index, &(start, end, disabled)) in clips.iter().enumerate() {
+        if text && index > 0 && clips[index - 1].0 == start && clips[index - 1].1 == end {
+            continue;
+        }
         let x0 = time_to_x(start, duration, w);
         let x1 = time_to_x(end, duration, w);
         let clip_w = (x1 - x0).max(22.0);
         let y = if text { 6.0 } else { 7.0 };
         let clip_h = (h - y * 2.0).max(1.0);
-        let is_selected = selected == Some(index);
+        let is_selected = selected == Some(index)
+            || (text
+                && runtime
+                    .motion
+                    .selected_text_segment()
+                    .is_some_and(|line| line.start == start && line.end == end));
         let faint = has_selection && !is_selected;
         let tone = disabled_clip_tone(
             if text {
@@ -1120,33 +1125,74 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
             let _ = cr.stroke();
             draw_trim_handles(cr, x0, y, clip_w, clip_h, tone);
         }
-        if clip_w > 32.0 {
+        if clip_w > 20.0 {
             let _ = cr.save();
             rounded_rect(cr, x0, y, clip_w, clip_h, 5.0);
             cr.clip();
             let center_y = y + clip_h / 2.0;
-            draw_clip_glyph(cr, x0 + 12.0, center_y, tone.label, text);
-            if clip_w > 46.0 {
-                let _ = cr.save();
-                cr.rectangle(x0 + 30.0, y + 2.0, (clip_w - 44.0).max(0.0), clip_h - 4.0);
-                cr.clip();
-                cr.set_source_rgba(1.0, 1.0, 1.0, tone.label);
-                cr.select_font_face(
-                    UI_FONT_FAMILY,
-                    gtk4::cairo::FontSlant::Normal,
-                    gtk4::cairo::FontWeight::Bold,
-                );
-                cr.set_font_size(12.0);
-                // Centre the label's ink on the glyph's centre instead of
-                // leaning on a fraction of the lane height.
-                if let Ok(ext) = cr.text_extents(&label) {
-                    cr.move_to(x0 + 30.0, center_y - ext.y_bearing() - ext.height() / 2.0);
-                    let _ = cr.show_text(&label);
+            if text {
+                let label = runtime.motion.text_segments[index..]
+                    .iter()
+                    .take_while(|s| s.start == start && s.end == end)
+                    .flat_map(|s| s.text.split_whitespace())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                draw_text_clip_caption(cr, x0, center_y, clip_w, tone.label, &label);
+            } else {
+                draw_clip_glyph(cr, x0 + 12.0, center_y, tone.label, false);
+                if clip_w > 46.0 {
+                    cr.rectangle(x0 + 30.0, y + 2.0, clip_w - 44.0, clip_h - 4.0);
+                    cr.clip();
+                    cr.set_source_rgba(1.0, 1.0, 1.0, tone.label);
+                    cr.select_font_face(
+                        UI_FONT_FAMILY,
+                        gtk4::cairo::FontSlant::Normal,
+                        gtk4::cairo::FontWeight::Bold,
+                    );
+                    cr.set_font_size(12.0);
+                    let label = t("Motion");
+                    if let Ok(ext) = cr.text_extents(&label) {
+                        cr.move_to(x0 + 30.0, center_y - ext.y_bearing() - ext.height() / 2.0);
+                        let _ = cr.show_text(&label);
+                    }
                 }
-                let _ = cr.restore();
             }
             let _ = cr.restore();
         }
+    }
+}
+
+fn draw_text_clip_caption(cr: &Context, x: f64, cy: f64, width: f64, opacity: f64, caption: &str) {
+    let layout = pangocairo::functions::create_layout(cr);
+    let mut font = pango::FontDescription::new();
+    font.set_family(UI_FONT_FAMILY);
+    font.set_absolute_size(12.0 * f64::from(pango::SCALE));
+    layout.set_font_description(Some(&font));
+    layout.set_text("Aa");
+    let (icon_width, h) = layout.pixel_size();
+    let icon_width = f64::from(icon_width);
+    let available = width - 30.0 - icon_width;
+    let show_text = available >= 24.0 && !caption.is_empty();
+    let left = if show_text {
+        x + 12.0
+    } else {
+        x + (width - icon_width) * 0.5
+    };
+    cr.set_source_rgba(1.0, 1.0, 1.0, opacity);
+    cr.move_to(left, cy - f64::from(h) * 0.5);
+    pangocairo::functions::show_layout(cr, &layout);
+    if show_text {
+        font.set_absolute_size(11.0 * f64::from(pango::SCALE));
+        font.set_weight(pango::Weight::Semibold);
+        layout.set_font_description(Some(&font));
+        layout.set_text(caption);
+        layout.set_width((available * f64::from(pango::SCALE)) as i32);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+        cr.move_to(
+            left + icon_width + 6.0,
+            cy - f64::from(layout.pixel_size().1) * 0.5,
+        );
+        pangocairo::functions::show_layout(cr, &layout);
     }
 }
 

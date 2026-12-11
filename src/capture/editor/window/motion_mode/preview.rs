@@ -103,13 +103,6 @@ fn draw_preview_frame(
 ) {
     let has_card = runtime.borrow().card.is_some();
     if !has_card {
-        crate::capture::editor::render::draw_canvas_checkerboard_background(
-            context,
-            width,
-            height,
-            None,
-            !prefers_dark,
-        );
         return;
     }
     // Paused scrub/hover stays off the UI thread (blit the last finished
@@ -190,12 +183,9 @@ fn draw_preview_frame(
     let Some(backdrop) = backdrop else {
         return;
     };
-    let (card, card_scale) = match runtime.card_preview.as_ref() {
-        Some(preview) => (preview.clone(), runtime.card_scale),
-        None => match runtime.card.as_ref() {
-            Some(card) => (card.clone(), 1.0),
-            None => return,
-        },
+    let (card, card_scale) = match runtime.card.as_ref() {
+        Some(card) => (card.clone(), 1.0),
+        None => return,
     };
     let inputs = PreviewInputs {
         width,
@@ -228,7 +218,7 @@ fn draw_preview_frame(
 
 /// Effective preview time: the red hover line wins while idle over a clip,
 /// exactly as before — only where the frame comes from has changed.
-pub(super) fn preview_time(runtime: &MotionRuntime) -> f64 {
+pub(in crate::capture::editor::window) fn preview_time(runtime: &MotionRuntime) -> f64 {
     hover_preview_frame(
         &runtime.motion,
         runtime.hover_time,
@@ -326,12 +316,9 @@ fn schedule_preview_job_locked(
         runtime.preview_dirty = true;
         return;
     }
-    let (card, card_scale) = match runtime.card_preview.as_ref() {
-        Some(preview) => (preview.clone(), runtime.card_scale),
-        None => match runtime.card.as_ref() {
-            Some(card) => (card.clone(), 1.0),
-            None => return,
-        },
+    let (card, card_scale) = match runtime.card.as_ref() {
+        Some(card) => (card.clone(), 1.0),
+        None => return,
     };
     let Some(backdrop) = backdrop else {
         return;
@@ -583,10 +570,10 @@ fn blit_preview_frame(context: &Context, width: i32, height: i32, surface: &Imag
         f64::from(surface.height().max(1)),
     );
     // A resize mid-flight leaves a stale-size frame. Never stretch it: scale
-    // uniformly (cover) and center so the odd frame crops slightly instead of
+    // uniformly (contain) and center so the whole composition stays visible instead of
     // distorting the card while the fresh composite renders.
     if surface.width() != width.max(1) || surface.height() != height.max(1) {
-        let scale = (f64::from(width.max(1)) / sw).max(f64::from(height.max(1)) / sh);
+        let scale = (f64::from(width.max(1)) / sw).min(f64::from(height.max(1)) / sh);
         let dx = (f64::from(width.max(1)) - sw * scale) * 0.5;
         let dy = (f64::from(height.max(1)) - sh * scale) * 0.5;
         context.translate(dx, dy);
@@ -627,14 +614,13 @@ fn cached_backdrop(
     if stale {
         let surface = ImageSurface::create(Format::ARgb32, width, height).ok()?;
         let context = Context::new(&surface).ok()?;
-        super::super::motion_render::draw_motion_backdrop(
+        super::super::motion_render::paint_scene_background(
             &context,
             width,
             height,
             &runtime.motion,
             runtime.background_surface.as_ref(),
             true,
-            prefers_dark,
             canvas,
         );
         surface.flush();
@@ -656,7 +642,10 @@ fn cached_backdrop(
 /// Card styling (padding, border, and shadow) is composited above the scene.
 /// Do not evict a costly blurred background just because one of those controls
 /// changes while it is being dragged.
-fn same_backdrop_appearance(a: &MotionAppearance, b: &MotionAppearance) -> bool {
+pub(in crate::capture::editor::window) fn same_backdrop_appearance(
+    a: &MotionAppearance,
+    b: &MotionAppearance,
+) -> bool {
     a.background_fill_type == b.background_fill_type
         && a.background_color == b.background_color
         && a.gradient == b.gradient

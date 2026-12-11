@@ -1,11 +1,7 @@
-use gtk4::prelude::*;
-use gtk4::ToggleButton;
-
-use crate::recording::editor::model::MotionTimingKind;
-
-use super::super::widgets::{ease_preset_timing, spring_preset_timing};
 use super::super::{MotionModeParts, MotionSession};
 use super::{Redraw, RequestLivePreview, RequestTransitionPreview};
+use crate::recording::editor::model::MotionEffectTransformTiming;
+use gtk4::prelude::*;
 
 pub(super) fn install(
     parts: &MotionModeParts,
@@ -348,148 +344,42 @@ pub(super) fn install(
         }
     });
 
-    for (axis, slider, value_label) in [
-        (
-            0_u8,
-            parts.transform.easing_x1_slider.clone(),
-            parts.transform.easing_x1_value.clone(),
-        ),
-        (
-            1_u8,
-            parts.transform.easing_y1_slider.clone(),
-            parts.transform.easing_y1_value.clone(),
-        ),
-        (
-            2_u8,
-            parts.transform.easing_x2_slider.clone(),
-            parts.transform.easing_x2_value.clone(),
-        ),
-        (
-            3_u8,
-            parts.transform.easing_y2_slider.clone(),
-            parts.transform.easing_y2_value.clone(),
-        ),
-    ] {
+    parts.transform.fit_duration.connect_clicked({
+        let slider = parts.transform.ease_slider.clone();
+        let runtime = session.runtime.clone();
+        move |_| {
+            let duration = runtime
+                .borrow()
+                .motion
+                .selected_segment()
+                .map(|clip| clip.duration());
+            if let Some(seconds) = duration {
+                slider.set_value(seconds * 1000.0);
+            }
+        }
+    });
+    for (preset, button) in &parts.transform.timing_kind_buttons {
+        let preset = *preset;
         let session = session.runtime.clone();
-        let request_transition_preview = request_transition_preview.clone();
-        let request_live_preview = request_live_preview.clone();
-        let syncing = parts.shared.inspector_syncing.clone();
-        slider.connect_value_changed(move |slider| {
-            if syncing.get() {
-                return;
-            }
-            let value = slider.value();
-            let segment_start = {
-                let runtime = session.borrow();
-                runtime
-                    .motion
-                    .selected_segment()
-                    .map(|segment| segment.start)
-            };
-            let mut runtime = session.borrow_mut();
-            runtime.begin_motion_edit();
-            let mut timing = runtime.motion.selected_transform_timing();
-            match axis {
-                0 => timing.easing_x1 = value,
-                1 => timing.easing_y1 = value,
-                2 => timing.easing_x2 = value,
-                _ => timing.easing_y2 = value,
-            }
-            runtime.motion.set_transform_timing(timing);
-            drop(runtime);
-            value_label.set_label(&format!("{:.0}%", value * 100.0));
-            match segment_start {
-                Some(start) => request_transition_preview(start),
-                None => request_live_preview(),
-            }
-        });
-    }
-
-    for (kind, button) in &parts.transform.timing_kind_buttons {
-        let kind = *kind;
-        button.connect_clicked({
-            let session = session.runtime.clone();
-            let redraw = redraw.clone();
-            let request_transition_preview = request_transition_preview.clone();
-            let request_live_preview = request_live_preview.clone();
-            let custom_timing_btn = parts.transform.custom_timing_btn.clone();
-            move |_| {
-                let segment_start = {
-                    let runtime = session.borrow();
-                    runtime
-                        .motion
-                        .selected_segment()
-                        .map(|segment| segment.start)
-                };
-                {
-                    let mut runtime = session.borrow_mut();
-                    runtime.begin_motion_edit();
-                    // Each family button applies the curve its icon previews
-                    // (S for Ease, Gentle for Spring). Clicked, not toggled,
-                    // so re-clicking an active family still converges the
-                    // curve — e.g. a default clip onto the S.
-                    let current = runtime.motion.selected_transform_timing();
-                    let timing = match kind {
-                        MotionTimingKind::Ease => {
-                            let mut preset = ease_preset_timing(0, current);
-                            preset.kind = MotionTimingKind::Ease;
-                            preset
-                        }
-                        MotionTimingKind::Spring => spring_preset_timing(1, current),
-                    };
-                    runtime.motion.set_transform_timing(timing);
-                }
-                custom_timing_btn.set_active(false);
-                redraw();
-                match segment_start {
-                    Some(start) => request_transition_preview(start),
-                    None => request_live_preview(),
-                }
-            }
-        });
-    }
-
-    parts.transform.custom_timing_btn.connect_toggled({
         let redraw = redraw.clone();
-        let syncing = parts.shared.inspector_syncing.clone();
-        move |_: &ToggleButton| {
-            if syncing.get() {
+        let request = request_transition_preview.clone();
+        button.connect_clicked(move |_| {
+            let mut runtime = session.borrow_mut();
+            let Some(segment) = runtime.motion.selected_segment() else {
                 return;
-            }
-            redraw();
-        }
-    });
-
-    parts.transform.spring_bounce_slider.connect_value_changed({
-        let session = session.runtime.clone();
-        let value_label = parts.transform.spring_bounce_value.clone();
-        let request_transition_preview = request_transition_preview.clone();
-        let request_live_preview = request_live_preview.clone();
-        let syncing = parts.shared.inspector_syncing.clone();
-        move |slider| {
-            if syncing.get() {
-                return;
-            }
-            let value = slider.value();
-            let segment_start = {
-                let runtime = session.borrow();
-                runtime
-                    .motion
-                    .selected_segment()
-                    .map(|segment| segment.start)
             };
-            {
-                let mut runtime = session.borrow_mut();
-                runtime.begin_motion_edit();
-                let mut timing = runtime.motion.selected_transform_timing();
-                timing.spring_bounce = value;
-                runtime.motion.set_transform_timing(timing);
-            }
-            value_label.set_label(&format!("{:.0}%", value * 100.0));
-            match segment_start {
-                Some(start) => request_transition_preview(start),
-                None => request_live_preview(),
-            }
-        }
-    });
+            let start = segment.start;
+            let transition_duration = segment.timing.transition_duration;
+            runtime.begin_motion_command();
+            runtime
+                .motion
+                .set_transform_timing(MotionEffectTransformTiming {
+                    transition_duration,
+                    ..preset
+                });
+            drop(runtime);
+            redraw();
+            request(start);
+        });
+    }
 }

@@ -481,7 +481,7 @@ pub(crate) fn paint_card_shadow(
     );
 }
 
-fn paint_perspective_card(
+pub(super) fn paint_perspective_card(
     context: &Context,
     surface: &ImageSurface,
     hw: f64,

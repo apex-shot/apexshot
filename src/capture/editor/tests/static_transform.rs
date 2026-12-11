@@ -33,6 +33,7 @@ fn frozen_motion_pose_keeps_the_background_fixed() {
         perspective: 0.18,
         pos_x: 0.35,
         pos_y: -0.2,
+        zoom: 1.0,
     };
     let after = state
         .render_final_image()
@@ -104,6 +105,7 @@ fn motion_card_source_is_independent_of_the_static_pose() {
         perspective: 0.7,
         pos_x: 0.25,
         pos_y: -0.3,
+        zoom: 1.0,
     };
     assert_eq!(state.to_motion_card_image().unwrap(), image);
 }

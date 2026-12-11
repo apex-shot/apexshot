@@ -1,6 +1,7 @@
 use gtk4::{
-    gio, glib, prelude::*, Application, ApplicationWindow, Button, FileChooserAction,
-    FileChooserNative, FileFilter, ResponseType, Spinner,
+    gio, glib, prelude::*, Application, ApplicationWindow, Box as GtkBox, Button,
+    FileChooserAction, FileChooserNative, FileFilter, Image, Label, Orientation, ResponseType,
+    Spinner,
 };
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -74,6 +75,9 @@ pub(super) fn wire_output_lifecycle(
     let copy_retry = copy_btn.downgrade();
     let copying = Rc::new(Cell::new(false));
     let copy_btn_click = copy_btn.clone();
+    let copy_spinner = Spinner::new();
+    copy_spinner.set_size_request(16, 16);
+    let copy_icon = copy_btn.child();
     let studio_mark_copy = studio_mark.clone();
     let toast_anchor_copy = trial_toast_anchor.clone();
     let look_escape_copy = look_escape.clone();
@@ -116,8 +120,13 @@ pub(super) fn wire_output_lifecycle(
             .to_path_buf();
         copying.set(true);
         copy_btn_click.set_sensitive(false);
+        copy_btn_click.set_child(Some(&copy_spinner));
+        copy_spinner.set_visible(true);
+        copy_spinner.start();
         let copying_done = copying.clone();
         let copy_btn_done = copy_btn_click.clone();
+        let copy_spinner_done = copy_spinner.clone();
+        let copy_icon_done = copy_icon.clone();
         let toast_window = window.downgrade();
         let toast_anchor = toast_anchor_copy.clone();
         glib::MainContext::default().spawn_local(async move {
@@ -131,7 +140,6 @@ pub(super) fn wire_output_lifecycle(
                     })
                     .map_err(|error| error.to_string());
             copying_done.set(false);
-            copy_btn_done.set_sensitive(true);
             let result = rendered.and_then(|snapshot| {
                 let result = crate::utils::clipboard::copy_screenshot_with_mode(&snapshot, mode);
                 if result.is_err() {
@@ -141,6 +149,17 @@ pub(super) fn wire_output_lifecycle(
             });
             match result {
                 Ok(()) => {
+                    copy_spinner_done.stop();
+                    copy_spinner_done.unparent();
+                    show_button_success(&copy_btn_done, &crate::i18n::t("Copied"));
+                    copy_btn_done.set_sensitive(false);
+                    let restore_btn = copy_btn_done.clone();
+                    let restore_icon = copy_icon_done.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(1600), move || {
+                        restore_btn.remove_css_class("editor-button-success");
+                        restore_btn.set_child(restore_icon.as_ref());
+                        restore_btn.set_sensitive(true);
+                    });
                     // A finished copy is one Studio output; a failed one is not.
                     crate::studio_entitlement::finish_trial_export(trial_access);
                     // The floating toast now carries the trial count, so the
@@ -163,6 +182,10 @@ pub(super) fn wire_output_lifecycle(
                     }
                 }
                 Err(error) => {
+                    copy_spinner_done.stop();
+                    copy_spinner_done.unparent();
+                    copy_btn_done.set_child(copy_icon_done.as_ref());
+                    copy_btn_done.set_sensitive(true);
                     eprintln!("Copy failed: {error}");
                     crate::utils::notify::desktop_notification_important(
                         &crate::i18n::t("Copy failed"),
@@ -183,6 +206,8 @@ pub(super) fn wire_output_lifecycle(
         Option<crate::cloud::limit_prompt::UploadHeadsUp>,
     )>();
     let upload_btn_poll = upload_btn.clone();
+    let upload_spinner = Spinner::new();
+    let upload_spinner_poll = upload_spinner.clone();
     let uploading_poll = uploading.clone();
     let upload_lock_poll = editing_lock.clone();
     let window_upload = window.downgrade();
@@ -192,9 +217,19 @@ pub(super) fn wire_output_lifecycle(
             Ok((result, trial_access, heads_up)) => {
                 uploading_poll.set(false);
                 upload_lock_poll.release();
-                upload_btn_poll.set_sensitive(true);
+                hide_button_spinner(
+                    &upload_btn_poll,
+                    &upload_spinner_poll,
+                    &crate::i18n::t("Share"),
+                );
                 match result {
                     Ok(share_url) => {
+                        show_button_success(&upload_btn_poll, &crate::i18n::t("Copied"));
+                        restore_button_label_later(
+                            upload_btn_poll.clone(),
+                            crate::i18n::t("Share"),
+                            1600,
+                        );
                         // The upload finished, so its export is a finished
                         // Studio output; a failed request never consumes one.
                         let was_trial = trial_access.is_trial();
@@ -237,6 +272,7 @@ pub(super) fn wire_output_lifecycle(
                         }
                     }
                     Err(crate::cloud::upload::UploadError::UpgradeRequired(limit)) => {
+                        upload_btn_poll.set_sensitive(true);
                         if let Some(window) = window_upload.upgrade() {
                             crate::cloud::upgrade::show_prompt(&window, &limit);
                         }
@@ -244,6 +280,7 @@ pub(super) fn wire_output_lifecycle(
                     Err(crate::cloud::upload::UploadError::Server(message))
                         if message.starts_with("Could not save edits: ") =>
                     {
+                        upload_btn_poll.set_sensitive(true);
                         let error = &message["Could not save edits: ".len()..];
                         crate::utils::notify::desktop_notification_important(
                             &crate::i18n::t("Upload failed"),
@@ -253,7 +290,9 @@ pub(super) fn wire_output_lifecycle(
                             ),
                         );
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        upload_btn_poll.set_sensitive(true);
+                    }
                 }
                 glib::ControlFlow::Continue
             }
@@ -261,6 +300,11 @@ pub(super) fn wire_output_lifecycle(
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 uploading_poll.set(false);
                 upload_lock_poll.release();
+                hide_button_spinner(
+                    &upload_btn_poll,
+                    &upload_spinner_poll,
+                    &crate::i18n::t("Share"),
+                );
                 upload_btn_poll.set_sensitive(true);
                 glib::ControlFlow::Break
             }
@@ -268,6 +312,7 @@ pub(super) fn wire_output_lifecycle(
     });
     let uploading_click = uploading.clone();
     let upload_btn_click = upload_btn.clone();
+    let upload_spinner_click = upload_spinner.clone();
     let window_upload_gate = window.downgrade();
     let upload_retry = upload_btn.downgrade();
     let studio_mark_upload = studio_mark.clone();
@@ -326,6 +371,8 @@ pub(super) fn wire_output_lifecycle(
         uploading_click.set(true);
         upload_lock.acquire();
         upload_btn_click.set_sensitive(false);
+        upload_btn_click.set_label(&crate::i18n::t("Sharing…"));
+        show_button_spinner(&upload_btn_click, &upload_spinner_click);
 
         let path = path_upload.clone();
         let upload_done_tx = upload_done_tx.clone();
@@ -591,7 +638,7 @@ pub(super) fn wire_output_lifecycle(
                                                 app.quit();
                                             }
                                         } else {
-                                            reset_export_controls(
+                                            reset_export_controls_success(
                                                 &export_busy_inner,
                                                 &export_spinner_inner,
                                                 &export_btn_inner,
@@ -622,7 +669,7 @@ pub(super) fn wire_output_lifecycle(
                                             &crate::i18n::t("Export complete"),
                                             &body,
                                         );
-                                        reset_export_controls(
+                                        reset_export_controls_success(
                                             &export_busy_inner,
                                             &export_spinner_inner,
                                             &export_btn_inner,
@@ -907,11 +954,26 @@ fn reset_export_controls(
     lock: &EditingLock,
 ) {
     busy.set(false);
-    spinner.stop();
-    spinner.set_visible(false);
-    button.set_label(&crate::i18n::t("Export"));
+    hide_button_spinner(button, spinner, &crate::i18n::t("Export"));
     button.set_sensitive(true);
     lock.release();
+}
+
+/// Successful export: the button briefly wears a tick and "Done" in its
+/// own pill, then settles back to Export.
+fn reset_export_controls_success(
+    busy: &Cell<bool>,
+    spinner: &Spinner,
+    button: &Button,
+    lock: &EditingLock,
+) {
+    busy.set(false);
+    spinner.stop();
+    spinner.unparent();
+    show_button_success(button, &crate::i18n::t("Done"));
+    button.set_sensitive(false);
+    lock.release();
+    restore_button_label_later(button.clone(), crate::i18n::t("Export"), 1600);
 }
 
 fn start_export_controls(
@@ -923,9 +985,58 @@ fn start_export_controls(
     busy.set(true);
     button.set_label(&crate::i18n::t("Exporting…"));
     button.set_sensitive(false);
+    show_button_spinner(button, spinner);
     spinner.set_visible(true);
     spinner.start();
     lock.acquire();
+}
+
+/// Seat `spinner` inside `button` after its label, in the button's own
+/// pill styling—the busy state stays part of our buttons, not a copy of
+/// another app's chrome.
+fn show_button_spinner(button: &Button, spinner: &Spinner) {
+    spinner.set_size_request(16, 16);
+    spinner.unparent();
+    let content = GtkBox::new(Orientation::Horizontal, 8);
+    content.set_halign(gtk4::Align::Center);
+    if let Some(label) = button.child() {
+        label.unparent();
+        content.append(&label);
+    }
+    content.append(spinner);
+    spinner.set_visible(true);
+    spinner.start();
+    button.set_child(Some(&content));
+}
+
+fn hide_button_spinner(button: &Button, spinner: &Spinner, label: &str) {
+    spinner.stop();
+    spinner.unparent();
+    button.set_label(label);
+}
+
+/// The brief success face of an action button: tick plus `text`, in the
+/// button's own styling. Callers restore the default face with
+/// `restore_button_label_later` (or the Copy button's icon restore).
+fn show_button_success(button: &Button, text: &str) {
+    button.add_css_class("editor-button-success");
+    let check =
+        Image::from_icon_name(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC);
+    check.set_pixel_size(14);
+    let label = Label::new(Some(text));
+    let content = GtkBox::new(Orientation::Horizontal, 4);
+    content.set_halign(gtk4::Align::Center);
+    content.append(&label);
+    content.append(&check);
+    button.set_child(Some(&content));
+}
+
+fn restore_button_label_later(button: Button, label: String, delay_ms: u64) {
+    glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+        button.remove_css_class("editor-button-success");
+        button.set_label(&label);
+        button.set_sensitive(true);
+    });
 }
 
 /// Blocks editing while an export or upload runs: the window content goes
@@ -1053,7 +1164,7 @@ fn start_static_export(
                     &body,
                 );
                 if !finish_image_export(&destination, close_after_export, &window, &app) {
-                    reset_export_controls(&busy, &spinner, &button, &lock);
+                    reset_export_controls_success(&busy, &spinner, &button, &lock);
                 }
             }
             Err(error) => {
@@ -1066,8 +1177,10 @@ fn start_static_export(
                 notify_static_export_error(error);
                 if session_failure {
                     let _ = finish_image_export(&destination, false, &window, &app);
+                    reset_export_controls_success(&busy, &spinner, &button, &lock);
+                } else {
+                    reset_export_controls(&busy, &spinner, &button, &lock);
                 }
-                reset_export_controls(&busy, &spinner, &button, &lock);
             }
         }
     });

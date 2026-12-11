@@ -139,6 +139,32 @@
                 padding: 0 16px;
             }
 
+            .editor-floating-motion-divider {
+                min-width: 1px;
+                min-height: 18px;
+                margin: 0 6px;
+                background: alpha(white, 0.12);
+            }
+
+            .editor-floating-motion button.editor-frame-chip-button {
+                padding: 0 12px;
+            }
+
+            .editor-frame-popover-body,
+            .editor-frame-popover-body:focus,
+            .editor-frame-popover-body:focus-visible {
+                padding: 0;
+                outline: none;
+            }
+
+            /* The picker scrolls by wheel and touch alone; a bar along its
+             * edge would only clutter the popover. */
+            .editor-frame-popover-scroll scrollbar {
+                opacity: 0;
+                min-width: 0;
+                min-height: 0;
+            }
+
             button.editor-mode-label-button {
                 min-height: 34px;
                 padding: 0 14px;

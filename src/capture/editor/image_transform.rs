@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::recording::editor::model::{
     MotionTransform, DEFAULT_MOTION_END_PERSPECTIVE, MAX_MOTION_POS, MAX_MOTION_YAW,
-    MIN_MOTION_POS, MIN_MOTION_YAW,
+    MAX_MOTION_ZOOM, MIN_MOTION_POS, MIN_MOTION_YAW, MIN_MOTION_ZOOM,
 };
 
 /// A still image's frozen Motion camera pose, stored with its annotation sidecar.
@@ -15,6 +15,7 @@ pub struct StaticImageTransform {
     pub perspective: f64,
     pub pos_x: f64,
     pub pos_y: f64,
+    pub zoom: f64,
 }
 
 impl Default for StaticImageTransform {
@@ -26,6 +27,7 @@ impl Default for StaticImageTransform {
             perspective: DEFAULT_MOTION_END_PERSPECTIVE,
             pos_x: 0.0,
             pos_y: 0.0,
+            zoom: 1.0,
         }
     }
 }
@@ -37,6 +39,7 @@ impl StaticImageTransform {
             && self.roll.abs() < 1e-7
             && self.pos_x.abs() < 1e-7
             && self.pos_y.abs() < 1e-7
+            && (self.zoom - 1.0).abs() < 1e-7
     }
 
     pub(crate) fn sanitized(self) -> Self {
@@ -54,13 +57,14 @@ impl StaticImageTransform {
             perspective: finite(self.perspective, DEFAULT_MOTION_END_PERSPECTIVE).clamp(0.0, 1.0),
             pos_x: finite(self.pos_x, 0.0).clamp(MIN_MOTION_POS, MAX_MOTION_POS),
             pos_y: finite(self.pos_y, 0.0).clamp(MIN_MOTION_POS, MAX_MOTION_POS),
+            zoom: finite(self.zoom, 1.0).clamp(MIN_MOTION_ZOOM, MAX_MOTION_ZOOM),
         }
     }
 
     pub(crate) fn motion_transform(self) -> MotionTransform {
         let transform = self.sanitized();
         MotionTransform {
-            scale: 1.0,
+            scale: transform.zoom,
             rotation_x: transform.pitch,
             rotation_y: transform.yaw,
             rotation_z: transform.roll,
@@ -97,6 +101,7 @@ mod tests {
             perspective: 2.0,
             pos_x: -3.0,
             pos_y: f64::NAN,
+            zoom: 99.0,
         }
         .sanitized();
         assert_eq!(transform.yaw, 24.0);
@@ -105,6 +110,23 @@ mod tests {
         assert_eq!(transform.perspective, 1.0);
         assert_eq!(transform.pos_x, -1.0);
         assert_eq!(transform.pos_y, 0.0);
+        assert_eq!(
+            transform.zoom,
+            crate::recording::editor::model::MAX_MOTION_ZOOM
+        );
+    }
+
+    #[test]
+    fn static_zoom_is_a_saved_non_identity_camera_scale() {
+        let transform = StaticImageTransform {
+            zoom: 2.0,
+            ..StaticImageTransform::default()
+        };
+        assert!(!transform.is_identity());
+        assert_eq!(transform.motion_transform().scale, 2.0);
+        let loaded: StaticImageTransform =
+            serde_json::from_str(&serde_json::to_string(&transform).unwrap()).unwrap();
+        assert_eq!(loaded, transform);
     }
 
     #[test]

@@ -149,10 +149,9 @@ impl MotionEffectTransformTiming {
             }
         };
         Self {
-            transition_duration: self.transition_duration.clamp(
-                MIN_MOTION_TRANSITION_SECONDS,
-                MAX_MOTION_TRANSITION_SECONDS,
-            ),
+            transition_duration: self
+                .transition_duration
+                .clamp(MIN_MOTION_TRANSITION_SECONDS, MAX_MOTION_TRANSITION_SECONDS),
             easing_x1: finite(self.easing_x1, 0.0).clamp(0.0, 1.0),
             easing_y1: finite(self.easing_y1, 0.0).clamp(0.0, 1.0),
             easing_x2: finite(self.easing_x2, 0.0).clamp(0.0, 1.0),
@@ -246,6 +245,8 @@ pub struct MotionSegment {
     pub zoom_anchor_x: f64,
     pub zoom_anchor_y: f64,
     pub is_disabled: bool,
+    pub entry_pose: Option<MotionTransform>,
+    pub exit_pose: Option<MotionTransform>,
     pub from: MotionTransform,
     pub to: MotionTransform,
     /// This clip's own transition timing. ApexShot keeps the persisted
@@ -269,19 +270,28 @@ impl MotionSegment {
             return target;
         }
         let timing = self.timing.clamped();
-        let ease = timing.transition_duration.clamp(0.0, span);
-        // A Motion transform enters once then holds its end pose for the rest
-        // of its clip; the eased return to the initial framing happens in the
-        // gap after it (`release_after`). A zero transition means the target
-        // pose applies for the whole segment.
+        let ease = timing.transition_duration.min(span);
         if ease <= f64::EPSILON {
             return target;
         }
-        if time < self.start + ease {
-            let alpha = ((time - self.start) / ease).clamp(0.0, 1.0);
-            return lerp_transform_spring(self.from, target, timing.apply(alpha));
+        let from = self.entry_pose.unwrap_or(self.from);
+        let progress = ((time - self.start) / ease).clamp(0.0, 1.0);
+        if let Some(exit) = self.exit_pose {
+            if progress >= 0.5 {
+                return lerp_transform_spring(target, exit, timing.apply(2.0 * progress - 1.0));
+            }
+            return lerp_transform_spring(from, target, timing.apply(2.0 * progress));
         }
-        target
+        lerp_transform_spring(from, target, timing.apply(progress))
+    }
+
+    fn final_pose(&self) -> MotionTransform {
+        if self.timing.transition_duration > 0.0 {
+            if let Some(exit) = self.exit_pose {
+                return exit;
+            }
+        }
+        self.target_transform()
     }
 
     /// Segment intensity is stored separately from its camera values.
@@ -296,17 +306,13 @@ impl MotionSegment {
     /// this clip's transition duration; the final move releases over whatever
     /// time is left on the timeline.
     fn release_after(&self, time: f64, available: f64) -> MotionTransform {
-        let target = self.target_transform();
+        let target = self.final_pose();
         let timing = self.timing.clamped();
         let ease = timing.transition_duration.min(available.max(0.0));
         if ease <= f64::EPSILON {
             return MotionTransform::default();
         }
         let progress = ((time - self.end) / ease).clamp(0.0, 1.0);
-        lerp_transform_spring(
-            target,
-            MotionTransform::default(),
-            timing.apply(progress),
-        )
+        lerp_transform_spring(target, MotionTransform::default(), timing.apply(progress))
     }
 }

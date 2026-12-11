@@ -374,7 +374,10 @@ fn gradient_from_fill(
         kind: kind.into(),
         stops: stops
             .iter()
-            .map(|stop| GradientStop::rgba(stop.position, stop.r, stop.g, stop.b, stop.a))
+            .map(|stop| GradientStop {
+                y: stop.y,
+                ..GradientStop::rgba(stop.position, stop.r, stop.g, stop.b, stop.a)
+            })
             .collect(),
         angle_degrees,
         reversed,
@@ -394,6 +397,7 @@ fn fill_from_gradient(gradient: &VideoGradient) -> StageFill {
                 g: stop.g,
                 b: stop.b,
                 a: stop.a,
+                y: stop.y,
             })
             .collect(),
         angle_degrees: gradient.angle_degrees,

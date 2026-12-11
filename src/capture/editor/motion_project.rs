@@ -149,6 +149,16 @@ pub enum MotionTextAnimationFile {
     SlideTop,
     SlideBottom,
     Fade,
+    Focus,
+    Pop,
+    Cascade,
+    ScatterIn,
+    Reveal,
+    FadeUp,
+    FadeDown,
+    ZoomIn,
+    ZoomOut,
+    LettersRise,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -158,6 +168,7 @@ pub enum MotionTextScopeFile {
     Character,
     Word,
     Line,
+    Block,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -182,6 +193,18 @@ pub enum MotionTextAlignmentFile {
 /// sidecar written before formatting existed loads with the styling it had.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionTextFormatFile {
+    #[serde(default)]
+    pub exit_animation: MotionTextAnimationFile,
+    #[serde(default)]
+    pub emphasis_animation: MotionTextAnimationFile,
+    #[serde(default)]
+    pub movement: [crate::recording::editor::model::TextMovement; 3],
+    #[serde(default)]
+    pub mirror_enter_exit: bool,
+    #[serde(default = "default_text_phase_duration")]
+    pub exit_duration: f64,
+    #[serde(default = "default_text_phase_duration")]
+    pub emphasis_duration: f64,
     #[serde(default = "default_text_font_family")]
     pub font_family: String,
     #[serde(default = "default_true")]
@@ -194,6 +217,12 @@ pub struct MotionTextFormatFile {
     pub alignment: MotionTextAlignmentFile,
     #[serde(default)]
     pub wrap_width: f64,
+    #[serde(default)]
+    pub outside_anchor: u8,
+    #[serde(default = "default_text_outside_gap")]
+    pub outside_gap: f64,
+    #[serde(default = "default_text_outside_alignment")]
+    pub outside_alignment: u8,
     #[serde(default = "default_one")]
     pub line_spacing: f64,
     #[serde(default)]
@@ -209,12 +238,21 @@ pub struct MotionTextFormatFile {
 impl Default for MotionTextFormatFile {
     fn default() -> Self {
         Self {
+            exit_animation: MotionTextAnimationFile::None,
+            emphasis_animation: MotionTextAnimationFile::None,
+            movement: Default::default(),
+            mirror_enter_exit: false,
+            exit_duration: 0.5,
+            emphasis_duration: 0.5,
             font_family: default_text_font_family(),
             bold: true,
             italic: false,
             color: default_text_color(),
             alignment: MotionTextAlignmentFile::Center,
             wrap_width: 0.0,
+            outside_anchor: 0,
+            outside_gap: 150.0,
+            outside_alignment: 1,
             line_spacing: 1.0,
             letter_spacing: 0.0,
             rotation: 0.0,
@@ -222,6 +260,17 @@ impl Default for MotionTextFormatFile {
             shadow: true,
         }
     }
+}
+
+fn default_text_phase_duration() -> f64 {
+    0.5
+}
+
+fn default_text_outside_gap() -> f64 {
+    150.0
+}
+fn default_text_outside_alignment() -> u8 {
+    1
 }
 
 fn default_text_font_family() -> String {
@@ -275,6 +324,10 @@ pub struct MotionSegmentFile {
     pub zoom_anchor_x: f64,
     pub zoom_anchor_y: f64,
     pub is_disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_pose: Option<MotionTransformFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_pose: Option<MotionTransformFile>,
     pub from: MotionTransformFile,
     pub to: MotionTransformFile,
     pub timing: MotionTimingFile,
@@ -534,6 +587,8 @@ impl From<&MotionSegment> for MotionSegmentFile {
             zoom_anchor_x: value.zoom_anchor_x,
             zoom_anchor_y: value.zoom_anchor_y,
             is_disabled: value.is_disabled,
+            entry_pose: value.entry_pose.map(Into::into),
+            exit_pose: value.exit_pose.map(Into::into),
             from: value.from.into(),
             to: value.to.into(),
             timing: value.timing.into(),
@@ -551,6 +606,8 @@ impl From<&MotionSegmentFile> for MotionSegment {
             zoom_anchor_x: value.zoom_anchor_x,
             zoom_anchor_y: value.zoom_anchor_y,
             is_disabled: value.is_disabled,
+            entry_pose: value.entry_pose.map(Into::into),
+            exit_pose: value.exit_pose.map(Into::into),
             from: value.from.into(),
             to: value.to.into(),
             timing: value.timing.into(),
@@ -568,6 +625,16 @@ impl From<MotionTextAnimation> for MotionTextAnimationFile {
             MotionTextAnimation::SlideTop => Self::SlideTop,
             MotionTextAnimation::SlideBottom => Self::SlideBottom,
             MotionTextAnimation::Fade => Self::Fade,
+            MotionTextAnimation::Focus => Self::Focus,
+            MotionTextAnimation::Pop => Self::Pop,
+            MotionTextAnimation::Cascade => Self::Cascade,
+            MotionTextAnimation::ScatterIn => Self::ScatterIn,
+            MotionTextAnimation::Reveal => Self::Reveal,
+            MotionTextAnimation::FadeUp => Self::FadeUp,
+            MotionTextAnimation::FadeDown => Self::FadeDown,
+            MotionTextAnimation::ZoomIn => Self::ZoomIn,
+            MotionTextAnimation::ZoomOut => Self::ZoomOut,
+            MotionTextAnimation::LettersRise => Self::LettersRise,
         }
     }
 }
@@ -582,6 +649,16 @@ impl From<MotionTextAnimationFile> for MotionTextAnimation {
             MotionTextAnimationFile::SlideTop => Self::SlideTop,
             MotionTextAnimationFile::SlideBottom => Self::SlideBottom,
             MotionTextAnimationFile::Fade => Self::Fade,
+            MotionTextAnimationFile::Focus => Self::Focus,
+            MotionTextAnimationFile::Pop => Self::Pop,
+            MotionTextAnimationFile::Cascade => Self::Cascade,
+            MotionTextAnimationFile::ScatterIn => Self::ScatterIn,
+            MotionTextAnimationFile::Reveal => Self::Reveal,
+            MotionTextAnimationFile::FadeUp => Self::FadeUp,
+            MotionTextAnimationFile::FadeDown => Self::FadeDown,
+            MotionTextAnimationFile::ZoomIn => Self::ZoomIn,
+            MotionTextAnimationFile::ZoomOut => Self::ZoomOut,
+            MotionTextAnimationFile::LettersRise => Self::LettersRise,
         }
     }
 }
@@ -609,12 +686,21 @@ impl From<MotionTextAlignmentFile> for MotionTextAlignment {
 impl From<&MotionTextFormat> for MotionTextFormatFile {
     fn from(value: &MotionTextFormat) -> Self {
         Self {
+            exit_animation: value.exit_animation.into(),
+            emphasis_animation: value.emphasis_animation.into(),
+            movement: value.movement,
+            mirror_enter_exit: value.mirror_enter_exit,
+            exit_duration: value.exit_duration.clamp(0.05, 10.0),
+            emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
             font_family: value.font_family.clone(),
             bold: value.bold,
             italic: value.italic,
             color: value.color,
             alignment: value.alignment.into(),
             wrap_width: value.wrap_width,
+            outside_anchor: value.outside_anchor.min(3),
+            outside_gap: value.outside_gap.clamp(0.0, 300.0),
+            outside_alignment: value.outside_alignment.min(2),
             line_spacing: value.line_spacing,
             letter_spacing: value.letter_spacing,
             rotation: value.rotation,
@@ -627,12 +713,25 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
 impl From<&MotionTextFormatFile> for MotionTextFormat {
     fn from(value: &MotionTextFormatFile) -> Self {
         Self {
+            exit_animation: value.exit_animation.into(),
+            emphasis_animation: value.emphasis_animation.into(),
+            movement: value.movement,
+            mirror_enter_exit: value.mirror_enter_exit,
+            exit_duration: value.exit_duration.clamp(0.05, 10.0),
+            emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
             font_family: value.font_family.clone(),
             bold: value.bold,
             italic: value.italic,
             color: value.color,
             alignment: value.alignment.into(),
             wrap_width: value.wrap_width,
+            outside_anchor: value.outside_anchor.min(3),
+            outside_from_anchor: None,
+            outside_from_alignment: None,
+            outside_drag_offset: (0.0, 0.0),
+            outside_mix: 1.0,
+            outside_gap: value.outside_gap.clamp(0.0, 300.0),
+            outside_alignment: value.outside_alignment.min(2),
             line_spacing: value.line_spacing,
             letter_spacing: value.letter_spacing,
             rotation: value.rotation,
@@ -648,6 +747,7 @@ impl From<MotionTextScope> for MotionTextScopeFile {
             MotionTextScope::Character => Self::Character,
             MotionTextScope::Word => Self::Word,
             MotionTextScope::Line => Self::Line,
+            MotionTextScope::Block => Self::Block,
         }
     }
 }
@@ -658,6 +758,7 @@ impl From<MotionTextScopeFile> for MotionTextScope {
             MotionTextScopeFile::Character => Self::Character,
             MotionTextScopeFile::Word => Self::Word,
             MotionTextScopeFile::Line => Self::Line,
+            MotionTextScopeFile::Block => Self::Block,
         }
     }
 }
@@ -1297,6 +1398,8 @@ mod tests {
             start: 0.0,
             end: 2.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: 0.5,
             zoom_anchor_y: 0.5,
@@ -1361,6 +1464,8 @@ mod tests {
             start: 0.0,
             end: 3.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 0.8,
             zoom_anchor_x: 0.25,
             zoom_anchor_y: 0.75,

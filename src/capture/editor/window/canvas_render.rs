@@ -1312,6 +1312,30 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             resolved
         };
 
+        // Round the scene on the checkerboard in the editor preview.
+        let paint_base_inner = paint_base;
+        let paint_base = |context: &Context, interactive: bool, fill_only: bool| -> bool {
+            if !has_background {
+                return paint_base_inner(context, interactive, fill_only);
+            }
+            context.set_operator(gtk4::cairo::Operator::Source);
+            draw_canvas_checkerboard_background(context, width, height, None, !prefers_dark);
+            let _ = context.save();
+            context.new_path();
+            crate::capture::editor::render::rounded_rect_path(
+                context,
+                canvas_t.offset_x,
+                canvas_t.offset_y,
+                virtual_w * canvas_t.scale,
+                virtual_h * canvas_t.scale,
+                14.0,
+            );
+            context.clip();
+            let resolved = paint_base_inner(context, interactive, fill_only);
+            let _ = context.restore();
+            resolved
+        };
+
         if transform_active {
             paint_base(context, interactive_frame, true);
             let layout = card_composition(
@@ -1865,6 +1889,7 @@ mod tests {
                 perspective: 0.18,
                 pos_x,
                 pos_y,
+                zoom: 1.0,
             };
             let width = static_layout.canvas_width as i32;
             let height = static_layout.canvas_height as i32;
