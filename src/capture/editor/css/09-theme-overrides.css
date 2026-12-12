@@ -211,12 +211,42 @@
             }
 
             .editor-root.editor-theme-light .editor-motion-confirm-card {
-                background: #ffffff;
-                border: 1px solid rgba(17, 24, 39, 0.16);
+                background-color: #ffffff;
+                background-image: linear-gradient(
+                    to bottom,
+                    alpha(#ff670d, 0.05),
+                    transparent 110px
+                );
+                border: 1px solid rgba(17, 24, 39, 0.12);
+                box-shadow: 0 18px 48px rgba(17, 24, 39, 0.16);
             }
 
-            .editor-root.editor-theme-light .editor-motion-confirm-card .editor-select-inspector-hint {
-                color: alpha(#1d2129, 0.72);
+            .editor-root.editor-theme-light .editor-motion-confirm-icon {
+                color: #c2410c;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card .editor-motion-confirm-title {
+                color: alpha(#1d2129, 0.94);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card .editor-motion-confirm-body {
+                color: alpha(#1d2129, 0.64);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary {
+                background: alpha(#111827, 0.06);
+                border: 1px solid alpha(#111827, 0.12);
+                color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary:hover {
+                background: alpha(#111827, 0.10);
+                color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary:active {
+                background: alpha(#111827, 0.14);
+                color: #1d2129;
             }
 
             .editor-root.editor-theme-light button.editor-floating-zoom-step {

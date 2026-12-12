@@ -1,6 +1,6 @@
 use gtk4::{
-    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Label, Orientation,
-    Overlay, Stack,
+    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Image, Justify,
+    Label, Orientation, Overlay, Stack,
 };
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -80,29 +80,10 @@ pub(in crate::capture::editor::window) fn annotations_need_snapshot(state: &Edit
     !state.actions.is_empty()
 }
 
-/// Height-to-width ratio past which a still counts as a long screenshot.
-/// The tallest phone screens run about 2.33:1 (21:9) and a portrait monitor
-/// 1.8:1; a scrolling capture of two and a half screens is already past this.
-const LONG_IMAGE_RATIO: f64 = 2.4;
-
-/// Whether the still is a long screenshot, such as a scrolling capture.
-/// Motion frames the whole still on one card, so a page this tall would shrink
-/// to an unreadable strip, and each frame would composite far more pixels than
-/// any screen holds. Those captures stay in Static.
-pub(in crate::capture::editor::window) fn is_long_image(width: u32, height: u32) -> bool {
-    width > 0 && f64::from(height) / f64::from(width) > LONG_IMAGE_RATIO
-}
-
-pub(in crate::capture::editor::window) fn long_image_motion_tooltip() -> String {
-    t("Motion isn't available for long screenshots")
-}
-
 #[derive(Clone, Copy)]
 enum ConfirmKind {
     ToMotion,
     ToStatic,
-    /// A notice, not a question: the still is too long for Motion.
-    LongImage,
 }
 
 pub(in crate::capture::editor::window) fn request_enter_motion(
@@ -116,33 +97,12 @@ pub(in crate::capture::editor::window) fn request_enter_motion(
     if empty_drop_zone {
         return;
     }
-    let (long_image, needs_confirm) = {
+    let needs_confirm = {
         let guard = state.lock().unwrap();
-        let (width, height) = guard.working_image.dimensions();
-        (
-            is_long_image(width, height),
-            annotations_need_snapshot(&guard) && !load_config().skip_static_to_motion_confirm,
-        )
+        annotations_need_snapshot(&guard) && !load_config().skip_static_to_motion_confirm
     };
-    if long_image {
-        show_confirm(
-            window,
-            confirm_overlay,
-            ConfirmKind::LongImage,
-            Rc::new(|| {}),
-        );
-        return;
-    }
     if needs_confirm {
-        show_confirm(
-            window,
-            confirm_overlay,
-            ConfirmKind::ToMotion,
-            Rc::new({
-                let enter = enter.clone();
-                move || enter()
-            }),
-        );
+        show_confirm(window, confirm_overlay, ConfirmKind::ToMotion, enter);
         return;
     }
     enter();
@@ -182,13 +142,7 @@ fn show_confirm(
             t("Motion effect segments can't be edited in Static mode and will be cleared if you continue."),
             "motion_to_static",
         ),
-        ConfirmKind::LongImage => (
-            long_image_motion_tooltip(),
-            t("This screenshot is too long to animate. Scrolling captures and other long images stay in Static, where every annotation and export tool still works."),
-            "",
-        ),
     };
-    let notice = matches!(kind, ConfirmKind::LongImage);
 
     let card = GtkBox::new(Orientation::Vertical, 12);
     card.add_css_class("editor-motion-confirm-card");
@@ -200,41 +154,48 @@ fn show_confirm(
     card.set_hexpand(true);
     card.set_vexpand(true);
 
+    let icon = Image::from_icon_name("dialog-warning-symbolic");
+    icon.set_pixel_size(32);
+    icon.set_halign(Align::Center);
+    icon.add_css_class("editor-motion-confirm-icon");
+
     let title_label = Label::new(Some(&title));
     title_label.add_css_class("editor-inspector-title");
-    title_label.set_xalign(0.0);
+    title_label.add_css_class("editor-motion-confirm-title");
+    title_label.set_xalign(0.5);
+    title_label.set_justify(Justify::Center);
     title_label.set_wrap(true);
-    title_label.set_max_width_chars(44);
+    title_label.set_max_width_chars(28);
 
     let body_label = Label::new(Some(&body));
     body_label.add_css_class("editor-select-inspector-hint");
-    body_label.set_xalign(0.0);
+    body_label.add_css_class("editor-motion-confirm-body");
+    body_label.set_xalign(0.5);
+    body_label.set_justify(Justify::Center);
     body_label.set_wrap(true);
-    body_label.set_max_width_chars(44);
+    body_label.set_max_width_chars(36);
 
     let skip = CheckButton::with_label(&t("Don't show this again"));
     skip.add_css_class("editor-motion-confirm-skip");
+    skip.set_halign(Align::Center);
 
     let buttons = GtkBox::new(Orientation::Horizontal, 8);
     buttons.set_halign(Align::Fill);
     let cancel = Button::with_label(&t("Cancel"));
-    cancel.set_has_frame(false);
+    cancel.set_has_frame(true);
     cancel.add_css_class("editor-sidebar-action-button");
-    // Keep the primary action at the far edge and Cancel alone on the left,
-    // instead of the two buttons huddling together on the right.
-    let buttons_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    buttons_spacer.set_hexpand(true);
-    let cont = Button::with_label(&if notice { t("Got it") } else { t("Continue") });
-    cont.set_has_frame(false);
+    cancel.add_css_class("editor-motion-confirm-button");
+    cancel.add_css_class("editor-motion-confirm-secondary");
+    cancel.set_hexpand(true);
+    let cont = Button::with_label(&t("Continue"));
+    cont.set_has_frame(true);
     cont.add_css_class("editor-done-button");
+    cont.add_css_class("editor-motion-confirm-button");
+    cont.set_hexpand(true);
     buttons.append(&cancel);
-    buttons.append(&buttons_spacer);
     buttons.append(&cont);
 
-    // A notice has nothing to cancel or skip: it only acknowledges.
-    skip.set_visible(!notice);
-    cancel.set_visible(!notice);
-
+    card.append(&icon);
     card.append(&title_label);
     card.append(&body_label);
     card.append(&skip);
@@ -271,28 +232,4 @@ pub(in crate::capture::editor::window) fn install_confirm_overlay(
 ) {
     root_overlay.add_overlay(confirm);
     root_overlay.set_clip_overlay(confirm, true);
-}
-
-#[cfg(test)]
-mod long_image_tests {
-    use super::is_long_image;
-
-    #[test]
-    fn scrolling_captures_are_long_but_screens_and_phones_are_not() {
-        // Screens: landscape, ultrawide, portrait monitor, tall phone.
-        for (width, height) in [
-            (1920, 1080),
-            (5120, 1440),
-            (1080, 1920),
-            (1170, 2532),
-            (1644, 3840),
-        ] {
-            assert!(!is_long_image(width, height), "{width}x{height}");
-        }
-        // A stitched page and a narrow scrolling region.
-        for (width, height) in [(1920, 9000), (1920, 4800), (800, 2600)] {
-            assert!(is_long_image(width, height), "{width}x{height}");
-        }
-        assert!(!is_long_image(0, 100));
-    }
 }

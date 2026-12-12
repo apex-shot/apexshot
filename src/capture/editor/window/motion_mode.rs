@@ -33,8 +33,8 @@ use preview::draw_motion_preview;
 pub(super) use preview::{preview_time, same_backdrop_appearance};
 pub(super) use session::{LookPanels, MotionHoverTrack, MotionRuntime, MotionSession};
 pub(super) use transition::{
-    apply_editor_mode, install_confirm_overlay, is_long_image, long_image_motion_tooltip,
-    request_enter_motion, request_leave_motion, show_motion_tool_page, MotionModeChrome,
+    apply_editor_mode, install_confirm_overlay, request_enter_motion, request_leave_motion,
+    show_motion_tool_page, MotionModeChrome,
 };
 pub(super) use watermark::build_motion_watermark_panel;
 pub(in crate::capture::editor::window) use widgets::{
@@ -169,22 +169,33 @@ mod tests {
         );
     }
 
-    /// Cancel sits alone on the left of the confirm dialog and the primary
-    /// Continue stays at the far right, instead of the two buttons huddling
-    /// together on the right.
+    /// The confirm dialog pairs its actions in one row with no spacer: both
+    /// buttons expand to the same width, Cancel as the filled secondary and
+    /// Continue as the orange primary. The copy above them is centred, and the
+    /// secondary line wraps at a readable measure.
     #[test]
-    fn motion_confirm_buttons_keep_cancel_on_the_left() {
-        let transition = include_str!("motion_mode/transition.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
+    fn motion_confirm_dialog_centres_its_copy_and_pairs_equal_width_actions() {
+        let transition = include_str!("motion_mode/transition.rs");
+        assert!(
+            transition.contains("Image::from_icon_name(\"dialog-warning-symbolic\")")
+                && transition.contains("icon.set_pixel_size(32)")
+        );
+        assert!(
+            transition.contains("title_label.set_xalign(0.5)")
+                && transition.contains("title_label.set_justify(Justify::Center)")
+                && transition.contains("body_label.set_xalign(0.5)")
+                && transition.contains("body_label.set_justify(Justify::Center)")
+                && transition.contains("body_label.set_max_width_chars(36)")
+                && transition.contains("skip.set_halign(Align::Center)")
+        );
         assert!(
             transition.contains("buttons.set_halign(Align::Fill)")
-                && transition.contains("buttons_spacer.set_hexpand(true)")
+                && transition.contains("cancel.set_hexpand(true)")
+                && transition.contains("cont.set_hexpand(true)")
                 && transition.contains("buttons.append(&cancel)")
-                && transition.contains("buttons.append(&buttons_spacer)")
-                && transition.contains("buttons.append(&cont)"),
-            "Cancel should sit on the left with Continue at the far right"
+                && transition.contains("buttons.append(&cont)")
+                && !transition.contains("buttons_spacer"),
+            "Cancel and Continue should fill one row as equal-width buttons"
         );
     }
 
