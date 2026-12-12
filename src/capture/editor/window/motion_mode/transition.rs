@@ -1,5 +1,5 @@
 use gtk4::{
-    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Image, Justify,
+    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Image, Justification,
     Label, Orientation, Overlay, Stack,
 };
 use std::rc::Rc;
@@ -163,7 +163,7 @@ fn show_confirm(
     title_label.add_css_class("editor-inspector-title");
     title_label.add_css_class("editor-motion-confirm-title");
     title_label.set_xalign(0.5);
-    title_label.set_justify(Justify::Center);
+    title_label.set_justify(Justification::Center);
     title_label.set_wrap(true);
     title_label.set_max_width_chars(28);
 
@@ -171,7 +171,7 @@ fn show_confirm(
     body_label.add_css_class("editor-select-inspector-hint");
     body_label.add_css_class("editor-motion-confirm-body");
     body_label.set_xalign(0.5);
-    body_label.set_justify(Justify::Center);
+    body_label.set_justify(Justification::Center);
     body_label.set_wrap(true);
     body_label.set_max_width_chars(36);
 

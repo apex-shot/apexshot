@@ -182,9 +182,9 @@ mod tests {
         );
         assert!(
             transition.contains("title_label.set_xalign(0.5)")
-                && transition.contains("title_label.set_justify(Justify::Center)")
+                && transition.contains("title_label.set_justify(Justification::Center)")
                 && transition.contains("body_label.set_xalign(0.5)")
-                && transition.contains("body_label.set_justify(Justify::Center)")
+                && transition.contains("body_label.set_justify(Justification::Center)")
                 && transition.contains("body_label.set_max_width_chars(36)")
                 && transition.contains("skip.set_halign(Align::Center)")
         );

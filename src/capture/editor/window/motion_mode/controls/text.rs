@@ -286,13 +286,16 @@ pub(super) fn install(
             let session = session.clone();
             let preview = preview.clone();
             let request = request.clone();
-            let mut started = None;
+            let started = Cell::new(None);
             preview.add_tick_callback(move |widget, clock| {
                 if generation.get() != expected {
                     return gtk4::glib::ControlFlow::Break;
                 }
                 let now = clock.frame_time();
-                let start = *started.get_or_insert(now);
+                let start = started.get().unwrap_or_else(|| {
+                    started.set(Some(now));
+                    now
+                });
                 let elapsed = ((now - start).max(0) as f64) / 1_000_000.0;
                 let progress = (elapsed / TEXT_LAYOUT_EASE_SECONDS).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - progress).powi(3);
