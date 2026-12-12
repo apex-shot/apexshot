@@ -181,6 +181,7 @@ fn show_confirm(
 
     let buttons = GtkBox::new(Orientation::Horizontal, 8);
     buttons.set_halign(Align::Fill);
+    buttons.set_homogeneous(true);
     let cancel = Button::with_label(&t("Cancel"));
     cancel.set_has_frame(true);
     cancel.add_css_class("editor-sidebar-action-button");
@@ -191,6 +192,7 @@ fn show_confirm(
     cont.set_has_frame(true);
     cont.add_css_class("editor-done-button");
     cont.add_css_class("editor-motion-confirm-button");
+    cont.add_css_class("editor-motion-confirm-primary");
     cont.set_hexpand(true);
     buttons.append(&cancel);
     buttons.append(&cont);

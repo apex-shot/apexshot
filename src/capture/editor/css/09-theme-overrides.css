@@ -212,13 +212,16 @@
 
             .editor-root.editor-theme-light .editor-motion-confirm-card {
                 background-color: #ffffff;
-                background-image: linear-gradient(
-                    to bottom,
-                    alpha(#ff670d, 0.05),
-                    transparent 110px
+                background-image: radial-gradient(
+                    ellipse at center top,
+                    alpha(#ff670d, 0.14) 0%,
+                    alpha(#ff670d, 0.05) 34%,
+                    transparent 70%
                 );
-                border: 1px solid rgba(17, 24, 39, 0.12);
-                box-shadow: 0 18px 48px rgba(17, 24, 39, 0.16);
+                border: 1px solid alpha(#c2410c, 0.20);
+                box-shadow:
+                    0 26px 60px alpha(#111827, 0.20),
+                    0 6px 20px alpha(#111827, 0.10);
             }
 
             .editor-root.editor-theme-light .editor-motion-confirm-icon {
@@ -226,11 +229,11 @@
             }
 
             .editor-root.editor-theme-light .editor-motion-confirm-card .editor-motion-confirm-title {
-                color: alpha(#1d2129, 0.94);
+                color: alpha(#1d2129, 0.96);
             }
 
             .editor-root.editor-theme-light .editor-motion-confirm-card .editor-motion-confirm-body {
-                color: alpha(#1d2129, 0.64);
+                color: alpha(#1d2129, 0.76);
             }
 
             .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary {
@@ -247,6 +250,11 @@
             .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary:active {
                 background: alpha(#111827, 0.14);
                 color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-primary:focus-visible {
+                outline: 2px solid alpha(#1d2129, 0.75);
+                outline-offset: 2px;
             }
 
             .editor-root.editor-theme-light button.editor-floating-zoom-step {
