@@ -1060,6 +1060,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         });
     }
     let text_drag = Rc::new(Cell::new(None::<super::super::motion_render::TextDrag>));
+    let drag_preview_cache = Rc::new(RefCell::new(None::<super::preview::TextlessPreviewFrame>));
     let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
     let hover = gtk4::EventControllerMotion::new();
     hover.connect_motion({
@@ -1085,6 +1086,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     preview.add_controller(hover);
     preview.set_draw_func({
         let drag = text_drag.clone();
+        let drag_preview_cache = drag_preview_cache.clone();
         let session_runtime = session.runtime.clone();
         let studio_mark = studio_mark.clone();
         let prefers_dark = session.prefers_dark;
@@ -1107,15 +1109,28 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             let _ = context.save();
             context.scale(1.0 / scale, 1.0 / scale);
             context.translate(pad.into(), pad.into());
-            super::draw_motion_preview(
-                context,
-                width,
-                height,
-                scale,
-                &session_runtime,
-                prefers_dark,
-                &studio_mark,
-            );
+            if drag.get().is_some() {
+                super::preview::draw_motion_preview_dragging(
+                    context,
+                    width,
+                    height,
+                    scale,
+                    &session_runtime,
+                    prefers_dark,
+                    &studio_mark,
+                    &drag_preview_cache,
+                );
+            } else {
+                super::draw_motion_preview(
+                    context,
+                    width,
+                    height,
+                    scale,
+                    &session_runtime,
+                    prefers_dark,
+                    &studio_mark,
+                );
+            }
             let _ = context.restore();
             let Some(point) = pointer.get().or_else(|| drag.get().map(|d| d.point)) else {
                 return;

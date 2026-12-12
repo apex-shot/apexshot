@@ -2,11 +2,37 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::recording::editor::model::{MotionState, MotionTextSegment, TextDirection, TextScale};
+use crate::recording::editor::model::{
+    sanitize_motion_text_free_center, MotionState, MotionTextSegment, TextDirection, TextScale,
+};
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
 use super::super::{MotionModeParts, MotionRuntime, MotionSession};
 use super::{Redraw, RequestLivePreview, RequestTextTransitionPreview};
+
+const TEXT_LAYOUT_EASE_SECONDS: f64 = 0.18;
+
+/// Commit any in-flight placement ease at its destination so a new gesture
+/// starts from the geometry the user already sees stored.
+fn settle_text_layout_animation(runtime: &mut MotionRuntime) {
+    let mut settled = false;
+    for text in &mut runtime.motion.text_segments {
+        if text.format.outside_from_anchor.is_none()
+            && text.format.outside_from_free_center.is_none()
+        {
+            continue;
+        }
+        text.format.outside_from_anchor = None;
+        text.format.outside_from_alignment = None;
+        text.format.outside_from_free_center = None;
+        text.format.outside_drag_offset = (0.0, 0.0);
+        text.format.outside_mix = 1.0;
+        settled = true;
+    }
+    if settled {
+        runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+    }
+}
 
 /// Everything needed to map between preview view coordinates and a title's
 /// own reference rectangle.
@@ -244,36 +270,59 @@ pub(super) fn install(
             })
         }
     });
+    // Short ease-out on the GTK frame clock: the dragged group starts at the
+    // position it was displayed at and every line settles into its committed
+    // placement while the card reflow moves with it.
+    let layout_ease_generation = Rc::new(Cell::new(0u64));
     let animate_layout = {
-        let token = Rc::new(Cell::new(0u64));
+        let generation = layout_ease_generation.clone();
         let session = session.runtime.clone();
+        let preview = parts.shell.preview.clone();
         let request = request_live_preview.clone();
         move || {
-            token.set(token.get().wrapping_add(1));
-            let expected = token.get();
-            let token = token.clone();
+            generation.set(generation.get().wrapping_add(1));
+            let expected = generation.get();
+            let generation = generation.clone();
             let session = session.clone();
+            let preview = preview.clone();
             let request = request.clone();
-            let start = std::time::Instant::now();
-            request();
-            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-                if token.get() != expected {
+            let mut started = None;
+            preview.add_tick_callback(move |widget, clock| {
+                if generation.get() != expected {
                     return gtk4::glib::ControlFlow::Break;
                 }
-                let progress = (start.elapsed().as_secs_f64() / 0.4).min(1.0);
+                let now = clock.frame_time();
+                let start = *started.get_or_insert(now);
+                let elapsed = ((now - start).max(0) as f64) / 1_000_000.0;
+                let progress = (elapsed / TEXT_LAYOUT_EASE_SECONDS).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - progress).powi(3);
                 let mut runtime = session.borrow_mut();
+                let mut animated = false;
                 for text in &mut runtime.motion.text_segments {
+                    if text.format.outside_from_anchor.is_none()
+                        && text.format.outside_from_free_center.is_none()
+                    {
+                        continue;
+                    }
+                    animated = true;
                     text.format.outside_mix = eased;
                     if progress >= 1.0 {
                         text.format.outside_from_anchor = None;
                         text.format.outside_from_alignment = None;
+                        text.format.outside_from_free_center = None;
                         text.format.outside_drag_offset = (0.0, 0.0);
+                        text.format.outside_mix = 1.0;
                     }
                 }
-                runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+                if animated {
+                    runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+                }
                 drop(runtime);
+                if !animated {
+                    return gtk4::glib::ControlFlow::Break;
+                }
                 request();
+                widget.queue_draw();
                 if progress >= 1.0 {
                     gtk4::glib::ControlFlow::Break
                 } else {
@@ -319,6 +368,12 @@ pub(super) fn install(
             let Some(preview) = preview.upgrade() else {
                 return;
             };
+            {
+                // A new grab starts from the committed pose, never from a
+                // mid-flight ease.
+                let mut runtime = runtime.borrow_mut();
+                settle_text_layout_animation(&mut runtime);
+            }
             let Some(placement) = preview_placement_context(&runtime, &preview) else {
                 return;
             };
@@ -382,20 +437,54 @@ pub(super) fn install(
                 return;
             };
             current.point = (current.origin.0 + dx, current.origin.1 + dy);
-            let (anchor, align) = current.destination(placement.layout);
+            let target = current.destination(placement.layout);
             let offset = current.offset(placement.layout);
+            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+                return;
+            };
+            let (time, free_center) = {
+                let runtime = runtime.borrow();
+                let time = super::super::preview::preview_time(&runtime);
+                (
+                    time,
+                    current.free_center(&cr, placement.layout, &runtime.motion, time),
+                )
+            };
+            if target.is_none() && free_center.is_none() {
+                return;
+            }
             let mut runtime = runtime.borrow_mut();
-            let time = super::super::preview::preview_time(&runtime);
             runtime.begin_motion_command();
             runtime.motion.playhead = time;
             for line in &mut runtime.motion.text_segments {
-                if line.start <= time && time <= line.end {
+                if line.is_disabled
+                    || line.text.trim().is_empty()
+                    || time < line.start
+                    || time > line.end
+                {
+                    continue;
+                }
+                let from_free = sanitize_motion_text_free_center(line.format.outside_free_center);
+                if from_free.is_some() {
+                    line.format.outside_from_free_center = from_free;
+                    // Keep the source anchor so the free block is measured at
+                    // its previous width while a snap eases in.
                     line.format.outside_from_anchor = Some(line.format.outside_anchor);
-                    line.format.outside_from_alignment = Some(line.format.outside_alignment);
-                    line.format.outside_drag_offset = offset;
-                    line.format.outside_mix = 0.0;
-                    line.format.outside_anchor = anchor;
-                    line.format.outside_alignment = align;
+                } else {
+                    line.format.outside_from_free_center = None;
+                    line.format.outside_from_anchor = Some(line.format.outside_anchor);
+                }
+                line.format.outside_from_alignment =
+                    from_free.is_none().then_some(line.format.outside_alignment);
+                line.format.outside_drag_offset = offset;
+                line.format.outside_mix = 0.0;
+                match target {
+                    Some((anchor, align)) => {
+                        line.format.outside_anchor = anchor;
+                        line.format.outside_alignment = align;
+                        line.format.outside_free_center = None;
+                    }
+                    None => line.format.outside_free_center = free_center,
                 }
             }
             drop(runtime);
@@ -423,6 +512,7 @@ pub(super) fn install(
                 return;
             }
             let mut runtime = session.borrow_mut();
+            settle_text_layout_animation(&mut runtime);
             let from = runtime
                 .motion
                 .text_segments
@@ -432,11 +522,17 @@ pub(super) fn install(
             runtime.hover_time = None;
             runtime.hover_track = None;
             for text in &mut runtime.motion.text_segments {
+                let from_free = sanitize_motion_text_free_center(text.format.outside_free_center);
+                text.format.outside_from_free_center = from_free;
+                // An anchored source and a free source both keep the anchor
+                // their block width was measured with.
                 text.format.outside_from_anchor = Some(from);
                 text.format.outside_from_alignment = None;
                 text.format.outside_drag_offset = (0.0, 0.0);
                 text.format.outside_mix = 0.0;
                 text.format.outside_anchor = anchor as u8;
+                // Choosing an edge leaves free placement behind.
+                text.format.outside_free_center = None;
             }
             // Inspector edits preview the settled text pose within its clip.
             if !runtime.playing {

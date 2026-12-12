@@ -537,6 +537,7 @@ impl MotionState {
             format.outside_anchor = first.format.outside_anchor;
             format.outside_gap = first.format.outside_gap;
             format.outside_alignment = first.format.outside_alignment;
+            format.outside_free_center = first.format.outside_free_center;
             format.wrap_width = first.format.wrap_width;
         }
         self.text_segments.push(MotionTextSegment {

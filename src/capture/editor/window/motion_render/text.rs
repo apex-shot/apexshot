@@ -621,6 +621,8 @@ fn outside_text_layout_at(
     };
     let fraction = if side { fraction.clamp(0.2, 0.6) } else { 0.85 };
     let text_width = (stage.bounds_w * fraction).min(stage.bounds_w - margin * 2.0);
+    let mut ink_left = f64::INFINITY;
+    let mut ink_right = f64::NEG_INFINITY;
     let mut heights: Vec<_> = texts
         .iter()
         .map(|s| {
@@ -631,6 +633,13 @@ fn outside_text_layout_at(
                 font_size * s.size,
                 text_width,
             );
+            // Where the glyphs actually sit inside the paragraph box at the
+            // same wrapping width. A short, centred title keeps the whole
+            // 85 % column empty on both sides, so free placement has to clamp
+            // the ink, not the box.
+            let (ink, _) = layout.pixel_extents();
+            ink_left = ink_left.min(f64::from(ink.x()));
+            ink_right = ink_right.max(f64::from(ink.x() + ink.width()));
             f64::from(layout.pixel_size().1).max(1.0) + font_size * 0.12
         })
         .collect();
@@ -672,7 +681,37 @@ fn outside_text_layout_at(
             top + stage.bounds_h - margin - total - gap - image_bottom,
         ),
     };
-    let (x, y, dx, dy) = target(anchor);
+    let (x, y, dx, dy) = if let Some((center_x, center_y)) =
+        sanitize_motion_text_free_center(first.format.outside_free_center)
+    {
+        // Free placement centers the measured block on the stored stage
+        // point and keeps the image centered: no reflow shift. The clamped
+        // range follows the visible ink, so the block may hang its empty
+        // paragraph box off the stage while the glyphs stay inside the
+        // margins.
+        let total: f64 = heights.iter().sum();
+        let ink_left = ink_left * scale;
+        let ink_right = ink_right * scale;
+        let min_x = left + margin - ink_left;
+        let max_x = left + stage.bounds_w - margin - ink_right;
+        let mut x = left + center_x * stage.bounds_w - text_width * 0.5;
+        x = if max_x >= min_x {
+            x.clamp(min_x, max_x)
+        } else {
+            left + (stage.bounds_w - text_width) * 0.5
+        };
+        let min_y = top + margin;
+        let max_y = top + stage.bounds_h - margin - total;
+        let mut y = top + center_y * stage.bounds_h - total * 0.5;
+        y = if max_y >= min_y {
+            y.clamp(min_y, max_y)
+        } else {
+            top + (stage.bounds_h - total) * 0.5
+        };
+        (x, y, 0.0, 0.0)
+    } else {
+        target(anchor)
+    };
     let start = texts.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
     let end = texts.iter().map(|s| s.end).fold(0.0, f64::max);
     let ease = |v: f64| {
@@ -693,14 +732,32 @@ fn outside_text_layout_at(
         y,
         alpha: amount,
     };
-    if let Some(from) = first.format.outside_from_anchor {
+    let from_anchor = first.format.outside_from_anchor;
+    let from_free = sanitize_motion_text_free_center(first.format.outside_from_free_center);
+    if from_anchor.is_some() || from_free.is_some() {
         let mut previous = motion.clone();
         for text in &mut previous.text_segments {
-            text.format.outside_anchor = from;
-            if let Some(alignment) = first.format.outside_from_alignment {
-                text.format.outside_alignment = alignment;
-            }
             text.format.outside_from_anchor = None;
+            text.format.outside_from_alignment = None;
+            text.format.outside_from_free_center = None;
+            if let Some(center) = from_free {
+                text.format.outside_free_center = Some(center);
+                // The free source keeps the anchor it was measured with, so
+                // snapping to another edge does not reflow the block mid-ease.
+                if let Some(from) = from_anchor {
+                    text.format.outside_anchor = from;
+                }
+            } else {
+                // An anchored source must not keep a stale free center from
+                // an earlier placement, or the previous pose would be free.
+                text.format.outside_free_center = None;
+                if let Some(from) = from_anchor {
+                    text.format.outside_anchor = from;
+                }
+                if let Some(alignment) = first.format.outside_from_alignment {
+                    text.format.outside_alignment = alignment;
+                }
+            }
         }
         if let Some(old) = outside_text_layout_at(context, stage, &previous, time, composition) {
             let mix = first.format.outside_mix.clamp(0.0, 1.0);
@@ -820,32 +877,72 @@ impl TextDrag {
         )
     }
 
-    fn targets(self, card: CardLayout) -> impl Iterator<Item = (u8, u8, f64, f64)> {
+    /// The anchored destination the pointer is close enough to snap to.
+    /// Only a narrow band along each stage edge counts; every interior drop
+    /// stays free so the group lands exactly where it was released.
+    pub fn destination(self, card: CardLayout) -> Option<(u8, u8)> {
         let stage = card.stage;
-        let w = stage.bounds_w;
-        let h = stage.bounds_h;
+        let (w, h) = (stage.bounds_w, stage.bounds_h);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
         let left = stage.center_x - w * 0.5;
         let top = stage.center_y - h * 0.5;
-        (0..4).flat_map(move |edge| {
-            (0..3).map(move |slot| {
-                let t = (f64::from(slot) + 0.5) / 3.0;
-                let (x, y) = match edge {
-                    0 => (left + 12.0, top + t * h),
-                    1 => (left + t * w, top + 12.0),
-                    2 => (left + w - 12.0, top + t * h),
-                    _ => (left + t * w, top + h - 12.0),
-                };
-                (edge, slot, x, y)
-            })
-        })
+        let (x, y) = self.point;
+        if x < left || x > left + w || y < top || y > top + h {
+            return None;
+        }
+        let zone = w.min(h) * TEXT_DRAG_SNAP_FRACTION;
+        let edges = [
+            (0u8, x - left),
+            (1u8, y - top),
+            (2u8, left + w - x),
+            (3u8, top + h - y),
+        ];
+        let (edge, distance) = edges
+            .into_iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or((0, f64::INFINITY));
+        if distance > zone {
+            return None;
+        }
+        let t = if edge % 2 == 0 {
+            (y - top) / h
+        } else {
+            (x - left) / w
+        };
+        let slot = (t * 3.0).floor().clamp(0.0, 2.0) as u8;
+        Some((edge, slot))
     }
-    pub fn destination(self, card: CardLayout) -> (u8, u8) {
-        let distance = |x: f64, y: f64| (self.point.0 - x).hypot(self.point.1 - y);
-        self.targets(card)
-            .min_by(|a, b| distance(a.2, a.3).total_cmp(&distance(b.2, b.3)))
-            .map(|(edge, slot, _, _)| (edge, slot))
-            .unwrap_or((0, 1))
+
+    /// The normalized center that puts the dragged group exactly where it is
+    /// displayed, so an interior drop keeps the grab offset.
+    pub fn free_center(
+        self,
+        context: &Context,
+        card: CardLayout,
+        motion: &MotionState,
+        time: f64,
+    ) -> Option<(f64, f64)> {
+        let group = outside_text_layout_at(context, card.stage, motion, time, card.composition)?;
+        let stage = card.stage;
+        let (w, h) = (stage.bounds_w, stage.bounds_h);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let left = stage.center_x - w * 0.5;
+        let top = stage.center_y - h * 0.5;
+        let total: f64 = group.heights.iter().sum();
+        // Commit the release point: `displayed` trails the pointer for the
+        // drag overlay only, and using it here dropped a fast release short
+        // of where the pointer actually was.
+        let dx = (self.point.0 - self.origin.0) / w;
+        let dy = (self.point.1 - self.origin.1) / h;
+        let center_x = (group.x + group.text_width * 0.5 - left) / w + dx;
+        let center_y = (group.y + total * 0.5 - top) / h + dy;
+        sanitize_motion_text_free_center(Some((center_x, center_y)))
     }
+
     pub fn draw(self, cr: &Context, card: CardLayout, motion: &MotionState, time: f64) {
         let Some(group) = outside_text_layout_at(cr, card.stage, motion, time, card.composition)
         else {
@@ -858,27 +955,42 @@ impl TextDrag {
         );
         paint_outside_motion_text(cr, card, card.stage, motion, time, &group);
         let _ = cr.restore();
-        let destination = self.destination(card);
+        let Some((edge, slot)) = self.destination(card) else {
+            return;
+        };
+        let (x, y) = text_drag_target(card.stage, edge, slot);
+        let (dx, dy) = if edge % 2 == 0 {
+            (0.0, 16.0)
+        } else {
+            (16.0, 0.0)
+        };
         let _ = cr.save();
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        for (edge, slot, x, y) in self.targets(card) {
-            let active = destination == (edge, slot);
-            let length = if active { 16.0 } else { 11.0 };
-            let (dx, dy) = if edge % 2 == 0 {
-                (0.0, length)
-            } else {
-                (length, 0.0)
-            };
-            cr.move_to(x - dx, y - dy);
-            cr.line_to(x + dx, y + dy);
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.36);
-            cr.set_line_width(6.0);
-            let _ = cr.stroke_preserve();
-            cr.set_source_rgba(1.0, 1.0, 1.0, if active { 1.0 } else { 0.42 });
-            cr.set_line_width(if active { 5.0 } else { 3.0 });
-            let _ = cr.stroke();
-        }
+        cr.move_to(x - dx, y - dy);
+        cr.line_to(x + dx, y + dy);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.36);
+        cr.set_line_width(6.0);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        cr.set_line_width(5.0);
+        let _ = cr.stroke();
         let _ = cr.restore();
+    }
+}
+
+const TEXT_DRAG_SNAP_FRACTION: f64 = 0.09;
+
+fn text_drag_target(stage: MotionStage, edge: u8, slot: u8) -> (f64, f64) {
+    let w = stage.bounds_w;
+    let h = stage.bounds_h;
+    let left = stage.center_x - w * 0.5;
+    let top = stage.center_y - h * 0.5;
+    let t = (f64::from(slot.min(2)) + 0.5) / 3.0;
+    match edge {
+        0 => (left + 12.0, top + t * h),
+        1 => (left + t * w, top + 12.0),
+        2 => (left + w - 12.0, top + t * h),
+        _ => (left + t * w, top + h - 12.0),
     }
 }
 

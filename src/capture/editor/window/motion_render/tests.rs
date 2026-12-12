@@ -24,6 +24,36 @@ mod tests {
         }
     }
 
+    /// Horizontal span of the visible glyphs after the group places them,
+    /// measured at the same wrapping width the group itself used.
+    fn measured_ink_horizontal_span(
+        context: &gtk4::cairo::Context,
+        group: &super::OutsideTextLayout,
+        motion: &crate::recording::editor::model::MotionState,
+        time: f64,
+    ) -> (f64, f64) {
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        for segment in motion.text_segments.iter().filter(|segment| {
+            !segment.is_disabled
+                && !segment.text.trim().is_empty()
+                && time >= segment.start
+                && time <= segment.end
+        }) {
+            let layout = super::motion_text_layout(
+                context,
+                &segment.format,
+                super::motion_text_content(segment),
+                group.font_size * segment.size,
+                group.text_width,
+            );
+            let (ink, _) = layout.pixel_extents();
+            left = left.min(f64::from(ink.x()));
+            right = right.max(f64::from(ink.x() + ink.width()));
+        }
+        (group.x + left, group.x + right)
+    }
+
     #[test]
     fn outside_text_reserves_image_space_for_all_anchors_and_frame_shapes() {
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
@@ -101,6 +131,150 @@ mod tests {
         assert!(
             super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).is_none()
         );
+    }
+
+    #[test]
+    fn a_free_group_center_keeps_the_image_centered_and_clamps_inside_the_stage() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        motion.add_text_at(0.0);
+        motion.text_segments[0].text = "A headline that stays with its grab".into();
+        motion.text_segments[0].format.outside_anchor = 0;
+        let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+
+        let anchored =
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
+        assert!((anchored.card_stage.center_x - stage.center_x).abs() > 1.0);
+
+        motion.text_segments[0].format.outside_free_center = Some((0.5, 0.5));
+        let free =
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
+        assert!((free.card_stage.center_x - stage.center_x).abs() < 1e-9);
+        assert!((free.card_stage.center_y - stage.center_y).abs() < 1e-9);
+        let total: f64 = free.heights.iter().sum();
+        assert!((free.x + free.text_width * 0.5 - stage.center_x).abs() < 1e-6);
+        assert!((free.y + total * 0.5 - stage.center_y).abs() < 1e-6);
+
+        motion.text_segments[0].format.outside_free_center = Some((0.0, 0.0));
+        let corner =
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
+        let margin = stage.bounds_w.min(stage.bounds_h) * 0.06;
+        let stage_left = stage.center_x - stage.bounds_w * 0.5;
+        let stage_right = stage.center_x + stage.bounds_w * 0.5;
+        let stage_top = stage.center_y - stage.bounds_h * 0.5;
+        let (ink_left, ink_right) = measured_ink_horizontal_span(&context, &corner, &motion, 0.5);
+        assert!(ink_left >= stage_left + margin - 1e-6);
+        assert!(ink_right <= stage_right - margin + 1e-6);
+        assert!(corner.y >= stage_top + margin - 1e-6);
+        assert!((corner.card_stage.center_x - stage.center_x).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_free_top_title_moves_within_its_ink_not_the_wide_column() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        motion.add_text_at(0.0);
+        motion.text_segments[0].text = "Hi".into();
+        // Top titles reserve the whole 85 % paragraph column.
+        motion.text_segments[0].format.outside_anchor = 1;
+        motion.text_segments[0].format.outside_free_center = Some((0.9, 0.5));
+        let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+        let group =
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
+        assert!((group.text_width - stage.bounds_w * 0.85).abs() < 1e-6);
+        let margin = stage.bounds_w.min(stage.bounds_h) * 0.06;
+        let stage_left = stage.center_x - stage.bounds_w * 0.5;
+        let stage_right = stage.center_x + stage.bounds_w * 0.5;
+        // Keeping the empty column inside the stage used to cap the block's
+        // centre far left of the requested point.
+        let old_max_center = stage_right - margin - group.text_width * 0.5;
+        assert!(
+            group.x + group.text_width * 0.5 > old_max_center + 100.0,
+            "a short title must follow the pointer instead of the empty column"
+        );
+        let (ink_left, ink_right) = measured_ink_horizontal_span(&context, &group, &motion, 0.5);
+        assert!(ink_left >= stage_left + margin - 1e-6);
+        assert!(ink_right <= stage_right - margin + 1e-6);
+    }
+
+    #[test]
+    fn a_text_drag_free_center_settles_on_the_exact_release_point() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        motion.add_text_at(0.0);
+        motion.text_segments[0].text = "Hi".into();
+        motion.text_segments[0].format.outside_anchor = 1;
+        motion.text_segments[0].format.outside_free_center = Some((0.5, 0.5));
+        let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+        let card = super::CardLayout::new(
+            composition,
+            stage,
+            crate::recording::editor::model::MotionTransform::default(),
+            (0.5, 0.5),
+        );
+        let released = super::TextDrag {
+            origin: (120.0, 100.0),
+            point: (320.0, 140.0),
+            displayed: (140.0, 104.0),
+        };
+        let center = released.free_center(&context, card, &motion, 0.5).unwrap();
+        assert!((center.0 - (0.5 + 200.0 / 1280.0)).abs() < 1e-6);
+        assert!((center.1 - (0.5 + 40.0 / 720.0)).abs() < 1e-6);
+        // The eased overlay position trails the pointer and must not decide
+        // where a fast release lands.
+        let settled = super::TextDrag {
+            displayed: released.point,
+            ..released
+        };
+        assert_eq!(
+            Some(center),
+            settled.free_center(&context, card, &motion, 0.5)
+        );
+    }
+
+    #[test]
+    fn a_text_drag_snaps_only_inside_the_edge_band() {
+        let motion = crate::recording::editor::model::MotionState::default();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+        let card = super::CardLayout::new(
+            composition,
+            stage,
+            crate::recording::editor::model::MotionTransform::default(),
+            (0.5, 0.5),
+        );
+        let left = stage.center_x - stage.bounds_w * 0.5;
+        let top = stage.center_y - stage.bounds_h * 0.5;
+        let interior = super::TextDrag {
+            origin: (640.0, 360.0),
+            point: (640.0, 360.0),
+            displayed: (640.0, 360.0),
+        };
+        assert_eq!(interior.destination(card), None);
+
+        let zone = stage.bounds_w.min(stage.bounds_h) * super::TEXT_DRAG_SNAP_FRACTION;
+        let left_edge = super::TextDrag {
+            point: (left + zone * 0.5, 360.0),
+            ..interior
+        };
+        assert_eq!(left_edge.destination(card), Some((0, 1)));
+        let outside = super::TextDrag {
+            point: (left + zone + 1.0, 360.0),
+            ..interior
+        };
+        assert_eq!(outside.destination(card), None);
+
+        let top_edge = super::TextDrag {
+            point: (900.0, top + zone * 0.5),
+            ..interior
+        };
+        assert_eq!(top_edge.destination(card).map(|(edge, _)| edge), Some(1));
     }
 
     #[test]
@@ -2477,7 +2651,7 @@ mod tests {
             context.set_source_surface(&backdrop, 0.0, 0.0).unwrap();
             context.paint().unwrap();
             draw_motion_foreground(
-                &context, 160, 120, &card, &motion, None, time, true, true, 1.0, 1.0,
+                &context, 160, 120, &card, &motion, None, time, true, true, 1.0, 1.0, false,
             );
         }
         cached.flush();

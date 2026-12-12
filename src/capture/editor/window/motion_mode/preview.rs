@@ -27,6 +27,109 @@ pub(super) fn draw_motion_preview(
     paint_studio_mark(context, width, height, runtime, studio_mark);
 }
 
+/// A paused preview rendered without the outside title column, cached for the
+/// length of one pointer drag. The drag overlay paints the only copy of the
+/// text while the card reflow and watermark stay behind it.
+pub(super) struct TextlessPreviewFrame {
+    width: i32,
+    height: i32,
+    time_bits: u64,
+    content_gen: u64,
+    prefers_dark: bool,
+    surface: ImageSurface,
+}
+
+/// Paint the paused scene with the outside titles suppressed and the moving
+/// group supplied by the drag overlay. Keeping this off the normal preview
+/// cache is what prevents a second, stationary copy of the text.
+pub(super) fn draw_motion_preview_dragging(
+    context: &Context,
+    width: i32,
+    height: i32,
+    density: f64,
+    runtime: &Rc<RefCell<MotionRuntime>>,
+    prefers_dark: bool,
+    studio_mark: &StudioMark,
+    cache: &RefCell<Option<TextlessPreviewFrame>>,
+) {
+    runtime.borrow_mut().set_preview_density(density);
+    let key = {
+        let Ok(runtime) = runtime.try_borrow() else {
+            return;
+        };
+        if runtime.card.is_none() {
+            return;
+        }
+        (
+            width.max(1),
+            height.max(1),
+            preview_time(&runtime).to_bits(),
+            runtime.preview_content_gen,
+            prefers_dark,
+        )
+    };
+    let cached = cache.borrow().as_ref().is_some_and(|frame| {
+        (
+            frame.width,
+            frame.height,
+            frame.time_bits,
+            frame.content_gen,
+            frame.prefers_dark,
+        ) == key
+    });
+    if !cached {
+        let Some(surface) =
+            composite_preview_frame_without_outside_text(width, height, runtime, prefers_dark)
+        else {
+            return;
+        };
+        *cache.borrow_mut() = Some(TextlessPreviewFrame {
+            width: key.0,
+            height: key.1,
+            time_bits: key.2,
+            content_gen: key.3,
+            prefers_dark: key.4,
+            surface,
+        });
+    }
+    if let Some(frame) = cache.borrow().as_ref() {
+        blit_preview_frame(context, width, height, &frame.surface);
+    }
+    paint_studio_mark(context, width, height, runtime, studio_mark);
+}
+
+fn composite_preview_frame_without_outside_text(
+    width: i32,
+    height: i32,
+    runtime: &Rc<RefCell<MotionRuntime>>,
+    prefers_dark: bool,
+) -> Option<ImageSurface> {
+    let backdrop = {
+        let mut runtime = runtime.borrow_mut();
+        cached_backdrop(&mut runtime, width, height, prefers_dark)?
+    };
+    let runtime = runtime.borrow();
+    let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
+        (Some(preview), _) if runtime.gradient_drag_active => (preview.clone(), runtime.card_scale),
+        (_, Some(card)) => (card.clone(), 1.0),
+        _ => return None,
+    };
+    let inputs = PreviewInputs {
+        width,
+        height,
+        time: preview_time(&runtime),
+        live_preview: runtime.live_preview || runtime.playing || runtime.gradient_drag_active,
+        card_scale,
+        density: runtime.preview_density,
+        backdrop: &backdrop,
+        card: &card,
+        motion: &runtime.motion,
+        watermark: runtime.watermark_surface.as_ref(),
+        suppress_outside_text: true,
+    };
+    composite_preview_frame(&inputs)
+}
+
 /// The Studio mark over the rendered stage. Exporting Motion needs Studio, so
 /// while the licence is locked the preview carries the mark over the
 /// composition and the posed card, exactly where they are drawn.
@@ -207,6 +310,7 @@ fn draw_preview_frame(
         card: &card,
         motion: &runtime.motion,
         watermark: runtime.watermark_surface.as_ref(),
+        suppress_outside_text: false,
     };
     if let Some(surface) = composite_preview_frame(&inputs) {
         blit_preview_frame(context, width, height, &surface);
@@ -285,6 +389,7 @@ struct PreviewInputs<'a> {
     card: &'a ImageSurface,
     motion: &'a MotionState,
     watermark: Option<&'a ImageSurface>,
+    suppress_outside_text: bool,
 }
 
 fn surface_to_pixels(surface: &ImageSurface) -> Option<super::session::PreviewPixels> {
@@ -540,6 +645,7 @@ fn render_preview_job(job: &PreviewJob) -> Option<super::session::PreviewResult>
         card: &card,
         motion: &job.motion,
         watermark: watermark.as_ref(),
+        suppress_outside_text: false,
     };
     let surface = composite_preview_frame(&inputs)?;
     surface.flush();
@@ -578,6 +684,7 @@ fn composite_preview_frame(inputs: &PreviewInputs<'_>) -> Option<ImageSurface> {
         inputs.live_preview,
         inputs.card_scale,
         inputs.density,
+        inputs.suppress_outside_text,
     );
     frame.flush();
     Some(frame)
@@ -981,6 +1088,7 @@ mod tests {
             card: &card,
             motion: &motion,
             watermark: None,
+            suppress_outside_text: false,
         };
         let threaded = composite_preview_frame(&inputs).expect("worker composite");
 

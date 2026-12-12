@@ -98,6 +98,7 @@ pub fn draw_motion_frame(
         live_preview,
         card_scale,
         1.0,
+        false,
     );
 }
 
@@ -132,6 +133,9 @@ pub(super) fn draw_motion_backdrop(
 /// Paint the animated layers over an already-prepared Motion backdrop.
 /// Keeping this separate lets the interactive editor avoid regenerating an
 /// unchanged wallpaper, blur, checkerboard, or noise field on every frame.
+/// `suppress_outside_text` leaves the outside title column to the drag overlay
+/// while the card still reflows around it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_motion_foreground(
     context: &Context,
     width: i32,
@@ -144,6 +148,7 @@ pub(super) fn draw_motion_foreground(
     live_preview: bool,
     card_scale: f64,
     density: f64,
+    suppress_outside_text: bool,
 ) {
     let stage = if checkerboard {
         let (source_w, source_h) = motion_source_size(surface, card_scale);
@@ -171,6 +176,7 @@ pub(super) fn draw_motion_foreground(
         card_scale,
         None,
         density,
+        suppress_outside_text,
     );
 }
 
@@ -200,6 +206,7 @@ pub(super) fn draw_motion_output_foreground(
         card_scale,
         None,
         1.0,
+        false,
     );
 }
 
@@ -242,6 +249,7 @@ pub(super) fn draw_motion_output_frame(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_motion_foreground(
     context: &Context,
     width: i32,
@@ -256,6 +264,7 @@ pub(super) fn paint_motion_foreground(
     card_scale: f64,
     fixed_pose: Option<MotionTransform>,
     density: f64,
+    suppress_outside_text: bool,
 ) {
     let (source_w, source_h) = motion_source_size(surface, card_scale);
     let composition = motion_canvas(source_w, source_h, &motion.appearance, &motion.frame);
@@ -385,7 +394,9 @@ pub(super) fn paint_motion_foreground(
         None => paint_card(),
     }
     if let Some(group) = &text_group {
-        paint_outside_motion_text(context, card_layout, stage, motion, time, group);
+        if !suppress_outside_text {
+            paint_outside_motion_text(context, card_layout, stage, motion, time, group);
+        }
     }
     // Canvas marks are stage layers: they stay put while the card zooms or
     // fades, and survive an invisible card. Legacy files keep the card-space
