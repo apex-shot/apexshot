@@ -1,7 +1,7 @@
 //! Motion timeline chrome — same dock/card language as the video editor.
 //!
-//! The dock uses fixed compact rows: a short ruler, the text lane, the motion
-//! lane, and the source filmstrip. Every row keeps its height, so the preview
+//! The dock uses fixed compact rows: a short ruler, the source filmstrip, the
+//! motion lane, and the text lane. Every row keeps its height, so the preview
 //! above never moves when a selection changes.
 
 use gtk4::cairo::{Context, Filter, ImageSurface, Matrix};
@@ -25,7 +25,7 @@ use super::motion_mode::{MotionHoverTrack, MotionRuntime};
 
 /// Row metrics of the compact dock, in logical pixels.
 const RULER_HEIGHT: f64 = 28.0;
-/// Text sits on top, motion under it, and the source filmstrip last.
+/// The source filmstrip sits on top, motion under it, and text last.
 const TEXT_LANE_HEIGHT: f64 = 31.0;
 const MOTION_LANE_HEIGHT: f64 = 46.0;
 const SOURCE_LANE_HEIGHT: f64 = 46.0;
@@ -170,9 +170,9 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
     tracks.add_css_class("recording-editor-card-tracks");
     tracks.set_hexpand(true);
     tracks.append(&ruler);
-    tracks.append(&text_track);
-    tracks.append(&track);
     tracks.append(&source_track);
+    tracks.append(&track);
+    tracks.append(&text_track);
 
     let board = Overlay::new();
     board.add_css_class("recording-editor-card-board");
@@ -1063,28 +1063,6 @@ fn draw_easing_silhouette(
         (0.55 * opacity).clamp(0.0, 1.0),
     );
     let _ = cr.fill();
-
-    // A lit edge keeps the curve readable on the unfocused, darker clip tone.
-    cr.new_path();
-    for step in 0..=STEPS {
-        let progress = step as f64 / STEPS as f64;
-        let value = timing.apply(progress).clamp(0.0, 1.0);
-        let x = x0 + width * progress;
-        let y = bottom - clip_h * value;
-        if step == 0 {
-            cr.move_to(x, y);
-        } else {
-            cr.line_to(x, y);
-        }
-    }
-    cr.set_source_rgba(
-        MOTION_CLIP_BLUE_EDGE.0,
-        MOTION_CLIP_BLUE_EDGE.1,
-        MOTION_CLIP_BLUE_EDGE.2,
-        0.35 * opacity,
-    );
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
 }
 
 /// A thumbnail fits while its clip keeps 12px of breathing room. When the
@@ -1241,6 +1219,7 @@ fn draw_motion_clip_labels(
 fn draw_zoom_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
     cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
     cr.set_line_width(1.2);
+    cr.new_path();
     cr.arc(x + 3.2, cy, 2.8, 0.0, std::f64::consts::TAU);
     let _ = cr.stroke();
     cr.move_to(x + 5.3, cy + 2.1);
@@ -1252,6 +1231,7 @@ fn draw_layout_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
     let cx = x + 4.0;
     cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
     cr.set_line_width(1.1);
+    cr.new_path();
     cr.move_to(cx, cy - 4.0);
     cr.line_to(cx, cy + 4.0);
     cr.move_to(cx - 4.0, cy);
@@ -1667,16 +1647,16 @@ mod tests {
     }
 
     #[test]
-    fn fixed_rows_stack_text_above_motion_above_source() {
+    fn fixed_rows_stack_source_above_motion_above_text() {
         assert_eq!(super::TEXT_LANE_HEIGHT, 31.0);
         assert_eq!(super::MOTION_LANE_HEIGHT, 46.0);
         assert_eq!(super::SOURCE_LANE_HEIGHT, 46.0);
         assert_eq!(super::LANE_GAP, 12.0);
         let source = production_source();
-        let text = source.find("tracks.append(&text_track)").unwrap();
-        let motion = source.find("tracks.append(&track)").unwrap();
         let film = source.find("tracks.append(&source_track)").unwrap();
-        assert!(text < motion && motion < film);
+        let motion = source.find("tracks.append(&track)").unwrap();
+        let text = source.find("tracks.append(&text_track)").unwrap();
+        assert!(film < motion && motion < text);
         assert!(
             !source.contains("lanes.step") && !source.contains("THIN_LANE_HEIGHT"),
             "the rows must keep their heights instead of easing"
