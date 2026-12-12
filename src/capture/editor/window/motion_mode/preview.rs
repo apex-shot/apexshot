@@ -17,10 +17,12 @@ pub(super) fn draw_motion_preview(
     context: &Context,
     width: i32,
     height: i32,
+    density: f64,
     runtime: &Rc<RefCell<MotionRuntime>>,
     prefers_dark: bool,
     studio_mark: &StudioMark,
 ) {
+    runtime.borrow_mut().set_preview_density(density);
     draw_preview_frame(context, width, height, runtime, prefers_dark);
     paint_studio_mark(context, width, height, runtime, studio_mark);
 }
@@ -200,6 +202,7 @@ fn draw_preview_frame(
         time: preview_time(&runtime),
         live_preview: runtime.live_preview || runtime.playing || gradient_drag_active,
         card_scale,
+        density: runtime.preview_density,
         backdrop: &backdrop,
         card: &card,
         motion: &runtime.motion,
@@ -260,6 +263,7 @@ struct PreviewJob {
     time: f64,
     live_preview: bool,
     card_scale: f64,
+    density: f64,
     content_gen: u64,
     backdrop: super::session::PreviewPixels,
     card: super::session::PreviewPixels,
@@ -276,6 +280,7 @@ struct PreviewInputs<'a> {
     time: f64,
     live_preview: bool,
     card_scale: f64,
+    density: f64,
     backdrop: &'a ImageSurface,
     card: &'a ImageSurface,
     motion: &'a MotionState,
@@ -364,6 +369,7 @@ fn schedule_preview_job_locked(
         time,
         live_preview: live,
         card_scale,
+        density: runtime.preview_density,
         content_gen: gen,
         backdrop,
         card,
@@ -529,6 +535,7 @@ fn render_preview_job(job: &PreviewJob) -> Option<super::session::PreviewResult>
         time: job.time,
         live_preview: job.live_preview,
         card_scale: job.card_scale,
+        density: job.density,
         backdrop: &backdrop,
         card: &card,
         motion: &job.motion,
@@ -570,6 +577,7 @@ fn composite_preview_frame(inputs: &PreviewInputs<'_>) -> Option<ImageSurface> {
         true,
         inputs.live_preview,
         inputs.card_scale,
+        inputs.density,
     );
     frame.flush();
     Some(frame)
@@ -635,6 +643,7 @@ fn cached_backdrop(
             true,
             canvas,
             runtime.gradient_drag_active,
+            runtime.preview_density,
         );
         surface.flush();
         runtime.backdrop_cache = Some(super::session::MotionBackdropCache {
@@ -946,6 +955,7 @@ mod tests {
                 true,
                 true,
                 Some(preview_canvas(&card, &motion)),
+                1.0,
             );
         }
         backdrop.flush();
@@ -966,6 +976,7 @@ mod tests {
             time: 0.4,
             live_preview: false,
             card_scale: 1.0,
+            density: 1.0,
             backdrop: &backdrop,
             card: &card,
             motion: &motion,

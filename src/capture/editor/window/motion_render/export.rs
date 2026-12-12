@@ -84,6 +84,7 @@ pub(super) fn export_motion_card_mp4(
             false,
             prefers_dark,
             None,
+            1.0,
         );
     }
     backdrop.flush();

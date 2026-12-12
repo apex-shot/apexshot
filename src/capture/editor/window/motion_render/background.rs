@@ -37,6 +37,7 @@ fn paint_backdrop(
     checkerboard: bool,
     prefers_dark: bool,
     canvas: Option<(f64, f64)>,
+    density: f64,
 ) {
     if checkerboard {
         crate::capture::editor::render::draw_canvas_checkerboard_background(
@@ -55,6 +56,7 @@ fn paint_backdrop(
         background_surface,
         checkerboard,
         canvas,
+        density,
     );
 }
 
@@ -68,6 +70,7 @@ pub(super) fn paint_scene_background(
     background_surface: Option<&ImageSurface>,
     checkerboard: bool,
     canvas: Option<(f64, f64)>,
+    density: f64,
 ) {
     paint_scene_background_with_gradient_drag(
         context,
@@ -78,6 +81,7 @@ pub(super) fn paint_scene_background(
         checkerboard,
         canvas,
         false,
+        density,
     );
 }
 
@@ -93,6 +97,7 @@ pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_d
     checkerboard: bool,
     canvas: Option<(f64, f64)>,
     gradient_drag_active: bool,
+    density: f64,
 ) {
     let appearance = &motion.appearance;
     let scene = if checkerboard {
@@ -106,23 +111,27 @@ pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_d
     } else {
         None
     };
+    // The scene is rendered into a supersampled buffer when the still is
+    // paused, then scaled down by the draw context. Raster details have to
+    // grow with that density or the corners and outline would shrink.
+    let radius = PREVIEW_CANVAS_RADIUS * density;
     if let Some((x, y, w, h)) = scene {
         let _ = context.save();
-        rounded_rectangle(context, x, y, w, h, PREVIEW_CANVAS_RADIUS);
+        rounded_rectangle(context, x, y, w, h, radius);
         context.clip();
         // Keep the existing checks visible; a slight lift marks the output frame.
         context.set_source_rgba(1.0, 1.0, 1.0, 0.025);
         context.paint().ok();
         context.restore().ok();
         context.set_source_rgba(1.0, 1.0, 1.0, 0.20);
-        context.set_line_width(1.0);
+        context.set_line_width(density);
         rounded_rectangle(
             context,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0,
-            h - 1.0,
-            PREVIEW_CANVAS_RADIUS,
+            x + 0.5 * density,
+            y + 0.5 * density,
+            w - density,
+            h - density,
+            radius,
         );
         context.stroke().ok();
     }
@@ -138,7 +147,7 @@ pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_d
     }
     let _ = context.save();
     if let Some((x, y, scene_w, scene_h)) = scene {
-        rounded_rectangle(context, x, y, scene_w, scene_h, PREVIEW_CANVAS_RADIUS);
+        rounded_rectangle(context, x, y, scene_w, scene_h, radius);
         context.clip();
     }
     match appearance.background_fill_type {

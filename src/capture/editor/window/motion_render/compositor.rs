@@ -84,6 +84,7 @@ pub fn draw_motion_frame(
         checkerboard,
         prefers_dark,
         Some((canvas.canvas_width, canvas.canvas_height)),
+        1.0,
     );
     draw_motion_foreground(
         context,
@@ -96,6 +97,7 @@ pub fn draw_motion_frame(
         checkerboard,
         live_preview,
         card_scale,
+        1.0,
     );
 }
 
@@ -112,6 +114,7 @@ pub(super) fn draw_motion_backdrop(
     checkerboard: bool,
     prefers_dark: bool,
     canvas: Option<(f64, f64)>,
+    density: f64,
 ) {
     paint_backdrop(
         context,
@@ -122,6 +125,7 @@ pub(super) fn draw_motion_backdrop(
         checkerboard,
         prefers_dark,
         canvas,
+        density,
     );
 }
 
@@ -139,6 +143,7 @@ pub(super) fn draw_motion_foreground(
     checkerboard: bool,
     live_preview: bool,
     card_scale: f64,
+    density: f64,
 ) {
     let stage = if checkerboard {
         let (source_w, source_h) = motion_source_size(surface, card_scale);
@@ -165,6 +170,7 @@ pub(super) fn draw_motion_foreground(
         live_preview,
         card_scale,
         None,
+        density,
     );
 }
 
@@ -193,6 +199,7 @@ pub(super) fn draw_motion_output_foreground(
         false,
         card_scale,
         None,
+        1.0,
     );
 }
 
@@ -221,6 +228,7 @@ pub(super) fn draw_motion_output_frame(
         false,
         prefers_dark,
         Some((canvas.canvas_width, canvas.canvas_height)),
+        1.0,
     );
     draw_motion_output_foreground(
         context,
@@ -247,6 +255,7 @@ pub(super) fn paint_motion_foreground(
     live_preview: bool,
     card_scale: f64,
     fixed_pose: Option<MotionTransform>,
+    density: f64,
 ) {
     let (source_w, source_h) = motion_source_size(surface, card_scale);
     let composition = motion_canvas(source_w, source_h, &motion.appearance, &motion.frame);
@@ -258,7 +267,7 @@ pub(super) fn paint_motion_foreground(
             stage.center_y - stage.bounds_h * 0.5,
             stage.bounds_w,
             stage.bounds_h,
-            PREVIEW_CANVAS_RADIUS,
+            PREVIEW_CANVAS_RADIUS * density,
         );
     } else {
         context.rectangle(

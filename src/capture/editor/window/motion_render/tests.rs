@@ -285,6 +285,7 @@ mod tests {
                         checkerboard,
                         true,
                         None,
+                        1.0,
                     );
                 }
                 surface.flush();
@@ -2465,6 +2466,7 @@ mod tests {
                 true,
                 true,
                 Some(super::motion_source_size(&card, 1.0)),
+                1.0,
             );
         }
         backdrop.flush();
@@ -2475,7 +2477,7 @@ mod tests {
             context.set_source_surface(&backdrop, 0.0, 0.0).unwrap();
             context.paint().unwrap();
             draw_motion_foreground(
-                &context, 160, 120, &card, &motion, None, time, true, true, 1.0,
+                &context, 160, 120, &card, &motion, None, time, true, true, 1.0, 1.0,
             );
         }
         cached.flush();
@@ -2487,6 +2489,74 @@ mod tests {
             cached.data().unwrap().to_vec(),
             "the cached backdrop path must preserve the direct preview pixels"
         );
+    }
+
+    /// A paused still is composited into a buffer at the widget's scale factor
+    /// and scaled back down by the draw context. The scene radius has to grow
+    /// with that density, or the same logical scene gets tighter corners at 2x
+    /// than at 1x.
+    #[test]
+    fn preview_scene_corners_match_at_one_and_two_times_density() {
+        const WIDGET_W: i32 = 240;
+        const WIDGET_H: i32 = 160;
+        const INSET: i32 = 24;
+
+        let mut motion = MotionState::default();
+        motion.appearance.background_fill_type = MotionBackgroundFillType::Color;
+        motion.appearance.background_color = [0.2, 0.4, 0.8, 1.0];
+        let canvas = Some((f64::from(WIDGET_W), f64::from(WIDGET_H)));
+        // Mirrors the preview draw: a logical-size surface, the density's
+        // inverse scale, and the inset pad that keeps logical margins equal.
+        let render = |density: i32| {
+            let scale = f64::from(density);
+            let pad = f64::from(INSET * (density - 1));
+            let width = WIDGET_W * density - 2 * INSET * (density - 1);
+            let height = WIDGET_H * density - 2 * INSET * (density - 1);
+            let surface = ImageSurface::create(Format::ARgb32, WIDGET_W, WIDGET_H).unwrap();
+            let context = Context::new(&surface).unwrap();
+            let _ = context.save();
+            context.scale(1.0 / scale, 1.0 / scale);
+            context.translate(pad, pad);
+            super::paint_scene_background_with_gradient_drag(
+                &context, width, height, &motion, None, true, canvas, false, scale,
+            );
+            let _ = context.restore();
+            surface.flush();
+            surface
+        };
+
+        let mut one = render(1);
+        let mut two = render(2);
+        let stride_one = one.stride() as usize;
+        let stride_two = two.stride() as usize;
+        let one = one.data().unwrap().to_vec();
+        let two = two.data().unwrap().to_vec();
+        let alpha = |bytes: &[u8], stride: usize, x: i32, y: i32| {
+            bytes[y as usize * stride + x as usize * 4 + 3]
+        };
+
+        // The 240x160 canvas keeps its aspect inside the 24px inset, so the
+        // scene starts at (36, 24) with a 24px corner radius either density.
+        let (center_x, center_y) = (36.0 + 24.0, 24.0 + 24.0);
+        for y in 24..=48 {
+            for x in 36..=60 {
+                let dx = f64::from(x) + 0.5 - center_x;
+                let dy = f64::from(y) + 0.5 - center_y;
+                let distance = (dx * dx + dy * dy).sqrt();
+                let (one_alpha, two_alpha) =
+                    (alpha(&one, stride_one, x, y), alpha(&two, stride_two, x, y));
+                // Stay clear of the antialiased corner itself. The shared
+                // rounded path is a superellipse, whose farthest point from the
+                // radius centre is about 1.19r on the diagonal.
+                if distance < 18.0 {
+                    assert_eq!(one_alpha, 255, "1x fill at ({x}, {y})");
+                    assert_eq!(two_alpha, 255, "2x fill at ({x}, {y})");
+                } else if distance > 30.0 {
+                    assert_eq!(one_alpha, 0, "1x margin at ({x}, {y})");
+                    assert_eq!(two_alpha, 0, "2x margin at ({x}, {y})");
+                }
+            }
+        }
     }
 
     #[test]

@@ -232,6 +232,7 @@ impl CardTexture {
             runtime.background_surface.as_ref(),
             false,
             None,
+            1.0,
         );
         *self.background.borrow_mut() = Some((
             runtime.background_revision,
@@ -289,6 +290,7 @@ impl CardTexture {
                 true,
                 card.scale,
                 Some(pose.motion_transform()),
+                1.0,
             );
         } else {
             motion_render::draw_frozen_card(

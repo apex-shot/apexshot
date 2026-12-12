@@ -156,6 +156,11 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     /// Which track row the pointer is over, so an empty row can show its add
     /// affordance. UI-only.
     pub(in crate::capture::editor::window) hover_track: Option<MotionHoverTrack>,
+    /// Device-pixel density the preview composes at: the widget's scale factor
+    /// for a paused still, 1 while playing. Raster preview details (the scene
+    /// radius and its outline) scale with it so the corners look identical at
+    /// any density.
+    pub(in crate::capture::editor::window) preview_density: f64,
     /// Content generation: bumped on every model mutation a playhead move
     /// alone would not reveal, so a cached preview frame cannot go stale.
     pub(in crate::capture::editor::window) preview_content_gen: u64,
@@ -198,6 +203,7 @@ impl MotionRuntime {
             source_selected: false,
             hover_time: None,
             hover_track: None,
+            preview_density: 1.0,
             preview_content_gen: 0,
             preview_frame: None,
             preview_busy: false,
@@ -205,6 +211,21 @@ impl MotionRuntime {
             preview_tx: None,
             preview_rx: None,
         }
+    }
+
+    /// Record the density the preview widget draws at. A change invalidates
+    /// both cached surfaces: the backdrop carries the scene radius and its
+    /// outline, and a frame composed at the old density would keep the old
+    /// corner treatment after a paused still becomes playback or vice versa.
+    pub(in crate::capture::editor::window) fn set_preview_density(&mut self, density: f64) {
+        let density = density.max(1.0);
+        if self.preview_density == density {
+            return;
+        }
+        self.preview_density = density;
+        self.preview_content_gen = self.preview_content_gen.wrapping_add(1);
+        self.backdrop_cache = None;
+        self.preview_frame = None;
     }
 
     /// Record the current state before a (possibly continuous) edit. A burst

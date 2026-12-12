@@ -1111,6 +1111,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 context,
                 width,
                 height,
+                scale,
                 &session_runtime,
                 prefers_dark,
                 &studio_mark,
