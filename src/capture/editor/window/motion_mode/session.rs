@@ -130,6 +130,10 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) background_surface_is_preview: bool,
     pub(in crate::capture::editor::window) watermark_surface: Option<gtk4::cairo::ImageSurface>,
     pub(in crate::capture::editor::window) backdrop_cache: Option<MotionBackdropCache>,
+    /// Live fill drag in the Custom popover's gradient editor. Transient: the
+    /// model only changes when the drag ends, so the previews stand down until
+    /// then and no history entry is made.
+    pub(in crate::capture::editor::window) gradient_drag_active: bool,
     pub(in crate::capture::editor::window) motion: MotionState,
     /// Motion states as they were before each edit; the top is the state to
     /// restore on the next Undo.
@@ -185,6 +189,7 @@ impl MotionRuntime {
             background_surface_is_preview: false,
             watermark_surface: None,
             backdrop_cache: None,
+            gradient_drag_active: false,
             motion: MotionState::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),

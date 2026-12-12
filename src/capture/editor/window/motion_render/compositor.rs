@@ -258,7 +258,7 @@ pub(super) fn paint_motion_foreground(
             stage.center_y - stage.bounds_h * 0.5,
             stage.bounds_w,
             stage.bounds_h,
-            12.0,
+            PREVIEW_CANVAS_RADIUS,
         );
     } else {
         context.rectangle(

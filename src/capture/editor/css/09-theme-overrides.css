@@ -37,8 +37,34 @@
                 background-color: #eef0f5;
             }
 
-            .editor-root.editor-theme-light .editor-motion-tool-notch {
-                background-color: #eef0f5;
+            .editor-root.editor-theme-light .editor-motion-navigation {
+                border-bottom-color: alpha(#111827, 0.08);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item {
+                color: alpha(#111827, 0.6);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item:hover {
+                background-color: alpha(#111827, 0.06);
+                color: alpha(#111827, 0.92);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item.active-tool {
+                background-color: alpha(#111827, 0.1);
+                color: alpha(#111827, 0.96);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item:focus-visible {
+                box-shadow: inset 0 0 0 2px alpha(#111827, 0.55);
             }
 
             .editor-root.editor-theme-light .editor-motion-settings-section {
@@ -612,13 +638,21 @@
                 color: #1d2129;
             }
             .editor-root.editor-theme-light button.editor-frame-tile:hover {
-                background: alpha(#111827, 0.05);
+                background: transparent;
             }
             .editor-root.editor-theme-light .editor-frame-tile-label {
-                color: alpha(#1d2129, 0.78);
+                color: alpha(#1d2129, 0.72);
+            }
+            .editor-root.editor-theme-light button.editor-frame-tile:hover .editor-frame-tile-label,
+            .editor-root.editor-theme-light button.editor-frame-tile:focus-visible .editor-frame-tile-label {
+                color: #1d2129;
             }
             .editor-root.editor-theme-light .editor-frame-tile-sublabel {
                 color: alpha(#1d2129, 0.48);
+            }
+            .editor-root.editor-theme-light button.editor-frame-tile:hover .editor-frame-tile-sublabel,
+            .editor-root.editor-theme-light button.editor-frame-tile:focus-visible .editor-frame-tile-sublabel {
+                color: alpha(#1d2129, 0.66);
             }
             .editor-root.editor-theme-light .editor-frame-subheader {
                 color: alpha(#1d2129, 0.86);
@@ -809,11 +843,15 @@
                 background-color: alpha(#111827, 0.06);
             }
             .editor-root.editor-theme-light button.editor-frame-style-tile:hover {
-                outline-color: alpha(#111827, 0.30);
+                outline-color: alpha(#111827, 0.18);
             }
             .editor-root.editor-theme-light button.editor-frame-style-tile.active-background-option,
             .editor-root.editor-theme-light button.editor-frame-style-tile:checked {
                 outline-color: transparent;
+            }
+            .editor-root.editor-theme-light button.editor-frame-style-tile:focus-visible {
+                outline: 2px solid alpha(#111827, 0.55);
+                outline-offset: 1px;
             }
             .editor-root.editor-theme-light .editor-frame-style-label {
                 color: alpha(#1d2129, 0.55);
@@ -831,9 +869,6 @@
             .editor-root.editor-theme-light separator.editor-appearance-divider {
                 background-color: alpha(#111827, 0.08);
             }
-            .editor-root.editor-theme-light .editor-transform-mode-row {
-                background-color: alpha(#111827, 0.05);
-            }
             .editor-root.editor-theme-light button.editor-transform-mode {
                 color: alpha(#1d2129, 0.6);
             }
@@ -844,6 +879,16 @@
             .editor-root.editor-theme-light button.editor-transform-reset-icon,
             .editor-root.editor-theme-light button.editor-transform-cloud-icon {
                 color: alpha(#1d2129, 0.6);
+            }
+            .editor-root.editor-theme-light button.editor-transform-reset-icon:hover {
+                color: #1d2129;
+                background-color: alpha(#1d2129, 0.06);
+            }
+            .editor-root.editor-theme-light button.editor-transform-reset-icon:focus-visible {
+                color: #1d2129;
+                background-color: alpha(#1d2129, 0.08);
+                outline: 2px solid alpha(#1d2129, 0.55);
+                outline-offset: -2px;
             }
             .editor-root.editor-theme-light button.editor-transform-reset-icon:disabled,
             .editor-root.editor-theme-light button.editor-transform-cloud-icon:disabled {
@@ -880,6 +925,10 @@
                 background: alpha(#111827, 0.06);
             }
             .editor-root.editor-theme-light button.editor-font-preview-tile:hover {
+                background: alpha(#111827, 0.08);
+            }
+            .editor-root.editor-theme-light button.editor-font-preview-tile:checked {
+                color: #1d2129;
                 background: alpha(#111827, 0.10);
             }
             .editor-root.editor-theme-light .editor-font-preview-title {
@@ -889,7 +938,11 @@
                 color: alpha(#1d2129, 0.55);
             }
             .editor-root.editor-theme-light button.editor-transform-layout:hover {
-                outline-color: alpha(#111827, 0.3);
+                outline-color: alpha(#111827, 0.16);
+            }
+            .editor-root.editor-theme-light button.editor-transform-layout:focus-visible {
+                outline: 2px solid alpha(#111827, 0.55);
+                outline-offset: 1px;
             }
             .editor-root.editor-theme-light .editor-border-corner-row {
                 background-color: alpha(#111827, 0.05);
@@ -901,7 +954,6 @@
                 color: alpha(#1d2129, 0.85);
                 background-color: alpha(#111827, 0.04);
             }
-            .editor-root.editor-theme-light button.editor-font-preview-tile:checked,
             .editor-root.editor-theme-light button.editor-border-corner-option:checked,
             .editor-root.editor-theme-light button.editor-border-corner-option.active-background-option {
                 color: #1d2129;

@@ -117,7 +117,9 @@ fn draw_preview_frame(
     let (hit, surface, live) = {
         let mut runtime = runtime.borrow_mut();
         let time = preview_time(&runtime);
-        let live = runtime.live_preview || runtime.playing;
+        // A gradient stop drag must composite inline: the gradient raster is
+        // capped for the drag, and a worker round-trip would trail the pointer.
+        let live = runtime.live_preview || runtime.playing || runtime.gradient_drag_active;
         let gen = runtime.preview_content_gen;
         if preview_cache_hit(
             runtime.preview_frame.as_ref(),
@@ -183,15 +185,20 @@ fn draw_preview_frame(
     let Some(backdrop) = backdrop else {
         return;
     };
-    let (card, card_scale) = match runtime.card.as_ref() {
-        Some(card) => (card.clone(), 1.0),
-        None => return,
+    // The live drag never waits for the full-size texture: the reduced card
+    // preview composites with its scale, and a card without one is drawn at
+    // its natural size.
+    let gradient_drag_active = runtime.gradient_drag_active;
+    let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
+        (Some(preview), _) if gradient_drag_active => (preview.clone(), runtime.card_scale),
+        (_, Some(card)) => (card.clone(), 1.0),
+        _ => return,
     };
     let inputs = PreviewInputs {
         width,
         height,
         time: preview_time(&runtime),
-        live_preview: runtime.live_preview || runtime.playing,
+        live_preview: runtime.live_preview || runtime.playing || gradient_drag_active,
         card_scale,
         backdrop: &backdrop,
         card: &card,
@@ -201,7 +208,7 @@ fn draw_preview_frame(
     if let Some(surface) = composite_preview_frame(&inputs) {
         blit_preview_frame(context, width, height, &surface);
         let time = preview_time(&runtime);
-        let live = runtime.live_preview || runtime.playing;
+        let live = runtime.live_preview || runtime.playing || gradient_drag_active;
         let gen = runtime.preview_content_gen;
         runtime.preview_frame = Some(super::session::PreviewFrame {
             width,
@@ -614,7 +621,7 @@ fn cached_backdrop(
     if stale {
         let surface = ImageSurface::create(Format::ARgb32, width, height).ok()?;
         let context = Context::new(&surface).ok()?;
-        super::super::motion_render::paint_scene_background(
+        super::super::motion_render::paint_scene_background_with_gradient_drag(
             &context,
             width,
             height,
@@ -622,6 +629,7 @@ fn cached_backdrop(
             runtime.background_surface.as_ref(),
             true,
             canvas,
+            runtime.gradient_drag_active,
         );
         surface.flush();
         runtime.backdrop_cache = Some(super::session::MotionBackdropCache {

@@ -17,6 +17,10 @@ use crate::recording::editor::model::{
     MOTION_EXPORT_FPS,
 };
 
+/// Corner radius of the composition frame on the checkerboard. Exports keep
+/// square corners, so only the editor previews round the scene.
+pub(super) const PREVIEW_CANVAS_RADIUS: f64 = 24.0;
+
 include!("motion_render/geometry.rs");
 include!("motion_render/background.rs");
 include!("motion_render/card.rs");

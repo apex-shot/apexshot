@@ -1,6 +1,6 @@
 use gtk4::{
     prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Label, Orientation,
-    Overlay, Revealer, Stack,
+    Overlay, Stack,
 };
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,6 @@ pub(in crate::capture::editor::window) struct MotionModeChrome {
     pub history_control: GtkBox,
     pub inspector_tabs: GtkBox,
     pub motion_tabs: GtkBox,
-    pub motion_tabs_revealer: Revealer,
     pub inspector_stack: Stack,
     pub motion_tab_btn: Button,
     pub text_tab_btn: Button,
@@ -39,8 +38,7 @@ pub(in crate::capture::editor::window) fn apply_editor_mode(
     chrome.motion_control.set_visible(!motion);
     chrome.history_control.set_visible(!motion);
     chrome.inspector_tabs.set_visible(!motion);
-    chrome.motion_tabs.set_can_target(motion);
-    chrome.motion_tabs_revealer.set_reveal_child(motion);
+    chrome.motion_tabs.set_visible(motion);
     if motion {
         chrome.inspector_stack.set_visible_child_name(MOTION_PAGE);
         chrome.motion_tab_btn.add_css_class("active-tool");
@@ -54,11 +52,11 @@ pub(in crate::capture::editor::window) fn apply_editor_mode(
     }
 }
 
-/// Show one Motion tool page and move the notch highlight to its button.
+/// Show one Motion tool page and move the navigation highlight to its button.
 ///
-/// Every path that reveals a page goes through here — the notch buttons and
-/// the timeline selection that reveals Text — so the highlighted button and
-/// the visible panel can never disagree.
+/// Every path that reveals a page goes through here — the tab row and the
+/// timeline selection that reveals Text — so the highlighted button and the
+/// visible panel can never disagree.
 pub(in crate::capture::editor::window) fn show_motion_tool_page(
     chrome: &MotionModeChrome,
     page: &str,

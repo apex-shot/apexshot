@@ -1,4 +1,4 @@
-use gtk4::{Box as GtkBox, Button, DrawingArea, Label, Overlay, TextView, ToggleButton};
+use gtk4::{Box as GtkBox, Button, DrawingArea, Label, TextView, ToggleButton};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -27,7 +27,6 @@ pub(in crate::capture::editor::window) struct MotionModeShellParts {
     pub static_btn: Button,
     pub motion_btn: Button,
     pub preview: DrawingArea,
-    pub preview_shell: Overlay,
     pub page: GtkBox,
     pub confirm_overlay: GtkBox,
     pub frame_btn: Button,

@@ -6,7 +6,7 @@
 //! then edit that point's colour. The controls along the plane's foot remove
 //! the selected point, add one, and shuffle in a fresh palette.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::{
@@ -14,11 +14,11 @@ use gtk4::{
     GestureDrag, Orientation,
 };
 
+use super::preview_picker::{PickerSlot, PreviewSampler};
 use super::{
     bitmap_to_surface, draw_handle_ring, drawn_size, eyedropper_button, hex_string, hsv_to_rgb,
-    parse_hex, pick_screen_color, resolve_drag_position, rgb_to_hsv, rounded_rect,
-    spectrum_handle_x, FillOps, FIELD_RADIUS, HANDLE_RADIUS, SPECTRUM_BAR_THICKNESS,
-    SPECTRUM_CONTENT_HEIGHT,
+    parse_hex, resolve_drag_position, rgb_to_hsv, rounded_rect, spectrum_handle_x, FillOps,
+    FIELD_RADIUS, HANDLE_RADIUS, SPECTRUM_BAR_THICKNESS, SPECTRUM_CONTENT_HEIGHT,
 };
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
@@ -380,9 +380,61 @@ fn free_spot(gradient: &VideoGradient) -> (f64, f64) {
     best
 }
 
+/// Bookkeeping for a point drag whose model writes are coalesced to at most
+/// one per GTK frame. The pending coordinate is always the latest the pointer
+/// reported, so a burst of motion events still ends exactly under the cursor,
+/// and the serial fences out a tick left over from an earlier drag.
+#[derive(Default)]
+struct PointDragState {
+    serial: u64,
+    pending: Option<(u64, usize, f64, f64)>,
+}
+
+impl PointDragState {
+    fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    fn begin(&mut self) -> u64 {
+        self.serial = self.serial.wrapping_add(1);
+        self.pending = None;
+        self.serial
+    }
+
+    fn update(&mut self, serial: u64, index: usize, position: (f64, f64)) {
+        if serial == self.serial {
+            self.pending = Some((serial, index, position.0, position.1));
+        }
+    }
+
+    /// The coordinate the next frame should commit, if any.
+    fn take_frame(&mut self, serial: u64) -> Option<(usize, f64, f64)> {
+        if serial != self.serial {
+            return None;
+        }
+        let (pending_serial, index, x, y) = self.pending?;
+        if pending_serial != serial {
+            return None;
+        }
+        self.pending = None;
+        Some((index, x, y))
+    }
+
+    /// Release: commit what is pending and close the drag, so a tick that
+    /// arrives afterwards finds nothing to write.
+    fn finish(&mut self) -> Option<(usize, f64, f64)> {
+        let last = self.take_frame(self.serial);
+        self.pending = None;
+        self.serial = self.serial.wrapping_add(1);
+        last
+    }
+}
+
 pub(super) fn build_point_gradient_page(
     fill: &FillOps,
     notify: &Rc<dyn Fn()>,
+    sampler: &Rc<PreviewSampler>,
+    on_drag: Rc<dyn Fn(bool)>,
 ) -> PointGradientPage {
     let widget = GtkBox::new(Orientation::Vertical, 0);
     widget.set_hexpand(true);
@@ -492,13 +544,60 @@ pub(super) fn build_point_gradient_page(
         }
     };
 
+    // A drag repaints the selection locally and writes the moved point to the
+    // model at most once per frame; releasing flushes whatever was still
+    // pending so the final position is never lost to a coalesced frame.
+    let drag_state = Rc::new(RefCell::new(PointDragState::default()));
+    let drag_tick: Rc<RefCell<Option<gtk4::TickCallbackId>>> = Rc::new(RefCell::new(None));
+    let local_repaint: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+    let flush_drag: Rc<dyn Fn()> = {
+        let drag_state = drag_state.clone();
+        let commit = commit.clone();
+        Rc::new(move || {
+            let serial = drag_state.borrow().serial();
+            let Some((index, px, py)) = drag_state.borrow_mut().take_frame(serial) else {
+                return;
+            };
+            commit(&move |gradient: &mut VideoGradient| {
+                if let Some(point) = gradient.stops.get_mut(index) {
+                    point.position = px;
+                    point.y = py;
+                }
+            });
+        })
+    };
+
+    let end_drag: Rc<dyn Fn()> = {
+        let dragging = dragging.clone();
+        let drag_state = drag_state.clone();
+        let drag_tick = drag_tick.clone();
+        let flush_drag = flush_drag.clone();
+        let on_drag = on_drag.clone();
+        Rc::new(move || {
+            if dragging.get().is_none() {
+                return;
+            }
+            if let Some(tick) = drag_tick.borrow_mut().take() {
+                tick.remove();
+            }
+            flush_drag();
+            drag_state.borrow_mut().finish();
+            dragging.set(None);
+            on_drag(false);
+        })
+    };
+
     let drag = GestureDrag::new();
     drag.connect_drag_begin({
         let fill = fill.clone();
         let selected = selected.clone();
         let dragging = dragging.clone();
         let plane = plane.clone();
-        let notify = notify.clone();
+        let drag_state = drag_state.clone();
+        let drag_tick = drag_tick.clone();
+        let local_repaint = local_repaint.clone();
+        let on_drag = on_drag.clone();
         move |_, x, y| {
             let (w, h) = drawn_size(plane.upcast_ref());
             dragging.set(None);
@@ -510,35 +609,65 @@ pub(super) fn build_point_gradient_page(
             if let Some(index) = point_at(&gradient, selected.get(), x, y, w, h) {
                 selected.set(index);
                 dragging.set(Some(index));
-                notify();
+                if let Some(tick) = drag_tick.borrow_mut().take() {
+                    tick.remove();
+                }
+                drag_state.borrow_mut().begin();
+                // Selection is a view change: repaint locally rather than
+                // pinging the editor and banking an undo step for it.
+                let repaint = local_repaint.borrow().clone();
+                if let Some(repaint) = repaint {
+                    repaint();
+                }
+                on_drag(true);
             }
         }
     });
     drag.connect_drag_update({
-        let commit = commit.clone();
         let dragging = dragging.clone();
         let plane = plane.clone();
+        let drag_state = drag_state.clone();
+        let drag_tick = drag_tick.clone();
+        let flush_drag = flush_drag.clone();
         move |gesture, dx, dy| {
-            let (Some(index), Some((sx, sy))) = (dragging.get(), gesture.start_point()) else {
+            let Some(index) = dragging.get() else {
+                return;
+            };
+            let Some((sx, sy)) = gesture.start_point() else {
                 return;
             };
             let (x, y) = resolve_drag_position((sx, sy), (dx, dy));
             let (w, h) = drawn_size(plane.upcast_ref());
             let (w, h) = (w.max(1.0), h.max(1.0));
-            let (px, py) = ((x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0));
-            commit(&move |gradient: &mut VideoGradient| {
-                if let Some(point) = gradient.stops.get_mut(index) {
-                    point.position = px;
-                    point.y = py;
-                }
+            let position = ((x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0));
+            let serial = drag_state.borrow().serial();
+            drag_state.borrow_mut().update(serial, index, position);
+            if drag_tick.borrow().is_some() {
+                return;
+            }
+            let tick_slot = drag_tick.clone();
+            let flush = flush_drag.clone();
+            let id = plane.add_tick_callback(move |_, _| {
+                tick_slot.borrow_mut().take();
+                flush();
+                gtk4::glib::ControlFlow::Break
             });
+            *drag_tick.borrow_mut() = Some(id);
         }
     });
     drag.connect_drag_end({
-        let dragging = dragging.clone();
-        move |_, _, _| dragging.set(None)
+        let end_drag = end_drag.clone();
+        move |_, _, _| end_drag()
+    });
+    drag.connect_cancel({
+        let end_drag = end_drag.clone();
+        move |_, _| end_drag()
     });
     plane.add_controller(drag);
+    plane.connect_unmap({
+        let end_drag = end_drag.clone();
+        move |_| end_drag()
+    });
 
     let motion = EventControllerMotion::new();
     motion.connect_motion({
@@ -588,13 +717,28 @@ pub(super) fn build_point_gradient_page(
             set_selected_color(tint_mix(drag_base.get(), t));
         }
     };
+    let tint_dragging = Rc::new(Cell::new(false));
+    let end_tint: Rc<dyn Fn()> = {
+        let tint_dragging = tint_dragging.clone();
+        let on_drag = on_drag.clone();
+        Rc::new(move || {
+            if tint_dragging.replace(false) {
+                on_drag(false);
+            }
+        })
+    };
     let bar_drag = GestureDrag::new();
     bar_drag.connect_drag_begin({
         let apply_tint = apply_tint.clone();
         let drag_base = drag_base.clone();
         let selected_color = selected_color.clone();
+        let tint_dragging = tint_dragging.clone();
+        let on_drag = on_drag.clone();
         move |_, x, _| {
             drag_base.set(tint_split(selected_color()).0);
+            if !tint_dragging.replace(true) {
+                on_drag(true);
+            }
             apply_tint(x);
         }
     });
@@ -603,7 +747,19 @@ pub(super) fn build_point_gradient_page(
             apply_tint(resolve_drag_position(start, (dx, dy)).0);
         }
     });
+    bar_drag.connect_drag_end({
+        let end_tint = end_tint.clone();
+        move |_, _, _| end_tint()
+    });
+    bar_drag.connect_cancel({
+        let end_tint = end_tint.clone();
+        move |_, _| end_tint()
+    });
     bar.add_controller(bar_drag);
+    bar.connect_unmap({
+        let end_tint = end_tint.clone();
+        move |_| end_tint()
+    });
     widget.append(&bar);
 
     // ── The hex pill and the eyedropper. ──
@@ -640,11 +796,45 @@ pub(super) fn build_point_gradient_page(
         move |_| commit_hex(&hex)
     });
     hex.add_controller(focus);
+
+    // The hex pill follows the selected point. The periodic refresh leaves a
+    // focused entry alone, but a selection or a preview pick must replace it
+    // at once or the field would still show the previous point's colour.
+    let set_hex_text: Rc<dyn Fn((u8, u8, u8), bool)> = {
+        let hex = hex.clone();
+        Rc::new(move |color, force| {
+            let text = hex_string(color);
+            if force || (!hex.has_focus() && hex.text().as_str() != text.as_str()) {
+                hex.set_text(&text);
+            }
+        })
+    };
+    let redraw_selection: Rc<dyn Fn()> = {
+        let plane = plane.clone();
+        let bar = bar.clone();
+        let selected_color = selected_color.clone();
+        let set_hex_text = set_hex_text.clone();
+        Rc::new(move || {
+            plane.queue_draw();
+            bar.queue_draw();
+            set_hex_text(selected_color(), true);
+        })
+    };
+    *local_repaint.borrow_mut() = Some(redraw_selection);
     bottom.append(&eyedropper_button({
         let set_selected_color = set_selected_color.clone();
+        let set_hex_text = set_hex_text.clone();
+        let sampler = sampler.clone();
         move || {
             let set_selected_color = set_selected_color.clone();
-            pick_screen_color(move |color| set_selected_color(color));
+            let set_hex_text = set_hex_text.clone();
+            sampler.arm(
+                PickerSlot::Gradient,
+                Rc::new(move |color| {
+                    set_selected_color(color);
+                    set_hex_text(color, true);
+                }),
+            );
         }
     }));
     widget.append(&bottom);
@@ -652,13 +842,12 @@ pub(super) fn build_point_gradient_page(
     let repaint: Rc<dyn Fn()> = {
         let plane = plane.clone();
         let bar = bar.clone();
-        let hex = hex.clone();
+        let selected_color = selected_color.clone();
+        let set_hex_text = set_hex_text.clone();
         Rc::new(move || {
             plane.queue_draw();
             bar.queue_draw();
-            if !hex.has_focus() {
-                hex.set_text(&hex_string(selected_color()));
-            }
+            set_hex_text(selected_color(), false);
         })
     };
     // Picking the Gradient tab makes the fill a gradient at once. A fill that
@@ -694,6 +883,25 @@ pub(super) fn build_point_gradient_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_drag_commits_its_latest_coordinate_on_release() {
+        let mut drag = PointDragState::default();
+        let serial = drag.begin();
+        drag.update(serial, 1, (0.2, 0.3));
+        assert_eq!(drag.take_frame(serial), Some((1, 0.2, 0.3)));
+        // Several motion events before the next frame collapse to the newest.
+        drag.update(serial, 1, (0.25, 0.35));
+        drag.update(serial, 1, (0.6, 0.4));
+        assert_eq!(drag.finish(), Some((1, 0.6, 0.4)));
+
+        // A tick from the finished drag cannot write into the next one.
+        let next = drag.begin();
+        drag.update(next, 0, (0.1, 0.1));
+        assert_eq!(drag.take_frame(serial), None);
+        assert_eq!(drag.take_frame(next), Some((0, 0.1, 0.1)));
+        assert_eq!(drag.finish(), None);
+    }
 
     #[test]
     fn the_tint_wash_round_trips() {

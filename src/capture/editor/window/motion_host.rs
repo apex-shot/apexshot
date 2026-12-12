@@ -3,10 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use gtk4::{
-    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Overlay, Revealer,
-    RevealerTransitionType, Stack,
-};
+use gtk4::{prelude::*, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Overlay, Stack};
 
 use crate::capture::editor::state::EditorState;
 
@@ -29,10 +26,6 @@ pub(super) struct MotionHost {
     /// window-open state.
     appearance_slot: Rc<RefCell<GtkBox>>,
     watermark_slot: Rc<RefCell<GtkBox>>,
-    /// Sidebar screen-picker activation, wired by the window once the canvas
-    /// eyedropper exists. The fill card asks for it when Motion hands the
-    /// inspector back to Static.
-    pub(super) sidebar_eyedropper: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 pub(super) struct MotionHostInstallInputs<'a> {
@@ -77,7 +70,6 @@ impl MotionHost {
             in_motion: Rc::new(Cell::new(false)),
             appearance_slot,
             watermark_slot,
-            sidebar_eyedropper: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -123,21 +115,6 @@ impl MotionHost {
         } = input;
         *self.session.source_state.borrow_mut() = Some(state.clone());
 
-        let motion_tabs_revealer = Revealer::new();
-        motion_tabs_revealer.set_transition_type(RevealerTransitionType::SlideLeft);
-        motion_tabs_revealer.set_transition_duration(180);
-        motion_tabs_revealer.set_reveal_child(false);
-        motion_tabs_revealer.set_halign(Align::End);
-        motion_tabs_revealer.set_valign(Align::Center);
-        motion_tabs_revealer.set_child(Some(motion_tabs));
-        self.parts
-            .shell
-            .preview_shell
-            .add_overlay(&motion_tabs_revealer);
-        self.parts
-            .shell
-            .preview_shell
-            .set_clip_overlay(&motion_tabs_revealer, true);
         motion_mode::install_confirm_overlay(root_overlay, &self.parts.shell.confirm_overlay);
 
         let motion_chrome = Rc::new(MotionModeChrome {
@@ -148,14 +125,13 @@ impl MotionHost {
             history_control: window_chrome.history_control,
             inspector_tabs: inspector_tabs.clone(),
             motion_tabs: motion_tabs.clone(),
-            motion_tabs_revealer,
             inspector_stack: inspector_stack.clone(),
             motion_tab_btn: motion_tab_btn.clone(),
             text_tab_btn: text_tab_btn.clone(),
             appearance_tab_btn: appearance_tab_btn.clone(),
             watermark_tab_btn: watermark_tab_btn.clone(),
         });
-        // One notch button per Motion tool; the table keeps the next
+        // One navigation item per Motion tool; the table keeps the next
         // tab (Cursor, Camera, Audio, Frame, …) to a one-line addition.
         let tool_tabs: [(Button, &str); 4] = [
             (motion_tab_btn.clone(), "motion"),
@@ -173,7 +149,7 @@ impl MotionHost {
             active_btn.connect_clicked(move |_| {
                 // Opening Text with clips in the timeline binds the first
                 // one when nothing is selected, so its editor is live. The
-                // visibility swap happens here because the notch click does
+                // visibility swap happens here because the tab click does
                 // not itself run the inspector sync.
                 if page == motion_mode::TEXT_PAGE {
                     let has_any_text = {
@@ -320,7 +296,6 @@ impl MotionHost {
             let static_interact_leave = static_appearance_interact.clone();
             let state_leave = Arc::clone(state);
             let static_transform_sync_leave = static_transform_sync_slot.clone();
-            let sidebar_eyedropper_leave = self.sidebar_eyedropper.clone();
             Rc::new(move || {
                 // Fresh Static panel from the Motion runtime first, so it
                 // shows current values instead of window-open state.
@@ -333,7 +308,6 @@ impl MotionHost {
                         &state_leave,
                         static_interact_leave.clone(),
                         &static_transform_sync_leave,
-                        sidebar_eyedropper_leave.borrow().clone(),
                     );
                     fresh.set_visible(true);
                     inspector_stack_leave.remove(&old_panel);

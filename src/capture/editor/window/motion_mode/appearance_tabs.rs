@@ -1,17 +1,15 @@
-//! The Appearance panel's three icon tabs.
+//! The Appearance panel's three text tabs.
 //!
 //! The panel used to be one column: the Background tools, the export card and
 //! a stack of collapsed rows for the Studio groups. Those rows sat at the
 //! bottom of the sidebar, where nobody found them, so the groups now live
-//! behind icon tabs at the top of the same panel: the wallpaper library with
-//! the card's border, a Style page that keeps frame and shadow together, and a
-//! Transform page for the pose and the export size. The tray reuses the fill
-//! tabs' pill look; only the icon and the page being shown differ.
+//! behind a row of text tabs at the top of the same panel: the wallpaper
+//! library with the card's border, a Style page that keeps frame and shadow
+//! together, and a Transform page for the pose and the export size.
 
 use gtk4::cairo::{Context, LineCap, LineJoin};
-use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Orientation, Stack, ToggleButton};
+use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, Stack, ToggleButton};
 use std::cell::Cell;
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::rc::Rc;
 
 use crate::i18n::t;
@@ -41,12 +39,22 @@ impl AppearanceTab {
         }
     }
 
-    /// The tab's tooltip, and the section it names.
-    fn tooltip(self) -> String {
+    /// The short caption the tab shows. The fill library is named for what it
+    /// fills rather than for the page's full name.
+    fn caption(self) -> &'static str {
         match self {
-            AppearanceTab::Background => t("Background"),
-            AppearanceTab::Style => t("Style"),
-            AppearanceTab::Transform => t("Transform"),
+            AppearanceTab::Background => "Fill",
+            AppearanceTab::Style => "Style",
+            AppearanceTab::Transform => "Transform",
+        }
+    }
+
+    /// The tab's full name, for its tooltip and accessible name.
+    fn full_name(self) -> &'static str {
+        match self {
+            AppearanceTab::Background => "Background",
+            AppearanceTab::Style => "Style",
+            AppearanceTab::Transform => "Transform",
         }
     }
 }
@@ -83,7 +91,7 @@ pub(in crate::capture::editor::window) fn appearance_tab_strip(
     stack: &Stack,
     show_transform: bool,
 ) -> (GtkBox, Rc<dyn Fn(AppearanceTab)>) {
-    let tray = panel_icon_tabs();
+    let tray = panel_text_tabs();
 
     let mut buttons: Vec<(AppearanceTab, ToggleButton)> = Vec::new();
     let mut first: Option<ToggleButton> = None;
@@ -91,8 +99,7 @@ pub(in crate::capture::editor::window) fn appearance_tab_strip(
         if tab == AppearanceTab::Transform && !show_transform {
             continue;
         }
-        let icon = panel_line_icon(move |context| draw_tab_icon(context, tab));
-        let button = panel_icon_tab(&tab.tooltip(), &icon);
+        let button = panel_text_tab(tab.caption(), tab.full_name());
         if let Some(first) = &first {
             button.set_group(Some(first));
         } else {
@@ -100,9 +107,7 @@ pub(in crate::capture::editor::window) fn appearance_tab_strip(
         }
         button.connect_toggled({
             let stack = stack.clone();
-            let icon = icon.clone();
             move |button| {
-                icon.queue_draw();
                 if button.is_active() {
                     LAST_TAB.with(|last| last.set(tab));
                     stack.set_visible_child_name(tab.page_name());
@@ -128,31 +133,37 @@ pub(in crate::capture::editor::window) fn appearance_tab_strip(
     (tray, select)
 }
 
-/// The Background panel's top tab tray.
-pub(super) fn panel_icon_tabs() -> GtkBox {
+/// The text-only tab tray a tool page uses for its own sections.
+pub(super) fn panel_text_tabs() -> GtkBox {
     let tray = GtkBox::new(Orientation::Horizontal, 0);
-    tray.add_css_class("recording-editor-bg-tabs");
-    tray.add_css_class("editor-appearance-tabs");
+    tray.add_css_class("editor-secondary-tabs");
     tray.set_hexpand(true);
     tray.set_homogeneous(true);
     tray
 }
 
-/// A tab using the Background panel's styling.
-pub(super) fn panel_icon_tab(label: &str, content: &impl IsA<gtk4::Widget>) -> ToggleButton {
+/// One text-only tab. The caption is what it shows; the full name is its
+/// tooltip and accessible name, so a short caption keeps its full meaning for
+/// screen readers and for anyone on hover.
+pub(super) fn panel_text_tab(caption: &str, full_name: &str) -> ToggleButton {
+    let caption = t(caption);
+    let full_name = t(full_name);
+    let label = Label::new(Some(&caption));
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     let button = ToggleButton::new();
-    button.add_css_class("recording-editor-bg-tab");
-    button.add_css_class("editor-appearance-tab");
+    button.add_css_class("editor-secondary-tab");
     button.set_has_frame(false);
     button.set_hexpand(true);
-    button.set_child(Some(content));
-    button.set_tooltip_text(Some(label));
-    button.update_property(&[gtk4::accessible::Property::Label(label)]);
+    button.set_child(Some(&label));
+    button.set_tooltip_text(Some(&full_name));
+    button.update_property(&[gtk4::accessible::Property::Label(&full_name)]);
     button
 }
 
 /// An 18px line icon that inherits its control's foreground colour.
-pub(super) fn panel_line_icon(draw: impl Fn(&Context) + 'static) -> DrawingArea {
+pub(in crate::capture::editor::window) fn panel_line_icon(
+    draw: impl Fn(&Context) + 'static,
+) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_content_width(18);
     area.set_content_height(18);
@@ -178,55 +189,6 @@ pub(super) fn panel_line_icon(draw: impl Fn(&Context) + 'static) -> DrawingArea 
         let _ = context.restore();
     });
     area
-}
-
-fn draw_tab_icon(context: &Context, tab: AppearanceTab) {
-    match tab {
-        AppearanceTab::Background => {
-            rounded_rectangle(context, 2.5, 4.0, 13.0, 10.0, 2.0);
-            context.new_sub_path();
-            context.arc(6.3, 7.6, 1.35, 0.0, TAU);
-            context.move_to(3.2, 13.2);
-            context.line_to(6.8, 9.2);
-            context.line_to(9.6, 11.8);
-            context.line_to(11.8, 9.8);
-            context.line_to(14.8, 12.8);
-        }
-        AppearanceTab::Style => {
-            rounded_rectangle(context, 2.5, 2.5, 13.0, 13.0, 3.0);
-            rounded_rectangle(context, 6.8, 6.8, 4.4, 4.4, 1.4);
-        }
-        AppearanceTab::Transform => {
-            context.move_to(4.0, 5.5);
-            context.line_to(14.5, 3.5);
-            context.line_to(14.5, 12.5);
-            context.line_to(4.0, 14.5);
-            context.close_path();
-            context.move_to(3.5, 16.5);
-            context.line_to(15.0, 16.5);
-        }
-    }
-}
-
-fn rounded_rectangle(context: &Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
-    let radius = radius.min(width / 2.0).min(height / 2.0);
-    context.new_sub_path();
-    context.move_to(x + radius, y);
-    context.line_to(x + width - radius, y);
-    context.arc(x + width - radius, y + radius, radius, -FRAC_PI_2, 0.0);
-    context.line_to(x + width, y + height - radius);
-    context.arc(
-        x + width - radius,
-        y + height - radius,
-        radius,
-        0.0,
-        FRAC_PI_2,
-    );
-    context.line_to(x + radius, y + height);
-    context.arc(x + radius, y + height - radius, radius, FRAC_PI_2, PI);
-    context.line_to(x, y + radius);
-    context.arc(x + radius, y + radius, radius, PI, PI + FRAC_PI_2);
-    context.close_path();
 }
 
 #[cfg(test)]

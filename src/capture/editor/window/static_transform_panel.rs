@@ -1,21 +1,19 @@
-use gtk4::{
-    gdk, glib, prelude::*, Align, Box as GtkBox, Button, Image, Label, Orientation, ToggleButton,
-};
+use gtk4::{gdk, glib, prelude::*, Align, Box as GtkBox, Button, Label, Orientation, ToggleButton};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::capture::editor::{image_transform::StaticImageTransform, state::EditorState};
 use crate::i18n::t;
-use crate::recording::editor::window::tool_sidebar::FillSlider;
 use crate::recording::editor::model::{MAX_MOTION_ZOOM, MIN_MOTION_ZOOM};
+use crate::recording::editor::window::tool_sidebar::FillSlider;
 
 use super::motion_mode::{
     angle_slider_row, motion_settings_section, perspective_slider_row, position_slider_row,
     MotionPositionPad,
 };
 use super::static_transform_preview::{
-    transform_layouts_section, CardTexture, TransformMode, TransformPreview,
+    transform_layouts_section, transform_reset_icon, CardTexture, TransformMode, TransformPreview,
 };
 
 #[derive(Clone)]
@@ -131,9 +129,7 @@ fn build_static_transform_panel_with_controls(
 
     let reset = Button::new();
     reset.add_css_class("editor-transform-reset-icon");
-    let reset_icon = Image::from_icon_name(super::icon_names::custom::EDIT_UNDO_SYMBOLIC);
-    reset_icon.set_pixel_size(16);
-    reset.set_child(Some(&reset_icon));
+    reset.set_child(Some(&transform_reset_icon()));
     reset.set_tooltip_text(Some(&t("Reset transforms")));
     reset.set_valign(Align::Center);
     reset.set_sensitive(!initial.is_identity());
@@ -141,9 +137,8 @@ fn build_static_transform_panel_with_controls(
     // Zoom is the still pose's camera scale: 100% is the untouched image.
     let zoom_value = Label::new(Some(&format!("{:.0}%", initial.zoom * 100.0)));
     zoom_value.set_visible(false);
-    let zoom = FillSlider::new_with_value_text(&t("Zoom"), |value, _, _| {
-        format!("{:.0}%", value * 100.0)
-    });
+    let zoom =
+        FillSlider::new_with_value_text(&t("Zoom"), |value, _, _| format!("{:.0}%", value * 100.0));
     zoom.set_range(MIN_MOTION_ZOOM, MAX_MOTION_ZOOM);
     zoom.set_increments(0.01, 0.1);
     zoom.set_value(initial.zoom);
@@ -158,14 +153,14 @@ fn build_static_transform_panel_with_controls(
     let zoom_tab = ToggleButton::with_label(&t("Zoom"));
     zoom_tab.set_has_frame(false);
     zoom_tab.set_hexpand(true);
-    zoom_tab.add_css_class("editor-transform-mode");
+    zoom_tab.add_css_class("editor-secondary-tab");
     let tilt_tab = ToggleButton::with_label(&t("Tilt"));
     tilt_tab.set_has_frame(false);
     tilt_tab.set_hexpand(true);
-    tilt_tab.add_css_class("editor-transform-mode");
+    tilt_tab.add_css_class("editor-secondary-tab");
     tilt_tab.set_group(Some(&zoom_tab));
     let mode_row = GtkBox::new(Orientation::Horizontal, 2);
-    mode_row.add_css_class("editor-transform-mode-row");
+    mode_row.add_css_class("editor-secondary-tabs");
     mode_row.set_homogeneous(true);
     mode_row.set_hexpand(true);
     mode_row.append(&zoom_tab);

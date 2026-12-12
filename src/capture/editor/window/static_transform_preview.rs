@@ -143,6 +143,11 @@ impl CardTexture {
         let previous = Cell::new(None);
         pad.add_tick_callback(move |pad, _| {
             let runtime = texture.runtime.borrow();
+            // A live fill drag only repaints the preview, so the card and the
+            // eight preset tiles keep the frame they show until it ends.
+            if runtime.gradient_drag_active {
+                return gtk4::glib::ControlFlow::Continue;
+            }
             let time = if texture.motion && !runtime.playing && !runtime.live_preview {
                 Some(preview_time(&runtime))
             } else {
@@ -528,7 +533,7 @@ fn transform_layout_tile(
     on_pick: impl Fn(StaticImageTransform) + 'static,
 ) -> gtk4::Box {
     let area = DrawingArea::new();
-    area.set_content_height(96);
+    area.set_content_height(68);
     area.set_hexpand(true);
     area.set_can_target(false);
     texture.tiles.borrow_mut().push(area.downgrade());
@@ -543,20 +548,29 @@ fn transform_layout_tile(
         }
     });
 
+    let name = t(layout.label);
     let button = Button::new();
     button.set_has_frame(false);
     button.add_css_class("editor-transform-layout");
-    button.set_tooltip_text(Some(&t(layout.label)));
+    button.set_tooltip_text(Some(&name));
+    button.update_property(&[gtk4::accessible::Property::Label(&name)]);
     button.set_child(Some(&area));
     button.connect_clicked(move |_| on_pick(layout.pose()));
 
-    let cell = gtk4::Box::new(gtk4::Orientation::Vertical, 5);
+    let caption = gtk4::Label::new(Some(&name));
+    caption.add_css_class("editor-frame-style-label");
+    caption.set_halign(gtk4::Align::Center);
+    caption.set_xalign(0.5);
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+    let cell = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     cell.set_hexpand(true);
     cell.append(&button);
+    cell.append(&caption);
     cell
 }
 
-/// The Layouts group: a heading over one tile per preset.
+/// The Layouts group: a heading over a grid of one tile per preset.
 pub(super) fn transform_layouts_section(
     state: &Arc<Mutex<EditorState>>,
     texture: &CardTexture,
@@ -564,13 +578,36 @@ pub(super) fn transform_layouts_section(
 ) -> gtk4::Box {
     let section = motion_settings_section("Layouts");
     section.add_css_class("editor-transform-layouts");
-    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    list.set_hexpand(true);
-    for layout in &TRANSFORM_LAYOUTS {
+    section.set_margin_top(6);
+    let grid = gtk4::Grid::new();
+    grid.set_column_spacing(8);
+    grid.set_row_spacing(10);
+    grid.set_column_homogeneous(true);
+    grid.set_row_homogeneous(true);
+    grid.set_hexpand(true);
+    for (index, layout) in TRANSFORM_LAYOUTS.iter().enumerate() {
         let on_pick = on_pick.clone();
         let cell = transform_layout_tile(state, texture, layout, move |pose| on_pick(pose));
-        list.append(&cell);
+        let column = i32::try_from(index % 2).unwrap_or_default();
+        let row = i32::try_from(index / 2).unwrap_or_default();
+        grid.attach(&cell, column, row, 1, 1);
     }
-    section.append(&list);
+    section.append(&grid);
     section
+}
+
+pub(super) fn transform_reset_icon() -> DrawingArea {
+    super::motion_mode::appearance_tabs::panel_line_icon(|cr| {
+        cr.move_to(2.5, 7.5);
+        cr.arc(
+            9.5,
+            9.0,
+            6.0,
+            -135.0_f64.to_radians(),
+            160.0_f64.to_radians(),
+        );
+        cr.move_to(2.5, 3.0);
+        cr.line_to(2.5, 7.5);
+        cr.line_to(7.0, 7.5);
+    })
 }

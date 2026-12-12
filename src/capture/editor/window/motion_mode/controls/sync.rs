@@ -193,9 +193,9 @@ pub(super) fn make_redraw(
         let has_text = selected_text.is_some();
         // Selecting a clip reveals its page, so clicking a title or a motion
         // segment in the timeline lands on the matching controls instead of
-        // leaving the user to find the notch. Only the transition is acted on:
-        // the page is not re-asserted on every redraw, so a manual notch click
-        // still wins while that clip stays selected. Deselecting deliberately
+        // leaving the user to find the Motion tab row. Only the transition is
+        // acted on: the page is not re-asserted on every redraw, so a manual
+        // tab click still wins while that clip stays selected. Deselecting deliberately
         // does not leave the page — the Text page's empty state offers the same
         // add action the timeline does.
         let was_text = last_had_text.replace(has_text);

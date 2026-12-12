@@ -30,6 +30,7 @@ use crate::recording::editor::model::{
 use crate::settings::ui_support::align_popover_to_trigger;
 
 mod point_gradient;
+mod preview_picker;
 
 /// Corner radius shared by the color field, the hue bar, and the hex row, so
 /// the popover reads as one set of stacked surfaces.
@@ -424,22 +425,38 @@ pub(crate) fn build_custom_fill_popover(
     fill: FillOps,
     on_change: Rc<dyn Fn()>,
 ) -> Popover {
-    build_fill_popover(sidebar, edit, title, fill, on_change, None, false)
+    build_fill_popover(sidebar, edit, title, fill, on_change, None)
 }
 
-/// The fill card with a screen eyedropper beside its hex pill.
+/// What the compact card needs from its image-editor host: the preview the
+/// eyedropper samples, and the bracket a point or tint drag opens so the host
+/// can hold its own edits until the drag ends.
+struct CompactFill<'a> {
+    preview: &'a DrawingArea,
+    on_drag: Rc<dyn Fn(bool)>,
+}
+
+/// The fill card with an in-preview eyedropper beside its hex pill.
 ///
-/// `eyedrop` is the host's own picker activation. Only the image editor has
-/// one today, so the card keeps its titled swatch layout where there is none.
+/// Only the image editor uses this card, and its picker samples the preview in
+/// place instead of taking the card down and opening a desktop portal.
 pub(crate) fn build_custom_fill_popover_with_eyedropper(
     sidebar: &GtkBox,
     edit: &Button,
     title: &str,
     fill: FillOps,
     on_change: Rc<dyn Fn()>,
-    eyedrop: Option<Rc<dyn Fn()>>,
+    preview: &DrawingArea,
+    on_drag: Rc<dyn Fn(bool)>,
 ) -> Popover {
-    build_fill_popover(sidebar, edit, title, fill, on_change, eyedrop, true)
+    build_fill_popover(
+        sidebar,
+        edit,
+        title,
+        fill,
+        on_change,
+        Some(CompactFill { preview, on_drag }),
+    )
 }
 
 fn build_fill_popover(
@@ -448,9 +465,12 @@ fn build_fill_popover(
     title: &str,
     fill: FillOps,
     on_change: Rc<dyn Fn()>,
-    eyedrop: Option<Rc<dyn Fn()>>,
-    compact: bool,
+    compact: Option<CompactFill<'_>>,
 ) -> Popover {
+    let is_compact = compact.is_some();
+    let sampler = compact
+        .as_ref()
+        .map(|compact| Rc::new(preview_picker::PreviewSampler::new(compact.preview)));
     let popover = Popover::new();
     popover.add_css_class("recording-editor-custom-popover");
     popover.set_has_arrow(false);
@@ -493,7 +513,7 @@ fn build_fill_popover(
     // The eyedropper card has no title row: the reference's tabs open the
     // card. The titled layout stays for hosts that pass no picker, whose card
     // keeps its close button because nothing else dismisses it.
-    if compact {
+    if is_compact {
         root.add_css_class("recording-editor-custom-fill");
     } else {
         let header = GtkBox::new(Orientation::Horizontal, 8);
@@ -541,39 +561,38 @@ fn build_fill_popover(
     pages.set_hexpand(true);
     root.append(&pages);
 
-    // The pick happens on the canvas, and this card's dismissal controller
-    // claims every press on the toplevel while it is up, so the card has to
-    // come down before the host arms its crosshair.
-    let eyedrop = eyedrop.map(|activate| {
-        let popover = popover.downgrade();
-        Rc::new(move || {
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
-            }
-            activate();
-        }) as Rc<dyn Fn()>
-    });
-    let color_page = if compact {
-        let eyedrop = eyedrop.or_else(|| {
-            let set_color = fill.set_color.clone();
-            let notify = notify.clone();
-            Some(Rc::new(move || {
-                let set_color = set_color.clone();
-                let notify = notify.clone();
-                pick_screen_color(move |color| {
+    let color_page = if let Some(sampler) = sampler.clone() {
+        let set_color = fill.set_color.clone();
+        let notify_pick = notify.clone();
+        let eyedrop: Rc<dyn Fn()> = Rc::new(move || {
+            let set_color = set_color.clone();
+            let notify = notify_pick.clone();
+            sampler.arm(
+                preview_picker::PickerSlot::Color,
+                Rc::new(move |color| {
                     set_color(color);
                     notify();
-                });
-            }))
+                }),
+            );
         });
-        build_color_page(&fill, &notify, eyedrop)
+        build_color_page(&fill, &notify, Some(eyedrop))
     } else {
         build_color_page(&fill, &notify, None)
     };
-    let (gradient_page, activate_points) = if compact {
-        let page = point_gradient::build_point_gradient_page(&fill, &notify);
+    let (gradient_page, activate_points) = if let (Some(sampler), Some(host)) = (&sampler, &compact)
+    {
+        let page = point_gradient::build_point_gradient_page(
+            &fill,
+            &notify,
+            sampler,
+            host.on_drag.clone(),
+        );
         (
-            GradientPage { widget: page.widget, repaint: page.repaint, dismiss: Rc::new(|| {}) },
+            GradientPage {
+                widget: page.widget,
+                repaint: page.repaint,
+                dismiss: Rc::new(|| {}),
+            },
             Some(page.activate),
         )
     } else {
@@ -589,7 +608,13 @@ fn build_fill_popover(
         let gradient_page = gradient_page.clone();
         let color_tab = color_tab.clone();
         let gradient_tab = gradient_tab.clone();
+        let sampler = sampler.clone();
         Rc::new(move |is_gradient: bool| {
+            // A picker armed on the page being left would keep the frozen
+            // overlay over the preview with no button to cancel it.
+            if let Some(sampler) = &sampler {
+                sampler.cancel();
+            }
             // Leaving Gradient takes the stop picker's mini card with it: the
             // card floats beside the panel, and one left up over a hidden
             // Gradient page would read as a stray panel.
@@ -649,17 +674,32 @@ fn build_fill_popover(
     dismissal.set_button(0); // any button, not just the primary one
     {
         let popover = popover.clone();
-        dismissal.connect_pressed(move |gesture, _, _, _| {
+        let sampler = sampler.clone();
+        dismissal.connect_pressed(move |gesture, _, x, y| {
             // The controller is seated once and stays; with the popover down
             // it must be inert or every click in the editor would be eaten.
             if !popover.is_visible() {
                 return;
+            }
+            // A press on the armed picker's overlay belongs to the picker: the
+            // overlay claims it in the bubble phase, and closing the card here
+            // would take the sampling surface down first.
+            if let Some(sampler) = &sampler {
+                if let Some(window) = popover.root().and_downcast::<gtk4::Window>() {
+                    if sampler.covers(&window, x, y) {
+                        return;
+                    }
+                }
             }
             gesture.set_state(gtk4::EventSequenceState::Claimed);
             // `closed` takes the stop picker's card down with the popover.
             popover.popdown();
         });
     }
+
+    let escape_keys = sampler
+        .as_ref()
+        .map(|sampler| preview_picker::escape_controller(sampler));
 
     // Paint once on open, and again whenever the panel's own refresh runs so
     // an external change (undo, a project load) is reflected while open. The
@@ -669,6 +709,7 @@ fn build_fill_popover(
     popover.connect_show({
         let refresh = refresh.clone();
         let dismissal = dismissal.clone();
+        let escape_keys = escape_keys.clone();
         let popover = popover.clone();
         move |_| {
             // Retry is deliberate: the toplevel exists from the first open on,
@@ -676,6 +717,9 @@ fn build_fill_popover(
             if !dismissal_installed.get() {
                 if let Some(toplevel) = popover.root().and_downcast::<gtk4::Window>() {
                     toplevel.add_controller(dismissal.clone());
+                    if let Some(keys) = &escape_keys {
+                        toplevel.add_controller(keys.clone());
+                    }
                     dismissal_installed.set(true);
                 }
             }
@@ -701,8 +745,23 @@ fn build_fill_popover(
     // with the popover's surface.
     popover.connect_closed({
         let gradient_page = gradient_page.clone();
-        move |_| (gradient_page.dismiss)()
+        let sampler = sampler.clone();
+        move |_| {
+            (gradient_page.dismiss)();
+            if let Some(sampler) = &sampler {
+                sampler.cancel();
+            }
+        }
     });
+
+    // The picker's frozen overlay must not outlive the card or a mode switch
+    // of the preview it covers.
+    if let Some(sampler) = &sampler {
+        preview_picker::cancel_on_unmap(&popover, sampler);
+        if let Some(compact) = compact.as_ref() {
+            preview_picker::cancel_on_unmap(compact.preview, sampler);
+        }
+    }
 
     // The Edit pill only sets the card's vertical seat: point at the panel's
     // left edge at that row's height. Pointing at the row itself would park
@@ -1021,7 +1080,11 @@ fn build_color_picker_with_last_row(
             field.queue_draw();
             spectrum.set_draw_func({
                 move |_, cr, width, height| {
-                    let thumb_color = if compact { hsv_to_rgb(hue, 1.0, 1.0) } else { color };
+                    let thumb_color = if compact {
+                        hsv_to_rgb(hue, 1.0, 1.0)
+                    } else {
+                        color
+                    };
                     draw_spectrum(cr, width as f64, height as f64, hue, thumb_color);
                 }
             });
@@ -1065,45 +1128,6 @@ fn draw_handle_ring(cr: &gtk4::cairo::Context, x: f64, y: f64, radius: f64) {
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
     let _ = cr.fill();
-}
-
-fn pick_screen_color(on_pick: impl Fn((u8, u8, u8)) + 'static) {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let picked = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()
-            .and_then(|runtime| {
-                runtime.block_on(async {
-                    let color = ashpd::desktop::Color::pick()
-                        .send()
-                        .await
-                        .ok()?
-                        .response()
-                        .ok()?;
-                    let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    Some((
-                        channel(color.red()),
-                        channel(color.green()),
-                        channel(color.blue()),
-                    ))
-                })
-            });
-        let _ = sender.send(picked);
-    });
-    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || match receiver
-        .try_recv()
-    {
-        Ok(Some(color)) => {
-            on_pick(color);
-            gtk4::glib::ControlFlow::Break
-        }
-        Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            gtk4::glib::ControlFlow::Break
-        }
-        Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-    });
 }
 
 /// The Color tab: the shared picker bound to the flat background fill.

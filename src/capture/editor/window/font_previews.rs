@@ -128,28 +128,6 @@ fn choice_row<T: Copy>(parent: &GtkBox, choices: &[(T, &str, &str)]) -> Vec<(T, 
     buttons
 }
 
-fn icon(effect: Effect) -> &'static str {
-    match effect {
-        Effect::None => "⊘",
-        Effect::Fade => "◐",
-        Effect::Typewriter => "A│",
-        Effect::Focus => "◎",
-        Effect::Pop => "↟",
-        Effect::Cascade => "⇣",
-        Effect::ScatterIn => "⤢",
-        Effect::Reveal => "◉",
-        Effect::FadeUp => "⇡",
-        Effect::FadeDown => "⇣",
-        Effect::SlideFromLeft => "→",
-        Effect::SlideFromRight => "←",
-        Effect::SlideTop => "↓",
-        Effect::SlideBottom => "↑",
-        Effect::ZoomIn => "⊕",
-        Effect::ZoomOut => "⊖",
-        Effect::LettersRise => "Aa↑",
-    }
-}
-
 impl Gallery {
     pub(super) fn new(phase: Rc<Cell<u8>>) -> Self {
         let styles = GtkBox::new(Orientation::Vertical, 8);
@@ -157,13 +135,18 @@ impl Gallery {
         for panel in [&styles, &animations] {
             panel.add_css_class("editor-inspector-placeholder-shell");
         }
+        let section_heading = |caption: &str| {
+            let label = Label::new(Some(&t(caption)));
+            label.set_xalign(0.0);
+            label.add_css_class("editor-background-section-title");
+            label
+        };
+        styles.append(&section_heading("Text styles"));
         let heading = Label::new(None);
         heading.set_xalign(0.0);
         heading.add_css_class("editor-inspector-title");
         animations.append(&heading);
-        let movement = Label::new(Some(&t("Animation Movement")));
-        movement.set_xalign(0.0);
-        movement.add_css_class("editor-background-section-title");
+        let movement = section_heading("Movement");
         animations.append(&movement);
         let options = GtkBox::new(Orientation::Vertical, 6);
         animations.append(&options);
@@ -171,6 +154,7 @@ impl Gallery {
         divider.set_margin_top(6);
         divider.set_margin_bottom(6);
         animations.append(&divider);
+        animations.append(&section_heading("Effects"));
         let scale = choice_row(
             &options,
             &[
@@ -303,12 +287,14 @@ impl Gallery {
             });
             button.add_controller(pointer);
             content.append(&area);
-            content.append(&Label::new(Some(&format!(
-                "{}  {}",
-                icon(effect),
-                t(effect.label())
-            ))));
+            let name = t(effect.label());
+            let effect_label = Label::new(Some(&name));
+            effect_label.add_css_class("editor-font-preview-effect-label");
+            effect_label.set_halign(gtk4::Align::Center);
+            effect_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            content.append(&effect_label);
             button.set_child(Some(&content));
+            button.set_tooltip_text(Some(&name));
             animations.append(&button);
             previews.push(area);
             effects.push((effect, button));

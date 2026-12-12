@@ -18,7 +18,7 @@ use crate::capture::editor::window::icon_names;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::{
     GradientStop, MotionAppearance, MotionBackgroundFillType, MotionFrame, MotionFramePreset,
-    MotionSceneShadow, MotionSceneShadowPreset, VideoGradient,
+    MotionSceneShadow, MotionSceneShadowPreset, MotionTransform, VideoGradient,
 };
 use crate::recording::editor::window::custom_wallpaper_popover::{
     build_custom_fill_popover_with_eyedropper, FillOps,
@@ -304,138 +304,105 @@ fn frame_style_preset_area(style: FrameStyle, session: &MotionSession) -> Drawin
 
 /// Show the lower left corner of the card, where the rim and layers meet.
 fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
-    let spec = style.spec();
-    let scale = w / 64.0;
-    let card_x = w * 0.25;
-    let card_w = w * 2.4;
-    let card_h = h * 2.4;
-    let card_y = h * 0.64 - card_h;
-    let card_r = w * 0.27;
-    let well = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h * 0.4);
-    well.add_color_stop_rgb(0.0, 0.80, 0.80, 0.81);
-    well.add_color_stop_rgb(0.45, 0.72, 0.72, 0.73);
-    well.add_color_stop_rgb(1.0, 0.52, 0.52, 0.53);
-    cr.set_source(well).ok();
-    cr.paint().ok();
-    for backing in [spec.backing1, spec.backing2].into_iter().flatten() {
-        let _ = cr.save();
-        let offset_x = backing.offset_x * 0.30 * scale;
-        let offset_y = backing.offset_y.abs() * 0.30 * scale;
-        if backing.center_pivot {
-            cr.translate(
-                card_x + card_w / 2.0 + offset_x,
-                card_y + card_h / 2.0 + offset_y,
-            );
-            cr.rotate((backing.rotation_deg * 2.5).to_radians());
-            cr.translate(-card_w / 2.0, -card_h / 2.0);
-        } else {
-            cr.translate(card_x + offset_x + card_w, card_y + offset_y + card_h);
-            cr.rotate((backing.rotation_deg.abs() * 1.5).to_radians());
-            cr.translate(-card_w, -card_h);
-        }
-        paint_frame_style_card_shadow(cr, 0.0, 0.0, card_w, card_h, card_r, scale);
-        let c = style.backing_color(&backing, true);
-        cr.set_source_rgba(c.r, c.g, c.b, c.a);
-        motion_thumbnail_rounded_rectangle(cr, 0.0, 0.0, card_w, card_h, card_r);
-        cr.fill().ok();
-        cr.restore().ok();
-    }
-    paint_frame_style_card_shadow(cr, card_x, card_y, card_w, card_h, card_r, scale);
-    cr.set_source_rgb(0.94, 0.94, 0.95);
-    motion_thumbnail_rounded_rectangle(cr, card_x, card_y, card_w, card_h, card_r);
-    cr.fill().ok();
-    // Glass presets: same band + rim recipe as the renderers, scaled
-    // down to the tile.
-    if let Some(liquid) =
-        crate::capture::editor::render::LiquidFrame::resolve(style, spec.border_thickness, scale)
-    {
-        let path = |path_context: &gtk4::cairo::Context, expand: f64| {
-            crate::capture::editor::render::rounded_rect_path(
-                path_context,
-                card_x - expand,
-                card_y - expand,
-                card_w + expand * 2.0,
-                card_h + expand * 2.0,
-                if card_r <= 0.0 { 0.0 } else { card_r + expand },
-            );
-        };
-        liquid.paint(cr, 0.0, card_y + card_h, path);
-    }
-    let mut expand = 0.0;
-    let draw_stroke = |thickness: f64, r: f64, g: f64, b: f64, a: f64, extra: f64| {
-        let t = (thickness * scale).max(0.75);
-        let e = extra + t / 2.0;
-        cr.set_source_rgba(r, g, b, a);
-        cr.set_line_width(t);
-        motion_thumbnail_rounded_rectangle(
-            cr,
-            card_x - e,
-            card_y - e,
-            card_w + e * 2.0,
-            card_h + e * 2.0,
-            card_r + e,
-        );
-        cr.stroke().ok();
-        e + t / 2.0
-    };
-    if !spec.liquid && spec.border_thickness > 0.0 && !spec.inset_border {
-        let c = spec.border_color;
-        expand = draw_stroke(spec.border_thickness, c.r, c.g, c.b, c.a, expand);
-    }
-    if !spec.liquid && spec.inset_border && spec.border_thickness > 0.0 {
-        let t = (spec.border_thickness * scale).max(1.0);
-        let c = spec.border_color;
-        cr.set_source_rgba(c.r, c.g, c.b, c.a);
-        cr.set_line_width(t);
-        motion_thumbnail_rounded_rectangle(
-            cr,
-            card_x + t / 2.0,
-            card_y + t / 2.0,
-            (card_w - t).max(1.0),
-            (card_h - t).max(1.0),
-            (card_r - t / 2.0).max(0.0),
-        );
-        cr.stroke().ok();
-        crate::capture::editor::render::paint_inset_inner_line(
-            cr,
-            &crate::capture::editor::composition::FloatRect {
-                x: card_x,
-                y: card_y,
-                width: card_w,
-                height: card_h,
-            },
-            card_r,
-            t,
-            scale,
-            style,
-        );
-    }
-    for outer in [spec.outer1, spec.outer2]
-        .into_iter()
-        .flatten()
-        .filter(|_| !spec.liquid)
-    {
-        expand += outer.gap * scale;
-        let c = outer.color;
-        expand = draw_stroke(outer.thickness, c.r, c.g, c.b, c.a, expand);
-    }
+    paint_preset_swatch(cr, w, h, 410.0, style, None);
 }
 
-fn paint_frame_style_card_shadow(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64, scale: f64) {
-    for step in 1..=6 {
-        let step = f64::from(step) * scale;
-        let spread = step * 0.45;
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.035);
-        motion_thumbnail_rounded_rectangle(
-            cr,
-            x - spread,
-            y - spread + step * 0.35,
-            w + spread * 2.0,
-            h + spread * 2.0,
-            r + spread,
-        );
-        cr.fill().ok();
+/// Source the sample composition is laid out at. The card texture below is
+/// half this size, like a downscaled preview the renderer scales back up.
+const SWATCH_SAMPLE_WIDTH: f64 = 1280.0;
+const SWATCH_SAMPLE_HEIGHT: f64 = 800.0;
+
+/// A flat, near-white card: the tile studies the preset's own material, so the
+/// sample image supplies no colour or detail of its own.
+fn swatch_sample_face() -> Option<ImageSurface> {
+    let width = (SWATCH_SAMPLE_WIDTH / 2.0) as i32;
+    let height = (SWATCH_SAMPLE_HEIGHT / 2.0) as i32;
+    let surface = ImageSurface::create(Format::ARgb32, width, height).ok()?;
+    let cr = Context::new(&surface).ok()?;
+    cr.set_source_rgb(0.95, 0.95, 0.96);
+    cr.paint().ok()?;
+    surface.flush();
+    Some(surface)
+}
+
+/// Both tile families crop a real renderer composition, so backings, glass,
+/// rim strokes and blur are the production recipe rather than a redrawn
+/// approximation that could drift from the card it names.
+fn paint_preset_swatch(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    displayed_card_width: f64,
+    style: FrameStyle,
+    shadow_preset: Option<MotionSceneShadowPreset>,
+) {
+    let ground = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h);
+    ground.add_color_stop_rgb(0.0, 0.87, 0.88, 0.89);
+    ground.add_color_stop_rgb(1.0, 0.59, 0.60, 0.62);
+    cr.set_source(ground).ok();
+    cr.paint().ok();
+    let Some(face) = swatch_sample_face() else {
+        return;
+    };
+    let mut appearance = MotionAppearance {
+        background_fill_type: MotionBackgroundFillType::Color,
+        background_padding: 60.0,
+        frame_style: style,
+        // The shadow tile squares a larger curve than the frame tile so the
+        // face and its cast silhouette read at the smaller crop.
+        border_radius: if shadow_preset.is_some() { 86.0 } else { 28.0 },
+        ..MotionAppearance::default()
+    };
+    if let Some(preset) = shadow_preset {
+        let mut layer = MotionSceneShadow::default();
+        layer.light = (0.65, -0.65);
+        layer.select_preset(preset);
+        let short = displayed_card_width * SWATCH_SAMPLE_HEIGHT / SWATCH_SAMPLE_WIDTH;
+        let (opacity, blur, offset) = layer.resolved(short);
+        appearance.shadow_opacity = opacity;
+        appearance.shadow_blur = blur;
+        appearance.shadow_position = offset;
+    } else {
+        // A cast shadow would read as part of the preset; the frame tiles
+        // compare rims, backings and glass only.
+        let spec = style.spec();
+        appearance.border_thickness = spec.border_thickness;
+        appearance.border_fill_color = [
+            spec.border_color.r,
+            spec.border_color.g,
+            spec.border_color.b,
+            spec.border_color.a,
+        ];
+        appearance.shadow_opacity = 0.0;
     }
+    let composition = super::super::motion_render::motion_canvas(
+        SWATCH_SAMPLE_WIDTH,
+        SWATCH_SAMPLE_HEIGHT,
+        &appearance,
+        &MotionFrame::default(),
+    );
+    // Crop onto the card's lower-left corner: the card is drawn far wider than
+    // the tile, so the corner arc stays bold instead of shrinking to a squircle.
+    let fit = displayed_card_width / composition.image_rect.width.max(1.0);
+    let _ = cr.save();
+    cr.translate(w * 0.22, h * 0.63);
+    cr.translate(
+        -fit * composition.image_rect.x,
+        -fit * (composition.image_rect.y + composition.image_rect.height),
+    );
+    let stage = super::super::motion_render::MotionStage::output(
+        composition.canvas_width * fit,
+        composition.canvas_height * fit,
+    );
+    super::super::motion_render::draw_frozen_card(
+        cr,
+        &face,
+        composition,
+        stage,
+        MotionTransform::default(),
+        &appearance,
+    );
+    cr.restore().ok();
 }
 
 fn shadow_preset_area(preset: MotionSceneShadowPreset, session: &MotionSession) -> DrawingArea {
@@ -449,39 +416,7 @@ fn shadow_preset_area(preset: MotionSceneShadowPreset, session: &MotionSession) 
 }
 
 fn paint_shadow_preset_swatch(cr: &Context, preset: MotionSceneShadowPreset, w: f64, h: f64) {
-    let card_x = w * 0.30;
-    let card_w = w * 2.4;
-    let card_h = h * 2.4;
-    let card_y = h * 0.56 - card_h;
-    let card_r = w * 0.27;
-    let well = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h);
-    well.add_color_stop_rgb(0.0, 0.89, 0.89, 0.91);
-    well.add_color_stop_rgb(1.0, 0.80, 0.80, 0.83);
-    cr.set_source(well).ok();
-    cr.paint().ok();
-
-    // Keep the preset comparison stable while the user adjusts the actual light.
-    let (blur, offset, alpha) = preset.style();
-    let blur = blur * h;
-    let offset = offset * h;
-    if alpha > 0.0 {
-        for step in 0..28 {
-            let spread = (f64::from(step) / 27.0 - 0.15) * blur;
-            cr.set_source_rgba(0.0, 0.0, 0.0, alpha * 0.55 / 28.0);
-            motion_thumbnail_rounded_rectangle(
-                cr,
-                card_x - spread - offset * 0.4,
-                card_y - spread + offset,
-                card_w + spread * 2.0,
-                card_h + spread * 2.0,
-                (card_r + spread).max(0.0),
-            );
-            cr.fill().ok();
-        }
-    }
-    cr.set_source_rgb(0.99, 0.99, 1.0);
-    motion_thumbnail_rounded_rectangle(cr, card_x, card_y, card_w, card_h, card_r);
-    cr.fill().ok();
+    paint_preset_swatch(cr, w, h, 104.0, FrameStyle::Default, Some(preset));
 }
 
 /// animation clip. The five fill controls map one-to-one to the
@@ -492,7 +427,7 @@ pub(in crate::capture::editor::window) fn build_motion_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
-    build_appearance_panel(window, session, preview, on_interact, None, None)
+    build_appearance_panel(window, session, preview, on_interact, None)
 }
 
 pub(in crate::capture::editor::window) fn build_static_appearance_panel(
@@ -501,7 +436,6 @@ pub(in crate::capture::editor::window) fn build_static_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
     static_transform: GtkBox,
-    eyedrop: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
     build_appearance_panel(
         window,
@@ -509,7 +443,6 @@ pub(in crate::capture::editor::window) fn build_static_appearance_panel(
         preview,
         on_interact,
         Some(static_transform),
-        eyedrop,
     )
 }
 
@@ -519,7 +452,6 @@ fn build_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
     static_transform: Option<GtkBox>,
-    eyedrop: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
     let motion_export = static_transform.is_none();
     let still_panel = static_transform.is_some();
@@ -565,11 +497,11 @@ fn build_appearance_panel(
         root.add_controller(capture);
     }
 
-    // The panel's groups live behind icon tabs at its top: the Background
-    // page (fill source, padding and the card border), a Style page keeping
-    // frame and shadow together, and a Transform page for the still pose
-    // and the export size. Static stills hide the Transform tab: their pose
-    // edits live in the left Transform panel instead.
+    // The panel's groups live behind text tabs at its top: the Background
+    // page (fill source, padding and the card border) and a Style page keeping
+    // frame, shadow and the export size together. Neither editor exposes a
+    // Transform tab: the pose lives in the left Transform panel, so Static
+    // stills only carry their Transform box as a hidden page a look can open.
     let page_stack = Stack::new();
     page_stack.set_vhomogeneous(false);
     // Homogeneous horizontally: every page takes the widest page's width
@@ -583,8 +515,12 @@ fn build_appearance_panel(
         Some(AppearanceTab::Background.page_name()),
     );
     page_stack.add_named(&style_page, Some(AppearanceTab::Style.page_name()));
-    page_stack.add_named(&layout_page, Some(AppearanceTab::Transform.page_name()));
-    let (tab_strip, select_tab) = appearance_tab_strip(&page_stack, !still_panel);
+    // The Transform page only exists to hold the still panel's pose box, which
+    // a look opens directly; the tab that would reach it stays hidden.
+    if still_panel {
+        page_stack.add_named(&layout_page, Some(AppearanceTab::Transform.page_name()));
+    }
+    let (tab_strip, select_tab) = appearance_tab_strip(&page_stack, false);
     root.append(&tab_strip);
     root.append(&page_stack);
 
@@ -593,8 +529,10 @@ fn build_appearance_panel(
     // into a single long scroll. Wired once the source stack exists below.
     let source_tabs = GtkBox::new(Orientation::Horizontal, 0);
     source_tabs.add_css_class("recording-editor-bg-tabs");
+    // Natural widths instead of equal thirds: "Wallpapers" is much longer than
+    // "Image" and would otherwise be truncated in the 210px content column.
+    source_tabs.add_css_class("editor-motion-source-tabs");
     source_tabs.set_hexpand(true);
-    source_tabs.set_homogeneous(true);
     let wallpapers_tab = motion_source_tab("Wallpapers");
     let custom_tab = motion_source_tab("Custom");
     let image_tab = motion_source_tab("Image");
@@ -924,13 +862,35 @@ fn build_appearance_panel(
     // Motion's fields sit behind the shared fill closures.
     let frame_background_color = fill_ops.set_color.clone();
     let frame_background_changed = fill_changed.clone();
+    // A drag in the shared gradient editor repaints the preview every frame.
+    // The flag only steers what those frames may skip: it touches no model,
+    // and the bump retires any composite already queued against the old fill.
+    let gradient_drag: Rc<dyn Fn(bool)> = Rc::new({
+        let runtime = session.runtime.clone();
+        let preview = preview.downgrade();
+        move |active| {
+            let mut runtime = runtime.borrow_mut();
+            if runtime.gradient_drag_active == active {
+                return;
+            }
+            runtime.gradient_drag_active = active;
+            runtime.backdrop_cache = None;
+            runtime.preview_frame = None;
+            runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+            drop(runtime);
+            if let Some(preview) = preview.upgrade() {
+                preview.queue_draw();
+            }
+        }
+    });
     build_custom_fill_popover_with_eyedropper(
         &custom_page,
         &custom_edit,
         &t("Custom"),
         fill_ops,
         fill_changed,
-        eyedrop,
+        preview,
+        gradient_drag,
     );
 
     let image_page = GtkBox::new(Orientation::Vertical, 6);
@@ -1440,9 +1400,10 @@ fn build_appearance_panel(
         selected: Rc<Cell<bool>>,
         light: bool,
         scale: f64,
-    ) -> DrawingArea {
+    ) -> (DrawingArea, Rc<Cell<bool>>) {
         const MAX_W: f64 = 44.0;
         const MAX_H: f64 = 46.0;
+        let corner_radius: f64 = if scale > 1.0 { 18.0 } else { 9.0 };
         let (w, h) = if aspect >= 1.0 {
             let w = MAX_W * scale;
             (w, (w / aspect).max(10.0))
@@ -1450,9 +1411,10 @@ fn build_appearance_panel(
             let h = MAX_H * scale;
             ((h * aspect).max(10.0), h)
         };
-        // Every shape gets the same slot, so the labels under a row of
-        // differently shaped tiles line up on one baseline.
-        let (slot_w, slot_h) = ((MAX_W * scale).ceil(), (MAX_H * scale).ceil());
+        // The slot keeps every tile one width so a row's shapes stay centred
+        // over their labels, but its height is the shape's own, so a landscape
+        // tile does not carry an empty band above it.
+        let (slot_w, slot_h) = ((MAX_W * scale).ceil(), h.ceil());
         let area = DrawingArea::new();
         area.set_content_width(slot_w as i32);
         area.set_content_height(slot_h as i32);
@@ -1461,32 +1423,55 @@ fn build_appearance_panel(
         area.set_halign(Align::Center);
         area.set_valign(Align::Center);
         area.add_css_class("editor-frame-tile-shape");
+        let highlight = Rc::new(Cell::new(false));
+        let lit_flag = highlight.clone();
         area.set_draw_func(move |_, cr, width, height| {
             let is_selected = selected.get();
+            let is_lit = lit_flag.get();
             // Pixel-aligned so the 1px edge stays crisp at any scale.
             let x = ((f64::from(width) - w) / 2.0).round() + 0.5;
             let y = ((f64::from(height) - h) / 2.0).round() + 0.5;
             let (w, h) = (w.round() - 1.0, h.round() - 1.0);
-            let radius = (7.0 * scale.sqrt()).min(w / 2.0).min(h / 2.0);
+            // Match the popover's circular corners without turning narrow ratios into pills.
+            let radius = corner_radius.min(w.min(h) * 0.3);
+            let outline = |cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64| {
+                cr.new_sub_path();
+                for (cx, cy, start) in [
+                    (x + w - r, y + r, -std::f64::consts::FRAC_PI_2),
+                    (x + w - r, y + h - r, 0.0),
+                    (x + r, y + h - r, std::f64::consts::FRAC_PI_2),
+                    (x + r, y + r, std::f64::consts::PI),
+                ] {
+                    cr.arc(cx, cy, r, start, start + std::f64::consts::FRAC_PI_2);
+                }
+                cr.close_path();
+            };
             // The tiles sit directly on the panel surface, which is light in
             // the light theme, so the diagram has to invert with it.
             let tone = if light { 0.07 } else { 1.0 };
-            let fill = match (is_selected, light) {
+            let fill = match (is_selected, is_lit) {
                 (true, true) => 0.12,
                 (true, false) => 0.11,
-                (false, true) => 0.06,
+                (false, true) => 0.13,
                 (false, false) => 0.06,
             };
-            motion_thumbnail_rounded_rectangle(cr, x, y, w, h, radius);
+            let edge = if is_lit {
+                0.30
+            } else if light {
+                0.12
+            } else {
+                0.10
+            };
+            outline(cr, x, y, w, h, radius);
             cr.set_source_rgba(tone, tone, tone, fill);
             cr.fill_preserve().ok();
-            cr.set_source_rgba(tone, tone, tone, if light { 0.12 } else { 0.10 });
+            cr.set_source_rgba(tone, tone, tone, edge);
             cr.set_line_width(1.0);
             cr.stroke().ok();
             if is_selected {
-                cr.set_source_rgb(1.0, 0.486, 0.184);
+                cr.set_source_rgb(1.0, 0.404, 0.051);
                 cr.set_line_width(2.0);
-                motion_thumbnail_rounded_rectangle(
+                outline(
                     cr,
                     x + 0.5,
                     y + 0.5,
@@ -1497,7 +1482,7 @@ fn build_appearance_panel(
                 cr.stroke().ok();
             }
         });
-        area
+        (area, highlight)
     }
     let frame_section = motion_appearance_body();
     // The still editor's frame picker is a wide popover, so its ratio shapes
@@ -1859,14 +1844,32 @@ fn build_appearance_panel(
                 )
             };
             button.set_tooltip_text(Some(&tooltip));
+            button.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);
             button.set_hexpand(false);
             button.set_halign(Align::Center);
+            // Labels sit on one baseline per row; the shapes above them do not
+            // share a height, so each tile hangs from the row's bottom edge.
+            button.set_valign(Align::End);
             let cell = GtkBox::new(Orientation::Vertical, 4);
             cell.set_hexpand(false);
             cell.set_halign(Align::Center);
             cell.add_css_class("editor-frame-tile-cell");
             let selected: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-            let shape = frame_ratio_shape(aspect, selected.clone(), light_theme, frame_tile_scale);
+            let (shape, highlight) =
+                frame_ratio_shape(aspect, selected.clone(), light_theme, frame_tile_scale);
+            // Hover and keyboard focus light the diagram only, so the shape
+            // reads the parent button's state instead of owning a background.
+            {
+                let shape = shape.clone();
+                button.connect_state_flags_changed(move |button, _| {
+                    let flags = button.state_flags();
+                    let lit = flags.contains(gtk4::StateFlags::PRELIGHT)
+                        || flags.contains(gtk4::StateFlags::FOCUS_VISIBLE);
+                    if highlight.replace(lit) != lit {
+                        shape.queue_draw();
+                    }
+                });
+            }
             cell.append(&shape);
             let top = Label::new(Some(&line1));
             top.add_css_class("editor-frame-tile-label");
@@ -2241,7 +2244,13 @@ fn build_appearance_panel(
     } else {
         style_page.append(&frame_row);
     }
-    layout_page.append(&export_quality);
+    if still_panel {
+        layout_page.append(&export_quality);
+    } else {
+        // Motion has no Transform page, so the export size rides the Style
+        // page right under the frame card.
+        style_page.append(&export_quality);
+    }
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
@@ -2638,10 +2647,13 @@ fn motion_appearance_section(title: &str) -> GtkBox {
 /// One pill in the fill-source tray. Reuses the video editor's Background
 /// tab classes so the two sidebars read identically.
 fn motion_source_tab(label: &str) -> ToggleButton {
-    let button = ToggleButton::with_label(&t(label));
+    let name = t(label);
+    let button = ToggleButton::with_label(&name);
     button.add_css_class("recording-editor-bg-tab");
     button.set_has_frame(false);
     button.set_hexpand(true);
+    button.set_tooltip_text(Some(&name));
+    button.update_property(&[gtk4::accessible::Property::Label(&name)]);
     // Ellipsize so the tray fits the panel's 210px content width instead
     // of forcing the Appearance page (and sidebar) 6px wider.
     if let Some(label) = button.child().and_downcast::<Label>() {
@@ -3780,5 +3792,28 @@ mod tests {
 
         // A session with no panel registered swallows the announcement.
         super::MotionSession::new(true, 0.0).announce_look(panels);
+    }
+
+    /// The panel exposes Background and Style only: the pose belongs to the
+    /// left Transform panel, so Motion must not reach its export size through
+    /// a Transform tab that is no longer there.
+    #[test]
+    fn the_panel_exposes_two_tabs_and_keeps_motion_export_quality_on_style() {
+        let source = include_str!("appearance.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            production_source.contains("appearance_tab_strip(&page_stack, false)"),
+            "neither editor may expose a Transform tab",
+        );
+        assert!(
+            production_source.contains("style_page.append(&export_quality);")
+                && production_source.contains("layout_page.append(&export_quality);"),
+            "Motion must place the export size on Style and still keep the still panel's page",
+        );
+        assert!(
+            production_source
+                .contains("if still_panel {\n        page_stack.add_named(&layout_page"),
+            "the Transform page must only exist for the still panel",
+        );
     }
 }

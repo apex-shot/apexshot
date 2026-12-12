@@ -607,7 +607,6 @@ pub(super) fn build_shared_background_panel(
     state: &Arc<Mutex<EditorState>>,
     on_interact: Option<Rc<dyn Fn()>>,
     static_transform_sync: &Rc<RefCell<Option<Rc<dyn Fn()>>>>,
-    eyedrop: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
     let _ = (state, static_transform_sync);
     let static_transform = GtkBox::new(gtk4::Orientation::Vertical, 0);
@@ -617,7 +616,6 @@ pub(super) fn build_shared_background_panel(
         preview,
         on_interact,
         static_transform,
-        eyedrop,
     )
 }
 

@@ -27,7 +27,7 @@ use crate::recording::editor::window::tool_sidebar::FillSlider;
 use super::super::studio_mark::StudioMark;
 use super::anchor_pad::MotionAnchorPad;
 use super::appearance::build_motion_appearance_panel;
-use super::appearance_tabs::{panel_icon_tab, panel_icon_tabs, panel_line_icon};
+use super::appearance_tabs::{panel_line_icon, panel_text_tab, panel_text_tabs};
 use super::parts::{
     MotionModeParts, MotionModeShellParts, MotionPanelParts, MotionSharedControlParts,
     MotionTextControlParts, MotionTimelineParts, MotionTransformControlParts,
@@ -287,13 +287,14 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     duration_value.add_css_class("editor-inspector-title");
     duration_value.set_xalign(0.0);
 
-    let duration_slider =
-        FillSlider::new_with_value_text(&t("Duration"), |value, _, _| format_duration_label(value));
+    let duration_slider = FillSlider::new_with_value_text(&t("Total duration"), |value, _, _| {
+        format_duration_label(value)
+    });
     duration_slider.set_range(MIN_MOTION_DURATION_SECONDS, MAX_MOTION_DURATION_SECONDS);
     duration_slider.set_increments(0.5, 1.0);
     duration_slider.set_value(DEFAULT_MOTION_DURATION_SECONDS);
 
-    let inspector = GtkBox::new(Orientation::Vertical, 12);
+    let inspector = GtkBox::new(Orientation::Vertical, 14);
     inspector.add_css_class("editor-inspector-placeholder-shell");
     inspector.add_css_class("editor-motion-inspector");
     inspector.add_css_class("editor-motion-tool-page");
@@ -307,28 +308,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     studio_hint.set_wrap(true);
     studio_hint.set_xalign(0.0);
     inspector.append(&studio_hint);
-    let composition_section = motion_settings_section("Composition");
-    duration_value.set_visible(false);
-    composition_section.append(&duration_value);
-    composition_section.append(&duration_slider.widget());
-    inspector.append(&composition_section);
-
-    let motion_blur_section = motion_settings_section("Motion Blur");
-    let blur_value = Label::new(Some("0%"));
-    let blur_slider = FillSlider::new(&t("Motion blur"));
-    blur_slider.set_range(0.0, 1.0);
-    blur_slider.set_increments(0.01, 0.1);
-    blur_slider.set_value(0.0);
-    motion_blur_section.append(&blur_slider.widget());
-
-    let blur_shutter_value = Label::new(Some("180°"));
-    let blur_shutter_slider =
-        FillSlider::new_with_value_text(&t("Blur shutter"), |value, _, _| format!("{value:.0}°"));
-    blur_shutter_slider.set_range(0.0, 360.0);
-    blur_shutter_slider.set_increments(5.0, 15.0);
-    blur_shutter_slider.set_value(180.0);
-    motion_blur_section.append(&blur_shutter_slider.widget());
-    inspector.append(&motion_blur_section);
 
     let clip_hint = Label::new(Some(&t(
         "Click a clip, or double-click a track to add a move or text",
@@ -402,7 +381,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     // Duration is the one control both families share, so it sits at the top.
     let ease_value = Label::new(Some("1200ms"));
     ease_value.set_visible(false);
-    let ease_slider = FillSlider::new_with_value_text(&t("Duration"), |value, _, _| {
+    let ease_slider = FillSlider::new_with_value_text(&t("Move duration"), |value, _, _| {
         format!("{:.2}s", value / 1000.0)
     });
     ease_slider.set_range(
@@ -413,9 +392,24 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     ease_slider.set_value(1200.0);
     timing_section.append(&ease_value);
     let duration_row = GtkBox::new(Orientation::Horizontal, 6);
-    let fit_duration = Button::from_icon_name("zoom-fit-best-symbolic");
+    let fit_duration = Button::new();
     fit_duration.set_tooltip_text(Some(&t("Fit transition to clip duration")));
     fit_duration.add_css_class("editor-transform-mode");
+    fit_duration.set_child(Some(&panel_line_icon(|cr| {
+        // A double-headed arrow between the clip's start and end stops.
+        cr.move_to(2.0, 5.5);
+        cr.line_to(2.0, 12.5);
+        cr.move_to(16.0, 5.5);
+        cr.line_to(16.0, 12.5);
+        cr.move_to(4.5, 9.0);
+        cr.line_to(13.5, 9.0);
+        cr.move_to(6.5, 7.0);
+        cr.line_to(4.5, 9.0);
+        cr.line_to(6.5, 11.0);
+        cr.move_to(11.5, 7.0);
+        cr.line_to(13.5, 9.0);
+        cr.line_to(11.5, 11.0);
+    })));
     ease_slider.widget().set_hexpand(true);
     duration_row.append(&ease_slider.widget());
     duration_row.append(&fit_duration);
@@ -447,6 +441,26 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
 
     inspector.append(&clip_box);
 
+    let composition_section = motion_settings_section("Composition");
+    composition_section.add_css_class("editor-motion-composition-section");
+    duration_value.set_visible(false);
+    composition_section.append(&duration_value);
+    composition_section.append(&duration_slider.widget());
+    let blur_value = Label::new(Some("0%"));
+    let blur_slider = FillSlider::new(&t("Motion blur"));
+    blur_slider.set_range(0.0, 1.0);
+    blur_slider.set_increments(0.01, 0.1);
+    blur_slider.set_value(0.0);
+    composition_section.append(&blur_slider.widget());
+    let blur_shutter_value = Label::new(Some("180°"));
+    let blur_shutter_slider =
+        FillSlider::new_with_value_text(&t("Blur shutter"), |value, _, _| format!("{value:.0}°"));
+    blur_shutter_slider.set_range(0.0, 360.0);
+    blur_shutter_slider.set_increments(5.0, 15.0);
+    blur_shutter_slider.set_value(180.0);
+    composition_section.append(&blur_shutter_slider.widget());
+    inspector.append(&composition_section);
+
     // Text is its own tool page rather than a section that appears inside
     // Move: the panel used to swap between Move and Text depending on what
     // the timeline had selected, which made the controls hard to find. As a
@@ -456,14 +470,18 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_box.add_css_class("editor-inspector-placeholder-shell");
     text_box.add_css_class("editor-motion-inspector");
     text_box.add_css_class("editor-motion-tool-page");
+    // The page's scrolled contents carry the shell's right inset themselves,
+    // so the thin scrollbar they show sits in that inset instead of over the
+    // controls.
+    text_box.add_css_class("editor-text-panel");
     text_box.set_hexpand(false);
     text_box.set_vexpand(true);
-    let text_title = Label::new(Some(&t("Text")));
+    let text_title = Label::new(Some(&t("Content")));
     text_title.add_css_class("editor-inspector-title");
     text_title.set_xalign(0.0);
-    // Hidden while the empty state shows; the sync reveals it with the editor.
+    // Hidden while the empty state shows; the sync reveals it with the editor,
+    // and it heads the Content group.
     text_title.set_visible(false);
-    text_box.append(&text_title);
     let text_studio_hint = Label::new(Some(&t(
         "Motion text and its animation are Studio previews; final MP4 export needs activation.",
     )));
@@ -471,6 +489,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_studio_hint.add_css_class("editor-transform-hint");
     text_studio_hint.set_wrap(true);
     text_studio_hint.set_xalign(0.0);
+    text_studio_hint.set_margin_end(16);
     text_box.append(&text_studio_hint);
 
     // Empty state: the page is reachable with nothing selected, so it offers
@@ -478,6 +497,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let text_empty_box = GtkBox::new(Orientation::Vertical, 10);
     text_empty_box.set_vexpand(true);
     text_empty_box.set_valign(Align::Center);
+    text_empty_box.set_margin_end(16);
     let text_empty_glyph = Label::new(Some("Aa"));
     text_empty_glyph.add_css_class("editor-text-empty-glyph");
     text_empty_glyph.set_halign(Align::Center);
@@ -498,8 +518,11 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_empty_box.append(&text_add_btn);
     text_box.append(&text_empty_box);
 
-    let text_editor_box = GtkBox::new(Orientation::Vertical, 10);
-    let text_content_section = motion_settings_section("Content");
+    let text_editor_box = GtkBox::new(Orientation::Vertical, 14);
+    text_editor_box.set_margin_end(16);
+    let text_content_section = GtkBox::new(Orientation::Vertical, 8);
+    text_content_section.add_css_class("editor-motion-settings-section");
+    text_content_section.append(&text_title);
     let mut text_views = Vec::new();
 
     for role in 0..3 {
@@ -535,20 +558,17 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_new_btn.set_halign(Align::Start);
     text_content_section.append(&text_new_btn);
 
-    // Texts sits on top of the panel: one Size slider for every text,
-    // unlike Typography's per-text size (kept built there). Visual for
-    // now; it joins the text model with the position functionality.
-    let text_size_all_section = motion_settings_section("Texts");
-    let text_size_all_slider =
-        FillSlider::new_with_value_text(&t("Size"), |value, _, _| format!("{:.0}%", value * 100.0));
+    // This is distinct from Typography's per-text size.
+    let text_size_all_slider = FillSlider::new_with_value_text(&t("Text size"), |value, _, _| {
+        format!("{:.0}%", value * 100.0)
+    });
     text_size_all_slider.set_range(MIN_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_SIZE);
     text_size_all_slider.set_increments(0.01, 0.1);
     text_size_all_slider.set_value(DEFAULT_MOTION_TEXT_SIZE);
     text_size_all_slider
         .widget()
         .set_tooltip_text(Some(&t("Text size for all texts")));
-    text_size_all_section.append(&text_size_all_slider.widget());
-    text_editor_box.append(&text_size_all_section);
+    text_content_section.append(&text_size_all_slider.widget());
     text_editor_box.append(&text_content_section);
 
     // Position sits directly under the content: anchor squares first, then
@@ -740,13 +760,13 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
 
     // Gap between the text and the mockup, following the selected anchor.
     let text_gap_slider =
-        FillSlider::new_with_value_text(&t("Gap to mockup"), |value, _, _| format!("{value:.0}%"));
+        FillSlider::new_with_value_text(&t("Gap"), |value, _, _| format!("{value:.0}%"));
     text_gap_slider.set_range(0.0, 300.0);
     text_gap_slider.set_increments(1.0, 10.0);
     text_gap_slider.set_value(150.0);
     text_gap_slider
         .widget()
-        .set_tooltip_text(Some(&t("Space between the text and the mockup")));
+        .set_tooltip_text(Some(&t("Space between the text and the image")));
     text_position_section.append(&text_gap_slider.widget());
     text_editor_box.append(&text_position_section);
 
@@ -814,6 +834,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     // icon controls land.
     typography_section.set_visible(false);
     let text_animation_section = GtkBox::new(Orientation::Vertical, 8);
+    text_animation_section.set_margin_end(16);
     let text_phase = Rc::new(Cell::new(0u8));
     let gallery = super::super::font_previews::Gallery::new(text_phase.clone());
     let text_anim_buttons = gallery.effects.clone();
@@ -977,30 +998,21 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     ] {
         let scroll = ScrolledWindow::new();
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_overlay_scrolling(true);
+        scroll.add_css_class("editor-inspector-scroll");
         scroll.set_vexpand(true);
         scroll.set_propagate_natural_height(false);
         scroll.set_child(Some(content));
         text_pages.add_named(&scroll, Some(name));
     }
-    let text_tabs = panel_icon_tabs();
-    text_tabs.add_css_class("editor-text-page-tabs");
-    let style_icon = panel_line_icon(|cr| draw_type_icon(cr, 9.0));
-    let animate_icon = panel_line_icon(|cr| {
-        cr.move_to(6.0, 3.5);
-        cr.line_to(14.0, 9.0);
-        cr.line_to(6.0, 14.5);
-        cr.close_path();
-    });
-    let style_tab = text_page_tab("Style", &style_icon);
-    let animate_tab = text_page_tab("Animate", &animate_icon);
+    let text_tabs = panel_text_tabs();
+    text_tabs.set_margin_end(16);
+    let style_tab = panel_text_tab("Style", "Style");
+    let animate_tab = panel_text_tab("Animate", "Animate");
     animate_tab.set_group(Some(&style_tab));
-    for (name, button, icon) in [
-        ("style", &style_tab, style_icon),
-        ("animate", &animate_tab, animate_icon),
-    ] {
+    for (name, button) in [("style", &style_tab), ("animate", &animate_tab)] {
         let pages = text_pages.clone();
         button.connect_toggled(move |button| {
-            icon.queue_draw();
             if button.is_active() {
                 pages.set_visible_child_name(name);
             }
@@ -1081,7 +1093,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             // logical units. Keep the scene inset fixed at both resolutions.
             let paused = session_runtime
                 .try_borrow()
-                .is_ok_and(|r| !r.playing && !r.live_preview);
+                .is_ok_and(|r| !r.playing && !r.live_preview && !r.gradient_drag_active);
             let density = if paused && width > 96 && height > 96 {
                 widget.scale_factor().clamp(1, 2)
             } else {
@@ -1143,7 +1155,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 motion_btn,
                 frame_btn,
                 preview,
-                preview_shell,
                 page,
                 confirm_overlay,
             },
@@ -1326,15 +1337,6 @@ fn text_animation_caption(label: &str) -> Label {
     caption.add_css_class("editor-text-animation-caption");
     caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     caption
-}
-
-fn text_page_tab(label: &str, icon: &DrawingArea) -> ToggleButton {
-    let label = t(label);
-    let content = GtkBox::new(Orientation::Horizontal, 6);
-    content.set_halign(Align::Center);
-    content.append(icon);
-    content.append(&text_animation_caption(&label));
-    panel_icon_tab(&label, &content)
 }
 
 fn draw_type_icon(cr: &gtk4::cairo::Context, center_x: f64) {

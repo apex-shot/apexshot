@@ -1419,17 +1419,6 @@ fn setup_editor_window_full(
             }
         }
     });
-    // The fill card's eyedropper samples into the active tool's colour the same
-    // way the Colors panel does, so both ask the one sidebar activation.
-    let activate_sidebar_eyedropper: Option<Rc<dyn Fn()>> = Some(Rc::new({
-        let sidebar_eyedropper_activation = sidebar_eyedropper_activation.clone();
-        move || {
-            if let Some(activate) = sidebar_eyedropper_activation.borrow().as_ref() {
-                activate();
-            }
-        }
-    }));
-    *motion_host.sidebar_eyedropper.borrow_mut() = activate_sidebar_eyedropper.clone();
     let background_inspector = background_panel::build_shared_background_panel(
         &window,
         &motion_host.session(),
@@ -1437,7 +1426,6 @@ fn setup_editor_window_full(
         &state,
         Some(background_interact_forwarder.clone()),
         &static_transform_sync_slot,
-        activate_sidebar_eyedropper.clone(),
     );
     let static_appearance_slot = Rc::new(RefCell::new(background_inspector.clone()));
 
@@ -2772,7 +2760,6 @@ fn setup_editor_window_full(
         let stack = inspector_stack.clone();
         let sync_slot = static_transform_sync_slot.clone();
         let in_motion = in_motion.clone();
-        let activate_sidebar_eyedropper = activate_sidebar_eyedropper.clone();
         move || {
             let Some(window) = window.upgrade() else {
                 return;
@@ -2785,7 +2772,6 @@ fn setup_editor_window_full(
                 &state,
                 Some(interact.clone()),
                 &sync_slot,
-                activate_sidebar_eyedropper.clone(),
             );
             fresh.set_visible(true);
             stack.remove(&previous);

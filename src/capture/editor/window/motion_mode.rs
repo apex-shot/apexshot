@@ -42,7 +42,7 @@ pub(in crate::capture::editor::window) use widgets::{
 };
 pub(super) const MOTION_PAGE: &str = "motion";
 pub(super) const STATIC_PAGE: &str = "static";
-/// Inspector stack pages owned by the Motion tool notch, in notch order.
+/// Inspector stack pages owned by the Motion tool row, in tab order.
 pub(super) const TEXT_PAGE: &str = "motion-text";
 pub(super) const APPEARANCE_PAGE: &str = "motion-appearance";
 pub(super) const WATERMARK_PAGE: &str = "motion-watermark";
@@ -62,9 +62,7 @@ mod tests {
         assert!(
             build.contains("text_position_section.append(&text_alignment_row)")
                 && build.contains("text_position_section.append(&text_width_row)")
-                && build.contains(
-                    "TextPositionAnchor::Left | TextPositionAnchor::Right"
-                ),
+                && build.contains("TextPositionAnchor::Left | TextPositionAnchor::Right"),
             "the wired alignment and width controls live in Position; side \
              anchors show the direction row, top/bottom only alignment"
         );
@@ -476,7 +474,7 @@ mod tests {
         let transition = include_str!("motion_mode/transition.rs");
 
         assert!(
-            inspectors.contains("let text_tab_btn = notch_btn(\"Text\",")
+            inspectors.contains("let text_tab_btn = motion_nav_button(MotionNavIcon::Text, \"Text\", \"Text\")")
                 && inspectors.contains("motion_tabs.append(&text_tab_btn);")
                 && inspectors.contains("Some(\"motion-text\")")
                 && host.contains("(text_tab_btn.clone(), \"motion-text\")")
@@ -484,15 +482,62 @@ mod tests {
                 && transition.contains("TEXT_PAGE")
                 && transition
                     .contains("pub(in crate::capture::editor::window) fn show_motion_tool_page"),
-            "Text should be a notch page like Motion/Appearance/Watermark, not a Move sub-section"
+            "Text should be a Motion tool page like Motion/Appearance/Watermark, not a Move sub-section"
         );
         // Reached the same way every other Motion tool is, so the highlighted
-        // notch and the visible panel cannot drift apart.
+        // tab and the visible panel cannot drift apart.
         assert!(
             host.contains("motion_mode::show_motion_tool_page(&chrome, page);")
                 || host.contains("show_motion_tool_page"),
-            "notch clicks should route through the shared page/active-state helper"
+            "navigation clicks should route through the shared page/active-state helper"
         );
+    }
+
+    /// The Motion tools live in the inspector column as a fixed row under the
+    /// Static tabs, above the scrolling page, each with a short caption. It
+    /// used to float over the preview, away from the controls it opened.
+    #[test]
+    fn motion_navigation_is_a_fixed_row_above_the_inspector_scroll() {
+        let inspectors = include_str!("inspectors/mod.rs");
+        let transition = include_str!("motion_mode/transition.rs");
+        let host = include_str!("motion_host.rs");
+
+        let tabs_at = inspectors
+            .find("inspector.append(&inspector_tabs);")
+            .expect("Static tabs are appended to the inspector");
+        let motion_at = inspectors
+            .find("inspector.append(&motion_tabs);")
+            .expect("Motion tabs are appended to the inspector");
+        let scroll_at = inspectors
+            .find("inspector.append(&scroll);")
+            .expect("the inspector body scrolls");
+        assert!(
+            tabs_at < motion_at && motion_at < scroll_at,
+            "Motion tabs belong between the Static tabs and the scrolling page"
+        );
+        for caption in ["\"Motion\"", "\"Text\"", "\"Canvas\"", "\"Logo\""] {
+            assert!(
+                inspectors.contains(caption),
+                "the Motion row labels {caption} on its items"
+            );
+        }
+        assert!(
+            inspectors.contains("motion_tabs.set_homogeneous(true)"),
+            "the four items share the 210px content width evenly"
+        );
+        assert!(
+            hosts_no_preview_overlay(host),
+            "the Motion tabs are not drawn over the preview any more"
+        );
+        assert!(
+            transition.contains("chrome.motion_tabs.set_visible(motion)")
+                && transition.contains("chrome.inspector_tabs.set_visible(!motion)"),
+            "Motion and Static tabs swap with the mode"
+        );
+    }
+
+    fn hosts_no_preview_overlay(host: &str) -> bool {
+        !host.contains("motion_tabs_revealer") && !host.contains(".preview_shell")
     }
 
     /// A text clip is its own tool page's content: selecting one reveals Text,
