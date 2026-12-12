@@ -630,55 +630,48 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         let image_height = working_image.height() as f64;
         let preview_transform = static_transform_for_preview(static_image_transform, selected_tool);
         let transform_active = !preview_transform.is_identity();
-        let mut virtual_w = image_width;
-        let mut virtual_h = image_height;
-        let mut draw_scale_factor = 1.0;
-        let mut background_scale_factor = 1.0;
-        let mut background_layout = None;
 
         let has_background = background_style != BackgroundStyle::None;
         // Frame styles (Retro window, outside borders) need canvas beyond the
         // bare screenshot even with no wallpaper, on a transparent surround.
         let frame_without_background =
             !has_background && frame_needs_canvas(frame_style, border_thickness);
-        if has_background {
-            let layout = BackgroundComposition::new(image_width, image_height)
-                .with_style(background_style.clone())
-                .with_padding(background_padding)
-                .with_shadow_profile(
-                    shadow_opacity,
-                    shadow_blur,
-                    shadow_offset_x,
-                    shadow_offset_y,
-                )
-                .with_insert(background_insert)
-                .with_alignment(background_alignment)
-                .with_corner_radius(background_corner_radius)
-                .with_aspect_ratio(background_aspect_ratio)
-                .with_frame_style(frame_style)
-                .with_frame_border_thickness(border_thickness)
-                .compute();
-            virtual_w = layout.canvas_width;
-            virtual_h = layout.canvas_height;
-            draw_scale_factor = layout.draw_scale;
-            background_scale_factor = layout.scale_factor;
-            background_layout = Some(layout);
-        } else if frame_without_background {
-            let layout = BackgroundComposition::new(image_width, image_height)
-                .with_style(BackgroundStyle::None)
-                .with_padding(0.0)
-                .with_alignment(background_alignment)
-                .with_corner_radius(background_corner_radius)
-                .with_aspect_ratio(background_aspect_ratio)
-                .with_frame_style(frame_style)
-                .with_frame_border_thickness(border_thickness)
-                .compute();
-            virtual_w = layout.canvas_width;
-            virtual_h = layout.canvas_height;
-            draw_scale_factor = layout.draw_scale;
-            background_scale_factor = layout.scale_factor;
-            background_layout = Some(layout);
-        }
+        // The composition owns the canvas for every fill. With no fill it is a
+        // transparent canvas: a 4:3 (or chosen) stage around the screenshot,
+        // rounded and framed like a filled one. Only the explicit Original
+        // canvas at 0px padding, zero insert and a zero radius collapses back
+        // to the bare screenshot.
+        let layout = BackgroundComposition::new(image_width, image_height)
+            .with_style(background_style.clone())
+            .with_padding(background_padding)
+            .with_shadow_profile(
+                shadow_opacity,
+                shadow_blur,
+                shadow_offset_x,
+                shadow_offset_y,
+            )
+            .with_insert(background_insert)
+            .with_alignment(background_alignment)
+            .with_corner_radius(background_corner_radius)
+            .with_aspect_ratio(background_aspect_ratio)
+            .with_frame_style(frame_style)
+            .with_frame_border_thickness(border_thickness)
+            .compute();
+        let transparent_canvas = !has_background
+            && !frame_without_background
+            && ((layout.canvas_width - image_width).abs() > 0.5
+                || (layout.canvas_height - image_height).abs() > 0.5
+                || (layout.draw_scale - 1.0).abs() > 0.001
+                || layout.image_rect.x.abs() > 0.5
+                || layout.image_rect.y.abs() > 0.5
+                || layout.shadow.is_some()
+                || background_corner_radius > 0.0);
+        let has_canvas = has_background || frame_without_background || transparent_canvas;
+        let virtual_w = layout.canvas_width;
+        let virtual_h = layout.canvas_height;
+        let draw_scale_factor = layout.draw_scale;
+        let background_scale_factor = layout.scale_factor;
+        let background_layout = Some(layout);
 
         // Docked tool bars reserve real space: the image is drawn below them so a
         // bar can never sit on top of the canvas (see `DockedBarInset`).
@@ -714,7 +707,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             offset_y: canvas_offset_y,
             image_width,
             image_height,
-            has_background: has_background || frame_without_background,
+            has_background: has_canvas,
             canvas_offset_x,
             canvas_offset_y,
             canvas_scale: scale,
@@ -775,12 +768,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         // The image transform is fixed by the layout before anything is
         // painted, so the base layer below can come from a cache.
         if let Some(layout) = background_layout {
-            update_canvas_image_transform(
-                &mut t,
-                canvas_t,
-                layout,
-                has_background || frame_without_background,
-            );
+            update_canvas_image_transform(&mut t, canvas_t, layout, has_canvas);
         }
         let base_t = t;
 
@@ -805,7 +793,44 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             context.set_operator(gtk4::cairo::Operator::Source);
             draw_canvas_checkerboard_background(context, width, height, None, !prefers_dark);
 
-            if has_background || frame_without_background {
+            if !has_background && has_canvas {
+                // The same checkerboard sits inside and outside the scene, so
+                // mark the transparent output frame the way the Motion preview
+                // does: a faint white lift and a hairline edge on the scene.
+                context.set_operator(gtk4::cairo::Operator::Over);
+                let scene_x = canvas_t.offset_x;
+                let scene_y = canvas_t.offset_y;
+                let scene_w = virtual_w * canvas_t.scale;
+                let scene_h = virtual_h * canvas_t.scale;
+                let _ = context.save();
+                context.new_path();
+                crate::capture::editor::render::rounded_rect_path(
+                    context,
+                    scene_x,
+                    scene_y,
+                    scene_w,
+                    scene_h,
+                    super::motion_render::PREVIEW_CANVAS_RADIUS,
+                );
+                context.clip();
+                context.set_source_rgba(1.0, 1.0, 1.0, 0.025);
+                let _ = context.paint();
+                let _ = context.restore();
+                context.set_source_rgba(1.0, 1.0, 1.0, 0.20);
+                context.set_line_width(1.0);
+                context.new_path();
+                crate::capture::editor::render::rounded_rect_path(
+                    context,
+                    scene_x + 0.5,
+                    scene_y + 0.5,
+                    scene_w - 1.0,
+                    scene_h - 1.0,
+                    super::motion_render::PREVIEW_CANVAS_RADIUS,
+                );
+                let _ = context.stroke();
+            }
+
+            if has_canvas {
                 context.set_operator(gtk4::cairo::Operator::Over);
                 // Wallpaper fill only exists with a background; frame-only mode
                 // keeps the checkerboard surround and just adds the window.
@@ -1219,7 +1244,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             // screenshot rounded rect) so text/shapes placed on the padding stay
             // visible instead of slipping underneath the wallpaper. Same for a
             // frameless surround: annotations sit above the window and border.
-            if has_background || frame_without_background {
+            if has_canvas {
                 let _ = context.restore();
             }
 
@@ -1260,11 +1285,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                             width: bw,
                             height: bh,
                         };
-                        let radius = if has_background || frame_without_background {
-                            br
-                        } else {
-                            0.0
-                        };
+                        let radius = if has_canvas { br } else { 0.0 };
                         paint_attached_frame_border(context, &card, radius, lw, border_color, true);
                         crate::capture::editor::render::paint_inset_inner_line(
                             context,
@@ -1352,7 +1373,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         // and its annotations take the same clip, so neither reaches the
         // corners the base leaves transparent.
         let clip_static_scene = |context: &Context| {
-            if !has_background {
+            if !has_canvas {
                 return;
             }
             context.new_path();
@@ -1369,7 +1390,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
 
         let paint_base_inner = paint_base;
         let paint_base = |context: &Context, interactive: bool, fill_only: bool| -> bool {
-            if !has_background {
+            if !has_canvas {
                 return paint_base_inner(context, interactive, fill_only);
             }
             context.set_operator(gtk4::cairo::Operator::Source);
@@ -1404,7 +1425,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 layout,
                 canvas_t,
                 &mut t,
-                has_background || frame_without_background,
+                has_canvas,
                 preview_transform,
                 background_corner_radius,
                 frame_style,
@@ -1603,7 +1624,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     });
                     let mut text_bounds =
                         text_action_bounds(context, *position, text, font, Some(available_width));
-                    if has_background {
+                    if has_canvas {
                         let (min_bx, min_by, max_bx, max_by) = t.canvas_bounds_in_image_coords();
                         let min_ix = min_bx.round() as i32;
                         let min_iy = min_by.round() as i32;
@@ -1647,7 +1668,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     });
                     let mut text_bounds =
                         text_action_bounds(context, *position, text, font, Some(available_width));
-                    if has_background {
+                    if has_canvas {
                         let (min_bx, min_by, max_bx, max_by) = t.canvas_bounds_in_image_coords();
                         let min_ix = min_bx.round() as i32;
                         let min_iy = min_by.round() as i32;
@@ -1762,7 +1783,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         // Draw active text edit overlay (border + handles)
         if let Some(bounds) = active_text_bounds.as_ref() {
             let mut bounds = bounds.clone();
-            if has_background {
+            if has_canvas {
                 let (min_bx, min_by, max_bx, max_by) = t.canvas_bounds_in_image_coords();
                 let min_ix = min_bx.round() as i32;
                 let min_iy = min_by.round() as i32;

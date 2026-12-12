@@ -1291,9 +1291,11 @@ fn setup_editor_window_full(
             .motion
             .appearance
             .source_upscale = st.source_upscale;
-        // Fresh images (None) stay on None so Motion looks like Static;
-        // images with a saved background import it so both start in sync.
-        if st.background_style != BackgroundStyle::None {
+        // Seed Motion from the restored static record for every image, fill or
+        // not: the canvas ratio is part of what must survive the mode switch,
+        // and a transparent still has one too. A None fill still lands on
+        // Motion's None, so the two modes keep sharing one background.
+        {
             let session = motion_host.session();
             let mut runtime = session.runtime.borrow_mut();
             let (appearance, frame, scene_shadow) = {

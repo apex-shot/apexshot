@@ -51,6 +51,7 @@ fn appearance_export_dimensions_match_rendered_frames() {
 fn appearance_upscale_checks_the_final_canvas_before_inference() {
     use crate::capture::editor::types::{BackgroundStyle, DrawColor};
     let mut state = EditorState::new(RgbaImage::new(1024, 1024));
+    state.background_aspect_ratio = CropAspectRatio::Original;
     assert_eq!(
         state.export_dimensions(SourceUpscale::Neural4x),
         (4096, 4096)
@@ -467,6 +468,7 @@ fn retro_window_renders_without_background_and_follows_radius() {
     let image = RgbaImage::from_pixel(400, 400, image::Rgba([100, 100, 100, 255]));
     let mut state = EditorState::new(image);
     state.background_style = BackgroundStyle::None;
+    state.background_aspect_ratio = CropAspectRatio::Original;
     state.background_corner_radius = 24.0;
     let spec = FrameStyle::Retro.spec();
     state.frame_style = FrameStyle::Retro;
@@ -530,6 +532,7 @@ fn retro_border_stays_sharp_when_radius_is_zero() {
     let image = RgbaImage::from_pixel(400, 400, image::Rgba([100, 100, 100, 255]));
     let mut state = EditorState::new(image);
     state.background_style = BackgroundStyle::None;
+    state.background_aspect_ratio = CropAspectRatio::Original;
     state.background_corner_radius = 0.0;
     let spec = FrameStyle::Retro.spec();
     state.frame_style = FrameStyle::Retro;
@@ -549,6 +552,120 @@ fn retro_border_stays_sharp_when_radius_is_zero() {
     assert_eq!(
         *final_image.get_pixel(30, 30),
         image::Rgba([100, 100, 100, 255])
+    );
+}
+
+#[test]
+fn transparent_four_three_canvas_matches_the_filled_dimensions() {
+    let image = || RgbaImage::from_pixel(300, 900, image::Rgba([70, 110, 160, 255]));
+
+    let mut transparent = EditorState::new(image());
+    transparent.background_style = BackgroundStyle::None;
+    transparent.background_padding = 24.0;
+    transparent.background_aspect_ratio = CropAspectRatio::FourThree;
+    transparent.background_corner_radius = 0.0;
+    transparent.shadow_opacity = 0.0;
+
+    let mut filled = EditorState::new(image());
+    filled.background_style = BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+    filled.background_padding = 24.0;
+    filled.background_aspect_ratio = CropAspectRatio::FourThree;
+    filled.background_corner_radius = 0.0;
+    filled.shadow_opacity = 0.0;
+
+    let transparent = transparent.render_final_image().expect("transparent still");
+    let filled = filled.render_final_image().expect("filled still");
+    assert_eq!(transparent.dimensions(), filled.dimensions());
+    let (width, height) = transparent.dimensions();
+    assert!(
+        (f64::from(width) / f64::from(height) - 4.0 / 3.0).abs() < 0.01,
+        "expected a 4:3 transparent canvas, got {width}x{height}"
+    );
+    assert_eq!(
+        transparent.get_pixel(0, 0)[3],
+        0,
+        "the canvas surround must stay transparent"
+    );
+    assert_eq!(
+        filled.get_pixel(0, 0)[3],
+        255,
+        "the filled canvas keeps its opaque fill"
+    );
+}
+
+#[test]
+fn transparent_original_export_stays_native() {
+    let image = RgbaImage::from_pixel(100, 50, image::Rgba([40, 80, 120, 255]));
+    let mut state = EditorState::new(image);
+    state.background_style = BackgroundStyle::None;
+    state.background_aspect_ratio = CropAspectRatio::Original;
+    state.background_padding = 0.0;
+    state.background_insert = 0.0;
+    state.background_corner_radius = 0.0;
+    state.shadow_opacity = 0.0;
+
+    let out = state.render_final_image().expect("final image");
+    assert_eq!(out.dimensions(), (100, 50));
+    assert_eq!(*out.get_pixel(0, 0), image::Rgba([40, 80, 120, 255]));
+}
+
+#[test]
+fn transparent_export_rounds_the_card_like_a_filled_one() {
+    let image = || RgbaImage::from_pixel(400, 300, image::Rgba([40, 80, 120, 255]));
+
+    let mut state = EditorState::new(image());
+    state.background_style = BackgroundStyle::None;
+    state.background_aspect_ratio = CropAspectRatio::FourThree;
+    state.background_corner_radius = 24.0;
+    state.shadow_opacity = 0.0;
+
+    let out = state
+        .render_final_image()
+        .expect("rounded transparent still");
+    // A fixed-aspect stage floors a zero padding to the shared minimum, so the
+    // transparent canvas lands on the same size a filled one would.
+    assert_eq!(out.dimensions(), (421, 316));
+    assert_eq!(
+        out.get_pixel(11, 8)[3],
+        0,
+        "the rounded corner at the card's top-left must stay transparent"
+    );
+    assert_eq!(out.get_pixel(0, 0)[3], 0, "the surround stays transparent");
+    assert_eq!(
+        *out.get_pixel(200, 150),
+        image::Rgba([40, 80, 120, 255]),
+        "the card stays opaque inside the radius"
+    );
+
+    let mut filled = EditorState::new(image());
+    filled.background_style = BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+    filled.background_aspect_ratio = CropAspectRatio::FourThree;
+    filled.background_corner_radius = 24.0;
+    filled.shadow_opacity = 0.0;
+    let filled = filled.render_final_image().expect("filled still");
+    assert_eq!(
+        out.dimensions(),
+        filled.dimensions(),
+        "the transparent canvas must match the filled canvas at zero padding"
+    );
+}
+
+#[test]
+fn annotation_bounds_include_the_transparent_letterbox() {
+    let mut state = EditorState::new(RgbaImage::from_pixel(
+        300,
+        900,
+        image::Rgba([10, 20, 30, 255]),
+    ));
+    state.background_aspect_ratio = CropAspectRatio::FourThree;
+    let (min_x, min_y, max_x, max_y) = state.annotation_canvas_bounds();
+    assert!(
+        min_x < 0.0 && min_y < 0.0,
+        "a tall image in a 4:3 canvas gets letterboxing on both axes, got ({min_x}, {min_y})"
+    );
+    assert!(
+        max_x > 300.0 && max_y > 900.0,
+        "annotations must be addressable across the transparent canvas, got ({max_x}, {max_y})"
     );
 }
 
@@ -890,6 +1007,7 @@ fn bevel_export_draws_a_thin_two_tone_edge_without_backing() {
     let image = RgbaImage::from_pixel(400, 400, image::Rgba([100, 100, 100, 255]));
     let mut state = EditorState::new(image);
     state.background_style = BackgroundStyle::None;
+    state.background_aspect_ratio = CropAspectRatio::Original;
     state.shadow_opacity = 0.0;
     state.background_corner_radius = 24.0;
     state.background_insert = 0.0;
@@ -1587,6 +1705,7 @@ fn final_image_without_a_fill_never_grains_the_transparent_surround() {
     let image = RgbaImage::from_pixel(40, 30, image::Rgba([90, 90, 90, 255]));
     let mut state = EditorState::new(image);
     state.background_style = BackgroundStyle::None;
+    state.background_corner_radius = 0.0;
     state.background_noise = 1.0;
 
     let out = state.render_final_image().expect("final image");

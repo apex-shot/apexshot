@@ -429,8 +429,10 @@ pub(super) fn frame_preset_to_crop_ratio(
 /// default wallpaper behind a card that already contains it.
 ///
 /// `None` clears the Motion fill so Motion looks like Static (checkerboard in
-/// preview, black in export) instead of keeping a stale wallpaper from a
-/// previous Motion session after the user removed the Static background.
+/// preview, transparent pixels in export) instead of keeping a stale wallpaper
+/// from a previous Motion session after the user removed the Static
+/// background. The transparent canvas still carries the ratio, padding and
+/// radius, so the geometry is copied for a None fill too.
 ///
 /// The static crop aspect also seeds the Motion frame so a cropped still does
 /// not reopen as Standard (original canvas) in Motion. Freeform/Original map
@@ -912,6 +914,49 @@ mod tests {
             }),
             CropAspectRatio::FourThree
         );
+    }
+
+    /// A transparent still still owns a canvas ratio, so the mode switch must
+    /// carry it through the Motion frame and back without forcing a fill.
+    #[test]
+    fn transparent_canvas_ratio_survives_the_static_motion_sync() {
+        use crate::capture::editor::state::EditorState;
+        use crate::capture::editor::types::{BackgroundStyle, CropAspectRatio};
+        use crate::recording::editor::model::{
+            MotionAppearance, MotionBackgroundFillType, MotionFrame, MotionFramePreset,
+            MotionSceneShadow,
+        };
+        use image::RgbaImage;
+
+        let mut state = EditorState::new(RgbaImage::from_pixel(
+            800,
+            600,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        // A new import receives this ratio from the editor preferences.
+        state.background_aspect_ratio = CropAspectRatio::FourThree;
+        assert_eq!(state.background_aspect_ratio, CropAspectRatio::FourThree);
+        assert_eq!(state.background_style, BackgroundStyle::None);
+
+        let mut motion = MotionAppearance::default();
+        let mut frame = MotionFrame::default();
+        let mut scene_shadow = MotionSceneShadow::default();
+        super::sync_static_appearance_to_motion(&state, &mut motion, &mut frame, &mut scene_shadow);
+        assert_eq!(frame.preset, MotionFramePreset::FourThree);
+        assert_eq!(motion.background_fill_type, MotionBackgroundFillType::None);
+
+        frame.preset = MotionFramePreset::SixteenNine;
+        let mut restored = EditorState::new(RgbaImage::from_pixel(
+            800,
+            600,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        super::sync_motion_appearance_to_static(&motion, &frame, &scene_shadow, &mut restored);
+        assert_eq!(
+            restored.background_aspect_ratio,
+            CropAspectRatio::SixteenNine
+        );
+        assert_eq!(restored.background_style, BackgroundStyle::None);
     }
 
     /// The legacy inset and alignment ride along in both sync directions, so a

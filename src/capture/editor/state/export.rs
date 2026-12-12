@@ -6,7 +6,7 @@ use super::super::render::{
     BACKGROUND_BLUR_MAX_RADIUS,
 };
 use super::super::types::{
-    AnnotationAction, BackgroundStyle, DrawColor, EditorError, FrameStyle, Rect,
+    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, EditorError, FrameStyle, Rect,
 };
 use super::super::window::motion_render::{draw_frozen_card, static_card_appearance, MotionStage};
 use super::EditorState;
@@ -487,28 +487,25 @@ impl EditorState {
         upscale: super::super::upscale::SourceUpscale,
     ) -> (u32, u32) {
         let factor = f64::from(upscale.factor());
-        if self.background_style == BackgroundStyle::None
-            && !crate::capture::editor::types::frame_needs_canvas(
-                self.frame_style,
-                self.border_thickness,
-            )
-        {
-            return (
-                self.working_image.width().saturating_mul(upscale.factor()),
-                self.working_image.height().saturating_mul(upscale.factor()),
-            );
-        }
         let layout = self.background_layout_for(&self.working_image);
         let (width, height) = (layout.canvas_width * factor, layout.canvas_height * factor);
-        if self.background_style == BackgroundStyle::None
+        // The filled export has always truncated its raster, so a fixed-aspect
+        // transparent canvas truncates too and both report the same size at
+        // any padding. The native canvas (and a frame-only one) keeps its
+        // rounding, where the float ratio must not shave a pixel.
+        let native_rounding = self.background_style == BackgroundStyle::None
             && self.static_image_transform.is_identity()
-        {
+            && matches!(
+                self.background_aspect_ratio,
+                CropAspectRatio::Original | CropAspectRatio::Freeform
+            );
+        if native_rounding {
             (
                 width.round().max(1.0) as u32,
                 height.round().max(1.0) as u32,
             )
         } else {
-            (width as u32, height as u32)
+            (width.max(1.0) as u32, height.max(1.0) as u32)
         }
     }
 
@@ -586,14 +583,12 @@ impl EditorState {
         }
         let image = if !self.static_image_transform.is_identity() {
             self.to_static_transformed_image()
-        } else if self.background_style != BackgroundStyle::None {
-            // Annotations paint above the background/wallpaper in canvas space,
-            // so text/shapes placed on the padding stay visible instead of being
-            // baked into the screenshot underneath the wallpaper. Use the clean
-            // working image (effects only) for the card, then overlay vectors.
-            self.render_with_background_and_annotations(&self.working_image)
         } else {
-            self.to_rendered_image()
+            // Every final still runs through the shared composition, including
+            // a transparent canvas: a None fill is an alpha background, not a
+            // request to skip the layout. `to_rendered_image` stays the raw
+            // working-image render for source callers such as the eyedropper.
+            self.render_with_background_and_annotations(&self.working_image)
         }?;
         Ok(image)
     }
@@ -647,21 +642,7 @@ impl EditorState {
 
     fn to_static_transformed_image(&self) -> Result<RgbaImage, EditorError> {
         let screenshot = self.working_image.as_ref();
-        let layout = if self.background_style == BackgroundStyle::None
-            && !crate::capture::editor::types::frame_needs_canvas(
-                self.frame_style,
-                self.border_thickness,
-            ) {
-            BackgroundComposition::new(screenshot.width() as f64, screenshot.height() as f64)
-                .with_style(BackgroundStyle::None)
-                .with_padding(0.0)
-                .with_aspect_ratio(super::super::types::CropAspectRatio::Original)
-                .with_frame_style(self.frame_style)
-                .with_frame_border_thickness(self.border_thickness)
-                .compute()
-        } else {
-            self.background_layout_for(screenshot)
-        };
+        let layout = self.background_layout_for(screenshot);
         let mut background = self.render_background_base(screenshot, &layout)?;
         let canvas_width = background.width();
         let canvas_height = background.height();
@@ -1064,7 +1045,25 @@ impl EditorState {
                     image::imageops::FilterType::Triangle,
                 )
             }
-            BackgroundStyle::None => return Ok(screenshot.clone()),
+            BackgroundStyle::None => {
+                // Match the filled raster: a fixed-aspect stage truncates, so a
+                // transparent export keeps the same dimensions as a filled one.
+                // Original and Freeform keep the native canvas's rounding.
+                if matches!(
+                    self.background_aspect_ratio,
+                    CropAspectRatio::Original | CropAspectRatio::Freeform
+                ) {
+                    RgbaImage::new(
+                        layout.canvas_width.round().max(1.0) as u32,
+                        layout.canvas_height.round().max(1.0) as u32,
+                    )
+                } else {
+                    RgbaImage::new(
+                        layout.canvas_width.max(1.0) as u32,
+                        layout.canvas_height.max(1.0) as u32,
+                    )
+                }
+            }
         };
 
         // The Appearance blur softens the fill only, and it lands before the
@@ -1078,10 +1077,14 @@ impl EditorState {
 
         // Background grain belongs to the fill, so it lands before the card,
         // its backings, and its shadow: the same layer order the canvas preview
-        // and the Motion renderer use.
-        canvas = apply_background_noise(canvas, self.background_noise);
+        // and the Motion renderer use. A transparent canvas has no fill grain.
+        if self.background_style != BackgroundStyle::None {
+            canvas = apply_background_noise(canvas, self.background_noise);
+        }
 
-        // Backing sheets (Stack looks, Retro window) behind the card.
+        // Backing sheets (Stack looks, Retro window) behind the card. A
+        // transparent canvas keeps the light sheet instead of the fill's dark
+        // drop, so a None fill matches the frameless export.
         {
             let radius = self.background_corner_radius * layout.scale_factor * layout.draw_scale;
             canvas = paint_frame_backings(
@@ -1090,7 +1093,7 @@ impl EditorState {
                 radius,
                 self.frame_style,
                 self.export_scale,
-                true,
+                self.background_style != BackgroundStyle::None,
                 self.frame_underlay(&layout),
             )?;
         }

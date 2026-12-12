@@ -71,7 +71,7 @@ impl Default for EditorPreferences {
             auto_balance: false,
             background_alignment: BackgroundAlignment::Center,
             background_corner_radius: 18.0,
-            background_aspect_ratio: CropAspectRatio::Original,
+            background_aspect_ratio: CropAspectRatio::FourThree,
             highlighter_mode: HighlighterMode::default(),
             pen_weight: PenWeight::default(),
             numbering_style: NumberingStyle::default(),
@@ -132,7 +132,16 @@ impl EditorPreferences {
         state.auto_balance = self.auto_balance;
         state.background_alignment = self.background_alignment;
         state.background_corner_radius = self.background_corner_radius;
-        state.background_aspect_ratio = self.background_aspect_ratio;
+        // `Original` was the implicit default before the canvas ratios were
+        // exposed, so it cannot be told apart from a deliberate choice in an
+        // older preferences file. Treat it as "no preference" for the next
+        // import instead of silently restoring the old native canvas. A
+        // project's own sidecar is applied afterwards and can still restore
+        // `Original` explicitly.
+        state.background_aspect_ratio = match self.background_aspect_ratio {
+            CropAspectRatio::Original => CropAspectRatio::FourThree,
+            ratio => ratio,
+        };
         state.highlighter_mode = self.highlighter_mode;
         state.pen_weight = self.pen_weight;
         state.numbering_style = self.numbering_style;
@@ -196,11 +205,39 @@ mod tests {
         assert_eq!(prefs.arrow_style, state.arrow_style);
         assert!((prefs.background_padding - state.background_padding).abs() < f64::EPSILON);
         assert_eq!(prefs.background_alignment, state.background_alignment);
-        assert_eq!(prefs.background_aspect_ratio, state.background_aspect_ratio);
+        assert_eq!(prefs.background_aspect_ratio, CropAspectRatio::FourThree);
+        // The new-import default lives in preferences; a bare state still
+        // starts at the explicit native canvas.
+        let mut applied = EditorState::new(RgbaImage::new(10, 10));
+        prefs.apply_to_state(&mut applied);
+        assert_eq!(
+            prefs.background_aspect_ratio,
+            applied.background_aspect_ratio
+        );
         assert_eq!(prefs.highlighter_mode, state.highlighter_mode);
         assert_eq!(prefs.pen_weight, state.pen_weight);
         assert_eq!(prefs.numbering_style, state.numbering_style);
         assert_eq!(prefs.number_size, state.number_size);
+    }
+
+    #[test]
+    fn old_implicit_original_does_not_restore_into_the_next_import() {
+        let mut state = EditorState::new(RgbaImage::new(10, 10));
+        let mut prefs = EditorPreferences {
+            background_aspect_ratio: CropAspectRatio::Original,
+            ..EditorPreferences::default()
+        };
+
+        prefs.apply_to_state(&mut state);
+        assert_eq!(
+            state.background_aspect_ratio,
+            CropAspectRatio::FourThree,
+            "an old preferences file cannot force the native canvas onto a new import"
+        );
+
+        prefs.background_aspect_ratio = CropAspectRatio::SixteenNine;
+        prefs.apply_to_state(&mut state);
+        assert_eq!(state.background_aspect_ratio, CropAspectRatio::SixteenNine);
     }
 
     #[test]

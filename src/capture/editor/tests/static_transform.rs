@@ -3,11 +3,15 @@ use crate::capture::editor::image_transform::StaticImageTransform;
 
 #[test]
 fn identity_transform_keeps_the_existing_still_render_path() {
-    let state = EditorState::new(RgbaImage::from_pixel(
+    let mut state = EditorState::new(RgbaImage::from_pixel(
         24,
         12,
         image::Rgba([12, 34, 56, 255]),
     ));
+    // Explicit Original at rest reduces the shared composition to the bare
+    // screenshot, so this stays a comparison with the raw source path.
+    state.background_aspect_ratio = CropAspectRatio::Original;
+    state.background_corner_radius = 0.0;
     assert_eq!(
         state.render_final_image().expect("identity still renders"),
         state.to_rendered_image().expect("legacy path renders"),

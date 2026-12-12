@@ -860,8 +860,6 @@ fn build_appearance_panel(
     // The Edit pill opens the video editor's Custom Wallpaper popover, so the
     // two editors share one card, one Color page, and one Gradient editor.
     // Motion's fields sit behind the shared fill closures.
-    let frame_background_color = fill_ops.set_color.clone();
-    let frame_background_changed = fill_changed.clone();
     // A drag in the shared gradient editor repaints the preview every frame.
     // The flag only steers what those frames may skip: it touches no model,
     // and the bump retires any composite already queued against the old fill.
@@ -926,7 +924,7 @@ fn build_appearance_panel(
     // onto a radius the glass highlights can play on (the Style tiles below
     // read it back on click).
     let radius_slider_slot: Rc<RefCell<Option<FillSlider>>> = Rc::new(RefCell::new(None));
-    let radius = motion_reference_percent_slider("Radius", 0.0, 40.0, initial_border_radius);
+    let radius = motion_appearance_slider("Radius", 0.0, 40.0, initial_border_radius, "");
     *radius_slider_slot.borrow_mut() = Some(radius.clone());
     radius.connect_value_changed({
         let runtime = session.runtime.clone();
@@ -941,7 +939,6 @@ fn build_appearance_panel(
             preview.queue_draw();
         }
     });
-    let radius_hint = appearance_hint("Border, padding and noise need a background.");
     background_section.append(&noise.widget());
     let blur_hint = appearance_hint("");
     background_section.append(&blur_hint);
@@ -1098,60 +1095,6 @@ fn build_appearance_panel(
     );
     light_pad.set_hexpand(true);
     shadow_section.append(&light_pad);
-    // The shadow warning wears the same card as the Radius notice: it stays
-    // until a background exists, whatever the preset or pose.
-    let shadow_notice = GtkBox::new(Orientation::Vertical, 8);
-    shadow_notice.add_css_class("editor-appearance-notice");
-    let shadow_notice_row = GtkBox::new(Orientation::Horizontal, 8);
-    let shadow_warning_mark = DrawingArea::new();
-    shadow_warning_mark.set_content_width(18);
-    shadow_warning_mark.set_content_height(18);
-    shadow_warning_mark.set_can_target(false);
-    shadow_warning_mark.set_valign(Align::Start);
-    shadow_warning_mark.set_draw_func(|_, context, width, height| {
-        let cx = f64::from(width) / 2.0;
-        let cy = f64::from(height) / 2.0;
-        context.arc(cx, cy, 8.0, 0.0, std::f64::consts::TAU);
-        context.set_source_rgba(1.0, 0.698, 0.141, 1.0);
-        context.fill().ok();
-        context.set_source_rgba(0.16, 0.1, 0.02, 0.9);
-        context.set_line_width(2.0);
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
-        context.move_to(cx, cy - 4.5);
-        context.line_to(cx, cy + 1.5);
-        context.stroke().ok();
-        context.arc(cx, cy + 4.5, 1.1, 0.0, std::f64::consts::TAU);
-        context.fill().ok();
-    });
-    shadow_notice_row.append(&shadow_warning_mark);
-    let shadow_notice_text = Label::new(Some(&t(
-        "The shadow needs a background to show in the export.",
-    )));
-    shadow_notice_text.add_css_class("editor-appearance-notice-text");
-    shadow_notice_text.set_hexpand(true);
-    shadow_notice_text.set_xalign(0.0);
-    shadow_notice_text.set_wrap(true);
-    shadow_notice_row.append(&shadow_notice_text);
-    shadow_notice.append(&shadow_notice_row);
-    let shadow_add_background_btn = Button::with_label(&t("Add Background"));
-    shadow_add_background_btn.add_css_class("editor-appearance-notice-action");
-    shadow_add_background_btn.set_hexpand(true);
-    shadow_add_background_btn.connect_clicked({
-        let runtime = session.runtime.clone();
-        let custom_tab = custom_tab.clone();
-        let frame_background_color = frame_background_color.clone();
-        let frame_background_changed = frame_background_changed.clone();
-        move |_| {
-            let color = motion_rgb888(motion_rgba(
-                runtime.borrow().motion.appearance.background_color,
-            ));
-            frame_background_color(color);
-            frame_background_changed();
-            custom_tab.set_active(true);
-        }
-    });
-    shadow_notice.append(&shadow_add_background_btn);
-    shadow_section.append(&shadow_notice);
 
     let border_section = appearance_section("Style");
     let style_grid = Grid::new();
@@ -1253,10 +1196,9 @@ fn build_appearance_panel(
     style_page.append(&style_divider);
     style_page.append(&shadow_section);
 
-    // Border: the corner tray sets the radius slider in steps, the slider
-    // itself stays the fine control, and the notice below it names the
-    // missing background (with the button that adds one) while the radius
-    // cannot apply.
+    // Border: the corner tray sets the radius slider in steps and the slider
+    // itself stays the fine control. The radius rounds the card on a
+    // transparent canvas as well, so it needs no fill.
     let border_heading = Label::new(Some(&t("Border")));
     border_heading.add_css_class("editor-background-section-title");
     border_heading.set_xalign(0.0);
@@ -1340,55 +1282,6 @@ fn build_appearance_panel(
     }
     background_page.append(&corner_row);
     background_page.append(&radius.widget());
-
-    let radius_notice = GtkBox::new(Orientation::Vertical, 8);
-    radius_notice.add_css_class("editor-appearance-notice");
-    let notice_row = GtkBox::new(Orientation::Horizontal, 8);
-    let warning_mark = DrawingArea::new();
-    warning_mark.set_content_width(18);
-    warning_mark.set_content_height(18);
-    warning_mark.set_can_target(false);
-    warning_mark.set_valign(Align::Start);
-    warning_mark.set_draw_func(|_, context, width, height| {
-        let cx = f64::from(width) / 2.0;
-        let cy = f64::from(height) / 2.0;
-        context.arc(cx, cy, 8.0, 0.0, std::f64::consts::TAU);
-        context.set_source_rgba(1.0, 0.698, 0.141, 1.0);
-        context.fill().ok();
-        context.set_source_rgba(0.16, 0.1, 0.02, 0.9);
-        context.set_line_width(2.0);
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
-        context.move_to(cx, cy - 4.5);
-        context.line_to(cx, cy + 1.5);
-        context.stroke().ok();
-        context.arc(cx, cy + 4.5, 1.1, 0.0, std::f64::consts::TAU);
-        context.fill().ok();
-    });
-    notice_row.append(&warning_mark);
-    radius_hint.remove_css_class("editor-select-inspector-hint");
-    radius_hint.add_css_class("editor-appearance-notice-text");
-    radius_hint.set_hexpand(true);
-    notice_row.append(&radius_hint);
-    radius_notice.append(&notice_row);
-    let add_background_btn = Button::with_label(&t("Add Background"));
-    add_background_btn.add_css_class("editor-appearance-notice-action");
-    add_background_btn.set_hexpand(true);
-    add_background_btn.connect_clicked({
-        let runtime = session.runtime.clone();
-        let custom_tab = custom_tab.clone();
-        let frame_background_color = frame_background_color.clone();
-        let frame_background_changed = frame_background_changed.clone();
-        move |_| {
-            let color = motion_rgb888(motion_rgba(
-                runtime.borrow().motion.appearance.background_color,
-            ));
-            frame_background_color(color);
-            frame_background_changed();
-            custom_tab.set_active(true);
-        }
-    });
-    radius_notice.append(&add_background_btn);
-    background_page.append(&radius_notice);
 
     // Frame section: collapsed W/H inputs plus an expandable ratio grid.
     // Collapsed shows the output size for Motion (original dims for Static's
@@ -2188,57 +2081,6 @@ fn build_appearance_panel(
             }
         }));
     }
-    let frame_notice = GtkBox::new(Orientation::Vertical, 6);
-    let frame_hint = Label::new(Some(&t(
-        "Frame sizes need a background in image mode. Add one to change the canvas size.",
-    )));
-    frame_hint.add_css_class("editor-select-inspector-hint");
-    frame_hint.set_wrap(true);
-    frame_hint.set_xalign(0.0);
-    frame_notice.append(&frame_hint);
-    let add_background = Button::with_label(&t("Add a background"));
-    add_background.set_has_frame(false);
-    add_background.add_css_class("editor-sidebar-action-button");
-    add_background.connect_clicked({
-        let runtime = session.runtime.clone();
-        let custom_tab = custom_tab.clone();
-        move |_| {
-            let color = motion_rgb888(motion_rgba(
-                runtime.borrow().motion.appearance.background_color,
-            ));
-            frame_background_color(color);
-            frame_background_changed();
-            custom_tab.set_active(true);
-        }
-    });
-    frame_notice.append(&add_background);
-    if still_panel {
-        frame_row.prepend(&frame_notice);
-    } else {
-        frame_row.insert_child_after(&frame_notice, frame_row.first_child().as_ref());
-    }
-    let refresh_frame_availability: Rc<dyn Fn()> = Rc::new({
-        let runtime = session.runtime.clone();
-        let dim_row = dim_row.clone();
-        let frame_revealer = frame_revealer.clone();
-        let frame_notice = frame_notice.clone();
-        let previous = Cell::new(None);
-        move || {
-            let needs_background =
-                !motion_export && !appearance_has_background(&runtime.borrow().motion.appearance);
-            if previous.replace(Some(needs_background)) == Some(needs_background) {
-                return;
-            }
-            dim_row.set_sensitive(!needs_background);
-            frame_revealer.set_sensitive(!needs_background);
-            frame_notice.set_visible(needs_background);
-        }
-    });
-    refresh_frame_availability();
-    frame_row.add_tick_callback(move |_, _| {
-        refresh_frame_availability();
-        glib::ControlFlow::Continue
-    });
     if still_panel {
         session.set_frame_picker(frame_row.clone());
     } else {
@@ -2257,16 +2099,9 @@ fn build_appearance_panel(
         let previous = Cell::new(None);
         let light_value = light.clone();
         let pad = light_pad.clone();
-        let radius_hint = radius_hint.clone();
-        let shadow_notice = shadow_notice.clone();
         let shadow_preset_areas = shadow_preset_areas.clone();
         move || {
-            let transformed = session
-                .source_state
-                .borrow()
-                .as_ref()
-                .is_some_and(|source| !source.lock().unwrap().static_image_transform.is_identity());
-            let (has_background, can_blur, can_radius, can_shadow, shadow_on) = {
+            let (has_background, can_blur, shadow_on) = {
                 let runtime = session.runtime.borrow();
                 let appearance = &runtime.motion.appearance;
                 let has_background = appearance_has_background(appearance);
@@ -2279,18 +2114,10 @@ fn build_appearance_panel(
                         ) || (!motion_export
                             && appearance.background_fill_type
                                 == MotionBackgroundFillType::Gradient)),
-                    motion_export
-                        || has_background
-                        || transformed
-                        || crate::capture::editor::types::frame_needs_canvas(
-                            appearance.frame_style,
-                            appearance.border_thickness,
-                        ),
-                    has_background || (!motion_export && transformed),
                     runtime.motion.scene_shadow.preset != MotionSceneShadowPreset::None,
                 )
             };
-            let key = (has_background, can_blur, can_radius, can_shadow, shadow_on);
+            let key = (has_background, can_blur, shadow_on);
             // Undo, redo and a preset click all change the model without
             // touching a widget, so keep the controls seated on it before the
             // availability pass can return early on an unchanged key.
@@ -2314,10 +2141,14 @@ fn build_appearance_panel(
             if previous.replace(Some(key)) == Some(key) {
                 return;
             }
-            let background_reason =
-                (!has_background).then_some("Add a background to use this control.");
-            set_slider_availability(&padding, background_reason);
-            set_slider_availability(&noise, background_reason);
+            // Padding, radius, alignment, insert, frames, borders and the
+            // shadow all work on a transparent canvas: a None fill is an
+            // alpha background, not a missing stage. Only the blur and grain
+            // soften a fill, so only those stay tied to one.
+            set_slider_availability(&padding, None);
+            set_slider_availability(&radius, None);
+            let noise_reason = (!has_background).then_some("Add a background to use this control.");
+            set_slider_availability(&noise, noise_reason);
             let blur_reason = (!can_blur).then_some(if motion_export {
                 "Background blur needs a wallpaper or image in Motion."
             } else {
@@ -2328,36 +2159,7 @@ fn build_appearance_panel(
             if let Some(reason) = blur_reason {
                 blur_hint.set_text(&t(reason));
             }
-            set_slider_availability(&radius, (!can_radius).then_some("Add a background, choose an outer frame style, or transform the image to round its corners."));
-            if std::env::var_os("APEXSHOT_DEBUG_WIDTHS").is_some() {
-                let runtime = session.runtime.borrow();
-                let appearance = &runtime.motion.appearance;
-                let pose = session
-                    .source_state
-                    .borrow()
-                    .as_ref()
-                    .map(|state| state.lock().unwrap().static_image_transform);
-                eprintln!(
-                    "[radius] motion_export={motion_export} has_background={has_background} can_radius={can_radius} transformed={transformed} fill={:?} frame_style={:?} thickness={} pose={pose:?}",
-                    appearance.background_fill_type,
-                    appearance.frame_style,
-                    appearance.border_thickness,
-                );
-            }
-            // The notice covers padding and noise too, which a tilt or an
-            // outer frame does not rescue: it stays until a background
-            // exists, only its wording drops "Border," once the Radius
-            // slider itself works without one.
-            radius_notice.set_visible(!motion_export && !has_background);
-            radius_hint.set_text(&t(if can_radius {
-                "Padding and noise need a background."
-            } else {
-                "Border, padding and noise need a background."
-            }));
-            let shadow_reason = (!can_shadow)
-                .then_some("Add a background so the shadow appears in the exported result.");
-            set_slider_availability(&shadow_opacity, shadow_reason);
-            shadow_notice.set_visible(!motion_export && !has_background);
+            set_slider_availability(&shadow_opacity, None);
         }
     });
     refresh_dependencies();
