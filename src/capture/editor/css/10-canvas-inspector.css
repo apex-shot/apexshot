@@ -30,12 +30,9 @@
                 background: alpha(black, 0.25);
             }
 
-            /* Compact Motion rows: 28px ruler, 42px source strip, one 42px
-             * open clip lane and one 18px resting lane, with three 8px gaps.
-             * The lane floor is the resting height so the two lanes can trade
-             * height without the board, or the preview above it, moving. */
+            /* Fixed ruler, text, motion and source rows plus three gaps. */
             .editor-motion-timeline-dock.recording-editor-timeline-compact .recording-editor-card-board {
-                min-height: 154px;
+                min-height: 187px;
                 padding: 0 0 4px 0;
             }
 

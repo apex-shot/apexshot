@@ -310,7 +310,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     inspector.append(&studio_hint);
 
     let clip_hint = Label::new(Some(&t(
-        "Click a clip, or double-click a track to add a move or text",
+        "Click a clip to edit it, or an empty lane spot to add a move or text",
     )));
     clip_hint.add_css_class("editor-select-inspector-hint");
     clip_hint.set_wrap(true);
@@ -1176,7 +1176,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 playhead_overlay: timeline.playhead,
                 hover_playhead: timeline.hover_playhead,
                 playhead_hovered: timeline.playhead_hovered,
-                sync_lanes: timeline.sync_lanes,
             },
             panels: MotionPanelParts {
                 inspector,

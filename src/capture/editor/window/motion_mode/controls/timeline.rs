@@ -4,6 +4,7 @@ use gtk4::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use super::super::super::motion_timeline::{insertion_span, CLIP_INSET};
 use super::super::{MotionHoverTrack, MotionModeParts, MotionRuntime, MotionSession};
 use super::clip_menu::{show_clip_menu, ClipMenuTarget};
 use super::{Redraw, RequestTextTransitionPreview, RequestTransitionPreview};
@@ -133,26 +134,6 @@ fn update_clip_drag(
         }
     }
     changed
-}
-
-/// A click on a resting lane opens it and selects the clip under the pointer
-/// instead of adding one blind. Returns whether the lane was resting.
-fn open_resting_lane(runtime: &mut MotionRuntime, text: bool, raw_time: f64) -> bool {
-    if runtime.lanes.is_open(text) {
-        return false;
-    }
-    let index = if text {
-        runtime.motion.text_index_at(raw_time)
-    } else {
-        runtime.motion.segment_index_at(raw_time)
-    };
-    if let Some(index) = index {
-        runtime.motion.selected = (!text).then_some(index);
-        runtime.motion.selected_text = text.then_some(index);
-        runtime.source_selected = false;
-    }
-    runtime.lanes.open(text);
-    true
 }
 
 pub(super) fn install(
@@ -301,7 +282,7 @@ pub(super) fn install(
         let redraw = redraw.clone();
         let request_transition_preview = request_transition_preview.clone();
         let motion_track_dragged = motion_track_dragged.clone();
-        move |gesture, _n_press, x, _| {
+        move |gesture, _, x, _| {
             if motion_track_dragged.replace(false) {
                 return;
             }
@@ -313,11 +294,6 @@ pub(super) fn install(
                 let mut runtime = session.borrow_mut();
                 let duration = runtime.motion.duration.max(0.001);
                 let raw_time = ((x / width) * duration).clamp(0.0, duration);
-                if open_resting_lane(&mut runtime, false, raw_time) {
-                    drop(runtime);
-                    redraw();
-                    return;
-                }
                 runtime.source_selected = false;
                 // Selection tests the real pointer position: snapping it first
                 // could land on the next clip's edge and select it while the user
@@ -327,10 +303,10 @@ pub(super) fn install(
                     runtime.motion.selected_text = None;
                     None
                 } else {
-                    let time =
-                        runtime
-                            .motion
-                            .snap_effect_time(raw_time, (10.0 / width) * duration, None);
+                    let Some((time, _)) = insertion_span(&runtime.motion, false, raw_time, width)
+                    else {
+                        return;
+                    };
                     runtime.begin_motion_edit();
                     let added = runtime.motion.add_segment_at(time);
                     runtime.motion.selected_text = None;
@@ -362,8 +338,7 @@ pub(super) fn install(
             };
             let width = area.allocated_width().max(1) as f64;
             let height = area.allocated_height() as f64;
-            // A resting lane takes no clip menu; a click opens it first.
-            if y < 7.0 || y > height - 7.0 || !session.borrow().lanes.is_open(false) {
+            if y < CLIP_INSET || y > height - CLIP_INSET {
                 return;
             }
             let index = {
@@ -422,13 +397,10 @@ pub(super) fn install(
             let duration = runtime.motion.duration.max(0.001);
             let time = ((x / width) * duration).clamp(0.0, duration);
             let edge_seconds = (8.0 / width) * duration;
-            // A resting lane takes no drags or trims.
-            let open = runtime.lanes.is_open(false);
             let kind = runtime
                 .motion
                 .segments
                 .iter()
-                .filter(|_| open)
                 .enumerate()
                 .find_map(|(index, segment)| {
                     if (segment.start - time).abs() <= edge_seconds {
@@ -543,7 +515,7 @@ pub(super) fn install(
         let redraw = redraw.clone();
         let request_text_transition_preview = request_text_transition_preview.clone();
         let text_track_dragged = text_track_dragged.clone();
-        move |gesture, _n_press, x, _| {
+        move |gesture, _, x, _| {
             if text_track_dragged.replace(false) {
                 return;
             }
@@ -555,11 +527,6 @@ pub(super) fn install(
                 let mut runtime = session.borrow_mut();
                 let duration = runtime.motion.duration.max(0.001);
                 let raw_time = ((x / width) * duration).clamp(0.0, duration);
-                if open_resting_lane(&mut runtime, true, raw_time) {
-                    drop(runtime);
-                    redraw();
-                    return;
-                }
                 runtime.source_selected = false;
                 // Same single-click rule as the motion lane.
                 if let Some(index) = runtime.motion.text_index_at(raw_time) {
@@ -567,10 +534,10 @@ pub(super) fn install(
                     runtime.motion.selected = None;
                     None
                 } else {
-                    let time =
-                        runtime
-                            .motion
-                            .snap_text_time(raw_time, (10.0 / width) * duration, None);
+                    let Some((time, _)) = insertion_span(&runtime.motion, true, raw_time, width)
+                    else {
+                        return;
+                    };
                     runtime.begin_motion_edit();
                     let added = runtime.motion.add_text_at(time);
                     runtime.motion.selected = None;
@@ -605,7 +572,7 @@ pub(super) fn install(
             };
             let width = area.allocated_width().max(1) as f64;
             let height = area.allocated_height() as f64;
-            if y < 6.0 || y > height - 6.0 || !session.borrow().lanes.is_open(true) {
+            if y < CLIP_INSET || y > height - CLIP_INSET {
                 return;
             }
             let index =
@@ -660,27 +627,26 @@ pub(super) fn install(
             let duration = runtime.motion.duration.max(0.001);
             let time = ((x / width) * duration).clamp(0.0, duration);
             let edge_seconds = (8.0 / width) * duration;
-            let open = runtime.lanes.is_open(true);
-            let kind = runtime
-                .motion
-                .text_segments
-                .iter()
-                .filter(|_| open)
-                .enumerate()
-                .find_map(|(index, segment)| {
-                    if (segment.start - time).abs() <= edge_seconds {
-                        Some(DragKind::Start(index))
-                    } else if (segment.end - time).abs() <= edge_seconds {
-                        Some(DragKind::End(index))
-                    } else if time >= segment.start && time <= segment.end {
-                        Some(DragKind::Body {
-                            index,
-                            origin: segment.start,
-                        })
-                    } else {
-                        None
-                    }
-                });
+            let kind =
+                runtime
+                    .motion
+                    .text_segments
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, segment)| {
+                        if (segment.start - time).abs() <= edge_seconds {
+                            Some(DragKind::Start(index))
+                        } else if (segment.end - time).abs() <= edge_seconds {
+                            Some(DragKind::End(index))
+                        } else if time >= segment.start && time <= segment.end {
+                            Some(DragKind::Body {
+                                index,
+                                origin: segment.start,
+                            })
+                        } else {
+                            None
+                        }
+                    });
             if let Some(index) = kind.map(drag_kind_index) {
                 runtime.motion.selected_text = Some(index);
                 runtime.motion.selected = None;
@@ -950,7 +916,6 @@ pub(super) fn install(
                 let mut runtime = session.borrow_mut();
                 let playhead = runtime.motion.playhead;
                 runtime.source_selected = false;
-                runtime.lanes.open(false);
                 runtime.begin_motion_edit();
                 runtime
                     .motion
@@ -973,7 +938,6 @@ pub(super) fn install(
                 let mut runtime = session.borrow_mut();
                 let playhead = runtime.motion.playhead;
                 runtime.source_selected = false;
-                runtime.lanes.open(true);
                 runtime.begin_motion_edit();
                 runtime.motion.add_text_at(playhead).and_then(|index| {
                     runtime
@@ -1012,11 +976,7 @@ fn install_track_end_cursor(
             let duration = runtime.motion.duration.max(0.001);
             let time = ((x / width) * duration).clamp(0.0, duration);
             let edge_seconds = (8.0 / width) * duration;
-            let open = runtime.lanes.is_open(text_track);
             let edge_at = |start: f64, end: f64| {
-                if !open {
-                    return None;
-                }
                 if (time - end).abs() <= edge_seconds {
                     Some("e-resize")
                 } else if (time - start).abs() <= edge_seconds {
