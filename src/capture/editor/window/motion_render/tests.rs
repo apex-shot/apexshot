@@ -514,12 +514,15 @@ mod tests {
         }
     }
 
-    /// Motion starts with an empty track; tests add their own clip.
+    /// Motion starts with an empty track; tests add their own clip. The
+    /// push-in these probes exercise is authored explicitly because a fresh
+    /// clip now holds the pose it enters from instead of moving on its own.
     fn motion_with_first_clip() -> MotionState {
         let mut motion = MotionState::default();
         motion
             .add_segment_at(0.0)
             .expect("a fresh track accepts a first move");
+        motion.set_selected_end_scale(DEFAULT_MOTION_ZOOM);
         motion
     }
 
@@ -2544,19 +2547,85 @@ mod tests {
     }
 
     #[test]
-    fn a_move_added_flush_while_zoomed_defaults_to_pulling_back_out() {
+    fn a_move_added_flush_holds_the_incoming_camera_pose() {
         let mut motion = motion_with_first_clip();
         motion.set_duration(6.0);
         motion.add_segment_at(1.0).expect("a flush second move");
 
         let second = &motion.segments[1];
         assert!((second.from.scale - DEFAULT_MOTION_ZOOM).abs() < 1e-6);
-        assert!((second.to.scale - 1.0).abs() < 1e-6);
+        assert_eq!(second.to, second.from);
+        assert_eq!(second.animation_changes(), (false, false));
         let mid = motion.sample(second.start + second.duration() / 2.0);
         assert!(
-            mid.scale > 1.0 && mid.scale < DEFAULT_MOTION_ZOOM,
-            "the flush second move must animate instead of holding 2x → 2x"
+            (mid.scale - DEFAULT_MOTION_ZOOM).abs() < 1e-6,
+            "a clip added flush must hold the pose it enters from, got {}",
+            mid.scale
         );
+        assert_eq!(
+            mid,
+            MotionTransform {
+                perspective: motion.perspective_intensity,
+                ..second.from
+            }
+        );
+    }
+
+    #[test]
+    fn a_move_added_after_a_gap_holds_identity() {
+        let mut motion = motion_with_first_clip();
+        motion.set_duration(6.0);
+        motion.add_segment_at(2.0).expect("a move after a gap");
+
+        let second = &motion.segments[1];
+        assert_eq!(second.incoming_pose(), MotionTransform::default());
+        assert_eq!(second.to, MotionTransform::default());
+        assert_eq!(second.animation_changes(), (false, false));
+        assert_eq!(motion.sample(second.start).scale, 1.0);
+        assert_eq!(
+            motion.sample(second.start + second.duration() / 2.0).scale,
+            1.0
+        );
+    }
+
+    #[test]
+    fn an_explicit_pose_edit_turns_a_held_clip_into_an_animation() {
+        let mut motion = motion_with_first_clip();
+        motion.add_segment_at(1.0).expect("a flush second move");
+        assert_eq!(motion.segments[1].animation_changes(), (false, false));
+
+        motion.set_selected_end_scale(1.5);
+        assert_eq!(motion.segments[1].animation_changes(), (true, false));
+
+        motion.set_selected_end_pos_x(0.25);
+        assert_eq!(motion.segments[1].animation_changes(), (true, true));
+    }
+
+    #[test]
+    fn animation_changes_report_the_exit_leg_only_while_it_animates() {
+        let mut motion = motion_with_first_clip();
+        motion.add_segment_at(1.0).expect("a flush second move");
+        let incoming = motion.segments[1].incoming_pose();
+        motion.set_camera_poses(
+            Some(incoming),
+            MotionTransform {
+                scale: 1.5,
+                ..incoming
+            },
+            Some(MotionTransform {
+                scale: 1.5,
+                rotation_y: 4.0,
+                ..incoming
+            }),
+        );
+        assert_eq!(motion.segments[1].animation_changes(), (true, true));
+
+        motion
+            .selected_segment_mut()
+            .unwrap()
+            .timing
+            .transition_duration = 0.0;
+        assert_eq!(motion.segments[1].animation_changes(), (true, false));
     }
 
     #[test]

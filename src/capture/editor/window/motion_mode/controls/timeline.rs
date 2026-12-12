@@ -280,7 +280,6 @@ pub(super) fn install(
     track_click.connect_released({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
-        let request_transition_preview = request_transition_preview.clone();
         let motion_track_dragged = motion_track_dragged.clone();
         move |gesture, _, x, _| {
             if motion_track_dragged.replace(false) {
@@ -290,7 +289,7 @@ pub(super) fn install(
                 .widget()
                 .map(|widget| widget.allocated_width().max(1) as f64)
                 .unwrap_or(1.0);
-            let new_clip_start = {
+            {
                 let mut runtime = session.borrow_mut();
                 let duration = runtime.motion.duration.max(0.001);
                 let raw_time = ((x / width) * duration).clamp(0.0, duration);
@@ -301,25 +300,16 @@ pub(super) fn install(
                 if let Some(index) = runtime.motion.segment_index_at(raw_time) {
                     runtime.motion.selected = Some(index);
                     runtime.motion.selected_text = None;
-                    None
                 } else {
                     let Some((time, _)) = insertion_span(&runtime.motion, false, raw_time, width)
                     else {
                         return;
                     };
                     runtime.begin_motion_edit();
-                    let added = runtime.motion.add_segment_at(time);
-                    runtime.motion.selected_text = None;
-                    added.and_then(|index| runtime.motion.segments.get(index).map(|s| s.start))
+                    runtime.motion.add_segment_at(time);
                 }
-            };
-            // A new clip starts on its identity frame, so leaving the playhead
-            // where it was would keep the preview static. Replay the new move
-            // immediately (same as editing a transform) so the motion is visible.
-            redraw();
-            if let Some(start) = new_clip_start {
-                request_transition_preview(start);
             }
+            redraw();
         }
     });
     parts.timeline.motion_track.add_controller(track_click);
@@ -910,22 +900,15 @@ pub(super) fn install(
     parts.timeline.add_btn.connect_clicked({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
-        let request_transition_preview = request_transition_preview.clone();
         move |_| {
-            let new_clip_start = {
+            {
                 let mut runtime = session.borrow_mut();
                 let playhead = runtime.motion.playhead;
                 runtime.source_selected = false;
                 runtime.begin_motion_edit();
-                runtime
-                    .motion
-                    .add_segment_at(playhead)
-                    .and_then(|index| runtime.motion.segments.get(index).map(|s| s.start))
-            };
-            redraw();
-            if let Some(start) = new_clip_start {
-                request_transition_preview(start);
+                runtime.motion.add_segment_at(playhead);
             }
+            redraw();
         }
     });
 

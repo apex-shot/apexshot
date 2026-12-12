@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    affine_from_three_points, project_card_corners, MotionSegment, MotionState,
+    affine_from_three_points, project_card_corners, MotionSegment, MotionState, MotionTransform,
     DEFAULT_MOTION_DURATION_SECONDS,
 };
 use crate::typography::UI_FONT_FAMILY;
@@ -678,6 +678,30 @@ const TEXT_CLIP_ORANGE: (f64, f64, f64) = (1.0, 103.0 / 255.0, 13.0 / 255.0);
 const TEXT_CLIP_ORANGE_DEEP: (f64, f64, f64) = (0.62, 0.22, 0.0);
 const TEXT_CLIP_ORANGE_EDGE: (f64, f64, f64) = (1.0, 178.0 / 255.0, 115.0 / 255.0);
 
+/// A connected seam splits one still preview across the boundary: each clip
+/// keeps half of the same pose, separated by a hairline so the cut stays
+/// visible. The reserve keeps the normal thumbnail and labels out of that
+/// half, and the margin leaves the body a little breathing room.
+const MOTION_SEAM_GAP: f64 = 1.5;
+const MOTION_SEAM_MARGIN: f64 = 7.0;
+/// Poses, anchors, and touching edges count as shared only at this scale.
+const MOTION_SEAM_EPSILON: f64 = 1e-9;
+
+/// How the "no camera change" labels split between the wide and narrow
+/// layouts. `Stacked` keeps the Animation title with a crossed-circle row
+/// under it; `Single` drops the title and centres one line when that is all
+/// the labels column can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoAnimationLayout {
+    None,
+    Single,
+    Stacked,
+}
+
+const NO_ANIMATION_GLYPH_WIDTH: f64 = 10.0;
+const NO_ANIMATION_LABEL_GAP: f64 = 5.0;
+const NO_ANIMATION_STACKED_ELBOW: f64 = 18.0;
+
 /// Colors for one effect clip. `faint` is the sibling state while another
 /// clip in the same lane owns the selection: it steps back so the selected
 /// clip reads first without disappearing. Every state keeps the lane's one
@@ -689,6 +713,15 @@ struct ClipTone {
     edge: (f64, f64, f64, f64),
     handle: (f64, f64, f64, f64),
     label: f64,
+}
+
+/// A motion clip's shared seams. A side is set only when the neighbouring
+/// clip is enabled, flush with this one, and leaves the timeline at the same
+/// pose and zoom anchor this clip enters or leaves on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ClipConnections {
+    connects_previous: bool,
+    connects_next: bool,
 }
 
 fn motion_clip_tone(selected: bool, faint: bool) -> ClipTone {
@@ -817,6 +850,91 @@ fn lane_clips(runtime: &MotionRuntime, text: bool) -> Vec<(f64, f64, bool)> {
     }
 }
 
+fn motion_poses_match(left: MotionTransform, right: MotionTransform) -> bool {
+    let close = |a: f64, b: f64| (a - b).abs() <= MOTION_SEAM_EPSILON;
+    close(left.scale, right.scale)
+        && close(left.rotation_x, right.rotation_x)
+        && close(left.rotation_y, right.rotation_y)
+        && close(left.rotation_z, right.rotation_z)
+        && close(left.perspective, right.perspective)
+        && close(left.pos_x, right.pos_x)
+        && close(left.pos_y, right.pos_y)
+}
+
+/// Two motion clips chain into one shared preview only when the camera is
+/// already exactly where the next move starts. A gap, a disabled clip, or a
+/// changed pose or anchor breaks the chain instead of inventing a connector.
+fn motion_segments_connect(left: &MotionSegment, right: &MotionSegment) -> bool {
+    !left.is_disabled
+        && !right.is_disabled
+        && (left.end - right.start).abs() <= MOTION_SEAM_EPSILON
+        && (left.zoom_anchor_x - right.zoom_anchor_x).abs() <= MOTION_SEAM_EPSILON
+        && (left.zoom_anchor_y - right.zoom_anchor_y).abs() <= MOTION_SEAM_EPSILON
+        && motion_poses_match(left.final_pose(), right.incoming_pose())
+}
+
+/// Half of one still preview. The still keeps the clip's normal preview
+/// footprint, so the pair reads as one thumbnail rather than two tags.
+fn motion_seam_half_width(clip_h: f64) -> f64 {
+    ((clip_h * 1.45).clamp(28.0, 56.0) / 2.0).max(8.0)
+}
+
+fn motion_seam_reserve(clip_h: f64) -> f64 {
+    motion_seam_half_width(clip_h) + MOTION_SEAM_GAP / 2.0 + MOTION_SEAM_MARGIN
+}
+
+fn motion_seam_pair_fits(clip_w: f64, clip_h: f64, sides: u8) -> bool {
+    clip_w + MOTION_SEAM_EPSILON >= motion_seam_reserve(clip_h) * f64::from(sides)
+}
+
+fn motion_clip_connections(
+    motion: &MotionState,
+    width: f64,
+    duration: f64,
+    clip_h: f64,
+) -> Vec<ClipConnections> {
+    let count = motion.segments.len();
+    let mut previous = vec![false; count];
+    let mut next = vec![false; count];
+    for index in 0..count.saturating_sub(1) {
+        if motion_segments_connect(&motion.segments[index], &motion.segments[index + 1]) {
+            next[index] = true;
+            previous[index + 1] = true;
+        }
+    }
+
+    // A clip that touches two seams must hold both halves plus their margins;
+    // otherwise drop both sides instead of letting the two previews collide.
+    let duration = duration.max(0.001);
+    for (index, segment) in motion.segments.iter().enumerate() {
+        let sides = u8::from(previous[index]) + u8::from(next[index]);
+        if sides == 0 {
+            continue;
+        }
+        let clip_w = (time_to_x(segment.end, duration, width)
+            - time_to_x(segment.start, duration, width))
+        .max(1.0);
+        if motion_seam_pair_fits(clip_w, clip_h, sides) {
+            continue;
+        }
+        if previous[index] {
+            previous[index] = false;
+            next[index - 1] = false;
+        }
+        if next[index] {
+            next[index] = false;
+            previous[index + 1] = false;
+        }
+    }
+
+    (0..count)
+        .map(|index| ClipConnections {
+            connects_previous: previous[index],
+            connects_next: next[index],
+        })
+        .collect()
+}
+
 /// A fixed-height clip lane. The drawing is identical for every state, so a
 /// selection never resizes the row or moves the preview above it.
 fn draw_lane(
@@ -849,6 +967,14 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
         .flatten()
         .and_then(|hover| insertion_span(&runtime.motion, text, hover, w));
     let clips = lane_clips(runtime, text);
+    let lane_clip_h = (h - CLIP_INSET * 2.0).max(1.0);
+    // Seams are computed once per lane and handed to the clip layouts by
+    // index, so both halves of a pair use the same shared thumbnail frame.
+    let connections = if text {
+        Vec::new()
+    } else {
+        motion_clip_connections(&runtime.motion, w, duration, lane_clip_h)
+    };
 
     if text && clips.is_empty() && hover_span.is_none() {
         draw_empty_text_lane(cr, w, h);
@@ -920,7 +1046,10 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
                     .join(" ");
                 draw_text_clip_caption(cr, x0, center_y, clip_w, tone.label, &label);
             } else if let Some(segment) = runtime.motion.segments.get(index) {
-                draw_motion_clip_details(cr, runtime, segment, x0, y, clip_w, clip_h, tone.label);
+                let connection = connections.get(index).copied().unwrap_or_default();
+                draw_motion_clip_details(
+                    cr, runtime, segment, x0, y, clip_w, clip_h, tone.label, connection,
+                );
             }
             let _ = cr.restore();
         }
@@ -982,37 +1111,101 @@ fn draw_motion_clip_details(
     clip_w: f64,
     clip_h: f64,
     opacity: f64,
+    connections: ClipConnections,
 ) {
-    let ease_width = easing_silhouette_width(segment, clip_w);
-    draw_easing_silhouette(cr, segment, x0, y, clip_h, ease_width, opacity);
+    let (zoom_changed, layout_changed) = segment.animation_changes();
+    let animated = zoom_changed || layout_changed;
+    // Shared seam halves own the clip's edges. Reserve them before laying out
+    // the easing curve, still preview, and labels so nothing overlaps.
+    let left_reserve = if connections.connects_previous {
+        motion_seam_reserve(clip_h)
+    } else {
+        0.0
+    };
+    let right_reserve = if connections.connects_next {
+        motion_seam_reserve(clip_h)
+    } else {
+        0.0
+    };
+    let body_x = x0 + left_reserve;
+    let body_right = (x0 + clip_w - right_reserve).max(body_x);
+    let body_w = (body_right - body_x).max(0.0);
 
-    let thumb = motion_thumbnail_width(clip_w, clip_h);
-    let show_labels = thumb.is_some_and(|thumb_w| motion_clip_labels_fit(clip_w, thumb_w));
+    let ease_width = if animated {
+        easing_silhouette_width(segment, body_w)
+    } else {
+        0.0
+    };
+    if animated {
+        draw_easing_silhouette(cr, segment, body_x, y, clip_h, ease_width, opacity);
+    }
+
+    let mut thumb = motion_thumbnail_width(body_w, clip_h);
+    let show_labels = if animated {
+        thumb.is_some_and(|thumb_w| motion_clip_labels_fit(body_w, thumb_w))
+    } else {
+        cr.select_font_face(
+            UI_FONT_FAMILY,
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(10.0);
+        let label_width = cr
+            .text_extents(&t("No animation"))
+            .map_or(64.0, |ext| ext.width())
+            + NO_ANIMATION_GLYPH_WIDTH
+            + NO_ANIMATION_LABEL_GAP;
+        // Favor the label over the still when only one can fit.
+        if body_w >= label_width + 18.0 {
+            let room = body_w - label_width - 24.0;
+            thumb = thumb
+                .map(|width| width.min(room))
+                .filter(|width| *width >= 20.0);
+            true
+        } else {
+            false
+        }
+    };
     let thumb_rect = thumb.map(|thumb_w| {
         let thumb_h = (clip_h - 6.0).max(10.0);
-        let max_x = x0 + clip_w - thumb_w - 8.0;
-        let ideal_x = x0 + ease_width + 8.0;
+        let max_x = body_right - thumb_w - 8.0;
+        let ideal_x = body_x + ease_width + 8.0;
         // When the labels are kept, reserve their width before parking the
         // thumbnail after the easing curve; a full-width curve would otherwise
         // leave no room and silently drop them.
         let bound = if show_labels {
-            x0 + clip_w - thumb_w - 118.0
+            body_right - thumb_w - 118.0
         } else {
             max_x
         };
-        let thumb_x = ideal_x.min(bound).max(x0 + 8.0).min(max_x.max(x0 + 8.0));
+        let thumb_x = ideal_x
+            .min(bound)
+            .max(body_x + 8.0)
+            .min(max_x.max(body_x + 8.0));
         (thumb_x, y + (clip_h - thumb_h) / 2.0, thumb_w, thumb_h)
     });
     if let Some((thumb_x, thumb_y, thumb_w, thumb_h)) = thumb_rect {
-        draw_motion_thumbnail(
-            cr, runtime, segment, thumb_x, thumb_y, thumb_w, thumb_h, opacity,
+        paint_motion_thumbnail(
+            cr, runtime, segment.to, thumb_x, thumb_y, thumb_w, thumb_h, opacity,
         );
     }
     if show_labels {
-        let labels_x = thumb_rect.map_or(x0 + 12.0, |(x, _, w, _)| x + w + 10.0);
-        let available = (x0 + clip_w - labels_x - 6.0).max(0.0);
+        let labels_x = thumb_rect.map_or(body_x + 12.0, |(x, _, w, _)| x + w + 10.0);
+        let available = (body_right - labels_x - 6.0).max(0.0);
         draw_motion_clip_labels(cr, labels_x, available, y, clip_h, opacity, segment);
     }
+
+    draw_motion_seam_previews(
+        cr,
+        runtime,
+        segment,
+        x0,
+        y,
+        clip_w,
+        clip_h,
+        opacity,
+        connections,
+    );
 }
 
 /// Width of the filled progress region: the transition's share of the clip,
@@ -1084,50 +1277,18 @@ fn motion_clip_labels_fit(clip_w: f64, thumb_w: f64) -> bool {
 /// The clip's `to` pose as a small framed still: the cached preview texture is
 /// sampled once through the shared corner projection, so zoom, pan, roll and
 /// tilt all show without compositing a frame per draw.
-fn draw_motion_thumbnail(
+fn paint_motion_thumbnail(
     cr: &Context,
     runtime: &MotionRuntime,
-    segment: &MotionSegment,
+    pose: MotionTransform,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
     opacity: f64,
 ) {
-    rounded_rect(cr, x, y, w, h, 4.0);
-    cr.set_source_rgba(0.86, 0.89, 0.94, (0.96 * opacity).clamp(0.0, 1.0));
-    let _ = cr.fill();
-
-    if let Some(surface) = runtime.card_preview.as_ref().or(runtime.card.as_ref()) {
-        // The preview texture is already downscaled; projecting its own pixel
-        // size keeps one sample per painted pixel and no full-frame composite.
-        let image_w = surface.width().max(1) as f64;
-        let image_h = surface.height().max(1) as f64;
-        let inset = 2.0;
-        let inner_w = (w - inset * 2.0).max(1.0);
-        let inner_h = (h - inset * 2.0).max(1.0);
-        let fit = (inner_w / image_w).min(inner_h / image_h) * 0.92;
-        let transform = segment.to;
-        let cx = x + w / 2.0 - transform.pos_x * w * 0.5;
-        let cy = y + h / 2.0 - transform.pos_y * h * 0.5;
-        let corners = project_card_corners(image_w, image_h, fit, transform, cx, cy);
-        let matrix = affine_from_three_points(
-            [(0.0, 0.0), (image_w, 0.0), (0.0, image_h)],
-            [corners[0], corners[1], corners[3]],
-        )
-        .map(|(xx, yx, xy, yy, dx, dy)| Matrix::new(xx, yx, xy, yy, dx, dy));
-        if let Some(matrix) = matrix {
-            let _ = cr.save();
-            rounded_rect(cr, x + inset, y + inset, inner_w, inner_h, 3.0);
-            cr.clip();
-            cr.transform(matrix);
-            cr.set_source_surface(surface, 0.0, 0.0).ok();
-            cr.source().set_filter(Filter::Bilinear);
-            let _ = cr.paint();
-            let _ = cr.restore();
-        }
-    }
-
+    paint_motion_thumbnail_backdrop(cr, x, y, w, h, opacity);
+    paint_motion_thumbnail_texture(cr, runtime, pose, x, y, w, h);
     rounded_rect(
         cr,
         x + 0.5,
@@ -1141,17 +1302,111 @@ fn draw_motion_thumbnail(
     let _ = cr.stroke();
 }
 
-fn motion_segment_has_zoom(segment: &MotionSegment) -> bool {
-    (segment.to.scale - 1.0).abs() > 0.01 || (segment.from.scale - 1.0).abs() > 0.01
+fn paint_motion_thumbnail_backdrop(cr: &Context, x: f64, y: f64, w: f64, h: f64, opacity: f64) {
+    rounded_rect(cr, x, y, w, h, 4.0);
+    cr.set_source_rgba(0.86, 0.89, 0.94, (0.96 * opacity).clamp(0.0, 1.0));
+    let _ = cr.fill();
 }
 
-fn motion_segment_has_layout(segment: &MotionSegment) -> bool {
-    let moved = (segment.to.pos_x - segment.from.pos_x).abs() > 1e-3
-        || (segment.to.pos_y - segment.from.pos_y).abs() > 1e-3;
-    let tilted = (segment.to.rotation_x - segment.from.rotation_x).abs() > 1e-3
-        || (segment.to.rotation_y - segment.from.rotation_y).abs() > 1e-3
-        || (segment.to.rotation_z - segment.from.rotation_z).abs() > 1e-3;
-    moved || tilted
+fn paint_motion_thumbnail_texture(
+    cr: &Context,
+    runtime: &MotionRuntime,
+    pose: MotionTransform,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) {
+    let Some(surface) = runtime.card_preview.as_ref().or(runtime.card.as_ref()) else {
+        return;
+    };
+    // The preview texture is already downscaled; projecting its own pixel
+    // size keeps one sample per painted pixel and no full-frame composite.
+    let image_w = surface.width().max(1) as f64;
+    let image_h = surface.height().max(1) as f64;
+    let inset = 2.0;
+    let inner_w = (w - inset * 2.0).max(1.0);
+    let inner_h = (h - inset * 2.0).max(1.0);
+    let fit = (inner_w / image_w).min(inner_h / image_h) * 0.92;
+    let cx = x + w / 2.0 - pose.pos_x * w * 0.5;
+    let cy = y + h / 2.0 - pose.pos_y * h * 0.5;
+    let corners = project_card_corners(image_w, image_h, fit, pose, cx, cy);
+    let matrix = affine_from_three_points(
+        [(0.0, 0.0), (image_w, 0.0), (0.0, image_h)],
+        [corners[0], corners[1], corners[3]],
+    )
+    .map(|(xx, yx, xy, yy, dx, dy)| Matrix::new(xx, yx, xy, yy, dx, dy));
+    let Some(matrix) = matrix else {
+        return;
+    };
+    let _ = cr.save();
+    rounded_rect(cr, x + inset, y + inset, inner_w, inner_h, 3.0);
+    cr.clip();
+    cr.transform(matrix);
+    cr.set_source_surface(surface, 0.0, 0.0).ok();
+    cr.source().set_filter(Filter::Bilinear);
+    let _ = cr.paint();
+    let _ = cr.restore();
+}
+
+/// Two flush motion clips at the same pose share one still preview. Each clip
+/// paints its own half of the same frame, so the texture lines up across the
+/// seam while the hairline gap keeps the boundary visible.
+fn draw_motion_seam_previews(
+    cr: &Context,
+    runtime: &MotionRuntime,
+    segment: &MotionSegment,
+    x0: f64,
+    y: f64,
+    clip_w: f64,
+    clip_h: f64,
+    opacity: f64,
+    connections: ClipConnections,
+) {
+    if !connections.connects_previous && !connections.connects_next {
+        return;
+    }
+    let half_w = motion_seam_half_width(clip_h);
+    let frame_w = half_w * 2.0 + MOTION_SEAM_GAP;
+    let frame_h = (clip_h - 6.0).max(10.0);
+    let frame_y = y + (clip_h - frame_h) / 2.0;
+
+    // Clip the regular rounded thumbnail at the shared boundary. Both
+    // halves use the same origin, leaving only the gap between the clips.
+    let paint_half = |boundary: f64, visible_x: f64, pose: MotionTransform| {
+        let _ = cr.save();
+        cr.new_path();
+        cr.rectangle(visible_x, frame_y, half_w, frame_h);
+        cr.clip();
+        paint_motion_thumbnail(
+            cr,
+            runtime,
+            pose,
+            boundary - frame_w / 2.0,
+            frame_y,
+            frame_w,
+            frame_h,
+            opacity,
+        );
+        let _ = cr.restore();
+    };
+    if connections.connects_next {
+        let end = x0 + clip_w;
+        paint_half(end, end - frame_w / 2.0, segment.final_pose());
+    }
+    if connections.connects_previous {
+        paint_half(x0, x0 + MOTION_SEAM_GAP / 2.0, segment.incoming_pose());
+    }
+}
+
+fn no_animation_layout(available: f64, row_width: f64) -> NoAnimationLayout {
+    if available + MOTION_SEAM_EPSILON >= row_width + NO_ANIMATION_STACKED_ELBOW {
+        NoAnimationLayout::Stacked
+    } else if available + MOTION_SEAM_EPSILON >= row_width {
+        NoAnimationLayout::Single
+    } else {
+        NoAnimationLayout::None
+    }
 }
 
 fn draw_motion_clip_labels(
@@ -1166,9 +1421,8 @@ fn draw_motion_clip_labels(
     if available < 40.0 {
         return;
     }
-    let zoom = motion_segment_has_zoom(segment);
-    let layout = motion_segment_has_layout(segment);
-    let has_row = zoom || layout;
+    let (zoom, layout) = segment.animation_changes();
+    let animated = zoom || layout;
     let center_y = y + clip_h / 2.0;
     cr.select_font_face(
         UI_FONT_FAMILY,
@@ -1177,17 +1431,44 @@ fn draw_motion_clip_labels(
     );
     cr.set_font_size(10.0);
     cr.set_source_rgba(0.84, 0.92, 1.0, 0.82 * opacity);
-    let title = t("Animation");
-    let title_y = if has_row {
-        center_y - 3.0
-    } else {
-        center_y + 3.5
-    };
-    cr.move_to(x, title_y);
-    let _ = cr.show_text(&title);
-    if !has_row {
+
+    if !animated {
+        let no_animation = t("No animation");
+        let label_w = cr
+            .text_extents(&no_animation)
+            .map_or(64.0, |ext| ext.width());
+        let row_w = NO_ANIMATION_GLYPH_WIDTH + NO_ANIMATION_LABEL_GAP + label_w;
+        match no_animation_layout(available, row_w) {
+            NoAnimationLayout::Stacked => {
+                let title = t("Animation");
+                cr.move_to(x, center_y - 3.0);
+                let _ = cr.show_text(&title);
+                cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
+                let row_y = center_y + 10.0;
+                draw_no_animation_glyph(cr, x, row_y - 4.0, opacity);
+                cr.move_to(x + NO_ANIMATION_GLYPH_WIDTH + NO_ANIMATION_LABEL_GAP, row_y);
+                let _ = cr.show_text(&no_animation);
+            }
+            NoAnimationLayout::Single => {
+                // One line, centred in the labels column, once the two-line
+                // layout no longer fits.
+                cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
+                let label_x = x + ((available - row_w) / 2.0).max(0.0);
+                draw_no_animation_glyph(cr, label_x, center_y, opacity);
+                cr.move_to(
+                    label_x + NO_ANIMATION_GLYPH_WIDTH + NO_ANIMATION_LABEL_GAP,
+                    center_y + 3.5,
+                );
+                let _ = cr.show_text(&no_animation);
+            }
+            NoAnimationLayout::None => {}
+        }
         return;
     }
+
+    let title = t("Animation");
+    cr.move_to(x, center_y - 3.0);
+    let _ = cr.show_text(&title);
 
     cr.set_font_size(10.0);
     let row_y = center_y + 10.0;
@@ -1214,6 +1495,21 @@ fn draw_motion_clip_labels(
             let _ = cr.show_text(&label);
         }
     }
+}
+
+fn draw_no_animation_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
+    let cx = x + NO_ANIMATION_GLYPH_WIDTH / 2.0;
+    let radius = 3.6;
+    cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
+    cr.set_line_width(1.1);
+    cr.new_path();
+    cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+    let diagonal = radius * std::f64::consts::FRAC_1_SQRT_2;
+    cr.new_path();
+    cr.move_to(cx - diagonal, cy - diagonal);
+    cr.line_to(cx + diagonal, cy + diagonal);
+    let _ = cr.stroke();
 }
 
 fn draw_zoom_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
@@ -1265,7 +1561,12 @@ fn draw_empty_text_lane(cr: &Context, w: f64, h: f64) {
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.035);
     let _ = cr.fill_preserve();
     cr.set_dash(&[4.0, 3.0], 0.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+    cr.set_source_rgba(
+        TEXT_CLIP_ORANGE.0,
+        TEXT_CLIP_ORANGE.1,
+        TEXT_CLIP_ORANGE.2,
+        0.62,
+    );
     cr.set_line_width(1.0);
     let _ = cr.stroke();
     cr.set_dash(&[], 0.0);
@@ -1279,7 +1580,12 @@ fn draw_empty_text_lane(cr: &Context, w: f64, h: f64) {
     let label = t("Hover to Add Text");
     if let Ok(extents) = cr.text_extents(&label) {
         if extents.width() + 24.0 <= w {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.46);
+            cr.set_source_rgba(
+                TEXT_CLIP_ORANGE.0,
+                TEXT_CLIP_ORANGE.1,
+                TEXT_CLIP_ORANGE.2,
+                0.92,
+            );
             cr.move_to(
                 (w - extents.width()) / 2.0,
                 y + clip_h / 2.0 - extents.y_bearing() - extents.height() / 2.0,
@@ -1511,9 +1817,10 @@ pub(super) fn format_clock(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        disabled_clip_tone, easing_silhouette_width, format_ruler_label, motion_clip_labels_fit,
-        motion_clip_tone, motion_intro_span, motion_thumbnail_width, ruler_major_step,
-        text_clip_tone,
+        disabled_clip_tone, easing_silhouette_width, format_ruler_label, motion_clip_connections,
+        motion_clip_labels_fit, motion_clip_tone, motion_intro_span, motion_seam_half_width,
+        motion_seam_pair_fits, motion_seam_reserve, motion_thumbnail_width, no_animation_layout,
+        ruler_major_step, text_clip_tone, ClipConnections, NoAnimationLayout,
     };
     use crate::recording::editor::model::MotionState;
 
@@ -1738,5 +2045,74 @@ mod tests {
         assert_eq!(labels.len(), 11);
         assert_eq!(labels.last().map(String::as_str), Some("0:10"));
         assert_eq!(format_ruler_label(2.999_999_9, 1.0), "0:03");
+    }
+
+    #[test]
+    fn connected_previews_need_enabled_flush_clips_on_the_same_seam() {
+        let mut motion = MotionState::default();
+        motion.add_segment_at(0.0).unwrap();
+        motion.add_segment_at(1.0).unwrap();
+        assert_eq!(
+            motion_clip_connections(&motion, 600.0, motion.duration, 40.0),
+            vec![
+                ClipConnections {
+                    connects_previous: false,
+                    connects_next: true,
+                },
+                ClipConnections {
+                    connects_previous: true,
+                    connects_next: false,
+                },
+            ]
+        );
+
+        let mut disabled = motion.clone();
+        disabled.segments[1].is_disabled = true;
+        assert_eq!(
+            motion_clip_connections(&disabled, 600.0, disabled.duration, 40.0),
+            vec![ClipConnections::default(); 2]
+        );
+
+        let mut reanchored = motion.clone();
+        reanchored.segments[1].zoom_anchor_x = 0.25;
+        assert_eq!(
+            motion_clip_connections(&reanchored, 600.0, reanchored.duration, 40.0),
+            vec![ClipConnections::default(); 2]
+        );
+
+        let mut gapped = motion;
+        gapped.segments[1].start = 1.5;
+        assert_eq!(
+            motion_clip_connections(&gapped, 600.0, gapped.duration, 40.0),
+            vec![ClipConnections::default(); 2]
+        );
+    }
+
+    #[test]
+    fn seam_halves_wait_until_each_clip_can_hold_its_half() {
+        let half = motion_seam_half_width(40.0);
+        let reserve = motion_seam_reserve(40.0);
+        assert!(reserve > half);
+        assert!(motion_seam_pair_fits(100.0, 40.0, 1));
+        assert!(!motion_seam_pair_fits(reserve - 1.0, 40.0, 1));
+        assert!(motion_seam_pair_fits(reserve * 2.0, 40.0, 2));
+        assert!(!motion_seam_pair_fits(reserve * 2.0 - 1.0, 40.0, 2));
+    }
+
+    #[test]
+    fn no_animation_labels_fall_back_to_a_single_line_as_room_narrows() {
+        assert_eq!(no_animation_layout(120.0, 80.0), NoAnimationLayout::Stacked);
+        assert_eq!(no_animation_layout(90.0, 80.0), NoAnimationLayout::Single);
+        assert_eq!(no_animation_layout(70.0, 80.0), NoAnimationLayout::None);
+    }
+
+    #[test]
+    fn motion_details_use_the_effective_pose_helpers() {
+        let source = production_source();
+        assert!(source.contains("segment.animation_changes()"));
+        assert!(!source.contains("motion_segment_has_zoom"));
+        assert!(!source.contains("motion_segment_has_layout"));
+        assert!(source.contains("segment.final_pose()"));
+        assert!(source.contains("segment.incoming_pose()"));
     }
 }

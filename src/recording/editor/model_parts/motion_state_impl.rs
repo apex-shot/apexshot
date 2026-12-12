@@ -130,22 +130,17 @@ impl MotionState {
     }
 
     fn insert_segment(&mut self, start: f64, end: f64) -> Option<usize> {
-        // Default the new move to the opposite of where the camera already
-        // is: pull back to identity when the move it chains from left the
-        // camera at the default zoom, otherwise push in to the default zoom.
-        // Across a gap the camera has already released to identity, so the
-        // new move always starts there and pushes in.
-        let incoming_scale = self
+        // A new move holds the pose the timeline leaves at its start: the
+        // final pose of the clip it lands flush against, or the initial
+        // framing after a gap. Adding a clip never pushes in or pulls back on
+        // its own; the user edits the target from that held pose.
+        let flush = self
             .segments
             .iter()
-            .find(|segment| !segment.is_disabled && (segment.end - start).abs() <= 1e-9)
-            .map(|segment| segment.final_pose().scale)
-            .unwrap_or(MIN_MOTION_ZOOM);
-        let target_scale = if (incoming_scale - DEFAULT_MOTION_ZOOM).abs() < 1e-6 {
-            MIN_MOTION_ZOOM
-        } else {
-            DEFAULT_MOTION_ZOOM
-        };
+            .find(|segment| !segment.is_disabled && (segment.end - start).abs() <= 1e-9);
+        let incoming = flush
+            .map(|segment| segment.final_pose())
+            .unwrap_or_default();
         // A new clip inherits the curve the user is currently working with;
         // with no selection it starts from the recovered defaults.
         let timing = self
@@ -157,10 +152,7 @@ impl MotionState {
         // the anchor of the move it chains from (else the selected clip's
         // anchor, else center). Resetting to center here would hard-cut the
         // zoom focus at every boundary of a Position-driven edge tour.
-        let (anchor_x, anchor_y) = self
-            .segments
-            .iter()
-            .find(|segment| !segment.is_disabled && (segment.end - start).abs() <= 1e-9)
+        let (anchor_x, anchor_y) = flush
             .map(|segment| (segment.zoom_anchor_x, segment.zoom_anchor_y))
             .or_else(|| {
                 self.selected
@@ -178,11 +170,8 @@ impl MotionState {
             zoom_anchor_x: anchor_x,
             zoom_anchor_y: anchor_y,
             is_disabled: false,
-            from: MotionTransform::default(),
-            to: MotionTransform {
-                scale: target_scale,
-                ..MotionTransform::default()
-            },
+            from: incoming,
+            to: incoming,
             timing,
         });
         self.segments.sort_by(|a, b| a.start.total_cmp(&b.start));

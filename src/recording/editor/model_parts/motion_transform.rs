@@ -1,8 +1,9 @@
 pub const DEFAULT_MOTION_DURATION_SECONDS: f64 = 6.0;
 pub const MIN_MOTION_DURATION_SECONDS: f64 = 1.0;
 pub const MAX_MOTION_DURATION_SECONDS: f64 = 10.0;
-/// A new move targets 200% zoom, and the
-/// remembered value is clamped to the 100%..400% range.
+/// Fallback scale for the Motion inspector while no clip is selected, inside
+/// the 100%..400% range. A clip added to the timeline holds the pose it enters
+/// from; this value no longer seeds a new clip's target.
 pub const DEFAULT_MOTION_ZOOM: f64 = 2.0;
 pub const MIN_MOTION_ZOOM: f64 = 1.0;
 pub const MAX_MOTION_ZOOM: f64 = 4.0;
@@ -260,6 +261,12 @@ impl MotionSegment {
         (self.end - self.start).max(0.0)
     }
 
+    /// The pose the camera already holds when this clip starts. A persisted
+    /// entry pose wins; otherwise the chained entry pose does.
+    pub fn incoming_pose(&self) -> MotionTransform {
+        self.entry_pose.unwrap_or(self.from)
+    }
+
     fn sample(&self, time: f64) -> MotionTransform {
         if self.is_disabled {
             return self.from;
@@ -274,7 +281,7 @@ impl MotionSegment {
         if ease <= f64::EPSILON {
             return target;
         }
-        let from = self.entry_pose.unwrap_or(self.from);
+        let from = self.incoming_pose();
         let progress = ((time - self.start) / ease).clamp(0.0, 1.0);
         if let Some(exit) = self.exit_pose {
             if progress >= 0.5 {
@@ -285,7 +292,9 @@ impl MotionSegment {
         lerp_transform_spring(from, target, timing.apply(progress))
     }
 
-    fn final_pose(&self) -> MotionTransform {
+    /// The pose the timeline leaves at this clip's end. It is the authored
+    /// exit pose when the clip animates one, otherwise the blend target.
+    pub fn final_pose(&self) -> MotionTransform {
         if self.timing.transition_duration > 0.0 {
             if let Some(exit) = self.exit_pose {
                 return exit;
@@ -299,6 +308,42 @@ impl MotionSegment {
     /// authored target, so zero is a true no-op and one is the full move.
     fn target_transform(&self) -> MotionTransform {
         lerp_transform(self.from, self.to, self.intensity.clamp(0.0, 1.0))
+    }
+
+    /// Report whether this clip moves the zoom or the layout at all. The
+    /// first pair compares the pose it enters from with the effective target;
+    /// the second half of an exit transition moves from the target to the
+    /// exit pose, so that leg counts too. Perspective is canvas-wide rather
+    /// than part of the move, so it never counts as a change.
+    pub fn animation_changes(&self) -> (bool, bool) {
+        const EPSILON: f64 = 1e-6;
+        let changed = |a: MotionTransform, b: MotionTransform| {
+            (
+                (a.scale - b.scale).abs() > EPSILON,
+                (a.pos_x - b.pos_x).abs() > EPSILON
+                    || (a.pos_y - b.pos_y).abs() > EPSILON
+                    || (a.rotation_x - b.rotation_x).abs() > EPSILON
+                    || (a.rotation_y - b.rotation_y).abs() > EPSILON
+                    || (a.rotation_z - b.rotation_z).abs() > EPSILON,
+            )
+        };
+        if self.is_disabled {
+            return (false, false);
+        }
+        let incoming = self.incoming_pose();
+        let target = self.target_transform();
+        let (mut zoom_changed, mut layout_changed) = changed(incoming, target);
+        let second_leg = if self.timing.transition_duration > 0.0 {
+            self.exit_pose
+        } else {
+            None
+        };
+        if let Some(exit) = second_leg {
+            let (exit_zoom, exit_layout) = changed(target, exit);
+            zoom_changed |= exit_zoom;
+            layout_changed |= exit_layout;
+        }
+        (zoom_changed, layout_changed)
     }
 
     /// Pose while the camera eases back to the initial framing in the gap
