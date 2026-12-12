@@ -95,8 +95,17 @@ mod tests {
             ((500.0, 180.0), (1, 1)),
             ((720.0, 300.0), (2, 1)),
             ((500.0, 420.0), (3, 1)),
-            ((200.0, 550.0), (3, 0)),
-            ((800.0, 550.0), (3, 2)),
+            // The inspector hides Start/End for the top and bottom anchors, so
+            // a corner drop still lands centred on its edge.
+            ((200.0, 90.0), (1, 1)),
+            ((800.0, 90.0), (1, 1)),
+            ((200.0, 510.0), (3, 1)),
+            ((800.0, 510.0), (3, 1)),
+            // The side anchors keep Start/End along their edge.
+            ((200.0, 180.0), (0, 0)),
+            ((200.0, 460.0), (0, 2)),
+            ((800.0, 180.0), (2, 0)),
+            ((800.0, 460.0), (2, 2)),
         ] {
             assert_eq!(super::drop_zone(stage, point, 0), target);
         }

@@ -797,7 +797,7 @@ pub(super) fn hovered_text(
         })
         .zip(&group.heights)
     {
-        if y >= top - 6.0 && y <= top + height + 16.0 {
+        if y >= top - 16.0 && y <= top + height + 16.0 {
             let (placement, _) = outside_line(context, card, line, time, &group, top, height)?;
             let (ink, _) = placement.layout.pixel_extents();
             let mut left = f64::INFINITY;
@@ -813,9 +813,17 @@ pub(super) fn hovered_text(
                     lower = lower.max(v);
                 }
             }
-            let handle = (x - (left + right) * 0.5).abs() < 18.0 && y >= lower && y <= lower + 14.0;
-            if handle
-                || (x >= left - 6.0 && x <= right + 6.0 && y >= upper - 5.0 && y <= lower + 5.0)
+            // Any of the four mid-edge grips is a press target, not just the
+            // bar under the text.
+            let centre_x = (left + right) * 0.5;
+            let centre_y = (upper + lower) * 0.5;
+            let grip = ((x - centre_x).abs() <= 14.0
+                && ((y >= upper - 13.0 && y <= upper - 5.0)
+                    || (y >= lower + 5.0 && y <= lower + 13.0)))
+                || ((y - centre_y).abs() <= 14.0
+                    && ((x >= left - 13.0 && x <= left - 5.0)
+                        || (x >= right + 5.0 && x <= right + 13.0)));
+            if grip || (x >= left - 6.0 && x <= right + 6.0 && y >= upper - 5.0 && y <= lower + 5.0)
             {
                 return Some((index, [left, upper, right - left, lower - upper]));
             }
@@ -833,6 +841,20 @@ pub(super) struct TextDrag {
     goal: (f64, f64),
     pub target: (u8, u8),
     outline: [f64; 4],
+    /// The grabbed title's bounds at press time, so the selection box and its
+    /// grips follow the text under the pointer.
+    grab: [f64; 4],
+}
+
+/// Top and bottom titles only centre along their edge: the inspector hides the
+/// Start/Horizontal/End row for those anchors, so a manual drag pulls any
+/// start/end phase a legacy file may carry back to the centre.
+fn supported_alignment(edge: u8, alignment: u8) -> u8 {
+    if edge % 2 == 1 {
+        1
+    } else {
+        alignment.min(2)
+    }
 }
 
 fn card_offset(stage: MotionStage, group: &OutsideTextLayout) -> (f64, f64) {
@@ -854,10 +876,8 @@ fn drop_zone(stage: MotionStage, point: (f64, f64), previous: u8) -> (u8, u8) {
         }
     }
     let along = if edge % 2 == 0 { y } else { x };
-    (
-        edge as u8,
-        ((along + 0.5) * 3.0).floor().clamp(0.0, 2.0) as u8,
-    )
+    let alignment = ((along + 0.5) * 3.0).floor().clamp(0.0, 2.0) as u8;
+    (edge as u8, supported_alignment(edge as u8, alignment))
 }
 
 impl TextDrag {
@@ -875,17 +895,19 @@ impl TextDrag {
         time: f64,
         origin: (f64, f64),
     ) -> Option<Self> {
-        let (index, _) = hovered_text(cr, card, motion, time, origin)?;
+        let (index, bounds) = hovered_text(cr, card, motion, time, origin)?;
         let group = outside_text_layout_at(cr, card.stage, motion, time, card.composition)?;
         let format = &motion.text_segments[index].format;
         let offset = card_offset(card.stage, &group);
+        let edge = format.outside_anchor.min(3);
         Some(Self {
             origin,
             point: origin,
             card_offset: offset,
             goal: offset,
-            target: (format.outside_anchor, format.outside_alignment),
-            outline: group.drop_outline(card.stage, format.outside_anchor),
+            target: (edge, supported_alignment(edge, format.outside_alignment)),
+            outline: group.drop_outline(card.stage, edge),
+            grab: bounds,
         })
     }
 
@@ -950,9 +972,20 @@ impl TextDrag {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
         cr.set_line_width(1.0);
         let _ = cr.stroke();
-        group.x += self.point.0 - self.origin.0;
-        group.y += self.point.1 - self.origin.1;
+        let dx = self.point.0 - self.origin.0;
+        let dy = self.point.1 - self.origin.1;
+        group.x += dx;
+        group.y += dy;
         paint_outside_motion_text(cr, card, card.stage, motion, time, &group);
+        draw_text_grips(
+            cr,
+            [
+                self.grab[0] + dx,
+                self.grab[1] + dy,
+                self.grab[2],
+                self.grab[3],
+            ],
+        );
         let _ = cr.restore();
     }
 }
@@ -978,7 +1011,14 @@ impl OutsideTextLayout {
     }
 }
 
-pub(super) fn draw_text_hover(cr: &Context, [x, y, w, h]: [f64; 4]) {
+pub(super) fn draw_text_hover(cr: &Context, bounds: [f64; 4]) {
+    draw_text_grips(cr, bounds);
+}
+
+/// The selection box with a handle at every mid-edge, so hovering or holding a
+/// title advertises the drag the way the rest of the canvas advertises its
+/// controls. The handles are just the box's own pill, repeated.
+fn draw_text_grips(cr: &Context, [x, y, w, h]: [f64; 4]) {
     let _ = cr.save();
     rounded_rectangle(cr, x - 4.0, y - 4.0, w + 8.0, h + 8.0, 9.0);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
@@ -987,9 +1027,17 @@ pub(super) fn draw_text_hover(cr: &Context, [x, y, w, h]: [f64; 4]) {
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.48);
     cr.set_line_width(1.5);
     let _ = cr.stroke();
-    rounded_rectangle(cr, x + w * 0.5 - 12.0, y + h + 7.0, 24.0, 4.0, 2.0);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.75);
-    let _ = cr.fill();
+    let (centre_x, centre_y) = (x + w * 0.5, y + h * 0.5);
+    for (grip_x, grip_y, grip_w, grip_h) in [
+        (centre_x - 12.0, y - 11.0, 24.0, 4.0),
+        (centre_x - 12.0, y + h + 7.0, 24.0, 4.0),
+        (x - 11.0, centre_y - 12.0, 4.0, 24.0),
+        (x + w + 7.0, centre_y - 12.0, 4.0, 24.0),
+    ] {
+        rounded_rectangle(cr, grip_x, grip_y, grip_w, grip_h, 2.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.75);
+        let _ = cr.fill();
+    }
     let _ = cr.restore();
 }
 

@@ -507,6 +507,11 @@ pub(super) fn install(
                 text.format.outside_drag_offset = (0.0, 0.0);
                 text.format.outside_mix = 0.0;
                 text.format.outside_anchor = anchor as u8;
+                // Top and bottom anchors only centre along the edge; their
+                // Start/Horizontal/End row stays hidden.
+                if anchor % 2 == 1 {
+                    text.format.outside_alignment = 1;
+                }
             }
             // Inspector edits preview the settled text pose within its clip.
             if !runtime.playing {
