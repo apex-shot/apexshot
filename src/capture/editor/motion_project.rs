@@ -21,13 +21,12 @@ use std::time::UNIX_EPOCH;
 
 use crate::capture::editor::types::{BackgroundAlignment, FrameStyle};
 use crate::recording::editor::model::{
-    sanitize_motion_text_free_center, GradientStop, MotionAppearance, MotionBackgroundFillType,
-    MotionBlurSettings, MotionEdgeAnimation, MotionEffectTransformTiming, MotionFrame,
-    MotionFramePreset, MotionSceneShadow, MotionSceneShadowPreset, MotionSegment, MotionState,
-    MotionTextAlignment, MotionTextAnimation, MotionTextCoordinateSpace, MotionTextFormat,
-    MotionTextScope, MotionTextSegment, MotionTimingKind, MotionTransform, MotionWatermark,
-    MotionZoomMode, VideoGradient, WatermarkMode, WatermarkStyle,
-    DEFAULT_MOTION_TEXT_TRANSITION_SECONDS,
+    GradientStop, MotionAppearance, MotionBackgroundFillType, MotionBlurSettings,
+    MotionEdgeAnimation, MotionEffectTransformTiming, MotionFrame, MotionFramePreset,
+    MotionSceneShadow, MotionSceneShadowPreset, MotionSegment, MotionState, MotionTextAlignment,
+    MotionTextAnimation, MotionTextCoordinateSpace, MotionTextFormat, MotionTextScope,
+    MotionTextSegment, MotionTimingKind, MotionTransform, MotionWatermark, MotionZoomMode,
+    VideoGradient, WatermarkMode, WatermarkStyle,
 };
 
 pub const MOTION_PROJECT_VERSION: u32 = 1;
@@ -244,8 +243,6 @@ pub struct MotionTextFormatFile {
     pub outside_gap: f64,
     #[serde(default = "default_text_outside_alignment")]
     pub outside_alignment: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outside_free_center: Option<[f64; 2]>,
     #[serde(default = "default_one")]
     pub line_spacing: f64,
     #[serde(default)]
@@ -276,7 +273,6 @@ impl Default for MotionTextFormatFile {
             outside_anchor: 0,
             outside_gap: 150.0,
             outside_alignment: 1,
-            outside_free_center: None,
             line_spacing: 1.0,
             letter_spacing: 0.0,
             rotation: 0.0,
@@ -314,7 +310,8 @@ fn default_text_color() -> [f64; 4] {
 }
 
 fn default_text_transition_seconds() -> f64 {
-    DEFAULT_MOTION_TEXT_TRANSITION_SECONDS
+    // Older projects omitted the original entrance duration.
+    0.28
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -793,8 +790,6 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
             outside_anchor: value.outside_anchor.min(3),
             outside_gap: value.outside_gap.clamp(0.0, 300.0),
             outside_alignment: value.outside_alignment.min(2),
-            outside_free_center: sanitize_motion_text_free_center(value.outside_free_center)
-                .map(|(x, y)| [x, y]),
             line_spacing: value.line_spacing,
             letter_spacing: value.letter_spacing,
             rotation: value.rotation,
@@ -823,15 +818,10 @@ impl From<&MotionTextFormatFile> for MotionTextFormat {
             outside_from_anchor: None,
             outside_from_alignment: None,
             outside_drag_offset: (0.0, 0.0),
+            outside_card_start: None,
             outside_mix: 1.0,
             outside_gap: value.outside_gap.clamp(0.0, 300.0),
             outside_alignment: value.outside_alignment.min(2),
-            outside_free_center: sanitize_motion_text_free_center(
-                value
-                    .outside_free_center
-                    .map(|center| (center[0], center[1])),
-            ),
-            outside_from_free_center: None,
             line_spacing: value.line_spacing,
             letter_spacing: value.letter_spacing,
             rotation: value.rotation,
@@ -1412,6 +1402,7 @@ pub fn list_projects() -> Vec<MotionProjectFile> {
 
 #[cfg(test)]
 mod tests {
+    use crate::recording::editor::model::DEFAULT_MOTION_TEXT_TRANSITION_SECONDS;
     #[test]
     fn source_upscale_round_trips_and_legacy_projects_default_to_off() {
         use crate::capture::editor::upscale::SourceUpscale;
@@ -1922,10 +1913,7 @@ mod tests {
         assert!((segment.format.wrap_width - 0.0).abs() < f64::EPSILON);
         assert!(segment.format.bold && segment.format.shadow);
         assert_eq!(segment.format.color, [1.0, 1.0, 1.0, 1.0]);
-        assert!(
-            (segment.transition_duration - DEFAULT_MOTION_TEXT_TRANSITION_SECONDS).abs()
-                < f64::EPSILON
-        );
+        assert!((segment.transition_duration - 0.28).abs() < f64::EPSILON);
     }
 
     /// A sidecar written by the retired pattern presets still loads: the id
@@ -1995,50 +1983,6 @@ mod tests {
             loaded.text_segments[0].annotation_coordinate_space,
             MotionTextCoordinateSpace::Canvas
         );
-    }
-
-    /// A free group center is saved, clamped on load, and omitted projects
-    /// fall back to the anchored column.
-    #[test]
-    fn a_free_title_group_center_round_trips_and_clamps_on_load() {
-        let mut motion = MotionState::default();
-        let index = motion.add_text_at(0.0).expect("title clip");
-        motion.text_segments[index].format.outside_free_center = Some((0.25, 0.8));
-        let second = motion.add_text_line().expect("second line");
-        assert_eq!(
-            motion.text_segments[second].format.outside_free_center,
-            Some((0.25, 0.8))
-        );
-
-        let project = to_project(&motion, Path::new("free-center.png"));
-        let json = serde_json::to_string(&project).expect("project serializes");
-        let restored: MotionProjectFile = serde_json::from_str(&json).expect("project parses");
-        let mut loaded = MotionState::default();
-        restored.apply_to(&mut loaded);
-        assert!(loaded
-            .text_segments
-            .iter()
-            .all(|segment| segment.format.outside_free_center == Some((0.25, 0.8))));
-
-        // Out-of-range centers clamp into the stage; a legacy file without
-        // the field restores an anchored column.
-        let mut value = serde_json::to_value(&project).unwrap();
-        value["text_segments"][0]["format"]["outside_free_center"] = serde_json::json!([2.0, -1.0]);
-        let clamped: MotionProjectFile = serde_json::from_value(value.clone()).unwrap();
-        let mut state = MotionState::default();
-        clamped.apply_to(&mut state);
-        assert_eq!(
-            state.text_segments[0].format.outside_free_center,
-            Some((1.0, 0.0))
-        );
-        value["text_segments"][0]["format"]
-            .as_object_mut()
-            .unwrap()
-            .remove("outside_free_center");
-        let legacy: MotionProjectFile = serde_json::from_value(value).unwrap();
-        let mut state = MotionState::default();
-        legacy.apply_to(&mut state);
-        assert_eq!(state.text_segments[0].format.outside_free_center, None);
     }
 
     /// A new title is a composition headline: Canvas staging, a left-aligned

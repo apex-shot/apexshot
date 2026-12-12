@@ -2,29 +2,25 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::recording::editor::model::{
-    sanitize_motion_text_free_center, MotionState, MotionTextSegment, TextDirection, TextScale,
-};
+use crate::recording::editor::model::{MotionState, MotionTextSegment, TextDirection, TextScale};
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
 use super::super::{MotionModeParts, MotionRuntime, MotionSession};
 use super::{Redraw, RequestLivePreview, RequestTextTransitionPreview};
 
-const TEXT_LAYOUT_EASE_SECONDS: f64 = 0.18;
+const TEXT_LAYOUT_EASE_SECONDS: f64 = 0.32;
 
 /// Commit any in-flight placement ease at its destination so a new gesture
 /// starts from the geometry the user already sees stored.
 fn settle_text_layout_animation(runtime: &mut MotionRuntime) {
     let mut settled = false;
     for text in &mut runtime.motion.text_segments {
-        if text.format.outside_from_anchor.is_none()
-            && text.format.outside_from_free_center.is_none()
-        {
+        if text.format.outside_from_anchor.is_none() {
             continue;
         }
         text.format.outside_from_anchor = None;
         text.format.outside_from_alignment = None;
-        text.format.outside_from_free_center = None;
+        text.format.outside_card_start = None;
         text.format.outside_drag_offset = (0.0, 0.0);
         text.format.outside_mix = 1.0;
         settled = true;
@@ -88,7 +84,7 @@ pub(super) fn install(
     });
     let click = gtk4::GestureClick::new();
     click.set_button(1);
-    click.connect_pressed({
+    click.connect_released({
         let session = session.runtime.clone();
         let preview = parts.shell.preview.downgrade();
         let fields = parts.text.text_views.clone();
@@ -298,13 +294,11 @@ pub(super) fn install(
                 });
                 let elapsed = ((now - start).max(0) as f64) / 1_000_000.0;
                 let progress = (elapsed / TEXT_LAYOUT_EASE_SECONDS).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - progress).powi(3);
+                let eased = progress * progress * (3.0 - 2.0 * progress);
                 let mut runtime = session.borrow_mut();
                 let mut animated = false;
                 for text in &mut runtime.motion.text_segments {
-                    if text.format.outside_from_anchor.is_none()
-                        && text.format.outside_from_free_center.is_none()
-                    {
+                    if text.format.outside_from_anchor.is_none() {
                         continue;
                     }
                     animated = true;
@@ -312,7 +306,7 @@ pub(super) fn install(
                     if progress >= 1.0 {
                         text.format.outside_from_anchor = None;
                         text.format.outside_from_alignment = None;
-                        text.format.outside_from_free_center = None;
+                        text.format.outside_card_start = None;
                         text.format.outside_drag_offset = (0.0, 0.0);
                         text.format.outside_mix = 1.0;
                     }
@@ -334,25 +328,15 @@ pub(super) fn install(
             });
         }
     };
-    // Ease the floating title toward the pointer on the display clock.
-    // Hit testing still uses the exact pointer, even on a fast release.
+    // Keep the grabbed glyph under the pointer. Only the card eases.
     parts.shell.preview.add_tick_callback({
         let active = parts.text.text_drag.clone();
         let last = Cell::new(0i64);
         move |widget, clock| {
             let now = clock.frame_time();
-            let elapsed = now - last.replace(now);
+            let elapsed = (now - last.replace(now)).clamp(0, 50000) as f64 / 1_000_000.0;
             if let Some(mut drag) = active.get() {
-                let dx = drag.point.0 - drag.displayed.0;
-                let dy = drag.point.1 - drag.displayed.1;
-                if dx != 0.0 || dy != 0.0 {
-                    let mix = if dx.hypot(dy) < 0.3 {
-                        1.0
-                    } else {
-                        1.0 - (-(elapsed as f64) / 30000.0).exp()
-                    };
-                    drag.displayed.0 += dx * mix;
-                    drag.displayed.1 += dy * mix;
+                if drag.advance(elapsed) {
                     active.set(Some(drag));
                     widget.queue_draw();
                 }
@@ -360,62 +344,81 @@ pub(super) fn install(
             gtk4::glib::ControlFlow::Continue
         }
     });
+    let pending = Rc::new(Cell::new(None));
     let drag = gtk4::GestureDrag::new();
     drag.set_button(1);
     drag.connect_drag_begin({
-        let runtime = session.runtime.clone();
+        let session = session.runtime.clone();
         let preview = parts.shell.preview.downgrade();
-        let active = parts.text.text_drag.clone();
+        let pending = pending.clone();
         move |gesture, x, y| {
-            active.set(None);
+            pending.set(None);
             let Some(preview) = preview.upgrade() else {
                 return;
             };
-            {
-                // A new grab starts from the committed pose, never from a
-                // mid-flight ease.
-                let mut runtime = runtime.borrow_mut();
-                settle_text_layout_animation(&mut runtime);
-            }
-            let Some(placement) = preview_placement_context(&runtime, &preview) else {
+            let Some(placement) = preview_placement_context(&session, &preview) else {
                 return;
             };
             let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
                 return;
             };
-            let runtime = runtime.borrow();
+            let runtime = session.borrow();
             let time = super::super::preview::preview_time(&runtime);
-            if super::super::super::motion_render::hovered_text(
+            let hit = super::super::super::motion_render::TextDrag::begin(
                 &cr,
                 placement.layout,
                 &runtime.motion,
                 time,
                 (x, y),
-            )
-            .is_none()
-            {
+            );
+            drop(runtime);
+            if let Some(drag) = hit {
+                pending.set(Some((drag, time)));
+            } else {
                 gesture.set_state(gtk4::EventSequenceState::Denied);
-                return;
             }
-            active.set(Some(super::super::super::motion_render::TextDrag {
-                origin: (x, y),
-                point: (x, y),
-                displayed: (x, y),
-            }));
-            preview.set_cursor_from_name(Some("grabbing"));
         }
     });
     drag.connect_drag_update({
+        let session = session.runtime.clone();
+        let preview = parts.shell.preview.downgrade();
         let active = parts.text.text_drag.clone();
+        let pending = pending.clone();
         move |gesture, dx, dy| {
-            let Some(mut current) = active.get() else {
+            let Some((initial, time)) = pending.get() else {
                 return;
             };
-            current.point = (current.origin.0 + dx, current.origin.1 + dy);
-            active.set(Some(current));
-            if let Some(widget) = gesture.widget() {
-                widget.queue_draw();
+            if active.get().is_none() && dx.hypot(dy) < 4.0 {
+                return;
             }
+            let Some(preview) = preview.upgrade() else {
+                return;
+            };
+            let Some(placement) = preview_placement_context(&session, &preview) else {
+                return;
+            };
+            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+                return;
+            };
+            if active.get().is_none() {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                preview.set_cursor_from_name(Some("grabbing"));
+                // Freeze the grabbed frame for the whole gesture, even if a
+                // transition preview was still running when the press landed.
+                let mut runtime = session.borrow_mut();
+                runtime.cancel_auto_preview();
+                runtime.playing = false;
+                runtime.last_tick = None;
+                runtime.preview_end = None;
+                runtime.hover_time = None;
+                runtime.hover_track = None;
+                runtime.motion.playhead = time;
+            }
+            let runtime = session.borrow();
+            let mut current = active.get().unwrap_or(initial);
+            current.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
+            active.set(Some(current));
+            preview.queue_draw();
         }
     });
     drag.connect_drag_end({
@@ -425,39 +428,28 @@ pub(super) fn install(
         let redraw = redraw.clone();
         let animate_layout = animate_layout.clone();
         move |_, dx, dy| {
-            let Some(mut current) = active.take() else {
+            pending.set(None);
+            let Some(preview) = preview.upgrade() else {
                 return;
             };
-            let Some(preview) = preview.upgrade() else {
+            let Some(mut current) = active.take() else {
                 return;
             };
             preview.set_cursor_from_name(None);
             preview.queue_draw();
-            if dx.hypot(dy) < 4.0 {
-                return;
-            }
             let Some(placement) = preview_placement_context(&runtime, &preview) else {
                 return;
             };
-            current.point = (current.origin.0 + dx, current.origin.1 + dy);
-            let target = current.destination(placement.layout);
-            let offset = current.offset(placement.layout);
             let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
                 return;
             };
-            let (time, free_center) = {
-                let runtime = runtime.borrow();
-                let time = super::super::preview::preview_time(&runtime);
-                (
-                    time,
-                    current.free_center(&cr, placement.layout, &runtime.motion, time),
-                )
-            };
-            if target.is_none() && free_center.is_none() {
-                return;
-            }
             let mut runtime = runtime.borrow_mut();
+            let time = super::super::preview::preview_time(&runtime);
+            current.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
+            let offset = current.offset(placement.layout);
+            settle_text_layout_animation(&mut runtime);
             runtime.begin_motion_command();
+            runtime.preview_frame = None;
             runtime.motion.playhead = time;
             for line in &mut runtime.motion.text_segments {
                 if line.is_disabled
@@ -467,28 +459,13 @@ pub(super) fn install(
                 {
                     continue;
                 }
-                let from_free = sanitize_motion_text_free_center(line.format.outside_free_center);
-                if from_free.is_some() {
-                    line.format.outside_from_free_center = from_free;
-                    // Keep the source anchor so the free block is measured at
-                    // its previous width while a snap eases in.
-                    line.format.outside_from_anchor = Some(line.format.outside_anchor);
-                } else {
-                    line.format.outside_from_free_center = None;
-                    line.format.outside_from_anchor = Some(line.format.outside_anchor);
-                }
-                line.format.outside_from_alignment =
-                    from_free.is_none().then_some(line.format.outside_alignment);
-                line.format.outside_drag_offset = offset;
-                line.format.outside_mix = 0.0;
-                match target {
-                    Some((anchor, align)) => {
-                        line.format.outside_anchor = anchor;
-                        line.format.outside_alignment = align;
-                        line.format.outside_free_center = None;
-                    }
-                    None => line.format.outside_free_center = free_center,
-                }
+                let format = &mut line.format;
+                format.outside_from_anchor = Some(format.outside_anchor);
+                format.outside_from_alignment = Some(format.outside_alignment);
+                format.outside_drag_offset = offset;
+                format.outside_card_start = Some(current.card_offset);
+                format.outside_mix = 0.0;
+                (format.outside_anchor, format.outside_alignment) = current.target;
             }
             drop(runtime);
             animate_layout();
@@ -525,17 +502,11 @@ pub(super) fn install(
             runtime.hover_time = None;
             runtime.hover_track = None;
             for text in &mut runtime.motion.text_segments {
-                let from_free = sanitize_motion_text_free_center(text.format.outside_free_center);
-                text.format.outside_from_free_center = from_free;
-                // An anchored source and a free source both keep the anchor
-                // their block width was measured with.
                 text.format.outside_from_anchor = Some(from);
                 text.format.outside_from_alignment = None;
                 text.format.outside_drag_offset = (0.0, 0.0);
                 text.format.outside_mix = 0.0;
                 text.format.outside_anchor = anchor as u8;
-                // Choosing an edge leaves free placement behind.
-                text.format.outside_free_center = None;
             }
             // Inspector edits preview the settled text pose within its clip.
             if !runtime.playing {

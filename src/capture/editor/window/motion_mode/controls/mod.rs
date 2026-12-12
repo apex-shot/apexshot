@@ -155,7 +155,7 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
             let mut runtime = session.borrow_mut();
             let preview = runtime.motion.selected_text_segment().map(|segment| {
                 let start = text_start.clamp(segment.start, segment.end);
-                let entrance = entrance_seconds.max(0.35);
+                let entrance = entrance_seconds.max((segment.duration() * 0.35).min(0.5));
                 let pose_time = if entrance <= f64::EPSILON {
                     (start + segment.duration().min(0.001)).min(segment.end)
                 } else {
@@ -442,7 +442,8 @@ mod tests {
     fn text_preview_replays_from_the_clip_start_and_stops_at_its_end() {
         let mut motion = MotionState::default();
         let index = motion.add_text_at(0.0).expect("text clip");
-        assert!((motion.text_segments[index].end - 1.0).abs() < 1e-9);
+        assert_eq!(motion.text_segments[index].end, 2.0);
+        motion.set_text_range(index, 0.0, 1.0);
 
         let (start, end) = motion_text_preview_range(&motion, 0.0, 3.0);
         assert!((start - 0.0).abs() < f64::EPSILON);

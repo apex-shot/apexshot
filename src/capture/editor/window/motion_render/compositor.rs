@@ -98,7 +98,7 @@ pub fn draw_motion_frame(
         live_preview,
         card_scale,
         1.0,
-        false,
+        None,
     );
 }
 
@@ -133,7 +133,7 @@ pub(super) fn draw_motion_backdrop(
 /// Paint the animated layers over an already-prepared Motion backdrop.
 /// Keeping this separate lets the interactive editor avoid regenerating an
 /// unchanged wallpaper, blur, checkerboard, or noise field on every frame.
-/// `suppress_outside_text` leaves the outside title column to the drag overlay
+/// `drag_offset` positions the card and leaves the title to the drag overlay
 /// while the card still reflows around it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_motion_foreground(
@@ -148,7 +148,7 @@ pub(super) fn draw_motion_foreground(
     live_preview: bool,
     card_scale: f64,
     density: f64,
-    suppress_outside_text: bool,
+    drag_offset: Option<(f64, f64)>,
 ) {
     let stage = if checkerboard {
         let (source_w, source_h) = motion_source_size(surface, card_scale);
@@ -176,7 +176,7 @@ pub(super) fn draw_motion_foreground(
         card_scale,
         None,
         density,
-        suppress_outside_text,
+        drag_offset,
     );
 }
 
@@ -206,7 +206,7 @@ pub(super) fn draw_motion_output_foreground(
         card_scale,
         None,
         1.0,
-        false,
+        None,
     );
 }
 
@@ -264,7 +264,7 @@ pub(super) fn paint_motion_foreground(
     card_scale: f64,
     fixed_pose: Option<MotionTransform>,
     density: f64,
-    suppress_outside_text: bool,
+    drag_offset: Option<(f64, f64)>,
 ) {
     let (source_w, source_h) = motion_source_size(surface, card_scale);
     let composition = motion_canvas(source_w, source_h, &motion.appearance, &motion.frame);
@@ -322,8 +322,19 @@ pub(super) fn paint_motion_foreground(
         motion.appearance.border_radius * surface_long / 400.0,
     );
     let card_surface = rounded.as_ref().unwrap_or(surface);
-    let text_group = outside_text_layout_at(context, stage, motion, time, composition);
-    let card_stage = text_group.as_ref().map_or(stage, |group| group.card_stage);
+    let text_group = if drag_offset.is_none() {
+        outside_text_layout_at(context, stage, motion, time, composition)
+    } else {
+        None
+    };
+    let card_stage = match drag_offset {
+        Some((dx, dy)) => MotionStage {
+            center_x: stage.center_x + dx * stage.bounds_w,
+            center_y: stage.center_y + dy * stage.bounds_h,
+            ..stage
+        },
+        None => text_group.as_ref().map_or(stage, |group| group.card_stage),
+    };
     let card_layout = CardLayout::new(composition, card_stage, current_transform, current_anchor);
     // True motion blur is the average of every instant of the exposure.
     // Cairo has no CIMotionBlur/CIZoomBlur, so ApexShot reaches the same
@@ -394,9 +405,7 @@ pub(super) fn paint_motion_foreground(
         None => paint_card(),
     }
     if let Some(group) = &text_group {
-        if !suppress_outside_text {
-            paint_outside_motion_text(context, card_layout, stage, motion, time, group);
-        }
+        paint_outside_motion_text(context, card_layout, stage, motion, time, group);
     }
     // Canvas marks are stage layers: they stay put while the card zooms or
     // fades, and survive an invisible card. Legacy files keep the card-space

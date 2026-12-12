@@ -1109,7 +1109,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             let _ = context.save();
             context.scale(1.0 / scale, 1.0 / scale);
             context.translate(pad.into(), pad.into());
-            if drag.get().is_some() {
+            if let Some(current) = drag.get() {
                 super::preview::draw_motion_preview_dragging(
                     context,
                     width,
@@ -1119,6 +1119,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                     prefers_dark,
                     &studio_mark,
                     &drag_preview_cache,
+                    current.card_offset,
                 );
             } else {
                 super::draw_motion_preview(

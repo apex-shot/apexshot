@@ -258,10 +258,7 @@ pub(super) fn make_redraw(
             text_width_slider.set_value(segment.format.wrap_width);
             text_gap_slider.set_value(segment.format.outside_gap);
             for (index, button) in text_anchor_buttons.iter().enumerate() {
-                button.set_active(
-                    segment.format.outside_free_center.is_none()
-                        && index == usize::from(segment.format.outside_anchor),
-                );
+                button.set_active(index == usize::from(segment.format.outside_anchor));
             }
             for (index, button) in text_direction_buttons.iter().enumerate() {
                 button.set_active(index == usize::from(segment.format.outside_alignment));

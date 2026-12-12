@@ -553,6 +553,9 @@ impl MotionTextPlacement {
             path_through_points(context, &points);
             context.clip();
         }
+        // Cairo keeps the current path across save/restore. Pango otherwise
+        // starts at the last point left by an overlay (such as the Studio mark).
+        context.new_path();
         context.transform(self.to_stage);
         self.reveal.clip(context);
         context.set_line_join(gtk4::cairo::LineJoin::Round);
@@ -633,10 +636,6 @@ fn outside_text_layout_at(
                 font_size * s.size,
                 text_width,
             );
-            // Where the glyphs actually sit inside the paragraph box at the
-            // same wrapping width. A short, centred title keeps the whole
-            // 85 % column empty on both sides, so free placement has to clamp
-            // the ink, not the box.
             let (ink, _) = layout.pixel_extents();
             ink_left = ink_left.min(f64::from(ink.x()));
             ink_right = ink_right.max(f64::from(ink.x() + ink.width()));
@@ -655,6 +654,9 @@ fn outside_text_layout_at(
     let (image_left, image_top) = base.project(0.0, 0.0);
     let (image_right, image_bottom) = base.project(base.img_w(), base.img_h());
     let align = f64::from(first.format.outside_alignment.min(2)) / 2.0;
+    // Align the visible group, including short titles in a wide paragraph.
+    let row_x = left + margin - ink_left
+        + (stage.bounds_w - 2.0 * margin - (ink_right - ink_left)).max(0.0) * align;
     let target = |anchor| match anchor {
         0 => (
             left + margin,
@@ -663,7 +665,7 @@ fn outside_text_layout_at(
             0.0,
         ),
         1 => (
-            left + margin + (stage.bounds_w - 2.0 * margin - text_width) * align,
+            row_x,
             top + margin,
             0.0,
             top + margin + total + gap - image_top,
@@ -675,50 +677,21 @@ fn outside_text_layout_at(
             0.0,
         ),
         _ => (
-            left + margin + (stage.bounds_w - 2.0 * margin - text_width) * align,
+            row_x,
             top + stage.bounds_h - margin - total,
             0.0,
             top + stage.bounds_h - margin - total - gap - image_bottom,
         ),
     };
-    let (x, y, dx, dy) = if let Some((center_x, center_y)) =
-        sanitize_motion_text_free_center(first.format.outside_free_center)
-    {
-        // Free placement centers the measured block on the stored stage
-        // point and keeps the image centered: no reflow shift. The clamped
-        // range follows the visible ink, so the block may hang its empty
-        // paragraph box off the stage while the glyphs stay inside the
-        // margins.
-        let total: f64 = heights.iter().sum();
-        let ink_left = ink_left * scale;
-        let ink_right = ink_right * scale;
-        let min_x = left + margin - ink_left;
-        let max_x = left + stage.bounds_w - margin - ink_right;
-        let mut x = left + center_x * stage.bounds_w - text_width * 0.5;
-        x = if max_x >= min_x {
-            x.clamp(min_x, max_x)
-        } else {
-            left + (stage.bounds_w - text_width) * 0.5
-        };
-        let min_y = top + margin;
-        let max_y = top + stage.bounds_h - margin - total;
-        let mut y = top + center_y * stage.bounds_h - total * 0.5;
-        y = if max_y >= min_y {
-            y.clamp(min_y, max_y)
-        } else {
-            top + (stage.bounds_h - total) * 0.5
-        };
-        (x, y, 0.0, 0.0)
-    } else {
-        target(anchor)
-    };
+    let (x, y, dx, dy) = target(anchor);
     let start = texts.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
     let end = texts.iter().map(|s| s.end).fold(0.0, f64::max);
     let ease = |v: f64| {
         let v = v.clamp(0.0, 1.0);
         v * v * (3.0 - 2.0 * v)
     };
-    let amount = ease((time - start) / 0.35).min(ease((end - time) / 0.35));
+    let travel = ((end - start) * 0.35).clamp(0.001, 0.5);
+    let amount = ease((time - start) / travel).min(ease((end - time) / travel));
     let mut result = OutsideTextLayout {
         card_stage: MotionStage {
             center_x: stage.center_x + dx * amount,
@@ -728,42 +701,32 @@ fn outside_text_layout_at(
         text_width,
         heights,
         font_size: font_size * scale,
-        x,
-        y,
+        // Travel with the image edge so the title never fades in over it.
+        x: x + dx * (amount - 1.0),
+        y: y + dy * (amount - 1.0),
         alpha: amount,
     };
-    let from_anchor = first.format.outside_from_anchor;
-    let from_free = sanitize_motion_text_free_center(first.format.outside_from_free_center);
-    if from_anchor.is_some() || from_free.is_some() {
+    if let Some(from) = first.format.outside_from_anchor {
         let mut previous = motion.clone();
         for text in &mut previous.text_segments {
-            text.format.outside_from_anchor = None;
-            text.format.outside_from_alignment = None;
-            text.format.outside_from_free_center = None;
-            if let Some(center) = from_free {
-                text.format.outside_free_center = Some(center);
-                // The free source keeps the anchor it was measured with, so
-                // snapping to another edge does not reflow the block mid-ease.
-                if let Some(from) = from_anchor {
-                    text.format.outside_anchor = from;
-                }
-            } else {
-                // An anchored source must not keep a stale free center from
-                // an earlier placement, or the previous pose would be free.
-                text.format.outside_free_center = None;
-                if let Some(from) = from_anchor {
-                    text.format.outside_anchor = from;
-                }
-                if let Some(alignment) = first.format.outside_from_alignment {
-                    text.format.outside_alignment = alignment;
-                }
+            text.format.outside_anchor = from;
+            if let Some(alignment) = first.format.outside_from_alignment {
+                text.format.outside_alignment = alignment;
             }
+            text.format.outside_from_anchor = None;
         }
         if let Some(old) = outside_text_layout_at(context, stage, &previous, time, composition) {
             let mix = first.format.outside_mix.clamp(0.0, 1.0);
             let lerp = |a: f64, b: f64| a + (b - a) * mix;
-            result.card_stage.center_x = lerp(old.card_stage.center_x, result.card_stage.center_x);
-            result.card_stage.center_y = lerp(old.card_stage.center_y, result.card_stage.center_y);
+            let (start_x, start_y) = match first.format.outside_card_start {
+                Some((x, y)) => (
+                    stage.center_x + x * stage.bounds_w,
+                    stage.center_y + y * stage.bounds_h,
+                ),
+                None => (old.card_stage.center_x, old.card_stage.center_y),
+            };
+            result.card_stage.center_x = lerp(start_x, result.card_stage.center_x);
+            result.card_stage.center_y = lerp(start_y, result.card_stage.center_y);
             let (dx, dy) = first.format.outside_drag_offset;
             result.x = lerp(old.x + dx * stage.bounds_w, result.x);
             result.y = lerp(old.y + dy * stage.bounds_h, result.y);
@@ -866,131 +829,152 @@ pub(super) fn hovered_text(
 pub(super) struct TextDrag {
     pub origin: (f64, f64),
     pub point: (f64, f64),
-    pub displayed: (f64, f64),
+    pub card_offset: (f64, f64),
+    goal: (f64, f64),
+    pub target: (u8, u8),
+    outline: [f64; 4],
+}
+
+fn card_offset(stage: MotionStage, group: &OutsideTextLayout) -> (f64, f64) {
+    (
+        (group.card_stage.center_x - stage.center_x) / stage.bounds_w.max(1.0),
+        (group.card_stage.center_y - stage.center_y) / stage.bounds_h.max(1.0),
+    )
+}
+
+fn drop_zone(stage: MotionStage, point: (f64, f64), previous: u8) -> (u8, u8) {
+    let x = (point.0 - stage.center_x) / stage.bounds_w.max(1.0);
+    let y = (point.1 - stage.center_y) / stage.bounds_h.max(1.0);
+    // A little hysteresis keeps a diagonal drag from alternating between edges.
+    let distances = [-x, -y, x, y];
+    let mut edge = previous.min(3) as usize;
+    for (candidate, distance) in distances.iter().enumerate() {
+        if *distance > distances[edge] + 0.025 {
+            edge = candidate;
+        }
+    }
+    let along = if edge % 2 == 0 { y } else { x };
+    (
+        edge as u8,
+        ((along + 0.5) * 3.0).floor().clamp(0.0, 2.0) as u8,
+    )
 }
 
 impl TextDrag {
     pub fn offset(self, card: CardLayout) -> (f64, f64) {
         (
-            (self.displayed.0 - self.origin.0) / card.stage.bounds_w.max(1.0),
-            (self.displayed.1 - self.origin.1) / card.stage.bounds_h.max(1.0),
+            (self.point.0 - self.origin.0) / card.stage.bounds_w.max(1.0),
+            (self.point.1 - self.origin.1) / card.stage.bounds_h.max(1.0),
         )
     }
 
-    /// The anchored destination the pointer is close enough to snap to.
-    /// Only a narrow band along each stage edge counts; every interior drop
-    /// stays free so the group lands exactly where it was released.
-    pub fn destination(self, card: CardLayout) -> Option<(u8, u8)> {
-        let stage = card.stage;
-        let (w, h) = (stage.bounds_w, stage.bounds_h);
-        if w <= 0.0 || h <= 0.0 {
-            return None;
-        }
-        let left = stage.center_x - w * 0.5;
-        let top = stage.center_y - h * 0.5;
-        let (x, y) = self.point;
-        if x < left || x > left + w || y < top || y > top + h {
-            return None;
-        }
-        let zone = w.min(h) * TEXT_DRAG_SNAP_FRACTION;
-        let edges = [
-            (0u8, x - left),
-            (1u8, y - top),
-            (2u8, left + w - x),
-            (3u8, top + h - y),
-        ];
-        let (edge, distance) = edges
-            .into_iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or((0, f64::INFINITY));
-        if distance > zone {
-            return None;
-        }
-        let t = if edge % 2 == 0 {
-            (y - top) / h
-        } else {
-            (x - left) / w
-        };
-        let slot = (t * 3.0).floor().clamp(0.0, 2.0) as u8;
-        Some((edge, slot))
-    }
-
-    /// The normalized center that puts the dragged group exactly where it is
-    /// displayed, so an interior drop keeps the grab offset.
-    pub fn free_center(
-        self,
-        context: &Context,
+    pub fn begin(
+        cr: &Context,
         card: CardLayout,
         motion: &MotionState,
         time: f64,
-    ) -> Option<(f64, f64)> {
-        let group = outside_text_layout_at(context, card.stage, motion, time, card.composition)?;
-        let stage = card.stage;
-        let (w, h) = (stage.bounds_w, stage.bounds_h);
-        if w <= 0.0 || h <= 0.0 {
-            return None;
+        origin: (f64, f64),
+    ) -> Option<Self> {
+        let (index, _) = hovered_text(cr, card, motion, time, origin)?;
+        let group = outside_text_layout_at(cr, card.stage, motion, time, card.composition)?;
+        let format = &motion.text_segments[index].format;
+        let offset = card_offset(card.stage, &group);
+        Some(Self {
+            origin,
+            point: origin,
+            card_offset: offset,
+            goal: offset,
+            target: (format.outside_anchor, format.outside_alignment),
+            outline: group.drop_outline(card.stage, format.outside_anchor),
+        })
+    }
+
+    pub fn update(
+        &mut self,
+        cr: &Context,
+        card: CardLayout,
+        motion: &MotionState,
+        time: f64,
+        dx: f64,
+        dy: f64,
+    ) {
+        self.point = (self.origin.0 + dx, self.origin.1 + dy);
+        let target = drop_zone(card.stage, self.point, self.target.0);
+        if target == self.target {
+            return;
         }
-        let left = stage.center_x - w * 0.5;
-        let top = stage.center_y - h * 0.5;
-        let total: f64 = group.heights.iter().sum();
-        // Commit the release point: `displayed` trails the pointer for the
-        // drag overlay only, and using it here dropped a fast release short
-        // of where the pointer actually was.
-        let dx = (self.point.0 - self.origin.0) / w;
-        let dy = (self.point.1 - self.origin.1) / h;
-        let center_x = (group.x + group.text_width * 0.5 - left) / w + dx;
-        let center_y = (group.y + total * 0.5 - top) / h + dy;
-        sanitize_motion_text_free_center(Some((center_x, center_y)))
+        let mut candidate = motion.clone();
+        for line in &mut candidate.text_segments {
+            line.format.outside_anchor = target.0;
+            line.format.outside_alignment = target.1;
+            line.format.outside_from_anchor = None;
+        }
+        if let Some(group) =
+            outside_text_layout_at(cr, card.stage, &candidate, time, card.composition)
+        {
+            self.target = target;
+            self.goal = card_offset(card.stage, &group);
+            self.outline = group.drop_outline(card.stage, target.0);
+        }
+    }
+
+    pub fn advance(&mut self, elapsed: f64) -> bool {
+        if self.card_offset == self.goal {
+            return false;
+        }
+        let dx = self.goal.0 - self.card_offset.0;
+        let dy = self.goal.1 - self.card_offset.1;
+        let mix = 1.0 - (-elapsed / 0.085).exp();
+        if dx.hypot(dy) < 0.0005 {
+            self.card_offset = self.goal;
+        } else {
+            self.card_offset.0 += dx * mix;
+            self.card_offset.1 += dy * mix;
+        }
+        true
     }
 
     pub fn draw(self, cr: &Context, card: CardLayout, motion: &MotionState, time: f64) {
-        let Some(group) = outside_text_layout_at(cr, card.stage, motion, time, card.composition)
+        let Some(mut group) =
+            outside_text_layout_at(cr, card.stage, motion, time, card.composition)
         else {
             return;
         };
         let _ = cr.save();
-        cr.translate(
-            self.displayed.0 - self.origin.0,
-            self.displayed.1 - self.origin.1,
-        );
-        paint_outside_motion_text(cr, card, card.stage, motion, time, &group);
-        let _ = cr.restore();
-        let Some((edge, slot)) = self.destination(card) else {
-            return;
-        };
-        let (x, y) = text_drag_target(card.stage, edge, slot);
-        let (dx, dy) = if edge % 2 == 0 {
-            (0.0, 16.0)
-        } else {
-            (16.0, 0.0)
-        };
-        let _ = cr.save();
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        cr.move_to(x - dx, y - dy);
-        cr.line_to(x + dx, y + dy);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.36);
-        cr.set_line_width(6.0);
+        cr.new_path();
+        let [x, y, w, h] = self.outline;
+        rounded_rectangle(cr, x, y, w, h, 8.0);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.32);
+        cr.set_line_width(2.0);
         let _ = cr.stroke_preserve();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
-        cr.set_line_width(5.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+        cr.set_line_width(1.0);
         let _ = cr.stroke();
+        group.x += self.point.0 - self.origin.0;
+        group.y += self.point.1 - self.origin.1;
+        paint_outside_motion_text(cr, card, card.stage, motion, time, &group);
         let _ = cr.restore();
     }
 }
 
-const TEXT_DRAG_SNAP_FRACTION: f64 = 0.09;
-
-fn text_drag_target(stage: MotionStage, edge: u8, slot: u8) -> (f64, f64) {
-    let w = stage.bounds_w;
-    let h = stage.bounds_h;
-    let left = stage.center_x - w * 0.5;
-    let top = stage.center_y - h * 0.5;
-    let t = (f64::from(slot.min(2)) + 0.5) / 3.0;
-    match edge {
-        0 => (left + 12.0, top + t * h),
-        1 => (left + t * w, top + 12.0),
-        2 => (left + w - 12.0, top + t * h),
-        _ => (left + t * w, top + h - 12.0),
+impl OutsideTextLayout {
+    fn drop_outline(&self, stage: MotionStage, edge: u8) -> [f64; 4] {
+        let margin = stage.bounds_w.min(stage.bounds_h) * 0.06;
+        if edge % 2 == 0 {
+            [
+                self.x,
+                stage.center_y - stage.bounds_h * 0.5 + margin,
+                self.text_width,
+                stage.bounds_h - 2.0 * margin,
+            ]
+        } else {
+            [
+                stage.center_x - stage.bounds_w * 0.5 + margin,
+                self.y,
+                stage.bounds_w - 2.0 * margin,
+                self.heights.iter().sum(),
+            ]
+        }
     }
 }
 

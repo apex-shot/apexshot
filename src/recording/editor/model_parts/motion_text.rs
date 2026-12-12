@@ -210,16 +210,13 @@ pub struct MotionTextFormat {
     pub outside_from_alignment: Option<u8>,
     /// Drag displacement in fractions of the scene, independent of preview DPI.
     pub outside_drag_offset: (f64, f64),
+    /// Card displacement at release, in stage fractions, for the settling animation.
+    pub outside_card_start: Option<(f64, f64)>,
     pub outside_mix: f64,
     /// Space to the image in percent of the composition text size.
     pub outside_gap: f64,
     /// Cross-axis group alignment: start, center, end.
     pub outside_alignment: u8,
-    /// Free outside placement: normalized stage-space center of the title
-    /// group. `None` keeps the anchored column.
-    pub outside_free_center: Option<(f64, f64)>,
-    /// Transient inspector transition; never written to a project.
-    pub outside_from_free_center: Option<(f64, f64)>,
     pub line_spacing: f64,
     /// Letter spacing in em.
     pub letter_spacing: f64,
@@ -248,11 +245,10 @@ impl Default for MotionTextFormat {
             outside_from_anchor: None,
             outside_from_alignment: None,
             outside_drag_offset: (0.0, 0.0),
+            outside_card_start: None,
             outside_mix: 1.0,
             outside_gap: 150.0,
             outside_alignment: 1,
-            outside_free_center: None,
-            outside_from_free_center: None,
             line_spacing: DEFAULT_MOTION_TEXT_LINE_SPACING,
             letter_spacing: DEFAULT_MOTION_TEXT_LETTER_SPACING,
             rotation: 0.0,
@@ -441,16 +437,5 @@ impl MotionTextSegment {
             }
         }
         Some(result)
-    }
-}
-
-/// Clamp a stored free group center into the normalized stage and drop a
-/// non-finite source so a corrupt project falls back to the anchored column.
-pub fn sanitize_motion_text_free_center(center: Option<(f64, f64)>) -> Option<(f64, f64)> {
-    let (x, y) = center?;
-    if x.is_finite() && y.is_finite() {
-        Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
-    } else {
-        None
     }
 }

@@ -33,6 +33,7 @@ pub(super) fn draw_motion_preview(
 pub(super) struct TextlessPreviewFrame {
     width: i32,
     height: i32,
+    offset: (f64, f64),
     time_bits: u64,
     content_gen: u64,
     prefers_dark: bool,
@@ -51,6 +52,7 @@ pub(super) fn draw_motion_preview_dragging(
     prefers_dark: bool,
     studio_mark: &StudioMark,
     cache: &RefCell<Option<TextlessPreviewFrame>>,
+    offset: (f64, f64),
 ) {
     runtime.borrow_mut().set_preview_density(density);
     let key = {
@@ -76,14 +78,20 @@ pub(super) fn draw_motion_preview_dragging(
             frame.content_gen,
             frame.prefers_dark,
         ) == key
+            && frame.offset == offset
     });
     if !cached {
-        let Some(surface) =
-            composite_preview_frame_without_outside_text(width, height, runtime, prefers_dark)
-        else {
+        let Some(surface) = composite_preview_frame_without_outside_text(
+            width,
+            height,
+            runtime,
+            prefers_dark,
+            offset,
+        ) else {
             return;
         };
         *cache.borrow_mut() = Some(TextlessPreviewFrame {
+            offset,
             width: key.0,
             height: key.1,
             time_bits: key.2,
@@ -103,6 +111,7 @@ fn composite_preview_frame_without_outside_text(
     height: i32,
     runtime: &Rc<RefCell<MotionRuntime>>,
     prefers_dark: bool,
+    offset: (f64, f64),
 ) -> Option<ImageSurface> {
     let backdrop = {
         let mut runtime = runtime.borrow_mut();
@@ -110,7 +119,7 @@ fn composite_preview_frame_without_outside_text(
     };
     let runtime = runtime.borrow();
     let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
-        (Some(preview), _) if runtime.gradient_drag_active => (preview.clone(), runtime.card_scale),
+        (Some(preview), _) => (preview.clone(), runtime.card_scale),
         (_, Some(card)) => (card.clone(), 1.0),
         _ => return None,
     };
@@ -118,14 +127,14 @@ fn composite_preview_frame_without_outside_text(
         width,
         height,
         time: preview_time(&runtime),
-        live_preview: runtime.live_preview || runtime.playing || runtime.gradient_drag_active,
+        live_preview: true,
         card_scale,
         density: runtime.preview_density,
         backdrop: &backdrop,
         card: &card,
         motion: &runtime.motion,
         watermark: runtime.watermark_surface.as_ref(),
-        suppress_outside_text: true,
+        drag_offset: Some(offset),
     };
     composite_preview_frame(&inputs)
 }
@@ -310,7 +319,7 @@ fn draw_preview_frame(
         card: &card,
         motion: &runtime.motion,
         watermark: runtime.watermark_surface.as_ref(),
-        suppress_outside_text: false,
+        drag_offset: None,
     };
     if let Some(surface) = composite_preview_frame(&inputs) {
         blit_preview_frame(context, width, height, &surface);
@@ -389,7 +398,7 @@ struct PreviewInputs<'a> {
     card: &'a ImageSurface,
     motion: &'a MotionState,
     watermark: Option<&'a ImageSurface>,
-    suppress_outside_text: bool,
+    drag_offset: Option<(f64, f64)>,
 }
 
 fn surface_to_pixels(surface: &ImageSurface) -> Option<super::session::PreviewPixels> {
@@ -645,7 +654,7 @@ fn render_preview_job(job: &PreviewJob) -> Option<super::session::PreviewResult>
         card: &card,
         motion: &job.motion,
         watermark: watermark.as_ref(),
-        suppress_outside_text: false,
+        drag_offset: None,
     };
     let surface = composite_preview_frame(&inputs)?;
     surface.flush();
@@ -684,7 +693,7 @@ fn composite_preview_frame(inputs: &PreviewInputs<'_>) -> Option<ImageSurface> {
         inputs.live_preview,
         inputs.card_scale,
         inputs.density,
-        inputs.suppress_outside_text,
+        inputs.drag_offset,
     );
     frame.flush();
     Some(frame)
@@ -1088,7 +1097,7 @@ mod tests {
             card: &card,
             motion: &motion,
             watermark: None,
-            suppress_outside_text: false,
+            drag_offset: None,
         };
         let threaded = composite_preview_frame(&inputs).expect("worker composite");
 

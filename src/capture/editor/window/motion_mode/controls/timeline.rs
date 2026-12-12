@@ -1182,9 +1182,9 @@ mod tests {
             panic!("a resized title needs a fresh preview");
         };
         assert_eq!(start, 0.0);
-        assert_eq!(entrance_seconds, 2.4);
+        assert_eq!(entrance_seconds, 1.6);
         let (_, end) =
             super::super::motion_text_preview_range(&runtime.motion, start, entrance_seconds);
-        assert_eq!(end, 2.65);
+        assert_eq!(end, 1.85);
     }
 }

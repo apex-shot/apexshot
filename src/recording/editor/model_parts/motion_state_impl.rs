@@ -451,11 +451,12 @@ impl MotionState {
             .filter(|segment| segment.start >= start - 1e-9)
             .map(|segment| segment.start)
             .fold(self.duration, f64::min);
-        let length = DEFAULT_MOTION_TEXT_SECONDS;
-        if gap_end - gap_start + 1e-9 < length {
+        let available = gap_end - gap_start;
+        if available + 1e-9 < 1.0 {
             return None;
         }
-        let fitted = start.clamp(gap_start, gap_end - length);
+        let length = DEFAULT_MOTION_TEXT_SECONDS.min(available);
+        let fitted = start.clamp(gap_start, (gap_end - length).max(gap_start));
         Some((fitted, fitted + length))
     }
 
@@ -537,7 +538,6 @@ impl MotionState {
             format.outside_anchor = first.format.outside_anchor;
             format.outside_gap = first.format.outside_gap;
             format.outside_alignment = first.format.outside_alignment;
-            format.outside_free_center = first.format.outside_free_center;
             format.wrap_width = first.format.wrap_width;
         }
         self.text_segments.push(MotionTextSegment {

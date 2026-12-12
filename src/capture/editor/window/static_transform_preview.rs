@@ -291,7 +291,7 @@ impl CardTexture {
                 card.scale,
                 Some(pose.motion_transform()),
                 1.0,
-                false,
+                None,
             );
         } else {
             motion_render::draw_frozen_card(

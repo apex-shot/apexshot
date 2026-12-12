@@ -31,7 +31,7 @@ pub const MIN_MOTION_YAW: f64 = -24.0;
 pub const MAX_MOTION_YAW: f64 = 24.0;
 pub const MIN_MOTION_POS: f64 = -1.0;
 pub const MAX_MOTION_POS: f64 = 1.0;
-pub const DEFAULT_MOTION_TEXT_SECONDS: f64 = 1.0;
+pub const DEFAULT_MOTION_TEXT_SECONDS: f64 = 2.0;
 pub const DEFAULT_MOTION_TEXT_POS_X: f64 = 0.5;
 pub const DEFAULT_MOTION_TEXT_POS_Y: f64 = 0.78;
 pub const MIN_MOTION_TEXT_POS: f64 = 0.05;
@@ -46,8 +46,8 @@ pub const MAX_MOTION_TEXT_CANVAS_POS: f64 = 1.0;
 /// New Canvas titles open as a left-aligned paragraph a little under half the
 /// composition wide; 0 keeps the legacy natural-width, card-relative title.
 pub const DEFAULT_MOTION_TEXT_CANVAS_WIDTH: f64 = 0.45;
-pub const DEFAULT_MOTION_TEXT_TYPEWRITER_SECONDS: f64 = 0.6;
-pub const DEFAULT_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.28;
+pub const DEFAULT_MOTION_TEXT_TYPEWRITER_SECONDS: f64 = 0.8;
+pub const DEFAULT_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.55;
 pub const MIN_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.05;
 pub const MAX_MOTION_TEXT_TRANSITION_SECONDS: f64 = MAX_MOTION_DURATION_SECONDS;
 pub const DEFAULT_MOTION_TEXT_LINE_SPACING: f64 = 1.0;
