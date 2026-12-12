@@ -1,4 +1,4 @@
-use gtk4::{gdk, prelude::*, DrawingArea, GestureClick, GestureDrag, Widget};
+use gtk4::{gdk, prelude::*, DrawingArea, GestureClick, GestureDrag};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -9,8 +9,12 @@ use crate::i18n::t;
 /// Size, and Inset on one compact row, so the pad has to hold its own at that
 /// width without a card thumbnail.
 const PAD_SIDE: i32 = 54;
-/// Padding between the widget edge and the normalized canvas rectangle.
-const PAD_INSET: f64 = 5.0;
+/// Half the handle plus a hair, so the bottom-centre and corner positions keep
+/// the whole handle inside the pad.
+const PAD_INSET: f64 = 10.0;
+/// Side and corner radius of the single placement handle.
+const HANDLE_SIDE: f64 = 19.0;
+const HANDLE_RADIUS: f64 = 5.0;
 /// How close a pointer must be to an edge or the centre for it to snap.
 const SNAP: f64 = 0.06;
 
@@ -18,9 +22,10 @@ const SNAP: f64 = 0.06;
 ///
 /// The pad is a normalized canvas: a click or drag maps to `(0, 0)` at the
 /// top-left and `(1, 1)` at the bottom-right, the same space the compositor
-/// reads. It paints only the canvas and a handle, not the source thumbnail,
-/// so the control stays a square at the compact sidebar width. Edges and the
-/// centre snap, and a double click returns the mark to the centre.
+/// reads. It paints one subtle handle and leaves the rounded cell to the
+/// surrounding `editor-motion-content-field`, so the control stays a square at
+/// the compact sidebar width. Edges and the centre snap, and a double click
+/// returns the mark to the centre.
 #[derive(Clone)]
 pub(in crate::capture::editor::window) struct MotionWatermarkPad {
     area: gtk4::glib::WeakRef<DrawingArea>,
@@ -36,7 +41,7 @@ impl MotionWatermarkPad {
     pub(super) fn new(runtime: Rc<RefCell<MotionRuntime>>) -> (Self, DrawingArea) {
         let area = DrawingArea::new();
         area.set_size_request(PAD_SIDE, PAD_SIDE);
-        area.set_halign(gtk4::Align::Center);
+        area.set_halign(gtk4::Align::Fill);
         area.set_valign(gtk4::Align::Center);
         area.add_css_class("editor-motion-position-pad");
         area.add_css_class("editor-motion-watermark-pad");
@@ -171,41 +176,9 @@ impl MotionWatermarkPad {
     fn draw(&self, widget: &DrawingArea, context: &gtk4::cairo::Context, width: i32, height: i32) {
         let width = f64::from(width.max(1));
         let height = f64::from(height.max(1));
-        let light = widget_is_light(widget);
-        rounded_rect(context, 0.0, 0.0, width, height, 10.0);
-        if light {
-            context.set_source_rgba(0.07, 0.09, 0.12, 0.10);
-        } else {
-            context.set_source_rgba(1.0, 1.0, 1.0, 0.10);
-        }
-        context.fill().ok();
-
+        let color = widget.color();
         let inner_w = (width - PAD_INSET * 2.0).max(1.0);
         let inner_h = (height - PAD_INSET * 2.0).max(1.0);
-        rounded_rect(context, PAD_INSET, PAD_INSET, inner_w, inner_h, 7.0);
-        if light {
-            context.set_source_rgba(0.07, 0.09, 0.12, 0.16);
-        } else {
-            context.set_source_rgba(1.0, 1.0, 1.0, 0.16);
-        }
-        context.set_line_width(1.0);
-        context.stroke().ok();
-
-        // A faint centre cross makes the snap target visible without turning
-        // the small pad into a busy thumbnail.
-        if light {
-            context.set_source_rgba(0.07, 0.09, 0.12, 0.10);
-        } else {
-            context.set_source_rgba(1.0, 1.0, 1.0, 0.10);
-        }
-        context.set_line_width(1.0);
-        context.move_to(width * 0.5, PAD_INSET);
-        context.line_to(width * 0.5, height - PAD_INSET);
-        context.stroke().ok();
-        context.move_to(PAD_INSET, height * 0.5);
-        context.line_to(width - PAD_INSET, height * 0.5);
-        context.stroke().ok();
-
         let position = self
             .runtime
             .try_borrow()
@@ -214,18 +187,24 @@ impl MotionWatermarkPad {
             .unwrap_or((0.5, 0.5));
         let px = PAD_INSET + position.0.clamp(0.0, 1.0) * inner_w;
         let py = PAD_INSET + position.1.clamp(0.0, 1.0) * inner_h;
+        let half = HANDLE_SIDE * 0.5;
 
-        // The handle carries the same warm accent the Motion tool uses, with
-        // a light ring so it reads on both themes and over the faint cross.
-        context.arc(px, py, 5.2, 0.0, std::f64::consts::TAU);
-        if light {
-            context.set_source_rgb(1.0, 0.98, 0.96);
-        } else {
-            context.set_source_rgb(0.08, 0.09, 0.11);
-        }
-        context.fill().ok();
-        context.arc(px, py, 3.4, 0.0, std::f64::consts::TAU);
-        context.set_source_rgb(0.98, 0.43, 0.18);
+        // The surrounding content field is the cell; the pad adds only one
+        // soft square so the chosen point reads without drawing a second field.
+        crate::capture::editor::render::rounded_rect_path(
+            context,
+            px - half,
+            py - half,
+            HANDLE_SIDE,
+            HANDLE_SIDE,
+            HANDLE_RADIUS,
+        );
+        context.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            0.15,
+        );
         context.fill().ok();
     }
 }
@@ -240,28 +219,6 @@ fn snap(value: f64) -> f64 {
     } else {
         value.clamp(0.0, 1.0)
     }
-}
-
-fn widget_is_light(widget: &impl gtk4::glib::object::IsA<Widget>) -> bool {
-    let mut current = Some(widget.clone().upcast::<Widget>());
-    while let Some(node) = current {
-        if node.has_css_class("editor-theme-light") {
-            return true;
-        }
-        current = node.parent();
-    }
-    false
-}
-
-fn rounded_rect(
-    context: &gtk4::cairo::Context,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    radius: f64,
-) {
-    crate::capture::editor::render::rounded_rect_path(context, x, y, width, height, radius);
 }
 
 #[cfg(test)]

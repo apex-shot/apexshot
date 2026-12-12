@@ -498,3 +498,34 @@
             button.editor-number-start-stepper:active {
                 background: alpha(white, 0.22);
             }
+
+            /* The watermark's content field keeps its own focus ring; the
+             * entry inside it is a bare text surface, not a second field. */
+            .editor-motion-watermark-section .editor-motion-content-field entry,
+            .editor-motion-watermark-section .editor-motion-content-field entry:hover,
+            .editor-motion-watermark-section .editor-motion-content-field entry:focus,
+            .editor-motion-watermark-section .editor-motion-content-field entry:focus-within,
+            .editor-motion-watermark-section .editor-motion-content-field entry:active,
+            .editor-motion-watermark-section .editor-motion-content-field entry:focus-visible,
+            .editor-motion-watermark-section .editor-motion-content-field entry text,
+            .editor-motion-watermark-section .editor-motion-content-field entry:focus text,
+            .editor-motion-watermark-section .editor-motion-content-field entry:focus-within text {
+                background: transparent;
+                background-image: none;
+                border: none;
+                box-shadow: none;
+                outline: none;
+                outline-offset: 0;
+            }
+
+            .editor-motion-watermark-section switch.editor-watermark-enable {
+                min-width: 32px;
+                min-height: 18px;
+                padding: 2px;
+            }
+
+            .editor-motion-watermark-section switch.editor-watermark-enable slider {
+                min-width: 16px;
+                min-height: 16px;
+                margin: 0;
+            }
