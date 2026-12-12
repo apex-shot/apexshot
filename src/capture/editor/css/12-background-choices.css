@@ -1119,6 +1119,25 @@
             button.editor-font-preview-tile:checked {
                 background: alpha(white, 0.10);
             }
+
+            /* Enter/Exit effect gallery tiles: the selected tile keeps a 2px
+             * inset foreground ring, including under the pointer, so the
+             * chosen animation is unmistakable. The compact None row carries
+             * the same ring, and the corner checkmark marks the selection in
+             * both directions. */
+            .editor-root button.editor-motion-effect-tile:checked,
+            .editor-root button.editor-motion-effect-tile:checked:hover {
+                outline: 2px solid currentColor;
+                outline-offset: -2px;
+            }
+
+            .editor-motion-effect-check {
+                color: rgba(255, 255, 255, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-effect-check {
+                color: rgba(29, 33, 41, 0.92);
+            }
             .editor-motion-inspector .editor-text-animation-group {
                 margin-top: 6px;
             }

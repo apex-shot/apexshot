@@ -9,7 +9,7 @@ use gtk4::cairo::{Context, Format, ImageSurface, LineCap, LineJoin};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, Box as GtkBox, DrawingArea, EventControllerMotion, Label, Orientation, Overlay,
+    gdk, Box as GtkBox, DrawingArea, EventControllerMotion, Image, Label, Orientation, Overlay,
     ToggleButton,
 };
 use std::cell::{Cell, RefCell};
@@ -39,6 +39,12 @@ const GLYPH_Y_OFFSET: f64 = -9.0;
 const HOVER_MS: u64 = 900;
 const HOVER_SECONDS: f64 = HOVER_MS as f64 / 1000.0;
 const TICK_MS: u64 = 33;
+
+/// Every tile shape carries this class, so the sheet can ring the selected
+/// effect with the same treatment whether it is the compact None row or a
+/// full preview.
+const TILE_CLASS: &str = "editor-motion-effect-tile";
+const CHECK_CLASS: &str = "editor-motion-effect-check";
 
 /// Every effect in the order the gallery lists them.
 const EFFECTS: [MotionEdgeAnimation; 14] = [
@@ -219,7 +225,7 @@ impl EdgeGallery {
                 hover: Rc::new(Cell::new(None)),
                 snapshot: snapshot.clone(),
             };
-            let (button, area, label) = if effect == MotionEdgeAnimation::None {
+            let (button, area, label, check) = if effect == MotionEdgeAnimation::None {
                 compact_tile(effect, &thumbnail)
             } else {
                 edge_tile(effect, &thumbnail)
@@ -229,6 +235,10 @@ impl EdgeGallery {
             } else {
                 group = Some(button.clone());
             }
+            button
+                .bind_property("active", &check, "visible")
+                .sync_create()
+                .build();
             install_hover(&button, effect, &thumbnail, &area, &label);
             root.append(&button);
             tiles.push((effect, button));
@@ -318,11 +328,28 @@ impl EdgeGallery {
     }
 }
 
+/// A small foreground checkmark pinned to a tile's top-right corner. It is an
+/// overlay child, so it neither contributes to the tile's measured size nor
+/// takes pointer input, and it stays hidden until its effect is selected.
+fn check_icon() -> Image {
+    let check =
+        Image::from_icon_name(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC);
+    check.add_css_class(CHECK_CLASS);
+    check.set_pixel_size(12);
+    check.set_halign(gtk4::Align::End);
+    check.set_valign(gtk4::Align::Start);
+    check.set_margin_top(6);
+    check.set_margin_end(6);
+    check.set_can_target(false);
+    check.set_visible(false);
+    check
+}
+
 /// A compact full-width None row: the glyph and its label sit side by side.
 fn compact_tile(
     effect: MotionEdgeAnimation,
     thumbnail: &Thumbnail,
-) -> (ToggleButton, DrawingArea, Label) {
+) -> (ToggleButton, DrawingArea, Label, Image) {
     let name = t(effect_label(effect));
     let glyph = DrawingArea::new();
     glyph.set_content_width(18);
@@ -350,14 +377,19 @@ fn compact_tile(
     row.set_halign(gtk4::Align::Center);
     row.append(&glyph);
     row.append(&label);
+    let overlay = Overlay::new();
+    overlay.set_child(Some(&row));
+    let check = check_icon();
+    overlay.add_overlay(&check);
     let button = ToggleButton::new();
     button.add_css_class("editor-secondary-tab");
+    button.add_css_class(TILE_CLASS);
     button.set_has_frame(false);
     button.set_hexpand(true);
-    button.set_child(Some(&row));
+    button.set_child(Some(&overlay));
     button.set_tooltip_text(Some(&name));
     button.update_property(&[gtk4::accessible::Property::Label(&name)]);
-    (button, glyph, label)
+    (button, glyph, label, check)
 }
 
 /// One full preview tile: a 16:9 card with the glyph, and its label centered
@@ -366,7 +398,7 @@ fn compact_tile(
 fn edge_tile(
     effect: MotionEdgeAnimation,
     thumbnail: &Thumbnail,
-) -> (ToggleButton, DrawingArea, Label) {
+) -> (ToggleButton, DrawingArea, Label, Image) {
     let name = t(effect_label(effect));
     let area = DrawingArea::new();
     area.set_hexpand(true);
@@ -385,13 +417,16 @@ fn edge_tile(
     let overlay = Overlay::new();
     overlay.set_child(Some(&area));
     overlay.add_overlay(&label);
+    let check = check_icon();
+    overlay.add_overlay(&check);
     let button = ToggleButton::new();
     button.add_css_class("editor-font-preview-tile");
+    button.add_css_class(TILE_CLASS);
     button.set_hexpand(true);
     button.set_child(Some(&overlay));
     button.set_tooltip_text(Some(&name));
     button.update_property(&[gtk4::accessible::Property::Label(&name)]);
-    (button, area, label)
+    (button, area, label, check)
 }
 
 /// Hover paints only this tile, hides its label, and stops as soon as the
@@ -476,7 +511,7 @@ fn install_hover(
     });
 }
 
-fn effect_label(effect: MotionEdgeAnimation) -> &'static str {
+pub(super) fn effect_label(effect: MotionEdgeAnimation) -> &'static str {
     match effect {
         MotionEdgeAnimation::None => "None",
         MotionEdgeAnimation::Fade => "Fade",
@@ -526,7 +561,7 @@ fn paint_glyph(
     );
 }
 
-fn paint_glyph_centered(
+pub(super) fn paint_glyph_centered(
     cr: &Context,
     effect: MotionEdgeAnimation,
     cx: f64,
