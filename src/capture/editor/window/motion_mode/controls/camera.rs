@@ -1,7 +1,6 @@
 use super::super::super::static_transform_preview::{
     transform_layouts_section, transform_reset_icon, CardTexture, TransformMode, TransformPreview,
 };
-use super::super::appearance_tabs::panel_line_icon;
 use super::{
     MotionModeParts, MotionRuntime, MotionSession, Redraw, RequestLivePreview,
     RequestTransitionPreview,
@@ -12,7 +11,9 @@ use crate::recording::editor::model::{
     MotionEdgeAnimation, MotionSegment, MAX_MOTION_ZOOM, MIN_MOTION_ZOOM,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
-use gtk4::{prelude::*, Box as GtkBox, Button, Image, Label, Orientation, ToggleButton};
+use gtk4::{
+    prelude::*, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation, ToggleButton,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -52,6 +53,8 @@ pub(super) struct Camera {
     reset: Button,
     stage: Rc<Cell<Stage>>,
     stages: Vec<(Stage, ToggleButton, gtk4::Widget)>,
+    enter_effect: Rc<Cell<MotionEdgeAnimation>>,
+    exit_effect: Rc<Cell<MotionEdgeAnimation>>,
     syncing: Rc<Cell<bool>>,
     layout_page: GtkBox,
     clip_box: GtkBox,
@@ -169,6 +172,8 @@ impl Camera {
         let row = GtkBox::new(Orientation::Horizontal, 0);
         row.set_homogeneous(true);
         row.add_css_class("editor-border-corner-row");
+        let enter_effect = Rc::new(Cell::new(MotionEdgeAnimation::None));
+        let exit_effect = Rc::new(Cell::new(MotionEdgeAnimation::None));
         let mut stages = Vec::new();
         let mut first: Option<ToggleButton> = None;
         for (stage, name) in [
@@ -179,10 +184,18 @@ impl Camera {
             let button = ToggleButton::new();
             button.add_css_class("editor-border-corner-option");
             let contents = GtkBox::new(Orientation::Vertical, 3);
-            let icon = stage_icon(stage);
-            icon.set_opacity(if stage == Stage::Layout { 1.0 } else { 0.45 });
-            if let Some(tooltip) = stage_tooltip(stage, false) {
-                button.set_tooltip_text(Some(&tooltip));
+            let icon: gtk4::Widget = match stage {
+                Stage::Layout => Label::new(Some("0")).upcast(),
+                Stage::Enter => effect_icon(enter_effect.clone()).upcast(),
+                Stage::Exit => effect_icon(exit_effect.clone()).upcast(),
+            };
+            if stage != Stage::Layout {
+                let effect = if stage == Stage::Enter {
+                    enter_effect.get()
+                } else {
+                    exit_effect.get()
+                };
+                button.set_tooltip_text(Some(&t(gallery::effect_label(effect))));
             }
             contents.append(&icon);
             contents.append(&Label::new(Some(&t(name))));
@@ -214,6 +227,8 @@ impl Camera {
             reset,
             stage: Rc::new(Cell::new(Stage::Layout)),
             stages,
+            enter_effect,
+            exit_effect,
             syncing: parts.shared.inspector_syncing.clone(),
             layout_page,
             clip_box: parts.transform.clip_box.clone(),
@@ -269,13 +284,14 @@ impl Camera {
                     }
                 }
                 _ => {
-                    let saved = match button_stage {
-                        Stage::Enter => enter_animation,
-                        _ => exit_animation,
-                    } != MotionEdgeAnimation::None;
-                    icon.set_opacity(if saved { 1.0 } else { 0.45 });
-                    if let Some(tooltip) = stage_tooltip(*button_stage, saved) {
-                        button.set_tooltip_text(Some(&tooltip));
+                    let (effect, current) = match button_stage {
+                        Stage::Enter => (enter_animation, &self.enter_effect),
+                        _ => (exit_animation, &self.exit_effect),
+                    };
+                    if current.get() != effect {
+                        current.set(effect);
+                        icon.queue_draw();
+                        button.set_tooltip_text(Some(&t(gallery::effect_label(effect))));
                     }
                 }
             }
@@ -585,50 +601,20 @@ fn nav_ellipsis() -> Label {
     label
 }
 
-/// The stage row's leading glyph: the clip count, or the enter/exit arrow.
-fn stage_icon(stage: Stage) -> gtk4::Widget {
-    match stage {
-        Stage::Layout => {
-            let count = Label::new(Some("0"));
-            count.upcast()
-        }
-        Stage::Enter => panel_line_icon(|cr| {
-            // An arrow entering the frame's bracket.
-            cr.move_to(11.0, 3.5);
-            cr.line_to(16.0, 3.5);
-            cr.line_to(16.0, 14.5);
-            cr.line_to(11.0, 14.5);
-            cr.move_to(2.0, 9.0);
-            cr.line_to(12.0, 9.0);
-            cr.move_to(9.0, 6.0);
-            cr.line_to(12.0, 9.0);
-            cr.line_to(9.0, 12.0);
-        })
-        .upcast(),
-        Stage::Exit => panel_line_icon(|cr| {
-            // The same arrow leaving the bracket behind it.
-            cr.move_to(2.0, 3.5);
-            cr.line_to(7.0, 3.5);
-            cr.move_to(2.0, 3.5);
-            cr.line_to(2.0, 14.5);
-            cr.move_to(2.0, 14.5);
-            cr.line_to(7.0, 14.5);
-            cr.move_to(6.0, 9.0);
-            cr.line_to(16.0, 9.0);
-            cr.move_to(13.0, 6.0);
-            cr.line_to(16.0, 9.0);
-            cr.line_to(13.0, 12.0);
-        })
-        .upcast(),
-    }
-}
-
-fn stage_tooltip(stage: Stage, saved: bool) -> Option<String> {
-    match (stage, saved) {
-        (Stage::Enter, true) => Some(t("Enter animation applied")),
-        (Stage::Enter, false) => Some(t("Choose an enter animation")),
-        (Stage::Exit, true) => Some(t("Exit animation applied")),
-        (Stage::Exit, false) => Some(t("Choose an exit animation")),
-        (Stage::Layout, _) => None,
-    }
+/// The stage row's leading glyph for an edge stage: the selected effect,
+/// drawn exactly as the gallery draws it, including the crossed circle for
+/// `None`.
+fn effect_icon(effect: Rc<Cell<MotionEdgeAnimation>>) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(18);
+    area.set_content_height(18);
+    area.set_halign(gtk4::Align::Center);
+    area.set_valign(gtk4::Align::Center);
+    area.set_can_target(false);
+    area.set_draw_func(move |area, cr, width, height| {
+        let w = f64::from(width.max(1));
+        let h = f64::from(height.max(1));
+        gallery::paint_glyph_centered(cr, effect.get(), w / 2.0, h / 2.0, 18.0, area.color());
+    });
+    area
 }
