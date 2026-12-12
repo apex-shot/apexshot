@@ -26,7 +26,7 @@ use crate::recording::editor::model::{
     MotionSceneShadow, MotionSceneShadowPreset, MotionSegment, MotionState, MotionTextAlignment,
     MotionTextAnimation, MotionTextCoordinateSpace, MotionTextFormat, MotionTextScope,
     MotionTextSegment, MotionTimingKind, MotionTransform, MotionWatermark, MotionZoomMode,
-    VideoGradient, DEFAULT_MOTION_TEXT_TRANSITION_SECONDS,
+    VideoGradient, WatermarkMode, WatermarkStyle, DEFAULT_MOTION_TEXT_TRANSITION_SECONDS,
 };
 
 pub const MOTION_PROJECT_VERSION: u32 = 1;
@@ -409,12 +409,32 @@ pub struct MotionAppearanceFile {
     pub shadow_position: (f64, f64),
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionWatermarkFile {
     pub image_file_name: Option<String>,
     pub size: f64,
     pub inset: f64,
     pub position: (f64, f64),
+    /// Files written before the canvas mark existed default to an enabled
+    /// card projection, which reproduces the old rendering exactly.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub mode: WatermarkMode,
+    #[serde(default)]
+    pub style: WatermarkStyle,
+    #[serde(default)]
+    pub dark: bool,
+    #[serde(default)]
+    pub canvas: bool,
+}
+
+impl Default for MotionWatermarkFile {
+    fn default() -> Self {
+        Self::from(&MotionWatermark::default())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -986,6 +1006,12 @@ impl From<&MotionWatermark> for MotionWatermarkFile {
             size: value.size,
             inset: value.inset,
             position: value.position,
+            enabled: value.enabled,
+            text: value.text.clone(),
+            mode: value.mode,
+            style: value.style,
+            dark: value.dark,
+            canvas: value.canvas,
         }
     }
 }
@@ -997,6 +1023,12 @@ impl From<&MotionWatermarkFile> for MotionWatermark {
             size: value.size,
             inset: value.inset,
             position: value.position,
+            enabled: value.enabled,
+            text: value.text.clone(),
+            mode: value.mode,
+            style: value.style,
+            dark: value.dark,
+            canvas: value.canvas,
         }
     }
 }
@@ -1635,6 +1667,63 @@ mod tests {
         assert_eq!(restored.segments[0].to.scale, 2.5);
         assert_eq!(restored.segments[0].timing.kind, MotionTimingKind::Spring);
         assert_eq!(restored.segments[0].timing.spring_bounce, 0.3);
+    }
+
+    #[test]
+    fn default_watermark_is_enabled_without_drawing_content() {
+        let watermark = MotionWatermark::default();
+        assert!(watermark.enabled);
+        assert!(watermark.text.is_empty());
+        assert_eq!(watermark.image_file_name, None);
+        assert_eq!(watermark.mode, WatermarkMode::Image);
+        assert_eq!(watermark.style, WatermarkStyle::Default);
+        assert!(!watermark.dark);
+        assert!(!watermark.canvas);
+    }
+
+    #[test]
+    fn canvas_watermark_fields_round_trip_and_legacy_files_keep_the_card_projection() {
+        let source = source_image();
+        let mut motion = MotionState::default();
+        motion.watermark.image_file_name = Some("mark.png".into());
+        motion.watermark.enabled = false;
+        motion.watermark.text = "My Brand".into();
+        motion.watermark.mode = WatermarkMode::ImageText;
+        motion.watermark.style = WatermarkStyle::Glass;
+        motion.watermark.dark = true;
+        motion.watermark.canvas = true;
+
+        let project = to_project(&motion, &source);
+        let json = serde_json::to_string(&project).expect("project serializes");
+        assert!(json.contains("\"mode\":\"image_text\""));
+        assert!(json.contains("\"style\":\"glass\""));
+        let restored: MotionProjectFile = serde_json::from_str(&json).expect("project parses");
+        let mut state = MotionState::default();
+        restored.apply_to(&mut state);
+        assert_eq!(state.watermark, motion.watermark);
+
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).expect("project parses");
+        let watermark = legacy
+            .get_mut("watermark")
+            .and_then(|value| value.as_object_mut())
+            .expect("watermark object");
+        for field in ["enabled", "text", "mode", "style", "dark", "canvas"] {
+            watermark.remove(field);
+        }
+        let legacy: MotionProjectFile =
+            serde_json::from_value(legacy).expect("legacy project parses");
+        let mut state = MotionState::default();
+        legacy.apply_to(&mut state);
+        assert!(state.watermark.enabled);
+        assert!(state.watermark.text.is_empty());
+        assert_eq!(state.watermark.mode, WatermarkMode::Image);
+        assert_eq!(state.watermark.style, WatermarkStyle::Default);
+        assert!(!state.watermark.dark);
+        assert!(!state.watermark.canvas, "legacy files stay card-projected");
+        assert_eq!(state.watermark.image_file_name.as_deref(), Some("mark.png"));
+        assert_eq!(state.watermark.size, motion.watermark.size);
+        assert_eq!(state.watermark.inset, motion.watermark.inset);
+        assert_eq!(state.watermark.position, motion.watermark.position);
     }
 
     /// The legacy inset and alignment are Motion geometry now: an older

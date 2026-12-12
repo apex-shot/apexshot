@@ -378,11 +378,15 @@ pub(super) fn paint_motion_foreground(
     if let Some(group) = &text_group {
         paint_outside_motion_text(context, card_layout, stage, motion, time, group);
     }
-    // ApexShot keeps the user-selected mark above card content and Motion
-    // titles. Its card-space projection makes the layer track zoom and
-    // perspective identically in preview and export.
-    if let Some(watermark_surface) = watermark_surface {
-        paint_motion_watermark(context, card_layout, motion, watermark_surface);
+    // Canvas marks are stage layers: they stay put while the card zooms or
+    // fades, and survive an invisible card. Legacy files keep the card-space
+    // image projection they were authored with.
+    if motion.watermark.enabled {
+        if motion.watermark.canvas {
+            paint_canvas_watermark(context, stage, &motion.watermark, watermark_surface);
+        } else if let Some(watermark_surface) = watermark_surface {
+            paint_motion_watermark(context, card_layout, motion, watermark_surface);
+        }
     }
     context.restore().ok();
 }

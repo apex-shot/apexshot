@@ -336,7 +336,12 @@ fn schedule_preview_job_locked(
     else {
         return;
     };
-    let watermark = match runtime.watermark_surface.as_ref() {
+    let mark = &runtime.motion.watermark;
+    let watermark = match runtime
+        .watermark_surface
+        .as_ref()
+        .filter(|_| mark.enabled && mark.mode.uses_image())
+    {
         Some(surface) => {
             let Some(pixels) = surface_to_pixels(surface) else {
                 return;

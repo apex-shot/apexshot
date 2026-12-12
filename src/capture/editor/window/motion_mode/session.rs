@@ -722,6 +722,10 @@ fn rebase_motion_coordinates(
             text.pos_y = map_source_y(text.pos_y, crop, old_height, false).clamp(0.05, 0.95);
         }
     }
+    // Canvas marks stay fixed when the source image is cropped.
+    if motion.watermark.canvas {
+        return;
+    }
     motion.watermark.position.0 =
         map_source_x(motion.watermark.position.0, crop, old_width, false).clamp(0.0, 1.0);
     motion.watermark.position.1 =
@@ -826,6 +830,9 @@ fn rebase_motion_history_geometry(motion: &mut MotionState, change: &MotionCropH
         }
     }
 
+    if motion.watermark.canvas {
+        return;
+    }
     if same_coordinate(motion.watermark.position.0, source.watermark.position.0) {
         motion.watermark.position.0 = target.watermark.position.0;
     } else {
