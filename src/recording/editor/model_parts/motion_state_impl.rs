@@ -4,7 +4,10 @@ impl MotionState {
     }
 
     pub fn has_segments(&self) -> bool {
-        !self.segments.is_empty() || !self.text_segments.is_empty()
+        !self.segments.is_empty()
+            || !self.text_segments.is_empty()
+            || self.enter_animation != MotionEdgeAnimation::None
+            || self.exit_animation != MotionEdgeAnimation::None
     }
 
     pub fn set_duration(&mut self, duration: f64) {

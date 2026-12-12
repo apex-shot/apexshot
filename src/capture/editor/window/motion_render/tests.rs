@@ -1,5 +1,29 @@
 #[cfg(test)]
 mod tests {
+    /// Stage-pixel distance between the projected image edge and the outside
+    /// title's edge, measured the way the layout places both.
+    fn measured_outside_gap(
+        composition: super::CompositionLayout,
+        group: &super::OutsideTextLayout,
+        anchor: u8,
+    ) -> f64 {
+        let card = super::CardLayout::new(
+            composition,
+            group.card_stage,
+            crate::recording::editor::model::MotionTransform::default(),
+            (0.5, 0.5),
+        );
+        let (image_left, image_top) = card.project(0.0, 0.0);
+        let (image_right, image_bottom) = card.project(card.img_w(), card.img_h());
+        let text_bottom = group.y + group.heights.iter().sum::<f64>();
+        match anchor {
+            0 => image_left - (group.x + group.text_width),
+            1 => image_top - text_bottom,
+            2 => group.x - image_right,
+            _ => group.y - image_bottom,
+        }
+    }
+
     #[test]
     fn outside_text_reserves_image_space_for_all_anchors_and_frame_shapes() {
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
@@ -18,21 +42,32 @@ mod tests {
                 for gap in [0.0, 150.0, 300.0] {
                     motion.text_segments[0].format.outside_gap = gap;
                     let stage = super::MotionStage::output(width, height);
-                    let group = super::outside_text_layout(&context, stage, &motion).unwrap();
-                    assert!(group.card_stage.bounds_w > 0.0 && group.card_stage.bounds_h > 0.0);
-                    assert!(group.card_stage.center_x + group.card_stage.bounds_w / 2.0 <= width);
-                    assert!(group.card_stage.center_y + group.card_stage.bounds_h / 2.0 <= height);
-                    assert!(group.heights.iter().sum::<f64>() <= height);
-                    if anchor == 0 || anchor == 2 {
-                        assert!(group.text_width + group.gap + group.card_stage.bounds_w <= width);
-                    } else {
-                        assert!(
-                            group.heights.iter().sum::<f64>()
-                                + group.gap
-                                + group.card_stage.bounds_h
-                                <= height
-                        );
-                    }
+                    let composition =
+                        super::motion_canvas(width, height, &motion.appearance, &motion.frame);
+                    let group =
+                        super::outside_text_layout_at(&context, stage, &motion, 0.5, composition)
+                            .unwrap();
+                    assert!(group.text_width > 0.0);
+                    assert!(group.heights.iter().all(|height| *height > 0.0));
+                    // The algorithm translates the card inside an unchanged
+                    // stage; only the gap changes with the stored value.
+                    assert!((group.card_stage.bounds_w - stage.bounds_w).abs() < 1e-9);
+                    assert!((group.card_stage.bounds_h - stage.bounds_h).abs() < 1e-9);
+                    let card = super::CardLayout::new(
+                        composition,
+                        group.card_stage,
+                        crate::recording::editor::model::MotionTransform::default(),
+                        (0.5, 0.5),
+                    );
+                    let (image_left, image_top) = card.project(0.0, 0.0);
+                    let (image_right, image_bottom) = card.project(card.img_w(), card.img_h());
+                    assert!(image_right > image_left && image_bottom > image_top);
+                    let measured = measured_outside_gap(composition, &group, anchor);
+                    let expected = stage.bounds_h * 0.06 * gap / 100.0;
+                    assert!(
+                        (measured - expected).abs() < 1e-6,
+                        "anchor {anchor} gap {gap}: measured {measured}, expected {expected}"
+                    );
                 }
             }
         }
@@ -44,18 +79,191 @@ mod tests {
         let context = gtk4::cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1280.0, 720.0);
         let mut motion = crate::recording::editor::model::MotionState::default();
-        assert!(super::outside_text_layout(&context, stage, &motion).is_none());
+        let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+        assert!(
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).is_none()
+        );
         motion.add_text_at(0.0);
         motion.text_segments[0].format.wrap_width = 0.2;
         motion.text_segments[0].format.outside_gap = 0.0;
-        let narrow = super::outside_text_layout(&context, stage, &motion).unwrap();
+        let narrow =
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
         motion.text_segments[0].format.wrap_width = 0.5;
         motion.text_segments[0].format.outside_gap = 150.0;
-        let wide = super::outside_text_layout(&context, stage, &motion).unwrap();
+        let wide =
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
         assert!(wide.text_width > narrow.text_width);
-        assert!(wide.gap > narrow.gap);
+        assert!(
+            measured_outside_gap(composition, &wide, 0)
+                > measured_outside_gap(composition, &narrow, 0)
+        );
         motion.text_segments[0].is_disabled = true;
-        assert!(super::outside_text_layout(&context, stage, &motion).is_none());
+        assert!(
+            super::outside_text_layout_at(&context, stage, &motion, 0.5, composition).is_none()
+        );
+    }
+
+    #[test]
+    fn edge_animation_windows_are_bounded_to_half_a_short_project() {
+        let mut motion = MotionState::default();
+        motion.duration = 5.0;
+        motion.enter_animation = MotionEdgeAnimation::Fade;
+        motion.exit_animation = MotionEdgeAnimation::Reveal;
+
+        let (effect, exit, progress) = super::edge_animation_at(&motion, 0.0).unwrap();
+        assert_eq!((effect, exit), (MotionEdgeAnimation::Fade, false));
+        assert!(progress.abs() < 1e-12);
+        let (_, _, progress) = super::edge_animation_at(&motion, 0.3).unwrap();
+        assert!((progress - 0.5).abs() < 1e-9);
+        assert!(super::edge_animation_at(&motion, 2.5).is_none());
+
+        let (effect, exit, progress) = super::edge_animation_at(&motion, 4.4).unwrap();
+        assert_eq!((effect, exit), (MotionEdgeAnimation::Reveal, true));
+        assert!(progress.abs() < 1e-9);
+        let (_, exit, progress) = super::edge_animation_at(&motion, 5.0).unwrap();
+        assert!(exit);
+        assert!((progress - 1.0).abs() < 1e-9);
+
+        // A project shorter than 1.2s halves each window instead of letting
+        // the entrance and exit run at once.
+        motion.duration = 1.0;
+        let (_, exit, progress) = super::edge_animation_at(&motion, 0.25).unwrap();
+        assert!(!exit);
+        assert!((progress - 0.5).abs() < 1e-9);
+        let (_, exit, progress) = super::edge_animation_at(&motion, 0.75).unwrap();
+        assert!(exit);
+        assert!((progress - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn edge_animation_endpoints_settle_on_the_plain_card() {
+        let effects = [
+            MotionEdgeAnimation::Fade,
+            MotionEdgeAnimation::Focus,
+            MotionEdgeAnimation::ZoomIn,
+            MotionEdgeAnimation::ZoomOut,
+            MotionEdgeAnimation::Left,
+            MotionEdgeAnimation::Right,
+            MotionEdgeAnimation::Top,
+            MotionEdgeAnimation::Bottom,
+            MotionEdgeAnimation::Rise,
+            MotionEdgeAnimation::Drop,
+            MotionEdgeAnimation::Pop,
+            MotionEdgeAnimation::Emerge,
+        ];
+        for effect in effects {
+            // An entrance is done and an exit has not started at these
+            // points, so both must be the untouched card.
+            assert!(
+                super::edge_frame(effect, false, 1.0).is_identity(),
+                "{effect:?} enter end"
+            );
+            assert!(
+                super::edge_frame(effect, true, 0.0).is_identity(),
+                "{effect:?} exit start"
+            );
+        }
+
+        assert!(super::edge_frame(MotionEdgeAnimation::Fade, false, 0.0).alpha < 1e-9);
+        assert!(super::edge_frame(MotionEdgeAnimation::Focus, false, 0.0).alpha < 1e-9);
+        assert!(
+            (super::edge_frame(MotionEdgeAnimation::ZoomIn, false, 0.0).scale - 0.65).abs() < 1e-9
+        );
+        assert!(
+            (super::edge_frame(MotionEdgeAnimation::ZoomIn, true, 1.0).scale - 1.4).abs() < 1e-9
+        );
+        assert!(
+            (super::edge_frame(MotionEdgeAnimation::ZoomOut, false, 0.0).scale - 1.4).abs() < 1e-9
+        );
+        assert!(
+            (super::edge_frame(MotionEdgeAnimation::ZoomOut, true, 1.0).scale - 0.65).abs() < 1e-9
+        );
+        for (effect, axis, sign) in [
+            (MotionEdgeAnimation::Left, false, -1.0),
+            (MotionEdgeAnimation::Right, false, 1.0),
+            (MotionEdgeAnimation::Top, true, -1.0),
+            (MotionEdgeAnimation::Bottom, true, 1.0),
+        ] {
+            let frame = super::edge_frame(effect, false, 0.0);
+            let offset = if axis {
+                frame.translate_y
+            } else {
+                frame.translate_x
+            };
+            assert!((offset - sign).abs() < 1e-9, "{effect:?}");
+        }
+        assert!(super::edge_frame(MotionEdgeAnimation::Rise, false, 0.0).translate_y > 0.0);
+        assert!(super::edge_frame(MotionEdgeAnimation::Drop, false, 0.0).translate_y < 0.0);
+        assert!((super::edge_frame(MotionEdgeAnimation::Pop, false, 0.0).scale - 0.6).abs() < 1e-9);
+        assert!(
+            super::edge_frame(MotionEdgeAnimation::Pop, false, 0.3).scale > 1.0,
+            "the spring overshoots before settling"
+        );
+        assert!(
+            (super::edge_frame(MotionEdgeAnimation::Emerge, false, 0.0).scale - 0.85).abs() < 1e-9
+        );
+        assert!(super::edge_frame(MotionEdgeAnimation::Emerge, false, 0.0).alpha < 1e-9);
+        assert!(
+            super::edge_frame(MotionEdgeAnimation::Reveal, false, 0.0)
+                .reveal
+                .unwrap()
+                < 1e-9
+        );
+        assert!(
+            super::edge_frame(MotionEdgeAnimation::Reveal, true, 1.0)
+                .reveal
+                .unwrap()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn edge_animation_settled_frames_match_a_direct_paint() {
+        let render = |effect, exit, progress| {
+            let mut surface = ImageSurface::create(Format::ARgb32, 240, 140).unwrap();
+            {
+                let context = Context::new(&surface).unwrap();
+                let stage = MotionStage::output(240.0, 140.0);
+                super::paint_edge_animation(&context, stage, effect, exit, progress, || {
+                    context.set_source_rgba(0.9, 0.2, 0.4, 1.0);
+                    context.rectangle(70.0, 40.0, 100.0, 60.0);
+                    context.fill().unwrap();
+                });
+            }
+            surface.flush();
+            let pixels = surface.data().unwrap().to_vec();
+            pixels
+        };
+        let direct = render(MotionEdgeAnimation::None, false, 0.0);
+        let focus = render(MotionEdgeAnimation::Focus, false, 0.5);
+        let center = (70 * 240 + 120) * 4;
+        let pixel = u32::from_ne_bytes(focus[center..center + 4].try_into().unwrap());
+        assert!((126..=129).contains(&(pixel >> 24)));
+        for effect in [
+            MotionEdgeAnimation::Fade,
+            MotionEdgeAnimation::Focus,
+            MotionEdgeAnimation::ZoomIn,
+            MotionEdgeAnimation::ZoomOut,
+            MotionEdgeAnimation::Left,
+            MotionEdgeAnimation::Right,
+            MotionEdgeAnimation::Top,
+            MotionEdgeAnimation::Bottom,
+            MotionEdgeAnimation::Rise,
+            MotionEdgeAnimation::Drop,
+            MotionEdgeAnimation::Pop,
+            MotionEdgeAnimation::Emerge,
+            MotionEdgeAnimation::Reveal,
+        ] {
+            assert_eq!(direct, render(effect, false, 1.0), "{effect:?} enter end");
+            assert_eq!(direct, render(effect, true, 0.0), "{effect:?} exit start");
+        }
+        // The hidden ends of a fade are transparent; a direct paint is not.
+        assert!(render(MotionEdgeAnimation::Fade, false, 0.0)
+            .iter()
+            .all(|byte| *byte == 0));
+        assert!(render(MotionEdgeAnimation::Fade, true, 1.0)
+            .iter()
+            .all(|byte| *byte == 0));
     }
 
     #[test]
@@ -98,7 +306,7 @@ mod tests {
         BackgroundAlignment, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle,
     };
     use crate::recording::editor::model::{
-        project_card_corners, MotionAppearance, MotionBackgroundFillType,
+        project_card_corners, MotionAppearance, MotionBackgroundFillType, MotionEdgeAnimation,
         MotionEffectTransformTiming, MotionFrame, MotionState, MotionTransform,
         DEFAULT_MOTION_ZOOM,
     };

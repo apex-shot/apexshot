@@ -22,11 +22,11 @@ use std::time::UNIX_EPOCH;
 use crate::capture::editor::types::{BackgroundAlignment, FrameStyle};
 use crate::recording::editor::model::{
     GradientStop, MotionAppearance, MotionBackgroundFillType, MotionBlurSettings,
-    MotionEffectTransformTiming, MotionFrame, MotionFramePreset, MotionSceneShadow,
-    MotionSceneShadowPreset, MotionSegment, MotionState, MotionTextAlignment, MotionTextAnimation,
-    MotionTextCoordinateSpace, MotionTextFormat, MotionTextScope, MotionTextSegment,
-    MotionTimingKind, MotionTransform, MotionWatermark, MotionZoomMode, VideoGradient,
-    DEFAULT_MOTION_TEXT_TRANSITION_SECONDS,
+    MotionEdgeAnimation, MotionEffectTransformTiming, MotionFrame, MotionFramePreset,
+    MotionSceneShadow, MotionSceneShadowPreset, MotionSegment, MotionState, MotionTextAlignment,
+    MotionTextAnimation, MotionTextCoordinateSpace, MotionTextFormat, MotionTextScope,
+    MotionTextSegment, MotionTimingKind, MotionTransform, MotionWatermark, MotionZoomMode,
+    VideoGradient, DEFAULT_MOTION_TEXT_TRANSITION_SECONDS,
 };
 
 pub const MOTION_PROJECT_VERSION: u32 = 1;
@@ -136,6 +136,26 @@ pub enum MotionZoomModeFile {
     #[default]
     Manual,
     Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionEdgeAnimationFile {
+    #[default]
+    None,
+    Fade,
+    Focus,
+    ZoomIn,
+    ZoomOut,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Rise,
+    Drop,
+    Pop,
+    Emerge,
+    Reveal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -447,6 +467,12 @@ pub struct MotionProjectFile {
     pub source_mtime_secs: i64,
     #[serde(default)]
     pub title: String,
+    /// Absent before edge animations existed; loading defaults both to
+    /// `None`, which renders exactly like the old files did.
+    #[serde(default)]
+    pub enter_animation: MotionEdgeAnimationFile,
+    #[serde(default)]
+    pub exit_animation: MotionEdgeAnimationFile,
     pub duration: f64,
     pub perspective_intensity: f64,
     pub motion_blur: f64,
@@ -573,6 +599,48 @@ impl From<MotionZoomModeFile> for MotionZoomMode {
         match value {
             MotionZoomModeFile::Manual => Self::Manual,
             MotionZoomModeFile::Auto => Self::Auto,
+        }
+    }
+}
+
+impl From<MotionEdgeAnimation> for MotionEdgeAnimationFile {
+    fn from(value: MotionEdgeAnimation) -> Self {
+        match value {
+            MotionEdgeAnimation::None => Self::None,
+            MotionEdgeAnimation::Fade => Self::Fade,
+            MotionEdgeAnimation::Focus => Self::Focus,
+            MotionEdgeAnimation::ZoomIn => Self::ZoomIn,
+            MotionEdgeAnimation::ZoomOut => Self::ZoomOut,
+            MotionEdgeAnimation::Left => Self::Left,
+            MotionEdgeAnimation::Right => Self::Right,
+            MotionEdgeAnimation::Top => Self::Top,
+            MotionEdgeAnimation::Bottom => Self::Bottom,
+            MotionEdgeAnimation::Rise => Self::Rise,
+            MotionEdgeAnimation::Drop => Self::Drop,
+            MotionEdgeAnimation::Pop => Self::Pop,
+            MotionEdgeAnimation::Emerge => Self::Emerge,
+            MotionEdgeAnimation::Reveal => Self::Reveal,
+        }
+    }
+}
+
+impl From<MotionEdgeAnimationFile> for MotionEdgeAnimation {
+    fn from(value: MotionEdgeAnimationFile) -> Self {
+        match value {
+            MotionEdgeAnimationFile::None => Self::None,
+            MotionEdgeAnimationFile::Fade => Self::Fade,
+            MotionEdgeAnimationFile::Focus => Self::Focus,
+            MotionEdgeAnimationFile::ZoomIn => Self::ZoomIn,
+            MotionEdgeAnimationFile::ZoomOut => Self::ZoomOut,
+            MotionEdgeAnimationFile::Left => Self::Left,
+            MotionEdgeAnimationFile::Right => Self::Right,
+            MotionEdgeAnimationFile::Top => Self::Top,
+            MotionEdgeAnimationFile::Bottom => Self::Bottom,
+            MotionEdgeAnimationFile::Rise => Self::Rise,
+            MotionEdgeAnimationFile::Drop => Self::Drop,
+            MotionEdgeAnimationFile::Pop => Self::Pop,
+            MotionEdgeAnimationFile::Emerge => Self::Emerge,
+            MotionEdgeAnimationFile::Reveal => Self::Reveal,
         }
     }
 }
@@ -1107,6 +1175,8 @@ pub fn to_project(motion: &MotionState, source_path: &Path) -> MotionProjectFile
         source_size,
         source_mtime_secs,
         title,
+        enter_animation: motion.enter_animation.into(),
+        exit_animation: motion.exit_animation.into(),
         duration: motion.duration,
         perspective_intensity: motion.perspective_intensity,
         motion_blur: motion.motion_blur,
@@ -1123,6 +1193,8 @@ pub fn to_project(motion: &MotionState, source_path: &Path) -> MotionProjectFile
 impl MotionProjectFile {
     /// Restore this project's edits onto live Motion state.
     pub fn apply_to(&self, motion: &mut MotionState) {
+        motion.enter_animation = self.enter_animation.into();
+        motion.exit_animation = self.exit_animation.into();
         motion.duration = self.duration;
         motion.perspective_intensity = self.perspective_intensity;
         motion.motion_blur = self.motion_blur;
@@ -1389,6 +1461,59 @@ mod tests {
             restored.appearance.background_fill_type,
             MotionBackgroundFillType::None
         );
+    }
+
+    #[test]
+    fn edge_animations_round_trip_and_legacy_projects_default_to_none() {
+        let mut motion = MotionState {
+            enter_animation: MotionEdgeAnimation::Pop,
+            exit_animation: MotionEdgeAnimation::Reveal,
+            ..MotionState::default()
+        };
+        motion.segments.push(MotionSegment {
+            start: 0.0,
+            end: 2.0,
+            zoom_mode: MotionZoomMode::Manual,
+            entry_pose: Some(MotionTransform {
+                scale: 0.8,
+                ..MotionTransform::default()
+            }),
+            exit_pose: Some(MotionTransform {
+                scale: 1.2,
+                ..MotionTransform::default()
+            }),
+            intensity: 1.0,
+            zoom_anchor_x: 0.5,
+            zoom_anchor_y: 0.5,
+            is_disabled: false,
+            from: MotionTransform::default(),
+            to: MotionTransform::default(),
+            timing: MotionEffectTransformTiming::default(),
+        });
+        assert!(has_user_edits(&motion));
+
+        let project = to_project(&motion, Path::new("edge-animation.png"));
+        let json = serde_json::to_string(&project).unwrap();
+        let restored: MotionProjectFile = serde_json::from_str(&json).unwrap();
+        let mut state = MotionState::default();
+        restored.apply_to(&mut state);
+        assert_eq!(state.enter_animation, MotionEdgeAnimation::Pop);
+        assert_eq!(state.exit_animation, MotionEdgeAnimation::Reveal);
+
+        // A project written before these fields existed still restores its
+        // camera poses, with no edge treatment.
+        let mut legacy_value = serde_json::to_value(&project).unwrap();
+        let object = legacy_value.as_object_mut().unwrap();
+        object.remove("enter_animation");
+        object.remove("exit_animation");
+        let legacy: MotionProjectFile = serde_json::from_value(legacy_value).unwrap();
+        let mut state = MotionState::default();
+        legacy.apply_to(&mut state);
+        assert_eq!(state.enter_animation, MotionEdgeAnimation::None);
+        assert_eq!(state.exit_animation, MotionEdgeAnimation::None);
+        assert_eq!(state.segments.len(), 1);
+        assert_eq!(state.segments[0].entry_pose.unwrap().scale, 0.8);
+        assert_eq!(state.segments[0].exit_pose.unwrap().scale, 1.2);
     }
 
     #[test]

@@ -1,3 +1,26 @@
+/// How the composed card enters and leaves the rendered project.
+///
+/// The first and last `0.6s` (bounded to half the project) animate the card
+/// only; the backdrop, titles, and watermark stay on screen throughout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MotionEdgeAnimation {
+    #[default]
+    None,
+    Fade,
+    Focus,
+    ZoomIn,
+    ZoomOut,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Rise,
+    Drop,
+    Pop,
+    Emerge,
+    Reveal,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum MotionBackgroundFillType {
     /// Motion renders this as black, rather than transparency.
@@ -337,6 +360,10 @@ pub struct MotionState {
     pub duration: f64,
     pub segments: Vec<MotionSegment>,
     pub playhead: f64,
+    /// Entrance/exit motion for the whole card. They are a project-level
+    /// treatment, not a timed segment, so they do not appear on the track.
+    pub enter_animation: MotionEdgeAnimation,
+    pub exit_animation: MotionEdgeAnimation,
     /// The compositor-level `perspectiveIntensity`. It is deliberately
     /// independent of timed effect segments so every camera move shares one
     /// projection depth.
@@ -358,6 +385,8 @@ impl Default for MotionState {
             duration: DEFAULT_MOTION_DURATION_SECONDS,
             segments: Vec::new(),
             playhead: 0.0,
+            enter_animation: MotionEdgeAnimation::None,
+            exit_animation: MotionEdgeAnimation::None,
             perspective_intensity: DEFAULT_MOTION_END_PERSPECTIVE,
             motion_blur: 0.0,
             motion_blur_settings: MotionBlurSettings::default(),

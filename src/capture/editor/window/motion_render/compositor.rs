@@ -336,28 +336,44 @@ pub(super) fn paint_motion_foreground(
     } else {
         Vec::new()
     };
-    let blurred = sample_offsets.len() > 1
-        && paint_motion_blurred_card(
-            context,
-            width,
-            height,
-            card_surface,
-            card_layout,
-            motion,
-            &sample_offsets,
-            time,
-            card_filter,
-        );
-    if !blurred {
-        draw_transformed_card(
-            context,
-            card_surface,
-            card_layout,
-            &motion.appearance,
-            1.0,
-            mesh_div,
-            card_filter,
-        );
+    // The entrance/exit treatment wraps the card and its shadow only: titles
+    // and the watermark stay on the scene while the card moves. A fixed pose
+    // is a still comparison frame, not playback, so it keeps the settled card.
+    let edge_animation = if fixed_pose.is_none() {
+        edge_animation_at(motion, time)
+    } else {
+        None
+    };
+    let paint_card = || {
+        let blurred = sample_offsets.len() > 1
+            && paint_motion_blurred_card(
+                context,
+                width,
+                height,
+                card_surface,
+                card_layout,
+                motion,
+                &sample_offsets,
+                time,
+                card_filter,
+            );
+        if !blurred {
+            draw_transformed_card(
+                context,
+                card_surface,
+                card_layout,
+                &motion.appearance,
+                1.0,
+                mesh_div,
+                card_filter,
+            );
+        }
+    };
+    match edge_animation {
+        Some((effect, exit, progress)) => {
+            paint_edge_animation(context, stage, effect, exit, progress, paint_card);
+        }
+        None => paint_card(),
     }
     if let Some(group) = &text_group {
         paint_outside_motion_text(context, card_layout, stage, motion, time, group);
