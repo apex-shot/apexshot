@@ -2,16 +2,29 @@ use super::super::super::static_transform_preview::{
     transform_layouts_section, transform_reset_icon, CardTexture, TransformMode, TransformPreview,
 };
 use super::super::appearance_tabs::panel_line_icon;
-use super::{MotionModeParts, MotionSession, Redraw, RequestLivePreview, RequestTransitionPreview};
+use super::{
+    MotionModeParts, MotionRuntime, MotionSession, Redraw, RequestLivePreview,
+    RequestTransitionPreview,
+};
 use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionSegment, MotionTransform, MAX_MOTION_ZOOM, MIN_MOTION_ZOOM,
+    MotionEdgeAnimation, MotionSegment, MAX_MOTION_ZOOM, MIN_MOTION_ZOOM,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
-use gtk4::{prelude::*, Box as GtkBox, Button, Label, Orientation, ToggleButton};
+use gtk4::{prelude::*, Box as GtkBox, Button, Image, Label, Orientation, ToggleButton};
 use std::cell::Cell;
 use std::rc::Rc;
+
+mod gallery;
+
+/// How many clip dots the stage navigator shows at once. The window follows
+/// the active clip so a long track still has a stable nav row.
+const NAV_DOT_WINDOW: usize = 7;
+
+/// The state the nav row last painted: clip count, active clip, and the
+/// half-open window of clip indices the dots represent.
+type NavState = (usize, Option<usize>, usize, usize);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
@@ -20,24 +33,15 @@ enum Stage {
     Exit,
 }
 
-impl Stage {
-    fn pose(self, clip: &MotionSegment) -> MotionTransform {
-        match self {
-            Self::Enter => clip.entry_pose.unwrap_or(clip.from),
-            Self::Layout => clip.to,
-            Self::Exit => clip.exit_pose.unwrap_or_default(),
+fn layout_time(clip: &MotionSegment) -> f64 {
+    let transition = clip.duration().min(clip.timing.transition_duration);
+    // Legacy clips with an explicit exit visit the target halfway through.
+    clip.start
+        + if clip.exit_pose.is_some() {
+            transition * 0.5
+        } else {
+            transition
         }
-    }
-
-    fn time(self, clip: &MotionSegment) -> f64 {
-        let duration = clip.duration().min(clip.timing.transition_duration);
-        match self {
-            Self::Enter => clip.start + 0.00001,
-            Self::Layout if clip.exit_pose.is_some() => clip.start + duration * 0.5,
-            _ => clip.start + duration,
-        }
-        .min(clip.end)
-    }
 }
 
 #[derive(Clone)]
@@ -49,16 +53,37 @@ pub(super) struct Camera {
     stage: Rc<Cell<Stage>>,
     stages: Vec<(Stage, ToggleButton, gtk4::Widget)>,
     syncing: Rc<Cell<bool>>,
+    layout_page: GtkBox,
+    clip_box: GtkBox,
+    gallery: gallery::EdgeGallery,
+    gallery_widget: GtkBox,
+    last_selection: Rc<Cell<Option<usize>>>,
+    nav: GtkBox,
+    prev: Button,
+    next: Button,
+    nav_dots: Vec<Label>,
+    nav_leading: Label,
+    nav_trailing: Label,
+    nav_state: Rc<Cell<Option<NavState>>>,
 }
 
 impl Camera {
     pub(super) fn new(parts: &MotionModeParts, session: &MotionSession) -> Self {
-        let source = session.source_state.borrow();
-        let state = source
-            .as_ref()
-            .expect("motion host installed with image state");
-        let texture = CardTexture::new(session, true);
-        let pad = TransformPreview::new(state, texture.clone());
+        // The source-state borrow is scoped so the gallery constructor and
+        // the runtime read below cannot meet a held editor-state borrow.
+        let (pad, layouts) = {
+            let source = session.source_state.borrow();
+            let state = source
+                .as_ref()
+                .expect("motion host installed with image state");
+            let texture = CardTexture::new(session, true);
+            let pad = TransformPreview::new(state, texture.clone());
+            let layouts = transform_layouts_section(state, &texture, {
+                let pad = pad.clone();
+                Rc::new(move |pose| pad.emit(pose))
+            });
+            (pad, layouts)
+        };
         let root = &parts.transform.camera_panel;
         root.add_css_class("editor-inspector-placeholder-shell");
         let zoom =
@@ -102,15 +127,44 @@ impl Camera {
         let header = GtkBox::new(Orientation::Horizontal, 8);
         header.append(&modes);
         header.append(&reset);
-        root.append(&header);
-        root.append(&pad.widget());
-        root.append(&zoom.widget());
-        root.append(&roll.widget());
-        let layouts = transform_layouts_section(state, &texture, {
-            let pad = pad.clone();
-            Rc::new(move |pose| pad.emit(pose))
-        });
-        root.append(&layouts);
+        // The pose editor and gallery occupy the same left-panel slot. Only
+        // one of them is visible for the stage the inspector is showing.
+        let layout_page = GtkBox::new(Orientation::Vertical, 8);
+        layout_page.append(&header);
+        layout_page.append(&pad.widget());
+        layout_page.append(&zoom.widget());
+        layout_page.append(&roll.widget());
+        layout_page.append(&layouts);
+        root.append(&layout_page);
+
+        let gallery = gallery::EdgeGallery::new(session);
+        let gallery_widget = gallery.widget();
+        gallery_widget.set_visible(false);
+        root.append(&gallery_widget);
+
+        let prev = nav_button("go-previous-symbolic", &t("Previous camera clip"));
+        let next = nav_button("go-next-symbolic", &t("Next camera clip"));
+        let nav_dots_box = GtkBox::new(Orientation::Horizontal, 3);
+        nav_dots_box.set_halign(gtk4::Align::Center);
+        nav_dots_box.set_valign(gtk4::Align::Center);
+        nav_dots_box.set_hexpand(true);
+        let nav_leading = nav_ellipsis();
+        nav_dots_box.append(&nav_leading);
+        let mut nav_dots = Vec::new();
+        for _ in 0..NAV_DOT_WINDOW {
+            let dot = Label::new(Some("\u{2022}"));
+            dot.set_opacity(0.45);
+            dot.set_visible(false);
+            nav_dots_box.append(&dot);
+            nav_dots.push(dot);
+        }
+        let nav_trailing = nav_ellipsis();
+        nav_dots_box.append(&nav_trailing);
+        let nav = GtkBox::new(Orientation::Horizontal, 2);
+        nav.set_hexpand(true);
+        nav.append(&prev);
+        nav.append(&nav_dots_box);
+        nav.append(&next);
 
         let row = GtkBox::new(Orientation::Horizontal, 0);
         row.set_homogeneous(true);
@@ -126,7 +180,6 @@ impl Camera {
             button.add_css_class("editor-border-corner-option");
             let contents = GtkBox::new(Orientation::Vertical, 3);
             let icon = stage_icon(stage);
-            // Nothing is saved until a clip says so; the first sync corrects it.
             icon.set_opacity(if stage == Stage::Layout { 1.0 } else { 0.45 });
             if let Some(tooltip) = stage_tooltip(stage, false) {
                 button.set_tooltip_text(Some(&tooltip));
@@ -143,8 +196,17 @@ impl Camera {
             row.append(&button);
             stages.push((stage, button, icon));
         }
-        let inspector = &parts.transform.clip_box;
-        inspector.insert_child_after(&row, inspector.first_child().as_ref());
+        // The stage row stays visible with no clips selected, so it lives
+        // beside the clip card instead of inside it.
+        let stage_header = GtkBox::new(Orientation::Vertical, 6);
+        stage_header.append(&nav);
+        stage_header.append(&row);
+        parts
+            .panels
+            .inspector
+            .insert_child_after(&stage_header, Some(&parts.shared.clip_hint));
+
+        let initial_selection = session.runtime.borrow().motion.selected;
         Self {
             pad,
             zoom,
@@ -153,13 +215,41 @@ impl Camera {
             stage: Rc::new(Cell::new(Stage::Layout)),
             stages,
             syncing: parts.shared.inspector_syncing.clone(),
+            layout_page,
+            clip_box: parts.transform.clip_box.clone(),
+            gallery,
+            gallery_widget,
+            last_selection: Rc::new(Cell::new(initial_selection)),
+            nav,
+            prev,
+            next,
+            nav_dots,
+            nav_leading,
+            nav_trailing,
+            nav_state: Rc::new(Cell::new(None)),
         }
     }
 
-    pub(super) fn sync(&self, clip: Option<&MotionSegment>, perspective: f64) {
-        let pose = clip
-            .map(|clip| self.stage.get().pose(clip))
-            .unwrap_or_default();
+    pub(super) fn sync(
+        &self,
+        clip: Option<&MotionSegment>,
+        selected_index: Option<usize>,
+        segment_count: usize,
+        perspective: f64,
+        enter_animation: MotionEdgeAnimation,
+        exit_animation: MotionEdgeAnimation,
+    ) {
+        let mut stage = self.stage.get();
+        // A clip picked in the timeline always takes the inspector back to
+        // Layouts, where its pose controls live.
+        if stage != Stage::Layout && selected_index.is_some_and(|index| index < segment_count) {
+            stage = Stage::Layout;
+            self.stage.set(stage);
+        }
+        if let Some(index) = selected_index.filter(|index| *index < segment_count) {
+            self.last_selection.set(Some(index));
+        }
+        let pose = clip.map(|clip| clip.to).unwrap_or_default();
         self.pad.set_transform(StaticImageTransform {
             yaw: pose.rotation_y,
             pitch: pose.rotation_x,
@@ -171,32 +261,49 @@ impl Camera {
         });
         self.zoom.set_value(pose.scale);
         self.roll.set_value(pose.rotation_z);
-        for (stage, button, icon) in &self.stages {
-            match stage {
+        for (button_stage, button, icon) in &self.stages {
+            match button_stage {
                 Stage::Layout => {
-                    let count = if clip.is_some_and(|c| c.exit_pose.is_some()) {
-                        "3"
-                    } else {
-                        "2"
-                    };
                     if let Some(label) = icon.downcast_ref::<Label>() {
-                        label.set_label(count);
+                        label.set_label(&segment_count.to_string());
                     }
                 }
                 _ => {
-                    let saved = match stage {
-                        Stage::Enter => clip.is_some_and(|c| c.entry_pose.is_some()),
-                        _ => clip.is_some_and(|c| c.exit_pose.is_some()),
-                    };
-                    // The icon dims while the stage still follows the clip's
-                    // default pose, and the tooltip says which it is.
+                    let saved = match button_stage {
+                        Stage::Enter => enter_animation,
+                        _ => exit_animation,
+                    } != MotionEdgeAnimation::None;
                     icon.set_opacity(if saved { 1.0 } else { 0.45 });
-                    if let Some(tooltip) = stage_tooltip(*stage, saved) {
+                    if let Some(tooltip) = stage_tooltip(*button_stage, saved) {
                         button.set_tooltip_text(Some(&tooltip));
                     }
                 }
             }
+            if *button_stage == stage && !button.is_active() {
+                let was_syncing = self.syncing.replace(true);
+                button.set_active(true);
+                self.syncing.set(was_syncing);
+            }
         }
+
+        let showing_gallery = stage != Stage::Layout;
+        self.layout_page.set_visible(!showing_gallery);
+        self.gallery_widget.set_visible(showing_gallery);
+        // The clip card holds the timing controls, which belong to Layouts.
+        self.clip_box
+            .set_visible(clip.is_some() && !showing_gallery);
+        if showing_gallery {
+            let active = match stage {
+                Stage::Exit => exit_animation,
+                _ => enter_animation,
+            };
+            self.gallery.sync(stage == Stage::Exit, active);
+        }
+        self.sync_nav(selected_index, segment_count);
+    }
+
+    pub(super) fn showing_layouts(&self) -> bool {
+        self.stage.get() == Stage::Layout
     }
 
     pub(super) fn install(
@@ -206,30 +313,120 @@ impl Camera {
         live: RequestLivePreview,
         replay: RequestTransitionPreview,
     ) {
+        self.gallery.install(redraw.clone());
         for (stage, button, _) in &self.stages {
             let stage = *stage;
             let current = self.stage.clone();
             let runtime = session.runtime.clone();
             let redraw = redraw.clone();
-            button.connect_toggled(move |button| {
-                if !button.is_active() {
+            let last_selection = self.last_selection.clone();
+            let syncing = self.syncing.clone();
+            button.connect_clicked(move |_| {
+                if syncing.get() {
                     return;
                 }
                 current.set(stage);
-                let mut runtime = runtime.borrow_mut();
-                runtime.stop_auto_preview();
-                if let Some(clip) = runtime.motion.selected_segment() {
-                    runtime.motion.playhead = stage.time(clip);
+                {
+                    let mut runtime = runtime.borrow_mut();
+                    stop_preview(&mut runtime);
+                    runtime.source_selected = false;
+                    match stage {
+                        Stage::Layout => {
+                            let count = runtime.motion.segments.len();
+                            let remembered = last_selection.get().filter(|index| *index < count);
+                            runtime.motion.selected =
+                                remembered.or_else(|| (count > 0).then_some(0));
+                            runtime.motion.selected_text = None;
+                            if let Some(index) = runtime.motion.selected {
+                                if let Some(clip) = runtime.motion.segments.get(index) {
+                                    let time = layout_time(clip);
+                                    runtime.motion.playhead = time;
+                                }
+                            }
+                        }
+                        Stage::Enter | Stage::Exit => {
+                            if let Some(selected) = runtime
+                                .motion
+                                .selected
+                                .filter(|index| *index < runtime.motion.segments.len())
+                            {
+                                last_selection.set(Some(selected));
+                            }
+                            runtime.motion.selected = None;
+                            runtime.motion.selected_text = None;
+                        }
+                    }
                 }
-                drop(runtime);
                 redraw();
             });
         }
+        self.prev.connect_clicked({
+            let runtime = session.runtime.clone();
+            let current = self.stage.clone();
+            let syncing = self.syncing.clone();
+            let last_selection = self.last_selection.clone();
+            let redraw = redraw.clone();
+            move |_| {
+                if syncing.get() {
+                    return;
+                }
+                let mut runtime = runtime.borrow_mut();
+                let count = runtime.motion.segments.len();
+                let active = runtime
+                    .motion
+                    .selected
+                    .or(last_selection.get())
+                    .filter(|index| *index < count);
+                let Some(target) = active.and_then(|index| index.checked_sub(1)) else {
+                    return;
+                };
+                select_clip(&mut runtime, target);
+                current.set(Stage::Layout);
+                last_selection.set(Some(target));
+                drop(runtime);
+                redraw();
+            }
+        });
+        self.next.connect_clicked({
+            let runtime = session.runtime.clone();
+            let current = self.stage.clone();
+            let syncing = self.syncing.clone();
+            let last_selection = self.last_selection.clone();
+            let redraw = redraw.clone();
+            move |_| {
+                if syncing.get() {
+                    return;
+                }
+                let mut runtime = runtime.borrow_mut();
+                let count = runtime.motion.segments.len();
+                let active = runtime
+                    .motion
+                    .selected
+                    .or(last_selection.get())
+                    .filter(|index| *index < count);
+                let target = match active {
+                    Some(index) if index + 1 < count => Some(index + 1),
+                    Some(_) => None,
+                    None if count > 0 => Some(0),
+                    None => None,
+                };
+                let Some(target) = target else {
+                    return;
+                };
+                select_clip(&mut runtime, target);
+                current.set(Stage::Layout);
+                last_selection.set(Some(target));
+                drop(runtime);
+                redraw();
+            }
+        });
         let edit = {
             let runtime = session.runtime.clone();
-            let stage = self.stage.clone();
             let syncing = self.syncing.clone();
             let replay = replay.clone();
+            let redraw = redraw.clone();
+            let live = live.clone();
+            let last_selection = self.last_selection.clone();
             Rc::new(move |pose: Option<StaticImageTransform>, animate: bool| {
                 if syncing.get() {
                     return;
@@ -248,16 +445,18 @@ impl Camera {
                     return;
                 };
                 let start = clip.start;
-                let (mut enter, mut target, mut exit) = (clip.entry_pose, clip.to, clip.exit_pose);
-                let value = pose.map(StaticImageTransform::motion_transform);
-                match stage.get() {
-                    Stage::Enter => enter = value,
-                    Stage::Layout => target = value.unwrap_or_default(),
-                    Stage::Exit => exit = value,
-                }
-                runtime.motion.set_camera_poses(enter, target, exit);
+                let (enter, exit) = (clip.entry_pose, clip.exit_pose);
+                // Preserve legacy per-clip poses when editing the layout.
+                runtime.motion.set_camera_poses(
+                    enter,
+                    pose.map(StaticImageTransform::motion_transform)
+                        .unwrap_or_default(),
+                    exit,
+                );
+                last_selection.set(runtime.motion.selected);
                 if let Some(clip) = runtime.motion.selected_segment() {
-                    runtime.motion.playhead = stage.get().time(clip);
+                    let time = layout_time(clip);
+                    runtime.motion.playhead = time;
                 }
                 drop(runtime);
                 redraw();
@@ -308,13 +507,89 @@ impl Camera {
             });
         }
     }
+
+    fn sync_nav(&self, selected_index: Option<usize>, segment_count: usize) {
+        let active = selected_index
+            .or_else(|| self.last_selection.get())
+            .filter(|index| *index < segment_count);
+        let window = NAV_DOT_WINDOW.min(segment_count);
+        let start = if segment_count <= NAV_DOT_WINDOW {
+            0
+        } else {
+            let center = active.unwrap_or(0);
+            center
+                .saturating_sub(NAV_DOT_WINDOW / 2)
+                .min(segment_count - NAV_DOT_WINDOW)
+        };
+        let end = (start + window).min(segment_count);
+        let key = (segment_count, active, start, end);
+        if self.nav_state.get() == Some(key) {
+            return;
+        }
+        self.nav_state.set(Some(key));
+        self.nav.set_visible(segment_count > 1);
+        self.nav_leading.set_visible(start > 0);
+        self.nav_trailing.set_visible(end < segment_count);
+        for (offset, dot) in self.nav_dots.iter().enumerate() {
+            let visible = offset < window;
+            dot.set_visible(visible);
+            if visible {
+                dot.set_opacity(if active == Some(start + offset) {
+                    1.0
+                } else {
+                    0.45
+                });
+            }
+        }
+        self.prev
+            .set_sensitive(active.is_some_and(|index| index > 0));
+        self.next.set_sensitive(match active {
+            Some(index) => index + 1 < segment_count,
+            None => segment_count > 0,
+        });
+    }
 }
 
-/// The stage row's leading glyph: the Layouts count, or the enter/exit arrow.
+fn stop_preview(runtime: &mut MotionRuntime) {
+    runtime.stop_auto_preview();
+    runtime.playing = false;
+    runtime.last_tick = None;
+}
+
+fn select_clip(runtime: &mut MotionRuntime, index: usize) {
+    let Some(clip) = runtime.motion.segments.get(index) else {
+        return;
+    };
+    let time = layout_time(clip);
+    stop_preview(runtime);
+    runtime.source_selected = false;
+    runtime.motion.selected = Some(index);
+    runtime.motion.selected_text = None;
+    runtime.motion.playhead = time;
+}
+
+fn nav_button(icon: &str, tooltip: &str) -> Button {
+    let button = Button::new();
+    let image = Image::from_icon_name(icon);
+    image.set_pixel_size(12);
+    button.set_child(Some(&image));
+    button.add_css_class("editor-transform-reset-icon");
+    button.set_tooltip_text(Some(tooltip));
+    button
+}
+
+fn nav_ellipsis() -> Label {
+    let label = Label::new(Some("\u{2026}"));
+    label.set_opacity(0.45);
+    label.set_visible(false);
+    label
+}
+
+/// The stage row's leading glyph: the clip count, or the enter/exit arrow.
 fn stage_icon(stage: Stage) -> gtk4::Widget {
     match stage {
         Stage::Layout => {
-            let count = Label::new(Some("2"));
+            let count = Label::new(Some("0"));
             count.upcast()
         }
         Stage::Enter => panel_line_icon(|cr| {
@@ -348,13 +623,12 @@ fn stage_icon(stage: Stage) -> gtk4::Widget {
     }
 }
 
-/// Whether a stage's pose has been saved, in the words the button carries.
 fn stage_tooltip(stage: Stage, saved: bool) -> Option<String> {
     match (stage, saved) {
-        (Stage::Enter, true) => Some(t("Enter pose saved")),
-        (Stage::Enter, false) => Some(t("Use the left panel to set an enter pose")),
-        (Stage::Exit, true) => Some(t("Exit pose saved")),
-        (Stage::Exit, false) => Some(t("Use the left panel to set an exit pose")),
+        (Stage::Enter, true) => Some(t("Enter animation applied")),
+        (Stage::Enter, false) => Some(t("Choose an enter animation")),
+        (Stage::Exit, true) => Some(t("Exit animation applied")),
+        (Stage::Exit, false) => Some(t("Choose an exit animation")),
         (Stage::Layout, _) => None,
     }
 }

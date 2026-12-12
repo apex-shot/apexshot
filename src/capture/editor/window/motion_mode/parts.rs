@@ -135,5 +135,5 @@ pub(in crate::capture::editor::window) struct MotionTransformControlParts {
     pub ease_slider: FillSlider,
     pub ease_value: Label,
     pub timing_kind_buttons: Vec<(MotionEffectTransformTiming, ToggleButton)>,
-    pub fit_duration: Button,
+    pub fit_duration: ToggleButton,
 }

@@ -35,7 +35,6 @@ pub(super) fn make_redraw(
     let blur_value = parts.shared.blur_value.clone();
     let blur_shutter_slider = parts.shared.blur_shutter_slider.clone();
     let blur_shutter_value = parts.shared.blur_shutter_value.clone();
-    let clip_box = parts.transform.clip_box.clone();
     let text_title = parts.text.text_title.clone();
     let text_empty_box = parts.text.text_empty_box.clone();
     let text_editor_box = parts.text.text_editor_box.clone();
@@ -90,6 +89,7 @@ pub(super) fn make_redraw(
     let pos_y_value = parts.transform.pos_y_value.clone();
     let ease_slider = parts.transform.ease_slider.clone();
     let ease_value = parts.transform.ease_value.clone();
+    let fit_duration = parts.transform.fit_duration.clone();
     let timing_kind_buttons = parts.transform.timing_kind_buttons.clone();
     let syncing = parts.shared.inspector_syncing.clone();
     let last_had_text = Rc::new(std::cell::Cell::new(false));
@@ -135,6 +135,10 @@ pub(super) fn make_redraw(
         let blur_settings = runtime.motion.motion_blur_settings.clamped();
         let perspective_intensity = runtime.motion.perspective_intensity;
         let duration = runtime.motion.duration;
+        let selected_index = runtime.motion.selected;
+        let segment_count = runtime.motion.segments.len();
+        let enter_animation = runtime.motion.enter_animation;
+        let exit_animation = runtime.motion.exit_animation;
         let transform_timing = runtime.motion.selected_transform_timing().clamped();
         let segments: Vec<_> = runtime
             .motion
@@ -184,7 +188,17 @@ pub(super) fn make_redraw(
                 };
             button.set_active(active);
         }
-        camera.sync(selected.as_ref(), perspective_intensity);
+        fit_duration.set_active(selected.as_ref().is_some_and(|segment| {
+            (segment.timing.transition_duration - segment.duration()).abs() < 1e-6
+        }));
+        camera.sync(
+            selected.as_ref(),
+            selected_index,
+            segment_count,
+            perspective_intensity,
+            enter_animation,
+            exit_animation,
+        );
         let has_clip = selected.is_some();
         let has_text = selected_text.is_some();
         // Selecting a clip reveals its page, so clicking a title or a motion
@@ -201,14 +215,13 @@ pub(super) fn make_redraw(
         } else if has_clip && !was_clip {
             super::super::show_motion_tool_page(&chrome, super::super::MOTION_PAGE);
         }
-        clip_box.set_visible(has_clip);
         // Text is its own page now, so it shows its empty state instead of
         // hiding: the panel is reachable with nothing selected, and a text
         // clip selects it.
         text_title.set_visible(has_any_text);
         text_empty_box.set_visible(!has_any_text);
         text_editor_box.set_visible(has_any_text);
-        clip_hint.set_visible(!has_clip && !has_text);
+        clip_hint.set_visible(camera.showing_layouts() && !has_clip && !has_text);
         // Only show fields for the lines sharing this clip’s timing.
         for (index, view) in text_views.iter().enumerate() {
             let field_visible = index < segments.len();

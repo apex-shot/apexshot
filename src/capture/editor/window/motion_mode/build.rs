@@ -392,7 +392,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     ease_slider.set_value(1200.0);
     timing_section.append(&ease_value);
     let duration_row = GtkBox::new(Orientation::Horizontal, 6);
-    let fit_duration = Button::new();
+    let fit_duration = ToggleButton::new();
     fit_duration.set_tooltip_text(Some(&t("Fit transition to clip duration")));
     fit_duration.add_css_class("editor-transform-mode");
     fit_duration.set_child(Some(&panel_line_icon(|cr| {

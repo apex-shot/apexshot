@@ -316,6 +316,7 @@ pub(super) fn install(
     parts.transform.ease_slider.connect_value_changed({
         let session = session.runtime.clone();
         let ease_value = parts.transform.ease_value.clone();
+        let fit_duration = parts.transform.fit_duration.clone();
         let request_transition_preview = request_transition_preview.clone();
         let request_live_preview = request_live_preview.clone();
         let syncing = parts.shared.inspector_syncing.clone();
@@ -336,6 +337,13 @@ pub(super) fn install(
                 runtime.begin_motion_edit();
                 runtime.motion.set_selected_transition_ms(transition_ms);
             }
+            let fitted = {
+                let runtime = session.borrow();
+                runtime.motion.selected_segment().is_some_and(|segment| {
+                    (segment.timing.transition_duration - segment.duration()).abs() < 1e-6
+                })
+            };
+            fit_duration.set_active(fitted);
             ease_value.set_label(&format!("{transition_ms}ms"));
             match segment_start {
                 Some(start) => request_transition_preview(start),
@@ -345,17 +353,37 @@ pub(super) fn install(
     });
 
     parts.transform.fit_duration.connect_clicked({
-        let slider = parts.transform.ease_slider.clone();
         let runtime = session.runtime.clone();
-        move |_| {
-            let duration = runtime
-                .borrow()
-                .motion
-                .selected_segment()
-                .map(|clip| clip.duration());
-            if let Some(seconds) = duration {
-                slider.set_value(seconds * 1000.0);
+        let syncing = parts.shared.inspector_syncing.clone();
+        let redraw = redraw.clone();
+        let request = request_transition_preview.clone();
+        move |button| {
+            if syncing.get() {
+                return;
             }
+            let mut runtime = runtime.borrow_mut();
+            let Some(clip) = runtime.motion.selected_segment() else {
+                return;
+            };
+            let start = clip.start;
+            let duration = clip.duration();
+            let timing = clip.timing;
+            if timing.transition_duration == duration {
+                drop(runtime);
+                button.set_active(true);
+                return;
+            }
+            // The slider rounds to milliseconds. Preserve the exact clip span.
+            runtime.begin_motion_command();
+            runtime
+                .motion
+                .set_transform_timing(MotionEffectTransformTiming {
+                    transition_duration: duration,
+                    ..timing
+                });
+            drop(runtime);
+            redraw();
+            request(start);
         }
     });
     for (preset, button) in &parts.transform.timing_kind_buttons {
@@ -363,7 +391,11 @@ pub(super) fn install(
         let session = session.runtime.clone();
         let redraw = redraw.clone();
         let request = request_transition_preview.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
         button.connect_clicked(move |_| {
+            if syncing.get() {
+                return;
+            }
             let mut runtime = session.borrow_mut();
             let Some(segment) = runtime.motion.selected_segment() else {
                 return;
