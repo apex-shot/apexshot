@@ -557,7 +557,9 @@ mod tests {
     #[test]
     fn motion_pages_share_the_static_sidebar_width() {
         use gtk4::prelude::*;
-        let Some(()) = crate::test_support::with_gtk(|| {
+        // Measure on the GTK thread and assert on the test thread, so a
+        // mismatch reports the widths and the widest rows in the test output.
+        let Some(report) = crate::test_support::with_gtk(|| {
             crate::capture::editor::ui_support::install_editor_css();
             crate::recording::editor::ui_support::install_recording_editor_css();
             let app = crate::test_support::test_app();
@@ -598,24 +600,26 @@ mod tests {
                 ("appearance", &host.parts.panels.appearance_inspector),
                 ("watermark", &host.parts.panels.watermark_inspector),
             ];
-            let mut minimums = Vec::new();
+            let mut report = Vec::new();
             for (name, panel) in panels {
                 let mut rows = Vec::new();
                 walk(panel.upcast_ref::<gtk4::Widget>(), 0, &mut rows);
                 let (minimum, natural, _, _) = panel.measure(gtk4::Orientation::Horizontal, -1);
-                eprintln!("{name}: minimum {minimum}px natural {natural}px");
-                minimums.push((name, minimum));
                 rows.sort_by(|a, b| b.0.cmp(&a.0));
-                for (min, what) in rows.iter().take(12) {
-                    eprintln!("  {min:4}px {what}");
-                }
+                rows.truncate(12);
+                report.push((name, minimum, natural, rows));
             }
-            assert!(
-                minimums.windows(2).all(|pair| pair[0].1 == pair[1].1),
-                "every Motion page must keep the sidebar at one width: {minimums:?}"
-            );
+            report
         }) else {
             return;
         };
+        let minimums: Vec<(&str, i32)> = report
+            .iter()
+            .map(|(name, minimum, _, _)| (*name, *minimum))
+            .collect();
+        assert!(
+            minimums.windows(2).all(|pair| pair[0].1 == pair[1].1),
+            "every Motion page must keep the sidebar at one width: {minimums:?}\n{report:#?}"
+        );
     }
 }
