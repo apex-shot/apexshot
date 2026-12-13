@@ -182,12 +182,22 @@ impl EditorState {
         }
         // Live-update the selected marker so a size change is visible immediately.
         if let Some(index) = self.selected_action_index {
-            match self.actions.get_mut(index) {
+            match self.actions.get(index) {
                 Some(AnnotationAction::Number {
-                    size: action_size, ..
-                }) => {
-                    if *action_size != size {
-                        *action_size = size;
+                    position,
+                    size: current,
+                    ..
+                }) if *current != size => {
+                    let geometry = self.number_geometry(*position, size);
+                    if let AnnotationAction::Number {
+                        position,
+                        size: current,
+                        marker_scale,
+                        ..
+                    } = &mut self.actions[index]
+                    {
+                        (*position, *marker_scale) = geometry;
+                        *current = size;
                         changed = true;
                         action_changed = true;
                     }

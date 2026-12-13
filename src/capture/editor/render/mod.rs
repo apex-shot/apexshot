@@ -205,8 +205,18 @@ pub fn draw_annotation_action(context: &gtk4::cairo::Context, action: &Annotatio
             color,
             style,
             size,
+            marker_scale,
             shadow,
-        } => draw_number_with_shadow(context, *position, *number, *color, *style, *size, *shadow),
+        } => draw_number_with_shadow(
+            context,
+            *position,
+            *number,
+            *color,
+            *style,
+            *size,
+            *marker_scale,
+            *shadow,
+        ),
         AnnotationAction::Obfuscate { .. } => {}
         AnnotationAction::Focus { .. } => {}
     }
@@ -316,6 +326,7 @@ pub fn draw_draft_action(context: &gtk4::cairo::Context, action: &AnnotationActi
             color,
             style,
             size,
+            marker_scale,
             shadow,
         } => {
             draw_number_with_shadow(
@@ -325,6 +336,7 @@ pub fn draw_draft_action(context: &gtk4::cairo::Context, action: &AnnotationActi
                 color.with_alpha(0.88),
                 *style,
                 *size,
+                *marker_scale,
                 *shadow,
             );
         }
@@ -845,6 +857,7 @@ pub fn draw_number(
     let _ = context.show_text(&label);
     context.new_path();
 }
+#[allow(clippy::too_many_arguments)]
 fn draw_number_with_shadow(
     context: &gtk4::cairo::Context,
     position: Point,
@@ -852,11 +865,23 @@ fn draw_number_with_shadow(
     color: DrawColor,
     style: NumberingStyle,
     size: NumberSize,
+    marker_scale: f64,
     shadow: bool,
 ) {
+    let _ = context.save();
+    context.translate(position.x, position.y);
+    context.scale(marker_scale, marker_scale);
     draw_shadow_layer(context, shadow, color, |ctx, draw_color| {
-        draw_number(ctx, position, number, draw_color, style, size);
+        draw_number(
+            ctx,
+            Point { x: 0.0, y: 0.0 },
+            number,
+            draw_color,
+            style,
+            size,
+        );
     });
+    let _ = context.restore();
 }
 pub fn draw_canvas_checkerboard_background(
     context: &gtk4::cairo::Context,
@@ -1647,6 +1672,36 @@ mod tests {
             editor_image_filter_for_scale(2.0),
             gtk4::cairo::Filter::Good
         );
+    }
+
+    #[test]
+    fn number_presets_remain_legible_in_a_quarter_scale_preview() {
+        use gtk4::cairo::{Context, Format, ImageSurface};
+
+        for size in NumberSize::ALL {
+            let mut surface = ImageSurface::create(Format::ARgb32, 64, 64).unwrap();
+            let context = Context::new(&surface).unwrap();
+            context.scale(0.25, 0.25);
+            draw_annotation_action(
+                &context,
+                &AnnotationAction::Number {
+                    position: Point { x: 128.0, y: 128.0 },
+                    number: 1,
+                    color: DrawColor::new(0.0, 0.0, 1.0, 1.0),
+                    style: NumberingStyle::Numeric,
+                    size,
+                    marker_scale: 4.0,
+                    shadow: false,
+                },
+            );
+            drop(context);
+            let stride = surface.stride() as usize;
+            let data = surface.data().unwrap();
+            let image = cairo_argb_to_rgba_image(64, 64, stride, &data);
+            let edge = 32 + size.radius() as u32;
+            assert_eq!(image.get_pixel(edge - 2, 32)[3], 255);
+            assert_eq!(image.get_pixel(edge + 2, 32)[3], 0);
+        }
     }
 
     #[test]

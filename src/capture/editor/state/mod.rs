@@ -485,9 +485,15 @@ impl EditorState {
         )
     }
 
-    pub fn add_number_marker(&mut self, position: Point) {
-        let number = self.next_number;
-        let radius = self.number_size.radius();
+    fn number_geometry(&self, position: Point, size: NumberSize) -> (Point, f64) {
+        // Store the scale at placement so zoom, crop and export keep the same
+        // geometry. At a 1024px fitted long edge the presets span 24–50px.
+        // Limit growth on panoramas and never shrink small-image markers.
+        let (w, h) = self.base_image.dimensions();
+        let marker_scale = (f64::from(w.max(h)) / 1024.0)
+            .min(f64::from(w.min(h)) / 256.0)
+            .max(1.0);
+        let radius = size.radius() * marker_scale;
         let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
         let span_x = max_x - min_x;
         let span_y = max_y - min_y;
@@ -503,15 +509,24 @@ impl EditorState {
             position.y.clamp(min_y + radius, max_y - radius)
         };
 
-        self.push_action(AnnotationAction::Number {
-            position: Point {
+        (
+            Point {
                 x: clamped_x,
                 y: clamped_y,
             },
-            number,
+            marker_scale,
+        )
+    }
+
+    pub fn add_number_marker(&mut self, position: Point) {
+        let (position, marker_scale) = self.number_geometry(position, self.number_size);
+        self.push_action(AnnotationAction::Number {
+            position,
+            number: self.next_number,
             color: self.selected_color,
             style: self.numbering_style,
             size: self.number_size,
+            marker_scale,
             shadow: self.draw_object_shadow,
         });
     }

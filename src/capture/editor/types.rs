@@ -940,6 +940,7 @@ pub enum AnnotationAction {
         color: DrawColor,
         style: NumberingStyle,
         size: NumberSize,
+        marker_scale: f64,
         shadow: bool,
     },
     Obfuscate {

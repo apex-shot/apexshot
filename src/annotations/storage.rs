@@ -473,6 +473,7 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             color,
             style,
             size,
+            marker_scale,
             shadow,
         } => Some(SerializableAnnotation::Number {
             position: Point::from_editor(*position),
@@ -480,6 +481,7 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             color: color_to_serializable(*color),
             style: numbering_style_to_serializable(*style),
             size: number_size_to_serializable(*size),
+            marker_scale: *marker_scale,
             shadow: *shadow,
         }),
 
@@ -607,6 +609,7 @@ pub fn serializable_to_action(ann: &SerializableAnnotation) -> AnnotationAction 
             color,
             style,
             size,
+            marker_scale,
             shadow,
         } => AnnotationAction::Number {
             position: position.to_editor(),
@@ -614,6 +617,7 @@ pub fn serializable_to_action(ann: &SerializableAnnotation) -> AnnotationAction 
             color: color_from_serializable(*color),
             style: serializable_to_numbering_style(*style),
             size: serializable_to_number_size(*size),
+            marker_scale: marker_scale.max(1.0),
             shadow: *shadow,
         },
 
@@ -857,6 +861,30 @@ fn serializable_to_number_size(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn number_scale_round_trips_and_legacy_markers_keep_their_size() {
+        use crate::capture::editor::types::Point;
+        let action = AnnotationAction::Number {
+            position: Point { x: 80.0, y: 90.0 },
+            number: 1,
+            color: DrawColor::new(1.0, 0.0, 0.0, 1.0),
+            style: crate::capture::editor::numbering_style::NumberingStyle::Numeric,
+            size: crate::capture::editor::numbering_style::NumberSize::Large,
+            marker_scale: 2.5,
+            shadow: false,
+        };
+        let mut json = serde_json::to_value(action_to_serializable(&action).unwrap()).unwrap();
+        for expected in [2.5, 1.0] {
+            let saved = serde_json::from_value(json.clone()).unwrap();
+            let AnnotationAction::Number { marker_scale, .. } = serializable_to_action(&saved)
+            else {
+                panic!("expected a number marker");
+            };
+            assert_eq!(marker_scale, expected);
+            json.as_object_mut().unwrap().remove("marker_scale");
+        }
+    }
 
     #[test]
     fn arrow_reverse_state_round_trips_and_legacy_files_default_to_normal() {

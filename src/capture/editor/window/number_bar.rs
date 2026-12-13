@@ -276,6 +276,7 @@ mod tests {
             color: DrawColor::new(1.0, 0.0, 0.0, 1.0),
             style: NumberingStyle::Numeric,
             size: crate::capture::editor::numbering_style::NumberSize::Medium,
+            marker_scale: 1.0,
             shadow: false,
         });
         st.selected_action_index = Some(0);
