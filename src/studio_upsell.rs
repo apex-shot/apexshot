@@ -1,7 +1,6 @@
 //! The in-editor card that offers Studio at the moment an export needs it.
 
-use crate::capture::editor::window::icon_names::custom;
-use crate::i18n::{t, tfmt};
+use crate::i18n::t;
 use crate::studio_entitlement::{
     activate_token, ensure_export_allowed, studio_page_url, StudioCapabilities,
     StudioEntitlementError,
@@ -20,9 +19,12 @@ const SCRIM_CLASS: &str = "apexshot-studio-scrim";
 pub(crate) const LIGHT_CLASS: &str = "apexshot-studio-light";
 const CARD_WIDTH: f64 = 600.0;
 const NATURAL_WIDTH_CHARS: i32 = 20;
-const HERO_HEIGHT: f64 = 190.0;
+const HERO_HEIGHT: f64 = 150.0;
 const CTA_WIDTH: f64 = 320.0;
 const HEADLINE_WIDTH_CHARS: i32 = 26;
+const OFFER_TITLE_WIDTH_CHARS: i32 = 34;
+const OFFER_SUBTITLE_WIDTH_CHARS: i32 = 60;
+const OFFER_TERMS_WIDTH_CHARS: i32 = 52;
 
 /// The scale the sheet is authored against. GDK already reports a scaled
 /// display on Linux, so only Windows needs the conversion.
@@ -46,8 +48,8 @@ pub(crate) fn px(value: f64) -> i32 {
 const CSS: &str = r#"
     /* The card borrows the editor's own dialog surface (see
        14-upscale-preview.css): a #141414 sheet, hairline rims, 7-14px radii,
-       muted secondary copy and the flat #ff670d action. No glow, no
-       gradients, no drop shadows over the canvas. */
+       muted secondary copy and the flat #ff670d action. The purchase card is
+       the one exception: it carries a low amber glow behind the price. */
     window.apexshot-studio-prompt { background: transparent; }
     .apexshot-studio-scrim {
         background: rgba(0, 0, 0, 0.55);
@@ -60,6 +62,19 @@ const CSS: &str = r#"
         border: 1px solid rgba(255, 255, 255, 0.10);
         border-radius: 14px;
         box-shadow: none;
+    }
+    /* Only the in-editor overlay, not standalone purchase or release windows. */
+    .apexshot-studio-scrim .apexshot-studio-card {
+        border-radius: 22px;
+        box-shadow: 0 16px 44px alpha(black, 0.32);
+    }
+    .apexshot-studio-scrim:not(.apexshot-studio-light) .apexshot-studio-card:not(.apexshot-studio-card-purchase) {
+        background: linear-gradient(to bottom, #292625, #202020);
+    }
+    .apexshot-studio-scrim button.apexshot-studio-primary,
+    .apexshot-studio-scrim button.apexshot-studio-ghost,
+    .apexshot-studio-scrim button.apexshot-studio-activate {
+        border-radius: 8px;
     }
     .apexshot-studio-body { padding: 18px; }
     .apexshot-studio-body.apexshot-studio-body-offer { padding: 0 28px 22px 28px; }
@@ -117,20 +132,6 @@ const CSS: &str = r#"
         font-size: 13px;
         color: rgba(255, 255, 255, 0.55);
         text-shadow: 0 0 12px #141414, 0 0 4px #141414;
-    }
-    .apexshot-studio-meta {
-        font-size: 13px;
-        font-weight: 500;
-        color: rgba(255, 255, 255, 0.55);
-    }
-    .apexshot-studio-meta image { color: rgba(255, 255, 255, 0.45); }
-    .apexshot-studio-meta-accent { color: #f1f1f3; }
-    .apexshot-studio-meta-accent image { color: #ff670d; }
-    .apexshot-studio-meta-dot {
-        min-width: 3px;
-        min-height: 3px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.22);
     }
     .apexshot-studio-note { font-size: 12px; color: rgba(255, 255, 255, 0.50); }
     .apexshot-studio-fineprint { font-size: 11px; color: rgba(255, 255, 255, 0.40); }
@@ -227,12 +228,7 @@ const CSS: &str = r#"
         text-shadow: 0 0 12px #f6f7fb, 0 0 4px #f6f7fb;
     }
     .apexshot-studio-light .apexshot-studio-subtitle,
-    .apexshot-studio-light .apexshot-studio-lede,
-    .apexshot-studio-light .apexshot-studio-meta { color: rgba(29, 33, 41, 0.58); }
-    .apexshot-studio-light .apexshot-studio-meta image { color: rgba(29, 33, 41, 0.45); }
-    .apexshot-studio-light .apexshot-studio-meta-accent { color: #1d2129; }
-    .apexshot-studio-light .apexshot-studio-meta-accent image { color: #d15b12; }
-    .apexshot-studio-light .apexshot-studio-meta-dot { background: alpha(#111827, 0.20); }
+    .apexshot-studio-light .apexshot-studio-lede { color: rgba(29, 33, 41, 0.58); }
     .apexshot-studio-light .apexshot-studio-note { color: rgba(29, 33, 41, 0.55); }
     .apexshot-studio-light .apexshot-studio-fineprint { color: rgba(29, 33, 41, 0.45); }
     .apexshot-studio-light .apexshot-studio-separator { color: rgba(29, 33, 41, 0.25); }
@@ -264,6 +260,75 @@ const CSS: &str = r#"
         color: #1d2129;
     }
     .apexshot-studio-light entry.apexshot-studio-entry:focus-within { border-color: alpha(#111827, 0.30); }
+
+    /* The purchase card: charcoal warmed by a low amber glow, the one-time
+       price as the dominant element, and the terms beneath it as plain,
+       readable text. */
+    .apexshot-studio-card.apexshot-studio-card-purchase {
+        background-color: #111214;
+        background-image: linear-gradient(
+            to top,
+            rgba(255, 138, 61, 0.18) 0%,
+            rgba(255, 138, 61, 0.06) 26%,
+            rgba(255, 138, 61, 0) 54%
+        );
+        border-color: rgba(255, 190, 140, 0.18);
+    }
+    .apexshot-studio-offer-title {
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: -0.6px;
+        color: #f7f7f8;
+        text-shadow: 0 0 22px #111214, 0 0 10px #111214, 0 0 4px #111214;
+    }
+    .apexshot-studio-offer-subtitle {
+        font-size: 14px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.74);
+        text-shadow: 0 0 12px #111214, 0 0 4px #111214;
+    }
+    .apexshot-studio-price {
+        font-size: 38px;
+        font-weight: 600;
+        letter-spacing: -1px;
+        color: #ffffff;
+    }
+    .apexshot-studio-terms {
+        font-size: 14px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.80);
+    }
+    .apexshot-studio-terms-note {
+        font-size: 14px;
+        color: rgba(255, 255, 255, 0.64);
+    }
+    .apexshot-studio-light .apexshot-studio-card.apexshot-studio-card-purchase,
+    .apexshot-studio-light.apexshot-studio-card.apexshot-studio-card-purchase {
+        background-color: #fbf7f2;
+        background-image: linear-gradient(
+            to top,
+            rgba(209, 91, 18, 0.16) 0%,
+            rgba(209, 91, 18, 0.05) 26%,
+            rgba(209, 91, 18, 0) 54%
+        );
+        border-color: rgba(209, 91, 18, 0.18);
+    }
+    .apexshot-studio-light .apexshot-studio-offer-title,
+    .apexshot-studio-light.apexshot-studio-card .apexshot-studio-offer-title {
+        color: #111827;
+        text-shadow: 0 0 22px #fbf7f2, 0 0 10px #fbf7f2, 0 0 4px #fbf7f2;
+    }
+    .apexshot-studio-light .apexshot-studio-offer-subtitle,
+    .apexshot-studio-light.apexshot-studio-card .apexshot-studio-offer-subtitle {
+        color: rgba(17, 24, 39, 0.72);
+        text-shadow: 0 0 12px #fbf7f2, 0 0 4px #fbf7f2;
+    }
+    .apexshot-studio-light .apexshot-studio-price,
+    .apexshot-studio-light.apexshot-studio-card .apexshot-studio-price { color: #0f172a; }
+    .apexshot-studio-light .apexshot-studio-terms,
+    .apexshot-studio-light.apexshot-studio-card .apexshot-studio-terms { color: rgba(17, 24, 39, 0.80); }
+    .apexshot-studio-light .apexshot-studio-terms-note,
+    .apexshot-studio-light.apexshot-studio-card .apexshot-studio-terms-note { color: rgba(17, 24, 39, 0.64); }
 
     /* The trial toast floats over the canvas, so it borrows the sheet's
        surface but not its size or its focus behaviour. */
@@ -409,50 +474,6 @@ fn card_copy(error: &StudioEntitlementError) -> (String, String) {
         ),
         (Kind::StorageUnavailable, _) => (t("Studio isn't available"), error.localized_message()),
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Feature {
-    Style,
-    Motion,
-    Placement,
-    Camera,
-    Captions,
-    Cutout,
-    Redaction,
-    Upscale,
-}
-
-impl Feature {
-    fn is_used_by(self, capabilities: StudioCapabilities) -> bool {
-        match self {
-            Self::Style => capabilities.studio_style,
-            Self::Motion => capabilities.motion_export,
-            Self::Placement => capabilities.static_presentation,
-            Self::Camera => capabilities.advanced_zoom,
-            Self::Captions => capabilities.keystroke_captions,
-            Self::Cutout => capabilities.camera_cutout,
-            Self::Redaction => capabilities.video_redaction,
-            Self::Upscale => capabilities.image_upscale,
-        }
-    }
-}
-
-fn features_for(capabilities: StudioCapabilities) -> Vec<(Feature, bool)> {
-    let mut features = [
-        Feature::Style,
-        Feature::Motion,
-        Feature::Placement,
-        Feature::Camera,
-        Feature::Captions,
-        Feature::Cutout,
-        Feature::Redaction,
-        Feature::Upscale,
-    ]
-    .map(|feature| (feature, feature.is_used_by(capabilities)))
-    .to_vec();
-    features.sort_by_key(|(_, used)| !used);
-    features
 }
 
 /// Whether a card hosted in `widget` should use its dark palette, judged by
@@ -690,14 +711,13 @@ fn build_card(
 
     if kind == Kind::Purchase {
         body.add_css_class("apexshot-studio-body-offer");
+        card.add_css_class("apexshot-studio-card-purchase");
         let (title, subtitle) = card_copy(error);
         card.append(&hero(&title, &subtitle, dark, dismiss));
         card.append(&body);
         let focus_target = build_offer_body(
             &body,
             primary_action(error),
-            capabilities,
-            dark,
             OfferActions {
                 dismiss,
                 retry,
@@ -839,8 +859,6 @@ struct OfferActions<'a> {
 fn build_offer_body(
     body: &GtkBox,
     action: PrimaryAction,
-    capabilities: StudioCapabilities,
-    dark: bool,
     OfferActions {
         dismiss,
         retry,
@@ -849,13 +867,13 @@ fn build_offer_body(
     reveal: &Revealer,
     entry: &Entry,
 ) -> gtk4::Widget {
-    body.append(&offer_meta(capabilities, dark));
+    body.append(&purchase_terms());
 
     let primary = primary_button(&action.label());
     primary.add_css_class("apexshot-studio-cta");
     primary.set_halign(Align::Center);
     primary.set_size_request(px(CTA_WIDTH), -1);
-    primary.set_margin_top(px(22.0));
+    primary.set_margin_top(px(24.0));
     connect_primary(&primary, action, dismiss);
     body.append(&primary);
 
@@ -908,73 +926,36 @@ fn build_offer_body(
     primary.upcast()
 }
 
-/// The terms as one quiet line under the headline. When the export relies
-/// on Studio tools, the first of them leads the line in the accent.
-fn offer_meta(capabilities: StudioCapabilities, dark: bool) -> GtkBox {
-    let row = GtkBox::new(Orientation::Horizontal, px(12.0));
-    row.add_css_class("apexshot-studio-meta");
-    row.set_halign(Align::Center);
-    row.set_margin_top(px(14.0));
+/// The purchase card's terms: the one-time price as the card's dominant
+/// element, with what it includes stated plainly underneath.
+fn purchase_terms() -> GtkBox {
+    let block = GtkBox::new(Orientation::Vertical, 0);
+    block.set_halign(Align::Center);
+    block.set_margin_top(px(18.0));
 
-    let mut items: Vec<(String, &'static str, Option<String>, bool)> = Vec::new();
-    let used: Vec<(String, &'static str)> = features_for(capabilities)
-        .into_iter()
-        .filter(|(_, used)| *used)
-        .map(|(feature, _)| {
-            let (title, _, icon) = feature_copy(feature, dark);
-            (title, icon)
-        })
-        .collect();
-    if let Some((first, icon)) = used.first() {
-        let titles: Vec<&str> = used.iter().map(|(title, _)| title.as_str()).collect();
-        items.push((
-            tfmt("Uses {feature}", &[("feature", first.as_str())]),
-            *icon,
-            Some(tfmt(
-                "This export uses {features}",
-                &[("features", titles.join(", ").as_str())],
-            )),
-            true,
-        ));
-    }
-    items.push((
-        crate::studio_offer::price_label(),
-        custom::CHECK_SYMBOLIC,
-        None,
-        false,
-    ));
-    items.push((
-        t("12 months of updates"),
-        custom::CHECK_SYMBOLIC,
-        Some(t("Versions you get keep working forever.")),
-        false,
-    ));
+    let price = centered_label(&crate::studio_offer::price_label(), "apexshot-studio-price");
+    block.append(&price);
 
-    for (index, (text, icon_name, tooltip, accent)) in items.into_iter().enumerate() {
-        if index > 0 {
-            let dot = GtkBox::new(Orientation::Horizontal, 0);
-            dot.add_css_class("apexshot-studio-meta-dot");
-            dot.set_valign(Align::Center);
-            row.append(&dot);
-        }
-        let item = GtkBox::new(Orientation::Horizontal, px(6.0));
-        if accent {
-            item.add_css_class("apexshot-studio-meta-accent");
-        }
-        let icon = Image::from_icon_name(icon_name);
-        icon.set_pixel_size(px(14.0));
-        icon.set_valign(Align::Center);
-        item.append(&icon);
-        item.append(&Label::new(Some(&text)));
-        item.set_tooltip_text(tooltip.as_deref());
-        row.append(&item);
-    }
-    row
+    let updates = centered_label(&t("12 months of updates"), "apexshot-studio-terms");
+    updates.set_max_width_chars(OFFER_TERMS_WIDTH_CHARS);
+    updates.set_margin_top(px(6.0));
+    block.append(&updates);
+
+    let forever = centered_label(
+        &t("Versions you get keep working forever."),
+        "apexshot-studio-terms-note",
+    );
+    forever.set_max_width_chars(OFFER_TERMS_WIDTH_CHARS);
+    forever.set_margin_top(px(2.0));
+    block.append(&forever);
+
+    block
 }
 
-/// The top of the purchase card: an ordered-dither field in the accent that
-/// is densest at the top and dissolves into the sheet, with the headline set
-/// over its quiet lower edge.
+/// The top of the purchase card: a compact ordered-dither field in the accent
+/// that is densest at the top and dissolves into the sheet, with the headline
+/// set over its quiet lower edge. The words are measured so a wrapped title
+/// can never be clipped by the field's height.
 fn hero(title: &str, subtitle: &str, dark: bool, dismiss: &Rc<dyn Fn()>) -> Overlay {
     let overlay = Overlay::new();
     overlay.set_child(Some(&crate::dither_field::dither_field(dark, HERO_HEIGHT)));
@@ -983,14 +964,15 @@ fn hero(title: &str, subtitle: &str, dark: bool, dismiss: &Rc<dyn Fn()>) -> Over
     words.set_valign(Align::End);
     words.set_margin_start(px(28.0));
     words.set_margin_end(px(28.0));
-    words.set_margin_bottom(px(4.0));
-    let headline = centered_label(title, "apexshot-studio-headline");
-    headline.set_max_width_chars(HEADLINE_WIDTH_CHARS);
-    let lede = centered_label(subtitle, "apexshot-studio-lede");
-    lede.set_max_width_chars(HEADLINE_WIDTH_CHARS * 2);
+    words.set_margin_bottom(px(8.0));
+    let headline = centered_label(title, "apexshot-studio-offer-title");
+    headline.set_max_width_chars(OFFER_TITLE_WIDTH_CHARS);
+    let lede = centered_label(subtitle, "apexshot-studio-offer-subtitle");
+    lede.set_max_width_chars(OFFER_SUBTITLE_WIDTH_CHARS);
     words.append(&headline);
     words.append(&lede);
     overlay.add_overlay(&words);
+    overlay.set_measure_overlay(&words, true);
 
     let close = close_button();
     close.set_halign(Align::End);
@@ -1003,61 +985,6 @@ fn hero(title: &str, subtitle: &str, dark: bool, dismiss: &Rc<dyn Fn()>) -> Over
     });
     overlay.add_overlay(&close);
     overlay
-}
-
-/// Settings pairs every icon with a light-theme drawing; the card reads the
-/// same package so its rows look like the pages they describe.
-fn themed_icon(dark: bool, dark_icon: &'static str, light_icon: &'static str) -> &'static str {
-    if dark {
-        dark_icon
-    } else {
-        light_icon
-    }
-}
-
-fn feature_copy(feature: Feature, dark: bool) -> (String, String, &'static str) {
-    match feature {
-        Feature::Style => (
-            t("Frame styles and shadows"),
-            t("Frame styles and shadows for stills."),
-            custom::IMAGE_ALT_SYMBOLIC,
-        ),
-        Feature::Motion => (
-            t("Motion timeline"),
-            t("Animate your captures with titles and easing, then export as MP4."),
-            themed_icon(dark, custom::SPLINE, custom::SPLINE_LIGHT),
-        ),
-        Feature::Placement => (
-            t("Perspective and placement"),
-            t("Tilt, rotate and position a still inside its background."),
-            themed_icon(dark, custom::PANELS_TOP_LEFT, custom::PANELS_TOP_LEFT_LIGHT),
-        ),
-        Feature::Camera => (
-            t("Camera controls"),
-            t("Instant zooms, speed, smoothness and motion blur for recordings."),
-            themed_icon(dark, custom::CAMERA, custom::CAMERA_LIGHT),
-        ),
-        Feature::Captions => (
-            t("Keystroke captions"),
-            t("Show the shortcuts you press on screen in recordings."),
-            themed_icon(dark, custom::KEYBOARD, custom::KEYBOARD_LIGHT),
-        ),
-        Feature::Cutout => (
-            t("Camera cutout"),
-            t("Cut yourself out of the camera and set yourself on the screen."),
-            custom::WEBCAM_SYMBOLIC,
-        ),
-        Feature::Redaction => (
-            t("Redact"),
-            t("Redact faces and private text"),
-            custom::BLUR_ALT_SYMBOLIC,
-        ),
-        Feature::Upscale => (
-            t("Neural upscaling"),
-            t("Enhance small screenshots locally before image and Motion exports."),
-            custom::WAND_SPARKLES_SYMBOLIC,
-        ),
-    }
 }
 
 struct LicenseEntry {
@@ -1377,107 +1304,51 @@ mod tests {
     }
 
     #[test]
-    fn features_used_by_the_export_lead_the_list() {
-        let features = features_for(StudioCapabilities {
-            advanced_zoom: true,
-            ..StudioCapabilities::default()
-        });
-        assert_eq!(
-            features,
-            vec![
-                (Feature::Camera, true),
-                (Feature::Style, false),
-                (Feature::Motion, false),
-                (Feature::Placement, false),
-                (Feature::Captions, false),
-                (Feature::Cutout, false),
-                (Feature::Redaction, false),
-                (Feature::Upscale, false),
-            ]
-        );
+    fn the_purchase_card_shows_the_shared_price_and_its_terms() {
+        let price = crate::studio_offer::price_label();
+        let updates = t("12 months of updates");
+        let forever = t("Versions you get keep working forever.");
+        let Some(texts) = crate::test_support::with_gtk(move || {
+            let dismiss: Rc<dyn Fn()> = Rc::new(|| {});
+            let card = standalone_purchase_card(true, dismiss);
+            label_texts(card.upcast_ref())
+        }) else {
+            eprintln!("skipping: no display available");
+            return;
+        };
+        for expected in [price, updates, forever] {
+            assert!(
+                texts.iter().any(|text| text.as_str() == expected.as_str()),
+                "missing {expected:?} from {texts:?}"
+            );
+        }
     }
 
     #[test]
-    fn features_keep_their_order_within_each_group() {
-        let features = features_for(StudioCapabilities {
-            motion_export: true,
-            static_presentation: true,
-            advanced_zoom: false,
-            image_upscale: false,
-            studio_style: false,
-            keystroke_captions: false,
-            camera_cutout: false,
-            video_redaction: false,
-        });
-        assert_eq!(
-            features,
-            vec![
-                (Feature::Motion, true),
-                (Feature::Placement, true),
-                (Feature::Style, false),
-                (Feature::Camera, false),
-                (Feature::Captions, false),
-                (Feature::Cutout, false),
-                (Feature::Redaction, false),
-                (Feature::Upscale, false),
-            ]
-        );
+    fn the_purchase_terms_are_styled_for_prominence_and_readability() {
+        assert!(CSS.contains(".apexshot-studio-card.apexshot-studio-card-purchase"));
+        assert!(CSS.contains(".apexshot-studio-price {"));
+        assert!(CSS.contains("font-size: 38px"));
+        assert!(CSS.contains("font-weight: 600"));
+        assert!(CSS.contains(".apexshot-studio-offer-title {"));
+        assert!(CSS.contains("font-size: 26px"));
+        assert!(CSS.contains(".apexshot-studio-offer-subtitle {"));
     }
 
-    #[test]
-    fn no_feature_is_marked_when_the_export_uses_none() {
-        let features = features_for(StudioCapabilities::default());
-        assert!(features.iter().all(|(_, used)| !used));
-        assert_eq!(features.len(), 8);
-    }
-
-    #[test]
-    fn captions_and_cutout_lead_when_a_recording_uses_them() {
-        let features = features_for(StudioCapabilities {
-            keystroke_captions: true,
-            camera_cutout: true,
-            ..StudioCapabilities::default()
-        });
-        assert_eq!(features[0], (Feature::Captions, true));
-        assert_eq!(features[1], (Feature::Cutout, true));
-        assert!(features[2..].iter().all(|(_, used)| !used));
-    }
-
-    #[test]
-    fn a_styled_still_tags_backgrounds_and_style_first() {
-        let features = features_for(StudioCapabilities {
-            studio_style: true,
-            ..StudioCapabilities::default()
-        });
-        assert_eq!(features[0], (Feature::Style, true));
-        assert!(features[1..].iter().all(|(_, used)| !used));
-    }
-
-    #[test]
-    fn a_redaction_only_export_names_redaction() {
-        let features = features_for(StudioCapabilities {
-            video_redaction: true,
-            ..StudioCapabilities::default()
-        });
-
-        assert_eq!(features[0], (Feature::Redaction, true));
-        assert!(features[1..].iter().all(|(_, used)| !used));
-        let (title, subtitle, _) = feature_copy(Feature::Redaction, true);
-        assert_eq!(title, t("Redact"));
-        assert_eq!(subtitle, t("Redact faces and private text"));
-    }
-
-    #[test]
-    fn redaction_follows_captions_when_both_are_used() {
-        let features = features_for(StudioCapabilities {
-            keystroke_captions: true,
-            video_redaction: true,
-            ..StudioCapabilities::default()
-        });
-
-        assert_eq!(features[0], (Feature::Captions, true));
-        assert_eq!(features[1], (Feature::Redaction, true));
-        assert!(features[2..].iter().all(|(_, used)| !used));
+    fn label_texts(root: &gtk4::Widget) -> Vec<String> {
+        let mut texts = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(widget) = stack.pop() {
+            if let Ok(label) = widget.clone().downcast::<Label>() {
+                texts.push(label.text().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                stack.push(current.clone());
+                child = current.next_sibling();
+            }
+        }
+        texts
     }
 
     #[test]

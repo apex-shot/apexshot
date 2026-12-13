@@ -802,6 +802,7 @@ mod tests {
             timeline.edit_motion(
                 |state| {
                     state.add_segment_at(0.0);
+                    state.set_selected_end_scale(2.0);
                 },
                 true,
             );

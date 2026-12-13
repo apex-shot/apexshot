@@ -61,22 +61,49 @@
                 box-shadow: none;
             }
 
-            .editor-motion-tool-notch {
-                padding: 9px 7px;
-                background-color: #0f0f0f;
+            /* Motion's own navigation row sits under the Static tabs, above the
+               page it opens: a flat strip on the inspector surface, no card. */
+            .editor-motion-navigation {
+                padding: 8px 10px;
+                background: none;
+                background-color: transparent;
+                background-image: none;
                 border: none;
-                border-radius: 10px 0 0 10px;
+                border-bottom: 1px solid alpha(white, 0.06);
+                border-radius: 0;
                 box-shadow: none;
             }
 
-            .editor-motion-tool-notch button.editor-tool-button {
-                min-width: 40px;
-                min-height: 40px;
+            .editor-motion-navigation button.editor-motion-nav-item {
+                min-width: 0;
+                min-height: 44px;
+                padding: 0;
+                border: none;
                 border-radius: 7px;
+                background: none;
+                background-color: transparent;
+                background-image: none;
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.6);
             }
 
-            .editor-motion-tool-notch button.editor-tool-button image {
-                -gtk-icon-size: 20px;
+            .editor-motion-navigation button.editor-motion-nav-item:hover {
+                background-color: alpha(white, 0.06);
+                color: rgba(255, 255, 255, 0.92);
+            }
+
+            .editor-motion-navigation button.editor-motion-nav-item.active-tool {
+                background-color: alpha(white, 0.1);
+                color: rgba(255, 255, 255, 0.96);
+            }
+
+            .editor-motion-navigation button.editor-motion-nav-item:focus-visible {
+                box-shadow: inset 0 0 0 2px alpha(white, 0.55);
+            }
+
+            .editor-motion-navigation .editor-motion-nav-caption {
+                font-size: 11px;
+                font-weight: 500;
             }
 
             .editor-root button.recording-editor-traffic-btn {

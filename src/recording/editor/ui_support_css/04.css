@@ -104,35 +104,55 @@
                 outline-offset: 2px;
             }
 
-            .recording-editor-crop-dialog {
-                default_width: 900px;
+            /* Scoped to notices, not the export card. */
+            popover.recording-editor-dialog .recording-editor-dialog-bg.recording-editor-notice {
+                min-width: 268px;
+                padding: 22px 18px 16px;
+                border-radius: 22px;
+                border: 1px solid alpha(white, 0.08);
+                background: linear-gradient(to bottom, #292625, #202020);
             }
 
-            /* The crop dialog is its own toplevel, so it does not sit under
-               .recording-editor-root: it takes the editor family and the 14px
-               base here rather than reading at the desktop's font size. */
+            popover.recording-editor-dialog.editor-theme-light .recording-editor-dialog-bg.recording-editor-notice {
+                background: white;
+                border-color: alpha(black, 0.08);
+            }
+
+            .recording-editor-notice-icon {
+                color: #ff8039;
+            }
+
+            popover.recording-editor-dialog .recording-editor-notice .recording-editor-dialog-body {
+                font-size: 13px;
+                line-height: 1.3;
+            }
+
+            popover.recording-editor-dialog .recording-editor-notice .recording-editor-dialog-root button.recording-editor-primary-button {
+                border-radius: 8px;
+                min-height: 38px;
+            }
+
             .recording-editor-crop-dialog {
                 font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
                 font-size: 14px;
             }
 
             .recording-editor-dialog.recording-editor-crop-dialog {
-                background: #111111;
-                border-radius: 14px;
+                background: #202020;
+                border-radius: 22px;
                 border: 1px solid alpha(white, 0.08);
-                box-shadow: 0 16px 48px alpha(black, 0.45);
+                box-shadow: 0 16px 44px alpha(black, 0.38);
             }
 
             .recording-editor-dialog.recording-editor-crop-dialog .recording-editor-dialog-bg {
-                background: #111111;
+                background: #202020;
                 border: none;
-                border-radius: 14px;
-                overflow: hidden;
+                border-radius: 22px;
             }
 
             .recording-editor-crop-header {
-                padding: 10px 12px;
-                background: #111111;
+                padding: 12px 16px;
+                background: transparent;
             }
 
             .recording-editor-crop-close {
@@ -171,8 +191,8 @@
 
             .recording-editor-crop-name {
                 color: #fafafa;
-                font-size: 15px;
-                font-weight: 500;
+                font-size: 18px;
+                font-weight: 600;
                 letter-spacing: -0.23px;
             }
 

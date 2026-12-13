@@ -1,8 +1,9 @@
-pub const DEFAULT_MOTION_DURATION_SECONDS: f64 = 6.0;
+pub const DEFAULT_MOTION_DURATION_SECONDS: f64 = 10.0;
 pub const MIN_MOTION_DURATION_SECONDS: f64 = 1.0;
 pub const MAX_MOTION_DURATION_SECONDS: f64 = 10.0;
-/// A new move targets 200% zoom, and the
-/// remembered value is clamped to the 100%..400% range.
+/// Fallback scale for the Motion inspector while no clip is selected, inside
+/// the 100%..400% range. A clip added to the timeline holds the pose it enters
+/// from; this value no longer seeds a new clip's target.
 pub const DEFAULT_MOTION_ZOOM: f64 = 2.0;
 pub const MIN_MOTION_ZOOM: f64 = 1.0;
 pub const MAX_MOTION_ZOOM: f64 = 4.0;
@@ -30,7 +31,7 @@ pub const MIN_MOTION_YAW: f64 = -24.0;
 pub const MAX_MOTION_YAW: f64 = 24.0;
 pub const MIN_MOTION_POS: f64 = -1.0;
 pub const MAX_MOTION_POS: f64 = 1.0;
-pub const DEFAULT_MOTION_TEXT_SECONDS: f64 = 1.0;
+pub const DEFAULT_MOTION_TEXT_SECONDS: f64 = 2.0;
 pub const DEFAULT_MOTION_TEXT_POS_X: f64 = 0.5;
 pub const DEFAULT_MOTION_TEXT_POS_Y: f64 = 0.78;
 pub const MIN_MOTION_TEXT_POS: f64 = 0.05;
@@ -45,8 +46,8 @@ pub const MAX_MOTION_TEXT_CANVAS_POS: f64 = 1.0;
 /// New Canvas titles open as a left-aligned paragraph a little under half the
 /// composition wide; 0 keeps the legacy natural-width, card-relative title.
 pub const DEFAULT_MOTION_TEXT_CANVAS_WIDTH: f64 = 0.45;
-pub const DEFAULT_MOTION_TEXT_TYPEWRITER_SECONDS: f64 = 0.6;
-pub const DEFAULT_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.28;
+pub const DEFAULT_MOTION_TEXT_TYPEWRITER_SECONDS: f64 = 0.8;
+pub const DEFAULT_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.55;
 pub const MIN_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.05;
 pub const MAX_MOTION_TEXT_TRANSITION_SECONDS: f64 = MAX_MOTION_DURATION_SECONDS;
 pub const DEFAULT_MOTION_TEXT_LINE_SPACING: f64 = 1.0;
@@ -149,10 +150,9 @@ impl MotionEffectTransformTiming {
             }
         };
         Self {
-            transition_duration: self.transition_duration.clamp(
-                MIN_MOTION_TRANSITION_SECONDS,
-                MAX_MOTION_TRANSITION_SECONDS,
-            ),
+            transition_duration: self
+                .transition_duration
+                .clamp(MIN_MOTION_TRANSITION_SECONDS, MAX_MOTION_TRANSITION_SECONDS),
             easing_x1: finite(self.easing_x1, 0.0).clamp(0.0, 1.0),
             easing_y1: finite(self.easing_y1, 0.0).clamp(0.0, 1.0),
             easing_x2: finite(self.easing_x2, 0.0).clamp(0.0, 1.0),
@@ -246,6 +246,8 @@ pub struct MotionSegment {
     pub zoom_anchor_x: f64,
     pub zoom_anchor_y: f64,
     pub is_disabled: bool,
+    pub entry_pose: Option<MotionTransform>,
+    pub exit_pose: Option<MotionTransform>,
     pub from: MotionTransform,
     pub to: MotionTransform,
     /// This clip's own transition timing. ApexShot keeps the persisted
@@ -259,6 +261,12 @@ impl MotionSegment {
         (self.end - self.start).max(0.0)
     }
 
+    /// The pose the camera already holds when this clip starts. A persisted
+    /// entry pose wins; otherwise the chained entry pose does.
+    pub fn incoming_pose(&self) -> MotionTransform {
+        self.entry_pose.unwrap_or(self.from)
+    }
+
     fn sample(&self, time: f64) -> MotionTransform {
         if self.is_disabled {
             return self.from;
@@ -269,19 +277,30 @@ impl MotionSegment {
             return target;
         }
         let timing = self.timing.clamped();
-        let ease = timing.transition_duration.clamp(0.0, span);
-        // A Motion transform enters once then holds its end pose for the rest
-        // of its clip; the eased return to the initial framing happens in the
-        // gap after it (`release_after`). A zero transition means the target
-        // pose applies for the whole segment.
+        let ease = timing.transition_duration.min(span);
         if ease <= f64::EPSILON {
             return target;
         }
-        if time < self.start + ease {
-            let alpha = ((time - self.start) / ease).clamp(0.0, 1.0);
-            return lerp_transform_spring(self.from, target, timing.apply(alpha));
+        let from = self.incoming_pose();
+        let progress = ((time - self.start) / ease).clamp(0.0, 1.0);
+        if let Some(exit) = self.exit_pose {
+            if progress >= 0.5 {
+                return lerp_transform_spring(target, exit, timing.apply(2.0 * progress - 1.0));
+            }
+            return lerp_transform_spring(from, target, timing.apply(2.0 * progress));
         }
-        target
+        lerp_transform_spring(from, target, timing.apply(progress))
+    }
+
+    /// The pose the timeline leaves at this clip's end. It is the authored
+    /// exit pose when the clip animates one, otherwise the blend target.
+    pub fn final_pose(&self) -> MotionTransform {
+        if self.timing.transition_duration > 0.0 {
+            if let Some(exit) = self.exit_pose {
+                return exit;
+            }
+        }
+        self.target_transform()
     }
 
     /// Segment intensity is stored separately from its camera values.
@@ -291,22 +310,54 @@ impl MotionSegment {
         lerp_transform(self.from, self.to, self.intensity.clamp(0.0, 1.0))
     }
 
+    /// Report whether this clip moves the zoom or the layout at all. The
+    /// first pair compares the pose it enters from with the effective target;
+    /// the second half of an exit transition moves from the target to the
+    /// exit pose, so that leg counts too. Perspective is canvas-wide rather
+    /// than part of the move, so it never counts as a change.
+    pub fn animation_changes(&self) -> (bool, bool) {
+        const EPSILON: f64 = 1e-6;
+        let changed = |a: MotionTransform, b: MotionTransform| {
+            (
+                (a.scale - b.scale).abs() > EPSILON,
+                (a.pos_x - b.pos_x).abs() > EPSILON
+                    || (a.pos_y - b.pos_y).abs() > EPSILON
+                    || (a.rotation_x - b.rotation_x).abs() > EPSILON
+                    || (a.rotation_y - b.rotation_y).abs() > EPSILON
+                    || (a.rotation_z - b.rotation_z).abs() > EPSILON,
+            )
+        };
+        if self.is_disabled {
+            return (false, false);
+        }
+        let incoming = self.incoming_pose();
+        let target = self.target_transform();
+        let (mut zoom_changed, mut layout_changed) = changed(incoming, target);
+        let second_leg = if self.timing.transition_duration > 0.0 {
+            self.exit_pose
+        } else {
+            None
+        };
+        if let Some(exit) = second_leg {
+            let (exit_zoom, exit_layout) = changed(target, exit);
+            zoom_changed |= exit_zoom;
+            layout_changed |= exit_layout;
+        }
+        (zoom_changed, layout_changed)
+    }
+
     /// Pose while the camera eases back to the initial framing in the gap
     /// after this move. The gap's length sets the release speed, capped by
     /// this clip's transition duration; the final move releases over whatever
     /// time is left on the timeline.
     fn release_after(&self, time: f64, available: f64) -> MotionTransform {
-        let target = self.target_transform();
+        let target = self.final_pose();
         let timing = self.timing.clamped();
         let ease = timing.transition_duration.min(available.max(0.0));
         if ease <= f64::EPSILON {
             return MotionTransform::default();
         }
         let progress = ((time - self.end) / ease).clamp(0.0, 1.0);
-        lerp_transform_spring(
-            target,
-            MotionTransform::default(),
-            timing.apply(progress),
-        )
+        lerp_transform_spring(target, MotionTransform::default(), timing.apply(progress))
     }
 }

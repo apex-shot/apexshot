@@ -348,6 +348,11 @@ pub enum NumberSize {
     ExtraLarge,
 }
 
+// Older documents used unscaled source-pixel sizes.
+fn default_marker_scale() -> f64 {
+    1.0
+}
+
 /// Serializable annotation - mirrors AnnotationAction but with serializable types
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -408,6 +413,8 @@ pub enum SerializableAnnotation {
         color: Color,
         style: NumberingStyle,
         size: NumberSize,
+        #[serde(default = "default_marker_scale")]
+        marker_scale: f64,
         shadow: bool,
     },
     Obfuscate {
@@ -526,6 +533,7 @@ mod tests {
                 perspective: 0.4,
                 pos_x: 0.2,
                 pos_y: -0.1,
+                zoom: 1.0,
             };
         let json = serde_json::to_string(&file).unwrap();
         let parsed: AnnotationFile = serde_json::from_str(&json).unwrap();

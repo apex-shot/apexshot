@@ -1,7 +1,7 @@
 use gtk4::{
     gdk, glib, prelude::*, ApplicationWindow, Box as GtkBox, Button, DrawingArea,
     EventControllerFocus, EventControllerScroll, EventControllerScrollFlags, GestureClick,
-    GestureDrag, Label, Popover, ScrolledWindow,
+    GestureDrag, Label, Popover,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,7 +25,7 @@ pub(super) fn wire_zoom_controls(
     state: &Arc<Mutex<EditorState>>,
     transform: &Arc<Mutex<ViewTransform>>,
     drawing_area: &DrawingArea,
-    canvas_scroller: &ScrolledWindow,
+    preview_pan: &super::super::canvas::PreviewPan,
     zoom_button: &Button,
     zoom_header_label: &Label,
     zoom_popup: &GtkBox,
@@ -42,8 +42,11 @@ pub(super) fn wire_zoom_controls(
         let zoom_level = zoom_level.clone();
         let update_canvas_content_size = update_canvas_content_size.clone();
         let drawing_area = drawing_area.clone();
+        let pan = preview_pan.clone();
         move |next_zoom| {
-            zoom_level.set(clamp_zoom_level(next_zoom));
+            let next = clamp_zoom_level(next_zoom);
+            pan.zoom(next / zoom_level.get());
+            zoom_level.set(next);
             update_canvas_content_size();
             drawing_area.queue_draw();
         }
@@ -154,9 +157,9 @@ pub(super) fn wire_zoom_controls(
     let zoom_popup_sel = zoom_popup.clone();
     let state_zoom_sel = state.clone();
     let transform_zoom_sel = transform.clone();
-    let drawing_area_zoom_sel = drawing_area.clone();
+    let pan_sel = preview_pan.clone();
+    let apply_selection_zoom = apply_zoom_change.clone();
     let zoom_level_zoom_sel = zoom_level.clone();
-    let canvas_scroller_zoom_sel = canvas_scroller.clone();
     zoom_to_selection_btn.connect_clicked(move |b| {
         let selection_rect = {
             let st = state_zoom_sel.lock().unwrap();
@@ -172,29 +175,18 @@ pub(super) fn wire_zoom_controls(
         };
 
         if let Some(rect) = selection_rect {
-            let scroller_w = canvas_scroller_zoom_sel.allocated_width() as f64;
-            let scroller_h = canvas_scroller_zoom_sel.allocated_height() as f64;
-            let padding = super::super::canvas::CANVAS_PADDING as f64 * 2.0 + 40.0;
-            let available_w = (scroller_w - padding).max(100.0);
-            let available_h = (scroller_h - padding).max(100.0);
-
-            let scale_x = available_w / rect.width.max(1) as f64;
-            let scale_y = available_h / rect.height.max(1) as f64;
-            let new_scale = scale_x.min(scale_y).clamp(0.25, 6.0);
-
-            // Update zoom level and transform
-            zoom_level_zoom_sel.set(new_scale);
-            {
-                let mut t = transform_zoom_sel.lock().unwrap();
-                t.scale = new_scale;
-                // Center the rect in the view
-                t.offset_x =
-                    (scroller_w - rect.width as f64 * new_scale) / 2.0 - rect.x as f64 * new_scale;
-                t.offset_y =
-                    (scroller_h - rect.height as f64 * new_scale) / 2.0 - rect.y as f64 * new_scale;
-            }
-
-            drawing_area_zoom_sel.queue_draw();
+            let t = *transform_zoom_sel.lock().unwrap();
+            let (left, top, right, bottom) = t.canvas_bounds_in_image_coords();
+            let w = (right - left).max(1.0);
+            let h = (bottom - top).max(1.0);
+            let zoom =
+                (w / f64::from(rect.width.max(1))).min(h / f64::from(rect.height.max(1))) * 0.9;
+            apply_selection_zoom(zoom.max(1.0));
+            pan_sel.centre_on(
+                (f64::from(rect.x) + 0.5 * f64::from(rect.width) - left) / w,
+                (f64::from(rect.y) + 0.5 * f64::from(rect.height) - top) / h,
+                zoom_level_zoom_sel.get(),
+            );
         }
 
         if let Some(popover) = b.ancestor(Popover::static_type()) {
@@ -210,11 +202,21 @@ pub(super) fn wire_zoom_controls(
     );
     let apply_zoom_change_scroll = apply_zoom_change.clone();
     let zoom_level_scroll = zoom_level.clone();
+    let pan_scroll = preview_pan.clone();
+    let area_scroll = drawing_area.downgrade();
     scroll_controller.connect_scroll(move |controller, dx, dy| {
         if !controller
             .current_event_state()
             .contains(gdk::ModifierType::CONTROL_MASK)
         {
+            if zoom_level_scroll.get() > 1.0 {
+                let (x, y) = pan_scroll.origin();
+                pan_scroll.set((x - dx * 48.0, y - dy * 48.0));
+                if let Some(area) = area_scroll.upgrade() {
+                    area.queue_draw();
+                }
+                return glib::Propagation::Stop;
+            }
             return glib::Propagation::Proceed;
         }
 
@@ -233,20 +235,18 @@ pub(super) fn wire_zoom_controls(
     let pan_drag = GestureDrag::new();
     pan_drag.set_button(3);
     let pan_origin_begin = pan_origin.clone();
-    let canvas_scroller_begin = canvas_scroller.clone();
-    pan_drag.connect_drag_begin(move |_, _x, _y| {
-        let hadj = canvas_scroller_begin.hadjustment();
-        let vadj = canvas_scroller_begin.vadjustment();
-        pan_origin_begin.set((hadj.value(), vadj.value()));
+    let pan_begin = preview_pan.clone();
+    pan_drag.connect_drag_begin(move |_, _, _| {
+        pan_origin_begin.set(pan_begin.origin());
     });
-    let pan_origin_update = pan_origin.clone();
-    let canvas_scroller_update = canvas_scroller.clone();
-    pan_drag.connect_drag_update(move |_, offset_x, offset_y| {
-        let hadj = canvas_scroller_update.hadjustment();
-        let vadj = canvas_scroller_update.vadjustment();
-        let (start_x, start_y) = pan_origin_update.get();
-        hadj.set_value((start_x - offset_x).clamp(hadj.lower(), hadj.upper() - hadj.page_size()));
-        vadj.set_value((start_y - offset_y).clamp(vadj.lower(), vadj.upper() - vadj.page_size()));
+    let pan = preview_pan.clone();
+    let area = drawing_area.downgrade();
+    pan_drag.connect_drag_update(move |_, dx, dy| {
+        let (x, y) = pan_origin.get();
+        pan.set((x + dx, y + dy));
+        if let Some(area) = area.upgrade() {
+            area.queue_draw();
+        }
     });
     drawing_area.add_controller(pan_drag);
 

@@ -1221,6 +1221,7 @@ impl EditorHost {
                 perspective: transform.perspective,
                 pos_x: transform.pos_x / transform.scale.max(0.01),
                 pos_y: transform.pos_y / transform.scale.max(0.01),
+                zoom: 1.0,
             }
         } else if st.selected_tool == Tool::Background {
             st.static_image_transform
@@ -1341,33 +1342,9 @@ impl EditorHost {
                 let interactive = appearance_drag
                     || (part == MotionPaintPart::Foreground && !export)
                     || (motion && live);
-                // During a light/opacity drag, move a cached unoffset silhouette
-                // instead of blurring the same card again for every pointer event.
-                let mut mask_geometry = shadow;
-                if interactive {
-                    let margin = shadow.blur * 1.5
-                        + f64::from(st.working_image.width().min(st.working_image.height())) * 0.1;
-                    let min_x = shadow.corners.iter().map(|p| p.0).fold(0.0, f64::min);
-                    let min_y = shadow.corners.iter().map(|p| p.1).fold(0.0, f64::min);
-                    let max_x = shadow
-                        .corners
-                        .iter()
-                        .map(|p| p.0)
-                        .fold(layout.width, f64::max);
-                    let max_y = shadow
-                        .corners
-                        .iter()
-                        .map(|p| p.1)
-                        .fold(layout.height, f64::max);
-                    mask_geometry.bounds = (
-                        min_x - margin,
-                        min_y - margin,
-                        max_x - min_x + margin * 2.0,
-                        max_y - min_y + margin * 2.0,
-                    );
-                    mask_geometry.offset = (0.0, 0.0);
-                    mask_geometry.opacity = 1.0;
-                }
+                // Match export's padded silhouette even when the shadow extends
+                // beyond the canvas. Apply light position and opacity at paint time.
+                let mask_geometry = render::scene_shadow::mask_geometry(shadow);
                 // A live frame keeps a small mask; the parked frame gets the
                 // full-resolution one. The edge is part of the key so a live mask
                 // is never reused as a sharp one.
@@ -1400,14 +1377,12 @@ impl EditorHost {
                     context.scale(t.canvas_scale, t.canvas_scale);
                     context.rectangle(0.0, 0.0, layout.width, layout.height);
                     context.clip();
-                    if interactive {
-                        context.translate(shadow.offset.0, shadow.offset.1);
-                    }
+                    context.translate(shadow.offset.0, shadow.offset.1);
                     render::scene_shadow::paint_shadow_mask(
                         context,
                         &mask,
                         mask_geometry.bounds,
-                        if interactive { shadow.opacity } else { 1.0 },
+                        shadow.opacity,
                     );
                     let _ = context.restore();
                 }
@@ -2037,7 +2012,7 @@ impl EditorHost {
             if let Some(input) = st.active_text_input.as_ref() {
                 let font = FontSettings {
                     family: st.text_font_family.clone(),
-                    size: st.text_size,
+                    size: st.text_pixel_size(),
                     style: FontStyle::Normal,
                     decoration: TextDecoration::None,
                     alignment: TextAlignment::Left,
@@ -2510,7 +2485,7 @@ impl EditorHost {
                             if let Some((_surface, context)) = text_context() {
                                 let font = FontSettings {
                                     family: st.text_font_family.clone(),
-                                    size: st.text_size,
+                                    size: st.text_pixel_size(),
                                     style: FontStyle::Normal,
                                     decoration: TextDecoration::None,
                                     alignment: TextAlignment::Left,
@@ -2555,7 +2530,8 @@ impl EditorHost {
                         }
                         if selected_is_arrow(st) {
                             ensure_arrow_controls(st);
-                            if let Some(idx) = st.arrow_control_handle_at(image_point) {
+                            if let Some((idx, _)) = st.arrow_control_handle_at(image_point, t.scale)
+                            {
                                 st.arrow_control_dragging = Some(idx);
                                 st.arrow_editing_controls = true;
                                 return;
@@ -2669,8 +2645,8 @@ impl EditorHost {
                         }
                     } else {
                         st.selected_action_index = None;
-                        let initial_width = (st.text_size * 3.2).max(220.0);
-                        let initial_height = (st.text_size * 1.45 + 16.0).max(44.0);
+                        let initial_width = (st.text_pixel_size() * 3.2).max(220.0);
+                        let initial_height = (st.text_pixel_size() * 1.45 + 16.0).max(44.0);
                         st.begin_text_input(image_point, initial_width, initial_height);
                     }
                 }
@@ -2712,7 +2688,7 @@ impl EditorHost {
             if st.selected_tool == Tool::Select {
                 if selected_is_arrow(st) {
                     ensure_arrow_controls(st);
-                    if let Some(idx) = st.arrow_control_handle_at(image_point) {
+                    if let Some((idx, _)) = st.arrow_control_handle_at(image_point, t.scale) {
                         st.arrow_control_dragging = Some(idx);
                         st.arrow_editing_controls = true;
                         st.drag_start_view = Some(view_point);
@@ -2733,7 +2709,7 @@ impl EditorHost {
             }
             if st.selected_tool == Tool::Arrow {
                 if selected_is_arrow(st) {
-                    if let Some(idx) = st.arrow_control_handle_at(image_point) {
+                    if let Some((idx, _)) = st.arrow_control_handle_at(image_point, t.scale) {
                         st.arrow_control_dragging = Some(idx);
                         st.arrow_editing_controls = true;
                         st.drag_start_view = Some(view_point);
@@ -3813,6 +3789,7 @@ fn default_text_wrap_width(st: &EditorState, position: Point, font: &FontSetting
 
 /// Largest offered text size whose wrapped text fits inside `rect`.
 fn fitted_text_size(
+    scale: f64,
     text: &str,
     font: &FontSettings,
     rect: crate::capture::editor::types::Rect,
@@ -3820,7 +3797,7 @@ fn fitted_text_size(
     let Some((_surface, context)) = text_context() else {
         return font.size;
     };
-    let sizes = crate::capture::editor::color::OFFERED_TEXT_SIZES;
+    let sizes = crate::capture::editor::color::OFFERED_TEXT_SIZES.map(|size| size * scale);
     let mut best = sizes[0];
     for size in sizes {
         let mut candidate = font.clone();
@@ -3849,6 +3826,7 @@ fn apply_text_bounds_to_selected_action(st: &mut EditorState, fit_font: bool) ->
     ) else {
         return false;
     };
+    let scale = st.annotation_scale();
     let Some(AnnotationAction::Text {
         position,
         text,
@@ -3860,7 +3838,7 @@ fn apply_text_bounds_to_selected_action(st: &mut EditorState, fit_font: bool) ->
         return false;
     };
     let next_size = if fit_font {
-        fitted_text_size(text, font, rect)
+        fitted_text_size(scale, text, font, rect)
     } else {
         font.size
     };
@@ -3877,7 +3855,7 @@ fn apply_text_bounds_to_selected_action(st: &mut EditorState, fit_font: bool) ->
     position.y = next_y;
     *max_width = next_width;
     if fit_font {
-        st.text_size = next_size;
+        st.text_size = next_size / scale;
     }
     changed
 }

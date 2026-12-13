@@ -17,12 +17,126 @@ pub(super) fn draw_motion_preview(
     context: &Context,
     width: i32,
     height: i32,
+    density: f64,
     runtime: &Rc<RefCell<MotionRuntime>>,
     prefers_dark: bool,
     studio_mark: &StudioMark,
 ) {
+    runtime.borrow_mut().set_preview_density(density);
     draw_preview_frame(context, width, height, runtime, prefers_dark);
     paint_studio_mark(context, width, height, runtime, studio_mark);
+}
+
+/// A paused preview rendered without the outside title column, cached for the
+/// length of one pointer drag. The drag overlay paints the only copy of the
+/// text while the card reflow and watermark stay behind it.
+pub(super) struct TextlessPreviewFrame {
+    width: i32,
+    height: i32,
+    offset: (f64, f64),
+    time_bits: u64,
+    content_gen: u64,
+    prefers_dark: bool,
+    surface: ImageSurface,
+}
+
+/// Paint the paused scene with the outside titles suppressed and the moving
+/// group supplied by the drag overlay. Keeping this off the normal preview
+/// cache is what prevents a second, stationary copy of the text.
+pub(super) fn draw_motion_preview_dragging(
+    context: &Context,
+    width: i32,
+    height: i32,
+    density: f64,
+    runtime: &Rc<RefCell<MotionRuntime>>,
+    prefers_dark: bool,
+    studio_mark: &StudioMark,
+    cache: &RefCell<Option<TextlessPreviewFrame>>,
+    offset: (f64, f64),
+) {
+    runtime.borrow_mut().set_preview_density(density);
+    let key = {
+        let Ok(runtime) = runtime.try_borrow() else {
+            return;
+        };
+        if runtime.card.is_none() {
+            return;
+        }
+        (
+            width.max(1),
+            height.max(1),
+            preview_time(&runtime).to_bits(),
+            runtime.preview_content_gen,
+            prefers_dark,
+        )
+    };
+    let cached = cache.borrow().as_ref().is_some_and(|frame| {
+        (
+            frame.width,
+            frame.height,
+            frame.time_bits,
+            frame.content_gen,
+            frame.prefers_dark,
+        ) == key
+            && frame.offset == offset
+    });
+    if !cached {
+        let Some(surface) = composite_preview_frame_without_outside_text(
+            width,
+            height,
+            runtime,
+            prefers_dark,
+            offset,
+        ) else {
+            return;
+        };
+        *cache.borrow_mut() = Some(TextlessPreviewFrame {
+            offset,
+            width: key.0,
+            height: key.1,
+            time_bits: key.2,
+            content_gen: key.3,
+            prefers_dark: key.4,
+            surface,
+        });
+    }
+    if let Some(frame) = cache.borrow().as_ref() {
+        blit_preview_frame(context, width, height, &frame.surface);
+    }
+    paint_studio_mark(context, width, height, runtime, studio_mark);
+}
+
+fn composite_preview_frame_without_outside_text(
+    width: i32,
+    height: i32,
+    runtime: &Rc<RefCell<MotionRuntime>>,
+    prefers_dark: bool,
+    offset: (f64, f64),
+) -> Option<ImageSurface> {
+    let backdrop = {
+        let mut runtime = runtime.borrow_mut();
+        cached_backdrop(&mut runtime, width, height, prefers_dark)?
+    };
+    let runtime = runtime.borrow();
+    let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
+        (Some(preview), _) => (preview.clone(), runtime.card_scale),
+        (_, Some(card)) => (card.clone(), 1.0),
+        _ => return None,
+    };
+    let inputs = PreviewInputs {
+        width,
+        height,
+        time: preview_time(&runtime),
+        live_preview: true,
+        card_scale,
+        density: runtime.preview_density,
+        backdrop: &backdrop,
+        card: &card,
+        motion: &runtime.motion,
+        watermark: runtime.watermark_surface.as_ref(),
+        drag_offset: Some(offset),
+    };
+    composite_preview_frame(&inputs)
 }
 
 /// The Studio mark over the rendered stage. Exporting Motion needs Studio, so
@@ -103,13 +217,6 @@ fn draw_preview_frame(
 ) {
     let has_card = runtime.borrow().card.is_some();
     if !has_card {
-        crate::capture::editor::render::draw_canvas_checkerboard_background(
-            context,
-            width,
-            height,
-            None,
-            !prefers_dark,
-        );
         return;
     }
     // Paused scrub/hover stays off the UI thread (blit the last finished
@@ -124,7 +231,9 @@ fn draw_preview_frame(
     let (hit, surface, live) = {
         let mut runtime = runtime.borrow_mut();
         let time = preview_time(&runtime);
-        let live = runtime.live_preview || runtime.playing;
+        // A gradient stop drag must composite inline: the gradient raster is
+        // capped for the drag, and a worker round-trip would trail the pointer.
+        let live = runtime.live_preview || runtime.playing || runtime.gradient_drag_active;
         let gen = runtime.preview_content_gen;
         if preview_cache_hit(
             runtime.preview_frame.as_ref(),
@@ -190,28 +299,32 @@ fn draw_preview_frame(
     let Some(backdrop) = backdrop else {
         return;
     };
-    let (card, card_scale) = match runtime.card_preview.as_ref() {
-        Some(preview) => (preview.clone(), runtime.card_scale),
-        None => match runtime.card.as_ref() {
-            Some(card) => (card.clone(), 1.0),
-            None => return,
-        },
+    // The live drag never waits for the full-size texture: the reduced card
+    // preview composites with its scale, and a card without one is drawn at
+    // its natural size.
+    let gradient_drag_active = runtime.gradient_drag_active;
+    let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
+        (Some(preview), _) if gradient_drag_active => (preview.clone(), runtime.card_scale),
+        (_, Some(card)) => (card.clone(), 1.0),
+        _ => return,
     };
     let inputs = PreviewInputs {
         width,
         height,
         time: preview_time(&runtime),
-        live_preview: runtime.live_preview || runtime.playing,
+        live_preview: runtime.live_preview || runtime.playing || gradient_drag_active,
         card_scale,
+        density: runtime.preview_density,
         backdrop: &backdrop,
         card: &card,
         motion: &runtime.motion,
         watermark: runtime.watermark_surface.as_ref(),
+        drag_offset: None,
     };
     if let Some(surface) = composite_preview_frame(&inputs) {
         blit_preview_frame(context, width, height, &surface);
         let time = preview_time(&runtime);
-        let live = runtime.live_preview || runtime.playing;
+        let live = runtime.live_preview || runtime.playing || gradient_drag_active;
         let gen = runtime.preview_content_gen;
         runtime.preview_frame = Some(super::session::PreviewFrame {
             width,
@@ -228,7 +341,7 @@ fn draw_preview_frame(
 
 /// Effective preview time: the red hover line wins while idle over a clip,
 /// exactly as before — only where the frame comes from has changed.
-pub(super) fn preview_time(runtime: &MotionRuntime) -> f64 {
+pub(in crate::capture::editor::window) fn preview_time(runtime: &MotionRuntime) -> f64 {
     hover_preview_frame(
         &runtime.motion,
         runtime.hover_time,
@@ -263,6 +376,7 @@ struct PreviewJob {
     time: f64,
     live_preview: bool,
     card_scale: f64,
+    density: f64,
     content_gen: u64,
     backdrop: super::session::PreviewPixels,
     card: super::session::PreviewPixels,
@@ -279,10 +393,12 @@ struct PreviewInputs<'a> {
     time: f64,
     live_preview: bool,
     card_scale: f64,
+    density: f64,
     backdrop: &'a ImageSurface,
     card: &'a ImageSurface,
     motion: &'a MotionState,
     watermark: Option<&'a ImageSurface>,
+    drag_offset: Option<(f64, f64)>,
 }
 
 fn surface_to_pixels(surface: &ImageSurface) -> Option<super::session::PreviewPixels> {
@@ -326,12 +442,9 @@ fn schedule_preview_job_locked(
         runtime.preview_dirty = true;
         return;
     }
-    let (card, card_scale) = match runtime.card_preview.as_ref() {
-        Some(preview) => (preview.clone(), runtime.card_scale),
-        None => match runtime.card.as_ref() {
-            Some(card) => (card.clone(), 1.0),
-            None => return,
-        },
+    let (card, card_scale) = match runtime.card.as_ref() {
+        Some(card) => (card.clone(), 1.0),
+        None => return,
     };
     let Some(backdrop) = backdrop else {
         return;
@@ -342,7 +455,12 @@ fn schedule_preview_job_locked(
     else {
         return;
     };
-    let watermark = match runtime.watermark_surface.as_ref() {
+    let mark = &runtime.motion.watermark;
+    let watermark = match runtime
+        .watermark_surface
+        .as_ref()
+        .filter(|_| mark.enabled && mark.mode.uses_image())
+    {
         Some(surface) => {
             let Some(pixels) = surface_to_pixels(surface) else {
                 return;
@@ -365,6 +483,7 @@ fn schedule_preview_job_locked(
         time,
         live_preview: live,
         card_scale,
+        density: runtime.preview_density,
         content_gen: gen,
         backdrop,
         card,
@@ -530,10 +649,12 @@ fn render_preview_job(job: &PreviewJob) -> Option<super::session::PreviewResult>
         time: job.time,
         live_preview: job.live_preview,
         card_scale: job.card_scale,
+        density: job.density,
         backdrop: &backdrop,
         card: &card,
         motion: &job.motion,
         watermark: watermark.as_ref(),
+        drag_offset: None,
     };
     let surface = composite_preview_frame(&inputs)?;
     surface.flush();
@@ -571,6 +692,8 @@ fn composite_preview_frame(inputs: &PreviewInputs<'_>) -> Option<ImageSurface> {
         true,
         inputs.live_preview,
         inputs.card_scale,
+        inputs.density,
+        inputs.drag_offset,
     );
     frame.flush();
     Some(frame)
@@ -583,10 +706,10 @@ fn blit_preview_frame(context: &Context, width: i32, height: i32, surface: &Imag
         f64::from(surface.height().max(1)),
     );
     // A resize mid-flight leaves a stale-size frame. Never stretch it: scale
-    // uniformly (cover) and center so the odd frame crops slightly instead of
+    // uniformly (contain) and center so the whole composition stays visible instead of
     // distorting the card while the fresh composite renders.
     if surface.width() != width.max(1) || surface.height() != height.max(1) {
-        let scale = (f64::from(width.max(1)) / sw).max(f64::from(height.max(1)) / sh);
+        let scale = (f64::from(width.max(1)) / sw).min(f64::from(height.max(1)) / sh);
         let dx = (f64::from(width.max(1)) - sw * scale) * 0.5;
         let dy = (f64::from(height.max(1)) - sh * scale) * 0.5;
         context.translate(dx, dy);
@@ -627,15 +750,16 @@ fn cached_backdrop(
     if stale {
         let surface = ImageSurface::create(Format::ARgb32, width, height).ok()?;
         let context = Context::new(&surface).ok()?;
-        super::super::motion_render::draw_motion_backdrop(
+        super::super::motion_render::paint_scene_background_with_gradient_drag(
             &context,
             width,
             height,
             &runtime.motion,
             runtime.background_surface.as_ref(),
             true,
-            prefers_dark,
             canvas,
+            runtime.gradient_drag_active,
+            runtime.preview_density,
         );
         surface.flush();
         runtime.backdrop_cache = Some(super::session::MotionBackdropCache {
@@ -656,7 +780,10 @@ fn cached_backdrop(
 /// Card styling (padding, border, and shadow) is composited above the scene.
 /// Do not evict a costly blurred background just because one of those controls
 /// changes while it is being dragged.
-fn same_backdrop_appearance(a: &MotionAppearance, b: &MotionAppearance) -> bool {
+pub(in crate::capture::editor::window) fn same_backdrop_appearance(
+    a: &MotionAppearance,
+    b: &MotionAppearance,
+) -> bool {
     a.background_fill_type == b.background_fill_type
         && a.background_color == b.background_color
         && a.gradient == b.gradient
@@ -944,6 +1071,7 @@ mod tests {
                 true,
                 true,
                 Some(preview_canvas(&card, &motion)),
+                1.0,
             );
         }
         backdrop.flush();
@@ -964,10 +1092,12 @@ mod tests {
             time: 0.4,
             live_preview: false,
             card_scale: 1.0,
+            density: 1.0,
             backdrop: &backdrop,
             card: &card,
             motion: &motion,
             watermark: None,
+            drag_offset: None,
         };
         let threaded = composite_preview_frame(&inputs).expect("worker composite");
 

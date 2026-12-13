@@ -14,6 +14,8 @@
 pub const MAX_GRADIENT_STOPS: usize = 8;
 /// A gradient needs at least two stops to have a direction.
 pub const MIN_GRADIENT_STOPS: usize = 2;
+/// A points gradient blends at most this many colour points.
+pub const MAX_GRADIENT_POINTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GradientStop {
@@ -26,6 +28,11 @@ pub struct GradientStop {
     /// Straight alpha, 255 = opaque. Semi-transparent stops composite over the
     /// canvas's black backdrop, so a gradient can fade out at an edge.
     pub a: u8,
+    /// For a points gradient, the point's height in the box, 0 = top,
+    /// 1 = bottom; its `position` is then the point's x. Unused by the
+    /// other kinds.
+    #[serde(default)]
+    pub y: f64,
 }
 
 impl GradientStop {
@@ -40,6 +47,15 @@ impl GradientStop {
             g,
             b,
             a,
+            y: 0.0,
+        }
+    }
+
+    /// A colour point of a points gradient, at `x`, `y` in the unit box.
+    pub fn point(x: f64, y: f64, r: u8, g: u8, b: u8) -> Self {
+        Self {
+            y,
+            ..Self::new(x, r, g, b)
         }
     }
 }
@@ -58,6 +74,10 @@ pub enum GradientKind {
     /// distance is `max(|dx|, |dy|)`, not the radial circle). The angle is
     /// unused.
     Diamond,
+    /// Colours spread from up to three points placed anywhere in the box and
+    /// blend smoothly between them. Each stop is a point (`position` is its
+    /// x, `y` its y); the angle and the reversal are unused.
+    Points,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -91,6 +111,9 @@ impl VideoGradient {
     /// Two stops is always the floor: removing one past the floor is a no-op
     /// rather than an error, matching how the rest of the model normalizes.
     pub fn normalized(&self) -> Self {
+        if self.kind == GradientKind::Points {
+            return self.normalized_points();
+        }
         let mut stops = self.stops.clone();
         for stop in &mut stops {
             stop.position = if stop.position.is_finite() {
@@ -137,6 +160,46 @@ impl VideoGradient {
     /// still runs left-to-right. Callers interpolate assuming ascending order,
     /// so handing back a merely-reversed list would collapse the gradient to
     /// its first color.
+    /// A points gradient keeps its points in the order they were added, so a
+    /// point the user is dragging keeps its index; only the bounds apply.
+    fn normalized_points(&self) -> Self {
+        let unit = |value: f64, fallback: f64| {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                fallback
+            }
+        };
+        let mut stops: Vec<GradientStop> = self
+            .stops
+            .iter()
+            .map(|stop| GradientStop {
+                position: unit(stop.position, 0.5),
+                y: unit(stop.y, 0.5),
+                ..*stop
+            })
+            .take(MAX_GRADIENT_POINTS)
+            .collect();
+        while stops.len() < MIN_GRADIENT_STOPS {
+            let color = stops
+                .last()
+                .map(|last| (last.r, last.g, last.b))
+                .unwrap_or((0xFF, 0xFF, 0xFF));
+            let (x, y) = if stops.is_empty() {
+                (0.28, 0.3)
+            } else {
+                (0.72, 0.68)
+            };
+            stops.push(GradientStop::point(x, y, color.0, color.1, color.2));
+        }
+        Self {
+            kind: GradientKind::Points,
+            stops,
+            angle_degrees: 0.0,
+            reversed: false,
+        }
+    }
+
     pub fn draw_stops(&self) -> Vec<GradientStop> {
         let normalized = self.normalized();
         if !normalized.reversed {
@@ -148,6 +211,7 @@ impl VideoGradient {
             .map(|index| {
                 let source = normalized.stops[count - 1 - index];
                 GradientStop {
+                    y: source.y,
                     position: 1.0 - source.position,
                     r: source.r,
                     g: source.g,

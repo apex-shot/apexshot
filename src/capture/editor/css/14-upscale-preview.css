@@ -1,9 +1,4 @@
-            /* ─────────────────────────────────────────────────────────────
-               Export quality: the Appearance card and its before / after
-               sheet. The sheet sits in the editor's own overlay, so it
-               borrows the editor surfaces: #141414 for the card and panel,
-               #0f0f0f for the recessed stage, hairline rims, no shadow.
-               ───────────────────────────────────────────────────────────── */
+            /* Image editor Studio badges and the export comparison sheet. */
 
             /* Studio tier badge on the card header: a small warm pill. */
             .editor-root .editor-studio-badge {
@@ -21,132 +16,18 @@
                 background: rgba(255, 103, 13, 0.12);
             }
 
-            .editor-root .editor-upscale-segmented {
-                margin: 0;
-            }
-
-            .editor-root .editor-upscale-meta {
-                padding: 0 2px;
-            }
-
-            .editor-root .editor-upscale-size,
-            .editor-root .editor-upscale-arrow,
-            .editor-root .editor-upscale-output {
-                color: rgba(255, 255, 255, 0.56);
-                font-size: 11px;
-                font-feature-settings: "tnum";
-            }
-
-            .editor-root .editor-upscale-arrow {
-                color: #ff8a3d;
-            }
-
-            .editor-root .editor-upscale-output {
-                color: rgba(255, 255, 255, 0.92);
-                font-weight: 600;
-            }
-
-            /* Why enhancement is off, set as plain secondary text in the
-               slot the size line uses, so it reads as part of the card
-               rather than a banner dropped on top of it. */
-            .editor-root .editor-upscale-notice {
-                padding: 0 2px;
-                color: rgba(255, 255, 255, 0.56);
-                font-size: 11px;
-            }
-
-            .editor-root.editor-theme-light .editor-upscale-size {
-                color: rgba(17, 24, 39, 0.58);
-            }
-
-            .editor-root.editor-theme-light .editor-upscale-arrow {
-                color: #d15b12;
-            }
-
-            .editor-root.editor-theme-light .editor-upscale-output {
-                color: rgba(17, 24, 39, 0.92);
-            }
-
-            .editor-root.editor-theme-light .editor-upscale-notice {
-                color: rgba(17, 24, 39, 0.58);
-            }
-
-            /* The compare action: a full-width row with the split glyph, its
-               label, and a chevron for the sheet it opens. */
-            .editor-root button.editor-upscale-compare {
-                min-height: 40px;
-                padding: 0 12px;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 8px;
-                background: rgba(255, 255, 255, 0.03);
-                background-image: none;
-                box-shadow: none;
-                outline: none;
-                color: rgba(255, 255, 255, 0.90);
-            }
-
-            .editor-root button.editor-upscale-compare:hover {
-                border-color: rgba(255, 255, 255, 0.16);
-                background: rgba(255, 255, 255, 0.06);
-            }
-
-            .editor-root button.editor-upscale-compare:active {
-                background: rgba(255, 255, 255, 0.08);
-            }
-
-            .editor-root button.editor-upscale-compare:disabled {
-                opacity: 0.4;
-            }
-
-            .editor-root .editor-upscale-compare-icon {
-                color: #ff670d;
-            }
-
-            .editor-root .editor-upscale-compare-label {
-                color: inherit;
-                font-size: 13px;
-                font-weight: 500;
-            }
-
-            .editor-root .editor-upscale-compare-chevron {
-                color: rgba(255, 255, 255, 0.40);
-            }
-
-            .editor-root button.editor-upscale-compare:hover .editor-upscale-compare-chevron {
-                color: rgba(255, 255, 255, 0.80);
-            }
-
-            .editor-root.editor-theme-light button.editor-upscale-compare {
-                border-color: rgba(17, 24, 39, 0.10);
-                background: #ffffff;
-                color: rgba(17, 24, 39, 0.90);
-            }
-
-            .editor-root.editor-theme-light button.editor-upscale-compare:hover {
-                border-color: rgba(17, 24, 39, 0.20);
-                background: rgba(17, 24, 39, 0.03);
-            }
-
-            .editor-root.editor-theme-light .editor-upscale-compare-chevron {
-                color: rgba(17, 24, 39, 0.40);
-            }
-
-            .editor-root.editor-theme-light button.editor-upscale-compare:hover .editor-upscale-compare-chevron {
-                color: rgba(17, 24, 39, 0.80);
-            }
-
             /* ── Comparison sheet ── */
 
             /* A neutral dim, so the editor's greys carry no blue cast. */
             .editor-root .editor-upscale-scrim {
-                background: rgba(0, 0, 0, 0.60);
+                background: rgba(0, 0, 0, 0.45);
             }
 
             .editor-root .editor-upscale-card {
-                background: #141414;
+                background: #202020;
                 border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 12px;
-                box-shadow: none;
+                border-radius: 22px;
+                box-shadow: 0 16px 44px alpha(black, 0.38);
             }
 
             .editor-root .editor-upscale-stage {
@@ -169,7 +50,7 @@
 
             .editor-root .editor-upscale-panel {
                 padding: 20px;
-                background: #141414;
+                background: #202020;
                 border-left: 1px solid rgba(255, 255, 255, 0.07);
             }
 
@@ -235,18 +116,11 @@
             }
 
             .editor-root .editor-upscale-radio {
-                min-width: 12px;
-                min-height: 12px;
-                border: 2px solid rgba(255, 255, 255, 0.28);
-                border-radius: 999px;
-                background: transparent;
+                color: rgba(255, 255, 255, 0.36);
             }
 
             .editor-root button.editor-upscale-option:checked .editor-upscale-radio {
-                min-width: 6px;
-                min-height: 6px;
-                border: 5px solid #ff670d;
-                background: #ffffff;
+                color: #ff670d;
             }
 
             .editor-root .editor-upscale-option-title {
@@ -427,15 +301,15 @@
             .editor-root .editor-upscale-card.editor-theme-light button.editor-upscale-option:checked,
             .editor-root .editor-upscale-card.editor-theme-light button.editor-upscale-option:checked:hover {
                 border-color: #ff670d;
-                background: rgba(255, 103, 13, 0.04);
+                background: rgba(17, 24, 39, 0.04);
             }
 
             .editor-root .editor-upscale-card.editor-theme-light .editor-upscale-radio {
-                border-color: rgba(17, 24, 39, 0.28);
+                color: rgba(17, 24, 39, 0.36);
             }
 
             .editor-root .editor-upscale-card.editor-theme-light button.editor-upscale-option:checked .editor-upscale-radio {
-                border-color: #ff670d;
+                color: #ff670d;
             }
 
             .editor-root .editor-upscale-card.editor-theme-light .editor-upscale-seg {

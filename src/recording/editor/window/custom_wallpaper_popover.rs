@@ -29,6 +29,9 @@ use crate::recording::editor::model::{
 };
 use crate::settings::ui_support::align_popover_to_trigger;
 
+mod point_gradient;
+mod preview_picker;
+
 /// Corner radius shared by the color field, the hue bar, and the hex row, so
 /// the popover reads as one set of stacked surfaces.
 const FIELD_RADIUS: f64 = 8.0;
@@ -422,6 +425,52 @@ pub(crate) fn build_custom_fill_popover(
     fill: FillOps,
     on_change: Rc<dyn Fn()>,
 ) -> Popover {
+    build_fill_popover(sidebar, edit, title, fill, on_change, None)
+}
+
+/// What the compact card needs from its image-editor host: the preview the
+/// eyedropper samples, and the bracket a point or tint drag opens so the host
+/// can hold its own edits until the drag ends.
+struct CompactFill<'a> {
+    preview: &'a DrawingArea,
+    on_drag: Rc<dyn Fn(bool)>,
+}
+
+/// The fill card with an in-preview eyedropper beside its hex pill.
+///
+/// Only the image editor uses this card, and its picker samples the preview in
+/// place instead of taking the card down and opening a desktop portal.
+pub(crate) fn build_custom_fill_popover_with_eyedropper(
+    sidebar: &GtkBox,
+    edit: &Button,
+    title: &str,
+    fill: FillOps,
+    on_change: Rc<dyn Fn()>,
+    preview: &DrawingArea,
+    on_drag: Rc<dyn Fn(bool)>,
+) -> Popover {
+    build_fill_popover(
+        sidebar,
+        edit,
+        title,
+        fill,
+        on_change,
+        Some(CompactFill { preview, on_drag }),
+    )
+}
+
+fn build_fill_popover(
+    sidebar: &GtkBox,
+    edit: &Button,
+    title: &str,
+    fill: FillOps,
+    on_change: Rc<dyn Fn()>,
+    compact: Option<CompactFill<'_>>,
+) -> Popover {
+    let is_compact = compact.is_some();
+    let sampler = compact
+        .as_ref()
+        .map(|compact| Rc::new(preview_picker::PreviewSampler::new(compact.preview)));
     let popover = Popover::new();
     popover.add_css_class("recording-editor-custom-popover");
     popover.set_has_arrow(false);
@@ -437,10 +486,15 @@ pub(crate) fn build_custom_fill_popover(
     // it. So the popover is born without the grab and the modal behavior is
     // reproduced by hand in the dismissal controller below.
     popover.set_autohide(false);
-    // The card belongs to the side panel, not to the Edit pill: it opens off
-    // the panel's left edge, so it floats over the video stage instead of
-    // covering the panel and the row it is editing.
-    popover.set_position(gtk4::PositionType::Left);
+    // Align the compact picker's top with the Color row, not its midpoint.
+    if is_compact {
+        popover.set_valign(Align::Start);
+    }
+    popover.set_position(if is_compact {
+        gtk4::PositionType::Right
+    } else {
+        gtk4::PositionType::Left
+    });
     popover.set_parent(sidebar);
 
     // A single "tell everyone to redraw" hook. Mutations call `notify`, which
@@ -461,27 +515,33 @@ pub(crate) fn build_custom_fill_popover(
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("recording-editor-custom-body");
 
-    // ── Header: title + close, like the reference. ──
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.add_css_class("recording-editor-custom-header");
-    let title_label = Label::new(Some(title));
-    title_label.add_css_class("recording-editor-custom-title");
-    title_label.set_xalign(0.0);
-    title_label.set_hexpand(true);
-    let close = Button::new();
-    close.add_css_class("recording-editor-custom-close");
-    close.set_has_frame(false);
-    close.set_tooltip_text(Some(&t("Close")));
-    let close_icon = Image::from_icon_name("window-close-symbolic");
-    close_icon.set_pixel_size(13);
-    close.set_child(Some(&close_icon));
-    {
-        let popover = popover.clone();
-        close.connect_clicked(move |_| popover.popdown());
+    // The eyedropper card has no title row: the reference's tabs open the
+    // card. The titled layout stays for hosts that pass no picker, whose card
+    // keeps its close button because nothing else dismisses it.
+    if is_compact {
+        root.add_css_class("recording-editor-custom-fill");
+    } else {
+        let header = GtkBox::new(Orientation::Horizontal, 8);
+        header.add_css_class("recording-editor-custom-header");
+        let title_label = Label::new(Some(title));
+        title_label.add_css_class("recording-editor-custom-title");
+        title_label.set_xalign(0.0);
+        title_label.set_hexpand(true);
+        let close = Button::new();
+        close.add_css_class("recording-editor-custom-close");
+        close.set_has_frame(false);
+        close.set_tooltip_text(Some(&t("Close")));
+        let close_icon = Image::from_icon_name("window-close-symbolic");
+        close_icon.set_pixel_size(13);
+        close.set_child(Some(&close_icon));
+        {
+            let popover = popover.clone();
+            close.connect_clicked(move |_| popover.popdown());
+        }
+        header.append(&title_label);
+        header.append(&close);
+        root.append(&header);
     }
-    header.append(&title_label);
-    header.append(&close);
-    root.append(&header);
 
     // ── Sub-tabs. ──
     let tabs = GtkBox::new(Orientation::Horizontal, 0);
@@ -506,8 +566,47 @@ pub(crate) fn build_custom_fill_popover(
     pages.set_hexpand(true);
     root.append(&pages);
 
-    let color_page = build_color_page(&fill, &notify);
-    let gradient_page = build_gradient_page(&fill, &notify, &root, sidebar);
+    let on_drag = compact
+        .as_ref()
+        .map(|host| host.on_drag.clone())
+        .unwrap_or_else(|| Rc::new(|_| {}));
+    let color_page = if let Some(sampler) = sampler.clone() {
+        let set_color = fill.set_color.clone();
+        let notify_pick = notify.clone();
+        let eyedrop: Rc<dyn Fn()> = Rc::new(move || {
+            let set_color = set_color.clone();
+            let notify = notify_pick.clone();
+            sampler.arm(
+                preview_picker::PickerSlot::Color,
+                Rc::new(move |color| {
+                    set_color(color);
+                    notify();
+                }),
+            );
+        });
+        build_color_page(&fill, &notify, Some(eyedrop), on_drag)
+    } else {
+        build_color_page(&fill, &notify, None, on_drag)
+    };
+    let (gradient_page, activate_points) = if let (Some(sampler), Some(host)) = (&sampler, &compact)
+    {
+        let page = point_gradient::build_point_gradient_page(
+            &fill,
+            &notify,
+            sampler,
+            host.on_drag.clone(),
+        );
+        (
+            GradientPage {
+                widget: page.widget,
+                repaint: page.repaint,
+                dismiss: Rc::new(|| {}),
+            },
+            Some(page.activate),
+        )
+    } else {
+        (build_gradient_page(&fill, &notify, &root, sidebar), None)
+    };
     pages.append(&color_page.widget);
     pages.append(&gradient_page.widget);
 
@@ -518,7 +617,13 @@ pub(crate) fn build_custom_fill_popover(
         let gradient_page = gradient_page.clone();
         let color_tab = color_tab.clone();
         let gradient_tab = gradient_tab.clone();
+        let sampler = sampler.clone();
         Rc::new(move |is_gradient: bool| {
+            // A picker armed on the page being left would keep the frozen
+            // overlay over the preview with no button to cancel it.
+            if let Some(sampler) = &sampler {
+                sampler.cancel();
+            }
             // Leaving Gradient takes the stop picker's mini card with it: the
             // card floats beside the panel, and one left up over a hidden
             // Gradient page would read as a stray panel.
@@ -527,6 +632,9 @@ pub(crate) fn build_custom_fill_popover(
             }
             color_page.widget.set_visible(!is_gradient);
             gradient_page.widget.set_visible(is_gradient);
+            if is_compact && !is_gradient {
+                (color_page.repaint)();
+            }
             color_tab.set_active(!is_gradient);
             gradient_tab.set_active(is_gradient);
         })
@@ -546,6 +654,9 @@ pub(crate) fn build_custom_fill_popover(
     gradient_tab.connect_toggled(move |b| {
         if b.is_active() {
             set_page(true);
+            if let Some(activate) = &activate_points {
+                activate();
+            }
         }
     });
 
@@ -553,8 +664,12 @@ pub(crate) fn build_custom_fill_popover(
         let color_page = color_page.clone();
         let gradient_page = gradient_page.clone();
         Rc::new(move || {
-            (color_page.repaint)();
-            (gradient_page.repaint)();
+            if !is_compact || color_page.widget.get_visible() {
+                (color_page.repaint)();
+            }
+            if !is_compact || gradient_page.widget.get_visible() {
+                (gradient_page.repaint)();
+            }
         }) as Rc<dyn Fn()>
     };
     *redraw.borrow_mut() = Some(refresh.clone());
@@ -575,17 +690,32 @@ pub(crate) fn build_custom_fill_popover(
     dismissal.set_button(0); // any button, not just the primary one
     {
         let popover = popover.clone();
-        dismissal.connect_pressed(move |gesture, _, _, _| {
+        let sampler = sampler.clone();
+        dismissal.connect_pressed(move |gesture, _, x, y| {
             // The controller is seated once and stays; with the popover down
             // it must be inert or every click in the editor would be eaten.
             if !popover.is_visible() {
                 return;
+            }
+            // A press on the armed picker's overlay belongs to the picker: the
+            // overlay claims it in the bubble phase, and closing the card here
+            // would take the sampling surface down first.
+            if let Some(sampler) = &sampler {
+                if let Some(window) = popover.root().and_downcast::<gtk4::Window>() {
+                    if sampler.covers(&window, x, y) {
+                        return;
+                    }
+                }
             }
             gesture.set_state(gtk4::EventSequenceState::Claimed);
             // `closed` takes the stop picker's card down with the popover.
             popover.popdown();
         });
     }
+
+    let escape_keys = sampler
+        .as_ref()
+        .map(|sampler| preview_picker::escape_controller(sampler));
 
     // Paint once on open, and again whenever the panel's own refresh runs so
     // an external change (undo, a project load) is reflected while open. The
@@ -595,6 +725,7 @@ pub(crate) fn build_custom_fill_popover(
     popover.connect_show({
         let refresh = refresh.clone();
         let dismissal = dismissal.clone();
+        let escape_keys = escape_keys.clone();
         let popover = popover.clone();
         move |_| {
             // Retry is deliberate: the toplevel exists from the first open on,
@@ -602,6 +733,9 @@ pub(crate) fn build_custom_fill_popover(
             if !dismissal_installed.get() {
                 if let Some(toplevel) = popover.root().and_downcast::<gtk4::Window>() {
                     toplevel.add_controller(dismissal.clone());
+                    if let Some(keys) = &escape_keys {
+                        toplevel.add_controller(keys.clone());
+                    }
                     dismissal_installed.set(true);
                 }
             }
@@ -627,24 +761,46 @@ pub(crate) fn build_custom_fill_popover(
     // with the popover's surface.
     popover.connect_closed({
         let gradient_page = gradient_page.clone();
-        move |_| (gradient_page.dismiss)()
+        let sampler = sampler.clone();
+        move |_| {
+            (gradient_page.dismiss)();
+            if let Some(sampler) = &sampler {
+                sampler.cancel();
+            }
+        }
     });
 
-    // The Edit pill only sets the card's vertical seat: point at the panel's
-    // left edge at that row's height. Pointing at the row itself would park
-    // the card back over the panel. Bounds are read on every open so the card
-    // still tracks the row when the panel has scrolled.
+    // The picker's frozen overlay must not outlive the card or a mode switch
+    // of the preview it covers.
+    if let Some(sampler) = &sampler {
+        preview_picker::cancel_on_unmap(&popover, sampler);
+        if let Some(compact) = compact.as_ref() {
+            preview_picker::cancel_on_unmap(compact.preview, sampler);
+        }
+    }
+
+    // Track the Edit row vertically, but open beyond the inspector's outer edge.
     edit.connect_clicked({
         let popover = popover.clone();
         let sidebar = sidebar.clone();
         let edit = edit.clone();
         move |_| {
-            if let Some(bounds) = edit.compute_bounds(&sidebar) {
-                // Anchor `POPOVER_SIDEBAR_GAP` left of the panel's edge so the
-                // card opens with the reference's breathing room instead of
-                // butting against the panel's controls.
+            let anchor = if is_compact { edit.parent() } else { None };
+            let anchor = anchor.as_ref().unwrap_or(edit.upcast_ref());
+            if let Some(bounds) = anchor.compute_bounds(&sidebar) {
+                let x = if is_compact {
+                    // The compact host is the inset Custom page, not the full sidebar.
+                    std::iter::successors(sidebar.parent(), |widget| widget.parent())
+                        .find(|widget| widget.has_css_class("editor-left-inspector"))
+                        .and_then(|panel| panel.compute_bounds(&sidebar))
+                        .map(|rect| (rect.x() + rect.width()).ceil() as i32)
+                        .unwrap_or(sidebar.width())
+                        + POPOVER_SIDEBAR_GAP
+                } else {
+                    -POPOVER_SIDEBAR_GAP
+                };
                 popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
-                    -POPOVER_SIDEBAR_GAP,
+                    x,
                     bounds.y() as i32,
                     1,
                     bounds.height() as i32,
@@ -736,6 +892,19 @@ pub(crate) fn build_color_picker(
     set: Rc<dyn Fn((u8, u8, u8))>,
     notify: Rc<dyn Fn()>,
 ) -> ColorPicker {
+    build_color_picker_with_last_row(get, set, notify, None, Rc::new(|_| {}))
+}
+
+/// What the picker's last row carries. The shared text-colour and gradient-stop
+/// pickers keep the swatch + hex + "rgb" bar; the fill card puts its hex pill
+/// beside a screen eyedropper instead.
+fn build_color_picker_with_last_row(
+    get: Rc<dyn Fn() -> (u8, u8, u8)>,
+    set: Rc<dyn Fn((u8, u8, u8))>,
+    notify: Rc<dyn Fn()>,
+    eyedrop: Option<Rc<dyn Fn()>>,
+    on_drag: Rc<dyn Fn(bool)>,
+) -> ColorPicker {
     let widget = GtkBox::new(Orientation::Vertical, 0);
     widget.set_hexpand(true);
 
@@ -746,7 +915,8 @@ pub(crate) fn build_color_picker(
     field.add_css_class("recording-editor-custom-field");
     // The reference's plane is the tallest thing in the popover, roughly
     // square against the popover's width.
-    field.set_content_height(190);
+    let compact = eyedrop.is_some();
+    field.set_content_height(if compact { 150 } else { 190 });
     field.set_hexpand(true);
     field.set_cursor(gtk4::gdk::Cursor::from_name("crosshair", None).as_ref());
     widget.append(&field);
@@ -759,15 +929,24 @@ pub(crate) fn build_color_picker(
     spectrum.set_content_height(SPECTRUM_CONTENT_HEIGHT);
     widget.append(&spectrum);
 
-    // Swatch + hex + "rgb", on one rounded bar.
+    // The last row. The fill card is a hex pill beside the eyedropper; the
+    // shared picker keeps its swatch + hex + "rgb" bar.
     let value_row = GtkBox::new(Orientation::Horizontal, 8);
     value_row.add_css_class("recording-editor-custom-value-row");
-    let swatch = DrawingArea::new();
-    swatch.add_css_class("recording-editor-custom-swatch");
-    swatch.set_content_width(22);
-    swatch.set_content_height(22);
-    swatch.set_valign(Align::Center);
-    swatch.set_can_target(false);
+    value_row.set_hexpand(true);
+    let swatch = match eyedrop {
+        Some(_) => None,
+        None => {
+            let swatch = DrawingArea::new();
+            swatch.add_css_class("recording-editor-custom-swatch");
+            swatch.set_content_width(22);
+            swatch.set_content_height(22);
+            swatch.set_valign(Align::Center);
+            swatch.set_can_target(false);
+            value_row.append(&swatch);
+            Some(swatch)
+        }
+    };
     let hex = Entry::new();
     hex.add_css_class("recording-editor-custom-hex");
     hex.set_valign(Align::Center);
@@ -778,13 +957,25 @@ pub(crate) fn build_color_picker(
     // "#RRGGBB"; the entry still expands to fill whatever the row has left.
     hex.set_width_chars(7);
     hex.set_max_width_chars(7);
-    let unit = Label::new(Some(&t("rgb")));
-    unit.add_css_class("recording-editor-custom-unit");
-    unit.set_valign(Align::Center);
-    value_row.append(&swatch);
+    if compact {
+        hex.set_has_frame(false);
+        gtk4::prelude::EditableExt::set_alignment(&hex, 0.5);
+    }
     value_row.append(&hex);
-    value_row.append(&unit);
-    widget.append(&value_row);
+    if let Some(eyedrop) = eyedrop {
+        let bottom_row = GtkBox::new(Orientation::Horizontal, 8);
+        bottom_row.add_css_class("recording-editor-custom-bottom-row");
+        bottom_row.set_hexpand(true);
+        bottom_row.append(&value_row);
+        bottom_row.append(&eyedropper_button(move || eyedrop()));
+        widget.append(&bottom_row);
+    } else {
+        let unit = Label::new(Some(&t("rgb")));
+        unit.add_css_class("recording-editor-custom-unit");
+        unit.set_valign(Align::Center);
+        value_row.append(&unit);
+        widget.append(&value_row);
+    }
 
     // A guard so pushing state into the entry does not look like a user edit
     // and re-commit the value we just set.
@@ -875,8 +1066,14 @@ pub(crate) fn build_color_picker(
 
     // Dragging inside the plane sets saturation (across) and value (down);
     // dragging the bar sets the hue the plane is built from.
-    attach_plane_drag(&field, hsv.clone(), set_hsv.clone());
-    attach_hue_drag(&spectrum, hsv.clone(), set_hsv.clone());
+    attach_plane_drag(
+        &field,
+        hsv.clone(),
+        set_hsv.clone(),
+        compact,
+        on_drag.clone(),
+    );
+    attach_hue_drag(&spectrum, hsv.clone(), set_hsv.clone(), on_drag);
 
     let refresh: Rc<dyn Fn()> = {
         let field = field.clone();
@@ -899,22 +1096,37 @@ pub(crate) fn build_color_picker(
             let plane_hsv = (hue, saturation, value);
             field.set_draw_func({
                 move |_, cr, width, height| {
+                    if compact {
+                        let _ = cr.save();
+                        cr.translate(f64::from(width), 0.0);
+                        cr.scale(-1.0, 1.0);
+                    }
                     draw_plane(cr, width as f64, height as f64, plane_hsv);
+                    if compact {
+                        let _ = cr.restore();
+                    }
                 }
             });
             field.queue_draw();
             spectrum.set_draw_func({
                 move |_, cr, width, height| {
-                    draw_spectrum(cr, width as f64, height as f64, hue, color);
+                    let thumb_color = if compact {
+                        hsv_to_rgb(hue, 1.0, 1.0)
+                    } else {
+                        color
+                    };
+                    draw_spectrum(cr, width as f64, height as f64, hue, thumb_color);
                 }
             });
             spectrum.queue_draw();
-            swatch.set_draw_func({
-                move |_, cr, width, height| {
-                    fill_rounded(cr, 0.0, 0.0, width as f64, height as f64, 5.0, color);
-                }
-            });
-            swatch.queue_draw();
+            if let Some(swatch) = &swatch {
+                swatch.set_draw_func({
+                    move |_, cr, width, height| {
+                        fill_rounded(cr, 0.0, 0.0, width as f64, height as f64, 5.0, color);
+                    }
+                });
+                swatch.queue_draw();
+            }
             syncing.set(true);
             hex.set_text(&hex_string(color));
             syncing.set(false);
@@ -927,12 +1139,40 @@ pub(crate) fn build_color_picker(
     }
 }
 
+fn eyedropper_button(on_click: impl Fn() + 'static) -> Button {
+    let button = Button::new();
+    button.add_css_class("recording-editor-custom-eyedropper");
+    button.set_has_frame(false);
+    button.set_focusable(false);
+    button.set_valign(Align::Center);
+    button.set_tooltip_text(Some(&t("Pick from screen")));
+    button.update_property(&[gtk4::accessible::Property::Label(&t("Pick from screen"))]);
+    let icon = Image::from_icon_name("data-icons-pipette-symbolic");
+    icon.set_pixel_size(16);
+    button.set_child(Some(&icon));
+    button.connect_clicked(move |_| on_click());
+    button
+}
+
+fn draw_handle_ring(cr: &gtk4::cairo::Context, x: f64, y: f64, radius: f64) {
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+    let _ = cr.fill();
+}
+
 /// The Color tab: the shared picker bound to the flat background fill.
-fn build_color_page(fill: &FillOps, notify: &Rc<dyn Fn()>) -> ColorPage {
-    let picker = build_color_picker(
+fn build_color_page(
+    fill: &FillOps,
+    notify: &Rc<dyn Fn()>,
+    eyedrop: Option<Rc<dyn Fn()>>,
+    on_drag: Rc<dyn Fn(bool)>,
+) -> ColorPage {
+    let picker = build_color_picker_with_last_row(
         fill.get_color.clone(),
         fill.set_color.clone(),
         notify.clone(),
+        eyedrop,
+        on_drag,
     );
     ColorPage {
         widget: picker.widget,
@@ -1005,8 +1245,10 @@ fn draw_plane(cr: &gtk4::cairo::Context, w: f64, h: f64, hsv: (f64, f64, f64)) {
     let _ = cr.restore();
 
     // The handle, ringed so it reads against any part of the plane.
+    let r = HANDLE_RADIUS + 2.0;
     let (cx, cy) = plane_handle(saturation, value, w, h);
-    let r = 7.0;
+    let cx = cx.clamp(r, (w - r).max(r));
+    let cy = cy.clamp(r, (h - r).max(r));
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
     let _ = cr.fill();
@@ -1020,16 +1262,13 @@ fn draw_plane(cr: &gtk4::cairo::Context, w: f64, h: f64, hsv: (f64, f64, f64)) {
     let _ = cr.fill();
 }
 
-/// Where the hue bar's handle sits for a given hue, kept fully on the bar.
-///
-/// The handle is drawn at the live color's hue, but a raw `hue * w` parks a
-/// red (hue 0) handle at x=0, where half the circle falls off the pill and the
-/// round end reads as a clipped crescent rather than a handle. Clamping to the
-/// handle's own radius is a nudge, not a lie: the rainbow sweep does start at
-/// red, so hue 0 belongs at the left end — it just has to be drawn on top of
-/// the bar instead of hanging off it.
-fn spectrum_handle_x(hue: f64, w: f64, r: f64) -> f64 {
-    (hue * w).clamp(r, (w - r).max(r))
+/// Both rails use the same inset for painting and picking, including at the ends.
+fn spectrum_handle_x(value: f64, w: f64, r: f64) -> f64 {
+    r + value.clamp(0.0, 1.0) * (w - 2.0 * r).max(0.0)
+}
+
+fn rail_value(x: f64, w: f64) -> f64 {
+    ((x - HANDLE_RADIUS) / (w - 2.0 * HANDLE_RADIUS).max(1.0)).clamp(0.0, 1.0)
 }
 
 /// The rainbow hue bar with a round handle on the current color, matching the
@@ -1051,7 +1290,7 @@ fn draw_spectrum(cr: &gtk4::cairo::Context, w: f64, h: f64, hue: f64, color: (u8
     rounded_rect(cr, 0.0, bar_y, w, bar_h, bar_h / 2.0);
     cr.clip();
     for x in 0..w as i32 {
-        let hue = x as f64 / w;
+        let hue = rail_value(x as f64, w);
         let (r, g, b) = hsv_to_rgb(hue, 1.0, 1.0);
         cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
         cr.rectangle(x as f64, bar_y, 1.0, bar_h);
@@ -1117,32 +1356,134 @@ fn hue_adjusted_sv(saturation: f64, value: f64) -> (f64, f64) {
     }
 }
 
+/// A grab keeps the original offset from the handle. A click elsewhere
+/// picks immediately, then tracks the pointer from that new position.
+#[derive(Clone, Copy)]
+struct HandleDrag {
+    origin: (f64, f64),
+    last: Option<(f64, f64)>,
+}
+
+impl HandleDrag {
+    fn grab(origin: (f64, f64)) -> Self {
+        Self {
+            origin,
+            last: Some((0.0, 0.0)),
+        }
+    }
+
+    fn pick(origin: (f64, f64)) -> Self {
+        Self { origin, last: None }
+    }
+
+    fn position(&mut self, offset: (f64, f64)) -> Option<(f64, f64)> {
+        if self.last.replace(offset) == Some(offset) {
+            return None;
+        }
+        Some(resolve_drag_position(self.origin, offset))
+    }
+}
+
+fn rail_grab(x: f64, value: f64, width: f64) -> HandleDrag {
+    let center = spectrum_handle_x(value, width, HANDLE_RADIUS);
+    if (x - center).abs() <= HANDLE_RADIUS {
+        HandleDrag::grab((center, 0.0))
+    } else {
+        HandleDrag::pick((x, 0.0))
+    }
+}
+
+/// Sample the gesture once per display frame, not once per input event.
+/// Release carries its own final offset, which may be newer than the last tick.
+fn attach_handle_drag(
+    area: &DrawingArea,
+    on_drag: Rc<dyn Fn(bool)>,
+    begin: impl Fn(f64, f64, f64, f64) -> Option<HandleDrag> + 'static,
+    apply: impl Fn(&GestureDrag, f64, f64) + 'static,
+) {
+    let drag = GestureDrag::new();
+    drag.set_button(1);
+    let active = Rc::new(Cell::new(None::<HandleDrag>));
+    let tick = Rc::new(RefCell::new(None::<gtk4::TickCallbackId>));
+    let flush = {
+        let active = active.clone();
+        Rc::new(move |gesture: &GestureDrag, offset| {
+            let Some(mut handle) = active.get() else {
+                return;
+            };
+            if let Some((x, y)) = handle.position(offset) {
+                active.set(Some(handle));
+                apply(gesture, x, y);
+            }
+        })
+    };
+    let finish = {
+        let active = active.clone();
+        let tick = tick.clone();
+        let on_drag = on_drag.clone();
+        Rc::new(move || {
+            if let Some(id) = tick.borrow_mut().take() {
+                id.remove();
+            }
+            if active.take().is_some() {
+                on_drag(false);
+            }
+        })
+    };
+    drag.connect_drag_begin({
+        let flush = flush.clone();
+        move |gesture, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            let (w, h) = drawn_size(&widget);
+            let Some(handle) = begin(x, y, w, h) else {
+                return;
+            };
+            active.set(Some(handle));
+            on_drag(true);
+            flush(gesture, (0.0, 0.0));
+            let weak = gesture.downgrade();
+            let sample = flush.clone();
+            *tick.borrow_mut() = Some(widget.add_tick_callback(move |_, _| {
+                let Some(gesture) = weak.upgrade() else {
+                    return gtk4::glib::ControlFlow::Break;
+                };
+                if let Some(offset) = gesture.offset() {
+                    sample(&gesture, offset);
+                }
+                gtk4::glib::ControlFlow::Continue
+            }));
+        }
+    });
+    drag.connect_drag_end({
+        let finish = finish.clone();
+        move |gesture, dx, dy| {
+            flush(gesture, (dx, dy));
+            finish();
+        }
+    });
+    drag.connect_cancel({
+        let finish = finish.clone();
+        move |_, _| finish()
+    });
+    area.connect_unmap(move |_| finish());
+    area.add_controller(drag);
+}
+
 fn attach_hue_drag(
     spectrum: &DrawingArea,
     hsv: Rc<Cell<(f64, f64, f64)>>,
     set_hsv: Rc<dyn Fn(f64, f64, f64)>,
+    on_drag: Rc<dyn Fn(bool)>,
 ) {
-    let drag = GestureDrag::new();
-    drag.set_button(1);
-    drag.connect_drag_begin({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, x, _| {
-            apply_hue(gesture, x, &hsv, &set_hsv);
-        }
-    });
-    drag.connect_drag_update({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, offset_x, _| {
-            let Some(start) = gesture.start_point() else {
-                return;
-            };
-            let (x, _) = resolve_drag_position(start, (offset_x, 0.0));
-            apply_hue(gesture, x, &hsv, &set_hsv);
-        }
-    });
-    spectrum.add_controller(drag);
+    let current = hsv.clone();
+    attach_handle_drag(
+        spectrum,
+        on_drag,
+        move |x, _, w, _| Some(rail_grab(x, current.get().0, w)),
+        move |gesture, x, _| apply_hue(gesture, x, &hsv, &set_hsv),
+    );
 }
 
 fn apply_hue(
@@ -1155,7 +1496,7 @@ fn apply_hue(
         return;
     };
     let (width, _) = drawn_size(&widget);
-    let hue = (x / width.max(1.0)).clamp(0.0, 1.0);
+    let hue = rail_value(x, width);
     let (_, saturation, value) = hsv.get();
     let (saturation, value) = hue_adjusted_sv(saturation, value);
     set_hsv(hue, saturation, value);
@@ -1167,28 +1508,28 @@ fn attach_plane_drag(
     field: &DrawingArea,
     hsv: Rc<Cell<(f64, f64, f64)>>,
     set_hsv: Rc<dyn Fn(f64, f64, f64)>,
+    mirrored: bool,
+    on_drag: Rc<dyn Fn(bool)>,
 ) {
-    let drag = GestureDrag::new();
-    drag.set_button(1);
-    drag.connect_drag_begin({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, x, y| {
-            apply_plane(gesture, x, y, &hsv, &set_hsv);
-        }
-    });
-    drag.connect_drag_update({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, offset_x, offset_y| {
-            let Some(start) = gesture.start_point() else {
-                return;
-            };
-            let (x, y) = resolve_drag_position(start, (offset_x, offset_y));
-            apply_plane(gesture, x, y, &hsv, &set_hsv);
-        }
-    });
-    field.add_controller(drag);
+    let current = hsv.clone();
+    attach_handle_drag(
+        field,
+        on_drag,
+        move |x, y, w, h| {
+            let (_, s, v) = current.get();
+            let (cx, cy) = plane_handle(s, v, w, h);
+            let cx = if mirrored { w - cx } else { cx };
+            let r = HANDLE_RADIUS + 2.0;
+            let dx = x - cx.clamp(r, (w - r).max(r));
+            let dy = y - cy.clamp(r, (h - r).max(r));
+            Some(if dx.hypot(dy) <= r {
+                HandleDrag::grab((cx, cy))
+            } else {
+                HandleDrag::pick((x, y))
+            })
+        },
+        move |gesture, x, y| apply_plane(gesture, x, y, &hsv, &set_hsv, mirrored),
+    );
 }
 
 fn apply_plane(
@@ -1197,11 +1538,13 @@ fn apply_plane(
     y: f64,
     hsv: &Rc<Cell<(f64, f64, f64)>>,
     set_hsv: &Rc<dyn Fn(f64, f64, f64)>,
+    mirrored: bool,
 ) {
     let Some(widget) = gesture.widget() else {
         return;
     };
     let (width, height) = drawn_size(&widget);
+    let x = if mirrored { width - x } else { x };
     let (saturation, value) = plane_sv_at(x, y, width, height);
     // The hue rides along from the picker's own triple rather than from the
     // committed RGB: black has no hue to recover, so deriving it here reset the
@@ -1390,6 +1733,7 @@ fn kind_label(kind: GradientKind) -> String {
         GradientKind::Radial => t("Radial"),
         GradientKind::Angular => t("Angular"),
         GradientKind::Diamond => t("Diamond"),
+        GradientKind::Points => t("Gradient"),
     }
 }
 
@@ -3175,6 +3519,75 @@ mod tests {
             reads_state < closes && closes < opens,
             "the chip must read the dropdown's state, close it while it is up and open it while it is down"
         );
+    }
+
+    #[test]
+    fn image_fill_popover_points_beyond_the_right_edge_of_the_inspector() {
+        use super::{build_custom_fill_popover_with_eyedropper, FillOps, POPOVER_SIDEBAR_GAP};
+        use crate::recording::editor::model::VideoGradient;
+        use gtk4::{prelude::*, Box as GtkBox, Button, DrawingArea, Orientation, PositionType};
+        use std::rc::Rc;
+
+        let Some((position, align, anchor, edge)) = crate::test_support::with_gtk(|| {
+            let window = gtk4::Window::new();
+            let workspace = GtkBox::new(Orientation::Horizontal, 0);
+            let panel = GtkBox::new(Orientation::Vertical, 0);
+            panel.add_css_class("editor-left-inspector");
+            panel.set_width_request(242);
+            let page = GtkBox::new(Orientation::Vertical, 0);
+            page.set_margin_end(16);
+            let row = GtkBox::new(Orientation::Horizontal, 0);
+            row.set_margin_top(18);
+            let edit = Button::new();
+            edit.set_margin_top(6);
+            row.append(&edit);
+            page.append(&row);
+            panel.append(&page);
+            workspace.append(&panel);
+            let preview = DrawingArea::new();
+            preview.set_size_request(650, 500);
+            workspace.append(&preview);
+            window.set_child(Some(&workspace));
+            window.present();
+            let popup = build_custom_fill_popover_with_eyedropper(
+                &page,
+                &edit,
+                "Custom",
+                FillOps {
+                    get_color: Rc::new(|| (0, 0, 0)),
+                    set_color: Rc::new(|_| {}),
+                    get_gradient: Rc::new(VideoGradient::default),
+                    set_gradient: Rc::new(|_| {}),
+                },
+                Rc::new(|| {}),
+                &preview,
+                Rc::new(|_| {}),
+            );
+            let ctx = gtk4::glib::MainContext::default();
+            let start = std::time::Instant::now();
+            while panel.width() == 0 && start.elapsed() < std::time::Duration::from_secs(1) {
+                ctx.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            edit.emit_clicked();
+            let result = (
+                popup.position(),
+                popup.valign(),
+                popup.pointing_to().1,
+                panel.width(),
+            );
+            popup.popdown();
+            popup.unparent();
+            window.destroy();
+            result
+        }) else {
+            return;
+        };
+        assert_eq!(position, PositionType::Right);
+        assert!(edge >= 242);
+        assert_eq!(align, gtk4::Align::Start);
+        assert_eq!(anchor.x(), edge + POPOVER_SIDEBAR_GAP);
+        assert_eq!(anchor.y(), 18);
     }
 
     #[test]

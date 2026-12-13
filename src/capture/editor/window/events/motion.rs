@@ -21,6 +21,7 @@ use super::{MOVE_HANDLE_DRAG_RADIUS, RESIZE_HANDLE_DRAG_SIZE};
 
 /// Wire canvas motion and leave controllers (cursor, loupe, hover, text-handle drag).
 pub(super) fn wire_canvas_motion(
+    preview_pan: &super::super::canvas::PreviewPan,
     window: &ApplicationWindow,
     state: &Arc<Mutex<EditorState>>,
     transform: &Arc<Mutex<ViewTransform>>,
@@ -40,6 +41,7 @@ pub(super) fn wire_canvas_motion(
     let window_motion = window.downgrade();
     let drawing_area_motion = drawing_area.downgrade();
     let space_pan_active_motion = space_pan_active.clone();
+    let preview_pan = preview_pan.clone();
     let space_pan_dragging_motion = space_pan_dragging.clone();
     motion.connect_motion(move |_, x, y| {
         let t = *transform_motion.lock().unwrap();
@@ -60,7 +62,7 @@ pub(super) fn wire_canvas_motion(
         }
 
         if eyedropper_mode_motion.get() {
-            if !t.contains_view(view_point) {
+            if !preview_pan.contains(view_point) || !t.contains_view(view_point) {
                 *eyedropper_point_motion.borrow_mut() = None;
                 canvas_eyedropper_ring_motion.set_visible(false);
                 if let Some(window) = window_motion.upgrade() {
@@ -78,6 +80,13 @@ pub(super) fn wire_canvas_motion(
 
             if let Some(window) = window_motion.upgrade() {
                 set_window_cursor_name(&window, Some("none"));
+            }
+            return;
+        }
+
+        if !preview_pan.contains(view_point) && !state_motion.lock().unwrap().active_text_is_dragging {
+            if let Some(window) = window_motion.upgrade() {
+                set_window_cursor_name(&window, Some("default"));
             }
             return;
         }
@@ -108,7 +117,7 @@ pub(super) fn wire_canvas_motion(
                     set_window_cursor_name(&window, Some("pointer"));
                 } else {
                     let st = state_motion.lock().unwrap();
-                    super::super::cursor::update_pen_cursor(&window, &st);
+                    super::super::cursor::update_pen_cursor_at_scale(&window, &st, t.scale);
                 }
             }
         } else {

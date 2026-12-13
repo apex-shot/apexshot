@@ -6073,3 +6073,168 @@ msgstr "激活会自动续期"
 msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
 msgstr "有效的 Studio 许可会在到期前一周自动续期设备租约，无需新密钥即可继续使用。"
 
+
+msgid "+ Add Text"
+msgstr "+ 添加文本"
+
+msgid "+ New text"
+msgstr "+ 新建文本"
+
+msgid "Animate"
+msgstr "动画"
+
+msgid "Animate By"
+msgstr "动画单位"
+
+msgid "Border"
+msgstr "边框"
+
+msgid "Cancel export"
+msgstr "取消导出"
+
+msgid "Choose which parts of the text animate together"
+msgstr "选择一起播放动画的文本部分"
+
+msgid "Clear motion effects?"
+msgstr "清除动态效果？"
+
+msgid "Click a clip to edit it, or an empty lane spot to add a move or text"
+msgstr "点击片段进行编辑，或点击轨道空白处添加移动或文本"
+
+msgid "Could not copy link"
+msgstr "无法复制链接"
+
+msgid "Drag the knob or click anywhere to tilt"
+msgstr "拖动旋钮或点击任意位置调整倾斜角度"
+
+msgid "Drag to move the zoom viewport"
+msgstr "拖动以移动缩放视口"
+
+msgid "Duration of the selected animation"
+msgstr "所选动画的时长"
+
+msgid "Effect stagger"
+msgstr "效果错开时间"
+
+msgid "Enter Animations"
+msgstr "入场动画"
+
+msgid "Export 2×"
+msgstr "以 2 倍导出"
+
+msgid "Export as is"
+msgstr "按原样导出"
+
+msgid "Export without upscaling"
+msgstr "不放大直接导出"
+
+msgid "Fit transition to clip duration"
+msgstr "使过渡时长与片段时长一致"
+
+msgid "Frame size"
+msgstr "画面尺寸"
+
+msgid "Gap"
+msgstr "间距"
+
+msgid "Hover to Add Text"
+msgstr "悬停以添加文本"
+
+msgid "Inset"
+msgstr "内边距"
+
+msgid "Intro"
+msgstr "开场"
+
+msgid "Layouts"
+msgstr "布局"
+
+msgid "Logo"
+msgstr "标志"
+
+msgid "Mirror Enter & Exit"
+msgstr "镜像入场和退场动画"
+
+msgid "Motion uses a snapshot. Switch back to Static to edit annotations."
+msgstr "动态模式使用快照。请切回静态模式以编辑标注。"
+
+msgid "Move duration"
+msgstr "移动时长"
+
+msgid "Next camera clip"
+msgstr "下一个镜头片段"
+
+msgid "Next watermark mode"
+msgstr "下一种水印模式"
+
+msgid "No animation"
+msgstr "无动画"
+
+msgid "Open folder"
+msgstr "打开文件夹"
+
+msgid "Preview upscale"
+msgstr "预览放大效果"
+
+msgid "Previous camera clip"
+msgstr "上一个镜头片段"
+
+msgid "Previous watermark mode"
+msgstr "上一种水印模式"
+
+msgid "Remove the watermark image"
+msgstr "移除水印图片"
+
+msgid "Reset this pose"
+msgstr "重置此姿态"
+
+msgid "Share"
+msgstr "分享"
+
+msgid "Sharing…"
+msgstr "正在分享…"
+
+msgid "Space between the text and the image"
+msgstr "文本与图片之间的间距"
+
+msgid "Studio can enhance your {size} image without changing the video frame size."
+msgstr "Studio 可以在不改变视频画面尺寸的情况下增强您的 {size} 图片。"
+
+msgid "Studio can enlarge your edited image from {before} to {after} at 2×."
+msgstr "Studio 可以将编辑后的图片从 {before} 放大 2 倍至 {after}。"
+
+msgid "Switch to Motion?"
+msgstr "切换到动态模式？"
+
+msgid "Switching to Static removes all motion effects from this image."
+msgstr "切换到静态模式将移除此图片的所有动态效果。"
+
+msgid "Text size for all texts"
+msgstr "所有文本的字号"
+
+msgid "Total duration"
+msgstr "总时长"
+
+msgid "Upgrade"
+msgstr "升级"
+
+msgid "Upscale this export?"
+msgstr "放大后导出？"
+
+msgid "Upscaling requires Studio. Previewing is free."
+msgstr "放大需要 Studio。预览免费。"
+
+msgid "Use Detect in Zoom to find recorded clicks, or place zooms manually."
+msgstr "使用缩放中的“检测”查找已录制的点击，或手动添加缩放。"
+
+msgid "Watermark edge inset in percent"
+msgstr "水印边距百分比"
+
+msgid "Watermark size in percent"
+msgstr "水印大小百分比"
+
+msgid "Watermark style"
+msgstr "水印样式"
+
+msgid "Watermark text"
+msgstr "水印文字"

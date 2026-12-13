@@ -497,25 +497,289 @@ fn wire_sheet_lifecycle(
     })
 }
 
-pub(super) fn show(window: &gtk4::ApplicationWindow, session: &MotionSession, motion_export: bool) {
-    if OPEN.with(Cell::get)
-        || unavailable_reason(session, SourceUpscale::Neural2x, motion_export).is_some()
-    {
-        return;
+/// Only offer to enlarge small sources. Motion keeps the frame dimensions,
+/// so a source already covering that frame does not need enlargement.
+fn worth_enlarging(source: (u32, u32), frame: Option<(u32, u32)>) -> bool {
+    let (width, height) = source;
+    width.max(height) <= 1280
+        && crate::capture::editor::upscale::validate_input_dimensions(
+            width,
+            height,
+            SourceUpscale::Neural2x,
+        )
+        .is_ok()
+        && frame.is_none_or(|(w, h)| width < w && height < h)
+}
+
+/// Ask before doing any neural work. None means the user cancelled the export;
+/// Off means export the edited document without any extra Studio requirement.
+pub(in crate::capture::editor::window) async fn choose_export_scale(
+    window: &gtk4::ApplicationWindow,
+    session: &MotionSession,
+    motion_export: bool,
+) -> Option<SourceUpscale> {
+    let source = source_dimensions(session);
+    if source.0 == 0 || source.1 == 0 {
+        return Some(SourceUpscale::Off);
     }
+    let frame = if motion_export {
+        let (w, h) = motion_render::motion_frame_output_size(
+            source.0.into(),
+            source.1.into(),
+            &session.motion_state(),
+        );
+        let Ok(size) = checked_motion_comparison_size(w, h) else {
+            return Some(SourceUpscale::Off);
+        };
+        Some((size.0 as u32, size.1 as u32))
+    } else {
+        None
+    };
+    if !worth_enlarging(source, frame)
+        || unavailable_reason(session, SourceUpscale::Neural2x, motion_export).is_some()
+        || OPEN.with(Cell::get)
+    {
+        return Some(SourceUpscale::Off);
+    }
+    let Some(overlay) = window.child().and_downcast::<Overlay>() else {
+        return Some(SourceUpscale::Off);
+    };
+    let scrim = GtkBox::new(Orientation::Vertical, 0);
+    scrim.add_css_class("editor-motion-confirm-scrim");
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.set_hexpand(true);
+    card.set_vexpand(true);
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.add_css_class("editor-motion-confirm-card");
+    let icon = Image::from_icon_name("zoom-in-symbolic");
+    icon.add_css_class("editor-motion-confirm-icon");
+    icon.set_pixel_size(32);
+    let header = Overlay::new();
+    header.set_child(Some(&icon));
+    let dismiss = Button::from_icon_name("window-close-symbolic");
+    dismiss.add_css_class("editor-upscale-close");
+    dismiss.set_has_frame(false);
+    dismiss.set_halign(Align::End);
+    dismiss.set_valign(Align::Start);
+    dismiss.set_tooltip_text(Some(&t("Cancel export")));
+    header.add_overlay(&dismiss);
+    card.append(&header);
+    let title = Label::new(Some(&t("Upscale this export?")));
+    title.add_css_class("editor-motion-confirm-title");
+    card.append(&title);
+    let detail = if motion_export {
+        tfmt(
+            "Studio can enhance your {size} image without changing the video frame size.",
+            &[("size", &format!("{} × {} px", source.0, source.1))],
+        )
+    } else {
+        tfmt(
+            "Studio can enlarge your edited image from {before} to {after} at 2×.",
+            &[
+                (
+                    "before",
+                    &output_size_label(session, SourceUpscale::Off, false),
+                ),
+                (
+                    "after",
+                    &output_size_label(session, SourceUpscale::Neural2x, false),
+                ),
+            ],
+        )
+    };
+    let body = Label::new(Some(&detail));
+    body.add_css_class("editor-motion-confirm-body");
+    body.set_wrap(true);
+    body.set_max_width_chars(36);
+    body.set_justify(gtk4::Justification::Center);
+    card.append(&body);
+    let actions = GtkBox::new(Orientation::Horizontal, 10);
+    actions.set_homogeneous(true);
+    let compare = Button::with_label(&t("Preview upscale"));
+    compare.add_css_class("editor-motion-confirm-secondary");
+    let original = Button::with_label(&t("Export as is"));
+    original.add_css_class("editor-motion-confirm-primary");
+    for button in [&compare, &original] {
+        button.add_css_class("editor-motion-confirm-button");
+        actions.append(button);
+    }
+    card.append(&actions);
+    scrim.append(&card);
+    let active = Rc::new(RefCell::new(None));
+    let decision = sheet_choice(
+        window, &overlay, &scrim, &active, &original, &compare, &dismiss,
+    )
+    .await?;
+    if !decision {
+        return Some(SourceUpscale::Off);
+    }
+    compare_export(window, &overlay, session, motion_export).await
+}
+
+pub(in crate::capture::editor::window) enum OutputResult {
+    Shared { url: String, copied: bool },
+    Saved(std::path::PathBuf),
+}
+
+/// Reuse the export sheet's keyboard handling and restore the editor on dismissal.
+pub(in crate::capture::editor::window) async fn show_output_result(
+    window: &gtk4::ApplicationWindow,
+    result: OutputResult,
+    remaining: Option<u32>,
+) {
     let Some(overlay) = window.child().and_downcast::<Overlay>() else {
         return;
     };
+    if !window.is_visible() || OPEN.with(Cell::get) {
+        return;
+    }
+    let (title, detail, action) = match &result {
+        OutputResult::Shared { url, copied } => (
+            if *copied {
+                t("Link copied")
+            } else {
+                t("Upload complete")
+            },
+            url.clone(),
+            t("Copy link"),
+        ),
+        OutputResult::Saved(path) => (
+            t("Export complete"),
+            path.display().to_string(),
+            t("Open folder"),
+        ),
+    };
+    let scrim = GtkBox::new(Orientation::Vertical, 0);
+    scrim.add_css_class("editor-motion-confirm-scrim");
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.set_hexpand(true);
+    card.set_vexpand(true);
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.add_css_class("editor-motion-confirm-card");
+    let header = Overlay::new();
+    let icon = Image::from_icon_name("emblem-ok-symbolic");
+    icon.set_pixel_size(32);
+    icon.add_css_class("editor-motion-confirm-icon");
+    header.set_child(Some(&icon));
+    let close = Button::from_icon_name("window-close-symbolic");
+    close.set_has_frame(false);
+    close.set_halign(Align::End);
+    close.set_tooltip_text(Some(&t("Close")));
+    header.add_overlay(&close);
+    card.append(&header);
+    let heading = Label::new(Some(&title));
+    heading.add_css_class("editor-motion-confirm-title");
+    card.append(&heading);
+    let detail = Label::new(Some(&detail));
+    detail.add_css_class("editor-motion-confirm-body");
+    detail.set_selectable(true);
+    detail.set_max_width_chars(44);
+    detail.set_wrap(true);
+    detail.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    detail.set_justify(gtk4::Justification::Center);
+    card.append(&detail);
+    if let Some(remaining) = remaining {
+        let count = Label::new(Some(&crate::studio_trial::export_count_line(remaining)));
+        count.add_css_class("editor-motion-confirm-body");
+        count.set_wrap(true);
+        count.set_justify(gtk4::Justification::Center);
+        card.append(&count);
+    }
+    let actions = GtkBox::new(Orientation::Horizontal, 10);
+    actions.set_homogeneous(true);
+    let extra = Button::with_label(&action);
+    extra.add_css_class("editor-motion-confirm-secondary");
+    let done = Button::with_label(&t("Done"));
+    done.add_css_class("editor-motion-confirm-primary");
+    for button in [&extra, &done] {
+        button.add_css_class("editor-motion-confirm-button");
+        actions.append(button);
+    }
+    card.append(&actions);
+    scrim.append(&card);
+    let active = Rc::new(RefCell::new(None));
+    if sheet_choice(window, &overlay, &scrim, &active, &done, &extra, &close).await == Some(true) {
+        match result {
+            OutputResult::Shared { url, .. } => {
+                if crate::utils::clipboard::copy_text_to_gtk_clipboard(&url).is_err() {
+                    crate::utils::notify::desktop_notification_important(
+                        &t("Could not copy link"),
+                        &url,
+                    );
+                }
+            }
+            OutputResult::Saved(path) => {
+                if let Some(folder) = path.parent() {
+                    let _ = crate::utils::open::open_path(folder);
+                }
+            }
+        }
+    }
+}
+
+/// Both steps close on Escape or window teardown. A negative choice is
+/// deliberately different from dismissing the sheet, which never writes a file.
+async fn sheet_choice(
+    window: &gtk4::ApplicationWindow,
+    overlay: &Overlay,
+    scrim: &GtkBox,
+    active: &Rc<RefCell<Option<Arc<AtomicBool>>>>,
+    original: &Button,
+    proceed: &Button,
+    dismiss: &Button,
+) -> Option<bool> {
+    let (tx, rx) = async_channel::bounded(1);
+    let keys = EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let close = wire_sheet_lifecycle(window, overlay, scrim, &keys, active);
+    for (button, choice) in [
+        (original, Some(false)),
+        (proceed, Some(true)),
+        (dismiss, None),
+    ] {
+        let tx = tx.clone();
+        button.connect_clicked(move |_| {
+            let _ = tx.try_send(choice);
+        });
+    }
+    keys.connect_key_pressed({
+        let tx = tx.clone();
+        move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                let _ = tx.try_send(None);
+                return Propagation::Stop;
+            }
+            Propagation::Proceed
+        }
+    });
+    scrim.connect_unrealize(move |_| {
+        let _ = tx.try_send(None);
+    });
+    let editor = overlay.child().filter(|child| child.is_sensitive());
+    if let Some(editor) = &editor {
+        editor.set_sensitive(false);
+    }
+    overlay.add_overlay(scrim);
+    original.grab_focus();
+    let choice = rx.recv().await.ok().flatten();
+    close();
+    if let Some(editor) = editor {
+        editor.set_sensitive(true);
+    }
+    choice
+}
+
+async fn compare_export(
+    window: &gtk4::ApplicationWindow,
+    overlay: &Overlay,
+    session: &MotionSession,
+    motion_export: bool,
+) -> Option<SourceUpscale> {
     let dark = session.prefers_dark;
     let (source_width, source_height) = source_dimensions(session);
-    let current = session.runtime.borrow().motion.appearance.source_upscale;
-    let initial = if current == SourceUpscale::Neural4x
-        && unavailable_reason(session, SourceUpscale::Neural4x, motion_export).is_none()
-    {
-        SourceUpscale::Neural4x
-    } else {
-        SourceUpscale::Neural2x
-    };
+    let initial = SourceUpscale::Neural2x;
 
     let scrim = GtkBox::new(Orientation::Vertical, 0);
     scrim.add_css_class("editor-upscale-scrim");
@@ -645,21 +909,26 @@ pub(super) fn show(window: &gtk4::ApplicationWindow, session: &MotionSession, mo
     filler.set_vexpand(true);
     panel.append(&filler);
 
-    if !crate::studio_entitlement::studio_unlocked() {
-        let note = Label::new(Some(&t(
-            "Free preview. Exporting with enhancement needs Studio.",
-        )));
+    let access =
+        crate::studio_entitlement::studio_access(crate::studio_entitlement::StudioCapabilities {
+            image_upscale: true,
+            ..Default::default()
+        });
+    if !matches!(access, crate::studio_entitlement::StudioAccess::Licensed) {
+        let info = crate::studio_trial::tooltip_text(access)
+            .unwrap_or_else(|| t("Upscaling requires Studio. Previewing is free."));
+        let note = Label::new(Some(&info));
         note.add_css_class("editor-upscale-note");
         note.set_xalign(0.0);
         note.set_wrap(true);
         panel.append(&note);
     }
 
-    let cancel = Button::with_label(&t("Cancel"));
+    let cancel = Button::with_label(&t("Export as is"));
     cancel.add_css_class("editor-upscale-cancel");
     cancel.set_has_frame(false);
     cancel.set_hexpand(true);
-    let apply = Button::with_label(&t("Use Neural 2×"));
+    let apply = Button::with_label(&t("Export 2×"));
     apply.add_css_class("editor-done-button");
     apply.add_css_class("editor-upscale-apply");
     apply.set_has_frame(false);
@@ -840,9 +1109,9 @@ pub(super) fn show(window: &gtk4::ApplicationWindow, session: &MotionSession, mo
             let selected = stage.mode.get();
             let index = mode_index(selected);
             apply.set_label(&t(if index == 1 {
-                "Use Neural 4×"
+                "Export 4×"
             } else {
-                "Use Neural 2×"
+                "Export 2×"
             }));
             generation.set(generation.get() + 1);
             let cached = cache.borrow()[index].clone();
@@ -959,48 +1228,22 @@ pub(super) fn show(window: &gtk4::ApplicationWindow, session: &MotionSession, mo
         });
     }
 
-    let keys = EventControllerKey::new();
-    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    let close = wire_sheet_lifecycle(window, &overlay, &scrim, &keys, &active);
-    keys.connect_key_pressed({
-        let close = close.clone();
-        move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                close();
-                return Propagation::Stop;
-            }
-            Propagation::Proceed
-        }
-    });
-
-    close_button.connect_clicked({
-        let close = close.clone();
-        move |_| close()
-    });
-    cancel.connect_clicked({
-        let close = close.clone();
-        move |_| close()
-    });
-    apply.connect_clicked({
-        let stage = stage.clone();
-        let session = session.clone();
-        move |_| {
-            let selected = stage.mode.get();
-            let mut runtime = session.runtime.borrow_mut();
-            if runtime.motion.appearance.source_upscale != selected {
-                runtime.begin_motion_edit();
-                runtime.motion.appearance.source_upscale = selected;
-            }
-            drop(runtime);
-            if let Some(state) = session.source_state.borrow().as_ref() {
-                state.lock().unwrap().source_upscale = selected;
-            }
-            close();
-        }
-    });
-
-    overlay.add_overlay(&scrim);
     request();
+    let enhance = sheet_choice(
+        window,
+        overlay,
+        &scrim,
+        &active,
+        &cancel,
+        &apply,
+        &close_button,
+    )
+    .await?;
+    Some(if enhance {
+        stage.mode.get()
+    } else {
+        SourceUpscale::Off
+    })
 }
 
 /// The stage's line while the network runs. Until a few tiles have timed
@@ -1057,8 +1300,43 @@ fn option(name: &str, detail: &str) -> ToggleButton {
     button.set_has_frame(false);
     button.set_focusable(false);
     let row = GtkBox::new(Orientation::Horizontal, 12);
-    let mark = GtkBox::new(Orientation::Horizontal, 0);
+    let mark = DrawingArea::new();
     mark.add_css_class("editor-upscale-radio");
+    mark.set_content_width(16);
+    mark.set_content_height(16);
+    mark.set_can_target(false);
+    // A single path avoids seams where the four rounded CSS borders meet.
+    mark.set_draw_func({
+        let button = button.downgrade();
+        move |area, cr, width, height| {
+            let selected = button.upgrade().is_some_and(|button| button.is_active());
+            let color = area.color();
+            cr.set_source_rgba(
+                color.red().into(),
+                color.green().into(),
+                color.blue().into(),
+                color.alpha().into(),
+            );
+            let radius = f64::from(width.min(height)) * 0.5 - 1.0;
+            cr.arc(
+                f64::from(width) * 0.5,
+                f64::from(height) * 0.5,
+                radius.max(0.0),
+                0.0,
+                std::f64::consts::TAU,
+            );
+            if selected {
+                let _ = cr.fill();
+            } else {
+                cr.set_line_width(1.5);
+                let _ = cr.stroke();
+            }
+        }
+    });
+    button.connect_toggled({
+        let mark = mark.clone();
+        move |_| mark.queue_draw()
+    });
     mark.set_valign(Align::Center);
     mark.set_halign(Align::Center);
     let texts = GtkBox::new(Orientation::Vertical, 2);
@@ -1385,6 +1663,19 @@ mod tests {
         assert!(long.contains("4% done, about 4 min left"), "{long}");
     }
     use crate::capture::editor::{state::EditorState, upscale::SourceUpscale};
+
+    #[test]
+    fn offer_only_for_small_sources_that_benefit_at_the_target_size() {
+        use super::worth_enlarging;
+        assert!(worth_enlarging((640, 360), None));
+        assert!(worth_enlarging((720, 1280), None));
+        assert!(!worth_enlarging((0, 64), None));
+        assert!(!worth_enlarging((1280, 1024), None));
+        assert!(!worth_enlarging((1920, 300), None));
+        assert!(worth_enlarging((640, 360), Some((1920, 1080))));
+        assert!(!worth_enlarging((640, 360), Some((640, 360))));
+        assert!(!worth_enlarging((640, 360), Some((320, 180))));
+    }
 
     #[test]
     fn motion_comparison_accepts_the_pixel_budget_boundary_without_allocating() {

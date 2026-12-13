@@ -6198,3 +6198,168 @@ msgstr "Les activations se renouvellent"
 msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
 msgstr "Une licence Studio active renouvelle son jeton d'appareil une semaine avant l'expiration et continue sans nouvelle clé."
 
+
+msgid "+ Add Text"
+msgstr "+ Ajouter du texte"
+
+msgid "+ New text"
+msgstr "+ Nouveau texte"
+
+msgid "Animate"
+msgstr "Animer"
+
+msgid "Animate By"
+msgstr "Animer par"
+
+msgid "Border"
+msgstr "Bordure"
+
+msgid "Cancel export"
+msgstr "Annuler l’exportation"
+
+msgid "Choose which parts of the text animate together"
+msgstr "Choisir les parties du texte à animer ensemble"
+
+msgid "Clear motion effects?"
+msgstr "Effacer les effets de mouvement ?"
+
+msgid "Click a clip to edit it, or an empty lane spot to add a move or text"
+msgstr "Cliquez sur un clip pour le modifier ou sur une zone vide de la piste pour ajouter un mouvement ou du texte"
+
+msgid "Could not copy link"
+msgstr "Impossible de copier le lien"
+
+msgid "Drag the knob or click anywhere to tilt"
+msgstr "Faites glisser le bouton ou cliquez n’importe où pour incliner"
+
+msgid "Drag to move the zoom viewport"
+msgstr "Faites glisser pour déplacer la zone de zoom"
+
+msgid "Duration of the selected animation"
+msgstr "Durée de l’animation sélectionnée"
+
+msgid "Effect stagger"
+msgstr "Décalage des effets"
+
+msgid "Enter Animations"
+msgstr "Animations d’entrée"
+
+msgid "Export 2×"
+msgstr "Exporter en 2×"
+
+msgid "Export as is"
+msgstr "Exporter tel quel"
+
+msgid "Export without upscaling"
+msgstr "Exporter sans agrandissement"
+
+msgid "Fit transition to clip duration"
+msgstr "Adapter la transition à la durée du clip"
+
+msgid "Frame size"
+msgstr "Taille de l’image"
+
+msgid "Gap"
+msgstr "Espacement"
+
+msgid "Hover to Add Text"
+msgstr "Survoler pour ajouter du texte"
+
+msgid "Inset"
+msgstr "Marge intérieure"
+
+msgid "Intro"
+msgstr "Intro"
+
+msgid "Layouts"
+msgstr "Dispositions"
+
+msgid "Logo"
+msgstr "Logo"
+
+msgid "Mirror Enter & Exit"
+msgstr "Inverser l’entrée à la sortie"
+
+msgid "Motion uses a snapshot. Switch back to Static to edit annotations."
+msgstr "Le mode Mouvement utilise un instantané. Revenez au mode Statique pour modifier les annotations."
+
+msgid "Move duration"
+msgstr "Durée du mouvement"
+
+msgid "Next camera clip"
+msgstr "Clip caméra suivant"
+
+msgid "Next watermark mode"
+msgstr "Mode de filigrane suivant"
+
+msgid "No animation"
+msgstr "Aucune animation"
+
+msgid "Open folder"
+msgstr "Ouvrir le dossier"
+
+msgid "Preview upscale"
+msgstr "Aperçu de l’agrandissement"
+
+msgid "Previous camera clip"
+msgstr "Clip caméra précédent"
+
+msgid "Previous watermark mode"
+msgstr "Mode de filigrane précédent"
+
+msgid "Remove the watermark image"
+msgstr "Supprimer l’image du filigrane"
+
+msgid "Reset this pose"
+msgstr "Réinitialiser cette pose"
+
+msgid "Share"
+msgstr "Partager"
+
+msgid "Sharing…"
+msgstr "Partage en cours…"
+
+msgid "Space between the text and the image"
+msgstr "Espace entre le texte et l’image"
+
+msgid "Studio can enhance your {size} image without changing the video frame size."
+msgstr "Studio peut améliorer votre image de {size} sans changer les dimensions de la vidéo."
+
+msgid "Studio can enlarge your edited image from {before} to {after} at 2×."
+msgstr "Studio peut agrandir votre image modifiée de {before} à {after} en 2×."
+
+msgid "Switch to Motion?"
+msgstr "Passer en mode Mouvement ?"
+
+msgid "Switching to Static removes all motion effects from this image."
+msgstr "Le passage au mode Statique supprime tous les effets de mouvement de cette image."
+
+msgid "Text size for all texts"
+msgstr "Taille de tous les textes"
+
+msgid "Total duration"
+msgstr "Durée totale"
+
+msgid "Upgrade"
+msgstr "Mettre à niveau"
+
+msgid "Upscale this export?"
+msgstr "Agrandir cette exportation ?"
+
+msgid "Upscaling requires Studio. Previewing is free."
+msgstr "L’agrandissement nécessite Studio. L’aperçu est gratuit."
+
+msgid "Use Detect in Zoom to find recorded clicks, or place zooms manually."
+msgstr "Utilisez Détecter dans Zoom pour trouver les clics enregistrés ou placez les zooms manuellement."
+
+msgid "Watermark edge inset in percent"
+msgstr "Marge du filigrane en pourcentage"
+
+msgid "Watermark size in percent"
+msgstr "Taille du filigrane en pourcentage"
+
+msgid "Watermark style"
+msgstr "Style du filigrane"
+
+msgid "Watermark text"
+msgstr "Texte du filigrane"

@@ -418,7 +418,8 @@ impl EditorState {
         self.background_style =
             crate::annotations::background_style_from_serializable(&background.style);
         self.background_padding = background.padding;
-        self.source_upscale = background.source_upscale;
+        // Upscaling now belongs to a single export, not the restored document.
+        self.source_upscale = super::upscale::SourceUpscale::Off;
         let shadow = background.effective_shadow_profile();
         self.shadow_opacity = shadow.opacity;
         self.shadow_blur = shadow.blur;
@@ -459,9 +460,6 @@ impl EditorState {
     pub fn annotation_canvas_bounds(&self) -> (f64, f64, f64, f64) {
         let w = self.base_image.width() as f64;
         let h = self.base_image.height() as f64;
-        if self.background_style == BackgroundStyle::None {
-            return (0.0, 0.0, w, h);
-        }
         let layout = crate::capture::editor::composition::BackgroundComposition::new(w, h)
             .with_style(self.background_style.clone())
             .with_padding(self.background_padding)
@@ -487,9 +485,18 @@ impl EditorState {
         )
     }
 
-    pub fn add_number_marker(&mut self, position: Point) {
-        let number = self.next_number;
-        let radius = self.number_size.radius();
+    /// Convert toolbar units to source pixels once, not on every zoom change.
+    /// Keep small images at native size and cap growth on very long captures.
+    pub fn annotation_scale(&self) -> f64 {
+        let (w, h) = self.base_image.dimensions();
+        (f64::from(w.max(h)) / 1024.0)
+            .min(f64::from(w.min(h)) / 256.0)
+            .max(1.0)
+    }
+
+    fn number_geometry(&self, position: Point, size: NumberSize) -> (Point, f64) {
+        let marker_scale = self.annotation_scale();
+        let radius = size.radius() * marker_scale;
         let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
         let span_x = max_x - min_x;
         let span_y = max_y - min_y;
@@ -505,15 +512,24 @@ impl EditorState {
             position.y.clamp(min_y + radius, max_y - radius)
         };
 
-        self.push_action(AnnotationAction::Number {
-            position: Point {
+        (
+            Point {
                 x: clamped_x,
                 y: clamped_y,
             },
-            number,
+            marker_scale,
+        )
+    }
+
+    pub fn add_number_marker(&mut self, position: Point) {
+        let (position, marker_scale) = self.number_geometry(position, self.number_size);
+        self.push_action(AnnotationAction::Number {
+            position,
+            number: self.next_number,
             color: self.selected_color,
             style: self.numbering_style,
             size: self.number_size,
+            marker_scale,
             shadow: self.draw_object_shadow,
         });
     }

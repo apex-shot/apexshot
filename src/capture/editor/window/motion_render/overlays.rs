@@ -1,3 +1,5 @@
+use crate::recording::editor::model::{MotionWatermark, WatermarkStyle};
+
 /// Where a watermark lands inside a card rectangle, in that rectangle's own
 /// units. The compositor places it on the card and the Watermark pad on its
 /// thumbnail, so both show the same placement at their own scale.
@@ -21,6 +23,361 @@ pub(in crate::capture::editor::window) fn motion_watermark_rect(
     (left + x, top + y, width, height)
 }
 
+/// A painted wordmark with its measured natural size.
+struct CanvasWatermarkText {
+    layout: pango::Layout,
+    width: f64,
+    height: f64,
+}
+
+/// One canvas watermark resolved to stage pixels. `content_*` excludes the
+/// pill padding the style adds around it.
+struct CanvasWatermarkLayout {
+    content_x: f64,
+    content_y: f64,
+    content_width: f64,
+    content_height: f64,
+    pad: f64,
+    image: Option<(f64, f64, f64, f64)>,
+    text: Option<(pango::Layout, f64, f64)>,
+}
+
+/// Lay a wordmark out as a single ellipsized line at `font_px`. The returned
+/// width is the visible line width, so a short word does not reserve a full
+/// pill just because it could have been longer.
+fn canvas_watermark_text(
+    context: &Context,
+    text: &str,
+    font_px: f64,
+    max_width: f64,
+) -> CanvasWatermarkText {
+    let layout = pangocairo::functions::create_layout(context);
+    let mut description = pango::FontDescription::new();
+    description.set_family(crate::typography::UI_FONT_FAMILY);
+    description.set_weight(pango::Weight::Semibold);
+    description.set_absolute_size(font_px.max(1.0) * f64::from(pango::SCALE));
+    layout.set_font_description(Some(&description));
+    layout.set_text(text);
+    layout.set_single_paragraph_mode(true);
+    let (_, logical) = layout.pixel_extents();
+    // Fit ordinary names beside a logo before shortening longer captions.
+    if f64::from(logical.width()) > max_width {
+        let scale = (max_width / f64::from(logical.width())).max(0.65);
+        description.set_absolute_size((font_px * scale).max(1.0) * f64::from(pango::SCALE));
+        layout.set_font_description(Some(&description));
+    }
+    let (_, logical) = layout.pixel_extents();
+    let natural_width = f64::from(logical.width());
+    let height = f64::from(logical.height()).max(1.0);
+    let max_width = max_width.max(1.0);
+    if natural_width > max_width + 0.5 {
+        layout.set_width((max_width * f64::from(pango::SCALE)).round().max(1.0) as i32);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+    }
+    CanvasWatermarkText {
+        layout,
+        width: natural_width.min(max_width).max(1.0),
+        height,
+    }
+}
+
+/// Resolve one stage-fixed watermark. The mark is sized from the stage, not
+/// the card, so camera zoom and card entrance effects never move or scale it.
+fn canvas_watermark_layout(
+    context: &Context,
+    stage: MotionStage,
+    mark: &MotionWatermark,
+    image: Option<&ImageSurface>,
+) -> Option<CanvasWatermarkLayout> {
+    let stage_w = stage.bounds_w.max(1.0);
+    let stage_h = stage.bounds_h.max(1.0);
+    let stage_x = stage.center_x - stage_w * 0.5;
+    let stage_y = stage.center_y - stage_h * 0.5;
+    let margin = stage_w.min(stage_h) * mark.inset.clamp(0.0, 0.45);
+    let available_w = (stage_w - margin * 2.0).max(1.0);
+    let available_h = (stage_h - margin * 2.0).max(1.0);
+    let budget = (stage_w * mark.size.clamp(0.02, 0.8))
+        .min(available_w)
+        .max(1.0);
+
+    let image = image
+        .filter(|surface| mark.mode.uses_image() && surface.width() > 0 && surface.height() > 0);
+    let text = mark
+        .mode
+        .uses_text()
+        .then_some(mark.text.trim())
+        .filter(|text| !text.is_empty());
+
+    let padded = matches!(mark.style, WatermarkStyle::Glass | WatermarkStyle::Badge);
+    let pad = if padded {
+        (budget * 0.05).min(available_h * 0.18)
+    } else {
+        0.0
+    };
+    let content_budget = (budget - pad * 2.0).max(1.0);
+    let content_available_h = (available_h - pad * 2.0).max(1.0);
+    // A single line's natural height is about 1.3x its font size. Keep the
+    // padded line inside the stage even on a very short preview pane.
+    let font = (content_budget * 0.20)
+        .min(content_available_h * 0.5)
+        .max(1.0);
+
+    let mut image_box = None;
+    let mut text_box = None;
+    let (content_width, content_height) = match (image, text) {
+        (Some(surface), Some(text)) => {
+            let (source_w, source_h) = (f64::from(surface.width()), f64::from(surface.height()));
+            let aspect = source_w / source_h;
+            let mut image_h = font * 1.25;
+            let mut image_w = image_h * aspect;
+            let max_image_w = content_budget * 0.45;
+            if image_w > max_image_w {
+                image_w = max_image_w;
+                image_h = image_w / aspect;
+            }
+            if image_h > content_available_h {
+                image_h = content_available_h;
+                image_w = (image_h * aspect).min(max_image_w);
+                image_h = image_w / aspect;
+            }
+            let gap = font * 0.35;
+            let text_available = (content_budget - image_w - gap).max(1.0);
+            let text = canvas_watermark_text(context, text, font, text_available);
+            let text_width = text.width;
+            let height = image_h.max(text.height);
+            image_box = Some((0.0, (height - image_h) * 0.5, image_w, image_h));
+            text_box = Some((text, image_w + gap));
+            (image_w + gap + text_width, height)
+        }
+        (Some(surface), None) => {
+            let aspect = f64::from(surface.width()) / f64::from(surface.height());
+            let mut image_w = content_budget;
+            let mut image_h = image_w / aspect;
+            if image_h > content_available_h {
+                image_h = content_available_h;
+                image_w = image_h * aspect;
+            }
+            image_box = Some((0.0, 0.0, image_w, image_h));
+            (image_w, image_h)
+        }
+        (None, Some(text)) => {
+            let text = canvas_watermark_text(context, text, font, content_budget);
+            let (width, height) = (text.width.max(1.0), text.height);
+            text_box = Some((text, 0.0));
+            (width, height)
+        }
+        (None, None) => return None,
+    };
+
+    let outer_w = content_width + pad * 2.0;
+    let outer_h = content_height + pad * 2.0;
+    let center_x = stage_x + mark.position.0.clamp(0.0, 1.0) * stage_w;
+    let center_y = stage_y + mark.position.1.clamp(0.0, 1.0) * stage_h;
+    let min_x = stage_x + margin;
+    let min_y = stage_y + margin;
+    let max_x = (stage_x + stage_w - margin - outer_w).max(min_x);
+    let max_y = (stage_y + stage_h - margin - outer_h).max(min_y);
+    let outer_x = (center_x - outer_w * 0.5).clamp(min_x, max_x);
+    let outer_y = (center_y - outer_h * 0.5).clamp(min_y, max_y);
+    let content_x = outer_x + pad;
+    let content_y = outer_y + pad;
+
+    Some(CanvasWatermarkLayout {
+        content_x,
+        content_y,
+        content_width,
+        content_height,
+        pad,
+        image: image_box.map(|(x, y, width, height)| (content_x + x, content_y + y, width, height)),
+        text: text_box.map(|(text, x)| {
+            (
+                text.layout,
+                content_x + x,
+                content_y + (content_height - text.height) * 0.5,
+            )
+        }),
+    })
+}
+
+fn canvas_watermark_ink(mark: &MotionWatermark) -> [f64; 4] {
+    if mark.dark {
+        [0.11, 0.13, 0.16, 0.98]
+    } else {
+        [1.0, 1.0, 1.0, 0.98]
+    }
+}
+
+/// Paint a stage-fixed watermark. UI style samples call this directly with
+/// their own `MotionStage`; the Motion compositor calls it after the card and
+/// titles so the mark never inherits the camera transform.
+pub(in crate::capture::editor::window) fn paint_canvas_watermark(
+    context: &Context,
+    stage: MotionStage,
+    mark: &MotionWatermark,
+    image: Option<&ImageSurface>,
+) {
+    let Some(layout) = canvas_watermark_layout(context, stage, mark, image) else {
+        return;
+    };
+    let stage_w = stage.bounds_w.max(0.0);
+    let stage_h = stage.bounds_h.max(0.0);
+    let _ = context.save();
+    if stage_w > 0.0 && stage_h > 0.0 {
+        context.rectangle(
+            stage.center_x - stage_w * 0.5,
+            stage.center_y - stage_h * 0.5,
+            stage_w,
+            stage_h,
+        );
+        context.clip();
+    }
+    if mark.style == WatermarkStyle::Shadow {
+        paint_canvas_watermark_shadow(context, &layout, image, mark);
+    }
+    if matches!(mark.style, WatermarkStyle::Glass | WatermarkStyle::Badge) {
+        paint_canvas_watermark_pill(context, &layout, mark);
+    }
+    if let (Some(surface), Some(rect)) = (image, layout.image) {
+        paint_canvas_watermark_image(context, surface, rect);
+    }
+    if let Some((text, x, y)) = layout.text.as_ref() {
+        let ink = canvas_watermark_ink(mark);
+        context.set_source_rgba(ink[0], ink[1], ink[2], ink[3]);
+        context.move_to(*x, *y);
+        pangocairo::functions::show_layout(context, text);
+    }
+    let _ = context.restore();
+}
+
+fn paint_canvas_watermark_pill(
+    context: &Context,
+    layout: &CanvasWatermarkLayout,
+    mark: &MotionWatermark,
+) {
+    let x = layout.content_x - layout.pad;
+    let y = layout.content_y - layout.pad;
+    let width = layout.content_width + layout.pad * 2.0;
+    let height = layout.content_height + layout.pad * 2.0;
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    rounded_rectangle(context, x, y, width, height, height * 0.5);
+    match mark.style {
+        WatermarkStyle::Glass => {
+            if mark.dark {
+                context.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+            } else {
+                context.set_source_rgba(0.02, 0.03, 0.05, 0.38);
+            }
+            let _ = context.fill_preserve();
+            context.set_line_width((height * 0.015).max(1.0));
+            if mark.dark {
+                context.set_source_rgba(0.0, 0.0, 0.0, 0.16);
+            } else {
+                context.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+            }
+            let _ = context.stroke();
+        }
+        _ => {
+            if mark.dark {
+                context.set_source_rgba(1.0, 1.0, 1.0, 0.97);
+            } else {
+                context.set_source_rgba(0.06, 0.07, 0.09, 0.97);
+            }
+            let _ = context.fill();
+        }
+    }
+}
+
+fn paint_canvas_watermark_shadow(
+    context: &Context,
+    layout: &CanvasWatermarkLayout,
+    image: Option<&ImageSurface>,
+    mark: &MotionWatermark,
+) {
+    let falloff = (layout.content_height * 0.06).max(1.0);
+    // The shadow has to separate content from the scene behind it, so it
+    // contrasts with the ink rather than always being dark.
+    let (shadow_r, shadow_g, shadow_b) = if mark.dark {
+        (1.0, 1.0, 1.0)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    if let (Some(surface), Some(rect)) = (image, layout.image) {
+        paint_canvas_watermark_image_shadow(
+            context,
+            surface,
+            rect,
+            falloff,
+            (shadow_r, shadow_g, shadow_b),
+        );
+    }
+    if let Some((text, x, y)) = layout.text.as_ref() {
+        let _ = context.save();
+        context.translate(0.0, falloff);
+        context.set_source_rgba(shadow_r, shadow_g, shadow_b, 0.34);
+        context.set_line_join(gtk4::cairo::LineJoin::Round);
+        context.set_line_width(falloff * 1.4);
+        context.move_to(*x, *y);
+        pangocairo::functions::layout_path(context, text);
+        let _ = context.stroke_preserve();
+        let _ = context.fill();
+        let _ = context.restore();
+    }
+}
+
+/// A shaped silhouette, not a box: mask the image's alpha with black so a
+/// transparent logo casts no rectangle. The spread layers imitate a soft
+/// blur without allocating a frame-sized raster.
+fn paint_canvas_watermark_image_shadow(
+    context: &Context,
+    image: &ImageSurface,
+    (x, y, width, height): (f64, f64, f64, f64),
+    falloff: f64,
+    (shadow_r, shadow_g, shadow_b): (f64, f64, f64),
+) {
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let source_w = f64::from(image.width().max(1));
+    let source_h = f64::from(image.height().max(1));
+    let _ = context.save();
+    for (spread, offset, alpha) in [
+        (falloff * 1.6, falloff * 1.7, 0.10),
+        (falloff * 0.7, falloff, 0.16),
+        (0.0, falloff * 0.4, 0.20),
+    ] {
+        let draw_width = width + spread * 2.0;
+        let draw_height = height + spread * 2.0;
+        let _ = context.save();
+        context.translate(x - spread, y - spread + offset);
+        context.scale(draw_width / source_w, draw_height / source_h);
+        context.set_source_rgba(shadow_r, shadow_g, shadow_b, alpha);
+        let _ = context.mask_surface(image, 0.0, 0.0);
+        let _ = context.restore();
+    }
+    let _ = context.restore();
+}
+
+fn paint_canvas_watermark_image(
+    context: &Context,
+    image: &ImageSurface,
+    (x, y, width, height): (f64, f64, f64, f64),
+) {
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let source_w = f64::from(image.width().max(1));
+    let source_h = f64::from(image.height().max(1));
+    let _ = context.save();
+    context.translate(x, y);
+    context.scale(width / source_w, height / source_h);
+    let _ = context.set_source_surface(image, 0.0, 0.0);
+    context.source().set_filter(Filter::Bilinear);
+    let _ = context.paint();
+    let _ = context.restore();
+}
+
 /// Paint a selected watermark in source-card coordinates.  The source image
 /// is never sampled from disk here: callers retain it for live preview and
 /// resolve it once for export, keeping the two compositor paths equivalent.
@@ -30,7 +387,7 @@ fn paint_motion_watermark(
     motion: &MotionState,
     watermark: &ImageSurface,
 ) {
-    if motion.watermark.image_file_name.is_none() {
+    if !motion.watermark.enabled || motion.watermark.image_file_name.is_none() {
         return;
     }
     let source_w = f64::from(watermark.width().max(1));

@@ -66,6 +66,7 @@ fn sync_text_option_selection(list: &GtkBox, selected_index: Option<usize>) {
 
 /// Wire canvas Escape + primary click press/release controllers on the drawing area.
 pub(super) fn wire_canvas_click(
+    preview_pan: &super::super::canvas::PreviewPan,
     window: &ApplicationWindow,
     state: &Arc<Mutex<EditorState>>,
     transform: &Arc<Mutex<ViewTransform>>,
@@ -139,6 +140,7 @@ pub(super) fn wire_canvas_click(
     let window_click = window.clone();
     let state_click = state.clone();
     let transform_click = transform.clone();
+    let preview_pan = preview_pan.clone();
     let drawing_area_click = drawing_area.downgrade();
     let color_buttons_click = color_buttons.clone();
     let color_picker_dot_click = color_picker_dot.clone();
@@ -237,7 +239,7 @@ pub(super) fn wire_canvas_click(
                         .expect("create caret hit-test context");
                     let font = FontSettings {
                         family: st.text_font_family.clone(),
-                        size: st.text_size,
+                        size: st.text_pixel_size(),
                         style: FontStyle::Normal,
                         decoration: TextDecoration::None,
                         alignment: TextAlignment::Left,
@@ -272,7 +274,7 @@ pub(super) fn wire_canvas_click(
         }
 
         if eyedropper_mode_click.get() {
-            if !t.contains_view(view_point) {
+            if !preview_pan.contains(view_point) || !t.contains_view(view_point) {
                 return;
             }
 
@@ -317,7 +319,7 @@ pub(super) fn wire_canvas_click(
             return;
         }
 
-        if !t.contains_view(view_point) {
+        if !preview_pan.contains(view_point) || !t.contains_view(view_point) {
             return;
         }
 
@@ -330,6 +332,11 @@ pub(super) fn wire_canvas_click(
                     let mut st = state_click.lock().unwrap();
                     if st.active_text_input.is_some() {
                         st.commit_active_text_input();
+                    }
+                    // A handle extends beyond the shaft, especially at fit zoom.
+                    // Let the drag gesture take it before changing selection.
+                    if st.arrow_control_handle_at(image_point, t.scale).is_some() {
+                        return;
                     }
                     st.select_action_at_point_with_scale(image_point, t.scale);
 
@@ -549,8 +556,8 @@ pub(super) fn wire_canvas_click(
                         // Wide initial box so short words ("god") never wrap on
                         // the 3rd char and read as phantom whitespace/lag.
                         st.selected_action_index = None;
-                        let initial_width = (st.text_size * 3.2).max(220.0);
-                        let initial_height = (st.text_size * 1.45 + 16.0).max(44.0);
+                        let initial_width = (st.text_pixel_size() * 3.2).max(220.0);
+                        let initial_height = (st.text_pixel_size() * 1.45 + 16.0).max(44.0);
                         st.begin_text_input(image_point, initial_width, initial_height);
                     }
 

@@ -3285,7 +3285,7 @@ fn text_edge_resizing_preserves_each_animation_at_equivalent_local_times() {
         let clip = motion.add_text_at(0.0).unwrap();
         motion.set_selected_text_animation(animation);
         let before = motion.text_segments[clip].clone();
-        let expected = before.sample(0.15).unwrap();
+        let expected = before.sample(0.15 * before.duration()).unwrap();
 
         motion.resize_text_range(clip, 1.0, 5.0);
 
@@ -3295,8 +3295,8 @@ fn text_edge_resizing_preserves_each_animation_at_equivalent_local_times() {
         assert_eq!(resized.format, before.format);
         assert_eq!(resized.pos_x, before.pos_x);
         assert_eq!(resized.pos_y, before.pos_y);
-        assert!((resized.transition_duration - before.transition_duration * 4.0).abs() < 1e-9);
-        assert!((resized.typewriter_time - before.typewriter_time * 4.0).abs() < 1e-9);
+        assert!((resized.transition_duration - before.transition_duration * 2.0).abs() < 1e-9);
+        assert!((resized.typewriter_time - before.typewriter_time * 2.0).abs() < 1e-9);
         for (actual, expected) in [
             actual.alpha,
             actual.offset_x,
@@ -3370,6 +3370,7 @@ fn invalid_and_noop_resizes_do_not_change_clip_timings() {
 #[test]
 fn source_duration_changes_retime_both_full_length_lanes() {
     let mut motion = MotionState::default();
+    motion.set_duration(6.0);
     let clip = motion.add_segment_at(0.0).unwrap();
     motion.set_segment_range(clip, 0.0, 6.0);
     motion.set_selected_transition_ms(3000);
@@ -3409,6 +3410,7 @@ fn text_transitions_can_follow_a_full_ten_second_clip() {
         let mut motion = MotionState::default();
         motion.set_duration(10.0);
         let text = motion.add_text_at(0.0).unwrap();
+        motion.set_text_range(text, 0.0, 1.0);
         motion.set_selected_text_animation(animation);
         motion.set_selected_text_typewriter_time(1.0);
         motion.set_selected_text_transition_duration(1.0);
@@ -5077,6 +5079,7 @@ fn motion_segment_duplication_is_a_noop_when_no_full_gap_exists() {
 fn text_segment_duplication_preserves_formatting_and_uses_the_first_fitting_gap() {
     let mut motion = MotionState::default();
     let source = motion.add_text_at(0.0).expect("source text clip");
+    motion.set_text_range(source, 0.0, 1.0);
     motion.add_text_at(3.0).expect("later text clip");
     motion.text_segments[source].text = "Formatted title".into();
     motion.text_segments[source].animation = MotionTextAnimation::Typewriter;

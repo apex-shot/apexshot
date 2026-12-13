@@ -3,11 +3,15 @@ use crate::capture::editor::image_transform::StaticImageTransform;
 
 #[test]
 fn identity_transform_keeps_the_existing_still_render_path() {
-    let state = EditorState::new(RgbaImage::from_pixel(
+    let mut state = EditorState::new(RgbaImage::from_pixel(
         24,
         12,
         image::Rgba([12, 34, 56, 255]),
     ));
+    // Explicit Original at rest reduces the shared composition to the bare
+    // screenshot, so this stays a comparison with the raw source path.
+    state.background_aspect_ratio = CropAspectRatio::Original;
+    state.background_corner_radius = 0.0;
     assert_eq!(
         state.render_final_image().expect("identity still renders"),
         state.to_rendered_image().expect("legacy path renders"),
@@ -33,6 +37,7 @@ fn frozen_motion_pose_keeps_the_background_fixed() {
         perspective: 0.18,
         pos_x: 0.35,
         pos_y: -0.2,
+        zoom: 1.0,
     };
     let after = state
         .render_final_image()
@@ -104,6 +109,7 @@ fn motion_card_source_is_independent_of_the_static_pose() {
         perspective: 0.7,
         pos_x: 0.25,
         pos_y: -0.3,
+        zoom: 1.0,
     };
     assert_eq!(state.to_motion_card_image().unwrap(), image);
 }

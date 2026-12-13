@@ -1,19 +1,40 @@
-use gtk4::{prelude::*, GestureDrag};
+use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::recording::editor::model::{MotionState, MotionTextSegment};
+use crate::recording::editor::model::{MotionState, MotionTextSegment, TextDirection, TextScale};
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
 use super::super::{MotionModeParts, MotionRuntime, MotionSession};
 use super::{Redraw, RequestLivePreview, RequestTextTransitionPreview};
+
+const TEXT_LAYOUT_EASE_SECONDS: f64 = 0.32;
+
+/// Commit any in-flight placement ease at its destination so a new gesture
+/// starts from the geometry the user already sees stored.
+fn settle_text_layout_animation(runtime: &mut MotionRuntime) {
+    let mut settled = false;
+    for text in &mut runtime.motion.text_segments {
+        if text.format.outside_from_anchor.is_none() {
+            continue;
+        }
+        text.format.outside_from_anchor = None;
+        text.format.outside_from_alignment = None;
+        text.format.outside_card_start = None;
+        text.format.outside_drag_offset = (0.0, 0.0);
+        text.format.outside_mix = 1.0;
+        settled = true;
+    }
+    if settled {
+        runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+    }
+}
 
 /// Everything needed to map between preview view coordinates and a title's
 /// own reference rectangle.
 struct TextPlacementContext {
     card: gtk4::cairo::ImageSurface,
     layout: super::super::super::motion_render::CardLayout,
-    time: f64,
 }
 
 impl TextPlacementContext {
@@ -42,24 +63,505 @@ impl TextPlacementContext {
     }
 }
 
-/// The pointer's grab at drag start: the anchor's view point and where the
-/// pointer started. Keeping both means the title holds its offset under the
-/// pointer instead of jumping to centre on the first update.
-#[derive(Clone, Copy)]
-struct TextDragGrab {
-    anchor_x: f64,
-    anchor_y: f64,
-    pointer_x: f64,
-    pointer_y: f64,
-}
-
 pub(super) fn install(
     parts: &MotionModeParts,
+    chrome: Rc<super::super::MotionModeChrome>,
     session: &MotionSession,
     redraw: Redraw,
     request_live_preview: RequestLivePreview,
     request_text_transition_preview: RequestTextTransitionPreview,
 ) {
+    parts.text.pages.connect_visible_child_name_notify({
+        let gallery = parts.text.gallery.clone();
+        let runtime = session.runtime.clone();
+        move |_| {
+            let runtime = runtime.borrow();
+            gallery.refresh(
+                &runtime.motion.text_segments,
+                runtime.motion.selected_text.unwrap_or(0),
+            );
+        }
+    });
+    let click = gtk4::GestureClick::new();
+    click.set_button(1);
+    click.connect_released({
+        let session = session.runtime.clone();
+        let preview = parts.shell.preview.downgrade();
+        let fields = parts.text.text_views.clone();
+        let redraw = redraw.clone();
+        move |_, _, x, y| {
+            let Some(preview) = preview.upgrade() else {
+                return;
+            };
+            let Some(placement) = preview_placement_context(&session, &preview) else {
+                return;
+            };
+            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+                return;
+            };
+            let mut runtime = session.borrow_mut();
+            let time = super::super::preview::preview_time(&runtime);
+            let Some((index, _)) = super::super::super::motion_render::hovered_text(
+                &cr,
+                placement.layout,
+                &runtime.motion,
+                time,
+                (x, y),
+            ) else {
+                return;
+            };
+            runtime.motion.selected_text = Some(index);
+            runtime.motion.selected = None;
+            let field = runtime.motion.text_group_indices().position(|i| i == index);
+            drop(runtime);
+            super::super::show_motion_tool_page(&chrome, super::super::TEXT_PAGE);
+            redraw();
+            if let Some(view) = field.and_then(|i| fields.get(i)) {
+                if view.is_mapped() {
+                    view.grab_focus();
+                }
+            }
+        }
+    });
+    parts.shell.preview.add_controller(click);
+    for (phase, button) in &parts.text.phase_buttons {
+        let phase = *phase;
+        let selected = parts.text.text_phase.clone();
+        let redraw = redraw.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                selected.set(phase);
+                redraw();
+            }
+        });
+    }
+    for (preset, button) in &parts.text.gallery.presets {
+        let preset = *preset;
+        let runtime = session.runtime.clone();
+        let redraw = redraw.clone();
+        button.connect_clicked(move |_| {
+            let mut runtime = runtime.borrow_mut();
+            let index = runtime.motion.selected_text.unwrap_or(0);
+            let segments = &runtime.motion.text_segments;
+            let Some(text) = segments.get(index) else {
+                return;
+            };
+            let (start, end) = (text.start, text.end);
+            let group = |s: &MotionTextSegment| s.start == start && s.end == end;
+            let source: Vec<_> = segments.iter().filter(|s| group(s)).cloned().collect();
+            let lines = preset.lines(&source);
+            let first = segments.iter().position(group).unwrap_or(index);
+            runtime.begin_motion_command();
+            runtime.motion.text_segments.retain(|s| !group(s));
+            runtime.motion.text_segments.splice(first..first, lines);
+            runtime.motion.selected_text = Some(first);
+            if runtime.motion.playhead <= start || runtime.motion.playhead >= end {
+                runtime.motion.playhead = (start + end) * 0.5;
+            }
+            runtime.motion.selected = None;
+            runtime.preview_frame = None;
+            drop(runtime);
+            redraw();
+        });
+    }
+    let edit_phase = {
+        let runtime = session.runtime.clone();
+        let phase = parts.text.text_phase.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        let redraw = redraw.clone();
+        let request = request_text_transition_preview.clone();
+        Rc::new(move |change: &dyn Fn(&mut MotionTextSegment, u8)| {
+            if syncing.get() {
+                return;
+            }
+            let mut runtime = runtime.borrow_mut();
+            let index = runtime.motion.selected_text.unwrap_or(0);
+            let Some(text) = runtime.motion.text_segments.get(index) else {
+                return;
+            };
+            let (start, end) = (text.start, text.end);
+            runtime.begin_motion_edit();
+            runtime.motion.selected_text = Some(index);
+            runtime.motion.selected = None;
+            let phase = phase.get();
+            for line in &mut runtime.motion.text_segments {
+                if line.start == start && line.end == end {
+                    let target = if phase == 2 && line.format.mirror_enter_exit {
+                        0
+                    } else {
+                        phase
+                    };
+                    change(line, target);
+                }
+            }
+            let duration = runtime.motion.text_segments[index].phase_duration(phase);
+            let from = match phase {
+                1 => (start + end - duration) * 0.5,
+                2 => end - duration,
+                _ => start,
+            };
+            runtime.preview_frame = None;
+            drop(runtime);
+            redraw();
+            request(from, duration);
+        })
+    };
+    parts.text.text_mirror_switch.connect_active_notify({
+        let edit = edit_phase.clone();
+        move |switch| edit(&|line, _| line.format.mirror_enter_exit = switch.is_active())
+    });
+    let gallery = &parts.text.gallery;
+    for (scale, button) in &gallery.scale {
+        let scale = *scale;
+        let edit = edit_phase.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                edit(&|line, phase| {
+                    let movement = &mut line.format.movement[phase as usize];
+                    movement.scale = scale;
+                    if scale != TextScale::None && movement.strength == 0 {
+                        movement.strength = 50;
+                    }
+                });
+            }
+        });
+    }
+    for (direction, button) in &gallery.direction {
+        let direction = *direction;
+        let edit = edit_phase.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                edit(&|line, phase| {
+                    let movement = &mut line.format.movement[phase as usize];
+                    movement.direction = direction;
+                    if direction != TextDirection::None && movement.strength == 0 {
+                        movement.strength = 50;
+                    }
+                });
+            }
+        });
+    }
+    for (order, button) in &gallery.order {
+        let order = *order;
+        let edit = edit_phase.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                edit(&|line, phase| line.format.movement[phase as usize].order = order);
+            }
+        });
+    }
+    gallery.strength.connect_value_changed({
+        let edit = edit_phase.clone();
+        move |slider| {
+            edit(&|line, phase| {
+                line.format.movement[phase as usize].strength = slider.value().round() as u8
+            })
+        }
+    });
+    gallery.stagger.connect_value_changed({
+        let edit = edit_phase.clone();
+        move |slider| {
+            edit(&|line, phase| {
+                line.format.movement[phase as usize].stagger_ms = slider.value().round() as u16
+            })
+        }
+    });
+    // Short ease-out on the GTK frame clock: the dragged group starts at the
+    // position it was displayed at and every line settles into its committed
+    // placement while the card reflow moves with it.
+    let layout_ease_generation = Rc::new(Cell::new(0u64));
+    let animate_layout = {
+        let generation = layout_ease_generation.clone();
+        let session = session.runtime.clone();
+        let preview = parts.shell.preview.clone();
+        let request = request_live_preview.clone();
+        move || {
+            generation.set(generation.get().wrapping_add(1));
+            let expected = generation.get();
+            let generation = generation.clone();
+            let session = session.clone();
+            let preview = preview.clone();
+            let request = request.clone();
+            let started = Cell::new(None);
+            preview.add_tick_callback(move |widget, clock| {
+                if generation.get() != expected {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                let now = clock.frame_time();
+                let start = started.get().unwrap_or_else(|| {
+                    started.set(Some(now));
+                    now
+                });
+                let elapsed = ((now - start).max(0) as f64) / 1_000_000.0;
+                let progress = (elapsed / TEXT_LAYOUT_EASE_SECONDS).clamp(0.0, 1.0);
+                let eased = progress * progress * (3.0 - 2.0 * progress);
+                let mut runtime = session.borrow_mut();
+                let mut animated = false;
+                for text in &mut runtime.motion.text_segments {
+                    if text.format.outside_from_anchor.is_none() {
+                        continue;
+                    }
+                    animated = true;
+                    text.format.outside_mix = eased;
+                    if progress >= 1.0 {
+                        text.format.outside_from_anchor = None;
+                        text.format.outside_from_alignment = None;
+                        text.format.outside_card_start = None;
+                        text.format.outside_drag_offset = (0.0, 0.0);
+                        text.format.outside_mix = 1.0;
+                    }
+                }
+                if animated {
+                    runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+                }
+                drop(runtime);
+                if !animated {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                request();
+                widget.queue_draw();
+                if progress >= 1.0 {
+                    gtk4::glib::ControlFlow::Break
+                } else {
+                    gtk4::glib::ControlFlow::Continue
+                }
+            });
+        }
+    };
+    // The title snaps to the hovered stop; only the card eases.
+    parts.shell.preview.add_tick_callback({
+        let active = parts.text.text_drag.clone();
+        let last = Cell::new(0i64);
+        move |widget, clock| {
+            let now = clock.frame_time();
+            let elapsed = (now - last.replace(now)).clamp(0, 50000) as f64 / 1_000_000.0;
+            if let Some(mut drag) = active.get() {
+                if drag.advance(elapsed) {
+                    active.set(Some(drag));
+                    widget.queue_draw();
+                }
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
+    let pending = Rc::new(Cell::new(None));
+    let drag = gtk4::GestureDrag::new();
+    drag.set_button(1);
+    drag.connect_drag_begin({
+        let session = session.runtime.clone();
+        let preview = parts.shell.preview.downgrade();
+        let pending = pending.clone();
+        let active = parts.text.text_drag.clone();
+        move |gesture, x, y| {
+            pending.set(None);
+            let Some(preview) = preview.upgrade() else {
+                return;
+            };
+            let Some(placement) = preview_placement_context(&session, &preview) else {
+                return;
+            };
+            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+                return;
+            };
+            let runtime = session.borrow();
+            let time = super::super::preview::preview_time(&runtime);
+            let hit = super::super::super::motion_render::TextDrag::begin(
+                &cr,
+                placement.layout,
+                &runtime.motion,
+                time,
+                (x, y),
+            );
+            drop(runtime);
+            if let Some(drag) = hit {
+                // Show the stops on press, but leave a click available to the inspector.
+                active.set(Some(drag));
+                pending.set(Some(time));
+                preview.queue_draw();
+            } else {
+                gesture.set_state(gtk4::EventSequenceState::Denied);
+            }
+        }
+    });
+    drag.connect_drag_update({
+        let session = session.runtime.clone();
+        let preview = parts.shell.preview.downgrade();
+        let active = parts.text.text_drag.clone();
+        let pending = pending.clone();
+        move |gesture, dx, dy| {
+            let Some(mut current) = active.get() else {
+                return;
+            };
+            if pending.get().is_some() && dx.hypot(dy) < 4.0 {
+                return;
+            }
+            let Some(preview) = preview.upgrade() else {
+                return;
+            };
+            let Some(placement) = preview_placement_context(&session, &preview) else {
+                return;
+            };
+            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+                return;
+            };
+            if let Some(time) = pending.take() {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                preview.set_cursor_from_name(Some("grabbing"));
+                // Freeze the grabbed frame for the whole gesture, even if a
+                // transition preview was still running when the press landed.
+                let mut runtime = session.borrow_mut();
+                runtime.cancel_auto_preview();
+                runtime.playing = false;
+                runtime.last_tick = None;
+                runtime.preview_end = None;
+                runtime.hover_time = None;
+                runtime.hover_track = None;
+                runtime.motion.playhead = time;
+            }
+            let runtime = session.borrow();
+            let time = super::super::preview::preview_time(&runtime);
+            current.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
+            active.set(Some(current));
+            preview.queue_draw();
+        }
+    });
+    drag.connect_drag_end({
+        let active = parts.text.text_drag.clone();
+        let runtime = session.runtime.clone();
+        let preview = parts.shell.preview.downgrade();
+        let redraw = redraw.clone();
+        let animate_layout = animate_layout.clone();
+        move |_, dx, dy| {
+            let click = pending.take().is_some();
+            let Some(preview) = preview.upgrade() else {
+                return;
+            };
+            let Some(mut current) = active.take() else {
+                return;
+            };
+            preview.set_cursor_from_name(None);
+            preview.queue_draw();
+            if click {
+                return;
+            }
+            let Some(placement) = preview_placement_context(&runtime, &preview) else {
+                return;
+            };
+            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+                return;
+            };
+            let mut runtime = runtime.borrow_mut();
+            let time = super::super::preview::preview_time(&runtime);
+            current.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
+            settle_text_layout_animation(&mut runtime);
+            runtime.begin_motion_command();
+            runtime.preview_frame = None;
+            runtime.motion.playhead = time;
+            for line in &mut runtime.motion.text_segments {
+                if line.format.free_position
+                    || line.is_disabled
+                    || line.text.trim().is_empty()
+                    || time < line.start
+                    || time > line.end
+                {
+                    continue;
+                }
+                let format = &mut line.format;
+                // The title is already at its destination. Continue only the
+                // card's remaining travel, without replaying the pointer delta.
+                format.outside_from_anchor = Some(current.target.0);
+                format.outside_from_alignment = Some(current.target.1);
+                format.outside_drag_offset = (0.0, 0.0);
+                format.outside_card_start = Some(current.card_offset);
+                format.outside_mix = 0.0;
+                (format.outside_anchor, format.outside_alignment) = current.target;
+            }
+            drop(runtime);
+            animate_layout();
+            redraw();
+        }
+    });
+    drag.connect_cancel({
+        let active = parts.text.text_drag.clone();
+        move |gesture, _| {
+            active.set(None);
+            if let Some(widget) = gesture.widget() {
+                widget.set_cursor_from_name(None);
+                widget.queue_draw();
+            }
+        }
+    });
+    parts.shell.preview.add_controller(drag);
+    for (anchor, button) in parts.text.text_anchor_buttons.iter().enumerate() {
+        let session = session.runtime.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        let animate_layout = animate_layout.clone();
+        button.connect_toggled(move |button| {
+            if syncing.get() || !button.is_active() {
+                return;
+            }
+            let mut runtime = session.borrow_mut();
+            settle_text_layout_animation(&mut runtime);
+            let from = runtime
+                .motion
+                .text_segments
+                .first()
+                .map_or(0, |s| s.format.outside_anchor);
+            runtime.begin_motion_edit();
+            runtime.hover_time = None;
+            runtime.hover_track = None;
+            for text in &mut runtime.motion.text_segments {
+                text.format.free_position = false;
+                text.format.outside_from_anchor = Some(from);
+                text.format.outside_from_alignment = None;
+                text.format.outside_drag_offset = (0.0, 0.0);
+                text.format.outside_mix = 0.0;
+                text.format.outside_anchor = anchor as u8;
+                // Top and bottom anchors only centre along the edge; their
+                // Start/Horizontal/End row stays hidden.
+                if anchor % 2 == 1 {
+                    text.format.outside_alignment = 1;
+                }
+            }
+            // Inspector edits preview the settled text pose within its clip.
+            if !runtime.playing {
+                if let Some(text) = runtime.motion.text_segments.first() {
+                    let pose = (text.start + 0.5).min((text.start + text.end) * 0.5);
+                    runtime.motion.playhead = pose;
+                }
+            }
+            drop(runtime);
+            animate_layout();
+        });
+    }
+    for (alignment, button) in parts.text.text_direction_buttons.iter().enumerate() {
+        let runtime = session.runtime.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        let request = request_live_preview.clone();
+        button.connect_toggled(move |button| {
+            if syncing.get() || !button.is_active() {
+                return;
+            }
+            let mut runtime = runtime.borrow_mut();
+            runtime.begin_motion_edit();
+            for text in &mut runtime.motion.text_segments {
+                text.format.outside_alignment = alignment as u8;
+            }
+            drop(runtime);
+            request();
+        });
+    }
+    connect_text_value(
+        &parts.text.text_gap_slider,
+        &parts.shared.inspector_syncing,
+        &session.runtime,
+        &request_live_preview,
+        |motion, value| {
+            for text in &mut motion.text_segments {
+                text.format.outside_gap = value;
+            }
+        },
+    );
     parts.text.text_add_btn.connect_clicked({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
@@ -83,23 +585,57 @@ pub(super) fn install(
             }
         }
     });
-    parts.text.text_view.buffer().connect_changed({
+    for (index, view) in parts.text.text_views.iter().enumerate() {
+        view.buffer().connect_changed({
+            let gallery = parts.text.gallery.clone();
+            let session = session.runtime.clone();
+            let request_live_preview = request_live_preview.clone();
+            let syncing = parts.shared.inspector_syncing.clone();
+            move |buffer| {
+                if syncing.get() {
+                    return;
+                }
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                {
+                    let mut runtime = session.borrow_mut();
+                    runtime.begin_motion_edit();
+                    let Some(index) = runtime.motion.text_group_indices().nth(index) else {
+                        return;
+                    };
+                    runtime.motion.selected_text = Some(index);
+                    runtime.motion.set_selected_text_value(text);
+                    gallery.refresh(&runtime.motion.text_segments, index);
+                }
+                request_live_preview();
+            }
+        });
+    }
+    parts.text.text_new_btn.connect_clicked({
         let session = session.runtime.clone();
-        let request_live_preview = request_live_preview.clone();
-        let syncing = parts.shared.inspector_syncing.clone();
-        move |buffer| {
-            if syncing.get() {
-                return;
-            }
-            let text = buffer
-                .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                .to_string();
-            {
+        let redraw = redraw.clone();
+        let request_text_transition_preview = request_text_transition_preview.clone();
+        move |_| {
+            let new_text = {
                 let mut runtime = session.borrow_mut();
+                if runtime.motion.text_group_indices().count() >= 3 {
+                    return;
+                }
+
                 runtime.begin_motion_edit();
-                runtime.motion.set_selected_text_value(text);
+                runtime.motion.add_text_line().and_then(|index| {
+                    runtime
+                        .motion
+                        .text_segments
+                        .get(index)
+                        .map(|s| (s.start, s.entrance_seconds()))
+                })
+            };
+            redraw();
+            if let Some((start, entrance_seconds)) = new_text {
+                request_text_transition_preview(start, entrance_seconds);
             }
-            request_live_preview();
         }
     });
 
@@ -180,7 +716,11 @@ pub(super) fn install(
         &parts.shared.inspector_syncing,
         &session.runtime,
         &request_live_preview,
-        |motion, value| motion.set_selected_text_wrap_width(value),
+        |motion, value| {
+            for text in &mut motion.text_segments {
+                text.format.wrap_width = value;
+            }
+        },
     );
     connect_text_value(
         &parts.text.text_size_slider,
@@ -288,26 +828,17 @@ pub(super) fn install(
     }
 
     parts.text.text_transition_slider.connect_value_changed({
-        let session = session.runtime.clone();
-        let request_text_transition_preview = request_text_transition_preview.clone();
-        let syncing = parts.shared.inspector_syncing.clone();
+        let edit = edit_phase.clone();
         move |slider| {
-            if syncing.get() {
-                return;
-            }
-            let value = (slider.value() / 1000.0).max(0.0);
-            let entrance = {
-                let mut runtime = session.borrow_mut();
-                runtime.begin_motion_edit();
-                runtime.motion.set_selected_text_transition_duration(value);
-                runtime
-                    .motion
-                    .selected_text_segment()
-                    .map(|segment| (segment.start, segment.entrance_seconds()))
-            };
-            if let Some((start, entrance_seconds)) = entrance {
-                request_text_transition_preview(start, entrance_seconds);
-            }
+            let seconds = slider.value() / 1000.0;
+            edit(&|line, phase| match phase {
+                1 => line.format.emphasis_duration = seconds,
+                2 => line.format.exit_duration = seconds,
+                _ => {
+                    line.transition_duration = seconds;
+                    line.typewriter_time = seconds;
+                }
+            });
         }
     });
     parts.text.text_typewriter_slider.connect_value_changed({
@@ -336,54 +867,23 @@ pub(super) fn install(
 
     for (animation, button) in &parts.text.text_anim_buttons {
         let animation = *animation;
-        button.connect_toggled({
-            let session = session.runtime.clone();
-            let redraw = redraw.clone();
-            let request_text_transition_preview = request_text_transition_preview.clone();
-            let syncing = parts.shared.inspector_syncing.clone();
-            move |button| {
-                if syncing.get() || !button.is_active() {
-                    return;
-                }
-                let entrance = {
-                    let mut runtime = session.borrow_mut();
-                    runtime.begin_motion_edit();
-                    runtime.motion.set_selected_text_animation(animation);
-                    runtime
-                        .motion
-                        .selected_text_segment()
-                        .map(|segment| (segment.start, segment.entrance_seconds()))
-                };
-                redraw();
-                if let Some((start, entrance_seconds)) = entrance {
-                    request_text_transition_preview(start, entrance_seconds);
-                }
+        let edit = edit_phase.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                edit(&|line, phase| match phase {
+                    1 => line.format.emphasis_animation = animation,
+                    2 => line.format.exit_animation = animation,
+                    _ => line.animation = animation,
+                });
             }
         });
     }
-
     for (scope, button) in &parts.text.text_scope_buttons {
         let scope = *scope;
-        button.connect_toggled({
-            let session = session.runtime.clone();
-            let request_text_transition_preview = request_text_transition_preview.clone();
-            let syncing = parts.shared.inspector_syncing.clone();
-            move |button| {
-                if syncing.get() || !button.is_active() {
-                    return;
-                }
-                let entrance = {
-                    let mut runtime = session.borrow_mut();
-                    runtime.begin_motion_edit();
-                    runtime.motion.set_selected_text_scope(scope);
-                    runtime
-                        .motion
-                        .selected_text_segment()
-                        .map(|segment| (segment.start, segment.entrance_seconds()))
-                };
-                if let Some((start, entrance_seconds)) = entrance {
-                    request_text_transition_preview(start, entrance_seconds);
-                }
+        let edit = edit_phase.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                edit(&|line, _| line.scope = scope);
             }
         });
     }
@@ -406,104 +906,6 @@ pub(super) fn install(
             request_live_preview();
         }
     });
-
-    let text_drag_grab = Rc::new(Cell::new(None::<TextDragGrab>));
-    let text_drag_checkpointed = Rc::new(Cell::new(false));
-    let preview_drag = GestureDrag::new();
-    preview_drag.set_button(1);
-    preview_drag.connect_drag_begin({
-        let session = session.runtime.clone();
-        let preview = parts.shell.preview.clone();
-        let text_drag_grab = text_drag_grab.clone();
-        let text_drag_checkpointed = text_drag_checkpointed.clone();
-        move |_, x, y| {
-            text_drag_grab.set(None);
-            text_drag_checkpointed.set(false);
-            let Some(context) = preview_placement_context(&session, &preview) else {
-                return;
-            };
-            let runtime = session.borrow();
-            let Some(segment) = runtime.motion.selected_text_segment() else {
-                return;
-            };
-            let Some(placement) = context.placement(segment, context.time) else {
-                return;
-            };
-            if !placement.contains_stage_point(x, y, placement.local_slop(6.0)) {
-                return;
-            }
-            let (anchor_x, anchor_y) = placement.anchor_view_point();
-            text_drag_grab.set(Some(TextDragGrab {
-                anchor_x,
-                anchor_y,
-                pointer_x: x,
-                pointer_y: y,
-            }));
-        }
-    });
-    preview_drag.connect_drag_update({
-        let session = session.runtime.clone();
-        let preview = parts.shell.preview.clone();
-        let text_pos_pad = parts.text.text_pos_pad.clone();
-        let text_pos_readout = parts.text.text_pos_readout.clone();
-        let request_live_preview = request_live_preview.clone();
-        let syncing = parts.shared.inspector_syncing.clone();
-        let text_drag_grab = text_drag_grab.clone();
-        let text_drag_checkpointed = text_drag_checkpointed.clone();
-        move |gesture, offset_x, offset_y| {
-            let Some(grab) = text_drag_grab.get() else {
-                return;
-            };
-            let Some((start_x, start_y)) = gesture.start_point() else {
-                return;
-            };
-            let pointer_x = start_x + offset_x;
-            let pointer_y = start_y + offset_y;
-            let Some(context) = preview_placement_context(&session, &preview) else {
-                return;
-            };
-            let position = {
-                let runtime = session.borrow();
-                let Some(segment) = runtime.motion.selected_text_segment() else {
-                    return;
-                };
-                context.position_at(
-                    segment,
-                    grab.anchor_x + pointer_x - grab.pointer_x,
-                    grab.anchor_y + pointer_y - grab.pointer_y,
-                )
-            };
-            let Some((pos_x, pos_y)) = position else {
-                return;
-            };
-            let changed = {
-                let mut runtime = session.borrow_mut();
-                let mut checkpointed = text_drag_checkpointed.get();
-                let changed = runtime.update_motion_drag(&mut checkpointed, |motion| {
-                    motion.set_selected_text_pos(pos_x, pos_y);
-                });
-                text_drag_checkpointed.set(checkpointed);
-                changed
-            };
-            if !changed {
-                return;
-            }
-            syncing.set(true);
-            text_pos_pad.set_text_pos(pos_x, pos_y);
-            text_pos_readout.set_label(&super::super::build::motion_text_pos_readout(pos_x, pos_y));
-            syncing.set(false);
-            request_live_preview();
-        }
-    });
-    preview_drag.connect_drag_end({
-        let text_drag_grab = text_drag_grab.clone();
-        let text_drag_checkpointed = text_drag_checkpointed.clone();
-        move |_, _, _| {
-            text_drag_grab.set(None);
-            text_drag_checkpointed.set(false);
-        }
-    });
-    parts.shell.preview.add_controller(preview_drag);
 }
 
 /// The preview's render geometry for the selected title, or `None` while the
@@ -524,7 +926,7 @@ fn preview_placement_context(
         &runtime.motion,
         time,
     );
-    let context = TextPlacementContext { card, layout, time };
+    let context = TextPlacementContext { card, layout };
     Some(context)
 }
 

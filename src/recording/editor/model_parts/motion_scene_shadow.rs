@@ -27,13 +27,14 @@ impl MotionSceneShadowPreset {
         }
     }
 
-    /// Blur, offset and alpha as fractions of the card's short edge.
+    /// Blur and maximum travel in short-edge units, then peak alpha. Three
+    /// box passes give a softness of about 0.4 times the blur parameter.
     pub fn style(self) -> (f64, f64, f64) {
         match self {
             Self::None => (0.0, 0.0, 0.0),
-            Self::Spread => (0.22, 0.10, 1.0),
-            Self::Hug => (0.045, 0.02, 1.0),
-            Self::Adaptive => (0.12, 0.06, 0.75),
+            Self::Spread => (0.39, 0.10, 0.90),
+            Self::Hug => (0.125, 0.02, 0.85),
+            Self::Adaptive => (0.30, 0.06, 1.0),
         }
     }
 }

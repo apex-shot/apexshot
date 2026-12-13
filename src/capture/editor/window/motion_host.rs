@@ -1,23 +1,13 @@
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use gtk4::{
-    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Overlay, Revealer,
-    RevealerTransitionType, Stack,
-};
+use gtk4::{prelude::*, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Overlay, Stack};
 
 use crate::capture::editor::state::EditorState;
 
 use super::chrome::WindowChrome;
 use super::motion_mode::{self, MotionModeChrome, MotionModeParts, MotionSession};
-
-pub(super) type MotionExport = Rc<
-    dyn Fn(
-        &std::path::Path,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PathBuf, String>>>>,
->;
 
 pub(super) struct MotionHost {
     pub(super) parts: MotionModeParts,
@@ -88,14 +78,6 @@ impl MotionHost {
         self.in_motion.clone()
     }
 
-    /// Motion's Export handler asks for a destination (Save chooser) and hands it
-    /// here, so the export writes where the user pointed instead of guessing
-    /// from the still's folder.
-    pub(super) fn export_callback(&self) -> MotionExport {
-        let session = self.session.clone();
-        Rc::new(move |destination: &std::path::Path| Box::pin(session.export_mp4(destination)))
-    }
-
     pub(super) fn install(&self, input: MotionHostInstallInputs<'_>) {
         let MotionHostInstallInputs {
             window,
@@ -118,21 +100,6 @@ impl MotionHost {
         } = input;
         *self.session.source_state.borrow_mut() = Some(state.clone());
 
-        let motion_tabs_revealer = Revealer::new();
-        motion_tabs_revealer.set_transition_type(RevealerTransitionType::SlideLeft);
-        motion_tabs_revealer.set_transition_duration(180);
-        motion_tabs_revealer.set_reveal_child(false);
-        motion_tabs_revealer.set_halign(Align::End);
-        motion_tabs_revealer.set_valign(Align::Center);
-        motion_tabs_revealer.set_child(Some(motion_tabs));
-        self.parts
-            .shell
-            .preview_shell
-            .add_overlay(&motion_tabs_revealer);
-        self.parts
-            .shell
-            .preview_shell
-            .set_clip_overlay(&motion_tabs_revealer, true);
         motion_mode::install_confirm_overlay(root_overlay, &self.parts.shell.confirm_overlay);
 
         let motion_chrome = Rc::new(MotionModeChrome {
@@ -143,14 +110,13 @@ impl MotionHost {
             history_control: window_chrome.history_control,
             inspector_tabs: inspector_tabs.clone(),
             motion_tabs: motion_tabs.clone(),
-            motion_tabs_revealer,
             inspector_stack: inspector_stack.clone(),
             motion_tab_btn: motion_tab_btn.clone(),
             text_tab_btn: text_tab_btn.clone(),
             appearance_tab_btn: appearance_tab_btn.clone(),
             watermark_tab_btn: watermark_tab_btn.clone(),
         });
-        // One notch button per Motion tool; the table keeps the next
+        // One navigation item per Motion tool; the table keeps the next
         // tab (Cursor, Camera, Audio, Frame, …) to a one-line addition.
         let tool_tabs: [(Button, &str); 4] = [
             (motion_tab_btn.clone(), "motion"),
@@ -158,14 +124,7 @@ impl MotionHost {
             (appearance_tab_btn.clone(), "motion-appearance"),
             (watermark_tab_btn.clone(), "motion-watermark"),
         ];
-        for (active_btn, page) in &tool_tabs {
-            let chrome = motion_chrome.clone();
-            let page = *page;
-            active_btn.connect_clicked(move |_| {
-                motion_mode::show_motion_tool_page(&chrome, page);
-            });
-        }
-        motion_mode::wire_motion_controls(
+        let select_track = motion_mode::wire_motion_controls(
             window,
             &self.parts,
             self.session.as_ref(),
@@ -225,6 +184,16 @@ impl MotionHost {
             }),
         );
 
+        for (active_btn, page) in &tool_tabs {
+            let chrome = motion_chrome.clone();
+            let select_track = select_track.clone();
+            let page = *page;
+            active_btn.connect_clicked(move |_| {
+                select_track(page);
+                motion_mode::show_motion_tool_page(&chrome, page);
+            });
+        }
+
         let enter_motion = {
             let state = state.clone();
             let session = self.session.clone();
@@ -232,16 +201,9 @@ impl MotionHost {
             let inspector_stack_enter = inspector_stack.clone();
             let appearance_slot_enter = self.appearance_slot.clone();
             let preview = self.parts.shell.preview.clone();
-            let ruler = self.parts.timeline.ruler.clone();
-            let motion_track = self.parts.timeline.motion_track.clone();
-            let text_track = self.parts.timeline.text_track.clone();
-            let playhead_overlay = self.parts.timeline.playhead_overlay.clone();
             let motion_chrome = motion_chrome.clone();
             let last_inspector = self.last_inspector.clone();
             let in_motion = self.in_motion.clone();
-            let duration_slider = self.parts.shared.duration_slider.clone();
-            let duration_value = self.parts.shared.duration_value.clone();
-            let inspector_syncing = self.parts.shared.inspector_syncing.clone();
             let static_interact_enter = static_appearance_interact.clone();
             Rc::new(move || {
                 if let Some(interact) = static_interact_enter.as_ref() {
@@ -263,22 +225,13 @@ impl MotionHost {
                     inspector_stack_enter.add_named(&fresh, Some("motion-appearance"));
                     *appearance_slot_enter.borrow_mut() = fresh;
                 }
-                let duration = session.duration();
-                inspector_syncing.set(true);
-                duration_slider.set_value(duration);
-                duration_value.set_label(&format!("{duration:.1}s"));
-                inspector_syncing.set(false);
                 motion_mode::apply_editor_mode(
                     &motion_chrome,
                     true,
                     last_inspector.borrow().as_str(),
                 );
                 in_motion.set(true);
-                preview.queue_draw();
-                ruler.queue_draw();
-                motion_track.queue_draw();
-                text_track.queue_draw();
-                playhead_overlay.queue_draw();
+                select_track(motion_mode::MOTION_PAGE);
             }) as Rc<dyn Fn()>
         };
         let leave_motion = {
@@ -320,42 +273,6 @@ impl MotionHost {
                 in_motion.set(false);
             }) as Rc<dyn Fn()>
         };
-
-        // Long screenshots, such as scrolling captures, stay in Static. The
-        // button stays clickable so it can explain why instead of going dead.
-        let sync_long_image_gate: Rc<dyn Fn()> = {
-            let motion_btn = self.parts.shell.motion_btn.clone();
-            let state = state.clone();
-            Rc::new(move || {
-                let long = {
-                    let guard = state.lock().unwrap();
-                    let (width, height) = guard.working_image.dimensions();
-                    motion_mode::is_long_image(width, height)
-                };
-                if long {
-                    motion_btn.add_css_class("editor-mode-unavailable");
-                    motion_btn.set_tooltip_text(Some(&motion_mode::long_image_motion_tooltip()));
-                } else {
-                    motion_btn.remove_css_class("editor-mode-unavailable");
-                    motion_btn.set_tooltip_text(Some(&crate::i18n::t("Switch to Motion")));
-                }
-            })
-        };
-        if !empty_drop_zone {
-            sync_long_image_gate();
-        }
-        // A crop can turn a long capture into a normal one (or back), so the
-        // hint follows the image whenever the pointer reaches the button.
-        {
-            let hover = gtk4::EventControllerMotion::new();
-            let sync = sync_long_image_gate.clone();
-            hover.connect_enter(move |_, _, _| {
-                if !empty_drop_zone {
-                    sync();
-                }
-            });
-            self.parts.shell.motion_btn.add_controller(hover);
-        }
 
         self.parts.shell.motion_btn.connect_clicked({
             let window = window.clone();

@@ -22,11 +22,11 @@ use std::time::UNIX_EPOCH;
 use crate::capture::editor::types::{BackgroundAlignment, FrameStyle};
 use crate::recording::editor::model::{
     GradientStop, MotionAppearance, MotionBackgroundFillType, MotionBlurSettings,
-    MotionEffectTransformTiming, MotionFrame, MotionFramePreset, MotionSceneShadow,
-    MotionSceneShadowPreset, MotionSegment, MotionState, MotionTextAlignment, MotionTextAnimation,
-    MotionTextCoordinateSpace, MotionTextFormat, MotionTextScope, MotionTextSegment,
-    MotionTimingKind, MotionTransform, MotionWatermark, MotionZoomMode, VideoGradient,
-    DEFAULT_MOTION_TEXT_TRANSITION_SECONDS,
+    MotionEdgeAnimation, MotionEffectTransformTiming, MotionFrame, MotionFramePreset,
+    MotionSceneShadow, MotionSceneShadowPreset, MotionSegment, MotionState, MotionTextAlignment,
+    MotionTextAnimation, MotionTextCoordinateSpace, MotionTextFormat, MotionTextScope,
+    MotionTextSegment, MotionTimingKind, MotionTransform, MotionWatermark, MotionZoomMode,
+    VideoGradient, WatermarkMode, WatermarkStyle,
 };
 
 pub const MOTION_PROJECT_VERSION: u32 = 1;
@@ -140,6 +140,26 @@ pub enum MotionZoomModeFile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum MotionEdgeAnimationFile {
+    #[default]
+    None,
+    Fade,
+    Focus,
+    ZoomIn,
+    ZoomOut,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Rise,
+    Drop,
+    Pop,
+    Emerge,
+    Reveal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MotionTextAnimationFile {
     #[default]
     None,
@@ -149,6 +169,16 @@ pub enum MotionTextAnimationFile {
     SlideTop,
     SlideBottom,
     Fade,
+    Focus,
+    Pop,
+    Cascade,
+    ScatterIn,
+    Reveal,
+    FadeUp,
+    FadeDown,
+    ZoomIn,
+    ZoomOut,
+    LettersRise,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -158,6 +188,7 @@ pub enum MotionTextScopeFile {
     Character,
     Word,
     Line,
+    Block,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -182,6 +213,18 @@ pub enum MotionTextAlignmentFile {
 /// sidecar written before formatting existed loads with the styling it had.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionTextFormatFile {
+    #[serde(default)]
+    pub exit_animation: MotionTextAnimationFile,
+    #[serde(default)]
+    pub emphasis_animation: MotionTextAnimationFile,
+    #[serde(default)]
+    pub movement: [crate::recording::editor::model::TextMovement; 3],
+    #[serde(default)]
+    pub mirror_enter_exit: bool,
+    #[serde(default = "default_text_phase_duration")]
+    pub exit_duration: f64,
+    #[serde(default = "default_text_phase_duration")]
+    pub emphasis_duration: f64,
     #[serde(default = "default_text_font_family")]
     pub font_family: String,
     #[serde(default = "default_true")]
@@ -194,6 +237,14 @@ pub struct MotionTextFormatFile {
     pub alignment: MotionTextAlignmentFile,
     #[serde(default)]
     pub wrap_width: f64,
+    #[serde(default)]
+    pub free_position: bool,
+    #[serde(default)]
+    pub outside_anchor: u8,
+    #[serde(default = "default_text_outside_gap")]
+    pub outside_gap: f64,
+    #[serde(default = "default_text_outside_alignment")]
+    pub outside_alignment: u8,
     #[serde(default = "default_one")]
     pub line_spacing: f64,
     #[serde(default)]
@@ -209,12 +260,22 @@ pub struct MotionTextFormatFile {
 impl Default for MotionTextFormatFile {
     fn default() -> Self {
         Self {
+            exit_animation: MotionTextAnimationFile::None,
+            emphasis_animation: MotionTextAnimationFile::None,
+            movement: Default::default(),
+            mirror_enter_exit: false,
+            exit_duration: 0.5,
+            emphasis_duration: 0.5,
             font_family: default_text_font_family(),
             bold: true,
             italic: false,
             color: default_text_color(),
             alignment: MotionTextAlignmentFile::Center,
             wrap_width: 0.0,
+            free_position: false,
+            outside_anchor: 0,
+            outside_gap: 150.0,
+            outside_alignment: 1,
             line_spacing: 1.0,
             letter_spacing: 0.0,
             rotation: 0.0,
@@ -222,6 +283,17 @@ impl Default for MotionTextFormatFile {
             shadow: true,
         }
     }
+}
+
+fn default_text_phase_duration() -> f64 {
+    0.5
+}
+
+fn default_text_outside_gap() -> f64 {
+    150.0
+}
+fn default_text_outside_alignment() -> u8 {
+    1
 }
 
 fn default_text_font_family() -> String {
@@ -241,7 +313,8 @@ fn default_text_color() -> [f64; 4] {
 }
 
 fn default_text_transition_seconds() -> f64 {
-    DEFAULT_MOTION_TEXT_TRANSITION_SECONDS
+    // Older projects omitted the original entrance duration.
+    0.28
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -275,6 +348,10 @@ pub struct MotionSegmentFile {
     pub zoom_anchor_x: f64,
     pub zoom_anchor_y: f64,
     pub is_disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_pose: Option<MotionTransformFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_pose: Option<MotionTransformFile>,
     pub from: MotionTransformFile,
     pub to: MotionTransformFile,
     pub timing: MotionTimingFile,
@@ -336,12 +413,32 @@ pub struct MotionAppearanceFile {
     pub shadow_position: (f64, f64),
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionWatermarkFile {
     pub image_file_name: Option<String>,
     pub size: f64,
     pub inset: f64,
     pub position: (f64, f64),
+    /// Files written before the canvas mark existed default to an enabled
+    /// card projection, which reproduces the old rendering exactly.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub mode: WatermarkMode,
+    #[serde(default)]
+    pub style: WatermarkStyle,
+    #[serde(default)]
+    pub dark: bool,
+    #[serde(default)]
+    pub canvas: bool,
+}
+
+impl Default for MotionWatermarkFile {
+    fn default() -> Self {
+        Self::from(&MotionWatermark::default())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -394,6 +491,12 @@ pub struct MotionProjectFile {
     pub source_mtime_secs: i64,
     #[serde(default)]
     pub title: String,
+    /// Absent before edge animations existed; loading defaults both to
+    /// `None`, which renders exactly like the old files did.
+    #[serde(default)]
+    pub enter_animation: MotionEdgeAnimationFile,
+    #[serde(default)]
+    pub exit_animation: MotionEdgeAnimationFile,
     pub duration: f64,
     pub perspective_intensity: f64,
     pub motion_blur: f64,
@@ -524,6 +627,48 @@ impl From<MotionZoomModeFile> for MotionZoomMode {
     }
 }
 
+impl From<MotionEdgeAnimation> for MotionEdgeAnimationFile {
+    fn from(value: MotionEdgeAnimation) -> Self {
+        match value {
+            MotionEdgeAnimation::None => Self::None,
+            MotionEdgeAnimation::Fade => Self::Fade,
+            MotionEdgeAnimation::Focus => Self::Focus,
+            MotionEdgeAnimation::ZoomIn => Self::ZoomIn,
+            MotionEdgeAnimation::ZoomOut => Self::ZoomOut,
+            MotionEdgeAnimation::Left => Self::Left,
+            MotionEdgeAnimation::Right => Self::Right,
+            MotionEdgeAnimation::Top => Self::Top,
+            MotionEdgeAnimation::Bottom => Self::Bottom,
+            MotionEdgeAnimation::Rise => Self::Rise,
+            MotionEdgeAnimation::Drop => Self::Drop,
+            MotionEdgeAnimation::Pop => Self::Pop,
+            MotionEdgeAnimation::Emerge => Self::Emerge,
+            MotionEdgeAnimation::Reveal => Self::Reveal,
+        }
+    }
+}
+
+impl From<MotionEdgeAnimationFile> for MotionEdgeAnimation {
+    fn from(value: MotionEdgeAnimationFile) -> Self {
+        match value {
+            MotionEdgeAnimationFile::None => Self::None,
+            MotionEdgeAnimationFile::Fade => Self::Fade,
+            MotionEdgeAnimationFile::Focus => Self::Focus,
+            MotionEdgeAnimationFile::ZoomIn => Self::ZoomIn,
+            MotionEdgeAnimationFile::ZoomOut => Self::ZoomOut,
+            MotionEdgeAnimationFile::Left => Self::Left,
+            MotionEdgeAnimationFile::Right => Self::Right,
+            MotionEdgeAnimationFile::Top => Self::Top,
+            MotionEdgeAnimationFile::Bottom => Self::Bottom,
+            MotionEdgeAnimationFile::Rise => Self::Rise,
+            MotionEdgeAnimationFile::Drop => Self::Drop,
+            MotionEdgeAnimationFile::Pop => Self::Pop,
+            MotionEdgeAnimationFile::Emerge => Self::Emerge,
+            MotionEdgeAnimationFile::Reveal => Self::Reveal,
+        }
+    }
+}
+
 impl From<&MotionSegment> for MotionSegmentFile {
     fn from(value: &MotionSegment) -> Self {
         Self {
@@ -534,6 +679,8 @@ impl From<&MotionSegment> for MotionSegmentFile {
             zoom_anchor_x: value.zoom_anchor_x,
             zoom_anchor_y: value.zoom_anchor_y,
             is_disabled: value.is_disabled,
+            entry_pose: value.entry_pose.map(Into::into),
+            exit_pose: value.exit_pose.map(Into::into),
             from: value.from.into(),
             to: value.to.into(),
             timing: value.timing.into(),
@@ -551,6 +698,8 @@ impl From<&MotionSegmentFile> for MotionSegment {
             zoom_anchor_x: value.zoom_anchor_x,
             zoom_anchor_y: value.zoom_anchor_y,
             is_disabled: value.is_disabled,
+            entry_pose: value.entry_pose.map(Into::into),
+            exit_pose: value.exit_pose.map(Into::into),
             from: value.from.into(),
             to: value.to.into(),
             timing: value.timing.into(),
@@ -568,6 +717,16 @@ impl From<MotionTextAnimation> for MotionTextAnimationFile {
             MotionTextAnimation::SlideTop => Self::SlideTop,
             MotionTextAnimation::SlideBottom => Self::SlideBottom,
             MotionTextAnimation::Fade => Self::Fade,
+            MotionTextAnimation::Focus => Self::Focus,
+            MotionTextAnimation::Pop => Self::Pop,
+            MotionTextAnimation::Cascade => Self::Cascade,
+            MotionTextAnimation::ScatterIn => Self::ScatterIn,
+            MotionTextAnimation::Reveal => Self::Reveal,
+            MotionTextAnimation::FadeUp => Self::FadeUp,
+            MotionTextAnimation::FadeDown => Self::FadeDown,
+            MotionTextAnimation::ZoomIn => Self::ZoomIn,
+            MotionTextAnimation::ZoomOut => Self::ZoomOut,
+            MotionTextAnimation::LettersRise => Self::LettersRise,
         }
     }
 }
@@ -582,6 +741,16 @@ impl From<MotionTextAnimationFile> for MotionTextAnimation {
             MotionTextAnimationFile::SlideTop => Self::SlideTop,
             MotionTextAnimationFile::SlideBottom => Self::SlideBottom,
             MotionTextAnimationFile::Fade => Self::Fade,
+            MotionTextAnimationFile::Focus => Self::Focus,
+            MotionTextAnimationFile::Pop => Self::Pop,
+            MotionTextAnimationFile::Cascade => Self::Cascade,
+            MotionTextAnimationFile::ScatterIn => Self::ScatterIn,
+            MotionTextAnimationFile::Reveal => Self::Reveal,
+            MotionTextAnimationFile::FadeUp => Self::FadeUp,
+            MotionTextAnimationFile::FadeDown => Self::FadeDown,
+            MotionTextAnimationFile::ZoomIn => Self::ZoomIn,
+            MotionTextAnimationFile::ZoomOut => Self::ZoomOut,
+            MotionTextAnimationFile::LettersRise => Self::LettersRise,
         }
     }
 }
@@ -609,12 +778,22 @@ impl From<MotionTextAlignmentFile> for MotionTextAlignment {
 impl From<&MotionTextFormat> for MotionTextFormatFile {
     fn from(value: &MotionTextFormat) -> Self {
         Self {
+            exit_animation: value.exit_animation.into(),
+            emphasis_animation: value.emphasis_animation.into(),
+            movement: value.movement,
+            mirror_enter_exit: value.mirror_enter_exit,
+            exit_duration: value.exit_duration.clamp(0.05, 10.0),
+            emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
             font_family: value.font_family.clone(),
             bold: value.bold,
             italic: value.italic,
             color: value.color,
             alignment: value.alignment.into(),
             wrap_width: value.wrap_width,
+            free_position: value.free_position,
+            outside_anchor: value.outside_anchor.min(3),
+            outside_gap: value.outside_gap.clamp(0.0, 300.0),
+            outside_alignment: value.outside_alignment.min(2),
             line_spacing: value.line_spacing,
             letter_spacing: value.letter_spacing,
             rotation: value.rotation,
@@ -627,12 +806,27 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
 impl From<&MotionTextFormatFile> for MotionTextFormat {
     fn from(value: &MotionTextFormatFile) -> Self {
         Self {
+            exit_animation: value.exit_animation.into(),
+            emphasis_animation: value.emphasis_animation.into(),
+            movement: value.movement,
+            mirror_enter_exit: value.mirror_enter_exit,
+            exit_duration: value.exit_duration.clamp(0.05, 10.0),
+            emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
             font_family: value.font_family.clone(),
             bold: value.bold,
             italic: value.italic,
             color: value.color,
             alignment: value.alignment.into(),
             wrap_width: value.wrap_width,
+            free_position: value.free_position,
+            outside_anchor: value.outside_anchor.min(3),
+            outside_from_anchor: None,
+            outside_from_alignment: None,
+            outside_drag_offset: (0.0, 0.0),
+            outside_card_start: None,
+            outside_mix: 1.0,
+            outside_gap: value.outside_gap.clamp(0.0, 300.0),
+            outside_alignment: value.outside_alignment.min(2),
             line_spacing: value.line_spacing,
             letter_spacing: value.letter_spacing,
             rotation: value.rotation,
@@ -648,6 +842,7 @@ impl From<MotionTextScope> for MotionTextScopeFile {
             MotionTextScope::Character => Self::Character,
             MotionTextScope::Word => Self::Word,
             MotionTextScope::Line => Self::Line,
+            MotionTextScope::Block => Self::Block,
         }
     }
 }
@@ -658,6 +853,7 @@ impl From<MotionTextScopeFile> for MotionTextScope {
             MotionTextScopeFile::Character => Self::Character,
             MotionTextScopeFile::Word => Self::Word,
             MotionTextScopeFile::Line => Self::Line,
+            MotionTextScopeFile::Block => Self::Block,
         }
     }
 }
@@ -817,6 +1013,12 @@ impl From<&MotionWatermark> for MotionWatermarkFile {
             size: value.size,
             inset: value.inset,
             position: value.position,
+            enabled: value.enabled,
+            text: value.text.clone(),
+            mode: value.mode,
+            style: value.style,
+            dark: value.dark,
+            canvas: value.canvas,
         }
     }
 }
@@ -828,6 +1030,12 @@ impl From<&MotionWatermarkFile> for MotionWatermark {
             size: value.size,
             inset: value.inset,
             position: value.position,
+            enabled: value.enabled,
+            text: value.text.clone(),
+            mode: value.mode,
+            style: value.style,
+            dark: value.dark,
+            canvas: value.canvas,
         }
     }
 }
@@ -1006,6 +1214,8 @@ pub fn to_project(motion: &MotionState, source_path: &Path) -> MotionProjectFile
         source_size,
         source_mtime_secs,
         title,
+        enter_animation: motion.enter_animation.into(),
+        exit_animation: motion.exit_animation.into(),
         duration: motion.duration,
         perspective_intensity: motion.perspective_intensity,
         motion_blur: motion.motion_blur,
@@ -1022,6 +1232,8 @@ pub fn to_project(motion: &MotionState, source_path: &Path) -> MotionProjectFile
 impl MotionProjectFile {
     /// Restore this project's edits onto live Motion state.
     pub fn apply_to(&self, motion: &mut MotionState) {
+        motion.enter_animation = self.enter_animation.into();
+        motion.exit_animation = self.exit_animation.into();
         motion.duration = self.duration;
         motion.perspective_intensity = self.perspective_intensity;
         motion.motion_blur = self.motion_blur;
@@ -1195,6 +1407,7 @@ pub fn list_projects() -> Vec<MotionProjectFile> {
 
 #[cfg(test)]
 mod tests {
+    use crate::recording::editor::model::DEFAULT_MOTION_TEXT_TRANSITION_SECONDS;
     #[test]
     fn source_upscale_round_trips_and_legacy_projects_default_to_off() {
         use crate::capture::editor::upscale::SourceUpscale;
@@ -1291,12 +1504,67 @@ mod tests {
     }
 
     #[test]
+    fn edge_animations_round_trip_and_legacy_projects_default_to_none() {
+        let mut motion = MotionState {
+            enter_animation: MotionEdgeAnimation::Pop,
+            exit_animation: MotionEdgeAnimation::Reveal,
+            ..MotionState::default()
+        };
+        motion.segments.push(MotionSegment {
+            start: 0.0,
+            end: 2.0,
+            zoom_mode: MotionZoomMode::Manual,
+            entry_pose: Some(MotionTransform {
+                scale: 0.8,
+                ..MotionTransform::default()
+            }),
+            exit_pose: Some(MotionTransform {
+                scale: 1.2,
+                ..MotionTransform::default()
+            }),
+            intensity: 1.0,
+            zoom_anchor_x: 0.5,
+            zoom_anchor_y: 0.5,
+            is_disabled: false,
+            from: MotionTransform::default(),
+            to: MotionTransform::default(),
+            timing: MotionEffectTransformTiming::default(),
+        });
+        assert!(has_user_edits(&motion));
+
+        let project = to_project(&motion, Path::new("edge-animation.png"));
+        let json = serde_json::to_string(&project).unwrap();
+        let restored: MotionProjectFile = serde_json::from_str(&json).unwrap();
+        let mut state = MotionState::default();
+        restored.apply_to(&mut state);
+        assert_eq!(state.enter_animation, MotionEdgeAnimation::Pop);
+        assert_eq!(state.exit_animation, MotionEdgeAnimation::Reveal);
+
+        // A project written before these fields existed still restores its
+        // camera poses, with no edge treatment.
+        let mut legacy_value = serde_json::to_value(&project).unwrap();
+        let object = legacy_value.as_object_mut().unwrap();
+        object.remove("enter_animation");
+        object.remove("exit_animation");
+        let legacy: MotionProjectFile = serde_json::from_value(legacy_value).unwrap();
+        let mut state = MotionState::default();
+        legacy.apply_to(&mut state);
+        assert_eq!(state.enter_animation, MotionEdgeAnimation::None);
+        assert_eq!(state.exit_animation, MotionEdgeAnimation::None);
+        assert_eq!(state.segments.len(), 1);
+        assert_eq!(state.segments[0].entry_pose.unwrap().scale, 0.8);
+        assert_eq!(state.segments[0].exit_pose.unwrap().scale, 1.2);
+    }
+
+    #[test]
     fn a_segment_counts_as_a_user_edit() {
         let mut motion = MotionState::default();
         motion.segments.push(MotionSegment {
             start: 0.0,
             end: 2.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: 0.5,
             zoom_anchor_y: 0.5,
@@ -1361,6 +1629,8 @@ mod tests {
             start: 0.0,
             end: 3.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 0.8,
             zoom_anchor_x: 0.25,
             zoom_anchor_y: 0.75,
@@ -1405,6 +1675,63 @@ mod tests {
         assert_eq!(restored.segments[0].to.scale, 2.5);
         assert_eq!(restored.segments[0].timing.kind, MotionTimingKind::Spring);
         assert_eq!(restored.segments[0].timing.spring_bounce, 0.3);
+    }
+
+    #[test]
+    fn default_watermark_is_enabled_without_drawing_content() {
+        let watermark = MotionWatermark::default();
+        assert!(watermark.enabled);
+        assert!(watermark.text.is_empty());
+        assert_eq!(watermark.image_file_name, None);
+        assert_eq!(watermark.mode, WatermarkMode::Image);
+        assert_eq!(watermark.style, WatermarkStyle::Default);
+        assert!(!watermark.dark);
+        assert!(!watermark.canvas);
+    }
+
+    #[test]
+    fn canvas_watermark_fields_round_trip_and_legacy_files_keep_the_card_projection() {
+        let source = source_image();
+        let mut motion = MotionState::default();
+        motion.watermark.image_file_name = Some("mark.png".into());
+        motion.watermark.enabled = false;
+        motion.watermark.text = "My Brand".into();
+        motion.watermark.mode = WatermarkMode::ImageText;
+        motion.watermark.style = WatermarkStyle::Glass;
+        motion.watermark.dark = true;
+        motion.watermark.canvas = true;
+
+        let project = to_project(&motion, &source);
+        let json = serde_json::to_string(&project).expect("project serializes");
+        assert!(json.contains("\"mode\":\"image_text\""));
+        assert!(json.contains("\"style\":\"glass\""));
+        let restored: MotionProjectFile = serde_json::from_str(&json).expect("project parses");
+        let mut state = MotionState::default();
+        restored.apply_to(&mut state);
+        assert_eq!(state.watermark, motion.watermark);
+
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).expect("project parses");
+        let watermark = legacy
+            .get_mut("watermark")
+            .and_then(|value| value.as_object_mut())
+            .expect("watermark object");
+        for field in ["enabled", "text", "mode", "style", "dark", "canvas"] {
+            watermark.remove(field);
+        }
+        let legacy: MotionProjectFile =
+            serde_json::from_value(legacy).expect("legacy project parses");
+        let mut state = MotionState::default();
+        legacy.apply_to(&mut state);
+        assert!(state.watermark.enabled);
+        assert!(state.watermark.text.is_empty());
+        assert_eq!(state.watermark.mode, WatermarkMode::Image);
+        assert_eq!(state.watermark.style, WatermarkStyle::Default);
+        assert!(!state.watermark.dark);
+        assert!(!state.watermark.canvas, "legacy files stay card-projected");
+        assert_eq!(state.watermark.image_file_name.as_deref(), Some("mark.png"));
+        assert_eq!(state.watermark.size, motion.watermark.size);
+        assert_eq!(state.watermark.inset, motion.watermark.inset);
+        assert_eq!(state.watermark.position, motion.watermark.position);
     }
 
     /// The legacy inset and alignment are Motion geometry now: an older
@@ -1591,10 +1918,7 @@ mod tests {
         assert!((segment.format.wrap_width - 0.0).abs() < f64::EPSILON);
         assert!(segment.format.bold && segment.format.shadow);
         assert_eq!(segment.format.color, [1.0, 1.0, 1.0, 1.0]);
-        assert!(
-            (segment.transition_duration - DEFAULT_MOTION_TEXT_TRANSITION_SECONDS).abs()
-                < f64::EPSILON
-        );
+        assert!((segment.transition_duration - 0.28).abs() < f64::EPSILON);
     }
 
     /// A sidecar written by the retired pattern presets still loads: the id

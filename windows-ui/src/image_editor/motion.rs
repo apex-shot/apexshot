@@ -774,6 +774,7 @@ fn projected_points(
             perspective: motion.perspective,
             pos_x: motion.pos_x / motion.scale.max(0.01),
             pos_y: motion.pos_y / motion.scale.max(0.01),
+            zoom: 1.0,
         };
         let anchor_pose = crate::capture::editor::image_transform::StaticImageTransform {
             pos_x: 0.0,

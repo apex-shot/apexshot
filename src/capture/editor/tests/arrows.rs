@@ -62,6 +62,36 @@ fn arrow_interaction_cleanup_clears_stale_drag_state_without_selection() {
 }
 
 #[test]
+fn centre_handle_tracks_the_curve_at_fit_zoom_and_wins_over_the_body() {
+    let mut state = EditorState::new(RgbaImage::new(800, 600));
+    state.set_tool(Tool::Arrow);
+    state.set_arrow_style(ArrowStyle::Standard);
+    let start = Point { x: 100.0, y: 300.0 };
+    let end = Point { x: 700.0, y: 300.0 };
+    state.begin_drag(start);
+    state.update_drag(end);
+    let action = state.finalize_drag_action().unwrap();
+    state.push_action(action);
+    state.set_selected_arrow_style(ArrowStyle::Curved);
+    let mid = Point { x: 400.0, y: 300.0 };
+    for scale in [0.2, 0.5, 1.0, 2.0] {
+        let near = Point {
+            x: mid.x + 7.0 / scale,
+            y: mid.y,
+        };
+        assert_eq!(state.arrow_control_handle_at(near, scale), Some((1, mid)));
+    }
+    let bent = Point { x: 400.0, y: 220.0 };
+    state.move_arrow_control_handle(1, bent);
+    for (index, point) in [start, bent, end].into_iter().enumerate() {
+        assert_eq!(
+            state.arrow_control_handle_at(point, 0.2),
+            Some((index, point))
+        );
+    }
+}
+
+#[test]
 fn arrow_control_points_initialized_for_curved_style() {
     let mut state = EditorState::new(RgbaImage::new(100, 100));
     state.set_arrow_style(ArrowStyle::Curved);

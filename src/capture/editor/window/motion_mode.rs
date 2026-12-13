@@ -6,6 +6,7 @@
 
 mod anchor_pad;
 pub(in crate::capture::editor::window) mod appearance;
+pub(in crate::capture::editor::window) mod appearance_tabs;
 mod build;
 mod controls;
 mod pad_handle;
@@ -17,6 +18,7 @@ mod text_pad;
 mod transition;
 mod typography;
 mod upscale_preview;
+pub(super) use upscale_preview::{choose_export_scale, show_output_result, OutputResult};
 mod watermark;
 mod watermark_pad;
 mod widgets;
@@ -29,18 +31,17 @@ pub(super) use controls::wire_motion_controls;
 pub(super) use parts::MotionModeParts;
 pub(in crate::capture::editor::window) use position_pad::MotionPositionPad;
 use preview::draw_motion_preview;
+pub(super) use preview::{preview_time, same_backdrop_appearance};
 pub(super) use session::{LookPanels, MotionHoverTrack, MotionRuntime, MotionSession};
 pub(super) use transition::{
-    apply_editor_mode, install_confirm_overlay, is_long_image, long_image_motion_tooltip,
-    request_enter_motion, request_leave_motion, show_motion_tool_page, MotionModeChrome,
+    apply_editor_mode, install_confirm_overlay, request_enter_motion, request_leave_motion,
+    show_motion_tool_page, MotionModeChrome,
 };
 pub(super) use watermark::build_motion_watermark_panel;
-pub(in crate::capture::editor::window) use widgets::{
-    angle_slider_row, perspective_slider_row, position_slider_row,
-};
+pub(in crate::capture::editor::window) use widgets::position_slider_row;
 pub(super) const MOTION_PAGE: &str = "motion";
 pub(super) const STATIC_PAGE: &str = "static";
-/// Inspector stack pages owned by the Motion tool notch, in notch order.
+/// Inspector stack pages owned by the Motion tool row, in tab order.
 pub(super) const TEXT_PAGE: &str = "motion-text";
 pub(super) const APPEARANCE_PAGE: &str = "motion-appearance";
 pub(super) const WATERMARK_PAGE: &str = "motion-watermark";
@@ -48,21 +49,29 @@ pub(super) const WATERMARK_PAGE: &str = "motion-watermark";
 #[cfg(test)]
 mod tests {
     #[test]
-    fn text_panel_orders_content_placement_typography_and_animation() {
+    fn text_panel_shows_content_and_position_only() {
         let build = include_str!("motion_mode/build.rs");
         let content = build
             .find("text_editor_box.append(&text_content_section)")
             .unwrap();
-        let placement = build
-            .find("text_editor_box.append(&text_placement_section)")
+        let position = build
+            .find("text_editor_box.append(&text_position_section)")
             .unwrap();
-        let typography = build
-            .find("text_editor_box.append(&typography_section)")
-            .unwrap();
-        let animation = build
-            .find("text_editor_box.append(&text_animation_section)")
-            .unwrap();
-        assert!(content < placement && placement < typography && typography < animation);
+        assert!(content < position, "Position sits below the content");
+        assert!(
+            build.contains("text_position_section.append(&text_alignment_row)")
+                && build.contains("text_position_section.append(&text_width_row)")
+                && build.contains("TextPositionAnchor::Left | TextPositionAnchor::Right"),
+            "the wired alignment and width controls live in Position; side \
+             anchors show the direction row, top/bottom only alignment"
+        );
+        assert!(
+            !build.contains("text_editor_box.append(&typography_section)")
+                && !build.contains("text_editor_box.append(&text_animation_section)")
+                && !build.contains("motion_settings_section(\"Placement\")"),
+            "Typography, Animation and Placement stay out of the text panel \
+             until their icon controls land; their controls stay built"
+        );
     }
 
     #[test]
@@ -72,39 +81,19 @@ mod tests {
         let controls = include_str!("motion_mode/controls/text.rs");
         assert!(build.contains("text_scope_box.append(&text_scope_label)"));
         assert!(build.contains("text_scope_box.append(&text_scope_row)"));
-        assert!(build.contains("text_scope_box.set_visible(false)"));
-        assert!(build.contains("text_transition_slider.widget().set_visible(false)"));
-        assert!(sync
-            .contains("let is_typewriter = segment.animation == MotionTextAnimation::Typewriter"));
-        assert!(sync.contains("text_scope_box.set_visible(is_typewriter)"));
-        assert!(sync.contains("text_typewriter_box.set_visible(is_typewriter)"));
-        let timing = sync
-            .split("text_transition_slider.widget().set_visible(matches!(")
-            .nth(1)
-            .unwrap();
-        let timing = timing.split("));").next().unwrap();
-        for animation in [
-            "Fade",
-            "SlideFromLeft",
-            "SlideFromRight",
-            "SlideTop",
-            "SlideBottom",
-        ] {
-            assert!(timing.contains(&format!("MotionTextAnimation::{animation}")));
-        }
-        assert!(!timing.contains("MotionTextAnimation::None"));
-        assert!(!timing.contains("MotionTextAnimation::Typewriter"));
+        assert!(build.contains("text_typewriter_box.set_visible(false)"));
+        assert!(sync.contains("let effect = segment.phase_effect(text_phase.get())"));
+        assert!(sync.contains("text_scope_box.set_visible(animated)"));
+        assert!(sync.contains("text_typewriter_box.set_visible(false)"));
+        assert!(sync.contains("text_transition_slider.widget().set_visible(animated)"));
+        assert!(sync.contains("let duration = segment.phase_duration(phase)"));
+        assert!(sync.contains("text_transition_slider.set_value(duration * 1000.0)"));
         let animation_change = controls.split("for (animation, button)").nth(1).unwrap();
-        let animation_change = animation_change
-            .split("for (scope, button)")
-            .next()
-            .unwrap();
-        assert!(
-            animation_change.find("redraw();").unwrap()
-                < animation_change
-                    .find("request_text_transition_preview(start,")
-                    .unwrap()
-        );
+        assert!(animation_change.contains("1 => line.format.emphasis_animation = animation"));
+        assert!(animation_change.contains("2 => line.format.exit_animation = animation"));
+        assert!(animation_change.contains("_ => line.animation = animation"));
+        let edit = controls.split("let edit_phase").nth(1).unwrap();
+        assert!(edit.find("redraw();").unwrap() < edit.find("request(from, duration);").unwrap());
     }
 
     use super::*;
@@ -159,28 +148,40 @@ mod tests {
         );
     }
 
-    /// Cancel sits alone on the left of the confirm dialog and the primary
-    /// Continue stays at the far right, instead of the two buttons huddling
-    /// together on the right.
+    /// The confirm dialog pairs its actions in one row with no spacer: both
+    /// buttons expand to the same width, Cancel as the filled secondary and
+    /// Continue as the orange primary. The copy above them is centred, and the
+    /// secondary line wraps at a readable measure.
     #[test]
-    fn motion_confirm_buttons_keep_cancel_on_the_left() {
-        let transition = include_str!("motion_mode/transition.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
+    fn motion_confirm_dialog_centres_its_copy_and_pairs_equal_width_actions() {
+        let transition = include_str!("motion_mode/transition.rs");
+        assert!(
+            transition.contains("Image::from_icon_name(\"dialog-warning-symbolic\")")
+                && transition.contains("Image::from_icon_name(\"user-trash-symbolic\")")
+                && transition.contains("icon.set_pixel_size(32)")
+        );
+        assert!(
+            transition.contains("title_label.set_xalign(0.5)")
+                && transition.contains("title_label.set_justify(Justification::Center)")
+                && transition.contains("body_label.set_xalign(0.5)")
+                && transition.contains("body_label.set_justify(Justification::Center)")
+                && transition.contains("body_label.set_max_width_chars(36)")
+                && transition.contains("skip.set_halign(Align::Center)")
+        );
         assert!(
             transition.contains("buttons.set_halign(Align::Fill)")
-                && transition.contains("buttons_spacer.set_hexpand(true)")
+                && transition.contains("cancel.set_hexpand(true)")
+                && transition.contains("cont.set_hexpand(true)")
                 && transition.contains("buttons.append(&cancel)")
-                && transition.contains("buttons.append(&buttons_spacer)")
-                && transition.contains("buttons.append(&cont)"),
-            "Cancel should sit on the left with Continue at the far right"
+                && transition.contains("buttons.append(&cont)")
+                && !transition.contains("buttons_spacer"),
+            "Cancel and Continue should fill one row as equal-width buttons"
         );
     }
 
     #[test]
     fn default_duration_matches_still_length() {
-        assert!((MotionState::default().duration - 6.0).abs() < f64::EPSILON);
+        assert!((MotionState::default().duration - 10.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -344,19 +345,12 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        let background = source
-            .find("root.append(&background_section)")
-            .expect("Background section append");
-        let transform = source
-            .find("\"Transform\",\n            &static_transform,")
-            .expect("static transform section append");
-        let shadow = source.find("let shadow_section").expect("Shadow section");
+        assert!(!source.contains("static_transform"));
         assert!(
-            source.contains("build_appearance_panel(window, session, preview, on_interact, None)")
-                && source.contains("Some(static_transform)")
-                && background < transform
-                && transform < shadow,
-            "only the static Appearance builder should attach the transform extension",
+            source.contains("build_appearance_panel(window, session, preview, on_interact, false)")
+        );
+        assert!(
+            source.contains("build_appearance_panel(window, session, preview, on_interact, true)")
         );
     }
 
@@ -373,7 +367,7 @@ mod tests {
         assert!(
             source.contains("recording-editor-bg-custom-row")
                 && source.contains("recording-editor-bg-custom-edit")
-                && source.contains("build_custom_fill_popover(")
+                && source.contains("build_custom_fill_popover_with_eyedropper(")
                 && source.contains("&custom_edit,")
                 && source.contains("FillOps {"),
             "Custom must be a summary row whose Edit pill opens the shared color/gradient popover",
@@ -431,24 +425,25 @@ mod tests {
         );
     }
 
-    /// Text placement is a 2D pad, not two percentage sliders: the pad is the
-    /// control the preview drag and the timeline selection both drive.
+    /// Text placement keeps its 2D pad wiring (preview drag and timeline
+    /// selection both drive it) but the pad is no longer shown in the panel:
+    /// the Placement section returns with icon position controls later.
     #[test]
-    fn text_placement_is_a_pad_rather_than_x_y_sliders() {
+    fn text_placement_controls_stay_built_but_out_of_the_panel() {
         let build = include_str!("motion_mode/build.rs");
         let controls = include_str!("motion_mode/controls/text.rs");
         let sync = include_str!("motion_mode/controls/sync.rs");
 
         assert!(
             build.contains("let text_pos_pad = MotionTextPad::new()")
-                && build.contains("text_placement_section.append(&text_pos_pad.widget())")
+                && !build.contains("text_placement_section")
                 && build.contains("motion_text_pos_readout")
                 && controls.contains("text_pos_pad.connect_value_changed")
                 && controls.contains("text_pos_pad.set_text_pos(pos_x, pos_y)")
                 && sync.contains("text_pos_pad.set_text_pos(segment.pos_x, segment.pos_y)")
                 && !build.contains("span_slider_row(\n        &t(\"X\")")
                 && !sync.contains("text_pos_x_slider"),
-            "Text placement should be one 2D pad with a readout, not X/Y sliders"
+            "Text placement wiring stays built, but no Placement section is shown"
         );
     }
 
@@ -463,7 +458,7 @@ mod tests {
         let transition = include_str!("motion_mode/transition.rs");
 
         assert!(
-            inspectors.contains("let text_tab_btn = notch_btn(\"Text\",")
+            inspectors.contains("let text_tab_btn = motion_nav_button(MotionNavIcon::Text, \"Text\", \"Text\")")
                 && inspectors.contains("motion_tabs.append(&text_tab_btn);")
                 && inspectors.contains("Some(\"motion-text\")")
                 && host.contains("(text_tab_btn.clone(), \"motion-text\")")
@@ -471,15 +466,63 @@ mod tests {
                 && transition.contains("TEXT_PAGE")
                 && transition
                     .contains("pub(in crate::capture::editor::window) fn show_motion_tool_page"),
-            "Text should be a notch page like Motion/Appearance/Watermark, not a Move sub-section"
+            "Text should be a Motion tool page like Motion/Appearance/Watermark, not a Move sub-section"
         );
         // Reached the same way every other Motion tool is, so the highlighted
-        // notch and the visible panel cannot drift apart.
+        // tab and the visible panel cannot drift apart.
         assert!(
             host.contains("motion_mode::show_motion_tool_page(&chrome, page);")
                 || host.contains("show_motion_tool_page"),
-            "notch clicks should route through the shared page/active-state helper"
+            "navigation clicks should route through the shared page/active-state helper"
         );
+    }
+
+    /// The Motion tools live in the inspector column as a fixed row under the
+    /// Static tabs, above the scrolling page, each with a short caption. It
+    /// used to float over the preview, away from the controls it opened.
+    #[test]
+    fn motion_navigation_is_a_fixed_row_above_the_inspector_scroll() {
+        let inspectors = include_str!("inspectors/mod.rs");
+        let transition = include_str!("motion_mode/transition.rs");
+        let host = include_str!("motion_host.rs");
+
+        let tabs_at = inspectors
+            .find("inspector.append(&inspector_tabs);")
+            .expect("Static tabs are appended to the inspector");
+        let motion_at = inspectors
+            .find("inspector.append(&motion_tabs);")
+            .expect("Motion tabs are appended to the inspector");
+        let scroll_at = inspectors
+            .find("inspector.append(&scroll);")
+            .expect("the inspector body scrolls");
+        assert!(
+            tabs_at < motion_at && motion_at < scroll_at,
+            "Motion tabs belong between the Static tabs and the scrolling page"
+        );
+        for caption in ["\"Motion\"", "\"Text\"", "\"Canvas\"", "\"Logo\""] {
+            assert!(
+                inspectors.contains(caption),
+                "the Motion row labels {caption} on its items"
+            );
+        }
+        assert!(
+            inspectors.contains("motion_tabs.set_homogeneous(true)"),
+            "the four items share the 210px content width evenly"
+        );
+        assert!(
+            hosts_no_preview_overlay(host),
+            "the Motion tabs are not drawn over the preview any more"
+        );
+        assert!(
+            transition.contains("chrome.motion_tabs.set_visible(motion)")
+                && transition.contains("chrome.inspector_tabs.set_visible(false)")
+                && !transition.contains("chrome.inspector_tabs.set_visible(!motion)"),
+            "Only the Motion tab row toggles; Static must not reveal an empty row"
+        );
+    }
+
+    fn hosts_no_preview_overlay(host: &str) -> bool {
+        !host.contains("motion_tabs_revealer") && !host.contains(".preview_shell")
     }
 
     /// A text clip is its own tool page's content: selecting one reveals Text,
@@ -491,8 +534,8 @@ mod tests {
         assert!(
             sync.contains("last_had_text.replace(has_text)")
                 && sync.contains("show_motion_tool_page(&chrome, super::super::TEXT_PAGE)")
-                && sync.contains("text_empty_box.set_visible(!has_text)")
-                && sync.contains("text_editor_box.set_visible(has_text)"),
+                && sync.contains("text_empty_box.set_visible(!has_any_text)")
+                && sync.contains("text_editor_box.set_visible(has_any_text)"),
             "a text selection should reveal the Text page on the transition only, and the page \
              should show an empty state instead of hiding"
         );
@@ -508,6 +551,75 @@ mod tests {
             sync.contains("last_had_clip.replace(has_clip)")
                 && sync.contains("show_motion_tool_page(&chrome, super::super::MOTION_PAGE)"),
             "a motion selection should reveal the Motion page on the transition only"
+        );
+    }
+
+    #[test]
+    fn motion_pages_share_the_static_sidebar_width() {
+        use gtk4::prelude::*;
+        // Measure on the GTK thread and assert on the test thread, so a
+        // mismatch reports the widths and the widest rows in the test output.
+        let Some(report) = crate::test_support::with_gtk(|| {
+            crate::capture::editor::ui_support::install_editor_css();
+            crate::recording::editor::ui_support::install_recording_editor_css();
+            let app = crate::test_support::test_app();
+            let window = gtk4::ApplicationWindow::builder().application(&app).build();
+            let host = super::super::motion_host::MotionHost::new(&window, true, false, 0.0);
+            fn walk(widget: &gtk4::Widget, depth: usize, out: &mut Vec<(i32, String)>) {
+                // Popovers realize popups; measuring them outside a native
+                // surface crashes, and they never count toward panel width.
+                if widget.type_().name() == "GtkPopover" {
+                    return;
+                }
+                widget.set_visible(true);
+                let (minimum, _, _, _) = widget.measure(gtk4::Orientation::Horizontal, -1);
+                let label_text = widget
+                    .clone()
+                    .downcast::<gtk4::Label>()
+                    .map(|label| label.text().to_string())
+                    .unwrap_or_default();
+                out.push((
+                    minimum,
+                    format!(
+                        "{}{} [{}] {}",
+                        " ".repeat(depth),
+                        widget.type_().name(),
+                        widget.css_classes().join(" "),
+                        label_text
+                    ),
+                ));
+                let mut child = widget.first_child();
+                while let Some(current) = child {
+                    walk(&current, depth + 1, out);
+                    child = current.next_sibling();
+                }
+            }
+            let panels = [
+                ("move", &host.parts.panels.inspector),
+                ("text", &host.parts.panels.text_inspector),
+                ("appearance", &host.parts.panels.appearance_inspector),
+                ("watermark", &host.parts.panels.watermark_inspector),
+            ];
+            let mut report = Vec::new();
+            for (name, panel) in panels {
+                let mut rows = Vec::new();
+                walk(panel.upcast_ref::<gtk4::Widget>(), 0, &mut rows);
+                let (minimum, natural, _, _) = panel.measure(gtk4::Orientation::Horizontal, -1);
+                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.truncate(12);
+                report.push((name, minimum, natural, rows));
+            }
+            report
+        }) else {
+            return;
+        };
+        let minimums: Vec<(&str, i32)> = report
+            .iter()
+            .map(|(name, minimum, _, _)| (*name, *minimum))
+            .collect();
+        assert!(
+            minimums.windows(2).all(|pair| pair[0].1 == pair[1].1),
+            "every Motion page must keep the sidebar at one width: {minimums:?}\n{report:#?}"
         );
     }
 }

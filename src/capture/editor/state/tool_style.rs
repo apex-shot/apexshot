@@ -182,12 +182,22 @@ impl EditorState {
         }
         // Live-update the selected marker so a size change is visible immediately.
         if let Some(index) = self.selected_action_index {
-            match self.actions.get_mut(index) {
+            match self.actions.get(index) {
                 Some(AnnotationAction::Number {
-                    size: action_size, ..
-                }) => {
-                    if *action_size != size {
-                        *action_size = size;
+                    position,
+                    size: current,
+                    ..
+                }) if *current != size => {
+                    let geometry = self.number_geometry(*position, size);
+                    if let AnnotationAction::Number {
+                        position,
+                        size: current,
+                        marker_scale,
+                        ..
+                    } = &mut self.actions[index]
+                    {
+                        (*position, *marker_scale) = geometry;
+                        *current = size;
                         changed = true;
                         action_changed = true;
                     }
@@ -308,7 +318,9 @@ impl EditorState {
     /// The selected highlighter stroke's own thickness, if one is selected.
     pub fn selected_highlighter_stroke_size(&self) -> Option<f64> {
         match self.selected_action()? {
-            AnnotationAction::Highlighter { stroke_size, .. } => Some(*stroke_size),
+            AnnotationAction::Highlighter { stroke_size, .. } => {
+                Some(*stroke_size / self.annotation_scale())
+            }
             _ => None,
         }
     }
@@ -316,7 +328,9 @@ impl EditorState {
     /// The selected pen stroke's own thickness, if one is selected.
     pub fn selected_pen_stroke_size(&self) -> Option<f64> {
         match self.selected_action()? {
-            AnnotationAction::Pen { stroke_size, .. } => Some(*stroke_size),
+            AnnotationAction::Pen { stroke_size, .. } => {
+                Some(*stroke_size / self.annotation_scale())
+            }
             _ => None,
         }
     }
@@ -373,7 +387,7 @@ impl EditorState {
     /// that clamps to `MAX_STROKE_SIZE`, while text-aware strokes store the
     /// detected text height verbatim (which can exceed the slider's ceiling).
     pub fn set_selected_highlighter_stroke_size(&mut self, size: f64) -> bool {
-        let size = super::super::color::highlighter_stroke_width(size);
+        let size = super::super::color::highlighter_stroke_width(size) * self.annotation_scale();
         let Some(index) = self.selected_action_index else {
             return false;
         };
@@ -425,7 +439,9 @@ impl EditorState {
             | AnnotationAction::Circle { stroke_size, .. }
             | AnnotationAction::Line { stroke_size, .. }
             | AnnotationAction::Arrow { stroke_size, .. }
-            | AnnotationAction::Box { stroke_size, .. } => Some(*stroke_size),
+            | AnnotationAction::Box { stroke_size, .. } => {
+                Some(*stroke_size / self.annotation_scale())
+            }
             AnnotationAction::Text { .. }
             | AnnotationAction::Number { .. }
             | AnnotationAction::Obfuscate { .. }
@@ -434,7 +450,7 @@ impl EditorState {
     }
 
     pub fn set_selected_action_stroke_size(&mut self, size: f64) -> bool {
-        let next = clamp_stroke_size(size);
+        let next = clamp_stroke_size(size) * self.annotation_scale();
         let Some(index) = self.selected_action_index else {
             return false;
         };

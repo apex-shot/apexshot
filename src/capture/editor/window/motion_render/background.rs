@@ -1,6 +1,33 @@
 const PREVIEW_BACKGROUND_BLUR_MAX_EDGE: f64 = 360.0;
 const EXPORT_BACKGROUND_BLUR_MAX_EDGE: f64 = 720.0;
 
+/// Long-edge cap for the gradient raster while a point-gradient stop is being
+/// dragged in the editor. A point gradient evaluates every stop at every
+/// pixel, so a full-size raster turns one drag frame into a multi-hundred
+/// millisecond paint.
+pub(in crate::capture::editor::window) const LIVE_GRADIENT_RASTER_MAX_EDGE: u32 = 160;
+
+/// Gradient raster size that keeps the fill's aspect and caps its long edge at
+/// `max_edge`. A raster already inside the cap is returned untouched, so a
+/// small canvas is never upscaled and then stretched back.
+pub(in crate::capture::editor::window) fn gradient_raster_size(
+    width: u32,
+    height: u32,
+    max_edge: u32,
+) -> (u32, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let long_edge = width.max(height);
+    if long_edge <= max_edge {
+        return (width, height);
+    }
+    let scale = f64::from(max_edge) / f64::from(long_edge);
+    (
+        ((f64::from(width) * scale).round() as u32).max(1),
+        ((f64::from(height) * scale).round() as u32).max(1),
+    )
+}
+
 fn paint_backdrop(
     context: &Context,
     width: i32,
@@ -10,12 +37,9 @@ fn paint_backdrop(
     checkerboard: bool,
     prefers_dark: bool,
     canvas: Option<(f64, f64)>,
+    density: f64,
 ) {
-    let appearance = &motion.appearance;
-    // The editor canvas keeps its checkerboard; a chosen fill paints inside a
-    // bounded scene panel so the fill reads as a layer with visible
-    // boundaries. Exports have no canvas: fills cover the full frame.
-    let scene = if checkerboard {
+    if checkerboard {
         crate::capture::editor::render::draw_canvas_checkerboard_background(
             context,
             width,
@@ -23,6 +47,60 @@ fn paint_backdrop(
             None,
             !prefers_dark,
         );
+    }
+    paint_scene_background(
+        context,
+        width,
+        height,
+        motion,
+        background_surface,
+        checkerboard,
+        canvas,
+        density,
+    );
+}
+
+// The interactive preview already has a full-size checkerboard beneath it.
+// Leave its margins transparent at every render density.
+pub(super) fn paint_scene_background(
+    context: &Context,
+    width: i32,
+    height: i32,
+    motion: &MotionState,
+    background_surface: Option<&ImageSurface>,
+    checkerboard: bool,
+    canvas: Option<(f64, f64)>,
+    density: f64,
+) {
+    paint_scene_background_with_gradient_drag(
+        context,
+        width,
+        height,
+        motion,
+        background_surface,
+        checkerboard,
+        canvas,
+        false,
+        density,
+    );
+}
+
+/// [`paint_scene_background`] with the live gradient-drag state the Motion
+/// preview tracks. Only a checkerboarded, actively dragged point gradient takes
+/// the reduced raster; everything else paints exactly as before.
+pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_drag(
+    context: &Context,
+    width: i32,
+    height: i32,
+    motion: &MotionState,
+    background_surface: Option<&ImageSurface>,
+    checkerboard: bool,
+    canvas: Option<(f64, f64)>,
+    gradient_drag_active: bool,
+    density: f64,
+) {
+    let appearance = &motion.appearance;
+    let scene = if checkerboard {
         let (canvas_w, canvas_h) = canvas.unwrap_or((f64::from(width), f64::from(height)));
         Some(motion_preview_scene_rect(
             f64::from(width),
@@ -33,6 +111,30 @@ fn paint_backdrop(
     } else {
         None
     };
+    // The scene is rendered into a supersampled buffer when the still is
+    // paused, then scaled down by the draw context. Raster details have to
+    // grow with that density or the corners and outline would shrink.
+    let radius = PREVIEW_CANVAS_RADIUS * density;
+    if let Some((x, y, w, h)) = scene {
+        let _ = context.save();
+        rounded_rectangle(context, x, y, w, h, radius);
+        context.clip();
+        // Keep the existing checks visible; a slight lift marks the output frame.
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.025);
+        context.paint().ok();
+        context.restore().ok();
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.20);
+        context.set_line_width(density);
+        rounded_rectangle(
+            context,
+            x + 0.5 * density,
+            y + 0.5 * density,
+            w - density,
+            h - density,
+            radius,
+        );
+        context.stroke().ok();
+    }
     // The preview shows the plain checkerboard until a fill is chosen;
     // the black scene for an unset fill only applies to exports.
     if checkerboard
@@ -45,7 +147,7 @@ fn paint_backdrop(
     }
     let _ = context.save();
     if let Some((x, y, scene_w, scene_h)) = scene {
-        context.rectangle(x, y, scene_w, scene_h);
+        rounded_rectangle(context, x, y, scene_w, scene_h, radius);
         context.clip();
     }
     match appearance.background_fill_type {
@@ -67,18 +169,35 @@ fn paint_backdrop(
             // could not honor the stop positions, kind, angle, or reversal this
             // spec carries. The raster is built once per draw, which is fine
             // because the editor caches the whole backdrop layer.
-            let bitmap = render_gradient(
-                &appearance.gradient,
-                w.ceil().max(1.0) as u32,
-                h.ceil().max(1.0) as u32,
-            );
+            let reduced = checkerboard
+                && gradient_drag_active
+                && appearance.gradient.kind
+                    == crate::recording::editor::model::GradientKind::Points;
+            let scene_w = w.ceil().max(1.0) as u32;
+            let scene_h = h.ceil().max(1.0) as u32;
+            let (raster_w, raster_h) = if reduced {
+                gradient_raster_size(scene_w, scene_h, LIVE_GRADIENT_RASTER_MAX_EDGE)
+            } else {
+                (scene_w, scene_h)
+            };
+            let bitmap = render_gradient(&appearance.gradient, raster_w, raster_h);
             let surface =
                 crate::recording::editor::window::custom_wallpaper_popover::bitmap_to_surface(
                     &bitmap,
                 );
             let _ = context.save();
             context.translate(x, y);
+            if reduced {
+                context.scale(
+                    f64::from(scene_w) / f64::from(raster_w),
+                    f64::from(scene_h) / f64::from(raster_h),
+                );
+            }
             context.set_source_surface(&surface, 0.0, 0.0).ok();
+            if reduced {
+                context.source().set_filter(gtk4::cairo::Filter::Bilinear);
+                context.source().set_extend(gtk4::cairo::Extend::Pad);
+            }
             context.paint().ok();
             let _ = context.restore();
         }
@@ -278,4 +397,37 @@ fn paint_cover_fit(
     context.source().set_filter(filter);
     context.paint().ok();
     context.restore().ok();
+}
+
+#[cfg(test)]
+mod gradient_raster_size_tests {
+    use super::{gradient_raster_size, LIVE_GRADIENT_RASTER_MAX_EDGE};
+
+    #[test]
+    fn caps_the_long_edge_of_a_wide_raster() {
+        assert_eq!(
+            gradient_raster_size(1920, 1080, LIVE_GRADIENT_RASTER_MAX_EDGE),
+            (160, 90)
+        );
+    }
+
+    #[test]
+    fn caps_the_long_edge_of_a_tall_raster() {
+        assert_eq!(
+            gradient_raster_size(1080, 1920, LIVE_GRADIENT_RASTER_MAX_EDGE),
+            (90, 160)
+        );
+    }
+
+    #[test]
+    fn leaves_a_raster_inside_the_cap_alone() {
+        assert_eq!(
+            gradient_raster_size(120, 80, LIVE_GRADIENT_RASTER_MAX_EDGE),
+            (120, 80)
+        );
+        assert_eq!(
+            gradient_raster_size(160, 160, LIVE_GRADIENT_RASTER_MAX_EDGE),
+            (160, 160)
+        );
+    }
 }

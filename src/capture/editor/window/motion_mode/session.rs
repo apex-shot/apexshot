@@ -111,6 +111,8 @@ pub(in crate::capture::editor::window) struct PreviewResult {
 pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) snapshot: Option<RgbaImage>,
     pub(in crate::capture::editor::window) card: Option<gtk4::cairo::ImageSurface>,
+    pub(in crate::capture::editor::window) card_revision: u64,
+    pub(in crate::capture::editor::window) background_revision: u64,
     /// Downscaled card texture built once per snapshot for the live preview.
     /// Scrubbing samples the card on every pointer event; sampling the
     /// full-resolution still dominated scrub frame time. Export keeps `card`.
@@ -128,6 +130,10 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) background_surface_is_preview: bool,
     pub(in crate::capture::editor::window) watermark_surface: Option<gtk4::cairo::ImageSurface>,
     pub(in crate::capture::editor::window) backdrop_cache: Option<MotionBackdropCache>,
+    /// Live fill drag in the Custom popover's gradient editor. Transient: the
+    /// model only changes when the drag ends, so the previews stand down until
+    /// then and no history entry is made.
+    pub(in crate::capture::editor::window) gradient_drag_active: bool,
     pub(in crate::capture::editor::window) motion: MotionState,
     /// Motion states as they were before each edit; the top is the state to
     /// restore on the next Undo.
@@ -150,10 +156,11 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     /// Which track row the pointer is over, so an empty row can show its add
     /// affordance. UI-only.
     pub(in crate::capture::editor::window) hover_track: Option<MotionHoverTrack>,
-    /// Which clip lane the compact timeline draws at full height, and how far
-    /// each lane is through its open/rest ease. UI-only.
-    pub(in crate::capture::editor::window) lanes:
-        crate::capture::editor::window::motion_timeline::MotionLanes,
+    /// Device-pixel density the preview composes at: the widget's scale factor
+    /// for a paused still, 1 while playing. Raster preview details (the scene
+    /// radius and its outline) scale with it so the corners look identical at
+    /// any density.
+    pub(in crate::capture::editor::window) preview_density: f64,
     /// Content generation: bumped on every model mutation a playhead move
     /// alone would not reveal, so a cached preview frame cannot go stale.
     pub(in crate::capture::editor::window) preview_content_gen: u64,
@@ -174,6 +181,8 @@ impl MotionRuntime {
         Self {
             snapshot: None,
             card: None,
+            card_revision: 0,
+            background_revision: 0,
             card_preview: None,
             card_scale: 1.0,
             background_surface: None,
@@ -181,6 +190,7 @@ impl MotionRuntime {
             background_surface_is_preview: false,
             watermark_surface: None,
             backdrop_cache: None,
+            gradient_drag_active: false,
             motion: MotionState::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -193,7 +203,7 @@ impl MotionRuntime {
             source_selected: false,
             hover_time: None,
             hover_track: None,
-            lanes: Default::default(),
+            preview_density: 1.0,
             preview_content_gen: 0,
             preview_frame: None,
             preview_busy: false,
@@ -201,6 +211,21 @@ impl MotionRuntime {
             preview_tx: None,
             preview_rx: None,
         }
+    }
+
+    /// Record the density the preview widget draws at. A change invalidates
+    /// both cached surfaces: the backdrop carries the scene radius and its
+    /// outline, and a frame composed at the old density would keep the old
+    /// corner treatment after a paused still becomes playback or vice versa.
+    pub(in crate::capture::editor::window) fn set_preview_density(&mut self, density: f64) {
+        let density = density.max(1.0);
+        if self.preview_density == density {
+            return;
+        }
+        self.preview_density = density;
+        self.preview_content_gen = self.preview_content_gen.wrapping_add(1);
+        self.backdrop_cache = None;
+        self.preview_frame = None;
     }
 
     /// Record the current state before a (possibly continuous) edit. A burst
@@ -267,6 +292,9 @@ impl MotionRuntime {
         surface: Option<gtk4::cairo::ImageSurface>,
         is_preview: bool,
     ) {
+        // Retire any queued composite of the thumbnail or previous selection.
+        self.preview_content_gen = self.preview_content_gen.wrapping_add(1);
+        self.background_revision = self.background_revision.wrapping_add(1);
         self.background_surface = surface;
         self.background_surface_path = path;
         self.background_surface_is_preview = is_preview;
@@ -475,6 +503,9 @@ pub(in crate::capture::editor::window) struct MotionSession {
     /// Told which cards a look changed. Shared by every clone of the session,
     /// the same way the runtime is, so the chip's copies reach the one panel.
     look_panels: Rc<RefCell<Option<LookPanelListener>>>,
+    /// The frame picker handed over by the rebuilt Appearance panel, shown
+    /// in the frame button's popover.
+    frame_picker: Rc<RefCell<Option<gtk4::Box>>>,
 }
 
 impl MotionSession {
@@ -497,6 +528,7 @@ impl MotionSession {
             source_state: Rc::new(RefCell::new(None)),
             prefers_dark,
             look_panels: Rc::new(RefCell::new(None)),
+            frame_picker: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -517,6 +549,14 @@ impl MotionSession {
         }
     }
 
+    pub(in crate::capture::editor::window) fn frame_picker(&self) -> Option<gtk4::Box> {
+        self.frame_picker.borrow().clone()
+    }
+
+    pub(in crate::capture::editor::window) fn set_frame_picker(&self, picker: gtk4::Box) {
+        *self.frame_picker.borrow_mut() = Some(picker);
+    }
+
     pub(in crate::capture::editor::window) fn source_snapshot(
         &self,
     ) -> Option<impl FnOnce() -> EditorState + Send + 'static> {
@@ -528,10 +568,6 @@ impl MotionSession {
 
     pub(in crate::capture::editor::window) fn has_segments(&self) -> bool {
         self.runtime.borrow().motion.has_segments()
-    }
-
-    pub(in crate::capture::editor::window) fn duration(&self) -> f64 {
-        self.runtime.borrow().motion.duration
     }
 
     pub(in crate::capture::editor::window) fn capture_snapshot(&self, state: &EditorState) {
@@ -594,42 +630,54 @@ impl MotionSession {
     pub(in crate::capture::editor::window) fn export_mp4(
         &self,
         destination: &std::path::Path,
-    ) -> impl std::future::Future<Output = Result<PathBuf, String>> + 'static {
-        let runtime = self.runtime.borrow();
-        let source = self.source_snapshot();
-        let motion = runtime.motion.clone();
-        let prefers_dark = self.prefers_dark;
+        mode: crate::capture::editor::upscale::SourceUpscale,
+    ) -> impl std::future::Future<Output = Result<(PathBuf, Option<u32>), String>> + 'static {
+        let render = self.mp4_renderer(mode);
         let destination = destination.to_path_buf();
         let worker = gtk4::gio::spawn_blocking(move || {
-            let capabilities = crate::studio_entitlement::capabilities_for_motion_export();
-            crate::studio_entitlement::ensure_export_allowed(capabilities)
-                .map_err(|error| error.to_string())?;
-            // Captured before rendering: only a finished MP4 consumes one.
-            let trial_access = crate::studio_entitlement::studio_access(capabilities);
-            let source = source.ok_or_else(|| "Motion has no still to export".to_string())?;
-            let mode = motion.appearance.source_upscale;
-            let mut state = source();
-            state.source_upscale = mode;
-            let card = state
-                .to_motion_export_card()
-                .map_err(|error| error.to_string())?;
-            let result = super::super::motion_render::export_motion_card_mp4(
-                &card,
-                f64::from(mode.factor()),
-                &motion,
-                prefers_dark,
-                &destination,
+            let trial_access = crate::studio_entitlement::studio_access(
+                crate::studio_entitlement::capabilities_for_motion_export(),
             );
-            if result.is_ok() {
-                // The finished MP4 is this export's one trial output.
-                crate::studio_entitlement::finish_trial_export(trial_access);
-            }
-            result
+            render(&destination).map(|path| {
+                let remaining = crate::studio_entitlement::finish_trial_export(trial_access);
+                (path, remaining)
+            })
         });
         async move {
             worker
                 .await
                 .map_err(|_| crate::i18n::t("ApexShot lost contact with the export worker."))?
+        }
+    }
+
+    /// Freeze the timeline on GTK, then render off-thread. The caller counts
+    /// the output only after the local save or remote upload succeeds.
+    pub(in crate::capture::editor::window) fn mp4_renderer(
+        &self,
+        mode: crate::capture::editor::upscale::SourceUpscale,
+    ) -> impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static {
+        let runtime = self.runtime.borrow();
+        let source = self.source_snapshot();
+        let mut motion = runtime.motion.clone();
+        motion.appearance.source_upscale = mode;
+        let prefers_dark = self.prefers_dark;
+        move |destination: &std::path::Path| {
+            let capabilities = crate::studio_entitlement::capabilities_for_motion_export();
+            crate::studio_entitlement::ensure_export_allowed(capabilities)
+                .map_err(|error| error.to_string())?;
+            let source = source.ok_or_else(|| "Motion has no still to export".to_string())?;
+            let mut state = source();
+            state.source_upscale = mode;
+            let card = state
+                .to_motion_export_card()
+                .map_err(|error| error.to_string())?;
+            super::super::motion_render::export_motion_card_mp4(
+                &card,
+                f64::from(mode.factor()),
+                &motion,
+                prefers_dark,
+                destination,
+            )
         }
     }
 
@@ -667,6 +715,7 @@ impl MotionSession {
 
 fn refresh_motion_card_snapshot(runtime: &mut MotionRuntime, state: &EditorState) {
     let snapshot = state.to_motion_card_image().ok();
+    runtime.card_revision = runtime.card_revision.wrapping_add(1);
     runtime.card = snapshot.as_ref().and_then(rgba_image_to_surface);
     runtime.card_preview = None;
     runtime.card_scale = 1.0;
@@ -701,6 +750,10 @@ fn rebase_motion_coordinates(
             text.pos_x = map_source_x(text.pos_x, crop, old_width, false).clamp(0.05, 0.95);
             text.pos_y = map_source_y(text.pos_y, crop, old_height, false).clamp(0.05, 0.95);
         }
+    }
+    // Canvas marks stay fixed when the source image is cropped.
+    if motion.watermark.canvas {
+        return;
     }
     motion.watermark.position.0 =
         map_source_x(motion.watermark.position.0, crop, old_width, false).clamp(0.0, 1.0);
@@ -806,6 +859,9 @@ fn rebase_motion_history_geometry(motion: &mut MotionState, change: &MotionCropH
         }
     }
 
+    if motion.watermark.canvas {
+        return;
+    }
     if same_coordinate(motion.watermark.position.0, source.watermark.position.0) {
         motion.watermark.position.0 = target.watermark.position.0;
     } else {
@@ -960,6 +1016,8 @@ mod crop_tests {
             start,
             end,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: x,
             zoom_anchor_y: y,
@@ -1006,6 +1064,8 @@ mod crop_tests {
             start: 0.0,
             end: 1.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose: None,
+            exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: 0.5,
             zoom_anchor_y: 0.5,
@@ -1414,6 +1474,7 @@ mod tests {
             source_state: Rc::new(RefCell::new(None)),
             prefers_dark: true,
             look_panels: Rc::new(RefCell::new(None)),
+            frame_picker: Rc::new(RefCell::new(None)),
         };
         session.clear_snapshot();
         assert!(session.runtime.borrow().pending_auto_preview.is_none());

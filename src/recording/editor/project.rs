@@ -376,6 +376,13 @@ pub struct GradientStopFile {
     /// alpha and must stay fully opaque.
     #[serde(default = "opaque_alpha")]
     pub a: u8,
+    /// A points gradient's point height; absent for the other kinds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub y: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 fn opaque_alpha() -> u8 {
@@ -391,6 +398,7 @@ pub enum GradientKindFile {
     Radial,
     Angular,
     Diamond,
+    Points,
 }
 
 impl From<GradientKind> for GradientKindFile {
@@ -400,6 +408,7 @@ impl From<GradientKind> for GradientKindFile {
             GradientKind::Radial => Self::Radial,
             GradientKind::Angular => Self::Angular,
             GradientKind::Diamond => Self::Diamond,
+            GradientKind::Points => Self::Points,
         }
     }
 }
@@ -411,6 +420,7 @@ impl From<GradientKindFile> for GradientKind {
             GradientKindFile::Radial => Self::Radial,
             GradientKindFile::Angular => Self::Angular,
             GradientKindFile::Diamond => Self::Diamond,
+            GradientKindFile::Points => Self::Points,
         }
     }
 }
@@ -718,6 +728,7 @@ fn background_to_file(bg: &VideoBackground) -> BackgroundFile {
                         g: stop.g,
                         b: stop.b,
                         a: stop.a,
+                        y: stop.y,
                     })
                     .collect(),
                 angle_degrees: gradient.angle_degrees,
@@ -763,7 +774,10 @@ pub(crate) fn background_from_file(bg: BackgroundFile) -> VideoBackground {
                 kind: kind.into(),
                 stops: stops
                     .iter()
-                    .map(|stop| GradientStop::rgba(stop.position, stop.r, stop.g, stop.b, stop.a))
+                    .map(|stop| GradientStop {
+                        y: stop.y,
+                        ..GradientStop::rgba(stop.position, stop.r, stop.g, stop.b, stop.a)
+                    })
                     .collect(),
                 angle_degrees,
                 reversed,

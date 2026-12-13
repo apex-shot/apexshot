@@ -36,6 +36,9 @@ impl GradientBitmap {
 pub fn render_gradient(gradient: &VideoGradient, width: u32, height: u32) -> GradientBitmap {
     let width = width.max(1);
     let height = height.max(1);
+    if gradient.kind == GradientKind::Points {
+        return render_points(&gradient.normalized().stops, width, height);
+    }
     let stops = gradient.draw_stops();
     let ((x0, y0), (x1, y1)) = gradient.endpoints(width as f64, height as f64);
     let (dx, dy) = (x1 - x0, y1 - y0);
@@ -76,6 +79,7 @@ pub fn render_gradient(gradient: &VideoGradient, width: u32, height: u32) -> Gra
                     let dy = (py - cy).abs() / cy.max(f64::EPSILON);
                     dx.max(dy).clamp(0.0, 1.0)
                 }
+                GradientKind::Points => unreachable!("points gradients render above"),
             };
             let (r, g, b) = sample_stops(&stops, t);
             let index = ((y * width + x) * 3) as usize;
@@ -90,6 +94,57 @@ pub fn render_gradient(gradient: &VideoGradient, width: u32, height: u32) -> Gra
         pixels,
     }
 }
+
+/// A points gradient: every pixel is a weighted blend of the points'
+/// colours, each weighted by inverse distance so a colour holds near its point
+/// and melts smoothly into its neighbours. Distances are measured against the
+/// box's diagonal, so the look is the same at any size or aspect.
+fn render_points(points: &[GradientStop], width: u32, height: u32) -> GradientBitmap {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let diagonal_sq = (w * w + h * h).max(f64::EPSILON);
+    let colors: Vec<(f64, f64, f64)> = points
+        .iter()
+        .map(|point| {
+            let (r, g, b) = over_black(point);
+            (f64::from(r), f64::from(g), f64::from(b))
+        })
+        .collect();
+    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 3];
+    for y in 0..height {
+        let py = f64::from(y) + 0.5;
+        for x in 0..width {
+            let px = f64::from(x) + 0.5;
+            let (mut total, mut r, mut g, mut b) = (0.0, 0.0, 0.0, 0.0);
+            for (point, color) in points.iter().zip(&colors) {
+                let dx = px - point.position * w;
+                let dy = py - point.y * h;
+                let distance_sq = (dx * dx + dy * dy) / diagonal_sq;
+                let weight = 1.0 / (distance_sq + POINT_SOFTNESS).powf(POINT_FALLOFF);
+                total += weight;
+                r += color.0 * weight;
+                g += color.1 * weight;
+                b += color.2 * weight;
+            }
+            let index = ((y * width + x) * 3) as usize;
+            let total = total.max(f64::EPSILON);
+            pixels[index] = (r / total).round().clamp(0.0, 255.0) as u8;
+            pixels[index + 1] = (g / total).round().clamp(0.0, 255.0) as u8;
+            pixels[index + 2] = (b / total).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    GradientBitmap {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// How wide a point's own colour stays flat before it starts blending, as a
+/// squared fraction of the diagonal.
+const POINT_SOFTNESS: f64 = 0.004;
+/// How quickly a point's pull fades with distance; higher keeps each colour
+/// closer to its point.
+const POINT_FALLOFF: f64 = 1.3;
 
 /// The color the ramp shows at `t` (0 = first stop, 1 = last), without
 /// rasterizing. Callers seeding a stop with "the color already under it" use

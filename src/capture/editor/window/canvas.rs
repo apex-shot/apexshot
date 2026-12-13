@@ -1,4 +1,4 @@
-use gtk4::cairo::Antialias;
+use gtk4::cairo::{Antialias, FontSlant, FontWeight};
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Orientation, Overlay, ScrolledWindow};
 use image::RgbaImage;
 use std::cell::{Cell, RefCell};
@@ -12,6 +12,54 @@ use super::super::{
 
 pub(super) const CANVAS_PADDING: i32 = 24;
 pub(super) const EYEDROPPER_LOUPE_SIZE: i32 = 132;
+
+/// Preview-only camera. The model and exports stay in image coordinates.
+/// Offsets are logical pixels from the centre of the fitted frame.
+#[derive(Clone, Default)]
+pub(super) struct PreviewPan {
+    offset: Rc<Cell<(f64, f64)>>,
+    frame: Rc<Cell<(f64, f64, f64, f64)>>,
+    limit: Rc<Cell<(f64, f64)>>,
+}
+
+impl PreviewPan {
+    pub(super) fn place(&self, frame: (f64, f64, f64, f64), zoom: f64) -> (f64, f64) {
+        self.frame.set(frame);
+        let excess = (zoom - 1.0).max(0.0) * 0.5;
+        self.limit.set((frame.2 * excess, frame.3 * excess));
+        self.set(self.offset.get());
+        let (dx, dy) = self.offset.get();
+        (
+            frame.0 - frame.2 * excess + dx,
+            frame.1 - frame.3 * excess + dy,
+        )
+    }
+
+    pub(super) fn contains(&self, p: Point) -> bool {
+        let (x, y, w, h) = self.frame.get();
+        p.x >= x && p.y >= y && p.x <= x + w && p.y <= y + h
+    }
+
+    pub(super) fn origin(&self) -> (f64, f64) {
+        self.offset.get()
+    }
+
+    pub(super) fn set(&self, (x, y): (f64, f64)) {
+        let (w, h) = self.limit.get();
+        self.offset.set((x.clamp(-w, w), y.clamp(-h, h)));
+    }
+
+    pub(super) fn zoom(&self, ratio: f64) {
+        let (x, y) = self.origin();
+        self.offset.set((x * ratio, y * ratio));
+    }
+
+    pub(super) fn centre_on(&self, x: f64, y: f64, zoom: f64) {
+        let (_, _, w, h) = self.frame.get();
+        self.offset
+            .set(((0.5 - x) * w * zoom, (0.5 - y) * h * zoom));
+    }
+}
 
 /// Horizontal origin that centres `content_w` inside `viewport_w`.
 ///
@@ -375,6 +423,62 @@ pub(super) fn draw_eyedropper_loupe(
     context.set_source_rgba(0.0, 0.0, 0.0, 0.74);
     context.set_line_width(1.2);
     let _ = context.stroke();
+
+    draw_eyedropper_loupe_readout(
+        context,
+        rendered,
+        center_x,
+        center_y,
+        radius,
+        center_px_x,
+        center_px_y,
+    );
+}
+
+/// The picked colour as hex, on a badge in the ring's lower interior: the
+/// loupe magnifies pixels but never says which colour a click would take.
+fn draw_eyedropper_loupe_readout(
+    context: &gtk4::cairo::Context,
+    rendered: &RgbaImage,
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    center_px_x: i32,
+    center_px_y: i32,
+) {
+    let rgba = rendered.get_pixel(center_px_x as u32, center_px_y as u32).0;
+    let hex = format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2]);
+
+    context.select_font_face("monospace", FontSlant::Normal, FontWeight::Bold);
+    context.set_font_size(12.0);
+    let Ok(extents) = context.text_extents(&hex) else {
+        return;
+    };
+
+    let pad_x = 6.0;
+    let pad_y = 3.0;
+    let width = extents.width() + pad_x * 2.0;
+    let height = extents.height() + pad_y * 2.0;
+    let badge_center_y = (center_y + radius * 0.55).min(center_y + radius - height / 2.0 - 3.0);
+    let left = center_x - width / 2.0;
+    let top = badge_center_y - height / 2.0;
+    if width > radius * 1.6 || height > radius {
+        return;
+    }
+
+    crate::capture::editor::render::rounded_rect_path(context, left, top, width, height, 6.0);
+    context.set_source_rgba(0.06, 0.07, 0.09, 0.92);
+    let _ = context.fill_preserve();
+    context.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+    context.set_line_width(1.0);
+    let _ = context.stroke();
+
+    context.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+    context.move_to(
+        left + pad_x - extents.x_bearing(),
+        top + pad_y - extents.y_bearing(),
+    );
+    let _ = context.show_text(&hex);
 }
 
 #[cfg(test)]
@@ -505,6 +609,24 @@ mod tests {
             top >= TOP_CLEARANCE && (PANE - 1400.0 - BOTTOM_PAD) < TOP_CLEARANCE,
             "clamped to the floor when the content overflows"
         );
+    }
+
+    #[test]
+    fn zoom_uses_the_fitted_frame_and_pan_reaches_all_four_corners() {
+        let pan = super::PreviewPan::default();
+        let frame = (80.0, 120.0, 800.0, 600.0);
+        assert_eq!(pan.place(frame, 2.0), (-320.0, -180.0));
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                pan.set((x * 5000.0, y * 5000.0));
+                let (left, top) = pan.place(frame, 2.0);
+                assert_eq!(left, if x > 0.0 { 80.0 } else { -720.0 });
+                assert_eq!(top, if y > 0.0 { 120.0 } else { -480.0 });
+                assert!(!pan.contains(super::Point { x: 79.0, y: 200.0 }));
+            }
+        }
+        assert_eq!(pan.place(frame, 1.0), (80.0, 120.0));
+        assert_eq!(pan.origin(), (0.0, 0.0));
     }
 
     #[test]

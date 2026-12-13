@@ -481,9 +481,16 @@ impl EditorState {
         )
     }
 
-    pub fn add_number_marker(&mut self, position: Point) {
-        let number = self.next_number;
-        let radius = self.number_size.radius();
+    pub fn annotation_scale(&self) -> f64 {
+        let (w, h) = self.base_image.dimensions();
+        (f64::from(w.max(h)) / 1024.0)
+            .min(f64::from(w.min(h)) / 256.0)
+            .max(1.0)
+    }
+
+    fn number_geometry(&self, position: Point, size: NumberSize) -> (Point, f64) {
+        let marker_scale = self.annotation_scale();
+        let radius = size.radius() * marker_scale;
         let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
         let span_x = max_x - min_x;
         let span_y = max_y - min_y;
@@ -499,15 +506,24 @@ impl EditorState {
             position.y.clamp(min_y + radius, max_y - radius)
         };
 
-        self.push_action(AnnotationAction::Number {
-            position: Point {
+        (
+            Point {
                 x: clamped_x,
                 y: clamped_y,
             },
-            number,
+            marker_scale,
+        )
+    }
+
+    pub fn add_number_marker(&mut self, position: Point) {
+        let (position, marker_scale) = self.number_geometry(position, self.number_size);
+        self.push_action(AnnotationAction::Number {
+            position,
+            number: self.next_number,
             color: self.selected_color,
             style: self.numbering_style,
             size: self.number_size,
+            marker_scale,
             shadow: self.draw_object_shadow,
         });
     }

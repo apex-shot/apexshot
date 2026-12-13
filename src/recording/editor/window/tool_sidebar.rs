@@ -1806,7 +1806,8 @@ mod tests {
             "the popover must be parented to the side panel"
         );
         assert!(
-            source.contains("edit.compute_bounds(&sidebar)"),
+            source.contains("anchor.as_ref().unwrap_or(edit.upcast_ref())")
+                && source.contains("anchor.compute_bounds(&sidebar)"),
             "the card must read the Edit row's bounds so it tracks the panel's scroll"
         );
         assert!(

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use super::super::composition::BackgroundComposition;
 use super::super::state::EditorState;
-use super::super::types::{frame_needs_canvas, BackgroundAlignment, BackgroundStyle};
+use super::super::types::{BackgroundAlignment, BackgroundStyle};
 use super::super::ui_support::{DockedBarInset, EDITOR_TOP_CHROME_HEIGHT};
 
 /// Rounded pixel inset the docked bars reserved, as the layout math wants integers.
@@ -49,7 +49,6 @@ pub(super) fn install_canvas_layout(
                 background_padding,
                 background_insert,
                 background_aspect_ratio,
-                has_background,
                 frame_style,
                 frame_border_thickness,
             ) = {
@@ -61,29 +60,26 @@ pub(super) fn install_canvas_layout(
                     st.background_padding,
                     st.background_insert,
                     st.background_aspect_ratio,
-                    st.background_style != BackgroundStyle::None,
                     st.frame_style,
                     st.border_thickness,
                 )
             };
 
-            let mut virtual_w = image_w as f64;
-            let mut virtual_h = image_h as f64;
-
-            if has_background || frame_needs_canvas(frame_style, frame_border_thickness) {
-                let layout = BackgroundComposition::new(virtual_w, virtual_h)
-                    .with_style(background_style)
-                    .with_padding(background_padding)
-                    .with_insert(background_insert)
-                    .with_alignment(BackgroundAlignment::Center)
-                    .with_corner_radius(18.0)
-                    .with_aspect_ratio(background_aspect_ratio)
-                    .with_frame_style(frame_style)
-                    .with_frame_border_thickness(frame_border_thickness)
-                    .compute();
-                virtual_w = layout.canvas_width;
-                virtual_h = layout.canvas_height;
-            }
+            // The composition owns the canvas size for every fill, including
+            // the transparent one: a None style still has a 4:3 (or chosen)
+            // canvas around the screenshot.
+            let layout = BackgroundComposition::new(image_w as f64, image_h as f64)
+                .with_style(background_style)
+                .with_padding(background_padding)
+                .with_insert(background_insert)
+                .with_alignment(BackgroundAlignment::Center)
+                .with_corner_radius(18.0)
+                .with_aspect_ratio(background_aspect_ratio)
+                .with_frame_style(frame_style)
+                .with_frame_border_thickness(frame_border_thickness)
+                .compute();
+            let virtual_w = layout.canvas_width;
+            let virtual_h = layout.canvas_height;
 
             let scroller_width = canvas_scroller.allocated_width().max(1) as f64;
             let scroller_height = canvas_scroller.allocated_height().max(1) as f64;
@@ -91,43 +87,17 @@ pub(super) fn install_canvas_layout(
             // Docked tool bars push the image down; see `DockedBarInset`.
             let top_inset =
                 canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset);
-            let available_width = (scroller_width - (canvas_padding * 2 + 2) as f64).max(1.0);
-            let available_height =
-                (scroller_height - (top_inset + canvas_padding + 2) as f64).max(1.0);
+            let available_width = (scroller_width - (canvas_padding * 2) as f64).max(1.0);
+            let available_height = (scroller_height - (top_inset + canvas_padding) as f64).max(1.0);
 
-            // Fit both dimensions so wide/tall frames (e.g. 3:1 cover) shrink
-            // to the viewport instead of overflowing one axis. This mirrors
-            // the draw scale in canvas_render, which already fits both sides.
-            // Manual zoom still multiplies on top; spacebar-drag pan covers
-            // inspection above 100%.
-            // Layout scale without zoom - used for content size (prevents window from growing on zoom)
+            // Zoom is a camera transform, not a second widget allocation.
+            // Keep the drawing area at fit size; GTK fills the remaining pane.
             let layout_scale = (available_width / virtual_w)
                 .min(available_height / virtual_h)
                 .min(1.0_f64);
-            // Rendering scale includes zoom for visual display
             let scale = layout_scale * zoom_level.get().max(0.1_f64);
-
-            let fitted_w = (virtual_w * scale).round().max(1.0) as i32;
-            let fitted_h = (virtual_h * scale).round().max(1.0) as i32;
-
-            let (overflow_left, overflow_top, overflow_right, overflow_bottom): (
-                f64,
-                f64,
-                f64,
-                f64,
-            ) = (0.0, 0.0, 0.0, 0.0);
-
-            let canvas_w = fitted_w
-                + canvas_padding * 2
-                + overflow_left.round() as i32
-                + overflow_right.round() as i32;
-            // Extra top inset so zoomed content cannot sit under the toolbar.
-            let canvas_h = fitted_h
-                + top_inset
-                + canvas_padding
-                + overflow_top.round() as i32
-                + overflow_bottom.round() as i32;
-
+            let canvas_w = (virtual_w * layout_scale).floor() as i32;
+            let canvas_h = (virtual_h * layout_scale).floor() as i32;
             drawing_area.set_content_width(canvas_w);
             drawing_area.set_content_height(canvas_h);
             let percent_str = format!("{}%", (scale * 100.0).round().max(1.0) as i32);
@@ -179,9 +149,8 @@ pub(super) fn install_canvas_layout(
                 let virtual_h = img_h as f64;
                 let top_inset =
                     canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset);
-                let available_w = (width as f64 - (canvas_padding * 2 + 2) as f64).max(1.0);
-                let available_h =
-                    (height as f64 - (top_inset + canvas_padding + 2) as f64).max(1.0);
+                let available_w = (width as f64 - (canvas_padding * 2) as f64).max(1.0);
+                let available_h = (height as f64 - (top_inset + canvas_padding) as f64).max(1.0);
 
                 let layout_scale = (available_w / virtual_w)
                     .min(available_h / virtual_h)
@@ -224,7 +193,7 @@ mod tests {
     fn canvas_layout_sizes_content_and_suppresses_crop_relayout_churn() {
         let source = include_str!("canvas_layout.rs");
         assert!(
-            source.contains("BackgroundComposition::new(virtual_w, virtual_h)")
+            source.contains("BackgroundComposition::new(image_w as f64, image_h as f64)")
                 && source.contains("drawing_area.set_content_width(canvas_w)")
                 && source.contains("zoom_label.set_label(&percent_str)")
                 && source.contains("last_canvas_signature")
