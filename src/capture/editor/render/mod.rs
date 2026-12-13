@@ -20,6 +20,7 @@ pub use arrows::{
 pub use background_blur::{
     apply_background_blur, blur_background_surface, BACKGROUND_BLUR_MAX_RADIUS,
 };
+pub(crate) use effects::flatten_pixel_over_white;
 pub use effects::{
     apply_blackout_rect, apply_blur_rect, apply_censor_rect, apply_focus_rect, apply_hybrid_blur,
     hybrid_blur_radius_passes,

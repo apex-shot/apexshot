@@ -1,7 +1,7 @@
 use super::super::types::Rect;
 use image::RgbaImage;
 
-fn flatten_pixel_over_white(pixel: image::Rgba<u8>) -> image::Rgba<u8> {
+pub(crate) fn flatten_pixel_over_white(pixel: image::Rgba<u8>) -> image::Rgba<u8> {
     let alpha = pixel[3] as u32;
     if alpha == 255 {
         return pixel;
