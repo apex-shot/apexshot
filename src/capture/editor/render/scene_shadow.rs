@@ -39,7 +39,7 @@ fn blur_rows(
     }
 }
 
-fn shadow_mask(geometry: SceneShadowGeometry, max_edge: f64) -> Option<ImageSurface> {
+pub(crate) fn shadow_mask(geometry: SceneShadowGeometry, max_edge: f64) -> Option<ImageSurface> {
     let (x, y, width, height) = geometry.bounds;
     let scale = (max_edge / width.max(height)).min(1.0);
     let w = (width * scale).ceil().max(1.0) as usize;
@@ -64,7 +64,7 @@ fn shadow_mask(geometry: SceneShadowGeometry, max_edge: f64) -> Option<ImageSurf
     Some(mask)
 }
 
-fn paint_shadow_mask(
+pub(crate) fn paint_shadow_mask(
     context: &Context,
     surface: &ImageSurface,
     bounds: (f64, f64, f64, f64),

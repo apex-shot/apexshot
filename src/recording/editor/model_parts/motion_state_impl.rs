@@ -687,6 +687,7 @@ impl MotionState {
     ) {
         if let Some(index) = self.selected_text {
             if let Some(segment) = self.text_segments.get_mut(index) {
+                segment.format.free_position = true;
                 segment.annotation_coordinate_space = if space.is_canvas() {
                     MotionTextCoordinateSpace::Canvas
                 } else {

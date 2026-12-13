@@ -621,6 +621,7 @@ fn outside_text_layout_for_target(
     let texts: Vec<_> = motion
         .text_segments
         .iter()
+        .filter(|s| !s.format.free_position)
         .filter(|s| !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end)
         .collect();
     let first = texts.first()?;
@@ -1059,6 +1060,7 @@ fn paint_outside_motion_text(
     for (segment, height) in motion
         .text_segments
         .iter()
+        .filter(|s| !s.format.free_position)
         .filter(|s| !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end)
         .zip(&group.heights)
     {

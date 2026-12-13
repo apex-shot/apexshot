@@ -6081,3 +6081,168 @@ msgstr "ライセンス認証は自動更新"
 msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
 msgstr "有効なStudioライセンスは期限の1週間前にデバイスのリースを更新するため、新しいキーなしで使い続けられます。"
 
+
+msgid "+ Add Text"
+msgstr "+ テキストを追加"
+
+msgid "+ New text"
+msgstr "+ 新しいテキスト"
+
+msgid "Animate"
+msgstr "アニメーション"
+
+msgid "Animate By"
+msgstr "アニメーションの単位"
+
+msgid "Border"
+msgstr "枠線"
+
+msgid "Cancel export"
+msgstr "書き出しをキャンセル"
+
+msgid "Choose which parts of the text animate together"
+msgstr "テキストのどの部分をまとめて動かすか選択します"
+
+msgid "Clear motion effects?"
+msgstr "モーション効果を消去しますか？"
+
+msgid "Click a clip to edit it, or an empty lane spot to add a move or text"
+msgstr "クリップをクリックして編集するか、トラックの空き領域をクリックして動きやテキストを追加します"
+
+msgid "Could not copy link"
+msgstr "リンクをコピーできませんでした"
+
+msgid "Drag the knob or click anywhere to tilt"
+msgstr "つまみをドラッグするか、任意の場所をクリックして傾けます"
+
+msgid "Drag to move the zoom viewport"
+msgstr "ドラッグしてズーム範囲を移動"
+
+msgid "Duration of the selected animation"
+msgstr "選択したアニメーションの長さ"
+
+msgid "Effect stagger"
+msgstr "効果の時間差"
+
+msgid "Enter Animations"
+msgstr "登場アニメーション"
+
+msgid "Export 2×"
+msgstr "2倍で書き出す"
+
+msgid "Export as is"
+msgstr "そのまま書き出す"
+
+msgid "Export without upscaling"
+msgstr "拡大せずに書き出す"
+
+msgid "Fit transition to clip duration"
+msgstr "トランジションをクリップの長さに合わせる"
+
+msgid "Frame size"
+msgstr "フレームサイズ"
+
+msgid "Gap"
+msgstr "間隔"
+
+msgid "Hover to Add Text"
+msgstr "カーソルを合わせてテキストを追加"
+
+msgid "Inset"
+msgstr "内側の余白"
+
+msgid "Intro"
+msgstr "イントロ"
+
+msgid "Layouts"
+msgstr "レイアウト"
+
+msgid "Logo"
+msgstr "ロゴ"
+
+msgid "Mirror Enter & Exit"
+msgstr "登場と退場を反転"
+
+msgid "Motion uses a snapshot. Switch back to Static to edit annotations."
+msgstr "モーションではスナップショットを使用します。注釈を編集するには静止画に戻してください。"
+
+msgid "Move duration"
+msgstr "移動時間"
+
+msgid "Next camera clip"
+msgstr "次のカメラクリップ"
+
+msgid "Next watermark mode"
+msgstr "次の透かしモード"
+
+msgid "No animation"
+msgstr "アニメーションなし"
+
+msgid "Open folder"
+msgstr "フォルダーを開く"
+
+msgid "Preview upscale"
+msgstr "拡大をプレビュー"
+
+msgid "Previous camera clip"
+msgstr "前のカメラクリップ"
+
+msgid "Previous watermark mode"
+msgstr "前の透かしモード"
+
+msgid "Remove the watermark image"
+msgstr "透かし画像を削除"
+
+msgid "Reset this pose"
+msgstr "この姿勢をリセット"
+
+msgid "Share"
+msgstr "共有"
+
+msgid "Sharing…"
+msgstr "共有中…"
+
+msgid "Space between the text and the image"
+msgstr "テキストと画像の間隔"
+
+msgid "Studio can enhance your {size} image without changing the video frame size."
+msgstr "Studio では動画のフレームサイズを変えずに {size} の画像を高画質化できます。"
+
+msgid "Studio can enlarge your edited image from {before} to {after} at 2×."
+msgstr "Studio では編集後の画像を {before} から {after} に2倍拡大できます。"
+
+msgid "Switch to Motion?"
+msgstr "モーションに切り替えますか？"
+
+msgid "Switching to Static removes all motion effects from this image."
+msgstr "静止画に切り替えると、この画像のモーション効果がすべて削除されます。"
+
+msgid "Text size for all texts"
+msgstr "すべてのテキストの文字サイズ"
+
+msgid "Total duration"
+msgstr "合計時間"
+
+msgid "Upgrade"
+msgstr "アップグレード"
+
+msgid "Upscale this export?"
+msgstr "拡大して書き出しますか？"
+
+msgid "Upscaling requires Studio. Previewing is free."
+msgstr "拡大には Studio が必要です。プレビューは無料です。"
+
+msgid "Use Detect in Zoom to find recorded clicks, or place zooms manually."
+msgstr "ズームの「検出」で記録されたクリックを探すか、手動でズームを配置してください。"
+
+msgid "Watermark edge inset in percent"
+msgstr "透かしの端からの余白（％）"
+
+msgid "Watermark size in percent"
+msgstr "透かしのサイズ（％）"
+
+msgid "Watermark style"
+msgstr "透かしのスタイル"
+
+msgid "Watermark text"
+msgstr "透かしのテキスト"

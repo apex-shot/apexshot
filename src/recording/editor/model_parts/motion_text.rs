@@ -203,6 +203,8 @@ pub struct MotionTextFormat {
     /// Paragraph-box width as a fraction of the coordinate reference width;
     /// 0 is the legacy natural width.
     pub wrap_width: f64,
+    /// Explicit canvas or image placement bypasses the outside title layout.
+    pub free_position: bool,
     /// Outside placement: left, top, right, bottom.
     pub outside_anchor: u8,
     /// Transient inspector transition; never written to a project.
@@ -241,6 +243,7 @@ impl Default for MotionTextFormat {
             color: [1.0, 1.0, 1.0, 1.0],
             alignment: MotionTextAlignment::Center,
             wrap_width: 0.0,
+            free_position: false,
             outside_anchor: 0,
             outside_from_anchor: None,
             outside_from_alignment: None,

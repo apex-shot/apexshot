@@ -481,14 +481,15 @@ impl EditorState {
         )
     }
 
-    fn number_geometry(&self, position: Point, size: NumberSize) -> (Point, f64) {
-        // Store the scale at placement so zoom, crop and export keep the same
-        // geometry. At a 1024px fitted long edge the presets span 24–50px.
-        // Limit growth on panoramas and never shrink small-image markers.
+    pub fn annotation_scale(&self) -> f64 {
         let (w, h) = self.base_image.dimensions();
-        let marker_scale = (f64::from(w.max(h)) / 1024.0)
+        (f64::from(w.max(h)) / 1024.0)
             .min(f64::from(w.min(h)) / 256.0)
-            .max(1.0);
+            .max(1.0)
+    }
+
+    fn number_geometry(&self, position: Point, size: NumberSize) -> (Point, f64) {
+        let marker_scale = self.annotation_scale();
         let radius = size.radius() * marker_scale;
         let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
         let span_x = max_x - min_x;

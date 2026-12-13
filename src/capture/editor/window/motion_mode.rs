@@ -81,39 +81,19 @@ mod tests {
         let controls = include_str!("motion_mode/controls/text.rs");
         assert!(build.contains("text_scope_box.append(&text_scope_label)"));
         assert!(build.contains("text_scope_box.append(&text_scope_row)"));
-        assert!(build.contains("text_scope_box.set_visible(false)"));
-        assert!(build.contains("text_transition_slider.widget().set_visible(false)"));
-        assert!(sync
-            .contains("let is_typewriter = segment.animation == MotionTextAnimation::Typewriter"));
-        assert!(sync.contains("text_scope_box.set_visible(is_typewriter)"));
-        assert!(sync.contains("text_typewriter_box.set_visible(is_typewriter)"));
-        let timing = sync
-            .split("text_transition_slider.widget().set_visible(matches!(")
-            .nth(1)
-            .unwrap();
-        let timing = timing.split("));").next().unwrap();
-        for animation in [
-            "Fade",
-            "SlideFromLeft",
-            "SlideFromRight",
-            "SlideTop",
-            "SlideBottom",
-        ] {
-            assert!(timing.contains(&format!("MotionTextAnimation::{animation}")));
-        }
-        assert!(!timing.contains("MotionTextAnimation::None"));
-        assert!(!timing.contains("MotionTextAnimation::Typewriter"));
+        assert!(build.contains("text_typewriter_box.set_visible(false)"));
+        assert!(sync.contains("let effect = segment.phase_effect(text_phase.get())"));
+        assert!(sync.contains("text_scope_box.set_visible(animated)"));
+        assert!(sync.contains("text_typewriter_box.set_visible(false)"));
+        assert!(sync.contains("text_transition_slider.widget().set_visible(animated)"));
+        assert!(sync.contains("let duration = segment.phase_duration(phase)"));
+        assert!(sync.contains("text_transition_slider.set_value(duration * 1000.0)"));
         let animation_change = controls.split("for (animation, button)").nth(1).unwrap();
-        let animation_change = animation_change
-            .split("for (scope, button)")
-            .next()
-            .unwrap();
-        assert!(
-            animation_change.find("redraw();").unwrap()
-                < animation_change
-                    .find("request_text_transition_preview(start,")
-                    .unwrap()
-        );
+        for field in ["emphasis_animation", "exit_animation", "animation"] {
+            assert!(animation_change.contains(&format!("line.{field} = animation")));
+        }
+        let edit = controls.split("let edit_phase").nth(1).unwrap();
+        assert!(edit.find("redraw();").unwrap() < edit.find("request(from, duration);").unwrap());
     }
 
     use super::*;
@@ -387,7 +367,7 @@ mod tests {
         assert!(
             source.contains("recording-editor-bg-custom-row")
                 && source.contains("recording-editor-bg-custom-edit")
-                && source.contains("build_custom_fill_popover(")
+                && source.contains("build_custom_fill_popover_with_eyedropper(")
                 && source.contains("&custom_edit,")
                 && source.contains("FillOps {"),
             "Custom must be a summary row whose Edit pill opens the shared color/gradient popover",
@@ -554,8 +534,8 @@ mod tests {
         assert!(
             sync.contains("last_had_text.replace(has_text)")
                 && sync.contains("show_motion_tool_page(&chrome, super::super::TEXT_PAGE)")
-                && sync.contains("text_empty_box.set_visible(!has_text)")
-                && sync.contains("text_editor_box.set_visible(has_text)"),
+                && sync.contains("text_empty_box.set_visible(!has_any_text)")
+                && sync.contains("text_editor_box.set_visible(has_any_text)"),
             "a text selection should reveal the Text page on the transition only, and the page \
              should show an empty state instead of hiding"
         );

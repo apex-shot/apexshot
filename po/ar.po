@@ -6107,3 +6107,168 @@ msgstr "التنشيطات تُجدّد نفسها"
 msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
 msgstr "يجدّد ترخيص Studio النشط إيجاره على الجهاز قبل انتهائه بأسبوع، فيبقى يعمل دون مفتاح جديد."
 
+
+msgid "+ Add Text"
+msgstr "+ إضافة نص"
+
+msgid "+ New text"
+msgstr "+ نص جديد"
+
+msgid "Animate"
+msgstr "تحريك"
+
+msgid "Animate By"
+msgstr "التحريك حسب"
+
+msgid "Border"
+msgstr "حدود"
+
+msgid "Cancel export"
+msgstr "إلغاء التصدير"
+
+msgid "Choose which parts of the text animate together"
+msgstr "اختر أجزاء النص التي تتحرك معًا"
+
+msgid "Clear motion effects?"
+msgstr "مسح تأثيرات الحركة؟"
+
+msgid "Click a clip to edit it, or an empty lane spot to add a move or text"
+msgstr "انقر على مقطع لتعديله أو على مساحة فارغة في المسار لإضافة حركة أو نص"
+
+msgid "Could not copy link"
+msgstr "تعذر نسخ الرابط"
+
+msgid "Drag the knob or click anywhere to tilt"
+msgstr "اسحب المقبض أو انقر في أي مكان للإمالة"
+
+msgid "Drag to move the zoom viewport"
+msgstr "اسحب لتحريك منطقة التكبير"
+
+msgid "Duration of the selected animation"
+msgstr "مدة الحركة المحددة"
+
+msgid "Effect stagger"
+msgstr "التأخير بين التأثيرات"
+
+msgid "Enter Animations"
+msgstr "حركات الدخول"
+
+msgid "Export 2×"
+msgstr "تصدير بحجم 2×"
+
+msgid "Export as is"
+msgstr "تصدير كما هو"
+
+msgid "Export without upscaling"
+msgstr "تصدير دون تكبير"
+
+msgid "Fit transition to clip duration"
+msgstr "ملاءمة الانتقال لمدة المقطع"
+
+msgid "Frame size"
+msgstr "حجم الإطار"
+
+msgid "Gap"
+msgstr "المسافة"
+
+msgid "Hover to Add Text"
+msgstr "مرر المؤشر لإضافة نص"
+
+msgid "Inset"
+msgstr "هامش داخلي"
+
+msgid "Intro"
+msgstr "مقدمة"
+
+msgid "Layouts"
+msgstr "تخطيطات"
+
+msgid "Logo"
+msgstr "شعار"
+
+msgid "Mirror Enter & Exit"
+msgstr "عكس حركة الدخول عند الخروج"
+
+msgid "Motion uses a snapshot. Switch back to Static to edit annotations."
+msgstr "يستخدم وضع الحركة لقطة ثابتة. عد إلى الوضع الثابت لتعديل التعليقات التوضيحية."
+
+msgid "Move duration"
+msgstr "مدة التحرك"
+
+msgid "Next camera clip"
+msgstr "مقطع الكاميرا التالي"
+
+msgid "Next watermark mode"
+msgstr "وضع العلامة المائية التالي"
+
+msgid "No animation"
+msgstr "بلا حركة"
+
+msgid "Open folder"
+msgstr "فتح المجلد"
+
+msgid "Preview upscale"
+msgstr "معاينة التكبير"
+
+msgid "Previous camera clip"
+msgstr "مقطع الكاميرا السابق"
+
+msgid "Previous watermark mode"
+msgstr "وضع العلامة المائية السابق"
+
+msgid "Remove the watermark image"
+msgstr "إزالة صورة العلامة المائية"
+
+msgid "Reset this pose"
+msgstr "إعادة ضبط هذه الوضعية"
+
+msgid "Share"
+msgstr "مشاركة"
+
+msgid "Sharing…"
+msgstr "جارٍ المشاركة…"
+
+msgid "Space between the text and the image"
+msgstr "المسافة بين النص والصورة"
+
+msgid "Studio can enhance your {size} image without changing the video frame size."
+msgstr "يمكن لـ Studio تحسين صورتك بحجم {size} دون تغيير حجم إطار الفيديو."
+
+msgid "Studio can enlarge your edited image from {before} to {after} at 2×."
+msgstr "يمكن لـ Studio تكبير صورتك المعدلة من {before} إلى {after} بمقدار الضعف."
+
+msgid "Switch to Motion?"
+msgstr "التبديل إلى وضع الحركة؟"
+
+msgid "Switching to Static removes all motion effects from this image."
+msgstr "سيؤدي التبديل إلى الوضع الثابت إلى إزالة كل تأثيرات الحركة من هذه الصورة."
+
+msgid "Text size for all texts"
+msgstr "حجم الخط لجميع النصوص"
+
+msgid "Total duration"
+msgstr "المدة الإجمالية"
+
+msgid "Upgrade"
+msgstr "ترقية"
+
+msgid "Upscale this export?"
+msgstr "تكبير هذا التصدير؟"
+
+msgid "Upscaling requires Studio. Previewing is free."
+msgstr "يتطلب التكبير Studio. المعاينة مجانية."
+
+msgid "Use Detect in Zoom to find recorded clicks, or place zooms manually."
+msgstr "استخدم الكشف في قسم التكبير للعثور على النقرات المسجلة أو ضع نقاط التكبير يدويًا."
+
+msgid "Watermark edge inset in percent"
+msgstr "هامش العلامة المائية من الحافة بالنسبة المئوية"
+
+msgid "Watermark size in percent"
+msgstr "حجم العلامة المائية بالنسبة المئوية"
+
+msgid "Watermark style"
+msgstr "نمط العلامة المائية"
+
+msgid "Watermark text"
+msgstr "نص العلامة المائية"

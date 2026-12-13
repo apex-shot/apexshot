@@ -65,6 +65,7 @@ const RESTING_POSE: StaticImageTransform = StaticImageTransform {
     perspective: DEFAULT_MOTION_END_PERSPECTIVE,
     pos_x: 0.0,
     pos_y: 0.0,
+    zoom: 1.0,
 };
 
 /// One curated starting point. Every field maps to a control the inspector

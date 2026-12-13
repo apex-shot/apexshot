@@ -3370,6 +3370,7 @@ fn invalid_and_noop_resizes_do_not_change_clip_timings() {
 #[test]
 fn source_duration_changes_retime_both_full_length_lanes() {
     let mut motion = MotionState::default();
+    motion.set_duration(6.0);
     let clip = motion.add_segment_at(0.0).unwrap();
     motion.set_segment_range(clip, 0.0, 6.0);
     motion.set_selected_transition_ms(3000);
@@ -3409,6 +3410,7 @@ fn text_transitions_can_follow_a_full_ten_second_clip() {
         let mut motion = MotionState::default();
         motion.set_duration(10.0);
         let text = motion.add_text_at(0.0).unwrap();
+        motion.set_text_range(text, 0.0, 1.0);
         motion.set_selected_text_animation(animation);
         motion.set_selected_text_typewriter_time(1.0);
         motion.set_selected_text_transition_duration(1.0);

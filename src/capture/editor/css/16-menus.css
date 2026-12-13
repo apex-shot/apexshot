@@ -33,7 +33,7 @@
  * radius plus the 10px inset around them. */
 popover.editor-popover.editor-frame-popover > contents {
     padding: 10px;
-    background-color: #0f0f0f;
+    background-color: @recording-editor-surface;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 18px;
 }

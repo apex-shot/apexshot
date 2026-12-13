@@ -238,6 +238,8 @@ pub struct MotionTextFormatFile {
     #[serde(default)]
     pub wrap_width: f64,
     #[serde(default)]
+    pub free_position: bool,
+    #[serde(default)]
     pub outside_anchor: u8,
     #[serde(default = "default_text_outside_gap")]
     pub outside_gap: f64,
@@ -270,6 +272,7 @@ impl Default for MotionTextFormatFile {
             color: default_text_color(),
             alignment: MotionTextAlignmentFile::Center,
             wrap_width: 0.0,
+            free_position: false,
             outside_anchor: 0,
             outside_gap: 150.0,
             outside_alignment: 1,
@@ -787,6 +790,7 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
             color: value.color,
             alignment: value.alignment.into(),
             wrap_width: value.wrap_width,
+            free_position: value.free_position,
             outside_anchor: value.outside_anchor.min(3),
             outside_gap: value.outside_gap.clamp(0.0, 300.0),
             outside_alignment: value.outside_alignment.min(2),
@@ -814,6 +818,7 @@ impl From<&MotionTextFormatFile> for MotionTextFormat {
             color: value.color,
             alignment: value.alignment.into(),
             wrap_width: value.wrap_width,
+            free_position: value.free_position,
             outside_anchor: value.outside_anchor.min(3),
             outside_from_anchor: None,
             outside_from_alignment: None,

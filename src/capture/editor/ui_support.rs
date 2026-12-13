@@ -262,6 +262,7 @@ pub fn prefers_reduced_transparency() -> bool {
 }
 
 const EDITOR_CSS: &str = concat!(
+    "@define-color recording-editor-surface #0f0f0f;\n",
     include_str!("css/01-shell-toolbar.css"),
     include_str!("css/02-crop-controls.css"),
     include_str!("css/03-tools.css"),
@@ -994,8 +995,8 @@ mod tests {
         let production_source = super::EDITOR_CSS;
         assert!(
             production_source.contains(".editor-inspector-scroll,")
-                && production_source.contains(".editor-right-inspector scrollbar.vertical {\n                min-width: 6px;")
-                && production_source.contains(".editor-right-inspector scrollbar slider {\n                background-color: alpha(white, 0.18);\n                border-radius: 999px;"),
+                && production_source.contains(".editor-inspector-scroll scrollbar.vertical {\n                min-width: 6px;")
+                && production_source.contains(".editor-inspector-scroll scrollbar slider {\n                background-color: alpha(white, 0.18);\n                border-radius: 999px;"),
             "image-editor inspector scroll should use the same thin overlay scrollbar as the video editor",
         );
     }

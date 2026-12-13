@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn inspector_body_scrolls_without_a_bottom_action_row() {
-        let shell = include_str!("mod.rs");
+        let shell = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
         assert!(
             shell.contains("inspector.append(&scroll);")
                 && shell.contains("scroll.set_child(Some(&inspector_stack));")

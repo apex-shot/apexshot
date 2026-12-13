@@ -435,7 +435,7 @@
 
             .recording-editor-custom-body.recording-editor-custom-fill {
                 padding-top: 8px;
-                background: #0f0f0f;
+                background: @recording-editor-surface;
                 border-radius: 16px;
                 border: 1px solid alpha(white, 0.08);
             }

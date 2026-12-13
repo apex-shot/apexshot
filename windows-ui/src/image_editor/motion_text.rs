@@ -121,6 +121,7 @@ pub(super) fn card_layout(
         perspective: transform.perspective,
         pos_x: transform.pos_x / transform.scale.max(0.01),
         pos_y: transform.pos_y / transform.scale.max(0.01),
+        zoom: 1.0,
     };
     let anchor_pose = StaticImageTransform {
         pos_x: 0.0,
@@ -479,6 +480,7 @@ fn motion_text_revealed_bytes(text: &str, scope: MotionTextScope, reveal: f64) -
         return None;
     }
     match scope {
+        MotionTextScope::Block => Some(if reveal > 0.0 { text.len() } else { 0 }),
         MotionTextScope::Character => {
             let boundaries = text
                 .grapheme_indices(true)

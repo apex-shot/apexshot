@@ -407,6 +407,16 @@ pub(super) fn paint_motion_foreground(
     if let Some(group) = &text_group {
         paint_outside_motion_text(context, card_layout, stage, motion, time, group);
     }
+    if drag_offset.is_none() {
+        for segment in &motion.text_segments {
+            if segment.format.free_position {
+                if let Some(placement) = motion_text_placement(context, card_layout, segment, time)
+                {
+                    placement.paint(context);
+                }
+            }
+        }
+    }
     // Canvas marks are stage layers: they stay put while the card zooms or
     // fades, and survive an invisible card. Legacy files keep the card-space
     // image projection they were authored with.

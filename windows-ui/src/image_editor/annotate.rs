@@ -1221,6 +1221,7 @@ impl EditorHost {
                 perspective: transform.perspective,
                 pos_x: transform.pos_x / transform.scale.max(0.01),
                 pos_y: transform.pos_y / transform.scale.max(0.01),
+                zoom: 1.0,
             }
         } else if st.selected_tool == Tool::Background {
             st.static_image_transform

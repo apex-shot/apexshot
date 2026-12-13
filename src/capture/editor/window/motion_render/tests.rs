@@ -1504,7 +1504,7 @@ mod tests {
     #[test]
     fn downscaled_preview_keeps_the_source_card_geometry() {
         let card = ImageSurface::create(Format::ARgb32, 2560, 1440).unwrap();
-        let (preview, scale) = super::scaled_card_preview(&card).expect("preview texture");
+        let (preview, scale) = super::scaled_card_texture(&card, 1920).expect("preview texture");
         let appearance = geometry_appearance(
             40.0,
             FrameStyle::Stack2,
@@ -1673,8 +1673,10 @@ mod tests {
         let center_x = (scene_x + scene_w * 0.5).floor() as usize;
         let center_y = (scene_y + scene_h * 0.5).floor() as usize;
         let center = center_y * 128 * 4 + center_x * 4;
-        let corner_x = scene_x.ceil() as usize + 1;
-        let corner_y = scene_y.ceil() as usize + 1;
+        // Sample just inside the rounded preview, not in its clipped corner.
+        let inset = (super::PREVIEW_CANVAS_RADIUS * 0.4).ceil() as usize;
+        let corner_x = scene_x.ceil() as usize + inset;
+        let corner_y = scene_y.ceil() as usize + inset;
         let scene_corner = corner_y * 128 * 4 + corner_x * 4;
         let mut frame = render_appearance_frame(&card, &motion, true);
         let data = frame.data().unwrap();
@@ -3228,7 +3230,7 @@ mod tests {
         };
 
         let full = render(&card, 1.0);
-        let (preview, scale) = super::scaled_card_preview(&card).expect("preview texture");
+        let (preview, scale) = super::scaled_card_texture(&card, 1920).expect("preview texture");
         assert!(scale < 1.0);
         let scaled = render(&preview, scale);
 
@@ -3486,7 +3488,7 @@ mod tests {
     #[test]
     fn text_placement_and_drag_share_the_scaled_tilted_image_geometry() {
         let card = black_card(2560, 1440);
-        let (preview, scale) = super::scaled_card_preview(&card).expect("scaled texture");
+        let (preview, scale) = super::scaled_card_texture(&card, 1920).expect("scaled texture");
         let stage = MotionStage::rect_at(24.0, 24.0, 1100.0, 760.0);
         let transform = MotionTransform {
             scale: 1.1,

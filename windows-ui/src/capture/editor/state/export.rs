@@ -712,6 +712,7 @@ mod tests {
                 perspective: 0.7,
                 pos_x: 0.2,
                 pos_y: -0.2,
+                zoom: 1.0,
             };
         let after = state.to_export_image().unwrap();
         assert_eq!(before.dimensions(), after.dimensions());

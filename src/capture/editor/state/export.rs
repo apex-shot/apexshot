@@ -576,6 +576,11 @@ impl EditorState {
     /// before/after comparison) and tests of the render itself use this;
     /// anything that leaves the editor must go through `to_final_image`.
     pub(crate) fn render_final_image(&self) -> Result<RgbaImage, EditorError> {
+        if self.working_image.width() == 0 || self.working_image.height() == 0 {
+            return Err(EditorError::ImageSave(
+                "image has invalid dimensions".into(),
+            ));
+        }
         self.validate_upscale_export(self.source_upscale)
             .map_err(EditorError::ImageSave)?;
         if self.source_upscale.factor() > 1 {

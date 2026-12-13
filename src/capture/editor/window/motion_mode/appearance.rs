@@ -2852,7 +2852,7 @@ mod tests {
                 let offset = y as usize * stride + x as usize * 4;
                 u32::from_ne_bytes(pixels[offset..offset + 4].try_into().unwrap())
             };
-            let inset = if size == 56 { 2 } else { 0 };
+            let inset = 0;
             for (x, y) in [
                 (inset, inset),
                 (size - 1 - inset, inset),
@@ -2861,6 +2861,7 @@ mod tests {
             ] {
                 assert_eq!(pixel(x, y), 0, "tile corners must follow circular arcs");
             }
+            assert_eq!(pixel(2, 2), u32::MAX, "the inner radius is four pixels");
             assert_eq!(pixel(size / 2, size / 2), u32::MAX);
             assert!(pixel(size / 2, 0) >> 24 >= 240);
             assert!(pixel(0, size / 2) >> 24 >= 240);
@@ -3079,8 +3080,8 @@ mod tests {
             "the wallpaper catalog must live in a fixed-height page inside the source stack",
         );
         assert!(
-            production_source.contains("grid.set_column_spacing(8)")
-                && production_source.contains("grid.set_row_spacing(8)")
+            production_source.contains("grid.set_column_spacing(6)")
+                && production_source.contains("grid.set_row_spacing(4)")
                 && production_source.contains("grid.set_column_homogeneous(true)")
                 && production_source
                     .contains("grid.add_css_class(\"recording-editor-bg-wallpaper-grid\")"),
