@@ -88,6 +88,17 @@ pub fn cursor_name_for_view_point(
     }
 
     let image_point = transform.view_to_image_clamped(view_point);
+    if matches!(state.selected_tool, Tool::Arrow | Tool::Select) {
+        if state.arrow_control_dragging.is_some() {
+            return "grabbing";
+        }
+        if state
+            .arrow_control_handle_at(image_point, transform.scale)
+            .is_some()
+        {
+            return "grab";
+        }
+    }
     match state.selected_tool {
         Tool::Crop => crop_hover_cursor_name(state, image_point, transform.scale),
         Tool::Select => select_hover_cursor_name(state, image_point, transform.scale),
@@ -344,6 +355,14 @@ pub fn set_pen_cursor(window: &gtk4::ApplicationWindow, size: f64, color: (f64, 
 
 /// Update cursor for pen tool based on position and state.
 pub fn update_pen_cursor(window: &gtk4::ApplicationWindow, state: &EditorState) {
+    update_pen_cursor_at_scale(window, state, 1.0 / state.annotation_scale());
+}
+
+pub(super) fn update_pen_cursor_at_scale(
+    window: &gtk4::ApplicationWindow,
+    state: &EditorState,
+    view_scale: f64,
+) {
     let color = (
         state.selected_color.r,
         state.selected_color.g,
@@ -351,7 +370,11 @@ pub fn update_pen_cursor(window: &gtk4::ApplicationWindow, state: &EditorState) 
         1.0,
     );
 
-    set_pen_cursor(window, state.stroke_size, color)
+    set_pen_cursor(
+        window,
+        state.stroke_size * state.annotation_scale() * view_scale,
+        color,
+    )
 }
 
 /// Set custom highlighter cursor on window
@@ -458,7 +481,10 @@ pub fn update_cursor_for_position(
         HighlighterMode::Freehand => {
             set_highlighter_cursor(
                 window,
-                highlighter_cursor_height_for_view(state.stroke_size, view_scale),
+                highlighter_cursor_height_for_view(
+                    state.stroke_size * state.annotation_scale(),
+                    view_scale,
+                ),
                 color,
             );
         }

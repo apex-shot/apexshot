@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn large_image_presets_scale_once_in_drafts_commits_and_edits() {
+    let mut state = EditorState::new(RgbaImage::new(2048, 1024));
+    let width = |action: &AnnotationAction| match action {
+        AnnotationAction::Pen { stroke_size, .. }
+        | AnnotationAction::Highlighter { stroke_size, .. }
+        | AnnotationAction::Line { stroke_size, .. }
+        | AnnotationAction::Box { stroke_size, .. }
+        | AnnotationAction::Circle { stroke_size, .. }
+        | AnnotationAction::Arrow { stroke_size, .. } => *stroke_size,
+        _ => panic!("expected a stroke"),
+    };
+    for tool in [
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Line,
+        Tool::Box,
+        Tool::Circle,
+        Tool::Arrow,
+    ] {
+        state.set_tool(tool);
+        state.set_stroke_size(6.0);
+        state.begin_drag(Point { x: 150.0, y: 150.0 });
+        state.update_drag(Point { x: 800.0, y: 500.0 });
+        assert_eq!(width(&state.draft_action().unwrap()), 12.0);
+        let action = state.finalize_drag_action().unwrap();
+        assert_eq!(width(&action), 12.0);
+        state.push_action(action);
+        assert_eq!(state.selected_action_stroke_size(), Some(6.0));
+        assert!(state.set_selected_action_stroke_size(8.0));
+        assert_eq!(width(state.selected_action().unwrap()), 16.0);
+    }
+    state.set_tool(Tool::Text);
+    state.clear_selection();
+    state.set_text_size(32.0);
+    state.begin_text_input(Point { x: 120.0, y: 150.0 }, 400.0, 140.0);
+    state.insert_text_input_str("Test");
+    state.commit_active_text_input();
+    assert_eq!(state.selected_text_action_size(), Some(32.0));
+    let Some(AnnotationAction::Text { font, .. }) = state.selected_action() else {
+        panic!("expected committed text");
+    };
+    assert_eq!(font.size, 64.0);
+}
+
+#[test]
 fn draft_action_uses_selected_color() {
     let mut state = EditorState::new(RgbaImage::new(100, 100));
     state.set_tool(Tool::Arrow);

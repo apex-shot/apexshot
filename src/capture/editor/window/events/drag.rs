@@ -5,7 +5,7 @@
 //! redraw throttling, and effect-rebuild flags. Click/motion/keyboard stay in
 //! sibling modules.
 
-use gtk4::{gdk, glib, prelude::*, ApplicationWindow, DrawingArea, GestureDrag, ScrolledWindow};
+use gtk4::{gdk, glib, prelude::*, ApplicationWindow, DrawingArea, GestureDrag};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,7 @@ pub(super) fn wire_canvas_drag(
     state: &Arc<Mutex<EditorState>>,
     transform: &Arc<Mutex<ViewTransform>>,
     drawing_area: &DrawingArea,
-    canvas_scroller: &ScrolledWindow,
+    preview_pan: &super::super::canvas::PreviewPan,
     space_pan_active: &Rc<Cell<bool>>,
     space_pan_dragging: &Rc<Cell<bool>>,
     space_pan_origin: &Rc<Cell<(f64, f64)>>,
@@ -62,14 +62,12 @@ pub(super) fn wire_canvas_drag(
     let space_pan_dragging_begin = space_pan_dragging.clone();
     let space_pan_origin_begin = space_pan_origin.clone();
     let space_pan_surface_origin_begin = space_pan_surface_origin.clone();
-    let canvas_scroller_space_pan_begin = canvas_scroller.clone();
+    let pan_begin = preview_pan.clone();
     let window_space_pan_begin = window.downgrade();
     let drag_start_transform_begin = drag_start_transform.clone();
     drag.connect_drag_begin(move |gesture, x, y| {
         if space_pan_active_drag_begin.get() {
-            let hadj = canvas_scroller_space_pan_begin.hadjustment();
-            let vadj = canvas_scroller_space_pan_begin.vadjustment();
-            space_pan_origin_begin.set((hadj.value(), vadj.value()));
+            space_pan_origin_begin.set(pan_begin.origin());
             space_pan_surface_origin_begin
                 .set(gesture.current_event().and_then(|event| event.position()));
             space_pan_dragging_begin.set(true);
@@ -88,7 +86,7 @@ pub(super) fn wire_canvas_drag(
         drag_start_transform_begin.borrow_mut().replace(t);
         let view_point = Point { x, y };
 
-        if !t.contains_view(view_point) {
+        if !pan_begin.contains(view_point) || !t.contains_view(view_point) {
             return;
         }
 
@@ -147,10 +145,10 @@ pub(super) fn wire_canvas_drag(
                 }
 
                 // 1a. Handle hit — check control handles first.
-                if let Some(handle_idx) = st.arrow_control_handle_at(image_point) {
+                if let Some((handle_idx, centre)) = st.arrow_control_handle_at(image_point, t.scale) {
                     st.arrow_control_dragging = Some(handle_idx);
                     st.arrow_editing_controls = true;
-                    st.drag_start_view = Some(view_point);
+                    st.drag_start_view = Some(t.image_to_view(centre));
                     drop(st);
                     if let Some(area) = drawing_area_begin.upgrade() {
                         area.queue_draw();
@@ -204,10 +202,10 @@ pub(super) fn wire_canvas_drag(
 
             if selected_is_arrow {
                 // 1a. Handle hit — always check this first regardless of arrow_editing_controls.
-                if let Some(handle_idx) = st.arrow_control_handle_at(image_point) {
+                if let Some((handle_idx, centre)) = st.arrow_control_handle_at(image_point, t.scale) {
                     st.arrow_control_dragging = Some(handle_idx);
                     st.arrow_editing_controls = true;
-                    st.drag_start_view = Some(view_point);
+                    st.drag_start_view = Some(t.image_to_view(centre));
                     drop(st);
                     if let Some(area) = drawing_area_begin.upgrade() {
                         area.queue_draw();
@@ -555,25 +553,21 @@ pub(super) fn wire_canvas_drag(
     let space_pan_dragging_update = space_pan_dragging.clone();
     let space_pan_origin_update = space_pan_origin.clone();
     let space_pan_surface_origin_update = space_pan_surface_origin.clone();
-    let canvas_scroller_space_pan_update = canvas_scroller.clone();
+    let pan_update = preview_pan.clone();
     let rebuild_effects_async_drag_update = rebuild_effects_async.clone();
     let drag_start_transform_update = drag_start_transform.clone();
     drag.connect_drag_update(move |gesture, offset_x, offset_y| {
         if space_pan_dragging_update.get() {
-            let hadj = canvas_scroller_space_pan_update.hadjustment();
-            let vadj = canvas_scroller_space_pan_update.vadjustment();
             let (start_x, start_y) = space_pan_origin_update.get();
-            // GestureDrag offsets use drawing-area coordinates. Scrolling moves
-            // that widget beneath the pointer, feeding the adjustment back into
-            // the next offset and causing visible oscillation. GDK event positions
-            // are surface-relative, so their delta remains stable while panning.
             let (pan_x, pan_y) = stable_pan_offset(
                 space_pan_surface_origin_update.get(),
                 gesture.current_event().and_then(|event| event.position()),
                 (offset_x, offset_y),
             );
-            hadj.set_value((start_x - pan_x).clamp(hadj.lower(), hadj.upper() - hadj.page_size()));
-            vadj.set_value((start_y - pan_y).clamp(vadj.lower(), vadj.upper() - vadj.page_size()));
+            pan_update.set((start_x + pan_x, start_y + pan_y));
+            if let Some(area) = drawing_area_update.upgrade() {
+                area.queue_draw();
+            }
             return;
         }
 
@@ -657,7 +651,9 @@ pub(super) fn wire_canvas_drag(
                     && st.select_drag_anchor.is_some())
             {
                 let now = glib::monotonic_time();
-                if now - drag_last_redraw_update.get() < DRAG_REDRAW_INTERVAL_US {
+                if st.selected_arrow_style().is_none()
+                    && now - drag_last_redraw_update.get() < DRAG_REDRAW_INTERVAL_US
+                {
                     return;
                 }
 
@@ -699,9 +695,10 @@ pub(super) fn wire_canvas_drag(
 
             st.drag_shift_active = shift_pressed;
             st.update_drag(t.view_to_image(current_view));
+            let arrow = st.selected_tool == Tool::Arrow;
             drop(st);
             let now = glib::monotonic_time();
-            if now - drag_last_redraw_update.get() >= DRAG_REDRAW_INTERVAL_US {
+            if arrow || now - drag_last_redraw_update.get() >= DRAG_REDRAW_INTERVAL_US {
                 drag_last_redraw_update.set(now);
                 if let Some(area) = drawing_area_update.upgrade() {
                     area.queue_draw();
@@ -770,7 +767,18 @@ pub(super) fn wire_canvas_drag(
         }
 
         // Arrow control point dragging: clear and return
-        if st.arrow_control_dragging.is_some() {
+        if let Some(index) = st.arrow_control_dragging {
+            if let Some(start) = st.drag_start_view {
+                if offset_x != 0.0 || offset_y != 0.0 {
+                    st.move_arrow_control_handle(
+                        index,
+                        t.view_to_image(Point {
+                            x: start.x + offset_x,
+                            y: start.y + offset_y,
+                        }),
+                    );
+                }
+            }
             st.finalize_arrow_interaction_cleanup();
             drop(st);
             if let Some(area) = drawing_area_end.upgrade() {
@@ -829,6 +837,9 @@ pub(super) fn wire_canvas_drag(
                 return;
             }
 
+            if st.selected_tool == Tool::Arrow && t.contains_view(current_view) {
+                st.update_drag(t.view_to_image(current_view));
+            }
             if let Some(action) = st.finalize_drag_action() {
                 // Check if this action requires async effect rebuild
                 let needs_async_rebuild = EditorState::action_requires_effect_rebuild(&action);

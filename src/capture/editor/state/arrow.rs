@@ -35,6 +35,9 @@ impl EditorState {
 
         let AnnotationAction::Arrow {
             style: current_style,
+            control_points,
+            start,
+            end,
             ..
         } = action
         else {
@@ -46,6 +49,17 @@ impl EditorState {
         }
 
         *current_style = style;
+        if matches!(style, ArrowStyle::Curved | ArrowStyle::Double)
+            && control_points
+                .as_ref()
+                .is_none_or(|points| points.len() < 3)
+        {
+            let mid = Point {
+                x: (start.x + end.x) * 0.5,
+                y: (start.y + end.y) * 0.5,
+            };
+            *control_points = Some(vec![*start, mid, *end]);
+        }
         self.clear_redo_history();
         self.commit_history_change(before, super::history::HistoryKind::Edit);
         true
@@ -83,41 +97,23 @@ impl EditorState {
         true
     }
 
-    const CONTROL_HANDLE_HIT_RADIUS: f64 = 10.0;
-
-    pub fn arrow_control_handle_at(&self, point: Point) -> Option<usize> {
-        let action = self.selected_action()?;
-        if let AnnotationAction::Arrow {
+    /// Match the on-curve handle centres and the fixed screen-space handles.
+    pub fn arrow_control_handle_at(&self, point: Point, view_scale: f64) -> Option<(usize, Point)> {
+        let AnnotationAction::Arrow {
             control_points: Some(handles),
             ..
-        } = action
-        {
-            if handles.len() >= 3 {
-                // Curved/Double: hit-test against on-curve midpoint B(0.5)
-                let mid_on_curve = Point {
-                    x: 0.25 * handles[0].x + 0.5 * handles[1].x + 0.25 * handles[2].x,
-                    y: 0.25 * handles[0].y + 0.5 * handles[1].y + 0.25 * handles[2].y,
-                };
-                let test_points = [handles[0], mid_on_curve, handles[2]];
-                for (i, handle) in test_points.iter().enumerate() {
-                    let dx = point.x - handle.x;
-                    let dy = point.y - handle.y;
-                    if (dx * dx + dy * dy).sqrt() < Self::CONTROL_HANDLE_HIT_RADIUS {
-                        return Some(i);
-                    }
-                }
-            } else {
-                // Standard/Fancy: hit-test against start and end
-                for (i, handle) in handles.iter().enumerate() {
-                    let dx = point.x - handle.x;
-                    let dy = point.y - handle.y;
-                    if (dx * dx + dy * dy).sqrt() < Self::CONTROL_HANDLE_HIT_RADIUS {
-                        return Some(i);
-                    }
-                }
-            }
-        }
-        None
+        } = self.selected_action()?
+        else {
+            return None;
+        };
+        let radius = 11.0 / view_scale.max(0.01);
+        super::super::render::arrow_handle_centres(handles)
+            .iter()
+            .enumerate()
+            .map(|(index, p)| (index, *p, (p.x - point.x).hypot(p.y - point.y)))
+            .filter(|(_, _, distance)| *distance <= radius)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(index, centre, _)| (index, centre))
     }
 
     pub fn move_arrow_control_handle(&mut self, index: usize, new_pos: Point) {

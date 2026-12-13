@@ -13,6 +13,54 @@ use super::super::{
 pub(super) const CANVAS_PADDING: i32 = 24;
 pub(super) const EYEDROPPER_LOUPE_SIZE: i32 = 132;
 
+/// Preview-only camera. The model and exports stay in image coordinates.
+/// Offsets are logical pixels from the centre of the fitted frame.
+#[derive(Clone, Default)]
+pub(super) struct PreviewPan {
+    offset: Rc<Cell<(f64, f64)>>,
+    frame: Rc<Cell<(f64, f64, f64, f64)>>,
+    limit: Rc<Cell<(f64, f64)>>,
+}
+
+impl PreviewPan {
+    pub(super) fn place(&self, frame: (f64, f64, f64, f64), zoom: f64) -> (f64, f64) {
+        self.frame.set(frame);
+        let excess = (zoom - 1.0).max(0.0) * 0.5;
+        self.limit.set((frame.2 * excess, frame.3 * excess));
+        self.set(self.offset.get());
+        let (dx, dy) = self.offset.get();
+        (
+            frame.0 - frame.2 * excess + dx,
+            frame.1 - frame.3 * excess + dy,
+        )
+    }
+
+    pub(super) fn contains(&self, p: Point) -> bool {
+        let (x, y, w, h) = self.frame.get();
+        p.x >= x && p.y >= y && p.x <= x + w && p.y <= y + h
+    }
+
+    pub(super) fn origin(&self) -> (f64, f64) {
+        self.offset.get()
+    }
+
+    pub(super) fn set(&self, (x, y): (f64, f64)) {
+        let (w, h) = self.limit.get();
+        self.offset.set((x.clamp(-w, w), y.clamp(-h, h)));
+    }
+
+    pub(super) fn zoom(&self, ratio: f64) {
+        let (x, y) = self.origin();
+        self.offset.set((x * ratio, y * ratio));
+    }
+
+    pub(super) fn centre_on(&self, x: f64, y: f64, zoom: f64) {
+        let (_, _, w, h) = self.frame.get();
+        self.offset
+            .set(((0.5 - x) * w * zoom, (0.5 - y) * h * zoom));
+    }
+}
+
 /// Horizontal origin that centres `content_w` inside `viewport_w`.
 ///
 /// Content narrower than the viewport is centred; content wider (a zoomed
@@ -561,6 +609,24 @@ mod tests {
             top >= TOP_CLEARANCE && (PANE - 1400.0 - BOTTOM_PAD) < TOP_CLEARANCE,
             "clamped to the floor when the content overflows"
         );
+    }
+
+    #[test]
+    fn zoom_uses_the_fitted_frame_and_pan_reaches_all_four_corners() {
+        let pan = super::PreviewPan::default();
+        let frame = (80.0, 120.0, 800.0, 600.0);
+        assert_eq!(pan.place(frame, 2.0), (-320.0, -180.0));
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                pan.set((x * 5000.0, y * 5000.0));
+                let (left, top) = pan.place(frame, 2.0);
+                assert_eq!(left, if x > 0.0 { 80.0 } else { -720.0 });
+                assert_eq!(top, if y > 0.0 { 120.0 } else { -480.0 });
+                assert!(!pan.contains(super::Point { x: 79.0, y: 200.0 }));
+            }
+        }
+        assert_eq!(pan.place(frame, 1.0), (80.0, 120.0));
+        assert_eq!(pan.origin(), (0.0, 0.0));
     }
 
     #[test]

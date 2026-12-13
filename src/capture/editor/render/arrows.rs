@@ -8,6 +8,8 @@ use super::{
 pub struct ArrowGeometry {
     /// Sampled centerline of the shaft, tail first.
     pub body: Vec<Point>,
+    /// Retain the exact curve for painting; samples are only for hit testing and bounds.
+    control: Option<Point>,
     /// Each head as `[wing, tip, wing]`, stroked as an open chevron.
     pub heads: Vec<[Point; 3]>,
     /// Stroke width shared by the shaft and the heads.
@@ -133,6 +135,7 @@ pub fn arrow_geometry(
 
     Some(ArrowGeometry {
         body,
+        control,
         heads,
         line_width,
     })
@@ -144,8 +147,19 @@ fn append_arrow_path(context: &gtk4::cairo::Context, geometry: &ArrowGeometry, w
         return;
     };
     context.move_to(first.x, first.y);
-    for pt in &geometry.body[1..] {
-        context.line_to(pt.x, pt.y);
+    let last = geometry.body.last().unwrap();
+    if let Some(control) = geometry.control {
+        // An exact cubic equivalent avoids hundreds of stroked line joins per drag.
+        context.curve_to(
+            (first.x + 2.0 * control.x) / 3.0,
+            (first.y + 2.0 * control.y) / 3.0,
+            (last.x + 2.0 * control.x) / 3.0,
+            (last.y + 2.0 * control.y) / 3.0,
+            last.x,
+            last.y,
+        );
+    } else {
+        context.line_to(last.x, last.y);
     }
     if with_heads {
         for [left, tip, right] in &geometry.heads {
@@ -276,6 +290,15 @@ fn append_rounded_square(context: &gtk4::cairo::Context, center: Point, side: f6
     context.close_path();
 }
 
+/// The middle handle sits on the curve rather than at its control point.
+pub(crate) fn arrow_handle_centres(handles: &[Point]) -> Vec<Point> {
+    match handles {
+        [a, control, b, ..] => vec![*a, bezier_point(*a, *control, *b, 0.5), *b],
+        [a, b] => vec![*a, *b],
+        _ => Vec::new(),
+    }
+}
+
 pub fn draw_arrow_control_handles(
     context: &gtk4::cairo::Context,
     handles: Vec<Point>,
@@ -283,20 +306,7 @@ pub fn draw_arrow_control_handles(
     view_scale: f64,
 ) {
     let scale = view_scale.max(0.01);
-    let display_handles = if handles.len() >= 3 {
-        let (p0, p1, p2) = (handles[0], handles[1], handles[2]);
-        // On-curve midpoint B(0.5) = 0.25*P0 + 0.5*P1 + 0.25*P2
-        let mid_on_curve = Point {
-            x: 0.25 * p0.x + 0.5 * p1.x + 0.25 * p2.x,
-            y: 0.25 * p0.y + 0.5 * p1.y + 0.25 * p2.y,
-        };
-        vec![p0, mid_on_curve, p2]
-    } else if handles.len() == 2 {
-        handles
-    } else {
-        return;
-    };
-
+    let display_handles = arrow_handle_centres(&handles);
     let side = (MOVE_HANDLE_RADIUS * 2.0 - 2.0) / scale;
     let border = MOVE_HANDLE_OUTLINE_WIDTH / scale;
     let corner = 2.5 / scale;

@@ -23,12 +23,12 @@ impl EditorState {
     /// the toolbar slider. Text-aware strokes lock the detected text height instead.
     pub(super) fn current_highlighter_stroke_size(&self) -> f64 {
         self.locked_highlighter_stroke_size
-            .unwrap_or(self.stroke_size)
+            .unwrap_or_else(|| self.current_pen_stroke_size())
     }
 
     /// Thickness the pen paints with: the toolbar's stroke-size slider.
     pub(super) fn current_pen_stroke_size(&self) -> f64 {
-        self.stroke_size
+        self.stroke_size * self.annotation_scale()
     }
 
     pub fn begin_drag(&mut self, point: Point) {
@@ -105,7 +105,7 @@ impl EditorState {
             self.drag_shift_active,
         );
         let color = self.selected_color;
-        let stroke_size = self.stroke_size;
+        let stroke_size = self.current_pen_stroke_size();
 
         match self.selected_tool {
             Tool::Crop => None,
@@ -246,7 +246,7 @@ impl EditorState {
                             points = vec![first, constrained_last];
                         }
 
-                        let stroke_size = highlighter_stroke_size.unwrap_or(self.stroke_size);
+                        let stroke_size = highlighter_stroke_size.unwrap_or(pen_stroke_size);
 
                         if points.len() >= 2
                             && ((points[0].x - points[1].x).abs() > 0.1
@@ -276,7 +276,7 @@ impl EditorState {
             self.drag_shift_active,
         );
         let color = self.selected_color;
-        let stroke_size = self.stroke_size;
+        let stroke_size = self.current_pen_stroke_size();
         self.clear_drag();
 
         let mut result = match self.selected_tool {

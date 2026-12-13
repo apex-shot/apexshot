@@ -13,6 +13,7 @@ mod noise;
 pub(crate) mod scene_shadow;
 mod text;
 
+pub(crate) use arrows::arrow_handle_centres;
 pub use arrows::{
     arrow_geometry, arrow_line_width, arrow_min_length, draw_arrow, draw_arrow_control_handles,
     draw_arrow_selection_outline,

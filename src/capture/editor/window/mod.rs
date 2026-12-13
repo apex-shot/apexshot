@@ -720,6 +720,7 @@ fn setup_editor_window_full(
         img_height as f64,
     )));
     let zoom_level = Rc::new(Cell::new(1.0_f64));
+    let preview_pan = canvas::PreviewPan::default();
 
     let (default_width, default_height) =
         recommended_window_size_with_extra_width(img_width as i32, img_height as i32, 280);
@@ -3036,6 +3037,7 @@ fn setup_editor_window_full(
         transform: &transform,
         drawing_area: &drawing_area,
         zoom_level: &zoom_level,
+        preview_pan: preview_pan.clone(),
         undo_btn: &undo_btn,
         redo_btn: &redo_btn,
         delete_selected_btn: &delete_selected_btn,
@@ -3226,7 +3228,7 @@ fn setup_editor_window_full(
         traffic_minimize: traffic_minimize.clone(),
         traffic_zoom: traffic_zoom.clone(),
         canvas_overlay: canvas_overlay.clone(),
-        canvas_scroller: canvas_scroller.clone(),
+        preview_pan,
         zoom_button: zoom_button.clone(),
         zoom_label: zoom_label.clone(),
         zoom_header_label: zoom_header_label.clone(),

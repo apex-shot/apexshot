@@ -1,6 +1,6 @@
 use gtk4::{
     glib, prelude::*, Application, ApplicationWindow, Box as GtkBox, Button, CheckButton,
-    DrawingArea, Label, Overlay, Scale, ScrolledWindow,
+    DrawingArea, Label, Overlay, Scale,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -76,7 +76,7 @@ pub(super) struct EventContext {
     pub traffic_minimize: Button,
     pub traffic_zoom: Button,
     pub canvas_overlay: Overlay,
-    pub canvas_scroller: ScrolledWindow,
+    pub preview_pan: super::canvas::PreviewPan,
     pub zoom_button: Button,
     pub zoom_label: Label,
     pub zoom_header_label: Label,
@@ -172,7 +172,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         traffic_minimize,
         traffic_zoom,
         canvas_overlay: _canvas_overlay,
-        canvas_scroller,
+        preview_pan,
         zoom_button,
         zoom_label: _zoom_label,
         zoom_header_label,
@@ -263,7 +263,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         &state,
         &transform,
         &drawing_area,
-        &canvas_scroller,
+        &preview_pan,
         &zoom_button,
         &zoom_header_label,
         &zoom_popup,
@@ -376,7 +376,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         &state,
         &transform,
         &drawing_area,
-        &canvas_scroller,
+        &preview_pan,
         &space_pan_active,
         &space_pan_dragging,
         &space_pan_origin,
@@ -387,6 +387,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
     );
 
     wire_canvas_click(
+        &preview_pan,
         &window,
         &state,
         &transform,
@@ -413,6 +414,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
     );
 
     wire_canvas_motion(
+        &preview_pan,
         &window,
         &state,
         &transform,
