@@ -727,6 +727,7 @@ mod tests {
                 color,
                 style: NumberingStyle::Numeric,
                 size: NumberSize::default(),
+                marker_scale: 1.0,
                 shadow: false,
             },
             AnnotationAction::Obfuscate {

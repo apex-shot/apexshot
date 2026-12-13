@@ -348,6 +348,11 @@ pub enum NumberSize {
     ExtraLarge,
 }
 
+// Older documents used unscaled source-pixel sizes.
+fn default_marker_scale() -> f64 {
+    1.0
+}
+
 /// Serializable annotation - mirrors AnnotationAction but with serializable types
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -408,6 +413,8 @@ pub enum SerializableAnnotation {
         color: Color,
         style: NumberingStyle,
         size: NumberSize,
+        #[serde(default = "default_marker_scale")]
+        marker_scale: f64,
         shadow: bool,
     },
     Obfuscate {

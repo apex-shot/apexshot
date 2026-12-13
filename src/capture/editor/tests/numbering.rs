@@ -161,6 +161,23 @@ fn bar_size_switch_resizes_the_selected_marker_and_the_next_one() {
 }
 
 #[test]
+fn number_presets_scale_with_the_image_and_stay_inside_the_edges() {
+    use crate::capture::editor::selection::action_bounds_with_padding;
+
+    for (w, h) in [(2048, 1024), (1024, 2048)] {
+        let mut state = EditorState::new(RgbaImage::new(w, h));
+        state.set_number_size(NumberSize::Small);
+        state.add_number_marker(Point { x: 0.0, y: 0.0 });
+        for (size, diameter) in NumberSize::ALL.into_iter().zip([48, 60, 80, 100]) {
+            state.set_number_size(size);
+            let bounds = action_bounds_with_padding(&state.actions[0], 0.0).unwrap();
+            assert_eq!((bounds.x, bounds.y), (0, 0));
+            assert_eq!((bounds.width, bounds.height), (diameter, diameter));
+        }
+    }
+}
+
+#[test]
 fn number_marker_hit_box_follows_the_marker_size() {
     let mut state = EditorState::new(RgbaImage::new(200, 200));
     state.add_number_marker(Point { x: 40.0, y: 40.0 });

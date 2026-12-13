@@ -90,10 +90,15 @@ pub fn action_bounds_with_padding(action: &AnnotationAction, padding: f64) -> Op
                 (bounds.rect.y + bounds.rect.height) as f64 + padding,
             )
         }
-        AnnotationAction::Number { position, size, .. } => {
+        AnnotationAction::Number {
+            position,
+            size,
+            marker_scale,
+            ..
+        } => {
             // Markers are drawn at their own size radius; the hit box follows it so
             // reselecting a Large/ExtraLarge marker does not miss the circle.
-            let radius = size.radius() + padding;
+            let radius = size.radius() * marker_scale + padding;
             Rect::from_bounds(
                 position.x - radius,
                 position.y - radius,
