@@ -28,7 +28,13 @@ pub(crate) fn save_edited_image_snapshot(
 
     let result = match ext.as_str() {
         "jpg" | "jpeg" => {
-            let rgb = DynamicImage::ImageRgba8(final_image).to_rgb8();
+            // JPEG cannot store alpha. Dropping it exposes the black RGB
+            // underneath transparent padding and darkens antialiased edges.
+            let mut image = final_image;
+            for pixel in image.pixels_mut() {
+                *pixel = super::render::flatten_pixel_over_white(*pixel);
+            }
+            let rgb = DynamicImage::ImageRgba8(image).into_rgb8();
             rgb.save_with_format(&temporary_path, image::ImageFormat::Jpeg)
         }
         "png" => crate::utils::png_io::save_rgba_image(&temporary_path, &final_image),

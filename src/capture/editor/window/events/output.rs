@@ -658,6 +658,16 @@ pub(super) fn wire_output_lifecycle(
                 return;
             }
 
+            // A JPEG source must not silently turn a transparent frame opaque.
+            let transparent_canvas = {
+                use crate::capture::editor::types::{frame_needs_canvas, BackgroundStyle};
+                let state = state_save.lock().unwrap();
+                state.background_style == BackgroundStyle::None
+                    && (frame_needs_canvas(state.frame_style, state.border_thickness)
+                        || !state.static_image_transform.is_identity())
+            };
+            let overwrite_original =
+                overwrite_original && !(transparent_canvas && is_jpeg(&path_save));
             if !static_export_needs_chooser(&path_save, overwrite_original) {
                 start_static_export(
                     state_save,
@@ -679,7 +689,10 @@ pub(super) fn wire_output_lifecycle(
             let Some(parent) = window_save.upgrade() else {
                 return;
             };
-            let suggestion = edited_image_suggestion(&path_save, &config);
+            let mut suggestion = edited_image_suggestion(&path_save, &config);
+            if transparent_canvas && is_jpeg(&suggestion) {
+                suggestion = collision_free_suggestion(suggestion.with_extension("png"));
+            }
             save_chooser_open.set(true);
             let save_chooser_open_done = save_chooser_open.clone();
             let save_chooser_done = save_chooser.clone();
@@ -743,6 +756,12 @@ pub(super) fn wire_output_lifecycle(
             app.quit();
         }
     });
+}
+
+fn is_jpeg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
 }
 
 fn static_export_needs_chooser(path: &Path, overwrite_original: bool) -> bool {
