@@ -95,10 +95,7 @@ thread_local! {
     static FINAL_MASKS: Masks = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn cached_mask(
-    geometry: SceneShadowGeometry,
-    interactive: bool,
-) -> Option<(ImageSurface, (f64, f64, f64, f64))> {
+pub(crate) fn mask_geometry(geometry: SceneShadowGeometry) -> SceneShadowGeometry {
     let (mut x, mut y) = geometry.corners[0];
     let (mut right, mut bottom) = (x, y);
     for (cx, cy) in geometry.corners {
@@ -109,12 +106,19 @@ fn cached_mask(
     }
     let (width, height) = (right - x, bottom - y);
     let pad = (geometry.blur * 1.35).ceil() + 2.0;
-    let key = SceneShadowGeometry {
+    SceneShadowGeometry {
         bounds: (x - pad, y - pad, width + 2.0 * pad, height + 2.0 * pad),
         offset: (0.0, 0.0),
         opacity: 1.0,
         ..geometry
-    };
+    }
+}
+
+fn cached_mask(
+    geometry: SceneShadowGeometry,
+    interactive: bool,
+) -> Option<(ImageSurface, (f64, f64, f64, f64))> {
+    let key = mask_geometry(geometry);
     let (cache, edge) = if interactive {
         (&LIVE_MASKS, 192.0)
     } else {

@@ -2387,6 +2387,7 @@ mod tests {
     #[test]
     fn motion_and_text_clips_paint_their_lane_colour() {
         let mut model = Model::default();
+        model.set_duration(6.0);
         model.add_segment_at(1.0).unwrap();
         model.add_text_at(1.0).unwrap();
         model.selected = None;
@@ -2448,12 +2449,15 @@ mod tests {
     #[test]
     fn lane_click_adds_selects_and_snaps_real_motion_segments() {
         let mut model = Model::default();
+        model.set_duration(6.0);
         assert_eq!(model.motion_add_span(1.0), Some((1.0, 2.0)));
         assert_eq!(
             activate_lane(&mut model, false, 100.0, 600.0),
             Some((1.0, 2.0))
         );
         assert_eq!(model.selected, Some(0));
+        assert_eq!(model.segments[0].to.scale, 1.0);
+        model.set_selected_end_scale(2.0);
         assert_eq!(model.segments[0].to.scale, 2.0);
         assert!(model.sample(1.5).scale > 1.0);
         assert_eq!(lane_add_span(&model, false, 1.5, 600.0), None);
@@ -2468,6 +2472,8 @@ mod tests {
         assert_eq!(model.segments.len(), 2);
         assert_eq!(model.selected, Some(1));
         assert_eq!(model.segments[1].from.scale, 2.0);
+        assert_eq!(model.segments[1].to.scale, 2.0);
+        model.set_selected_end_scale(1.0);
         assert_eq!(model.segments[1].to.scale, 1.0);
 
         model.set_duration(1.5);
@@ -2479,7 +2485,9 @@ mod tests {
     #[test]
     fn selecting_a_lane_clip_keeps_an_inside_head_and_parks_an_outside_one() {
         let mut model = Model::default();
-        model.add_text_at(1.0).unwrap();
+        model.set_duration(6.0);
+        let text = model.add_text_at(1.0).unwrap();
+        model.set_text_range(text, 1.0, 2.0);
         model.add_segment_at(3.0).unwrap();
 
         // A head outside the title lands halfway through it, past the
@@ -2537,6 +2545,7 @@ mod tests {
     fn hover_tracks_horizontal_pointer_and_lane_and_click_creates_clip() {
         let Some(()) = crate::test_support::with_gtk(|| {
             let timeline = build(1.0, true);
+            timeline.shared.model.borrow_mut().set_duration(6.0);
             timeline.dock.measure(Orientation::Horizontal, -1);
             let height = timeline.dock.measure(Orientation::Vertical, 600).0.max(300);
             timeline.dock.allocate(600, height, -1, None);
@@ -2577,6 +2586,7 @@ mod tests {
             assert_eq!(timeline.shared.model.borrow().segments[0].start, 3.0);
             assert!(timeline.shared.playing.get());
             timeline.pause();
+            timeline.edit_motion(|state| state.set_selected_end_scale(2.0), false);
             hover.emit_by_name::<()>("motion", &[&(width * (3.5 / 6.0)), &y]);
             assert!(timeline.preview_frames(100.0, 100.0)[0].0.scale > 1.0);
             hover.emit_by_name::<()>("leave", &[]);
@@ -2595,6 +2605,7 @@ mod tests {
     fn motion_blur_frames_honours_each_budget_and_sample_cap() {
         let mut model = Model::default();
         model.add_segment_at(0.0);
+        model.set_selected_end_scale(2.0);
         model.playhead = 0.3;
         model.set_motion_blur(1.0);
         let preview = motion_blur_frames(
@@ -2635,6 +2646,7 @@ mod tests {
             timeline.edit_motion(
                 |state| {
                     state.add_segment_at(0.0);
+                    state.set_selected_end_scale(2.0);
                     state.playhead = 0.3;
                 },
                 false,

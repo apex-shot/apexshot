@@ -1342,33 +1342,9 @@ impl EditorHost {
                 let interactive = appearance_drag
                     || (part == MotionPaintPart::Foreground && !export)
                     || (motion && live);
-                // During a light/opacity drag, move a cached unoffset silhouette
-                // instead of blurring the same card again for every pointer event.
-                let mut mask_geometry = shadow;
-                if interactive {
-                    let margin = shadow.blur * 1.5
-                        + f64::from(st.working_image.width().min(st.working_image.height())) * 0.1;
-                    let min_x = shadow.corners.iter().map(|p| p.0).fold(0.0, f64::min);
-                    let min_y = shadow.corners.iter().map(|p| p.1).fold(0.0, f64::min);
-                    let max_x = shadow
-                        .corners
-                        .iter()
-                        .map(|p| p.0)
-                        .fold(layout.width, f64::max);
-                    let max_y = shadow
-                        .corners
-                        .iter()
-                        .map(|p| p.1)
-                        .fold(layout.height, f64::max);
-                    mask_geometry.bounds = (
-                        min_x - margin,
-                        min_y - margin,
-                        max_x - min_x + margin * 2.0,
-                        max_y - min_y + margin * 2.0,
-                    );
-                    mask_geometry.offset = (0.0, 0.0);
-                    mask_geometry.opacity = 1.0;
-                }
+                // Match export's padded silhouette even when the shadow extends
+                // beyond the canvas. Apply light position and opacity at paint time.
+                let mask_geometry = render::scene_shadow::mask_geometry(shadow);
                 // A live frame keeps a small mask; the parked frame gets the
                 // full-resolution one. The edge is part of the key so a live mask
                 // is never reused as a sharp one.
@@ -1401,14 +1377,12 @@ impl EditorHost {
                     context.scale(t.canvas_scale, t.canvas_scale);
                     context.rectangle(0.0, 0.0, layout.width, layout.height);
                     context.clip();
-                    if interactive {
-                        context.translate(shadow.offset.0, shadow.offset.1);
-                    }
+                    context.translate(shadow.offset.0, shadow.offset.1);
                     render::scene_shadow::paint_shadow_mask(
                         context,
                         &mask,
                         mask_geometry.bounds,
-                        if interactive { shadow.opacity } else { 1.0 },
+                        shadow.opacity,
                     );
                     let _ = context.restore();
                 }
