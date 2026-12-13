@@ -806,6 +806,7 @@ pub(super) fn hovered_text(
         .text_segments
         .iter()
         .enumerate()
+        .filter(|(_, s)| !s.format.free_position)
         .filter(|(_, s)| {
             !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end
         })

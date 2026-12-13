@@ -458,7 +458,8 @@ pub(super) fn install(
             runtime.preview_frame = None;
             runtime.motion.playhead = time;
             for line in &mut runtime.motion.text_segments {
-                if line.is_disabled
+                if line.format.free_position
+                    || line.is_disabled
                     || line.text.trim().is_empty()
                     || time < line.start
                     || time > line.end
@@ -510,6 +511,7 @@ pub(super) fn install(
             runtime.hover_time = None;
             runtime.hover_track = None;
             for text in &mut runtime.motion.text_segments {
+                text.format.free_position = false;
                 text.format.outside_from_anchor = Some(from);
                 text.format.outside_from_alignment = None;
                 text.format.outside_drag_offset = (0.0, 0.0);
