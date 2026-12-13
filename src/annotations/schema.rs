@@ -533,6 +533,7 @@ mod tests {
                 perspective: 0.4,
                 pos_x: 0.2,
                 pos_y: -0.1,
+                zoom: 1.0,
             };
         let json = serde_json::to_string(&file).unwrap();
         let parsed: AnnotationFile = serde_json::from_str(&json).unwrap();

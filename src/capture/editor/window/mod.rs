@@ -320,6 +320,7 @@ mod empty_state;
 mod events;
 mod floating_bar;
 mod focus_bar;
+mod font_previews;
 mod footer;
 mod highlighter_bar;
 mod inspectors;
@@ -333,6 +334,7 @@ mod number_bar;
 mod obfuscate_bar;
 mod picker_placement;
 mod static_transform_panel;
+mod static_transform_preview;
 mod stroke_bar;
 mod studio_mark;
 mod text_bar;
@@ -1255,13 +1257,20 @@ fn setup_editor_window_full(
     let upload_btn = footer_parts.upload_btn;
     let save_btn = footer_parts.save_btn;
     let save_spinner = footer_parts.save_spinner;
-    copy_btn.add_css_class("editor-sidebar-action-button");
-    upload_btn.add_css_class("editor-sidebar-action-button");
     if empty_drop_zone {
         copy_btn.set_sensitive(false);
         upload_btn.set_sensitive(false);
         save_btn.set_sensitive(false);
     }
+    // Export takes the former color chip's slot in the right top row at
+    // the row's 28px control height, so the row neither grows nor changes:
+    // every action button now lives along the top. The chip stays in the
+    // tree (hidden) so its label sync keeps running.
+    save_btn.add_css_class("editor-export-pill");
+    save_btn.set_size_request(-1, 28);
+    sidebar_utility_controls.insert_child_after(&save_btn, Some(&color_status));
+    sidebar_utility_controls.insert_child_after(&save_spinner, Some(&save_btn));
+    color_status.set_visible(false);
 
     // The Background tool runs on the shared Motion runtime: seed it from the
     // restored per-image state before the appearance panels are built and the
@@ -1283,9 +1292,11 @@ fn setup_editor_window_full(
             .motion
             .appearance
             .source_upscale = st.source_upscale;
-        // Fresh images (None) stay on None so Motion looks like Static;
-        // images with a saved background import it so both start in sync.
-        if st.background_style != BackgroundStyle::None {
+        // Seed Motion from the restored static record for every image, fill or
+        // not: the canvas ratio is part of what must survive the mode switch,
+        // and a transparent still has one too. A None fill still lands on
+        // Motion's None, so the two modes keep sharing one background.
+        {
             let session = motion_host.session();
             let mut runtime = session.runtime.borrow_mut();
             let (appearance, frame, scene_shadow) = {
@@ -1312,6 +1323,9 @@ fn setup_editor_window_full(
         let session = motion_host.session();
         let mut runtime = session.runtime.borrow_mut();
         super::motion_project::restore_into(&mut runtime.motion, &path);
+        // Legacy projects kept the last enhancement as an editing preference.
+        // It must not turn an ordinary export, copy or share into a Studio action.
+        runtime.motion.appearance.source_upscale = super::upscale::SourceUpscale::Off;
         runtime.refresh_motion_surfaces();
     }
     *background_fill_slot.borrow_mut() = Some(Rc::new({
@@ -1332,13 +1346,17 @@ fn setup_editor_window_full(
     {
         let state = state.clone();
         let in_motion = in_motion.clone();
-        crate::studio_trial::attach_export_tooltip(&save_btn, move || {
-            if in_motion.get() {
-                crate::studio_entitlement::capabilities_for_motion_export()
-            } else {
-                state.lock().unwrap().studio_capabilities()
-            }
-        });
+        crate::studio_trial::attach_export_feedback(
+            &save_btn,
+            move || {
+                if in_motion.get() {
+                    crate::studio_entitlement::capabilities_for_motion_export()
+                } else {
+                    state.lock().unwrap().studio_capabilities()
+                }
+            },
+            footer::sync_export_face,
+        );
     }
 
     let tracked_window_id = next_tracked_window_id("annotate-editor");
@@ -1424,24 +1442,25 @@ fn setup_editor_window_full(
     let open_color_picker: Rc<dyn Fn()> = Rc::new({
         let set_picker_target_for_active_tool = set_picker_target_for_active_tool.clone();
         let color_popover = color_popover.downgrade();
-        let color_status = color_status.clone();
+        let export_anchor = save_btn.clone();
         move || {
             // The Colors panel edits whichever colour the active tool owns, so
             // its popover points the shared picker there before it opens.
             set_picker_target_for_active_tool();
             if let Some(popover) = color_popover.upgrade() {
-                // One popover, many anchors: reparent under the Colors chip
-                // when the bar triggers last owned it.
+                // One popover, many anchors: reparent under the top-row
+                // Export pill (where the color chip sat) when the bar
+                // triggers last owned it.
                 if popover
                     .parent()
-                    .is_none_or(|parent| parent != *color_status.upcast_ref::<gtk4::Widget>())
+                    .is_none_or(|parent| parent != *export_anchor.upcast_ref::<gtk4::Widget>())
                 {
                     if popover.parent().is_some() {
                         popover.unparent();
                     }
                     popover.set_position(gtk4::PositionType::Bottom);
                     popover.set_pointing_to(None);
-                    popover.set_parent(&color_status);
+                    popover.set_parent(&export_anchor);
                 }
                 popover.popup();
             }
@@ -1639,7 +1658,6 @@ fn setup_editor_window_full(
         number_start_row: &number_start_row,
         number_size_list: &number_size_list,
         highlighter_inspector_list: &highlighter_inspector_list,
-        sidebar_utility_controls: &sidebar_utility_controls,
         background_inspector: &background_inspector,
         colors_inspector: &colors_inspector,
         placeholder_inspector: &placeholder_inspector,
@@ -1647,10 +1665,6 @@ fn setup_editor_window_full(
         motion_appearance_inspector: &motion_host.parts.panels.appearance_inspector,
         motion_watermark_inspector: &motion_host.parts.panels.watermark_inspector,
         motion_text_inspector: &motion_host.parts.panels.text_inspector,
-        copy_btn: &copy_btn,
-        upload_btn: &upload_btn,
-        save_btn: &save_btn,
-        save_spinner: &save_spinner,
     });
 
     // Canvas fills the pane (checkerboard). Toolbar + drag strip float on top;
@@ -1671,11 +1685,82 @@ fn setup_editor_window_full(
     canvas_stack.set_visible_child_name(motion_mode::STATIC_PAGE);
     canvas_with_toolbar.set_child(Some(&canvas_stack));
 
+    let right_inspector = inspectors::build_empty_right_inspector();
+    let (share_row, transform_panel) = static_transform_panel::build_static_transform_panel(
+        &motion_host.session(),
+        &state,
+        &drawing_area,
+        Some(background_interact_forwarder.clone()),
+        &static_transform_sync_slot,
+        upload_btn.clone(),
+        copy_btn.clone(),
+    );
+    let right_stack = gtk4::Stack::new();
+    right_stack.set_transition_type(gtk4::StackTransitionType::None);
+    right_stack.set_vhomogeneous(false);
+    right_stack.set_hhomogeneous(false);
+    right_stack.add_named(&transform_panel, Some("transform"));
+    right_stack.add_named(&motion_host.parts.transform.camera_panel, Some("camera"));
+    let text_controls = &motion_host.parts.text;
+    right_stack.add_named(&text_controls.gallery.styles, Some("fonts"));
+    right_stack.add_named(&text_controls.gallery.animations, Some("animations"));
+    let update_gallery = Rc::new({
+        let right = right_stack.clone();
+        let canvas = canvas_stack.downgrade();
+        let inspector = inspector_stack.downgrade();
+        let pages = text_controls.pages.downgrade();
+        let title = text_controls.text_title.downgrade();
+        move || {
+            let editing = inspector
+                .upgrade()
+                .and_then(|s| s.visible_child_name())
+                .as_deref()
+                == Some(motion_mode::TEXT_PAGE)
+                && title.upgrade().is_some_and(|label| label.get_visible());
+            let animate = pages
+                .upgrade()
+                .and_then(|s| s.visible_child_name())
+                .as_deref()
+                == Some("animate");
+            let motion = canvas
+                .upgrade()
+                .and_then(|s| s.visible_child_name())
+                .as_deref()
+                == Some(motion_mode::MOTION_PAGE);
+            right.set_visible_child_name(if !motion {
+                "transform"
+            } else if !editing {
+                "camera"
+            } else if animate {
+                "animations"
+            } else {
+                "fonts"
+            });
+        }
+    });
+    for stack in [&inspector_stack, &text_controls.pages, &canvas_stack] {
+        let update = update_gallery.clone();
+        stack.connect_visible_child_name_notify(move |_| update());
+    }
+    text_controls
+        .text_title
+        .connect_visible_notify(move |_| update_gallery());
+    right_stack.set_visible_child_name("transform");
+    let right_scroll = gtk4::ScrolledWindow::new();
+    right_scroll.add_css_class("editor-inspector-scroll");
+    right_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    right_scroll.set_vexpand(true);
+    right_scroll.set_child(Some(&right_stack));
+    inspector.prepend(&share_row);
+    right_inspector.append(&sidebar_utility_controls);
+    right_inspector.append(&right_scroll);
+
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
     workspace.set_hexpand(true);
     workspace.set_vexpand(true);
-    workspace.append(&canvas_with_toolbar);
     workspace.append(&inspector);
+    workspace.append(&canvas_with_toolbar);
+    workspace.append(&right_inspector);
 
     *drawing_area_placeholder.borrow_mut() = Some(drawing_area.downgrade());
 
@@ -1940,11 +2025,7 @@ fn setup_editor_window_full(
         &docked_inset,
     );
 
-    // The look chip and the Studio trial card share the band under the
-    // floating toolbar (and under a docked tool bar when one is up), centred
-    // on the toolbar. Both live over the static canvas, so the anchor reports
-    // coordinates in `canvas_overlay` and the chip only ever moves its margin.
-    let look_chip_holder: Rc<RefCell<Option<glib::WeakRef<GtkBox>>>> = Rc::new(RefCell::new(None));
+    // Seat the look chip below the floating toolbar and any docked tool bar.
     let look_dock_anchor: Rc<dyn Fn() -> Option<(f64, f64)>> = {
         // The chip's own tick callback retains this closure, so the overlay is
         // weak: chip -> tick -> anchor -> overlay -> chip would be a cycle.
@@ -2002,26 +2083,6 @@ fn setup_editor_window_full(
             Some((center_x, top_y + floating_bar::DOCK_PAD))
         })
     };
-    let trial_toast_anchor = Some(crate::studio_trial_toast::Anchor::new(
-        canvas_overlay.clone(),
-        {
-            let anchor = look_dock_anchor.clone();
-            let chip = look_chip_holder.clone();
-            Rc::new(move || {
-                let (center_x, top_y) = anchor()?;
-                let chip_bottom = chip
-                    .borrow()
-                    .as_ref()
-                    .and_then(|chip| chip.upgrade())
-                    .filter(|chip| chip.is_mapped())
-                    .map(|chip| f64::from(chip.margin_top()) + f64::from(chip.height()));
-                let top_y = chip_bottom
-                    .map(|bottom| top_y.max(bottom + floating_bar::DOCK_PAD))
-                    .unwrap_or(top_y);
-                Some((center_x, top_y))
-            })
-        },
-    ));
 
     color_status.set_tooltip_text(Some(&t("Colors")));
     color_status.set_cursor_from_name(Some("pointer"));
@@ -2645,6 +2706,17 @@ fn setup_editor_window_full(
     });
 
     root.append(&workspace);
+    let dock = &motion_host.parts.timeline.timeline_card;
+    dock.set_visible(false);
+    root.append(dock);
+    canvas_stack.connect_visible_child_name_notify({
+        let dock = dock.clone();
+        move |stack| {
+            dock.set_visible(
+                stack.visible_child_name().as_deref() == Some(motion_mode::MOTION_PAGE),
+            )
+        }
+    });
 
     // Keep window-wide transient UI above the editor layout.
     let root_overlay = Overlay::new();
@@ -2733,7 +2805,6 @@ fn setup_editor_window_full(
         chip.root
             .set_margin_top(super::ui_support::EDITOR_LOOK_CHIP_TOP);
         canvas_overlay.add_overlay(&chip.root);
-        *look_chip_holder.borrow_mut() = Some(chip.root.downgrade());
         chip.root.add_tick_callback({
             let anchor = look_dock_anchor.clone();
             move |chip, _| {
@@ -2758,6 +2829,7 @@ fn setup_editor_window_full(
         zoom_button: &zoom_button,
         zoom_plus_btn: &zoom_plus_btn,
         motion_btn: &motion_host.parts.shell.motion_btn,
+        frame_btn: &motion_host.parts.shell.frame_btn,
         history_group: &history_group,
         zoom_popup: &zoom_popup,
     });
@@ -3156,7 +3228,6 @@ fn setup_editor_window_full(
         traffic_minimize: traffic_minimize.clone(),
         traffic_zoom: traffic_zoom.clone(),
         canvas_overlay: canvas_overlay.clone(),
-        trial_toast_anchor: trial_toast_anchor.clone(),
         preview_pan,
         zoom_button: zoom_button.clone(),
         zoom_label: zoom_label.clone(),
@@ -3227,7 +3298,7 @@ fn setup_editor_window_full(
         stroke_size_button: stroke_size_button.clone(),
         stroke_size_list: line_inspector_list.clone(),
         in_motion: in_motion.clone(),
-        export_motion: motion_host.export_callback(),
+        export_session: motion_host.session(),
         look_pending_remove: look_chip
             .as_ref()
             .map(|chip| chip.pending_remove.clone())
@@ -3730,7 +3801,7 @@ mod tests {
         assert!(
             production_source.contains("let inspector_stack = Stack::new();")
                 && production_source.contains("inspector_stack.set_hhomogeneous(false);")
-                && production_source.contains("const INSPECTOR_SIDEBAR_WIDTH: i32 = 320;")
+                && production_source.contains("const INSPECTOR_SIDEBAR_WIDTH: i32 = 242;")
                 && production_source.contains(
                     "inspector_stack.set_width_request(INSPECTOR_SIDEBAR_WIDTH);"
                 )

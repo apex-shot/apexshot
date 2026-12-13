@@ -28,6 +28,21 @@
     min-height: 0;
 }
 
+/* The frame picker sits on the sidebar's black, like the floating bar it
+ * opens from. Its corner is concentric with the 8px W/H fields inside: their
+ * radius plus the 10px inset around them. */
+popover.editor-popover.editor-frame-popover > contents {
+    padding: 10px;
+    background-color: @recording-editor-surface;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 18px;
+}
+
+.editor-root.editor-theme-light popover.editor-popover.editor-frame-popover > contents {
+    background-color: #eef0f5;
+    border-color: rgba(17, 24, 39, 0.10);
+}
+
 popover.editor-popover > contents,
 popover.editor-subbar-popover > contents,
 popover.recording-editor-dropdown-popover > contents,

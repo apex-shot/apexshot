@@ -268,33 +268,54 @@ pub(super) fn show_success(parent: &ApplicationWindow, path: PathBuf) {
     });
 }
 
-pub(super) fn show_manual_zoom_notice(parent: &ApplicationWindow) {
-    let (wrapper, root) = dialog_card();
-
-    let title = Label::new(Some(&t("No pointer data found")));
-    title.add_css_class("recording-editor-dialog-title");
-    title.set_xalign(0.0);
-    let body = Label::new(Some(&t(
-        "Open Zoom and choose Detect to place zooms from the recorded clicks, or use Manual mode to place them yourself.",
-    )));
-    body.add_css_class("recording-editor-dialog-body");
-    body.set_xalign(0.0);
-    constrain_dialog_body(&body);
-    let button_row = GtkBox::new(Orientation::Horizontal, 12);
-    button_row.set_halign(Align::End);
-    button_row.set_margin_top(14);
-
-    let close = Button::with_label(&t("Got it"));
+/// Editor notices use a compact centered card. Export and its progress
+/// dialogs retain their wider layout and separate action styling.
+fn show_notice(
+    parent: &ApplicationWindow,
+    icon_name: &str,
+    title: &str,
+    message: &str,
+    action: &str,
+) {
+    let wrapper = GtkBox::new(Orientation::Vertical, 0);
+    wrapper.add_css_class("recording-editor-dialog-bg");
+    wrapper.add_css_class("recording-editor-notice");
+    let root = GtkBox::new(Orientation::Vertical, 12);
+    root.add_css_class("recording-editor-dialog-root");
+    wrapper.append(&root);
+    let icon = gtk4::Image::from_icon_name(icon_name);
+    icon.add_css_class("recording-editor-notice-icon");
+    icon.set_pixel_size(32);
+    root.append(&icon);
+    for (text, class) in [
+        (title, "recording-editor-dialog-title"),
+        (message, "recording-editor-dialog-body"),
+    ] {
+        let label = Label::new(Some(text));
+        label.add_css_class(class);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        label.set_max_width_chars(36);
+        label.set_justify(gtk4::Justification::Center);
+        label.set_xalign(0.5);
+        root.append(&label);
+    }
+    let close = Button::with_label(action);
     close.set_has_frame(false);
     close.add_css_class("recording-editor-primary-button");
-    button_row.append(&close);
-
-    root.append(&title);
-    root.append(&body);
-    root.append(&button_row);
-
+    root.append(&close);
     let dialog = popup_on_editor(parent, &wrapper);
     close.connect_clicked(move |_| close_editor_popup(&dialog));
+}
+
+pub(super) fn show_manual_zoom_notice(parent: &ApplicationWindow) {
+    show_notice(
+        parent,
+        "zoom-in-symbolic",
+        &t("No pointer data found"),
+        &t("Use Detect in Zoom to find recorded clicks, or place zooms manually."),
+        &t("Got it"),
+    );
 }
 
 pub(super) fn show_error(
@@ -303,36 +324,11 @@ pub(super) fn show_error(
     message: &str,
     detail: Option<&str>,
 ) {
-    let (wrapper, root) = dialog_card();
-
-    let title_label = Label::new(Some(title));
-    title_label.add_css_class("recording-editor-dialog-title");
-    title_label.set_xalign(0.0);
-
-    let body_text = match detail {
+    let body = match detail {
         Some(d) if !d.is_empty() => format!("{message}\n\n{d}"),
         _ => message.to_string(),
     };
-    let body = Label::new(Some(&body_text));
-    body.add_css_class("recording-editor-dialog-body");
-    body.set_xalign(0.0);
-    constrain_dialog_body(&body);
-
-    let button_row = GtkBox::new(Orientation::Horizontal, 12);
-    button_row.set_halign(Align::End);
-    button_row.set_margin_top(14);
-
-    let close = Button::with_label(&t("Close"));
-    close.set_has_frame(false);
-    close.add_css_class("recording-editor-primary-button");
-    button_row.append(&close);
-
-    root.append(&title_label);
-    root.append(&body);
-    root.append(&button_row);
-
-    let dialog = popup_on_editor(parent, &wrapper);
-    close.connect_clicked(move |_| close_editor_popup(&dialog));
+    show_notice(parent, "dialog-warning-symbolic", title, &body, &t("Close"));
 }
 
 pub(super) fn show_export_in_progress_close(

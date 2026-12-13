@@ -221,7 +221,7 @@ impl MotionFontPicker {
         self.button.clone()
     }
 
-    pub(super) fn set_family(&self, family: &str) {
+    pub(in crate::capture::editor::window) fn set_family(&self, family: &str) {
         if *self.selected.borrow() == family {
             return;
         }

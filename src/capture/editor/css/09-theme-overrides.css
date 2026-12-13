@@ -37,8 +37,34 @@
                 background-color: #eef0f5;
             }
 
-            .editor-root.editor-theme-light .editor-motion-tool-notch {
-                background-color: #eef0f5;
+            .editor-root.editor-theme-light .editor-motion-navigation {
+                border-bottom-color: alpha(#111827, 0.08);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item {
+                color: alpha(#111827, 0.6);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item:hover {
+                background-color: alpha(#111827, 0.06);
+                color: alpha(#111827, 0.92);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item.active-tool {
+                background-color: alpha(#111827, 0.1);
+                color: alpha(#111827, 0.96);
+            }
+
+            .editor-root.editor-theme-light
+                .editor-motion-navigation
+                button.editor-motion-nav-item:focus-visible {
+                box-shadow: inset 0 0 0 2px alpha(#111827, 0.55);
             }
 
             .editor-root.editor-theme-light .editor-motion-settings-section {
@@ -129,6 +155,10 @@
                 background: #eef0f5;
             }
 
+            .editor-root.editor-theme-light .editor-floating-motion-divider {
+                background: alpha(#111827, 0.12);
+            }
+
             .editor-root.editor-theme-light .editor-look-chip {
                 background-color: #eef0f5;
             }
@@ -182,11 +212,45 @@
 
             .editor-root.editor-theme-light .editor-motion-confirm-card {
                 background: #ffffff;
-                border: 1px solid rgba(17, 24, 39, 0.16);
+                border: 1px solid alpha(black, 0.08);
+                box-shadow: 0 16px 44px alpha(#111827, 0.18);
             }
 
-            .editor-root.editor-theme-light .editor-motion-confirm-card .editor-select-inspector-hint {
-                color: alpha(#1d2129, 0.72);
+            .editor-root.editor-theme-light .editor-motion-confirm-card.destructive .editor-motion-confirm-icon {
+                color: #d43831;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-icon {
+                color: #c2410c;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card .editor-motion-confirm-title {
+                color: alpha(#1d2129, 0.96);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card .editor-motion-confirm-body {
+                color: alpha(#1d2129, 0.76);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary {
+                background: alpha(#111827, 0.06);
+                border: 1px solid alpha(#111827, 0.12);
+                color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary:hover {
+                background: alpha(#111827, 0.10);
+                color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-secondary:active {
+                background: alpha(#111827, 0.14);
+                color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-confirm-card button.editor-motion-confirm-primary:focus-visible {
+                outline: 2px solid alpha(#1d2129, 0.75);
+                outline-offset: 2px;
             }
 
             .editor-root.editor-theme-light button.editor-floating-zoom-step {
@@ -439,19 +503,24 @@
                 background: alpha(#111827, 0.04);
                 border-left: none;
             }
+            .editor-root.editor-theme-light .editor-left-inspector {
+                background: alpha(#111827, 0.04);
+                border-right: none;
+            }
             .editor-root.editor-theme-light .editor-motion-timeline-dock {
                 background: alpha(#111827, 0.04);
             }
-            .editor-root.editor-theme-light .editor-right-inspector scrollbar slider {
+            .editor-root.editor-theme-light .editor-inspector-scroll scrollbar slider {
                 background-color: alpha(#111827, 0.18);
             }
-            .editor-root.editor-theme-light .editor-right-inspector scrollbar slider:hover {
+            .editor-root.editor-theme-light .editor-inspector-scroll scrollbar slider:hover {
                 background-color: alpha(#111827, 0.28);
             }
-            .editor-root.editor-theme-light .editor-right-inspector scrollbar slider:active {
+            .editor-root.editor-theme-light .editor-inspector-scroll scrollbar slider:active {
                 background-color: alpha(#111827, 0.35);
             }
-            .editor-root.editor-theme-light .editor-sidebar-utility-controls {
+            .editor-root.editor-theme-light .editor-sidebar-utility-controls,
+            .editor-root.editor-theme-light .editor-transform-share-row {
                 border-bottom-color: alpha(#111827, 0.06);
             }
             .editor-root.editor-theme-light .editor-inspector-tabs,
@@ -603,68 +672,27 @@
                 color: #1d2129;
             }
             .editor-root.editor-theme-light button.editor-frame-tile:hover {
-                background: alpha(#111827, 0.05);
+                background: transparent;
             }
             .editor-root.editor-theme-light .editor-frame-tile-label {
-                color: alpha(#1d2129, 0.78);
+                color: alpha(#1d2129, 0.72);
+            }
+            .editor-root.editor-theme-light button.editor-frame-tile:hover .editor-frame-tile-label,
+            .editor-root.editor-theme-light button.editor-frame-tile:focus-visible .editor-frame-tile-label {
+                color: #1d2129;
             }
             .editor-root.editor-theme-light .editor-frame-tile-sublabel {
                 color: alpha(#1d2129, 0.48);
+            }
+            .editor-root.editor-theme-light button.editor-frame-tile:hover .editor-frame-tile-sublabel,
+            .editor-root.editor-theme-light button.editor-frame-tile:focus-visible .editor-frame-tile-sublabel {
+                color: alpha(#1d2129, 0.66);
             }
             .editor-root.editor-theme-light .editor-frame-subheader {
                 color: alpha(#1d2129, 0.86);
             }
             .editor-root.editor-theme-light .editor-frame-separator {
                 background: alpha(#111827, 0.10);
-            }
-
-            /* Motion → Export quality upscaling dropdown. It is a stock
-               GtkDropDown, so it keeps the platform's dark widget recipe
-               unless the light theme repaints it here. */
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button {
-                background: alpha(#111827, 0.06);
-                color: #1d2129;
-                border-color: alpha(#111827, 0.10);
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button:hover {
-                background: alpha(#111827, 0.10);
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button:active,
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button:checked,
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button:focus-visible {
-                background: alpha(#111827, 0.14);
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button label {
-                color: #1d2129;
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown > button image {
-                color: alpha(#1d2129, 0.55);
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover,
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover > arrow {
-                background-color: #ffffff;
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover > contents {
-                background-color: #ffffff;
-                color: #1d2129;
-                border-color: alpha(#111827, 0.10);
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover listview row {
-                color: #1d2129;
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover listview row:hover {
-                background-color: alpha(#111827, 0.06);
-                color: #1d2129;
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover listview row:selected {
-                background-color: alpha(#111827, 0.10);
-                color: #1d2129;
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover listview row:selected label {
-                color: #1d2129;
-            }
-            .editor-root.editor-theme-light dropdown.editor-motion-upscale-dropdown popover listview row check {
-                color: #1d2129;
             }
 
             /* Colors panel */
@@ -800,7 +828,120 @@
                 background-color: alpha(#111827, 0.06);
             }
             .editor-root.editor-theme-light button.editor-frame-style-tile:hover {
-                border-color: alpha(#111827, 0.20);
+                outline-color: alpha(#111827, 0.18);
+            }
+            .editor-root.editor-theme-light button.editor-frame-style-tile.active-background-option,
+            .editor-root.editor-theme-light button.editor-frame-style-tile:checked {
+                outline-color: transparent;
+            }
+            .editor-root.editor-theme-light button.editor-frame-style-tile:focus-visible {
+                outline: 2px solid alpha(#111827, 0.55);
+                outline-offset: 1px;
+            }
+            .editor-root.editor-theme-light .editor-frame-style-label {
+                color: alpha(#1d2129, 0.55);
+            }
+            .editor-root.editor-theme-light button.editor-frame-style-tile.active-background-option + .editor-frame-style-label,
+            .editor-root.editor-theme-light button.editor-frame-style-tile:checked + .editor-frame-style-label {
+                color: #1d2129;
+            }
+            .editor-root.editor-theme-light .editor-appearance-pages .editor-background-section-title {
+                color: alpha(#1d2129, 0.9);
+            }
+            .editor-root.editor-theme-light .editor-appearance-pages .editor-background-section-title.editor-appearance-subtitle {
+                color: alpha(#1d2129, 0.6);
+            }
+            .editor-root.editor-theme-light .editor-appearance-row + .editor-appearance-row {
+                border-top-color: alpha(#111827, 0.08);
+            }
+            .editor-root.editor-theme-light button.editor-transform-mode {
+                color: alpha(#1d2129, 0.6);
+            }
+            .editor-root.editor-theme-light button.editor-transform-mode:checked {
+                color: #1d2129;
+                background-color: white;
+            }
+            .editor-root.editor-theme-light button.editor-transform-reset-icon,
+            .editor-root.editor-theme-light button.editor-transform-cloud-icon {
+                color: alpha(#1d2129, 0.6);
+            }
+            .editor-root.editor-theme-light button.editor-transform-reset-icon:hover {
+                color: #1d2129;
+                background-color: alpha(#1d2129, 0.06);
+            }
+            .editor-root.editor-theme-light button.editor-transform-reset-icon:focus-visible {
+                color: #1d2129;
+                background-color: alpha(#1d2129, 0.08);
+                outline: 2px solid alpha(#1d2129, 0.55);
+                outline-offset: -2px;
+            }
+            .editor-root.editor-theme-light button.editor-transform-reset-icon:disabled {
+                color: alpha(#1d2129, 0.25);
+            }
+            .editor-root.editor-theme-light button.editor-transform-cloud-icon {
+                background: #f5f5f5;
+                color: #1d2129;
+                box-shadow: inset 0 0 0 1px alpha(#111827, 0.10);
+            }
+            .editor-root.editor-theme-light button.editor-transform-cloud-icon:hover {
+                background: #eaeaea;
+            }
+            .editor-root.editor-theme-light button.editor-transform-copy-icon {
+                background: alpha(#111827, 0.08);
+                color: #1d2129;
+            }
+            .editor-root.editor-theme-light button.editor-transform-copy-icon:hover {
+                background: alpha(#111827, 0.12);
+                color: #1d2129;
+            }
+            .editor-root.editor-theme-light button.editor-transform-copy-icon:disabled {
+                color: alpha(#1d2129, 0.25);
+            }
+            .editor-root.editor-theme-light button.editor-button-success:disabled,
+            .editor-root.editor-theme-light button.editor-button-success:disabled label {
+                color: #1d2129;
+                opacity: 1;
+            }
+            .editor-root.editor-theme-light .editor-text-empty-subtitle {
+                color: alpha(#1d2129, 0.55);
+            }
+            .editor-root.editor-theme-light button.editor-font-preview-tile {
+                background: alpha(#111827, 0.06);
+            }
+            .editor-root.editor-theme-light button.editor-font-preview-tile:hover {
+                background: alpha(#111827, 0.08);
+            }
+            .editor-root.editor-theme-light button.editor-font-preview-tile:checked {
+                color: #1d2129;
+                background: alpha(#111827, 0.10);
+            }
+            .editor-root.editor-theme-light .editor-font-preview-title {
+                color: #1d2129;
+            }
+            .editor-root.editor-theme-light .editor-font-preview-body {
+                color: alpha(#1d2129, 0.55);
+            }
+            .editor-root.editor-theme-light button.editor-transform-layout:hover {
+                outline-color: alpha(#111827, 0.16);
+            }
+            .editor-root.editor-theme-light button.editor-transform-layout:focus-visible {
+                outline: 2px solid alpha(#111827, 0.55);
+                outline-offset: 1px;
+            }
+            .editor-root.editor-theme-light .editor-border-corner-row {
+                background-color: alpha(#111827, 0.05);
+            }
+            .editor-root.editor-theme-light button.editor-border-corner-option {
+                color: alpha(#1d2129, 0.55);
+            }
+            .editor-root.editor-theme-light button.editor-border-corner-option:hover {
+                color: alpha(#1d2129, 0.85);
+                background-color: alpha(#111827, 0.04);
+            }
+            .editor-root.editor-theme-light button.editor-border-corner-option:checked,
+            .editor-root.editor-theme-light button.editor-border-corner-option.active-background-option {
+                color: #1d2129;
+                background-color: white;
             }
             .editor-root.editor-theme-light checkbutton.editor-motion-confirm-skip label {
                 color: alpha(#1d2129, 0.85);

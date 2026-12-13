@@ -418,7 +418,8 @@ impl EditorState {
         self.background_style =
             crate::annotations::background_style_from_serializable(&background.style);
         self.background_padding = background.padding;
-        self.source_upscale = background.source_upscale;
+        // Upscaling now belongs to a single export, not the restored document.
+        self.source_upscale = super::upscale::SourceUpscale::Off;
         let shadow = background.effective_shadow_profile();
         self.shadow_opacity = shadow.opacity;
         self.shadow_blur = shadow.blur;
@@ -459,9 +460,6 @@ impl EditorState {
     pub fn annotation_canvas_bounds(&self) -> (f64, f64, f64, f64) {
         let w = self.base_image.width() as f64;
         let h = self.base_image.height() as f64;
-        if self.background_style == BackgroundStyle::None {
-            return (0.0, 0.0, w, h);
-        }
         let layout = crate::capture::editor::composition::BackgroundComposition::new(w, h)
             .with_style(self.background_style.clone())
             .with_padding(self.background_padding)

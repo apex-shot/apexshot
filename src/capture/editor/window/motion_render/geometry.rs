@@ -430,11 +430,13 @@ pub fn view_point_to_motion_text_position(
 
 /// Preview-only scene panel: an inset rectangle that keeps the editor's
 /// checkerboard visible around the Motion fill as its boundary.
+pub(super) const PREVIEW_INSET: i32 = 24;
+
 fn motion_scene_bounds(width: f64, height: f64) -> (f64, f64, f64, f64) {
-    const MARGIN: f64 = 24.0;
+    let margin = f64::from(PREVIEW_INSET);
     let w = width.max(0.0);
     let h = height.max(0.0);
-    let inset = MARGIN.min(w.min(h) * 0.25);
+    let inset = margin.min(w.min(h) * 0.25);
     (
         inset,
         inset,

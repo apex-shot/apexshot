@@ -562,10 +562,14 @@ mod tests {
     use super::*;
 
     fn add(model: &mut Model, text: bool, at: f64) {
+        // The drag coordinates below represent six seconds at 100 px/s.
+        model.set_duration(6.0);
         if text {
-            model.add_text_at(at).unwrap();
+            let index = model.add_text_at(at).unwrap();
+            model.set_text_range(index, at, at + 1.0);
         } else {
             model.add_segment_at(at).unwrap();
+            model.set_selected_end_scale(2.0);
         }
     }
 

@@ -1,3 +1,26 @@
+/// How the composed card enters and leaves the rendered project.
+///
+/// The first and last `0.6s` (bounded to half the project) animate the card
+/// only; the backdrop, titles, and watermark stay on screen throughout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MotionEdgeAnimation {
+    #[default]
+    None,
+    Fade,
+    Focus,
+    ZoomIn,
+    ZoomOut,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Rise,
+    Drop,
+    Pop,
+    Emerge,
+    Reveal,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum MotionBackgroundFillType {
     /// Motion renders this as black, rather than transparency.
@@ -87,21 +110,73 @@ impl Default for MotionAppearance {
     }
 }
 
-/// A separately composited image layer for capture-image Motion.  The source
-/// is intentionally kept out of `MotionAppearance`: the model carries a
-/// dedicated watermark snapshot rather than treating it as card decoration.
+/// What a Motion watermark draws. `ImageText` puts the image left and the
+/// wordmark right; a missing resource simply omits that half.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatermarkMode {
+    ImageText,
+    #[default]
+    Image,
+    Text,
+}
+
+impl WatermarkMode {
+    /// Whether this mode draws the selected image resource.
+    pub fn uses_image(self) -> bool {
+        matches!(self, Self::ImageText | Self::Image)
+    }
+
+    /// Whether this mode draws the configured wordmark.
+    pub fn uses_text(self) -> bool {
+        matches!(self, Self::ImageText | Self::Text)
+    }
+}
+
+/// The visual treatment around a Motion watermark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatermarkStyle {
+    /// Plain content with no backing.
+    #[default]
+    Default,
+    /// Content over a soft drop shadow.
+    Shadow,
+    /// Content in a translucent contrasting pill with a hairline border.
+    Glass,
+    /// Content in an opaque contrasting pill.
+    Badge,
+}
+
+/// A separately composited watermark layer for capture-image Motion.  The
+/// source is intentionally kept out of `MotionAppearance`: the model carries
+/// a dedicated watermark snapshot rather than treating it as card decoration.
 ///
-/// ApexShot stores normalized card-space values so one watermark setup has the
-/// same composition in the interactive preview and the fixed-size MP4 export.
+/// New marks are composed on the stage, so `size` is a fraction of the stage
+/// width and an inset is a fraction of its shorter side. Files written before
+/// the canvas mark existed keep `canvas = false` and project the image onto
+/// the card exactly as they always did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionWatermark {
     /// User-owned image resource selected for this Motion scene.
     pub image_file_name: Option<String>,
-    /// Fraction of the source card width occupied by the watermark.
+    /// Master switch. A disabled mark keeps its setup but draws nothing.
+    pub enabled: bool,
+    /// Optional wordmark shown beside or instead of the image.
+    pub text: String,
+    pub mode: WatermarkMode,
+    pub style: WatermarkStyle,
+    /// Draw the wordmark in dark ink instead of white.
+    pub dark: bool,
+    /// Compose this mark on the stage rather than projecting it onto the
+    /// card. New UI edits set this; legacy files keep the card projection.
+    pub canvas: bool,
+    /// Fraction of the stage width occupied by the combined mark.
     pub size: f64,
-    /// Minimum distance from each card edge, as a fraction of card width.
+    /// Minimum distance from each stage edge, as a fraction of the shorter
+    /// side.
     pub inset: f64,
-    /// Normalized card-space center, from the top-left `(0, 0)` to the
+    /// Normalized stage-space center, from the top-left `(0, 0)` to the
     /// bottom-right `(1, 1)`.
     pub position: (f64, f64),
 }
@@ -110,6 +185,12 @@ impl Default for MotionWatermark {
     fn default() -> Self {
         Self {
             image_file_name: None,
+            enabled: true,
+            text: String::new(),
+            mode: WatermarkMode::Image,
+            style: WatermarkStyle::Default,
+            dark: false,
+            canvas: false,
             size: 0.18,
             inset: 0.04,
             position: (0.90, 0.90),
@@ -337,6 +418,10 @@ pub struct MotionState {
     pub duration: f64,
     pub segments: Vec<MotionSegment>,
     pub playhead: f64,
+    /// Entrance/exit motion for the whole card. They are a project-level
+    /// treatment, not a timed segment, so they do not appear on the track.
+    pub enter_animation: MotionEdgeAnimation,
+    pub exit_animation: MotionEdgeAnimation,
     /// The compositor-level `perspectiveIntensity`. It is deliberately
     /// independent of timed effect segments so every camera move shares one
     /// projection depth.
@@ -358,6 +443,8 @@ impl Default for MotionState {
             duration: DEFAULT_MOTION_DURATION_SECONDS,
             segments: Vec::new(),
             playhead: 0.0,
+            enter_animation: MotionEdgeAnimation::None,
+            exit_animation: MotionEdgeAnimation::None,
             perspective_intensity: DEFAULT_MOTION_END_PERSPECTIVE,
             motion_blur: 0.0,
             motion_blur_settings: MotionBlurSettings::default(),

@@ -20,6 +20,102 @@ pub(super) struct FooterParts {
     pub save_spinner: Spinner,
 }
 
+/// The normal Share and Export faces are restored after progress and feedback.
+pub(super) fn set_action_face(button: &Button, label: &str) {
+    let share = button.has_css_class("editor-transform-cloud-icon");
+    let upgrade = button.has_css_class("editor-export-upgrade");
+    let icon = gtk4::DrawingArea::new();
+    icon.set_content_width(16);
+    icon.set_content_height(16);
+    icon.set_valign(gtk4::Align::Center);
+    icon.set_draw_func(move |area, cr, width, height| {
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        let color = area.color();
+        cr.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            color.alpha().into(),
+        );
+        cr.set_line_width(1.35);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        if upgrade {
+            // Cut the arrow out of the disc so the gradient shows through.
+            cr.push_group();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.arc(8.0, 8.0, 7.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            cr.set_operator(gtk4::cairo::Operator::Clear);
+            cr.move_to(8.0, 11.5);
+            cr.line_to(8.0, 4.5);
+            cr.move_to(4.9, 7.6);
+            cr.line_to(8.0, 4.5);
+            cr.line_to(11.1, 7.6);
+            let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+            return;
+        }
+        if share {
+            for (x, y) in [(3.0, 8.0), (12.5, 3.0), (12.5, 13.0)] {
+                cr.new_sub_path();
+                cr.arc(x, y, 2.0, 0.0, std::f64::consts::TAU);
+            }
+            cr.move_to(4.8, 7.1);
+            cr.line_to(10.7, 3.9);
+            cr.move_to(4.8, 8.9);
+            cr.line_to(10.7, 12.1);
+        } else {
+            cr.move_to(5.0, 4.0);
+            cr.line_to(8.0, 1.0);
+            cr.line_to(11.0, 4.0);
+            cr.move_to(8.0, 1.0);
+            cr.line_to(8.0, 10.0);
+            cr.move_to(4.5, 6.0);
+            cr.line_to(3.5, 6.0);
+            cr.curve_to(2.0, 6.0, 2.0, 7.0, 2.0, 8.0);
+            cr.line_to(2.0, 13.0);
+            cr.curve_to(2.0, 14.0, 2.5, 15.0, 4.0, 15.0);
+            cr.line_to(12.0, 15.0);
+            cr.curve_to(13.5, 15.0, 14.0, 14.0, 14.0, 13.0);
+            cr.line_to(14.0, 8.0);
+            cr.curve_to(14.0, 7.0, 14.0, 6.0, 12.5, 6.0);
+            cr.line_to(11.5, 6.0);
+        }
+        let _ = cr.stroke();
+    });
+    let row = GtkBox::new(Orientation::Horizontal, 6);
+    row.set_halign(gtk4::Align::Center);
+    row.append(&icon);
+    row.append(&Label::new(Some(label)));
+    button.set_child(Some(&row));
+}
+
+/// Only a Studio export that exhausted its trial should offer an upgrade.
+/// The click handler still runs the normal export gate, including its retry.
+pub(super) fn sync_export_face(button: &Button, access: &crate::studio_entitlement::StudioAccess) {
+    use crate::studio_entitlement::{StudioAccess, StudioEntitlementError};
+    // Busy and success faces own their child until export completes.
+    if !button.is_sensitive() || button.has_css_class("editor-button-success") {
+        return;
+    }
+    let upgrade = matches!(
+        access,
+        StudioAccess::Blocked(StudioEntitlementError::NotActivated)
+    );
+    if button.has_css_class("editor-export-upgrade") == upgrade {
+        return;
+    }
+    if upgrade {
+        button.add_css_class("editor-export-upgrade");
+        set_action_face(button, &t("Upgrade"));
+    } else {
+        button.remove_css_class("editor-export-upgrade");
+        set_action_face(button, &t("Export"));
+    }
+}
+
 fn build_zoom_row(label: &str, shortcut: &str) -> (Button, GtkBox) {
     let row = GtkBox::new(Orientation::Horizontal, 0);
     row.add_css_class("editor-footer-zoom-row");
@@ -110,7 +206,8 @@ pub(super) fn build_footer(copy_icon_name: &str, upload_icon_name: &str) -> Foot
     let (copy_btn, _) = footer_icon_button(copy_icon_name, &t("Copy to clipboard"));
     let (upload_btn, _) = footer_icon_button(upload_icon_name, &t("Upload to cloud"));
 
-    let save_btn = Button::with_label(&t("Export"));
+    let save_btn = Button::new();
+    set_action_face(&save_btn, &t("Export"));
     save_btn.set_has_frame(false);
     save_btn.add_css_class("editor-done-button");
     save_btn.add_css_class("body");

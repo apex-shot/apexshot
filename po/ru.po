@@ -6167,3 +6167,168 @@ msgstr "Активации продлеваются сами"
 msgid "An active Studio licence renews its device lease a week before it runs out, so it keeps working without a new key."
 msgstr "Активная лицензия Studio продлевает привязку устройства за неделю до окончания и работает дальше без нового ключа."
 
+
+msgid "+ Add Text"
+msgstr "+ Добавить текст"
+
+msgid "+ New text"
+msgstr "+ Новый текст"
+
+msgid "Animate"
+msgstr "Анимировать"
+
+msgid "Animate By"
+msgstr "Анимировать по"
+
+msgid "Border"
+msgstr "Рамка"
+
+msgid "Cancel export"
+msgstr "Отменить экспорт"
+
+msgid "Choose which parts of the text animate together"
+msgstr "Выберите части текста для совместной анимации"
+
+msgid "Clear motion effects?"
+msgstr "Удалить эффекты движения?"
+
+msgid "Click a clip to edit it, or an empty lane spot to add a move or text"
+msgstr "Щёлкните по клипу для редактирования или по пустому месту на дорожке для добавления движения или текста"
+
+msgid "Could not copy link"
+msgstr "Не удалось скопировать ссылку"
+
+msgid "Drag the knob or click anywhere to tilt"
+msgstr "Перетащите регулятор или щёлкните в любом месте для наклона"
+
+msgid "Drag to move the zoom viewport"
+msgstr "Перетащите область увеличения"
+
+msgid "Duration of the selected animation"
+msgstr "Длительность выбранной анимации"
+
+msgid "Effect stagger"
+msgstr "Задержка между эффектами"
+
+msgid "Enter Animations"
+msgstr "Анимации появления"
+
+msgid "Export 2×"
+msgstr "Экспорт в 2×"
+
+msgid "Export as is"
+msgstr "Экспортировать как есть"
+
+msgid "Export without upscaling"
+msgstr "Экспорт без увеличения"
+
+msgid "Fit transition to clip duration"
+msgstr "Подогнать переход под длительность клипа"
+
+msgid "Frame size"
+msgstr "Размер кадра"
+
+msgid "Gap"
+msgstr "Интервал"
+
+msgid "Hover to Add Text"
+msgstr "Наведите указатель для добавления текста"
+
+msgid "Inset"
+msgstr "Внутренний отступ"
+
+msgid "Intro"
+msgstr "Вступление"
+
+msgid "Layouts"
+msgstr "Макеты"
+
+msgid "Logo"
+msgstr "Логотип"
+
+msgid "Mirror Enter & Exit"
+msgstr "Зеркальные вход и выход"
+
+msgid "Motion uses a snapshot. Switch back to Static to edit annotations."
+msgstr "В режиме движения используется снимок. Для правки аннотаций вернитесь в статический режим."
+
+msgid "Move duration"
+msgstr "Длительность движения"
+
+msgid "Next camera clip"
+msgstr "Следующий клип камеры"
+
+msgid "Next watermark mode"
+msgstr "Следующий режим водяного знака"
+
+msgid "No animation"
+msgstr "Без анимации"
+
+msgid "Open folder"
+msgstr "Открыть папку"
+
+msgid "Preview upscale"
+msgstr "Предпросмотр увеличения"
+
+msgid "Previous camera clip"
+msgstr "Предыдущий клип камеры"
+
+msgid "Previous watermark mode"
+msgstr "Предыдущий режим водяного знака"
+
+msgid "Remove the watermark image"
+msgstr "Удалить изображение водяного знака"
+
+msgid "Reset this pose"
+msgstr "Сбросить положение"
+
+msgid "Share"
+msgstr "Поделиться"
+
+msgid "Sharing…"
+msgstr "Публикация…"
+
+msgid "Space between the text and the image"
+msgstr "Расстояние между текстом и изображением"
+
+msgid "Studio can enhance your {size} image without changing the video frame size."
+msgstr "Studio может улучшить изображение {size}, не меняя размер видеокадра."
+
+msgid "Studio can enlarge your edited image from {before} to {after} at 2×."
+msgstr "Studio может увеличить изменённое изображение вдвое: с {before} до {after}."
+
+msgid "Switch to Motion?"
+msgstr "Перейти в режим движения?"
+
+msgid "Switching to Static removes all motion effects from this image."
+msgstr "Переход в статический режим удалит все эффекты движения с этого изображения."
+
+msgid "Text size for all texts"
+msgstr "Размер всех текстов"
+
+msgid "Total duration"
+msgstr "Общая длительность"
+
+msgid "Upgrade"
+msgstr "Улучшить тариф"
+
+msgid "Upscale this export?"
+msgstr "Увеличить при экспорте?"
+
+msgid "Upscaling requires Studio. Previewing is free."
+msgstr "Для увеличения требуется Studio. Предпросмотр бесплатный."
+
+msgid "Use Detect in Zoom to find recorded clicks, or place zooms manually."
+msgstr "В разделе «Масштаб» нажмите «Обнаружить» для поиска записанных щелчков или добавьте увеличения вручную."
+
+msgid "Watermark edge inset in percent"
+msgstr "Отступ водяного знака от края в процентах"
+
+msgid "Watermark size in percent"
+msgstr "Размер водяного знака в процентах"
+
+msgid "Watermark style"
+msgstr "Стиль водяного знака"
+
+msgid "Watermark text"
+msgstr "Текст водяного знака"

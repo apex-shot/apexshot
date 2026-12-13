@@ -7,29 +7,58 @@ pub enum MotionTextAnimation {
     SlideTop,
     SlideBottom,
     Fade,
+    Focus,
+    Pop,
+    Cascade,
+    ScatterIn,
+    Reveal,
+    FadeUp,
+    FadeDown,
+    ZoomIn,
+    ZoomOut,
+    LettersRise,
 }
 
 impl MotionTextAnimation {
-    /// Cases recovered from the `TextEffectPreset` metadata, extended with Fade.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 17] = [
         Self::None,
-        Self::Typewriter,
-        Self::SlideFromLeft,
-        Self::SlideFromRight,
-        Self::SlideTop,
-        Self::SlideBottom,
         Self::Fade,
+        Self::Typewriter,
+        Self::Focus,
+        Self::Pop,
+        Self::Cascade,
+        Self::ScatterIn,
+        Self::Reveal,
+        Self::FadeUp,
+        Self::FadeDown,
+        Self::SlideFromRight,
+        Self::SlideFromLeft,
+        Self::SlideBottom,
+        Self::SlideTop,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::LettersRise,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
             Self::Typewriter => "Typewriter",
-            Self::SlideFromLeft => "From left",
-            Self::SlideFromRight => "From right",
-            Self::SlideTop => "From top",
-            Self::SlideBottom => "From bottom",
+            Self::SlideFromLeft => "Slide Right",
+            Self::SlideFromRight => "Slide Left",
+            Self::SlideTop => "Drop",
+            Self::SlideBottom => "Rise",
             Self::Fade => "Fade",
+            Self::Focus => "Focus",
+            Self::Pop => "Pop",
+            Self::Cascade => "Cascade",
+            Self::ScatterIn => "Scatter In",
+            Self::Reveal => "Reveal",
+            Self::FadeUp => "Fade Up",
+            Self::FadeDown => "Fade Down",
+            Self::ZoomIn => "Zoom In",
+            Self::ZoomOut => "Zoom Out",
+            Self::LettersRise => "Letters Rise",
         }
     }
 }
@@ -40,17 +69,19 @@ pub enum MotionTextScope {
     Character,
     Word,
     Line,
+    Block,
 }
 
 impl MotionTextScope {
     /// Cases recovered from the `TextEffectScope` metadata.
-    pub const ALL: [Self; 3] = [Self::Character, Self::Word, Self::Line];
+    pub const ALL: [Self; 4] = [Self::Character, Self::Word, Self::Line, Self::Block];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Character => "Character",
+            Self::Character => "Letter",
             Self::Word => "Word",
             Self::Line => "Line",
+            Self::Block => "Block",
         }
     }
 }
@@ -113,10 +144,56 @@ impl MotionTextAlignment {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextOrder {
+    #[default]
+    Forward,
+    Reverse,
+    Center,
+    Shuffle,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextScale {
+    #[default]
+    None,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextDirection {
+    #[default]
+    None,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TextMovement {
+    pub order: TextOrder,
+    pub stagger_ms: u16,
+    pub scale: TextScale,
+    pub direction: TextDirection,
+    pub strength: u8,
+}
+
 /// Typography for one title. The defaults are the legacy card title: bold
 /// white text centred on its anchor with a soft shadow and natural width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionTextFormat {
+    pub exit_animation: MotionTextAnimation,
+    pub emphasis_animation: MotionTextAnimation,
+    pub movement: [TextMovement; 3],
+    pub mirror_enter_exit: bool,
+    pub exit_duration: f64,
+    pub emphasis_duration: f64,
     pub font_family: String,
     pub bold: bool,
     pub italic: bool,
@@ -126,6 +203,22 @@ pub struct MotionTextFormat {
     /// Paragraph-box width as a fraction of the coordinate reference width;
     /// 0 is the legacy natural width.
     pub wrap_width: f64,
+    /// Explicit canvas or image placement bypasses the outside title layout.
+    pub free_position: bool,
+    /// Outside placement: left, top, right, bottom.
+    pub outside_anchor: u8,
+    /// Transient inspector transition; never written to a project.
+    pub outside_from_anchor: Option<u8>,
+    pub outside_from_alignment: Option<u8>,
+    /// Drag displacement in fractions of the scene, independent of preview DPI.
+    pub outside_drag_offset: (f64, f64),
+    /// Card displacement at release, in stage fractions, for the settling animation.
+    pub outside_card_start: Option<(f64, f64)>,
+    pub outside_mix: f64,
+    /// Space to the image in percent of the composition text size.
+    pub outside_gap: f64,
+    /// Cross-axis group alignment: start, center, end.
+    pub outside_alignment: u8,
     pub line_spacing: f64,
     /// Letter spacing in em.
     pub letter_spacing: f64,
@@ -138,12 +231,27 @@ pub struct MotionTextFormat {
 impl Default for MotionTextFormat {
     fn default() -> Self {
         Self {
+            exit_animation: MotionTextAnimation::None,
+            emphasis_animation: MotionTextAnimation::None,
+            movement: Default::default(),
+            mirror_enter_exit: false,
+            exit_duration: 0.5,
+            emphasis_duration: 0.5,
             font_family: crate::typography::UI_FONT_FAMILY.to_string(),
             bold: true,
             italic: false,
             color: [1.0, 1.0, 1.0, 1.0],
             alignment: MotionTextAlignment::Center,
             wrap_width: 0.0,
+            free_position: false,
+            outside_anchor: 0,
+            outside_from_anchor: None,
+            outside_from_alignment: None,
+            outside_drag_offset: (0.0, 0.0),
+            outside_card_start: None,
+            outside_mix: 1.0,
+            outside_gap: 150.0,
+            outside_alignment: 1,
             line_spacing: DEFAULT_MOTION_TEXT_LINE_SPACING,
             letter_spacing: DEFAULT_MOTION_TEXT_LETTER_SPACING,
             rotation: 0.0,
@@ -193,13 +301,43 @@ impl MotionTextSegment {
     pub fn entrance_seconds(&self) -> f64 {
         match self.animation {
             MotionTextAnimation::None => 0.0,
-            MotionTextAnimation::Typewriter => self.typewriter_time
-                .clamp(MIN_MOTION_TEXT_TRANSITION_SECONDS, MAX_MOTION_TEXT_TRANSITION_SECONDS)
+            MotionTextAnimation::Typewriter => self
+                .typewriter_time
+                .clamp(
+                    MIN_MOTION_TEXT_TRANSITION_SECONDS,
+                    MAX_MOTION_TEXT_TRANSITION_SECONDS,
+                )
                 .min(self.duration()),
-            _ => self.transition_duration
-                .clamp(MIN_MOTION_TEXT_TRANSITION_SECONDS, MAX_MOTION_TEXT_TRANSITION_SECONDS)
+            _ => self
+                .transition_duration
+                .clamp(
+                    MIN_MOTION_TEXT_TRANSITION_SECONDS,
+                    MAX_MOTION_TEXT_TRANSITION_SECONDS,
+                )
                 .min(self.duration()),
         }
+    }
+
+    pub fn same_group(&self, other: &Self) -> bool {
+        self.start == other.start && self.end == other.end
+    }
+
+    pub fn phase_effect(&self, phase: u8) -> MotionTextAnimation {
+        match phase {
+            1 => self.format.emphasis_animation,
+            2 if !self.format.mirror_enter_exit => self.format.exit_animation,
+            _ => self.animation,
+        }
+    }
+
+    pub fn phase_duration(&self, phase: u8) -> f64 {
+        match phase {
+            1 => self.format.emphasis_duration,
+            2 if !self.format.mirror_enter_exit => self.format.exit_duration,
+            _ if self.animation == MotionTextAnimation::Typewriter => self.typewriter_time,
+            _ => self.transition_duration,
+        }
+        .min(self.duration())
     }
 
     pub fn sample(&self, time: f64) -> Option<MotionTextStyle> {
@@ -232,14 +370,75 @@ impl MotionTextSegment {
                 0.0,
                 if transition <= f64::EPSILON
                     || time + 1.0 / f64::from(MOTION_EXPORT_FPS) >= self.end - 1e-9
-                { 1.0 } else { (local / transition).clamp(0.0, 1.0) },
+                {
+                    1.0
+                } else {
+                    (local / transition).clamp(0.0, 1.0)
+                },
             ),
             MotionTextAnimation::SlideFromLeft => (entrance, -distance, 0.0, 1.0),
             MotionTextAnimation::SlideFromRight => (entrance, distance, 0.0, 1.0),
             MotionTextAnimation::SlideTop => (entrance, 0.0, -distance, 1.0),
             MotionTextAnimation::SlideBottom => (entrance, 0.0, distance, 1.0),
             MotionTextAnimation::Fade => (entrance, 0.0, 0.0, 1.0),
+            // These effects operate on shaped glyph groups in the compositor.
+            _ => (1.0, 0.0, 0.0, 1.0),
         };
-        Some(MotionTextStyle { alpha, offset_x, offset_y, reveal })
+        let mut result = MotionTextStyle {
+            alpha,
+            offset_x,
+            offset_y,
+            reveal,
+        };
+        let exit = if self.format.mirror_enter_exit {
+            self.animation
+        } else {
+            self.format.exit_animation
+        };
+        let exit_duration = if self.format.mirror_enter_exit {
+            self.entrance_seconds()
+        } else {
+            self.format.exit_duration
+        }
+        .min(span * 0.5)
+        .max(0.001);
+        let remaining = ((self.end - time) / exit_duration).clamp(0.0, 1.0);
+        if exit != MotionTextAnimation::None && remaining < 1.0 {
+            let eased = remaining * remaining * (3.0 - 2.0 * remaining);
+            match exit {
+                MotionTextAnimation::Typewriter => result.reveal *= remaining,
+                MotionTextAnimation::SlideFromLeft => {
+                    result.offset_x -= 36.0 * (1.0 - eased);
+                    result.alpha *= eased;
+                }
+                MotionTextAnimation::SlideFromRight => {
+                    result.offset_x += 36.0 * (1.0 - eased);
+                    result.alpha *= eased;
+                }
+                MotionTextAnimation::SlideTop => {
+                    result.offset_y -= 36.0 * (1.0 - eased);
+                    result.alpha *= eased;
+                }
+                MotionTextAnimation::SlideBottom => {
+                    result.offset_y += 36.0 * (1.0 - eased);
+                    result.alpha *= eased;
+                }
+                _ => result.alpha *= eased,
+            }
+        }
+        let emphasis_start = span * 0.5 - self.format.emphasis_duration * 0.5;
+        let emphasis_progress = (local - emphasis_start) / self.format.emphasis_duration.max(0.001);
+        if (0.0..=1.0).contains(&emphasis_progress) {
+            let pulse = (emphasis_progress * std::f64::consts::PI).sin();
+            match self.format.emphasis_animation {
+                MotionTextAnimation::None => {}
+                MotionTextAnimation::SlideFromLeft => result.offset_x -= 12.0 * pulse,
+                MotionTextAnimation::SlideFromRight => result.offset_x += 12.0 * pulse,
+                MotionTextAnimation::SlideTop => result.offset_y -= 12.0 * pulse,
+                MotionTextAnimation::SlideBottom => result.offset_y += 12.0 * pulse,
+                _ => result.alpha *= 1.0 - 0.45 * pulse,
+            }
+        }
+        Some(result)
     }
 }

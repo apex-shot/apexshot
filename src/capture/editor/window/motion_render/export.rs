@@ -55,10 +55,13 @@ pub(super) fn export_motion_card_mp4(
             .and_then(load_motion_background_surface),
         _ => None,
     };
+    // A text-only or disabled mark never touches the selected image resource;
+    // export resolves the image once, like the live preview does.
     let watermark_surface = motion
         .watermark
         .image_file_name
         .as_deref()
+        .filter(|_| motion.watermark.enabled && motion.watermark.mode.uses_image())
         .and_then(load_motion_background_surface);
 
     // The caller owns destination choice (Save chooser), so the export writes
@@ -81,6 +84,7 @@ pub(super) fn export_motion_card_mp4(
             false,
             prefers_dark,
             None,
+            1.0,
         );
     }
     backdrop.flush();

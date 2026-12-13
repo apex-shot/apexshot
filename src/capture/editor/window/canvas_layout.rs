@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use super::super::composition::BackgroundComposition;
 use super::super::state::EditorState;
-use super::super::types::{frame_needs_canvas, BackgroundAlignment, BackgroundStyle};
+use super::super::types::{BackgroundAlignment, BackgroundStyle};
 use super::super::ui_support::{DockedBarInset, EDITOR_TOP_CHROME_HEIGHT};
 
 /// Rounded pixel inset the docked bars reserved, as the layout math wants integers.
@@ -49,7 +49,6 @@ pub(super) fn install_canvas_layout(
                 background_padding,
                 background_insert,
                 background_aspect_ratio,
-                has_background,
                 frame_style,
                 frame_border_thickness,
             ) = {
@@ -61,29 +60,26 @@ pub(super) fn install_canvas_layout(
                     st.background_padding,
                     st.background_insert,
                     st.background_aspect_ratio,
-                    st.background_style != BackgroundStyle::None,
                     st.frame_style,
                     st.border_thickness,
                 )
             };
 
-            let mut virtual_w = image_w as f64;
-            let mut virtual_h = image_h as f64;
-
-            if has_background || frame_needs_canvas(frame_style, frame_border_thickness) {
-                let layout = BackgroundComposition::new(virtual_w, virtual_h)
-                    .with_style(background_style)
-                    .with_padding(background_padding)
-                    .with_insert(background_insert)
-                    .with_alignment(BackgroundAlignment::Center)
-                    .with_corner_radius(18.0)
-                    .with_aspect_ratio(background_aspect_ratio)
-                    .with_frame_style(frame_style)
-                    .with_frame_border_thickness(frame_border_thickness)
-                    .compute();
-                virtual_w = layout.canvas_width;
-                virtual_h = layout.canvas_height;
-            }
+            // The composition owns the canvas size for every fill, including
+            // the transparent one: a None style still has a 4:3 (or chosen)
+            // canvas around the screenshot.
+            let layout = BackgroundComposition::new(image_w as f64, image_h as f64)
+                .with_style(background_style)
+                .with_padding(background_padding)
+                .with_insert(background_insert)
+                .with_alignment(BackgroundAlignment::Center)
+                .with_corner_radius(18.0)
+                .with_aspect_ratio(background_aspect_ratio)
+                .with_frame_style(frame_style)
+                .with_frame_border_thickness(frame_border_thickness)
+                .compute();
+            let virtual_w = layout.canvas_width;
+            let virtual_h = layout.canvas_height;
 
             let scroller_width = canvas_scroller.allocated_width().max(1) as f64;
             let scroller_height = canvas_scroller.allocated_height().max(1) as f64;
@@ -197,7 +193,7 @@ mod tests {
     fn canvas_layout_sizes_content_and_suppresses_crop_relayout_churn() {
         let source = include_str!("canvas_layout.rs");
         assert!(
-            source.contains("BackgroundComposition::new(virtual_w, virtual_h)")
+            source.contains("BackgroundComposition::new(image_w as f64, image_h as f64)")
                 && source.contains("drawing_area.set_content_width(canvas_w)")
                 && source.contains("zoom_label.set_label(&percent_str)")
                 && source.contains("last_canvas_signature")

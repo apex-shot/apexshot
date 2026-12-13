@@ -1,10 +1,10 @@
-use gtk4::{Box as GtkBox, Button, DrawingArea, Label, Overlay, TextView, ToggleButton};
+use gtk4::{Box as GtkBox, Button, DrawingArea, Label, TextView, ToggleButton};
 use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::recording::editor::model::{
-    MotionTextAlignment, MotionTextAnimation, MotionTextCoordinateSpace, MotionTextScope,
-    MotionTimingKind,
+    MotionEffectTransformTiming, MotionTextAlignment, MotionTextAnimation,
+    MotionTextCoordinateSpace, MotionTextScope,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
@@ -27,9 +27,9 @@ pub(in crate::capture::editor::window) struct MotionModeShellParts {
     pub static_btn: Button,
     pub motion_btn: Button,
     pub preview: DrawingArea,
-    pub preview_shell: Overlay,
     pub page: GtkBox,
     pub confirm_overlay: GtkBox,
+    pub frame_btn: Button,
 }
 
 pub(in crate::capture::editor::window) struct MotionTimelineParts {
@@ -51,8 +51,6 @@ pub(in crate::capture::editor::window) struct MotionTimelineParts {
     pub playhead_overlay: DrawingArea,
     pub hover_playhead: DrawingArea,
     pub playhead_hovered: Rc<Cell<bool>>,
-    /// Bring a new selection's lane forward and ease the compact lanes.
-    pub sync_lanes: Rc<dyn Fn()>,
 }
 
 pub(in crate::capture::editor::window) struct MotionPanelParts {
@@ -74,10 +72,18 @@ pub(in crate::capture::editor::window) struct MotionSharedControlParts {
 }
 
 pub(in crate::capture::editor::window) struct MotionTextControlParts {
+    pub gallery: super::super::font_previews::Gallery,
+    pub pages: gtk4::Stack,
+    pub phase_buttons: Vec<(u8, ToggleButton)>,
+    pub text_drag: Rc<Cell<Option<super::super::motion_render::TextDrag>>>,
+    pub text_phase: Rc<Cell<u8>>,
+    pub text_mirror_switch: gtk4::Switch,
+    pub text_title: Label,
     pub text_empty_box: GtkBox,
     pub text_editor_box: GtkBox,
     pub text_add_btn: Button,
-    pub text_view: TextView,
+    pub text_views: Vec<TextView>,
+    pub text_new_btn: Button,
     pub text_pos_pad: MotionTextPad,
     pub text_pos_readout: Label,
     pub text_attach_buttons: Vec<(MotionTextCoordinateSpace, ToggleButton)>,
@@ -88,6 +94,9 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
     pub text_opacity_slider: FillSlider,
     pub text_alignment_buttons: Vec<(MotionTextAlignment, ToggleButton)>,
     pub text_width_slider: FillSlider,
+    pub text_gap_slider: FillSlider,
+    pub text_anchor_buttons: Vec<ToggleButton>,
+    pub text_direction_buttons: Vec<ToggleButton>,
     pub text_size_slider: FillSlider,
     pub text_size_value: Label,
     pub text_line_spacing_slider: FillSlider,
@@ -104,6 +113,7 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
 }
 
 pub(in crate::capture::editor::window) struct MotionTransformControlParts {
+    pub camera_panel: GtkBox,
     pub clip_box: GtkBox,
     pub scale_slider: FillSlider,
     pub intensity_slider: FillSlider,
@@ -124,18 +134,6 @@ pub(in crate::capture::editor::window) struct MotionTransformControlParts {
     pub pos_y_value: Label,
     pub ease_slider: FillSlider,
     pub ease_value: Label,
-    pub timing_kind_buttons: Vec<(MotionTimingKind, ToggleButton)>,
-    pub custom_timing_btn: ToggleButton,
-    pub custom_easing_rows: GtkBox,
-    pub custom_spring_rows: GtkBox,
-    pub spring_bounce_slider: FillSlider,
-    pub spring_bounce_value: Label,
-    pub easing_x1_slider: FillSlider,
-    pub easing_x1_value: Label,
-    pub easing_y1_slider: FillSlider,
-    pub easing_y1_value: Label,
-    pub easing_x2_slider: FillSlider,
-    pub easing_x2_value: Label,
-    pub easing_y2_slider: FillSlider,
-    pub easing_y2_value: Label,
+    pub timing_kind_buttons: Vec<(MotionEffectTransformTiming, ToggleButton)>,
+    pub fit_duration: ToggleButton,
 }

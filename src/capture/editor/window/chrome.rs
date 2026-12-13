@@ -23,6 +23,7 @@ pub(super) struct WindowChromeInputs<'a> {
     pub zoom_button: &'a Button,
     pub zoom_plus_btn: &'a Button,
     pub motion_btn: &'a Button,
+    pub frame_btn: &'a Button,
     pub history_group: &'a GtkBox,
     pub zoom_popup: &'a GtkBox,
 }
@@ -46,6 +47,7 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
         zoom_button,
         zoom_plus_btn,
         motion_btn,
+        frame_btn,
         history_group,
         zoom_popup,
     } = input;
@@ -109,6 +111,11 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
     motion_control.set_halign(Align::Center);
     motion_control.set_valign(Align::End);
     motion_control.set_margin_bottom(16);
+    motion_control.append(frame_btn);
+    let divider = GtkBox::new(Orientation::Vertical, 0);
+    divider.add_css_class("editor-floating-motion-divider");
+    divider.set_valign(Align::Center);
+    motion_control.append(&divider);
     motion_control.append(motion_btn);
     canvas_with_toolbar.add_overlay(&motion_control);
 

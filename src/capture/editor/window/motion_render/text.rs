@@ -36,11 +36,7 @@ fn motion_text_reference(
             card: None,
             width: stage.bounds_w,
             height: stage.bounds_h,
-            font_size: 0.06
-                * stage.bounds_h
-                * segment
-                    .size
-                    .clamp(MIN_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_SIZE),
+            font_size: 0.06 * stage.bounds_h * segment.size.max(0.01),
         });
     }
     let font_size = motion_text_card_font_px(layout.img_h(), segment.size);
@@ -361,6 +357,7 @@ fn motion_text_revealed_bytes(text: &str, scope: MotionTextScope, reveal: f64) -
                     .unwrap_or(text.len()),
             )
         }
+        MotionTextScope::Block => Some(text.len()),
         MotionTextScope::Line => {
             let lines = text.split('\n').count();
             let count = (lines as f64 * reveal).ceil() as usize;
@@ -556,6 +553,9 @@ impl MotionTextPlacement {
             path_through_points(context, &points);
             context.clip();
         }
+        // Cairo keeps the current path across save/restore. Pango otherwise
+        // starts at the last point left by an overlay (such as the Studio mark).
+        context.new_path();
         context.transform(self.to_stage);
         self.reveal.clip(context);
         context.set_line_join(gtk4::cairo::LineJoin::Round);
@@ -585,12 +585,506 @@ impl MotionTextPlacement {
 
 /// Draw every title. Card-attached titles follow the camera; Canvas titles are
 /// a layer of their own and never inherit the image transform.
-fn paint_motion_text(context: &Context, card_layout: CardLayout, motion: &MotionState, time: f64) {
-    for segment in &motion.text_segments {
-        let Some(placement) = motion_text_placement(context, card_layout, segment, time) else {
-            continue;
+/// Text occupies a column outside the image. Only the card's center moves;
+/// its composition scale stays identical to the frame without text.
+struct OutsideTextLayout {
+    card_stage: MotionStage,
+    text_width: f64,
+    heights: Vec<f64>,
+    font_size: f64,
+    x: f64,
+    y: f64,
+    alpha: f64,
+}
+
+const GUIDE_MARGIN: f64 = 0.10;
+const GUIDE_PADDING: f64 = 0.032;
+
+fn outside_text_layout_at(
+    context: &Context,
+    stage: MotionStage,
+    motion: &MotionState,
+    time: f64,
+    composition: CompositionLayout,
+) -> Option<OutsideTextLayout> {
+    outside_text_layout_for_target(context, stage, motion, time, composition, None)
+}
+
+fn outside_text_layout_for_target(
+    context: &Context,
+    stage: MotionStage,
+    motion: &MotionState,
+    time: f64,
+    composition: CompositionLayout,
+    target: Option<(u8, u8)>,
+) -> Option<OutsideTextLayout> {
+    let texts: Vec<_> = motion
+        .text_segments
+        .iter()
+        .filter(|s| !s.format.free_position)
+        .filter(|s| !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end)
+        .collect();
+    let first = texts.first()?;
+    let (anchor, direction) = target.unwrap_or((
+        first.format.outside_anchor.min(3),
+        first.format.outside_alignment,
+    ));
+    let side = anchor == 0 || anchor == 2;
+    // Reserve the outer strip for the eight stops, then inset the text
+    // within its guide. Use stage units so a drop stays put at export scale.
+    let unit = stage.bounds_w.min(stage.bounds_h);
+    let inset = unit * (GUIDE_MARGIN + GUIDE_PADDING);
+    let font_size = stage.bounds_h * 0.06;
+    let gap = font_size * first.format.outside_gap.clamp(0.0, 300.0) / 100.0;
+    let available = stage.bounds_w - 2.0 * inset;
+    // Keep the paragraph box fixed across the row. Pango positions each line
+    // inside it according to the sidebar, independently of the drop target.
+    let auto = side && first.format.wrap_width <= 0.0;
+    let mut text_width = if side {
+        let fraction = if auto {
+            0.35
+        } else {
+            first.format.wrap_width.clamp(0.2, 0.6)
         };
-        placement.paint(context);
+        (stage.bounds_w * fraction).min(available)
+    } else {
+        available
+    };
+    let mut natural_width: f64 = 0.0;
+    let mut heights: Vec<_> = texts
+        .iter()
+        .map(|s| {
+            let layout = motion_text_layout(
+                context,
+                &s.format,
+                motion_text_content(s),
+                font_size * s.size,
+                text_width,
+            );
+            let (width, height) = layout.pixel_size();
+            natural_width = natural_width.max(f64::from(width));
+            f64::from(height).max(1.0) + font_size * 0.12
+        })
+        .collect();
+    if auto {
+        // Leave a little room for rounding without changing the line breaks.
+        text_width = text_width.min(natural_width + font_size * 0.12);
+    }
+    let total: f64 = heights.iter().sum();
+    let scale = ((stage.bounds_h - inset * 2.0) / total.max(1.0)).min(1.0);
+    for height in &mut heights {
+        *height *= scale;
+    }
+    let total: f64 = heights.iter().sum();
+    let left = stage.center_x - stage.bounds_w * 0.5;
+    let top = stage.center_y - stage.bounds_h * 0.5;
+    let base = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+    let (image_left, image_top) = base.project(0.0, 0.0);
+    let (image_right, image_bottom) = base.project(base.img_w(), base.img_h());
+    let align = f64::from(direction.min(2)) / 2.0;
+    let side_y = top + inset + (stage.bounds_h - inset * 2.0 - total) * align;
+    let (x, y) = match anchor {
+        0 => (left + inset, side_y),
+        1 => (left + inset, top + inset),
+        2 => (left + stage.bounds_w - inset - text_width, side_y),
+        _ => (left + inset, top + stage.bounds_h - inset - total),
+    };
+    let (dx, dy) = match anchor {
+        0 => (x + text_width + gap - image_left, 0.0),
+        1 => (0.0, y + total + gap - image_top),
+        2 => (x - gap - image_right, 0.0),
+        _ => (0.0, y - gap - image_bottom),
+    };
+    let start = texts.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
+    let end = texts.iter().map(|s| s.end).fold(0.0, f64::max);
+    let ease = |v: f64| {
+        let v = v.clamp(0.0, 1.0);
+        v * v * (3.0 - 2.0 * v)
+    };
+    let travel = ((end - start) * 0.35).clamp(0.001, 0.5);
+    let amount = ease((time - start) / travel).min(ease((end - time) / travel));
+    let mut result = OutsideTextLayout {
+        card_stage: MotionStage {
+            center_x: stage.center_x + dx * amount,
+            center_y: stage.center_y + dy * amount,
+            ..stage
+        },
+        text_width,
+        heights,
+        font_size: font_size * scale,
+        // Travel with the image edge so the title never fades in over it.
+        x: x + dx * (amount - 1.0),
+        y: y + dy * (amount - 1.0),
+        alpha: amount,
+    };
+    if target.is_some() {
+        return Some(result);
+    }
+    if let Some(from) = first.format.outside_from_anchor {
+        let mut previous = motion.clone();
+        for text in &mut previous.text_segments {
+            text.format.outside_anchor = from;
+            if let Some(alignment) = first.format.outside_from_alignment {
+                text.format.outside_alignment = alignment;
+            }
+            text.format.outside_from_anchor = None;
+        }
+        if let Some(old) = outside_text_layout_at(context, stage, &previous, time, composition) {
+            let mix = first.format.outside_mix.clamp(0.0, 1.0);
+            let lerp = |a: f64, b: f64| a + (b - a) * mix;
+            let (start_x, start_y) = match first.format.outside_card_start {
+                Some((x, y)) => (
+                    stage.center_x + x * stage.bounds_w,
+                    stage.center_y + y * stage.bounds_h,
+                ),
+                None => (old.card_stage.center_x, old.card_stage.center_y),
+            };
+            result.card_stage.center_x = lerp(start_x, result.card_stage.center_x);
+            result.card_stage.center_y = lerp(start_y, result.card_stage.center_y);
+            let (dx, dy) = first.format.outside_drag_offset;
+            result.x = lerp(old.x + dx * stage.bounds_w, result.x);
+            result.y = lerp(old.y + dy * stage.bounds_h, result.y);
+            result.text_width = lerp(old.text_width, result.text_width);
+            result.font_size = lerp(old.font_size, result.font_size);
+            for (height, old_height) in result.heights.iter_mut().zip(old.heights) {
+                *height = lerp(old_height, *height);
+            }
+        }
+    }
+    Some(result)
+}
+
+fn outside_line(
+    context: &Context,
+    card: CardLayout,
+    segment: &MotionTextSegment,
+    time: f64,
+    group: &OutsideTextLayout,
+    y: f64,
+    height: f64,
+) -> Option<(MotionTextPlacement, Option<TextEffectFrame>)> {
+    let mut text = segment.clone();
+    text.annotation_coordinate_space =
+        crate::recording::editor::model::MotionTextCoordinateSpace::Canvas;
+    text.pos_x = 0.5;
+    text.pos_y = 0.5;
+    text.size = group.font_size * segment.size / (0.06 * height).max(1e-6);
+    text.format.wrap_width = 1.0;
+    text.format.color[3] *= group.alpha;
+    let mut reference = card;
+    reference.stage = MotionStage::rect_at(group.x, y, group.text_width, height);
+    let frame = TextEffectFrame::at(&text, time);
+    // The group painter applies all transforms, including the reveal.
+    if frame.is_some() {
+        text.animation = Effect::None;
+        text.format.emphasis_animation = Effect::None;
+        text.format.exit_animation = Effect::None;
+    }
+    let mut placement = motion_text_placement(context, reference, &text, time)?;
+    let (ink, _) = placement.layout.pixel_extents();
+    let ink_center = f64::from(ink.x()) + f64::from(ink.width()) * 0.5;
+    placement
+        .to_stage
+        .translate(ink_center - group.text_width * 0.5, 0.0);
+    Some((placement, frame))
+}
+
+pub(super) fn hovered_text(
+    context: &Context,
+    card: CardLayout,
+    motion: &MotionState,
+    time: f64,
+    pointer: (f64, f64),
+) -> Option<(usize, [f64; 4])> {
+    let group = outside_text_layout_at(context, card.stage, motion, time, card.composition)?;
+    if group.alpha < 0.02 {
+        return None;
+    }
+    let (x, y) = pointer;
+    let mut top = group.y;
+    for ((index, line), &height) in motion
+        .text_segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.format.free_position)
+        .filter(|(_, s)| {
+            !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end
+        })
+        .zip(&group.heights)
+    {
+        if y >= top - 16.0 && y <= top + height + 16.0 {
+            let (placement, _) = outside_line(context, card, line, time, &group, top, height)?;
+            let (ink, _) = placement.layout.pixel_extents();
+            let mut left = f64::INFINITY;
+            let mut right = f64::NEG_INFINITY;
+            let mut upper = f64::INFINITY;
+            let mut lower = f64::NEG_INFINITY;
+            for px in [ink.x(), ink.x() + ink.width()] {
+                for py in [ink.y(), ink.y() + ink.height()] {
+                    let (u, v) = placement.to_stage.transform_point(px.into(), py.into());
+                    left = left.min(u);
+                    right = right.max(u);
+                    upper = upper.min(v);
+                    lower = lower.max(v);
+                }
+            }
+            if x >= left - 6.0 && x <= right + 6.0 && y >= upper - 5.0 && y <= lower + 5.0 {
+                let format = &line.format;
+                return Some((
+                    index,
+                    group.drop_outline(
+                        card.stage,
+                        (format.outside_anchor, format.outside_alignment),
+                    ),
+                ));
+            }
+        }
+        top += height;
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TextDrag {
+    pub origin: (f64, f64),
+    pub point: (f64, f64),
+    pub card_offset: (f64, f64),
+    goal: (f64, f64),
+    pub target: (u8, u8),
+}
+
+/// Top and bottom titles only centre along their edge: the inspector hides the
+/// Start/Horizontal/End row for those anchors, so a manual drag pulls any
+/// start/end phase a legacy file may carry back to the centre.
+fn supported_alignment(edge: u8, alignment: u8) -> u8 {
+    if edge % 2 == 1 {
+        1
+    } else {
+        alignment.min(2)
+    }
+}
+
+fn card_offset(stage: MotionStage, group: &OutsideTextLayout) -> (f64, f64) {
+    (
+        (group.card_stage.center_x - stage.center_x) / stage.bounds_w.max(1.0),
+        (group.card_stage.center_y - stage.center_y) / stage.bounds_h.max(1.0),
+    )
+}
+
+fn drop_zone(stage: MotionStage, point: (f64, f64), previous: u8) -> (u8, u8) {
+    let x = (point.0 - stage.center_x) / stage.bounds_w.max(1.0);
+    let y = (point.1 - stage.center_y) / stage.bounds_h.max(1.0);
+    // A little hysteresis keeps a diagonal drag from alternating between edges.
+    let distances = [-x, -y, x, y];
+    let mut edge = previous.min(3) as usize;
+    for (candidate, distance) in distances.iter().enumerate() {
+        if *distance > distances[edge] + 0.025 {
+            edge = candidate;
+        }
+    }
+    let along = if edge % 2 == 0 { y } else { x };
+    let alignment = ((along + 0.5) * 3.0).floor().clamp(0.0, 2.0) as u8;
+    (edge as u8, supported_alignment(edge as u8, alignment))
+}
+
+impl TextDrag {
+    pub fn begin(
+        cr: &Context,
+        card: CardLayout,
+        motion: &MotionState,
+        time: f64,
+        origin: (f64, f64),
+    ) -> Option<Self> {
+        let (index, _) = hovered_text(cr, card, motion, time, origin)?;
+        let group = outside_text_layout_at(cr, card.stage, motion, time, card.composition)?;
+        let format = &motion.text_segments[index].format;
+        let offset = card_offset(card.stage, &group);
+        let edge = format.outside_anchor.min(3);
+        Some(Self {
+            origin,
+            point: origin,
+            card_offset: offset,
+            goal: offset,
+            target: (edge, supported_alignment(edge, format.outside_alignment)),
+        })
+    }
+
+    pub fn update(
+        &mut self,
+        cr: &Context,
+        card: CardLayout,
+        motion: &MotionState,
+        time: f64,
+        dx: f64,
+        dy: f64,
+    ) {
+        self.point = (self.origin.0 + dx, self.origin.1 + dy);
+        let target = drop_zone(card.stage, self.point, self.target.0);
+        if target == self.target {
+            return;
+        }
+        if let Some(group) = outside_text_layout_for_target(
+            cr,
+            card.stage,
+            motion,
+            time,
+            card.composition,
+            Some(target),
+        ) {
+            self.target = target;
+            self.goal = card_offset(card.stage, &group);
+        }
+    }
+
+    pub fn advance(&mut self, elapsed: f64) -> bool {
+        if self.card_offset == self.goal {
+            return false;
+        }
+        let dx = self.goal.0 - self.card_offset.0;
+        let dy = self.goal.1 - self.card_offset.1;
+        let mix = 1.0 - (-elapsed / 0.085).exp();
+        if dx.hypot(dy) < 0.0005 {
+            self.card_offset = self.goal;
+        } else {
+            self.card_offset.0 += dx * mix;
+            self.card_offset.1 += dy * mix;
+        }
+        true
+    }
+
+    pub fn draw(self, cr: &Context, card: CardLayout, motion: &MotionState, time: f64) {
+        let Some(group) = outside_text_layout_for_target(
+            cr,
+            card.stage,
+            motion,
+            time,
+            card.composition,
+            Some(self.target),
+        ) else {
+            return;
+        };
+        draw_text_hover(cr, group.drop_outline(card.stage, self.target));
+        paint_outside_motion_text(cr, card, card.stage, motion, time, &group);
+        draw_drop_targets(cr, card.stage, self.target);
+    }
+}
+
+impl OutsideTextLayout {
+    fn drop_outline(&self, stage: MotionStage, (edge, direction): (u8, u8)) -> [f64; 4] {
+        let unit = stage.bounds_w.min(stage.bounds_h);
+        let pad = unit * GUIDE_PADDING;
+        let left = stage.center_x - stage.bounds_w * 0.5;
+        let top = stage.center_y - stage.bounds_h * 0.5;
+        let margin = unit * GUIDE_MARGIN;
+        if edge % 2 == 1 {
+            let height = self.heights.iter().sum::<f64>();
+            [
+                left + margin,
+                self.y - pad,
+                stage.bounds_w - 2.0 * margin,
+                height + 2.0 * pad,
+            ]
+        } else if direction == 1 {
+            [
+                left + pad,
+                top + pad,
+                stage.bounds_w - 2.0 * pad,
+                stage.bounds_h - 2.0 * pad,
+            ]
+        } else {
+            [
+                self.x - pad,
+                top + margin,
+                self.text_width + 2.0 * pad,
+                stage.bounds_h - 2.0 * margin,
+            ]
+        }
+    }
+}
+
+pub(super) fn draw_text_hover(cr: &Context, [x, y, w, h]: [f64; 4]) {
+    let _ = cr.save();
+    cr.new_path();
+    rounded_rectangle(cr, x, y, w, h, 12.0_f64.min(w.min(h) * 0.5));
+    cr.set_source_rgba(0.2, 0.2, 0.2, 0.36);
+    cr.set_line_width(1.6);
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
+
+/// One horizontal stop on each row and three vertical stops on each side.
+fn draw_drop_targets(cr: &Context, stage: MotionStage, target: (u8, u8)) {
+    let _ = cr.save();
+    let inset = (stage.bounds_w.min(stage.bounds_h) * 0.06).min(24.0);
+    let dx = stage.bounds_w * 0.5 - inset;
+    let dy = stage.bounds_h * 0.5 - inset;
+    let pill = |id, x: f64, y: f64, vertical| {
+        let active = id == target;
+        let (length, thickness) = if active { (38.0, 8.0) } else { (27.0, 5.0) };
+        let (w, h) = if vertical {
+            (thickness, length)
+        } else {
+            (length, thickness)
+        };
+        cr.new_path();
+        rounded_rectangle(cr, x - w * 0.5, y - h * 0.5, w, h, thickness * 0.5);
+        if active {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.36);
+            cr.set_line_width(1.6);
+            let _ = cr.stroke();
+        } else {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.2);
+            let _ = cr.fill();
+        }
+    };
+    pill((1, 1), stage.center_x, stage.center_y - dy, false);
+    pill((3, 1), stage.center_x, stage.center_y + dy, false);
+    for (direction, offset) in [(0, -0.24), (1, 0.0), (2, 0.24)] {
+        let y = stage.center_y + offset * stage.bounds_h;
+        pill((0, direction), stage.center_x - dx, y, true);
+        pill((2, direction), stage.center_x + dx, y, true);
+    }
+    let _ = cr.restore();
+}
+
+fn paint_outside_motion_text(
+    context: &Context,
+    card: CardLayout,
+    _stage: MotionStage,
+    motion: &MotionState,
+    time: f64,
+    group: &OutsideTextLayout,
+) {
+    let mut y = group.y;
+    for (segment, height) in motion
+        .text_segments
+        .iter()
+        .filter(|s| !s.format.free_position)
+        .filter(|s| !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end)
+        .zip(&group.heights)
+    {
+        if let Some((mut placement, frame)) =
+            outside_line(context, card, segment, time, group, y, *height)
+        {
+            if let Some(frame) = frame {
+                let _ = context.save();
+                context.transform(placement.to_stage);
+                placement.to_stage = Matrix::identity();
+                paint_text_effect(
+                    context,
+                    &placement.layout,
+                    frame,
+                    placement.font_size,
+                    || placement.paint(context),
+                );
+                let _ = context.restore();
+            } else {
+                placement.paint(context);
+            }
+        }
+        y += height;
     }
 }
 

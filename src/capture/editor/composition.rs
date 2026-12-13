@@ -58,10 +58,7 @@ pub struct BackgroundComposition {
     canvas_aspect: Option<f64>,
     frame_style: FrameStyle,
     frame_border_thickness: f64,
-    /// The card's drop shadow from the shared Appearance panel, in the same
-    /// 400px reference units as `corner_radius`: (opacity, blur, offset_x,
-    /// offset_y). Static and Motion read the same controls, so there is no
-    /// second, single-strength shadow model left to fall back to.
+    /// (Opacity, blur, offset_x, offset_y), resolved in source pixels.
     shadow_profile: Option<(f64, f64, f64, f64)>,
 }
 
@@ -93,9 +90,7 @@ impl BackgroundComposition {
         self
     }
 
-    /// Drive the drop shadow from the shared Appearance controls instead of the
-    /// legacy strength scalar. Values are in the 400px reference space
-    /// (opacity 0-1, blur and offsets in reference px).
+    /// The shadow preset has already been scaled to the source's short edge.
     pub fn with_shadow_profile(
         mut self,
         opacity: f64,
@@ -217,36 +212,42 @@ impl BackgroundComposition {
         let scale_factor = ref_size / 400.0;
         // A fill is always given breathing room: with a Frame aspect forcing
         // a wider/taller canvas, padding 0 would glue the image to the fill
-        // on the short axis. Stored padding is untouched (see the const).
+        // on the short axis. A transparent fixed-aspect stage needs the same
+        // floor so switching the fill on and off keeps the image geometry.
+        // Stored padding is untouched (see the const); Original and Freeform
+        // stay native at zero padding.
+        let fixed_aspect = self.canvas_aspect.is_some()
+            || !matches!(
+                self.aspect_ratio,
+                CropAspectRatio::Original | CropAspectRatio::Freeform
+            );
         let padding_px = super::types::effective_background_padding(
             self.padding,
-            self.style != BackgroundStyle::None,
+            self.style != BackgroundStyle::None || fixed_aspect,
         ) * scale_factor;
 
         let mut canvas_width = screenshot_w;
         let mut canvas_height = screenshot_h;
-        let mut draw_scale = 1.0;
 
-        if self.style != BackgroundStyle::None {
-            canvas_width += padding_px * 2.0;
-            canvas_height += padding_px * 2.0;
+        // Geometry does not depend on the fill: a transparent canvas is a
+        // canvas with an alpha fill, not a missing one. Original at 0px
+        // padding and zero insert still reduces to the native screenshot.
+        canvas_width += padding_px * 2.0;
+        canvas_height += padding_px * 2.0;
 
-            if let Some(ratio) = self.canvas_aspect.or_else(|| {
-                self.aspect_ratio
-                    .aspect_ratio(canvas_width as i32, canvas_height as i32)
-            }) {
-                let current_ratio = canvas_width / canvas_height;
-                if current_ratio < ratio {
-                    canvas_width = canvas_height * ratio;
-                } else {
-                    canvas_height = canvas_width / ratio;
-                }
+        if let Some(ratio) = self.canvas_aspect.or_else(|| {
+            self.aspect_ratio
+                .aspect_ratio(canvas_width as i32, canvas_height as i32)
+        }) {
+            let current_ratio = canvas_width / canvas_height;
+            if current_ratio < ratio {
+                canvas_width = canvas_height * ratio;
+            } else {
+                canvas_height = canvas_width / ratio;
             }
-
-            draw_scale = 1.0 - self.insert / 200.0;
         }
 
-        let draw_scale = draw_scale.clamp(0.01, 1.0);
+        let draw_scale = (1.0 - self.insert / 200.0).clamp(0.01, 1.0);
         let draw_width = screenshot_w * draw_scale;
         let draw_height = screenshot_h * draw_scale;
         let available_w = (canvas_width - draw_width).max(0.0);
@@ -272,25 +273,25 @@ impl BackgroundComposition {
         };
 
         // The shared Appearance controls are the only shadow model; without
-        // them (a bare composition) there is no shadow to draw.
-        let params = if self.style == BackgroundStyle::None {
-            None
-        } else if let Some((opacity, blur, offset_x, offset_y)) = self.shadow_profile {
-            (opacity > 0.0).then(|| {
-                let unit = scale_factor * draw_scale;
-                (
-                    offset_x * unit,
-                    offset_y * unit,
-                    (blur * unit).max(0.0),
-                    opacity.clamp(0.0, 1.0),
-                )
-            })
-        } else {
-            None
-        };
+        // them (a bare composition) there is no shadow to draw. An explicit
+        // layer may cast onto a transparent canvas too; the zero-opacity
+        // default still draws nothing, so a fresh still stays free of the
+        // Studio shadow presentation.
+        let params = self
+            .shadow_profile
+            .and_then(|(opacity, blur, offset_x, offset_y)| {
+                (opacity > 0.0).then(|| {
+                    (
+                        offset_x * draw_scale,
+                        offset_y * draw_scale,
+                        (blur * draw_scale).max(0.0),
+                        opacity.clamp(0.0, 1.0),
+                    )
+                })
+            });
 
         let mut shadow = params.map(|(offset_x, offset_y, blur, opacity)| {
-            let spread = blur * 1.2;
+            let spread = (blur * 1.35).ceil();
             let rect = FloatRect {
                 x: image_rect.x + offset_x - spread,
                 y: image_rect.y + offset_y - spread,
@@ -498,9 +499,7 @@ mod tests {
         assert!(y1 <= stacked.canvas_height + 0.5);
     }
 
-    /// The shared Appearance panel drives the drop shadow through the profile,
-    /// in 400px reference units (like Border Radius), so Static matches Motion
-    /// and scales with the screenshot instead of the legacy strength scalar.
+    /// A resolved shadow is in source pixels, not 400px reference units.
     #[test]
     fn appearance_shadow_profile_drives_the_drop_shadow() {
         let layout = BackgroundComposition::new(800.0, 600.0)
@@ -512,10 +511,9 @@ mod tests {
 
         let shadow = layout.shadow.expect("shadow");
         assert!((shadow.opacity - 0.6).abs() < 1e-9);
-        // 800px long edge -> scale_factor 2.0, so reference px double.
-        assert!((shadow.offset_x - 24.0).abs() < 1e-6, "{}", shadow.offset_x);
-        assert!((shadow.offset_y + 36.0).abs() < 1e-6, "{}", shadow.offset_y);
-        assert!((shadow.blur - 48.0).abs() < 1e-6, "{}", shadow.blur);
+        assert_eq!(shadow.offset_x, 12.0);
+        assert_eq!(shadow.offset_y, -18.0);
+        assert_eq!(shadow.blur, 24.0);
     }
 
     /// The canvas must not grow to chase the shadow: the preview centers the
@@ -573,5 +571,107 @@ mod tests {
 
         assert!(layout.shadow.is_none());
         assert!(layout.shadow_rect.is_none());
+    }
+
+    #[test]
+    fn transparent_canvas_uses_the_filled_ratio_geometry() {
+        let transparent = BackgroundComposition::new(300.0, 900.0)
+            .with_style(BackgroundStyle::None)
+            .with_padding(24.0)
+            .with_insert(10.0)
+            .with_alignment(BackgroundAlignment::TopCenter)
+            .with_corner_radius(18.0)
+            .with_aspect_ratio(CropAspectRatio::FourThree)
+            .compute();
+        let filled = BackgroundComposition::new(300.0, 900.0)
+            .with_style(BackgroundStyle::PlainColor(DrawColor::new(
+                1.0, 1.0, 1.0, 1.0,
+            )))
+            .with_padding(24.0)
+            .with_insert(10.0)
+            .with_alignment(BackgroundAlignment::TopCenter)
+            .with_corner_radius(18.0)
+            .with_aspect_ratio(CropAspectRatio::FourThree)
+            .compute();
+
+        assert!((transparent.canvas_width / transparent.canvas_height - 4.0 / 3.0).abs() < 1e-6);
+        assert_eq!(transparent.canvas_width, filled.canvas_width);
+        assert_eq!(transparent.canvas_height, filled.canvas_height);
+        assert_eq!(transparent.image_rect, filled.image_rect);
+        assert_eq!(transparent.draw_scale, filled.draw_scale);
+    }
+
+    #[test]
+    fn transparent_fixed_aspect_floors_zero_padding_like_a_fill() {
+        let transparent = BackgroundComposition::new(400.0, 300.0)
+            .with_style(BackgroundStyle::None)
+            .with_padding(0.0)
+            .with_alignment(BackgroundAlignment::Center)
+            .with_corner_radius(24.0)
+            .with_aspect_ratio(CropAspectRatio::FourThree)
+            .compute();
+        let filled = BackgroundComposition::new(400.0, 300.0)
+            .with_style(BackgroundStyle::PlainColor(DrawColor::new(
+                1.0, 1.0, 1.0, 1.0,
+            )))
+            .with_padding(0.0)
+            .with_alignment(BackgroundAlignment::Center)
+            .with_corner_radius(24.0)
+            .with_aspect_ratio(CropAspectRatio::FourThree)
+            .compute();
+
+        assert_eq!(transparent.canvas_width, filled.canvas_width);
+        assert_eq!(transparent.canvas_height, filled.canvas_height);
+        assert_eq!(transparent.image_rect, filled.image_rect);
+        // 400x300 plus the 8px minimum gap on each side, then widened to 4:3.
+        assert_eq!(transparent.canvas_height, 316.0);
+        assert!((transparent.canvas_width - 421.333_333_333_333_3).abs() < 1e-9);
+        assert!((transparent.image_rect.x - 10.666_666_666_666_7).abs() < 1e-9);
+        assert_eq!(transparent.image_rect.y, 8.0);
+    }
+
+    #[test]
+    fn transparent_original_at_rest_keeps_the_native_canvas() {
+        let layout = BackgroundComposition::new(320.0, 200.0)
+            .with_style(BackgroundStyle::None)
+            .with_padding(0.0)
+            .with_insert(0.0)
+            .with_alignment(BackgroundAlignment::Center)
+            .with_corner_radius(0.0)
+            .with_aspect_ratio(CropAspectRatio::Original)
+            .compute();
+
+        assert_eq!(layout.canvas_width, 320.0);
+        assert_eq!(layout.canvas_height, 200.0);
+        assert_eq!(
+            layout.image_rect,
+            FloatRect {
+                x: 0.0,
+                y: 0.0,
+                width: 320.0,
+                height: 200.0,
+            }
+        );
+        assert_eq!(layout.draw_scale, 1.0);
+        assert!(layout.shadow.is_none());
+    }
+
+    #[test]
+    fn an_explicit_shadow_can_fall_on_a_transparent_canvas() {
+        let layout = BackgroundComposition::new(400.0, 300.0)
+            .with_style(BackgroundStyle::None)
+            .with_padding(24.0)
+            .with_shadow_profile(0.5, 24.0, 12.0, 18.0)
+            .with_aspect_ratio(CropAspectRatio::FourThree)
+            .compute();
+        assert!(layout.shadow.is_some());
+
+        let default_layer = BackgroundComposition::new(400.0, 300.0)
+            .with_style(BackgroundStyle::None)
+            .with_padding(24.0)
+            .with_shadow_profile(0.0, 24.0, 12.0, 18.0)
+            .with_aspect_ratio(CropAspectRatio::FourThree)
+            .compute();
+        assert!(default_layer.shadow.is_none());
     }
 }

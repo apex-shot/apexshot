@@ -1,4 +1,4 @@
-use gtk4::cairo::Antialias;
+use gtk4::cairo::{Antialias, FontSlant, FontWeight};
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Orientation, Overlay, ScrolledWindow};
 use image::RgbaImage;
 use std::cell::{Cell, RefCell};
@@ -423,6 +423,62 @@ pub(super) fn draw_eyedropper_loupe(
     context.set_source_rgba(0.0, 0.0, 0.0, 0.74);
     context.set_line_width(1.2);
     let _ = context.stroke();
+
+    draw_eyedropper_loupe_readout(
+        context,
+        rendered,
+        center_x,
+        center_y,
+        radius,
+        center_px_x,
+        center_px_y,
+    );
+}
+
+/// The picked colour as hex, on a badge in the ring's lower interior: the
+/// loupe magnifies pixels but never says which colour a click would take.
+fn draw_eyedropper_loupe_readout(
+    context: &gtk4::cairo::Context,
+    rendered: &RgbaImage,
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    center_px_x: i32,
+    center_px_y: i32,
+) {
+    let rgba = rendered.get_pixel(center_px_x as u32, center_px_y as u32).0;
+    let hex = format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2]);
+
+    context.select_font_face("monospace", FontSlant::Normal, FontWeight::Bold);
+    context.set_font_size(12.0);
+    let Ok(extents) = context.text_extents(&hex) else {
+        return;
+    };
+
+    let pad_x = 6.0;
+    let pad_y = 3.0;
+    let width = extents.width() + pad_x * 2.0;
+    let height = extents.height() + pad_y * 2.0;
+    let badge_center_y = (center_y + radius * 0.55).min(center_y + radius - height / 2.0 - 3.0);
+    let left = center_x - width / 2.0;
+    let top = badge_center_y - height / 2.0;
+    if width > radius * 1.6 || height > radius {
+        return;
+    }
+
+    crate::capture::editor::render::rounded_rect_path(context, left, top, width, height, 6.0);
+    context.set_source_rgba(0.06, 0.07, 0.09, 0.92);
+    let _ = context.fill_preserve();
+    context.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+    context.set_line_width(1.0);
+    let _ = context.stroke();
+
+    context.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+    context.move_to(
+        left + pad_x - extents.x_bearing(),
+        top + pad_y - extents.y_bearing(),
+    );
+    let _ = context.show_text(&hex);
 }
 
 #[cfg(test)]
