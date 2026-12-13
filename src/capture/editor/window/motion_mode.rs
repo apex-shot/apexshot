@@ -89,9 +89,9 @@ mod tests {
         assert!(sync.contains("let duration = segment.phase_duration(phase)"));
         assert!(sync.contains("text_transition_slider.set_value(duration * 1000.0)"));
         let animation_change = controls.split("for (animation, button)").nth(1).unwrap();
-        for field in ["emphasis_animation", "exit_animation", "animation"] {
-            assert!(animation_change.contains(&format!("line.{field} = animation")));
-        }
+        assert!(animation_change.contains("1 => line.format.emphasis_animation = animation"));
+        assert!(animation_change.contains("2 => line.format.exit_animation = animation"));
+        assert!(animation_change.contains("_ => line.animation = animation"));
         let edit = controls.split("let edit_phase").nth(1).unwrap();
         assert!(edit.find("redraw();").unwrap() < edit.find("request(from, duration);").unwrap());
     }
