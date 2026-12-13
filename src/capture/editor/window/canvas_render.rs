@@ -1140,14 +1140,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     }
 
                     if layout.shadow.is_some() {
-                        // Shared with the Motion preview/export: one painter, and
-                        // the Appearance Shadow controls are stage/screen pixels in
-                        // both, so the card drop shadow looks the same in either
-                        // mode. The static canvas draws at canvas resolution and
-                        // scales to the view, so the card corners are converted to
-                        // view space here instead of rasterizing the shadow at
-                        // canvas resolution and scaling it down with everything
-                        // else (which is what made the two previews diverge).
+                        // The model resolves blur and travel in source pixels.
+                        // Project them with the same scale as the card corners.
                         let card_w = image_width * t.scale;
                         let card_h = image_height * t.scale;
                         let corners = [
@@ -1162,8 +1156,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                             corners,
                             background_corner_radius * background_scale_factor * t.scale,
                             shadow_opacity,
-                            shadow_blur,
-                            (shadow_offset_x, shadow_offset_y),
+                            shadow_blur * t.scale,
+                            (shadow_offset_x * t.scale, shadow_offset_y * t.scale),
                             interactive,
                         );
                     }

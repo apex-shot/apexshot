@@ -58,10 +58,7 @@ pub struct BackgroundComposition {
     canvas_aspect: Option<f64>,
     frame_style: FrameStyle,
     frame_border_thickness: f64,
-    /// The card's drop shadow from the shared Appearance panel, in the same
-    /// 400px reference units as `corner_radius`: (opacity, blur, offset_x,
-    /// offset_y). Static and Motion read the same controls, so there is no
-    /// second, single-strength shadow model left to fall back to.
+    /// (Opacity, blur, offset_x, offset_y), resolved in source pixels.
     shadow_profile: Option<(f64, f64, f64, f64)>,
 }
 
@@ -93,9 +90,7 @@ impl BackgroundComposition {
         self
     }
 
-    /// Drive the drop shadow from the shared Appearance controls instead of the
-    /// legacy strength scalar. Values are in the 400px reference space
-    /// (opacity 0-1, blur and offsets in reference px).
+    /// The shadow preset has already been scaled to the source's short edge.
     pub fn with_shadow_profile(
         mut self,
         opacity: f64,
@@ -286,18 +281,17 @@ impl BackgroundComposition {
             .shadow_profile
             .and_then(|(opacity, blur, offset_x, offset_y)| {
                 (opacity > 0.0).then(|| {
-                    let unit = scale_factor * draw_scale;
                     (
-                        offset_x * unit,
-                        offset_y * unit,
-                        (blur * unit).max(0.0),
+                        offset_x * draw_scale,
+                        offset_y * draw_scale,
+                        (blur * draw_scale).max(0.0),
                         opacity.clamp(0.0, 1.0),
                     )
                 })
             });
 
         let mut shadow = params.map(|(offset_x, offset_y, blur, opacity)| {
-            let spread = blur * 1.2;
+            let spread = (blur * 1.35).ceil();
             let rect = FloatRect {
                 x: image_rect.x + offset_x - spread,
                 y: image_rect.y + offset_y - spread,
@@ -505,9 +499,7 @@ mod tests {
         assert!(y1 <= stacked.canvas_height + 0.5);
     }
 
-    /// The shared Appearance panel drives the drop shadow through the profile,
-    /// in 400px reference units (like Border Radius), so Static matches Motion
-    /// and scales with the screenshot instead of the legacy strength scalar.
+    /// A resolved shadow is in source pixels, not 400px reference units.
     #[test]
     fn appearance_shadow_profile_drives_the_drop_shadow() {
         let layout = BackgroundComposition::new(800.0, 600.0)
@@ -519,10 +511,9 @@ mod tests {
 
         let shadow = layout.shadow.expect("shadow");
         assert!((shadow.opacity - 0.6).abs() < 1e-9);
-        // 800px long edge -> scale_factor 2.0, so reference px double.
-        assert!((shadow.offset_x - 24.0).abs() < 1e-6, "{}", shadow.offset_x);
-        assert!((shadow.offset_y + 36.0).abs() < 1e-6, "{}", shadow.offset_y);
-        assert!((shadow.blur - 48.0).abs() < 1e-6, "{}", shadow.blur);
+        assert_eq!(shadow.offset_x, 12.0);
+        assert_eq!(shadow.offset_y, -18.0);
+        assert_eq!(shadow.blur, 24.0);
     }
 
     /// The canvas must not grow to chase the shadow: the preview centers the

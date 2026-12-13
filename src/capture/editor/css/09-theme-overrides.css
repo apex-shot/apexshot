@@ -851,8 +851,8 @@
             .editor-root.editor-theme-light .editor-appearance-pages .editor-background-section-title.editor-appearance-subtitle {
                 color: alpha(#1d2129, 0.6);
             }
-            .editor-root.editor-theme-light separator.editor-appearance-divider {
-                background-color: alpha(#111827, 0.08);
+            .editor-root.editor-theme-light .editor-appearance-row + .editor-appearance-row {
+                border-top-color: alpha(#111827, 0.08);
             }
             .editor-root.editor-theme-light button.editor-transform-mode {
                 color: alpha(#1d2129, 0.6);

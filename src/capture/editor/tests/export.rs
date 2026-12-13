@@ -1869,6 +1869,53 @@ fn scene_shadow_survives_the_export_snapshot() {
     assert!(shaded, "the exported still must show the Cast light layer");
 }
 
+#[test]
+fn centered_shadow_profiles_scale_with_the_card_and_follow_the_light() {
+    use crate::recording::editor::model::{MotionSceneShadow, MotionSceneShadowPreset::*};
+    for size in [200, 600] {
+        let mut state = EditorState::new(RgbaImage::from_pixel(
+            size,
+            size,
+            image::Rgba([0, 0, 0, 255]),
+        ));
+        state.background_style = BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+        state.background_padding = 120.0;
+        state.background_insert = 0.0;
+        for (preset, expected) in [(Spread, 0.15), (Hug, 0.0), (Adaptive, 0.10)] {
+            state.scene_shadow = MotionSceneShadow {
+                preset,
+                opacity: 1.0,
+                light: (0.0, 0.0),
+            };
+            state.sync_shadow_fields();
+            let sample = |state: &EditorState| {
+                let output = state.render_final_image().unwrap();
+                let mid = output.height() / 2;
+                let gap = (output.width() - size) / 2;
+                let shade = |x| 1.0 - f64::from(output.get_pixel(x, mid)[0]) / 255.0;
+                (
+                    shade(gap - 1),
+                    shade(output.width() - gap),
+                    shade(gap - size * 15 / 100),
+                )
+            };
+            let (left, right, tail) = sample(&state);
+            assert!(
+                (left - right).abs() < 0.015,
+                "{preset:?} {size}: {left} vs {right}"
+            );
+            assert!((tail - expected).abs() < 0.04, "{preset:?} {size}: {tail}");
+            state.scene_shadow.light = (1.0, 0.0);
+            state.sync_shadow_fields();
+            let (left, right, _) = sample(&state);
+            assert!(
+                left > right + 0.15,
+                "{preset:?} must cast away from the light"
+            );
+        }
+    }
+}
+
 /// Writes one PNG per shadow style and light position so the cast can be
 /// judged on screen. Always passes; `APEXSHOT_SCENE_SHADOW_OUTPUT` changes the
 /// directory.
@@ -1894,7 +1941,11 @@ fn dump_scene_shadow_styles() {
     }
 
     for preset in MotionSceneShadowPreset::ALL {
-        for (name, light) in [("light-br", (0.7, 0.7)), ("light-tl", (-0.7, -0.7))] {
+        for (name, light) in [
+            ("center", (0.0, 0.0)),
+            ("light-br", (0.7, 0.7)),
+            ("light-tl", (-0.7, -0.7)),
+        ] {
             let mut state = EditorState::new(image.clone());
             state.background_style = crate::capture::editor::types::BackgroundStyle::PlainColor(
                 crate::capture::editor::types::DrawColor::new(0.98, 0.5, 0.16, 1.0),
@@ -1903,7 +1954,7 @@ fn dump_scene_shadow_styles() {
             state.background_corner_radius = 14.0;
             state.scene_shadow = MotionSceneShadow {
                 preset,
-                opacity: 0.85,
+                opacity: 1.0,
                 light,
             };
             state.sync_shadow_fields();

@@ -62,7 +62,6 @@ pub(super) struct InspectorContentInputs<'a> {
     pub number_start_row: &'a GtkBox,
     pub number_size_list: &'a GtkBox,
     pub highlighter_inspector_list: &'a GtkBox,
-    pub sidebar_utility_controls: &'a GtkBox,
     pub background_inspector: &'a GtkBox,
     pub colors_inspector: &'a GtkBox,
     pub placeholder_inspector: &'a GtkBox,
@@ -72,13 +71,10 @@ pub(super) struct InspectorContentInputs<'a> {
     pub motion_text_inspector: &'a GtkBox,
 }
 
-/// The left sidebar's empty shell: the night Transform panel (and the font
-/// previews that replace it on the Text tab) mount their own rows and
-/// scroll area into it. Width comes from the shell CSS's min-width, matching
-/// the right inspector's 210px content column.
-pub(super) fn build_empty_left_inspector() -> GtkBox {
+/// The right sidebar holds the export row above Transform or the Motion gallery.
+pub(super) fn build_empty_right_inspector() -> GtkBox {
     let shell = GtkBox::new(Orientation::Vertical, 0);
-    shell.add_css_class("editor-left-inspector");
+    shell.add_css_class("editor-right-inspector");
     shell.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
     shell.set_hexpand(false);
     shell.set_vexpand(true);
@@ -163,11 +159,10 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     motion_tabs.append(&watermark_tab_btn);
 
     let inspector = GtkBox::new(Orientation::Vertical, 0);
-    inspector.add_css_class("editor-right-inspector");
+    inspector.add_css_class("editor-left-inspector");
     inspector.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
     inspector.set_hexpand(false);
     inspector.set_vexpand(true);
-    inspector.append(input.sidebar_utility_controls);
     inspector.append(&inspector_tabs);
     inspector.append(&motion_tabs);
 

@@ -486,10 +486,15 @@ fn build_fill_popover(
     // it. So the popover is born without the grab and the modal behavior is
     // reproduced by hand in the dismissal controller below.
     popover.set_autohide(false);
-    // The card belongs to the side panel, not to the Edit pill: it opens off
-    // the panel's left edge, so it floats over the video stage instead of
-    // covering the panel and the row it is editing.
-    popover.set_position(gtk4::PositionType::Left);
+    // Align the compact picker's top with the Color row, not its midpoint.
+    if is_compact {
+        popover.set_valign(Align::Start);
+    }
+    popover.set_position(if is_compact {
+        gtk4::PositionType::Right
+    } else {
+        gtk4::PositionType::Left
+    });
     popover.set_parent(sidebar);
 
     // A single "tell everyone to redraw" hook. Mutations call `notify`, which
@@ -774,21 +779,28 @@ fn build_fill_popover(
         }
     }
 
-    // The Edit pill only sets the card's vertical seat: point at the panel's
-    // left edge at that row's height. Pointing at the row itself would park
-    // the card back over the panel. Bounds are read on every open so the card
-    // still tracks the row when the panel has scrolled.
+    // Track the Edit row vertically, but open beyond the inspector's outer edge.
     edit.connect_clicked({
         let popover = popover.clone();
         let sidebar = sidebar.clone();
         let edit = edit.clone();
         move |_| {
-            if let Some(bounds) = edit.compute_bounds(&sidebar) {
-                // Anchor `POPOVER_SIDEBAR_GAP` left of the panel's edge so the
-                // card opens with the reference's breathing room instead of
-                // butting against the panel's controls.
+            let anchor = if is_compact { edit.parent() } else { None };
+            let anchor = anchor.as_ref().unwrap_or(edit.upcast_ref());
+            if let Some(bounds) = anchor.compute_bounds(&sidebar) {
+                let x = if is_compact {
+                    // The compact host is the inset Custom page, not the full sidebar.
+                    std::iter::successors(sidebar.parent(), |widget| widget.parent())
+                        .find(|widget| widget.has_css_class("editor-left-inspector"))
+                        .and_then(|panel| panel.compute_bounds(&sidebar))
+                        .map(|rect| (rect.x() + rect.width()).ceil() as i32)
+                        .unwrap_or(sidebar.width())
+                        + POPOVER_SIDEBAR_GAP
+                } else {
+                    -POPOVER_SIDEBAR_GAP
+                };
                 popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
-                    -POPOVER_SIDEBAR_GAP,
+                    x,
                     bounds.y() as i32,
                     1,
                     bounds.height() as i32,
@@ -3507,6 +3519,75 @@ mod tests {
             reads_state < closes && closes < opens,
             "the chip must read the dropdown's state, close it while it is up and open it while it is down"
         );
+    }
+
+    #[test]
+    fn image_fill_popover_points_beyond_the_right_edge_of_the_inspector() {
+        use super::{build_custom_fill_popover_with_eyedropper, FillOps, POPOVER_SIDEBAR_GAP};
+        use crate::recording::editor::model::VideoGradient;
+        use gtk4::{prelude::*, Box as GtkBox, Button, DrawingArea, Orientation, PositionType};
+        use std::rc::Rc;
+
+        let Some((position, align, anchor, edge)) = crate::test_support::with_gtk(|| {
+            let window = gtk4::Window::new();
+            let workspace = GtkBox::new(Orientation::Horizontal, 0);
+            let panel = GtkBox::new(Orientation::Vertical, 0);
+            panel.add_css_class("editor-left-inspector");
+            panel.set_width_request(242);
+            let page = GtkBox::new(Orientation::Vertical, 0);
+            page.set_margin_end(16);
+            let row = GtkBox::new(Orientation::Horizontal, 0);
+            row.set_margin_top(18);
+            let edit = Button::new();
+            edit.set_margin_top(6);
+            row.append(&edit);
+            page.append(&row);
+            panel.append(&page);
+            workspace.append(&panel);
+            let preview = DrawingArea::new();
+            preview.set_size_request(650, 500);
+            workspace.append(&preview);
+            window.set_child(Some(&workspace));
+            window.present();
+            let popup = build_custom_fill_popover_with_eyedropper(
+                &page,
+                &edit,
+                "Custom",
+                FillOps {
+                    get_color: Rc::new(|| (0, 0, 0)),
+                    set_color: Rc::new(|_| {}),
+                    get_gradient: Rc::new(VideoGradient::default),
+                    set_gradient: Rc::new(|_| {}),
+                },
+                Rc::new(|| {}),
+                &preview,
+                Rc::new(|_| {}),
+            );
+            let ctx = gtk4::glib::MainContext::default();
+            let start = std::time::Instant::now();
+            while panel.width() == 0 && start.elapsed() < std::time::Duration::from_secs(1) {
+                ctx.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            edit.emit_clicked();
+            let result = (
+                popup.position(),
+                popup.valign(),
+                popup.pointing_to().1,
+                panel.width(),
+            );
+            popup.popdown();
+            popup.unparent();
+            window.destroy();
+            result
+        }) else {
+            return;
+        };
+        assert_eq!(position, PositionType::Right);
+        assert!(edge >= 242);
+        assert_eq!(align, gtk4::Align::Start);
+        assert_eq!(anchor.x(), edge + POPOVER_SIDEBAR_GAP);
+        assert_eq!(anchor.y(), 18);
     }
 
     #[test]

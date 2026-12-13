@@ -2,9 +2,6 @@
 
 use gtk4::cairo::{Context, Filter, Format, ImageSurface};
 
-use super::{apply_blur_rect, cairo_argb_to_rgba_image, rgba_image_to_surface};
-use crate::capture::editor::types::Rect;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SceneShadowGeometry {
     pub bounds: (f64, f64, f64, f64),
@@ -15,47 +12,59 @@ pub(crate) struct SceneShadowGeometry {
     pub offset: (f64, f64),
 }
 
-/// Build a bounded-resolution alpha mask so previews can cache it separately
-/// from the background and card textures.
-pub(crate) fn shadow_mask(geometry: SceneShadowGeometry, max_edge: f64) -> Option<ImageSurface> {
-    let (x, y, width, height) = geometry.bounds;
-    let opacity = geometry.opacity.clamp(0.0, 1.0);
-    if opacity <= 0.001 || width <= 0.0 || height <= 0.0 {
-        return None;
+// One box pass, transposed so the next pass can use the same row loop.
+// Samples beyond the mask are transparent, never repetitions of its edge.
+fn blur_rows(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    out_stride: usize,
+    radius: usize,
+) {
+    let count = (2 * radius + 1) as u32;
+    for y in 0..height {
+        let row = &src[y * stride..y * stride + width];
+        let mut sum: u32 = row[..radius.min(width)].iter().map(|&v| u32::from(v)).sum();
+        for x in 0..width {
+            if x + radius < width {
+                sum += u32::from(row[x + radius]);
+            }
+            dst[x * out_stride + y] = ((sum + count / 2) / count) as u8;
+            if x >= radius {
+                sum -= u32::from(row[x - radius]);
+            }
+        }
     }
-    let scale = (max_edge / width.max(height)).min(1.0);
-    let mask_w = (width * scale).ceil().max(1.0) as i32;
-    let mask_h = (height * scale).ceil().max(1.0) as i32;
-    let mut mask = ImageSurface::create(Format::ARgb32, mask_w, mask_h).ok()?;
-    {
-        let context = Context::new(&mask).ok()?;
-        context.set_source_rgba(0.0, 0.0, 0.0, opacity);
-        trace_rounded_quad(&context, geometry, scale, (x, y));
-        context.fill().ok()?;
-    }
-    if geometry.blur < 0.5 {
-        return Some(mask);
-    }
-    mask.flush();
-    let stride = mask.stride() as usize;
-    let mut rgba = {
-        let data = mask.data().ok()?;
-        cairo_argb_to_rgba_image(mask_w as u32, mask_h as u32, stride, data.as_ref())
-    };
-    let rect = Rect {
-        x: 0,
-        y: 0,
-        width: mask_w,
-        height: mask_h,
-    };
-    let sigma = (geometry.blur * scale * 0.4).max(0.1);
-    for _ in 0..3 {
-        apply_blur_rect(&mut rgba, rect, sigma, true);
-    }
-    rgba_image_to_surface(&rgba)
 }
 
-pub(crate) fn paint_shadow_mask(
+fn shadow_mask(geometry: SceneShadowGeometry, max_edge: f64) -> Option<ImageSurface> {
+    let (x, y, width, height) = geometry.bounds;
+    let scale = (max_edge / width.max(height)).min(1.0);
+    let w = (width * scale).ceil().max(1.0) as usize;
+    let h = (height * scale).ceil().max(1.0) as usize;
+    let mut mask = ImageSurface::create(Format::A8, w as i32, h as i32).ok()?;
+    {
+        let context = Context::new(&mask).ok()?;
+        context.scale(w as f64 / width, h as f64 / height);
+        trace_rounded_quad(&context, geometry, 1.0, (x, y));
+        context.fill().ok()?;
+    }
+    let stride = mask.stride() as usize;
+    let mut scratch = vec![0; w * h];
+    let radius = (geometry.blur * scale * 0.4).floor().max(1.0) as usize;
+    {
+        let mut pixels = mask.data().ok()?;
+        for _ in 0..3 {
+            blur_rows(&pixels, &mut scratch, w, h, stride, h, radius);
+            blur_rows(&scratch, &mut pixels, h, w, h, stride, radius);
+        }
+    }
+    Some(mask)
+}
+
+fn paint_shadow_mask(
     context: &Context,
     surface: &ImageSurface,
     bounds: (f64, f64, f64, f64),
@@ -70,14 +79,63 @@ pub(crate) fn paint_shadow_mask(
         width / f64::from(surface.width()),
         height / f64::from(surface.height()),
     );
-    context.set_source_surface(surface, 0.0, 0.0).ok();
-    context.source().set_filter(Filter::Bilinear);
-    if opacity >= 0.999 {
-        context.paint().ok();
-    } else {
-        context.paint_with_alpha(opacity.clamp(0.0, 1.0)).ok();
-    }
+    context.set_source_rgba(0.0, 0.0, 0.0, opacity.clamp(0.0, 1.0));
+    let pattern = gtk4::cairo::SurfacePattern::create(surface);
+    pattern.set_filter(Filter::Bilinear);
+    context.mask(&pattern).ok();
     context.restore().ok();
+}
+
+// Cache the three presets separately at each quality. Neither light position
+// nor opacity affects the silhouette. Blur before clipping to the stage:
+// a narrow margin must not turn into a solid band at the canvas edge.
+type Masks = std::cell::RefCell<Vec<(SceneShadowGeometry, ImageSurface)>>;
+thread_local! {
+    static LIVE_MASKS: Masks = const { std::cell::RefCell::new(Vec::new()) };
+    static FINAL_MASKS: Masks = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn cached_mask(
+    geometry: SceneShadowGeometry,
+    interactive: bool,
+) -> Option<(ImageSurface, (f64, f64, f64, f64))> {
+    let (mut x, mut y) = geometry.corners[0];
+    let (mut right, mut bottom) = (x, y);
+    for (cx, cy) in geometry.corners {
+        x = x.min(cx);
+        y = y.min(cy);
+        right = right.max(cx);
+        bottom = bottom.max(cy);
+    }
+    let (width, height) = (right - x, bottom - y);
+    let pad = (geometry.blur * 1.35).ceil() + 2.0;
+    let key = SceneShadowGeometry {
+        bounds: (x - pad, y - pad, width + 2.0 * pad, height + 2.0 * pad),
+        offset: (0.0, 0.0),
+        opacity: 1.0,
+        ..geometry
+    };
+    let (cache, edge) = if interactive {
+        (&LIVE_MASKS, 192.0)
+    } else {
+        (&FINAL_MASKS, 720.0)
+    };
+    let surface = cache.with_borrow_mut(|masks| {
+        let entry = if let Some(index) = masks.iter().position(|(k, _)| *k == key) {
+            masks.remove(index)
+        } else {
+            (key, shadow_mask(key, edge)?)
+        };
+        let surface = entry.1.clone();
+        masks.insert(0, entry);
+        masks.truncate(3);
+        Some(surface)
+    })?;
+    let (x, y, w, h) = key.bounds;
+    Some((
+        surface,
+        (x + geometry.offset.0, y + geometry.offset.1, w, h),
+    ))
 }
 
 pub(crate) fn paint_shadow(context: &Context, geometry: SceneShadowGeometry, interactive: bool) {
@@ -93,9 +151,60 @@ pub(crate) fn paint_shadow(context: &Context, geometry: SceneShadowGeometry, int
         trace_rounded_quad(context, geometry, 1.0, (0.0, 0.0));
         context.fill().ok();
         context.restore().ok();
-    } else if let Some(surface) = shadow_mask(geometry, if interactive { 320.0 } else { 720.0 }) {
-        paint_shadow_mask(context, &surface, geometry.bounds, 1.0);
+    } else if let Some((surface, bounds)) = cached_mask(geometry, interactive) {
+        let (x, y, w, h) = geometry.bounds;
+        let _ = context.save();
+        context.rectangle(x, y, w, h);
+        context.clip();
+        paint_shadow_mask(context, &surface, bounds, geometry.opacity);
+        context.restore().ok();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn live_shadow_reuses_the_mask_across_light_and_opacity_changes() {
+    let mut geometry = SceneShadowGeometry {
+        bounds: (10.0, 10.0, 800.0, 600.0),
+        corners: [
+            (110.0, 110.0),
+            (710.0, 110.0),
+            (710.0, 510.0),
+            (110.0, 510.0),
+        ],
+        radius: 24.0,
+        opacity: 1.0,
+        blur: 48.0,
+        offset: (0.0, 0.0),
+    };
+    let (first, bounds) = cached_mask(geometry, true).unwrap();
+    geometry.offset = (24.0, -12.0);
+    geometry.opacity = 0.4;
+    let (moved, translated) = cached_mask(geometry, true).unwrap();
+    assert_eq!(first.to_raw_none(), moved.to_raw_none());
+    assert_eq!(translated.0, bounds.0 + 24.0);
+    assert_eq!(translated.1, bounds.1 - 12.0);
+    geometry.blur = 88.0;
+    assert_ne!(
+        first.to_raw_none(),
+        cached_mask(geometry, true).unwrap().0.to_raw_none()
+    );
+    geometry.blur = 48.0;
+    assert_eq!(
+        first.to_raw_none(),
+        cached_mask(geometry, true).unwrap().0.to_raw_none()
+    );
+    let mut target = ImageSurface::create(Format::ARgb32, 820, 620).unwrap();
+    paint_shadow(&Context::new(&target).unwrap(), geometry, true);
+    let stride = target.stride() as usize;
+    let data = target.data().unwrap();
+    let alpha = |x: usize, y: usize| {
+        let i = y * stride + x * 4;
+        u32::from_ne_bytes(data[i..i + 4].try_into().unwrap()) >> 24
+    };
+    assert_eq!(alpha(5, 300), 0);
+    assert!((100..=103).contains(&alpha(410, 310)));
+    assert!(alpha(730, 300) > alpha(90, 300));
 }
 
 fn trace_rounded_quad(

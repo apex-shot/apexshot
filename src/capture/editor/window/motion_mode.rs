@@ -38,9 +38,7 @@ pub(super) use transition::{
     show_motion_tool_page, MotionModeChrome,
 };
 pub(super) use watermark::build_motion_watermark_panel;
-pub(in crate::capture::editor::window) use widgets::{
-    angle_slider_row, perspective_slider_row, position_slider_row,
-};
+pub(in crate::capture::editor::window) use widgets::position_slider_row;
 pub(super) const MOTION_PAGE: &str = "motion";
 pub(super) const STATIC_PAGE: &str = "static";
 /// Inspector stack pages owned by the Motion tool row, in tab order.
@@ -367,19 +365,12 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        let background = source
-            .find("root.append(&background_section)")
-            .expect("Background section append");
-        let transform = source
-            .find("\"Transform\",\n            &static_transform,")
-            .expect("static transform section append");
-        let shadow = source.find("let shadow_section").expect("Shadow section");
+        assert!(!source.contains("static_transform"));
         assert!(
-            source.contains("build_appearance_panel(window, session, preview, on_interact, None)")
-                && source.contains("Some(static_transform)")
-                && background < transform
-                && transform < shadow,
-            "only the static Appearance builder should attach the transform extension",
+            source.contains("build_appearance_panel(window, session, preview, on_interact, false)")
+        );
+        assert!(
+            source.contains("build_appearance_panel(window, session, preview, on_interact, true)")
         );
     }
 

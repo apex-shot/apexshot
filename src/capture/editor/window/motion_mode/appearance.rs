@@ -25,7 +25,6 @@ use crate::recording::editor::window::custom_wallpaper_popover::{
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
-use super::appearance_tabs::{appearance_tab_strip, AppearanceTab};
 use super::session::MotionRuntime;
 use super::widgets::{
     motion_appearance_slider, motion_reference_percent_slider, motion_rgb888, motion_rgba,
@@ -357,8 +356,7 @@ fn paint_preset_swatch(
         let mut layer = MotionSceneShadow::default();
         layer.light = (0.65, -0.65);
         layer.select_preset(preset);
-        let short = displayed_card_width * SWATCH_SAMPLE_HEIGHT / SWATCH_SAMPLE_WIDTH;
-        let (opacity, blur, offset) = layer.resolved(short);
+        let (opacity, blur, offset) = layer.resolved(SWATCH_SAMPLE_HEIGHT);
         appearance.shadow_opacity = opacity;
         appearance.shadow_blur = blur;
         appearance.shadow_position = offset;
@@ -427,7 +425,7 @@ pub(in crate::capture::editor::window) fn build_motion_appearance_panel(
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
 ) -> GtkBox {
-    build_appearance_panel(window, session, preview, on_interact, None)
+    build_appearance_panel(window, session, preview, on_interact, false)
 }
 
 pub(in crate::capture::editor::window) fn build_static_appearance_panel(
@@ -435,15 +433,8 @@ pub(in crate::capture::editor::window) fn build_static_appearance_panel(
     session: &MotionSession,
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
-    static_transform: GtkBox,
 ) -> GtkBox {
-    build_appearance_panel(
-        window,
-        session,
-        preview,
-        on_interact,
-        Some(static_transform),
-    )
+    build_appearance_panel(window, session, preview, on_interact, true)
 }
 
 fn build_appearance_panel(
@@ -451,10 +442,9 @@ fn build_appearance_panel(
     session: &MotionSession,
     preview: &DrawingArea,
     on_interact: Option<Rc<dyn Fn()>>,
-    static_transform: Option<GtkBox>,
+    still_panel: bool,
 ) -> GtkBox {
-    let motion_export = static_transform.is_none();
-    let still_panel = static_transform.is_some();
+    let motion_export = !still_panel;
     // Hand-painted diagrams on this panel need the same theme decision the
     // CSS surfaces get.
     let light_theme = !crate::capture::editor::ui_support::prefers_dark_glass_theme();
@@ -481,7 +471,7 @@ fn build_appearance_panel(
             appearance.border_radius,
         )
     };
-    let root = GtkBox::new(Orientation::Vertical, 12);
+    let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("editor-inspector-placeholder-shell");
     root.add_css_class("editor-motion-inspector");
     root.add_css_class("editor-appearance-pages");
@@ -497,40 +487,13 @@ fn build_appearance_panel(
         root.add_controller(capture);
     }
 
-    // The panel's groups live behind text tabs at its top: the Background
-    // page (fill source, padding and the card border) and a Style page keeping
-    // frame, shadow and the export size together. Neither editor exposes a
-    // Transform tab: the pose lives in the left Transform panel, so Static
-    // stills only carry their Transform box as a hidden page a look can open.
-    let page_stack = Stack::new();
-    page_stack.set_vhomogeneous(false);
-    // Homogeneous horizontally: every page takes the widest page's width
-    // (Background's), so switching to Style does not shrink the panel.
-    page_stack.set_hhomogeneous(true);
-    let background_page = appearance_page(12);
-    let style_page = appearance_page(18);
-    let layout_page = appearance_page(12);
-    page_stack.add_named(
-        &background_page,
-        Some(AppearanceTab::Background.page_name()),
-    );
-    page_stack.add_named(&style_page, Some(AppearanceTab::Style.page_name()));
-    // The Transform page only exists to hold the still panel's pose box, which
-    // a look opens directly; the tab that would reach it stays hidden.
-    if still_panel {
-        page_stack.add_named(&layout_page, Some(AppearanceTab::Transform.page_name()));
-    }
-    let (tab_strip, select_tab) = appearance_tab_strip(&page_stack, false);
-    root.append(&tab_strip);
-    root.append(&page_stack);
-
     // Fill-source tabs, matching the video editor's Background sidebar: one
     // pill tray that swaps the whole fill UI instead of stacking every source
     // into a single long scroll. Wired once the source stack exists below.
     let source_tabs = GtkBox::new(Orientation::Horizontal, 0);
     source_tabs.add_css_class("recording-editor-bg-tabs");
-    // Natural widths instead of equal thirds: "Wallpapers" is much longer than
-    // "Image" and would otherwise be truncated in the 210px content column.
+    // Equal slots let long names ellipsize without widening the sidebar.
+    source_tabs.set_homogeneous(true);
     source_tabs.add_css_class("editor-motion-source-tabs");
     source_tabs.set_hexpand(true);
     let wallpapers_tab = motion_source_tab("Wallpapers");
@@ -642,10 +605,6 @@ fn build_appearance_panel(
     };
 
     let background_section = GtkBox::new(Orientation::Vertical, 8);
-    let background_heading = Label::new(Some(&t("Background")));
-    background_heading.add_css_class("editor-background-section-title");
-    background_heading.set_xalign(0.0);
-    background_section.append(&background_heading);
     let none_button = Button::with_label(&t("None"));
     none_button.set_has_frame(false);
     none_button.set_hexpand(true);
@@ -944,16 +903,11 @@ fn build_appearance_panel(
     background_section.append(&blur_hint);
     // Paint the Custom summary chip once so it is correct before any edit.
     redraw_summary();
-    background_page.append(&background_section);
-    // Late-bound switch so a look can open the card it changed. Only the
-    // still panel carries the Transform page, so only it wires the listener;
-    // that page is shown directly, so a look has no revealer to open there.
-    let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
-    if let Some(static_transform) = static_transform {
-        layout_page.append(&static_transform);
-    }
+    background_section.add_css_class("editor-appearance-row");
+    background_section.set_margin_bottom(14);
+    root.append(&background_section);
 
-    let shadow_section = appearance_section("Shadow");
+    let shadow_section = motion_appearance_body();
     // One shadow, cast by the image onto the background. The image is the
     // window, so nothing is drawn across the scene on its own: every style is
     // the card's own silhouette, blurred and pushed away from the light.
@@ -971,8 +925,12 @@ fn build_appearance_panel(
         let preview = preview.clone();
         let shadow_preset_areas = shadow_preset_areas.clone();
         move |layer| {
-            let (opacity, blur, offset) = layer.resolved(shadow_card_short);
             let mut runtime = runtime.borrow_mut();
+            if runtime.motion.scene_shadow == layer {
+                return;
+            }
+            let preset_changed = runtime.motion.scene_shadow.preset != layer.preset;
+            let (opacity, blur, offset) = layer.resolved(shadow_card_short);
             runtime.begin_motion_edit();
             runtime.motion.scene_shadow = layer;
             runtime.motion.appearance.shadow_opacity = opacity;
@@ -980,8 +938,10 @@ fn build_appearance_panel(
             runtime.motion.appearance.shadow_position = offset;
             runtime.preview_frame = None;
             preview.queue_draw();
-            for area in shadow_preset_areas.borrow().iter() {
-                area.queue_draw();
+            if preset_changed {
+                for area in shadow_preset_areas.borrow().iter() {
+                    area.queue_draw();
+                }
             }
         }
     });
@@ -994,7 +954,7 @@ fn build_appearance_panel(
         Rc::new(RefCell::new(Vec::new()));
     // Preview tiles like the frame styles: card art inside the button, the
     // preset's name under it. The selected tile's ring is painted with the
-    // preview, so the tiles re-draw whenever the layer changes.
+    // preview, so only a preset change needs to redraw the tiles.
     let preset_grid = Grid::new();
     preset_grid.set_column_homogeneous(true);
     preset_grid.set_column_spacing(2);
@@ -1090,7 +1050,7 @@ fn build_appearance_panel(
     light_pad.set_hexpand(true);
     shadow_section.append(&light_pad);
 
-    let border_section = appearance_section("Style");
+    let style_section = motion_appearance_body();
     let style_grid = Grid::new();
     style_grid.set_column_homogeneous(true);
     style_grid.set_column_spacing(4);
@@ -1183,20 +1143,12 @@ fn build_appearance_panel(
             style_grid.attach(&cell, (index % 3) as i32, (index / 3) as i32, 1, 1);
         }
     }
-    border_section.append(&style_grid);
-    style_page.append(&border_section);
-    let style_divider = Separator::new(Orientation::Horizontal);
-    style_divider.add_css_class("editor-appearance-divider");
-    style_page.append(&style_divider);
-    style_page.append(&shadow_section);
+    style_section.append(&style_grid);
 
     // Border: the corner tray sets the radius slider in steps and the slider
     // itself stays the fine control. The radius rounds the card on a
     // transparent canvas as well, so it needs no fill.
-    let border_heading = Label::new(Some(&t("Border")));
-    border_heading.add_css_class("editor-background-section-title");
-    border_heading.set_xalign(0.0);
-    background_page.append(&border_heading);
+    let border_section = motion_appearance_body();
     let corner_row = GtkBox::new(Orientation::Horizontal, 2);
     corner_row.add_css_class("editor-border-corner-row");
     corner_row.set_homogeneous(true);
@@ -1274,8 +1226,24 @@ fn build_appearance_panel(
         });
         corner_row.append(&button);
     }
-    background_page.append(&corner_row);
-    background_page.append(&radius.widget());
+    border_section.append(&corner_row);
+    border_section.append(&radius.widget());
+    root.append(&motion_disclosure_row("Border", &border_section));
+
+    let style_reveal: RevealAction = Rc::new(RefCell::new(None));
+    let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
+    root.append(&motion_disclosure_row_with_badge(
+        "Style",
+        &style_section,
+        false,
+        Some(&style_reveal),
+    ));
+    root.append(&motion_disclosure_row_with_badge(
+        "Shadow",
+        &shadow_section,
+        false,
+        Some(&shadow_reveal),
+    ));
 
     // Frame section: collapsed W/H inputs plus an expandable ratio grid.
     // Collapsed shows the output size for Motion (original dims for Static's
@@ -2055,30 +2023,21 @@ fn build_appearance_panel(
         motion_disclosure_row("Frame", &frame_section)
     };
     if still_panel {
-        // A look opens the cards it changed and closes the ones it left alone,
-        // so the hand-off from the canvas to the panel is visible without
-        // hunting through collapsed rows. A chevron click still wins until the
-        // next look. Style has no card of its own any more: its page opens.
-        let select_tab = select_tab.clone();
+        // A look can change both sections. Leave Background and Border as the user set them.
         session.set_look_panel_listener(Rc::new(move |panels| {
-            if panels.style {
-                select_tab(AppearanceTab::Style);
-            }
-            if panels.transform {
-                select_tab(AppearanceTab::Transform);
-            }
-            for (reveal, open) in [(&shadow_reveal, panels.shadow)] {
+            for (reveal, open) in [
+                (&style_reveal, panels.style),
+                (&shadow_reveal, panels.shadow),
+            ] {
                 let set_open = reveal.borrow().clone();
                 if let Some(set_open) = set_open {
                     set_open(open);
                 }
             }
         }));
-    }
-    if still_panel {
-        session.set_frame_picker(frame_row.clone());
+        session.set_frame_picker(frame_row);
     } else {
-        style_page.append(&frame_row);
+        root.append(&frame_row);
     }
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
@@ -2173,21 +2132,9 @@ fn build_appearance_panel(
                 }
             }
         }
-        let page_stack = page_stack.clone();
-        let background_section = background_section.clone();
-        let style_page = style_page.clone();
-        let layout_page = layout_page.clone();
-        root.connect_map(move |_| {
-            let page_stack = page_stack.clone();
-            let background_section = background_section.clone();
-            let style_page = style_page.clone();
-            let layout_page = layout_page.clone();
-            glib::idle_add_local_once(move || {
-                probe(&page_stack, 0, "page_stack");
-                probe(&background_section, 0, "background_section");
-                probe(&style_page, 0, "style_page");
-                probe(&layout_page, 0, "layout_page");
-            });
+        root.connect_map(move |root| {
+            let root = root.clone();
+            glib::idle_add_local_once(move || probe(&root, 0, "appearance"));
         });
     }
     root
@@ -2213,29 +2160,11 @@ fn motion_source_tab(label: &str) -> ToggleButton {
     button.set_hexpand(true);
     button.set_tooltip_text(Some(&name));
     button.update_property(&[gtk4::accessible::Property::Label(&name)]);
-    // Ellipsize so the tray fits the panel's 210px content width instead
-    // of forcing the Appearance page (and sidebar) 6px wider.
     if let Some(label) = button.child().and_downcast::<Label>() {
+        label.set_max_width_chars(7);
         label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     }
     button
-}
-
-fn appearance_page(spacing: i32) -> GtkBox {
-    let page = GtkBox::new(Orientation::Vertical, spacing);
-    page.set_hexpand(false);
-    page.set_halign(Align::Fill);
-    page
-}
-
-/// A group with a heading inside an Appearance tab page.
-fn appearance_section(title: &str) -> GtkBox {
-    let section = motion_appearance_body();
-    let heading = Label::new(Some(&t(title)));
-    heading.add_css_class("editor-background-section-title");
-    heading.set_xalign(0.0);
-    section.append(&heading);
-    section
 }
 
 /// Body of a disclosure row. The row draws the section title, so the body is
@@ -2247,10 +2176,7 @@ fn motion_appearance_body() -> GtkBox {
     body
 }
 
-/// A tool group below the fill tabs: a clickable header row (title + chevron)
-/// over a revealer, collapsed by default. The fill tabs own the top of the
-/// panel; everything else opens on demand so the sidebar never becomes one
-/// long scroll. The heading stays in the row the revealer wraps.
+/// Independent sections start closed and can be opened together.
 fn motion_disclosure_row(title: &str, body: &GtkBox) -> GtkBox {
     motion_disclosure_row_with_badge(title, body, false, None)
 }
@@ -2287,8 +2213,8 @@ fn motion_disclosure_row_with_badge(
     studio: bool,
     reveal: Option<&RevealAction>,
 ) -> GtkBox {
-    let row = GtkBox::new(Orientation::Vertical, 8);
-    row.add_css_class("editor-motion-settings-section");
+    let row = GtkBox::new(Orientation::Vertical, 0);
+    row.add_css_class("editor-appearance-row");
     let header = Button::new();
     header.set_has_frame(false);
     header.add_css_class("editor-disclosure-header");
@@ -2299,13 +2225,13 @@ fn motion_disclosure_row_with_badge(
     heading.add_css_class("editor-background-section-title");
     heading.set_xalign(0.0);
     heading.set_hexpand(true);
-    let chevron = Label::new(Some("\u{203A}"));
-    chevron.add_css_class("editor-disclosure-chevron");
+    let indicator = Label::new(Some("+"));
+    indicator.add_css_class("editor-disclosure-chevron");
     header_inner.append(&heading);
     if studio {
         append_studio_badge(&header_inner);
     }
-    header_inner.append(&chevron);
+    header_inner.append(&indicator);
     header.set_child(Some(&header_inner));
     row.append(&header);
 
@@ -2320,10 +2246,10 @@ fn motion_disclosure_row_with_badge(
     row.append(&revealer);
     let set_open: Rc<dyn Fn(bool)> = Rc::new({
         let revealer = revealer.clone();
-        let chevron = chevron.clone();
+        let indicator = indicator.clone();
         move |open: bool| {
             revealer.set_reveal_child(open);
-            chevron.set_label(if open { "\u{2304}" } else { "\u{203A}" });
+            indicator.set_label(if open { "−" } else { "+" });
         }
     });
     if let Some(reveal) = reveal {
@@ -2997,8 +2923,8 @@ mod tests {
             );
         }
         assert!(
-            production_source.contains("background_page.append(&radius.widget());"),
-            "The radius slider follows the border tiles on the Background page",
+            production_source.contains("border_section.append(&radius.widget());"),
+            "The radius slider follows the corner tiles in Border",
         );
     }
 
@@ -3204,7 +3130,8 @@ mod tests {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            production_source.contains("for preset in MotionSceneShadowPreset::ALL"),
+            production_source
+                .contains("for (index, preset) in MotionSceneShadowPreset::ALL.iter().enumerate()"),
             "the styles drive the preset row",
         );
         assert!(
@@ -3228,15 +3155,15 @@ mod tests {
         }
     }
 
-    /// A look must open the Transform, Style and Shadow cards it changed and
-    /// close the ones it left alone. The inspector is rebuilt after a look, so
-    /// the switches are late-bound into the shared builder and the new panel
-    /// registers the listener the chip announces through.
+    /// Looks open both affected sections without changing the user's other choices.
     #[test]
     fn a_look_drives_the_cards_it_changed() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        for (title, reveal) in [("Shadow", "Some(&shadow_reveal)")] {
+        for (title, reveal) in [
+            ("Style", "Some(&style_reveal)"),
+            ("Shadow", "Some(&shadow_reveal)"),
+        ] {
             let call = production_source
                 .find(&format!("\"{title}\","))
                 .unwrap_or_else(|| panic!("the {title} card is built"));
@@ -3256,12 +3183,9 @@ mod tests {
         );
         assert!(
             production_source.contains("session.set_look_panel_listener(Rc::new(move |panels| {")
-                && production_source.contains("panels.transform")
-                && production_source.contains("panels.style")
-                && production_source.contains("panels.shadow")
-                && production_source.contains("select_tab(AppearanceTab::Style)")
-                && production_source.contains("select_tab(AppearanceTab::Transform)"),
-            "the still panel must map every announced card onto its revealer",
+                && production_source.contains("(&style_reveal, panels.style)")
+                && production_source.contains("(&shadow_reveal, panels.shadow)"),
+            "the still panel must map Style and Shadow to their own revealers",
         );
         let chip = include_str!("../look_chip.rs");
         assert!(
@@ -3355,22 +3279,16 @@ mod tests {
 
     /// Editing and per-export resolution choices belong to different surfaces.
     #[test]
-    fn the_panel_exposes_two_tabs_without_export_quality_controls() {
+    fn appearance_uses_one_list_without_export_quality_controls() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        assert!(
-            production_source.contains("appearance_tab_strip(&page_stack, false)"),
-            "neither editor may expose a Transform tab",
-        );
+        assert!(!production_source.contains("appearance_tab_strip"));
+        assert!(production_source.contains("root.append(&background_section);"));
+        assert!(production_source.contains("motion_disclosure_row(\"Border\", &border_section)"));
         assert!(
             !production_source.contains("export_quality")
                 && !production_source.contains("editor-upscale-"),
             "Neither sidebar should store an export-only enhancement",
-        );
-        assert!(
-            production_source
-                .contains("if still_panel {\n        page_stack.add_named(&layout_page"),
-            "the Transform page must only exist for the still panel",
         );
     }
 }

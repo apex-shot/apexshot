@@ -247,10 +247,39 @@
                 background: alpha(#111827, 0.10);
             }
 
-            separator.editor-appearance-divider {
-                min-height: 1px;
-                margin: 2px 0;
-                background-color: alpha(white, 0.07);
+            .editor-appearance-row + .editor-appearance-row {
+                border-top: 1px solid alpha(white, 0.07);
+            }
+
+            .editor-appearance-row > revealer > box {
+                padding-bottom: 14px;
+            }
+
+            button.editor-disclosure-header .editor-background-section-title {
+                margin: 0;
+                font-weight: 500;
+                color: alpha(white, 0.68);
+            }
+
+            .editor-transform-tabs {
+                padding: 3px;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+            }
+
+            .editor-root.editor-theme-light .editor-transform-tabs {
+                background: alpha(#111827, 0.06);
+            }
+
+            .editor-transform-tabs button.editor-transform-mode {
+                min-height: 26px;
+                padding: 0;
+                font-size: 13px;
+                font-weight: 500;
+            }
+
+            .editor-transform-tabs button.editor-transform-mode:checked {
+                background-color: alpha(white, 0.10);
             }
 
             button.editor-transform-mode {
@@ -758,12 +787,12 @@
 
             /* The left panel's Zoom/Tilt row is the same underlined tray, but
              * it sits directly over the card, so the tray adds no margin. */
-            .editor-left-inspector .editor-secondary-tabs {
+            .editor-right-inspector .editor-secondary-tabs {
                 margin: 0;
             }
 
             .editor-motion-inspector .editor-secondary-tab,
-            .editor-left-inspector .editor-secondary-tab {
+            .editor-right-inspector .editor-secondary-tab {
                 min-height: 28px;
                 padding: 0;
                 border: none;
@@ -779,32 +808,32 @@
             }
 
             .editor-motion-inspector .editor-secondary-tab:hover,
-            .editor-left-inspector .editor-secondary-tab:hover {
+            .editor-right-inspector .editor-secondary-tab:hover {
                 color: rgba(255, 255, 255, 0.92);
             }
 
             .editor-motion-inspector .editor-secondary-tab:checked,
             .editor-motion-inspector .editor-secondary-tab:checked:hover,
-            .editor-left-inspector .editor-secondary-tab:checked,
-            .editor-left-inspector .editor-secondary-tab:checked:hover {
+            .editor-right-inspector .editor-secondary-tab:checked,
+            .editor-right-inspector .editor-secondary-tab:checked:hover {
                 border-bottom-color: currentColor;
                 color: rgba(255, 255, 255, 0.96);
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-secondary-tab,
-            .editor-root.editor-theme-light .editor-left-inspector .editor-secondary-tab {
+            .editor-root.editor-theme-light .editor-right-inspector .editor-secondary-tab {
                 color: rgba(29, 33, 41, 0.52);
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-secondary-tab:hover,
-            .editor-root.editor-theme-light .editor-left-inspector .editor-secondary-tab:hover {
+            .editor-root.editor-theme-light .editor-right-inspector .editor-secondary-tab:hover {
                 color: rgba(29, 33, 41, 0.88);
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-secondary-tab:checked,
             .editor-root.editor-theme-light .editor-motion-inspector .editor-secondary-tab:checked:hover,
-            .editor-root.editor-theme-light .editor-left-inspector .editor-secondary-tab:checked,
-            .editor-root.editor-theme-light .editor-left-inspector .editor-secondary-tab:checked:hover {
+            .editor-root.editor-theme-light .editor-right-inspector .editor-secondary-tab:checked,
+            .editor-root.editor-theme-light .editor-right-inspector .editor-secondary-tab:checked:hover {
                 color: rgba(29, 33, 41, 0.92);
             }
 
@@ -1005,8 +1034,8 @@
             /* The left panel's headings are the right panel's: a body-size
              * sentence-case caption, and its sections sit flat on the sidebar
              * for both the still and Motion poses. */
-            .editor-root .editor-left-inspector .editor-background-section-title,
-            .editor-root .editor-left-inspector .editor-inspector-title {
+            .editor-root .editor-right-inspector .editor-background-section-title,
+            .editor-root .editor-right-inspector .editor-inspector-title {
                 font-size: 12px;
                 font-weight: 600;
                 text-transform: none;
@@ -1015,12 +1044,12 @@
                 color: rgba(255, 255, 255, 0.92);
             }
 
-            .editor-root.editor-theme-light .editor-left-inspector .editor-background-section-title,
-            .editor-root.editor-theme-light .editor-left-inspector .editor-inspector-title {
+            .editor-root.editor-theme-light .editor-right-inspector .editor-background-section-title,
+            .editor-root.editor-theme-light .editor-right-inspector .editor-inspector-title {
                 color: rgba(29, 33, 41, 0.92);
             }
 
-            .editor-root .editor-left-inspector .editor-motion-settings-section {
+            .editor-root .editor-right-inspector .editor-motion-settings-section {
                 padding: 0;
                 background: none;
             }
@@ -1128,7 +1157,7 @@
              * revealer. Collapsed by default so the sidebar is tabs + one
              * open group, never a single long scroll. */
             button.editor-disclosure-header {
-                min-height: 24px;
+                min-height: 50px;
                 padding: 0;
                 border: none;
                 background: transparent;
@@ -1144,14 +1173,18 @@
             }
 
             .editor-disclosure-chevron {
-                min-width: 12px;
-                color: rgba(255, 255, 255, 0.5);
-                font-size: 14px;
-                font-weight: 600;
+                min-width: 20px;
+                color: alpha(white, 0.6);
+                font-size: 21px;
+                font-weight: 400;
             }
 
             .editor-motion-inspector .editor-motion-source-tabs .recording-editor-bg-tab {
                 padding: 0 3px;
+            }
+
+            .editor-motion-inspector .editor-motion-source-tabs .recording-editor-bg-tab label {
+                font-size: 13px;
             }
 
             .editor-motion-inspector button.editor-text-scope-button {

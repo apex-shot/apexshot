@@ -1657,7 +1657,6 @@ fn setup_editor_window_full(
         number_start_row: &number_start_row,
         number_size_list: &number_size_list,
         highlighter_inspector_list: &highlighter_inspector_list,
-        sidebar_utility_controls: &sidebar_utility_controls,
         background_inspector: &background_inspector,
         colors_inspector: &colors_inspector,
         placeholder_inspector: &placeholder_inspector,
@@ -1685,7 +1684,7 @@ fn setup_editor_window_full(
     canvas_stack.set_visible_child_name(motion_mode::STATIC_PAGE);
     canvas_with_toolbar.set_child(Some(&canvas_stack));
 
-    let left_inspector = inspectors::build_empty_left_inspector();
+    let right_inspector = inspectors::build_empty_right_inspector();
     let (share_row, transform_panel) = static_transform_panel::build_static_transform_panel(
         &motion_host.session(),
         &state,
@@ -1695,17 +1694,17 @@ fn setup_editor_window_full(
         upload_btn.clone(),
         copy_btn.clone(),
     );
-    let left_stack = gtk4::Stack::new();
-    left_stack.set_transition_type(gtk4::StackTransitionType::None);
-    left_stack.set_vhomogeneous(false);
-    left_stack.set_hhomogeneous(false);
-    left_stack.add_named(&transform_panel, Some("transform"));
-    left_stack.add_named(&motion_host.parts.transform.camera_panel, Some("camera"));
+    let right_stack = gtk4::Stack::new();
+    right_stack.set_transition_type(gtk4::StackTransitionType::None);
+    right_stack.set_vhomogeneous(false);
+    right_stack.set_hhomogeneous(false);
+    right_stack.add_named(&transform_panel, Some("transform"));
+    right_stack.add_named(&motion_host.parts.transform.camera_panel, Some("camera"));
     let text_controls = &motion_host.parts.text;
-    left_stack.add_named(&text_controls.gallery.styles, Some("fonts"));
-    left_stack.add_named(&text_controls.gallery.animations, Some("animations"));
+    right_stack.add_named(&text_controls.gallery.styles, Some("fonts"));
+    right_stack.add_named(&text_controls.gallery.animations, Some("animations"));
     let update_gallery = Rc::new({
-        let left = left_stack.clone();
+        let right = right_stack.clone();
         let canvas = canvas_stack.downgrade();
         let inspector = inspector_stack.downgrade();
         let pages = text_controls.pages.downgrade();
@@ -1727,7 +1726,7 @@ fn setup_editor_window_full(
                 .and_then(|s| s.visible_child_name())
                 .as_deref()
                 == Some(motion_mode::MOTION_PAGE);
-            left.set_visible_child_name(if !motion {
+            right.set_visible_child_name(if !motion {
                 "transform"
             } else if !editing {
                 "camera"
@@ -1745,21 +1744,22 @@ fn setup_editor_window_full(
     text_controls
         .text_title
         .connect_visible_notify(move |_| update_gallery());
-    left_stack.set_visible_child_name("transform");
-    let left_scroll = gtk4::ScrolledWindow::new();
-    left_scroll.add_css_class("editor-inspector-scroll");
-    left_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-    left_scroll.set_vexpand(true);
-    left_scroll.set_child(Some(&left_stack));
-    left_inspector.append(&share_row);
-    left_inspector.append(&left_scroll);
+    right_stack.set_visible_child_name("transform");
+    let right_scroll = gtk4::ScrolledWindow::new();
+    right_scroll.add_css_class("editor-inspector-scroll");
+    right_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    right_scroll.set_vexpand(true);
+    right_scroll.set_child(Some(&right_stack));
+    inspector.prepend(&share_row);
+    right_inspector.append(&sidebar_utility_controls);
+    right_inspector.append(&right_scroll);
 
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
     workspace.set_hexpand(true);
     workspace.set_vexpand(true);
-    workspace.append(&left_inspector);
-    workspace.append(&canvas_with_toolbar);
     workspace.append(&inspector);
+    workspace.append(&canvas_with_toolbar);
+    workspace.append(&right_inspector);
 
     *drawing_area_placeholder.borrow_mut() = Some(drawing_area.downgrade());
 

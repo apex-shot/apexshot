@@ -665,8 +665,11 @@ impl EditorState {
                     self.border_color.a,
                 ],
                 self.shadow_opacity,
-                self.shadow_blur,
-                (self.shadow_offset_x, self.shadow_offset_y),
+                self.shadow_blur * self.export_scale,
+                (
+                    self.shadow_offset_x * self.export_scale,
+                    self.shadow_offset_y * self.export_scale,
+                ),
             );
             draw_frozen_card(
                 &context,
@@ -1115,19 +1118,12 @@ impl EditorState {
         }
 
         if let Some(shadow) = layout.shadow {
-            let shadow_layer = render_shadow_layer(
-                final_screenshot.width(),
-                final_screenshot.height(),
-                shadow.blur,
-                shadow.opacity,
+            paint_still_shadow(
+                &mut canvas,
+                layout.image_rect,
+                shadow,
                 self.background_corner_radius * layout.scale_factor * layout.draw_scale,
             )?;
-            image::imageops::overlay(
-                &mut canvas,
-                &shadow_layer,
-                shadow.rect.x.round() as i64,
-                shadow.rect.y.round() as i64,
-            );
         }
 
         canvas = self.paint_attached_border_underlay(canvas, &layout)?;
@@ -1167,64 +1163,47 @@ impl EditorState {
     }
 }
 
-pub(super) fn render_shadow_layer(
-    width: u32,
-    height: u32,
-    blur: f64,
-    opacity: f64,
-    corner_radius: f64,
-) -> Result<RgbaImage, EditorError> {
-    let spread_px = (blur * 1.35).ceil().max(0.0) as i32;
-    let shadow_width = width as i32 + spread_px * 2;
-    let shadow_height = height as i32 + spread_px * 2;
-    let stride = gtk4::cairo::Format::ARgb32
-        .stride_for_width(shadow_width as u32)
+// Use the preview's silhouette and falloff, clipping only at the final canvas.
+// An alpha plane avoids allocating a full RGBA sheet beyond the canvas edges.
+fn paint_still_shadow(
+    canvas: &mut RgbaImage,
+    card: FloatRect,
+    shadow: super::super::composition::ShadowSpec,
+    radius: f64,
+) -> Result<(), EditorError> {
+    use super::super::render::scene_shadow::{paint_shadow, SceneShadowGeometry};
+    use gtk4::cairo::{Context, Format, ImageSurface};
+    use image::Pixel;
+
+    let (width, height) = canvas.dimensions();
+    let mut mask = ImageSurface::create(Format::A8, width as i32, height as i32)
         .map_err(|e| EditorError::ImageSave(e.to_string()))?;
-    let mut surface =
-        gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, shadow_width, shadow_height)
-            .map_err(|e| EditorError::ImageSave(e.to_string()))?;
-    {
-        let context = gtk4::cairo::Context::new(&surface)
-            .map_err(|e| EditorError::ImageSave(e.to_string()))?;
-        context.set_source_rgba(0.0, 0.0, 0.0, opacity.clamp(0.0, 1.0));
-        draw_rounded_rect_path(
-            &context,
-            spread_px as f64,
-            spread_px as f64,
-            width as f64,
-            height as f64,
-            corner_radius,
-        );
-        let _ = context.fill();
-    }
-    surface.flush();
-    let data = surface
+    let (x, y) = (card.x, card.y);
+    let (right, bottom) = (x + card.width, y + card.height);
+    paint_shadow(
+        &Context::new(&mask).map_err(|e| EditorError::ImageSave(e.to_string()))?,
+        SceneShadowGeometry {
+            bounds: (0.0, 0.0, f64::from(width), f64::from(height)),
+            corners: [(x, y), (right, y), (right, bottom), (x, bottom)],
+            radius,
+            opacity: shadow.opacity,
+            blur: shadow.blur,
+            offset: (shadow.offset_x, shadow.offset_y),
+        },
+        false,
+    );
+    let stride = mask.stride() as usize;
+    let data = mask
         .data()
         .map_err(|e| EditorError::ImageSave(e.to_string()))?;
-    let mut layer = cairo_argb_to_rgba_image(
-        shadow_width as u32,
-        shadow_height as u32,
-        stride as usize,
-        data.as_ref(),
-    );
-    // The still export shares the Motion card shadow's recipe (3 passes at
-    // 0.4x blur). The 1.35x margin contains the 1.2x spread, so the falloff
-    // never clips into a hard edge. The on-screen preview no longer rasterizes
-    // here: it paints through the shared `paint_card_shadow` so Static and
-    // Motion show the same shadow, so this path serves the still PNG only.
-    if blur > 0.0 {
-        let blur_rect = Rect {
-            x: 0,
-            y: 0,
-            width: layer.width() as i32,
-            height: layer.height() as i32,
-        };
-        let pass_radius = (blur * 0.4).max(1.0);
-        for _ in 0..3 {
-            apply_blur_rect(&mut layer, blur_rect, pass_radius, true);
+    for (row, alpha) in canvas.rows_mut().zip(data.chunks_exact(stride)) {
+        for (pixel, &a) in row.zip(alpha) {
+            if a != 0 {
+                pixel.blend(&image::Rgba([0, 0, 0, a]));
+            }
         }
     }
-    Ok(layer)
+    Ok(())
 }
 
 fn draw_rounded_rect_path(
@@ -1293,7 +1272,7 @@ mod tests {
     use image::RgbaImage;
 
     use super::EditorState;
-    use super::{apply_corner_radius, render_shadow_layer};
+    use super::{apply_corner_radius, paint_still_shadow};
     use crate::capture::editor::types::{BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle};
     use crate::capture::editor::upscale::SourceUpscale;
     use crate::recording::editor::model::{MotionSceneShadow, MotionSceneShadowPreset};
@@ -1450,8 +1429,21 @@ mod tests {
 
     #[test]
     fn shadow_sheet_blurs_and_contains_its_falloff() {
-        let layer = render_shadow_layer(64, 64, 20.0, 0.8, 8.0).expect("shadow layer");
-        assert_eq!((layer.width(), layer.height()), (118, 118));
+        let mut layer = image::RgbaImage::new(118, 118);
+        let card = super::FloatRect {
+            x: 27.0,
+            y: 27.0,
+            width: 64.0,
+            height: 64.0,
+        };
+        let shadow = crate::capture::editor::composition::ShadowSpec {
+            opacity: 0.8,
+            blur: 20.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            rect: card,
+        };
+        paint_still_shadow(&mut layer, card, shadow, 8.0).expect("shadow layer");
         // Solid core survives the blur.
         assert!(layer.get_pixel(59, 59)[3] > 180);
         // Falloff exists just outside the card: the blur really ran.

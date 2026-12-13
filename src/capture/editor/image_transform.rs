@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::recording::editor::model::{
-    MotionTransform, DEFAULT_MOTION_END_PERSPECTIVE, MAX_MOTION_POS, MAX_MOTION_YAW,
-    MAX_MOTION_ZOOM, MIN_MOTION_POS, MIN_MOTION_YAW, MIN_MOTION_ZOOM,
+    MotionTransform, DEFAULT_MOTION_END_PERSPECTIVE, MAX_MOTION_POS, MAX_MOTION_ZOOM,
+    MIN_MOTION_POS, MIN_MOTION_ZOOM,
 };
 
 /// A still image's frozen Motion camera pose, stored with its annotation sidecar.
@@ -33,6 +33,24 @@ impl Default for StaticImageTransform {
 }
 
 impl StaticImageTransform {
+    // Stop short of the edge-on projection. In-plane rotation has no such limit.
+    pub(crate) const MAX_TILT: f64 = 75.0;
+    pub(crate) const MAX_ROLL: f64 = 180.0;
+
+    pub(crate) fn tilt_to(&mut self, x: f64, y: f64) {
+        let yaw = x * Self::MAX_TILT;
+        // Bank by up to 15° either side of centre. Applying the change rather
+        // than an absolute angle preserves the user's manual rotation.
+        let roll = self.roll + (yaw - self.yaw) * 0.2;
+        self.roll = if roll.abs() > Self::MAX_ROLL {
+            (roll + 180.0).rem_euclid(360.0) - 180.0
+        } else {
+            roll
+        };
+        self.yaw = yaw;
+        self.pitch = y * Self::MAX_TILT;
+    }
+
     pub(crate) fn is_identity(self) -> bool {
         self.yaw.abs() < 1e-7
             && self.pitch.abs() < 1e-7
@@ -51,9 +69,9 @@ impl StaticImageTransform {
             }
         };
         Self {
-            yaw: finite(self.yaw, 0.0).clamp(MIN_MOTION_YAW, MAX_MOTION_YAW),
-            pitch: finite(self.pitch, 0.0).clamp(MIN_MOTION_YAW, MAX_MOTION_YAW),
-            roll: finite(self.roll, 0.0).clamp(MIN_MOTION_YAW, MAX_MOTION_YAW),
+            yaw: finite(self.yaw, 0.0).clamp(-Self::MAX_TILT, Self::MAX_TILT),
+            pitch: finite(self.pitch, 0.0).clamp(-Self::MAX_TILT, Self::MAX_TILT),
+            roll: finite(self.roll, 0.0).clamp(-Self::MAX_ROLL, Self::MAX_ROLL),
             perspective: finite(self.perspective, DEFAULT_MOTION_END_PERSPECTIVE).clamp(0.0, 1.0),
             pos_x: finite(self.pos_x, 0.0).clamp(MIN_MOTION_POS, MAX_MOTION_POS),
             pos_y: finite(self.pos_y, 0.0).clamp(MIN_MOTION_POS, MAX_MOTION_POS),
@@ -93,7 +111,24 @@ mod tests {
     }
 
     #[test]
-    fn static_pose_uses_motion_angle_position_and_perspective_limits() {
+    fn tilt_keeps_manual_rotation_and_wraps_across_the_half_turn() {
+        let mut pose = StaticImageTransform {
+            roll: 175.0,
+            ..Default::default()
+        };
+        pose.tilt_to(1.0, 0.0);
+        assert_eq!(pose.motion_transform().rotation_z, -170.0);
+        pose.tilt_to(0.0, 1.0);
+        assert_eq!(pose.roll, 175.0);
+        assert_eq!(pose.pitch, 75.0);
+        for angle in [-180.0, 180.0] {
+            pose.roll = angle;
+            assert_eq!(pose.motion_transform().rotation_z, angle);
+        }
+    }
+
+    #[test]
+    fn static_pose_limits_tilt_separately_from_rotation() {
         let transform = StaticImageTransform {
             yaw: 90.0,
             pitch: -90.0,
@@ -104,8 +139,8 @@ mod tests {
             zoom: 99.0,
         }
         .sanitized();
-        assert_eq!(transform.yaw, 24.0);
-        assert_eq!(transform.pitch, -24.0);
+        assert_eq!(transform.yaw, 75.0);
+        assert_eq!(transform.pitch, -75.0);
         assert_eq!(transform.roll, 0.0);
         assert_eq!(transform.perspective, 1.0);
         assert_eq!(transform.pos_x, -1.0);

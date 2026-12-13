@@ -31,14 +31,18 @@ fn draw_transformed_card(
     let card_radius = card_corner_radius(appearance, ref_scale, fit, transform.scale);
     let corners = project_card_corners(img_w, img_h, fit, transform, cx, cy);
     if alpha >= 0.99 {
+        let shadow_scale = fit * transform.scale;
         paint_card_shadow(
             context,
             stage,
             corners,
             card_radius,
             appearance.shadow_opacity,
-            appearance.shadow_blur,
-            appearance.shadow_position,
+            appearance.shadow_blur * shadow_scale,
+            (
+                appearance.shadow_position.0 * shadow_scale,
+                appearance.shadow_position.1 * shadow_scale,
+            ),
             // A live preview or scrub already downsamples the card texture, so
             // a coarser shadow mask is invisible against it and keeps the
             // frame cheap.
@@ -442,10 +446,7 @@ fn rounded_motion_surface(surface: &ImageSurface, radius: f64) -> Option<ImageSu
 /// Paint the card's drop shadow: the offset silhouette blurred across the
 /// stage. Shared by the Motion preview/export and the Static preview so the
 /// Appearance Shadow controls (opacity, blur, position) render identically in
-/// both. `opacity`, `blur` and `position` are passed through unchanged, so each
-/// caller draws them in its own drawing space: Motion in stage pixels, the
-/// static canvas in view pixels. The two previews therefore show the same
-/// number of on-screen pixels of blur and offset at any window size.
+/// both. Callers project blur and position into the corners' drawing space.
 /// `radius` is the card's own corner radius in that same space, so the
 /// silhouette follows the rounded card instead of showing square corners.
 /// `interactive` asks for a cheaper mask: a pointer-driven control (the light

@@ -611,14 +611,7 @@ pub(super) fn build_shared_background_panel(
     static_transform_sync: &Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 ) -> GtkBox {
     let _ = (state, static_transform_sync);
-    let static_transform = GtkBox::new(gtk4::Orientation::Vertical, 0);
-    super::motion_mode::build_static_appearance_panel(
-        window,
-        session,
-        preview,
-        on_interact,
-        static_transform,
-    )
+    super::motion_mode::build_static_appearance_panel(window, session, preview, on_interact)
 }
 
 #[cfg(test)]

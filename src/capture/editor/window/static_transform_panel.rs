@@ -8,10 +8,7 @@ use crate::i18n::t;
 use crate::recording::editor::model::{MAX_MOTION_ZOOM, MIN_MOTION_ZOOM};
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
-use super::motion_mode::{
-    angle_slider_row, motion_settings_section, perspective_slider_row, position_slider_row,
-    MotionPositionPad,
-};
+use super::motion_mode::{motion_settings_section, position_slider_row, MotionPositionPad};
 use super::static_transform_preview::{
     transform_layouts_section, transform_reset_icon, CardTexture, TransformMode, TransformPreview,
 };
@@ -19,14 +16,52 @@ use super::static_transform_preview::{
 #[derive(Clone)]
 struct TransformControls {
     zoom: FillSlider,
-    yaw: FillSlider,
-    pitch: FillSlider,
     roll: FillSlider,
     perspective: FillSlider,
     position_pad: MotionPositionPad,
     pos_x: FillSlider,
     pos_y: FillSlider,
     reset: Button,
+}
+
+fn transform_mode_tab(mode: TransformMode) -> ToggleButton {
+    let name = t(mode.label());
+    let icon = super::motion_mode::appearance_tabs::panel_line_icon(move |cr| {
+        use std::f64::consts::TAU;
+        match mode {
+            TransformMode::Zoom => {
+                cr.arc(7.5, 7.5, 6.0, 0.0, TAU);
+                cr.move_to(12.0, 12.0);
+                cr.line_to(16.5, 16.5);
+                cr.move_to(5.2, 7.5);
+                cr.line_to(9.8, 7.5);
+                cr.move_to(7.5, 5.2);
+                cr.line_to(7.5, 9.8);
+            }
+            TransformMode::Tilt => {
+                cr.arc(9.0, 9.0, 7.5, 0.0, TAU);
+                cr.move_to(9.0, 1.5);
+                cr.curve_to(5.5, 4.5, 5.5, 13.5, 9.0, 16.5);
+                cr.move_to(1.5, 9.0);
+                cr.curve_to(5.0, 11.5, 13.0, 11.5, 16.5, 9.0);
+            }
+        }
+    });
+    let content = GtkBox::new(Orientation::Horizontal, 6);
+    content.set_halign(Align::Center);
+    content.append(&icon);
+    let label = Label::new(Some(&name));
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    content.append(&label);
+
+    let tab = ToggleButton::new();
+    tab.set_has_frame(false);
+    tab.set_hexpand(true);
+    tab.set_child(Some(&content));
+    tab.set_tooltip_text(Some(&name));
+    tab.update_property(&[gtk4::accessible::Property::Label(&name)]);
+    tab.add_css_class("editor-transform-mode");
+    tab
 }
 
 pub(super) fn build_static_transform_panel(
@@ -71,31 +106,23 @@ fn build_static_transform_panel_with_controls(
     let mode_preview = TransformPreview::new(state, texture.clone());
     mode_preview.set_transform(initial);
 
-    // The Tilt sliders stay built (and synchronized) but hidden in this
-    // look: the preview drag and the layout presets drive the same state.
-    let tilt_box = GtkBox::new(Orientation::Vertical, 8);
-    let (yaw_header, yaw_value, yaw) = angle_slider_row(&t("Yaw"), initial.yaw);
-    let (pitch_header, pitch_value, pitch) = angle_slider_row(&t("Pitch"), initial.pitch);
-    let (roll_header, roll_value, roll) = angle_slider_row(&t("Rotation"), initial.roll);
-    let (perspective_value, perspective) = perspective_slider_row(initial.perspective);
-    tilt_box.append(&yaw_header);
-    tilt_box.append(&yaw.widget());
-    tilt_box.append(&pitch_header);
-    tilt_box.append(&pitch.widget());
-    tilt_box.append(&roll_header);
-    tilt_box.append(&perspective_value);
-    tilt_box.append(&perspective.widget());
-    let perspective_hint = Label::new(Some(&t(
-        "Tilt the image with Yaw or Pitch before adjusting perspective.",
-    )));
-    perspective_hint.add_css_class("editor-transform-hint");
-    perspective_hint.set_wrap(true);
-    perspective_hint.set_xalign(0.0);
-    let initially_tilted = initial.yaw.abs() > 1e-7 || initial.pitch.abs() > 1e-7;
-    perspective.set_sensitive(initially_tilted);
-    perspective_hint.set_visible(!initially_tilted);
-    tilt_box.append(&perspective_hint);
-    tilt_box.set_visible(false);
+    let roll_value = Label::new(None);
+    let roll =
+        FillSlider::new_with_value_text(&t("Rotation"), |value, _, _| format!("{value:.0}°"));
+    roll.set_range(
+        -StaticImageTransform::MAX_ROLL,
+        StaticImageTransform::MAX_ROLL,
+    );
+    roll.set_increments(1.0, 5.0);
+    roll.set_value(initial.roll);
+
+    let perspective_value = Label::new(None);
+    let perspective = FillSlider::new_with_value_text(&t("Perspective"), |value, _, _| {
+        format!("{:.0}%", value * 100.0)
+    });
+    perspective.set_range(0.0, 1.0);
+    perspective.set_increments(0.01, 0.1);
+    perspective.set_value(initial.perspective);
 
     // The Position pad and sliders likewise stay built and synchronized
     // for restored state and keyboard-driven integrations; the sidebar
@@ -139,53 +166,33 @@ fn build_static_transform_panel_with_controls(
     let rotation_row = roll.widget();
     rotation_row.set_visible(false);
 
-    // The mode decides what a drag on the preview does. Its slider controls
-    // stay hidden in this look; the preview drag and layout presets drive
-    // the same state.
-    let zoom_tab = ToggleButton::with_label(&t("Zoom"));
-    zoom_tab.set_has_frame(false);
-    zoom_tab.set_hexpand(true);
-    zoom_tab.add_css_class("editor-secondary-tab");
-    let tilt_tab = ToggleButton::with_label(&t("Tilt"));
-    tilt_tab.set_has_frame(false);
-    tilt_tab.set_hexpand(true);
-    tilt_tab.add_css_class("editor-secondary-tab");
+    // Keep the slider visible in Zoom, but only allow edits in Tilt.
+    perspective.set_sensitive(false);
+    let zoom_tab = transform_mode_tab(TransformMode::Zoom);
+    let tilt_tab = transform_mode_tab(TransformMode::Tilt);
     tilt_tab.set_group(Some(&zoom_tab));
-    let mode_row = GtkBox::new(Orientation::Horizontal, 2);
-    mode_row.add_css_class("editor-secondary-tabs");
+    let mode_row = GtkBox::new(Orientation::Horizontal, 0);
+    mode_row.add_css_class("editor-transform-tabs");
     mode_row.set_homogeneous(true);
     mode_row.set_hexpand(true);
     mode_row.append(&zoom_tab);
     mode_row.append(&tilt_tab);
     zoom_tab.set_active(true);
-    zoom_tab.connect_toggled({
-        let zoom_row = zoom_row.clone();
-        let rotation_row = rotation_row.clone();
-        let tilt_box = tilt_box.clone();
-        let mode_preview = mode_preview.clone();
-        move |tab| {
-            if !tab.is_active() {
-                return;
-            }
-            zoom_row.set_visible(true);
-            rotation_row.set_visible(false);
-            tilt_box.set_visible(false);
-            mode_preview.set_mode(TransformMode::Zoom);
-        }
-    });
     tilt_tab.connect_toggled({
         let zoom_row = zoom_row.clone();
         let rotation_row = rotation_row.clone();
-        let tilt_box = tilt_box.clone();
+        let perspective = perspective.clone();
         let mode_preview = mode_preview.clone();
         move |tab| {
-            if !tab.is_active() {
-                return;
-            }
-            zoom_row.set_visible(false);
-            rotation_row.set_visible(true);
-            tilt_box.set_visible(false);
-            mode_preview.set_mode(TransformMode::Tilt);
+            let tilt = tab.is_active();
+            zoom_row.set_visible(!tilt);
+            rotation_row.set_visible(tilt);
+            perspective.set_sensitive(tilt);
+            mode_preview.set_mode(if tilt {
+                TransformMode::Tilt
+            } else {
+                TransformMode::Zoom
+            });
         }
     });
 
@@ -213,8 +220,6 @@ fn build_static_transform_panel_with_controls(
     let syncing = Rc::new(Cell::new(false));
     let controls = TransformControls {
         zoom: zoom.clone(),
-        yaw: yaw.clone(),
-        pitch: pitch.clone(),
         roll: roll.clone(),
         perspective: perspective.clone(),
         position_pad: position_pad.clone(),
@@ -227,33 +232,23 @@ fn build_static_transform_panel_with_controls(
         let controls = controls.clone();
         let mode_preview = mode_preview.clone();
         let zoom_value = zoom_value.clone();
-        let yaw_value = yaw_value.clone();
-        let pitch_value = pitch_value.clone();
         let roll_value = roll_value.clone();
         let perspective_value = perspective_value.clone();
         let pos_x_value = pos_x_value.clone();
         let pos_y_value = pos_y_value.clone();
         let edit_hint = edit_hint.clone();
-        let perspective_hint = perspective_hint.clone();
         Rc::new(move |transform| {
             let transform = transform.sanitized();
             syncing.set(true);
             controls.zoom.set_value(transform.zoom);
-            controls.yaw.set_value(transform.yaw);
-            controls.pitch.set_value(transform.pitch);
             controls.roll.set_value(transform.roll);
             controls.perspective.set_value(transform.perspective);
-            let tilted = transform.yaw.abs() > 1e-7 || transform.pitch.abs() > 1e-7;
-            controls.perspective.set_sensitive(tilted);
-            perspective_hint.set_visible(!tilted);
             controls
                 .position_pad
                 .set_position(transform.pos_x, transform.pos_y);
             controls.pos_x.set_value(transform.pos_x);
             controls.pos_y.set_value(transform.pos_y);
             zoom_value.set_label(&format!("{:.0}%", transform.zoom * 100.0));
-            yaw_value.set_label(&format!("{:.0}°", transform.yaw));
-            pitch_value.set_label(&format!("{:.0}°", transform.pitch));
             roll_value.set_label(&format!("{:.0}°", transform.roll));
             perspective_value.set_label(&format!("{:.0}%", transform.perspective * 100.0));
             pos_x_value.set_label(&format!("{:.0}", transform.pos_x * 1000.0));
@@ -281,36 +276,6 @@ fn build_static_transform_panel_with_controls(
         |value| format!("{:.0}%", value * 100.0),
     );
     connect_transform_slider(
-        &yaw,
-        &yaw_value,
-        state,
-        preview,
-        &on_interact,
-        &syncing,
-        &sync_controls,
-        -24.0,
-        24.0,
-        1.0,
-        5.0,
-        |transform, value| transform.yaw = value,
-        |value| format!("{value:.0}°"),
-    );
-    connect_transform_slider(
-        &pitch,
-        &pitch_value,
-        state,
-        preview,
-        &on_interact,
-        &syncing,
-        &sync_controls,
-        -24.0,
-        24.0,
-        1.0,
-        5.0,
-        |transform, value| transform.pitch = value,
-        |value| format!("{value:.0}°"),
-    );
-    connect_transform_slider(
         &roll,
         &roll_value,
         state,
@@ -318,8 +283,8 @@ fn build_static_transform_panel_with_controls(
         &on_interact,
         &syncing,
         &sync_controls,
-        -24.0,
-        24.0,
+        -StaticImageTransform::MAX_ROLL,
+        StaticImageTransform::MAX_ROLL,
         1.0,
         5.0,
         |transform, value| transform.roll = value,
@@ -450,6 +415,7 @@ fn build_static_transform_panel_with_controls(
     body.append(&mode_preview.widget());
     body.append(&zoom_row);
     body.append(&rotation_row);
+    body.append(&perspective.widget());
     body.append(&layouts);
 
     (share_row, body, controls)
@@ -636,6 +602,24 @@ mod tests {
             assert_eq!(state.lock().unwrap().static_image_transform, transform);
             assert_eq!(state.lock().unwrap().history_availability(), (true, false));
 
+            let tilt = find_button(panel.upcast_ref(), "Tilt")
+                .unwrap()
+                .downcast::<ToggleButton>()
+                .unwrap();
+            assert!(controls.perspective.widget().is_visible());
+            assert!(!controls.perspective.widget().is_sensitive());
+            tilt.set_active(true);
+            assert!(controls.perspective.widget().is_sensitive());
+            controls.perspective.set_value(0.94);
+            tilt.set_active(false);
+            assert!(controls.perspective.widget().is_visible());
+            assert!(!controls.perspective.widget().is_sensitive());
+            tilt.set_active(true);
+            assert_eq!(controls.perspective.value(), 0.94);
+            controls.roll.set_value(180.0);
+            assert_eq!(state.lock().unwrap().static_image_transform.roll, 180.0);
+            controls.roll.set_value(-180.0);
+            assert_eq!(state.lock().unwrap().static_image_transform.roll, -180.0);
             controls.pos_x.set_value(0.5);
             assert_eq!(state.lock().unwrap().static_image_transform.pos_x, 0.5);
             find_button(panel.upcast_ref(), "Reset transforms")

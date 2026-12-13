@@ -15,7 +15,7 @@ use crate::capture::editor::render::rgba_image_to_surface;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::AnnotationAction;
 use crate::i18n::t;
-use crate::recording::editor::model::{MotionAppearance, MotionBackgroundFillType, MAX_MOTION_YAW};
+use crate::recording::editor::model::{MotionAppearance, MotionBackgroundFillType};
 
 use super::motion_mode::motion_settings_section;
 use super::motion_mode::{preview_time, MotionRuntime, MotionSession};
@@ -339,7 +339,10 @@ const KNOB: f64 = 12.0;
 
 fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMode, w: f64, h: f64) {
     let (x, y) = match mode {
-        TransformMode::Tilt => (pose.yaw / MAX_MOTION_YAW, -pose.pitch / MAX_MOTION_YAW),
+        TransformMode::Tilt => (
+            pose.yaw / StaticImageTransform::MAX_TILT,
+            pose.pitch / StaticImageTransform::MAX_TILT,
+        ),
         TransformMode::Zoom => (pose.pos_x, pose.pos_y),
     };
     let cx = w * 0.5 + x * (w * 0.5 - KNOB - 2.0).max(0.0);
@@ -465,10 +468,7 @@ impl TransformPreview {
         let y = axis(y, self.area.height());
         let mut pose = self.pose.get();
         match self.mode.get() {
-            TransformMode::Tilt => {
-                pose.yaw = x * MAX_MOTION_YAW;
-                pose.pitch = -y * MAX_MOTION_YAW;
-            }
+            TransformMode::Tilt => pose.tilt_to(x, y),
             TransformMode::Zoom => {
                 pose.pos_x = x;
                 pose.pos_y = y;
