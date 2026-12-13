@@ -64,20 +64,24 @@ impl EditorState {
         (right_limit.max(50.0), bottom_limit.max(44.0))
     }
 
+    /// Source pixels for layout; keep the dropdown and preferences in preset units.
+    pub fn text_pixel_size(&self) -> f64 {
+        self.text_size * self.annotation_scale()
+    }
+
     pub fn begin_text_input(&mut self, position: Point, width: f64, height: f64) {
         let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
-        let baseline_y = position.y.clamp(
-            min_y + self.text_size + 8.0,
-            (max_y - 8.0).max(min_y + self.text_size + 8.0),
-        );
+        let size = self.text_pixel_size();
+        let baseline_y = position
+            .y
+            .clamp(min_y + size + 8.0, (max_y - 8.0).max(min_y + size + 8.0));
         let max_width = (max_x - position.x).max(50.0);
         let constrained_width = width.clamp(50.0, max_width);
-        let max_height = (max_y - (baseline_y - self.text_size - 8.0)).max(44.0);
+        let max_height = (max_y - (baseline_y - size - 8.0)).max(44.0);
         let constrained_height = height.clamp(44.0, max_height);
         let top_left = Point {
             x: position.x.clamp(min_x, (max_x - 50.0).max(min_x)),
-            y: (baseline_y - self.text_size - 8.0)
-                .clamp(min_y, (max_y - constrained_height).max(min_y)),
+            y: (baseline_y - size - 8.0).clamp(min_y, (max_y - constrained_height).max(min_y)),
         };
         let bounds = TextEditBounds::new(top_left, constrained_width, constrained_height);
         self.active_text_bounds = Some(bounds);
@@ -294,6 +298,7 @@ impl EditorState {
             self.active_text_drag_start_bounds = None;
             self.active_text_is_resizing = false;
 
+            let pixel_size = self.text_pixel_size();
             if let Some(index) = input_state.editing_action_index {
                 let before = self.document_snapshot();
                 if trimmed_text.is_empty() {
@@ -323,15 +328,14 @@ impl EditorState {
                         return None;
                     };
                     position.x = b.rect.x as f64;
-                    position.y = (b.rect.y as f64 + self.text_size + 8.0).clamp(
-                        self.text_size + 8.0,
-                        (self.base_image.height() as f64 - self.text_size * 0.5)
-                            .max(self.text_size + 8.0),
+                    position.y = (b.rect.y as f64 + pixel_size + 8.0).clamp(
+                        pixel_size + 8.0,
+                        (self.base_image.height() as f64 - pixel_size * 0.5).max(pixel_size + 8.0),
                     );
                     *text = trimmed_text;
                     *color = input_state.color;
                     font.family = self.text_font_family.clone();
-                    font.size = self.text_size;
+                    font.size = pixel_size;
                     font.style = FontStyle::Normal;
                     font.decoration = TextDecoration::None;
                     font.alignment = TextAlignment::Left;
@@ -355,14 +359,14 @@ impl EditorState {
                 let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
                 let position = Point {
                     x: b.rect.x as f64,
-                    y: (b.rect.y as f64 + self.text_size + 8.0).clamp(
-                        min_y + self.text_size + 8.0,
-                        (max_y - 8.0).max(min_y + self.text_size + 8.0),
+                    y: (b.rect.y as f64 + pixel_size + 8.0).clamp(
+                        min_y + pixel_size + 8.0,
+                        (max_y - 8.0).max(min_y + pixel_size + 8.0),
                     ),
                 };
                 let font = FontSettings {
                     family: self.text_font_family.clone(),
-                    size: self.text_size,
+                    size: pixel_size,
                     style: FontStyle::Normal,
                     decoration: TextDecoration::None,
                     alignment: TextAlignment::Left,
@@ -442,6 +446,7 @@ impl EditorState {
 
         // Snap legacy/arbitrary sizes (e.g. 65pt default, 117pt from old
         // auto-fit) to the offered list so the label always matches the menu.
+        let scale = self.annotation_scale();
         let mut fitted_size = snap_text_size_to_offered(self.text_size);
         loop {
             let (available_width_limit, available_height_limit) =
@@ -464,7 +469,7 @@ impl EditorState {
             let measure = |size: f64, width: f64| {
                 let font = FontSettings {
                     family: family.clone(),
-                    size,
+                    size: size * scale,
                     style: FontStyle::Normal,
                     decoration: TextDecoration::None,
                     alignment: TextAlignment::Left,
@@ -558,14 +563,14 @@ impl EditorState {
             let old_height = bounds.rect.height;
             let target_width = if preserve_width {
                 // Preserving width: keep the current box width (capped at available).
-                max_width.round().max(fitted_size * 1.8) as i32
+                max_width.round().max(fitted_size * scale * 1.8) as i32
             } else {
                 // Not preserving width: grow the box to the actual text width
                 // (with padding). Grow-only + small buffer so the newest
                 // letter is never clipped/covered by rounding or metrics drift.
                 let padding_x = 10.0;
                 let needed = (layout.max_width + padding_x * 2.0 + 6.0)
-                    .max(fitted_size * 1.8)
+                    .max(fitted_size * scale * 1.8)
                     .max(old_width as f64);
                 needed.min(max_width).round() as i32
             };
@@ -632,7 +637,7 @@ impl EditorState {
 
         let text = input.text.clone();
         let family = self.text_font_family.clone();
-        let size = self.text_size;
+        let size = self.text_pixel_size();
 
         let surface = match gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1) {
             Ok(s) => s,
@@ -761,6 +766,7 @@ impl EditorState {
 
     pub fn set_text_size(&mut self, size: f64) -> bool {
         let next = snap_text_size_to_offered(size);
+        let pixels = next * self.annotation_scale();
         if let Some(index) = self
             .active_text_input
             .as_ref()
@@ -770,10 +776,10 @@ impl EditorState {
             let Some(AnnotationAction::Text { font, .. }) = self.actions.get_mut(index) else {
                 return false;
             };
-            if (font.size - next).abs() <= f64::EPSILON {
+            if (font.size - pixels).abs() <= f64::EPSILON {
                 return false;
             }
-            font.size = next;
+            font.size = pixels;
             self.text_size = next;
             self.clear_redo_history();
             self.commit_property_edit(before);
@@ -809,11 +815,11 @@ impl EditorState {
             return None;
         };
 
-        Some(font.size)
+        Some(font.size / self.annotation_scale())
     }
 
     pub fn set_selected_text_action_size(&mut self, size: f64) -> bool {
-        let next = snap_text_size_to_offered(size);
+        let next = snap_text_size_to_offered(size) * self.annotation_scale();
 
         if let Some(index) = self
             .active_text_input
@@ -988,7 +994,7 @@ impl EditorState {
         self.active_text_drag_handle = None;
         self.active_text_drag_start = None;
         self.text_font_family = font.family.clone();
-        self.text_size = font.size;
+        self.text_size = font.size / self.annotation_scale();
         self.selected_color = color;
         true
     }

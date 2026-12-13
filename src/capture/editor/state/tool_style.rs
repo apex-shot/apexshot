@@ -318,7 +318,9 @@ impl EditorState {
     /// The selected highlighter stroke's own thickness, if one is selected.
     pub fn selected_highlighter_stroke_size(&self) -> Option<f64> {
         match self.selected_action()? {
-            AnnotationAction::Highlighter { stroke_size, .. } => Some(*stroke_size),
+            AnnotationAction::Highlighter { stroke_size, .. } => {
+                Some(*stroke_size / self.annotation_scale())
+            }
             _ => None,
         }
     }
@@ -326,7 +328,9 @@ impl EditorState {
     /// The selected pen stroke's own thickness, if one is selected.
     pub fn selected_pen_stroke_size(&self) -> Option<f64> {
         match self.selected_action()? {
-            AnnotationAction::Pen { stroke_size, .. } => Some(*stroke_size),
+            AnnotationAction::Pen { stroke_size, .. } => {
+                Some(*stroke_size / self.annotation_scale())
+            }
             _ => None,
         }
     }
@@ -383,7 +387,7 @@ impl EditorState {
     /// that clamps to `MAX_STROKE_SIZE`, while text-aware strokes store the
     /// detected text height verbatim (which can exceed the slider's ceiling).
     pub fn set_selected_highlighter_stroke_size(&mut self, size: f64) -> bool {
-        let size = super::super::color::highlighter_stroke_width(size);
+        let size = super::super::color::highlighter_stroke_width(size) * self.annotation_scale();
         let Some(index) = self.selected_action_index else {
             return false;
         };
@@ -435,7 +439,9 @@ impl EditorState {
             | AnnotationAction::Circle { stroke_size, .. }
             | AnnotationAction::Line { stroke_size, .. }
             | AnnotationAction::Arrow { stroke_size, .. }
-            | AnnotationAction::Box { stroke_size, .. } => Some(*stroke_size),
+            | AnnotationAction::Box { stroke_size, .. } => {
+                Some(*stroke_size / self.annotation_scale())
+            }
             AnnotationAction::Text { .. }
             | AnnotationAction::Number { .. }
             | AnnotationAction::Obfuscate { .. }
@@ -444,7 +450,7 @@ impl EditorState {
     }
 
     pub fn set_selected_action_stroke_size(&mut self, size: f64) -> bool {
-        let next = clamp_stroke_size(size);
+        let next = clamp_stroke_size(size) * self.annotation_scale();
         let Some(index) = self.selected_action_index else {
             return false;
         };

@@ -1,6 +1,6 @@
 use gtk4::{
     glib, prelude::*, Application, ApplicationWindow, Box as GtkBox, Button, CheckButton,
-    DrawingArea, Label, Overlay, Scale, ScrolledWindow,
+    DrawingArea, Label, Overlay, Scale,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -79,7 +79,7 @@ pub(super) struct EventContext {
     /// Where the Studio trial card hangs: the canvas overlay plus the band
     /// under the floating toolbar (see `studio_trial_toast::Anchor`).
     pub trial_toast_anchor: Option<crate::studio_trial_toast::Anchor>,
-    pub canvas_scroller: ScrolledWindow,
+    pub preview_pan: super::canvas::PreviewPan,
     pub zoom_button: Button,
     pub zoom_label: Label,
     pub zoom_header_label: Label,
@@ -176,7 +176,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         traffic_zoom,
         canvas_overlay: _canvas_overlay,
         trial_toast_anchor,
-        canvas_scroller,
+        preview_pan,
         zoom_button,
         zoom_label: _zoom_label,
         zoom_header_label,
@@ -267,7 +267,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         &state,
         &transform,
         &drawing_area,
-        &canvas_scroller,
+        &preview_pan,
         &zoom_button,
         &zoom_header_label,
         &zoom_popup,
@@ -381,7 +381,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         &state,
         &transform,
         &drawing_area,
-        &canvas_scroller,
+        &preview_pan,
         &space_pan_active,
         &space_pan_dragging,
         &space_pan_origin,
@@ -392,6 +392,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
     );
 
     wire_canvas_click(
+        &preview_pan,
         &window,
         &state,
         &transform,
@@ -418,6 +419,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
     );
 
     wire_canvas_motion(
+        &preview_pan,
         &window,
         &state,
         &transform,

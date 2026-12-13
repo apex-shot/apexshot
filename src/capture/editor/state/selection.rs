@@ -101,7 +101,11 @@ impl EditorState {
         let img_h = self.base_image.height() as i32;
         let canvas_bounds = self.canvas_bounds_for_dimensions(img_w as u32, img_h as u32);
         let resize_handle = self.select_resize_handle;
-        let before = self.document_snapshot();
+        // One undo snapshot per drag, not one clone of every stroke per motion.
+        let before = self
+            .history_interaction_before
+            .is_none()
+            .then(|| self.document_snapshot());
         let (moved, effect_action) = if let Some(action) = self.actions.get_mut(index) {
             let moved = if let Some(handle) = resize_handle {
                 resize_action(action, handle, dx, dy)
@@ -128,7 +132,9 @@ impl EditorState {
             return false;
         }
 
-        self.history_interaction_before.get_or_insert(before);
+        if before.is_some() {
+            self.history_interaction_before = before;
+        }
         self.select_drag_anchor = Some(point);
         self.clear_redo_history();
         if effect_action {

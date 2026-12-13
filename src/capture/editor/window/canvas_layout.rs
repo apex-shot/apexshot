@@ -91,43 +91,17 @@ pub(super) fn install_canvas_layout(
             // Docked tool bars push the image down; see `DockedBarInset`.
             let top_inset =
                 canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset);
-            let available_width = (scroller_width - (canvas_padding * 2 + 2) as f64).max(1.0);
-            let available_height =
-                (scroller_height - (top_inset + canvas_padding + 2) as f64).max(1.0);
+            let available_width = (scroller_width - (canvas_padding * 2) as f64).max(1.0);
+            let available_height = (scroller_height - (top_inset + canvas_padding) as f64).max(1.0);
 
-            // Fit both dimensions so wide/tall frames (e.g. 3:1 cover) shrink
-            // to the viewport instead of overflowing one axis. This mirrors
-            // the draw scale in canvas_render, which already fits both sides.
-            // Manual zoom still multiplies on top; spacebar-drag pan covers
-            // inspection above 100%.
-            // Layout scale without zoom - used for content size (prevents window from growing on zoom)
+            // Zoom is a camera transform, not a second widget allocation.
+            // Keep the drawing area at fit size; GTK fills the remaining pane.
             let layout_scale = (available_width / virtual_w)
                 .min(available_height / virtual_h)
                 .min(1.0_f64);
-            // Rendering scale includes zoom for visual display
             let scale = layout_scale * zoom_level.get().max(0.1_f64);
-
-            let fitted_w = (virtual_w * scale).round().max(1.0) as i32;
-            let fitted_h = (virtual_h * scale).round().max(1.0) as i32;
-
-            let (overflow_left, overflow_top, overflow_right, overflow_bottom): (
-                f64,
-                f64,
-                f64,
-                f64,
-            ) = (0.0, 0.0, 0.0, 0.0);
-
-            let canvas_w = fitted_w
-                + canvas_padding * 2
-                + overflow_left.round() as i32
-                + overflow_right.round() as i32;
-            // Extra top inset so zoomed content cannot sit under the toolbar.
-            let canvas_h = fitted_h
-                + top_inset
-                + canvas_padding
-                + overflow_top.round() as i32
-                + overflow_bottom.round() as i32;
-
+            let canvas_w = (virtual_w * layout_scale).floor() as i32;
+            let canvas_h = (virtual_h * layout_scale).floor() as i32;
             drawing_area.set_content_width(canvas_w);
             drawing_area.set_content_height(canvas_h);
             let percent_str = format!("{}%", (scale * 100.0).round().max(1.0) as i32);
@@ -179,9 +153,8 @@ pub(super) fn install_canvas_layout(
                 let virtual_h = img_h as f64;
                 let top_inset =
                     canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset);
-                let available_w = (width as f64 - (canvas_padding * 2 + 2) as f64).max(1.0);
-                let available_h =
-                    (height as f64 - (top_inset + canvas_padding + 2) as f64).max(1.0);
+                let available_w = (width as f64 - (canvas_padding * 2) as f64).max(1.0);
+                let available_h = (height as f64 - (top_inset + canvas_padding) as f64).max(1.0);
 
                 let layout_scale = (available_w / virtual_w)
                     .min(available_h / virtual_h)

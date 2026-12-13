@@ -70,9 +70,8 @@ pub(super) struct CanvasRenderCaches {
     pub background_edge: Rc<Cell<f64>>,
     /// Everything under the annotations, rastered at the on-screen size.
     pub base_layer: Rc<RefCell<Option<(BaseKey, ImageSurface)>>>,
-    /// The base layer plus every committed annotation, for the length of a
-    /// pen or highlighter stroke: the committed actions count and the action
-    /// being edited as text are part of its key.
+    /// Base plus static annotations during a drag. The key includes the
+    /// action count and any live text or arrow excluded from the raster.
     pub drag_frame: Rc<RefCell<Option<(BaseKey, usize, Option<usize>, ImageSurface)>>>,
 }
 
@@ -441,6 +440,7 @@ pub(super) struct CanvasDrawInputs<'a> {
     pub docked_inset: &'a DockedBarInset,
     pub drawing_area: &'a DrawingArea,
     pub zoom_level: &'a Rc<Cell<f64>>,
+    pub preview_pan: super::canvas::PreviewPan,
     pub undo_btn: &'a Button,
     pub redo_btn: &'a Button,
     pub delete_selected_btn: &'a Button,
@@ -467,6 +467,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         docked_inset,
         drawing_area,
         zoom_level,
+        preview_pan,
         undo_btn,
         redo_btn,
         delete_selected_btn,
@@ -520,7 +521,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             static_image_transform,
             actions,
             actions_len,
-            pen_drag,
+            cache_drag,
+            live_arrow,
             draft_action,
             background_style,
             background_padding,
@@ -553,12 +555,28 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         ) = {
             let st = state_draw.lock().unwrap();
             let (can_undo, can_redo) = st.history_availability();
-            // A pen or highlighter stroke only adds the draft; the committed
-            // annotations come from the cached stroke frame, so they are not
-            // cloned on every pointer event.
-            let pen_drag = st.drag_start.is_some()
-                && matches!(st.selected_tool, Tool::Pen | Tool::Highlighter)
-                && !st.auto_expand_canvas;
+            // A moving top arrow can be painted over the cached frame too.
+            // Keep normal layer order when another action sits above it.
+            let live_arrow = st.selected_action_index.filter(|&index| {
+                index + 1 == st.actions.len()
+                    && st.selected_arrow_style().is_some()
+                    && (st.select_drag_anchor.is_some() || st.arrow_control_dragging.is_some())
+                    && st.active_text_input.is_none()
+            });
+            let cache_drag = live_arrow.is_some()
+                || (st.drag_start.is_some()
+                    && matches!(
+                        st.selected_tool,
+                        Tool::Pen
+                            | Tool::Highlighter
+                            | Tool::Arrow
+                            | Tool::Line
+                            | Tool::Box
+                            | Tool::Circle
+                    )
+                    && st.select_drag_anchor.is_none()
+                    && st.arrow_control_dragging.is_none()
+                    && !st.auto_expand_canvas);
             (
                 can_undo,
                 can_redo,
@@ -566,13 +584,14 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 Arc::clone(&st.working_image),
                 st.working_image_revision,
                 st.static_image_transform,
-                if pen_drag {
+                if cache_drag {
                     Vec::new()
                 } else {
                     st.actions.clone()
                 },
                 st.actions.len(),
-                pen_drag,
+                cache_drag,
+                live_arrow,
                 st.draft_action(),
                 st.background_style.clone(),
                 st.background_padding,
@@ -597,7 +616,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 st.active_text_input.clone(),
                 st.active_text_drag_handle.clone(),
                 st.text_font_family.clone(),
-                st.text_size,
+                st.text_pixel_size(),
                 st.hovered_text_action_index,
                 st.arrow_editing_controls,
                 // A drag or draft is repainting at pointer rate: that frame has to
@@ -684,23 +703,24 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         let view_height =
             (height as f64 - top_pad - side_pad - overflow_top - overflow_bottom).max(1.0);
 
-        let scale = (view_width / virtual_w)
+        let zoom = zoom_level_draw.get().max(0.1);
+        let fit = (view_width / virtual_w)
             .min(view_height / virtual_h)
-            .min(1.0_f64)
-            * zoom_level_draw.get().max(0.1_f64);
-        let draw_width = virtual_w * scale;
-        let draw_height = virtual_h * scale;
-        // Centre the preview in the pane the user sees. `top_pad` is a floor it
-        // may not rise above, not the line it is centred on, so spare vertical
-        // space is split evenly instead of piling up between the toolbar and the
-        // image. Docked tool bars still push the image down, but only when it
-        // cannot stay centred without riding under them.
-        let canvas_offset_x = side_pad
-            + super::canvas::centred_viewport_x(draw_width, view_width, 0.0)
-            + overflow_left;
-        let canvas_offset_y =
-            super::canvas::centred_canvas_top(f64::from(height), draw_height, top_pad, side_pad)
-                + overflow_top;
+            .min(1.0);
+        let scale = fit * zoom;
+        let frame_w = virtual_w * fit * zoom.min(1.0);
+        let frame_h = virtual_h * fit * zoom.min(1.0);
+        let frame_x = side_pad + super::canvas::centred_viewport_x(frame_w, view_width, 0.0);
+        let frame_y =
+            super::canvas::centred_canvas_top(f64::from(height), frame_h, top_pad, side_pad);
+        let (canvas_offset_x, canvas_offset_y) =
+            preview_pan.place((frame_x, frame_y, frame_w, frame_h), zoom);
+        if zoom > 1.0 {
+            // Keep the workspace stationary, including when the cached base is blitted.
+            draw_canvas_checkerboard_background(context, width, height, None, !prefers_dark);
+            context.rectangle(frame_x, frame_y, frame_w, frame_h);
+            context.clip();
+        }
         let mut t = ViewTransform {
             scale,
             offset_x: canvas_offset_x,
@@ -1359,7 +1379,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         // painting it directly with the cheap filters instead.
         let editing_action_index = active_text_input
             .as_ref()
-            .and_then(|input| input.editing_action_index);
+            .and_then(|input| input.editing_action_index)
+            .or(live_arrow);
         let mut annotations_baked = false;
         let mut base_painted = false;
         if !interactive_preview.active() {
@@ -1424,7 +1445,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 })
             };
             let frame = match base {
-                Some(base) if pen_drag => {
+                Some(base) if cache_drag => {
                     let cached = drag_frame
                         .borrow()
                         .as_ref()
@@ -1471,7 +1492,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 let _ = context.restore();
             }
         }
-        if !pen_drag {
+        if !cache_drag {
             *drag_frame.borrow_mut() = None;
         }
         if !base_painted {
@@ -1486,7 +1507,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         crate::capture::editor::render::clip_annotation_content_to_canvas(context, t);
 
         if !annotations_baked {
-            if pen_drag {
+            if cache_drag {
                 // A stroke frame skips the per-frame clone; this is the
                 // fallback when no raster could carry the annotations.
                 let committed = state_draw.lock().unwrap().actions.clone();
@@ -1496,6 +1517,11 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             }
         }
 
+        if live_arrow.is_some() {
+            if let Some(arrow) = selected_action.as_ref() {
+                draw_annotation_action(context, arrow);
+            }
+        }
         if let Some(draft) = draft_action {
             draw_draft_action(context, &draft);
         }
