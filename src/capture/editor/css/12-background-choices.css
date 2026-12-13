@@ -961,7 +961,9 @@
             }
 
             .editor-position-anchor-label {
-                font-size: 11px;
+                /* Four captions plus three 6px gaps have to fit the 174px
+                 * the Position section leaves inside the 210px sidebar. */
+                font-size: 10px;
                 font-weight: 500;
                 color: alpha(white, 0.62);
             }

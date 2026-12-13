@@ -29,7 +29,9 @@ const STYLE_ORDER: [WatermarkStyle; 4] = [
     WatermarkStyle::Badge,
 ];
 const STYLE_LABELS: [&str; 4] = ["Default", "Shadow", "Glass", "Badge"];
-const STYLE_TILE_EDGE: i32 = 44;
+/// Four tiles and three 6px gaps have to fit the 190px the panel body
+/// leaves inside the 210px sidebar.
+const STYLE_TILE_EDGE: i32 = 42;
 const STYLE_TILE_RADIUS: f64 = 10.0;
 const STYLE_SAMPLE_LEFT_INSET: f64 = 6.0;
 /// Wider than a tile so pango lays the whole wordmark out and the tile's own

@@ -609,6 +609,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         let caption = Label::new(Some(&t(anchor.label())));
         caption.add_css_class("editor-position-anchor-label");
         caption.set_halign(Align::Center);
+        caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         text_anchor_buttons.push(button.clone());
         cell.append(&button);
         cell.append(&caption);
