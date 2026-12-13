@@ -328,7 +328,7 @@ pub(super) fn install(
             });
         }
     };
-    // Keep the grabbed glyph under the pointer. Only the card eases.
+    // The title snaps to the hovered stop; only the card eases.
     parts.shell.preview.add_tick_callback({
         let active = parts.text.text_drag.clone();
         let last = Cell::new(0i64);
@@ -351,6 +351,7 @@ pub(super) fn install(
         let session = session.runtime.clone();
         let preview = parts.shell.preview.downgrade();
         let pending = pending.clone();
+        let active = parts.text.text_drag.clone();
         move |gesture, x, y| {
             pending.set(None);
             let Some(preview) = preview.upgrade() else {
@@ -373,7 +374,10 @@ pub(super) fn install(
             );
             drop(runtime);
             if let Some(drag) = hit {
-                pending.set(Some((drag, time)));
+                // Show the stops on press, but leave a click available to the inspector.
+                active.set(Some(drag));
+                pending.set(Some(time));
+                preview.queue_draw();
             } else {
                 gesture.set_state(gtk4::EventSequenceState::Denied);
             }
@@ -385,10 +389,10 @@ pub(super) fn install(
         let active = parts.text.text_drag.clone();
         let pending = pending.clone();
         move |gesture, dx, dy| {
-            let Some((initial, time)) = pending.get() else {
+            let Some(mut current) = active.get() else {
                 return;
             };
-            if active.get().is_none() && dx.hypot(dy) < 4.0 {
+            if pending.get().is_some() && dx.hypot(dy) < 4.0 {
                 return;
             }
             let Some(preview) = preview.upgrade() else {
@@ -400,7 +404,7 @@ pub(super) fn install(
             let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
                 return;
             };
-            if active.get().is_none() {
+            if let Some(time) = pending.take() {
                 gesture.set_state(gtk4::EventSequenceState::Claimed);
                 preview.set_cursor_from_name(Some("grabbing"));
                 // Freeze the grabbed frame for the whole gesture, even if a
@@ -415,7 +419,7 @@ pub(super) fn install(
                 runtime.motion.playhead = time;
             }
             let runtime = session.borrow();
-            let mut current = active.get().unwrap_or(initial);
+            let time = super::super::preview::preview_time(&runtime);
             current.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
             active.set(Some(current));
             preview.queue_draw();
@@ -428,7 +432,7 @@ pub(super) fn install(
         let redraw = redraw.clone();
         let animate_layout = animate_layout.clone();
         move |_, dx, dy| {
-            pending.set(None);
+            let click = pending.take().is_some();
             let Some(preview) = preview.upgrade() else {
                 return;
             };
@@ -437,6 +441,9 @@ pub(super) fn install(
             };
             preview.set_cursor_from_name(None);
             preview.queue_draw();
+            if click {
+                return;
+            }
             let Some(placement) = preview_placement_context(&runtime, &preview) else {
                 return;
             };
@@ -446,7 +453,6 @@ pub(super) fn install(
             let mut runtime = runtime.borrow_mut();
             let time = super::super::preview::preview_time(&runtime);
             current.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
-            let offset = current.offset(placement.layout);
             settle_text_layout_animation(&mut runtime);
             runtime.begin_motion_command();
             runtime.preview_frame = None;
@@ -460,9 +466,11 @@ pub(super) fn install(
                     continue;
                 }
                 let format = &mut line.format;
-                format.outside_from_anchor = Some(format.outside_anchor);
-                format.outside_from_alignment = Some(format.outside_alignment);
-                format.outside_drag_offset = offset;
+                // The title is already at its destination. Continue only the
+                // card's remaining travel, without replaying the pointer delta.
+                format.outside_from_anchor = Some(current.target.0);
+                format.outside_from_alignment = Some(current.target.1);
+                format.outside_drag_offset = (0.0, 0.0);
                 format.outside_card_start = Some(current.card_offset);
                 format.outside_mix = 0.0;
                 (format.outside_anchor, format.outside_alignment) = current.target;

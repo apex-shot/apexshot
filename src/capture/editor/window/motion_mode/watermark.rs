@@ -5,7 +5,7 @@ use gtk4::cairo::{Context, ImageSurface};
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry,
     EventControllerFocus, EventControllerScroll, EventControllerScrollFlags, FileChooserAction,
-    FileChooserNative, FileFilter, GestureDrag, Image, Label, Orientation, ResponseType, Switch,
+    FileChooserNative, FileFilter, GestureDrag, Image, Label, Orientation, ResponseType,
     ToggleButton,
 };
 
@@ -72,29 +72,15 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     section.add_css_class("editor-motion-settings-section");
     panel.append(&section);
 
-    // Header: the title carries the enable switch, so turning the layer off
-    // never loses the image, text, style, or placement behind it.
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.set_hexpand(true);
-    header.set_valign(Align::Center);
     let title = Label::new(Some(&t("Watermark")));
     title.add_css_class("editor-inspector-title");
     title.set_xalign(0.0);
     title.set_hexpand(true);
     title.set_valign(Align::Center);
-    let enable = Switch::new();
-    enable.add_css_class("editor-watermark-enable");
-    enable.set_halign(Align::End);
-    enable.set_valign(Align::Center);
-    enable.set_active(watermark.enabled);
-    enable.set_tooltip_text(Some(&t("Show the watermark")));
-    header.append(&title);
-    header.append(&enable);
-    section.append(&header);
+    section.append(&title);
 
     let body = GtkBox::new(Orientation::Vertical, 10);
     body.set_hexpand(true);
-    body.set_visible(watermark.enabled);
     section.append(&body);
 
     let initial_page = watermark.mode;
@@ -820,24 +806,6 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
         }
     });
 
-    enable.connect_active_notify({
-        let runtime = session.runtime.clone();
-        let preview = preview.clone();
-        let body = body.clone();
-        move |enable| {
-            let active = enable.is_active();
-            let mut runtime = runtime.borrow_mut();
-            if runtime.motion.watermark.enabled == active {
-                return;
-            }
-            runtime.begin_motion_command();
-            runtime.motion.watermark.enabled = active;
-            drop(runtime);
-            body.set_visible(active);
-            preview.queue_draw();
-        }
-    });
-
     // The panel is built with the current mark, but the carousel arrows and
     // the Remove action derive their state from the runtime, so settle them
     // before the first frame.
@@ -864,6 +832,9 @@ fn begin_watermark_edit(runtime: &mut super::MotionRuntime, continuous: bool) {
     } else {
         runtime.begin_motion_command();
     }
+    // Opening the inspector is read-only. An explicit edit also restores
+    // marks saved with the old disabled flag.
+    runtime.motion.watermark.enabled = true;
     if !runtime.motion.watermark.canvas {
         runtime.motion.watermark = canvas_settings(&runtime.motion.watermark);
     }

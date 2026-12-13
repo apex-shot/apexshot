@@ -561,6 +561,10 @@ fn build_fill_popover(
     pages.set_hexpand(true);
     root.append(&pages);
 
+    let on_drag = compact
+        .as_ref()
+        .map(|host| host.on_drag.clone())
+        .unwrap_or_else(|| Rc::new(|_| {}));
     let color_page = if let Some(sampler) = sampler.clone() {
         let set_color = fill.set_color.clone();
         let notify_pick = notify.clone();
@@ -575,9 +579,9 @@ fn build_fill_popover(
                 }),
             );
         });
-        build_color_page(&fill, &notify, Some(eyedrop))
+        build_color_page(&fill, &notify, Some(eyedrop), on_drag)
     } else {
-        build_color_page(&fill, &notify, None)
+        build_color_page(&fill, &notify, None, on_drag)
     };
     let (gradient_page, activate_points) = if let (Some(sampler), Some(host)) = (&sampler, &compact)
     {
@@ -623,6 +627,9 @@ fn build_fill_popover(
             }
             color_page.widget.set_visible(!is_gradient);
             gradient_page.widget.set_visible(is_gradient);
+            if is_compact && !is_gradient {
+                (color_page.repaint)();
+            }
             color_tab.set_active(!is_gradient);
             gradient_tab.set_active(is_gradient);
         })
@@ -652,8 +659,12 @@ fn build_fill_popover(
         let color_page = color_page.clone();
         let gradient_page = gradient_page.clone();
         Rc::new(move || {
-            (color_page.repaint)();
-            (gradient_page.repaint)();
+            if !is_compact || color_page.widget.get_visible() {
+                (color_page.repaint)();
+            }
+            if !is_compact || gradient_page.widget.get_visible() {
+                (gradient_page.repaint)();
+            }
         }) as Rc<dyn Fn()>
     };
     *redraw.borrow_mut() = Some(refresh.clone());
@@ -869,7 +880,7 @@ pub(crate) fn build_color_picker(
     set: Rc<dyn Fn((u8, u8, u8))>,
     notify: Rc<dyn Fn()>,
 ) -> ColorPicker {
-    build_color_picker_with_last_row(get, set, notify, None)
+    build_color_picker_with_last_row(get, set, notify, None, Rc::new(|_| {}))
 }
 
 /// What the picker's last row carries. The shared text-colour and gradient-stop
@@ -880,6 +891,7 @@ fn build_color_picker_with_last_row(
     set: Rc<dyn Fn((u8, u8, u8))>,
     notify: Rc<dyn Fn()>,
     eyedrop: Option<Rc<dyn Fn()>>,
+    on_drag: Rc<dyn Fn(bool)>,
 ) -> ColorPicker {
     let widget = GtkBox::new(Orientation::Vertical, 0);
     widget.set_hexpand(true);
@@ -1042,8 +1054,14 @@ fn build_color_picker_with_last_row(
 
     // Dragging inside the plane sets saturation (across) and value (down);
     // dragging the bar sets the hue the plane is built from.
-    attach_plane_drag(&field, hsv.clone(), set_hsv.clone(), compact);
-    attach_hue_drag(&spectrum, hsv.clone(), set_hsv.clone());
+    attach_plane_drag(
+        &field,
+        hsv.clone(),
+        set_hsv.clone(),
+        compact,
+        on_drag.clone(),
+    );
+    attach_hue_drag(&spectrum, hsv.clone(), set_hsv.clone(), on_drag);
 
     let refresh: Rc<dyn Fn()> = {
         let field = field.clone();
@@ -1135,12 +1153,14 @@ fn build_color_page(
     fill: &FillOps,
     notify: &Rc<dyn Fn()>,
     eyedrop: Option<Rc<dyn Fn()>>,
+    on_drag: Rc<dyn Fn(bool)>,
 ) -> ColorPage {
     let picker = build_color_picker_with_last_row(
         fill.get_color.clone(),
         fill.set_color.clone(),
         notify.clone(),
         eyedrop,
+        on_drag,
     );
     ColorPage {
         widget: picker.widget,
@@ -1230,16 +1250,13 @@ fn draw_plane(cr: &gtk4::cairo::Context, w: f64, h: f64, hsv: (f64, f64, f64)) {
     let _ = cr.fill();
 }
 
-/// Where the hue bar's handle sits for a given hue, kept fully on the bar.
-///
-/// The handle is drawn at the live color's hue, but a raw `hue * w` parks a
-/// red (hue 0) handle at x=0, where half the circle falls off the pill and the
-/// round end reads as a clipped crescent rather than a handle. Clamping to the
-/// handle's own radius is a nudge, not a lie: the rainbow sweep does start at
-/// red, so hue 0 belongs at the left end — it just has to be drawn on top of
-/// the bar instead of hanging off it.
-fn spectrum_handle_x(hue: f64, w: f64, r: f64) -> f64 {
-    (hue * w).clamp(r, (w - r).max(r))
+/// Both rails use the same inset for painting and picking, including at the ends.
+fn spectrum_handle_x(value: f64, w: f64, r: f64) -> f64 {
+    r + value.clamp(0.0, 1.0) * (w - 2.0 * r).max(0.0)
+}
+
+fn rail_value(x: f64, w: f64) -> f64 {
+    ((x - HANDLE_RADIUS) / (w - 2.0 * HANDLE_RADIUS).max(1.0)).clamp(0.0, 1.0)
 }
 
 /// The rainbow hue bar with a round handle on the current color, matching the
@@ -1261,7 +1278,7 @@ fn draw_spectrum(cr: &gtk4::cairo::Context, w: f64, h: f64, hue: f64, color: (u8
     rounded_rect(cr, 0.0, bar_y, w, bar_h, bar_h / 2.0);
     cr.clip();
     for x in 0..w as i32 {
-        let hue = x as f64 / w;
+        let hue = rail_value(x as f64, w);
         let (r, g, b) = hsv_to_rgb(hue, 1.0, 1.0);
         cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
         cr.rectangle(x as f64, bar_y, 1.0, bar_h);
@@ -1327,32 +1344,134 @@ fn hue_adjusted_sv(saturation: f64, value: f64) -> (f64, f64) {
     }
 }
 
+/// A grab keeps the original offset from the handle. A click elsewhere
+/// picks immediately, then tracks the pointer from that new position.
+#[derive(Clone, Copy)]
+struct HandleDrag {
+    origin: (f64, f64),
+    last: Option<(f64, f64)>,
+}
+
+impl HandleDrag {
+    fn grab(origin: (f64, f64)) -> Self {
+        Self {
+            origin,
+            last: Some((0.0, 0.0)),
+        }
+    }
+
+    fn pick(origin: (f64, f64)) -> Self {
+        Self { origin, last: None }
+    }
+
+    fn position(&mut self, offset: (f64, f64)) -> Option<(f64, f64)> {
+        if self.last.replace(offset) == Some(offset) {
+            return None;
+        }
+        Some(resolve_drag_position(self.origin, offset))
+    }
+}
+
+fn rail_grab(x: f64, value: f64, width: f64) -> HandleDrag {
+    let center = spectrum_handle_x(value, width, HANDLE_RADIUS);
+    if (x - center).abs() <= HANDLE_RADIUS {
+        HandleDrag::grab((center, 0.0))
+    } else {
+        HandleDrag::pick((x, 0.0))
+    }
+}
+
+/// Sample the gesture once per display frame, not once per input event.
+/// Release carries its own final offset, which may be newer than the last tick.
+fn attach_handle_drag(
+    area: &DrawingArea,
+    on_drag: Rc<dyn Fn(bool)>,
+    begin: impl Fn(f64, f64, f64, f64) -> Option<HandleDrag> + 'static,
+    apply: impl Fn(&GestureDrag, f64, f64) + 'static,
+) {
+    let drag = GestureDrag::new();
+    drag.set_button(1);
+    let active = Rc::new(Cell::new(None::<HandleDrag>));
+    let tick = Rc::new(RefCell::new(None::<gtk4::TickCallbackId>));
+    let flush = {
+        let active = active.clone();
+        Rc::new(move |gesture: &GestureDrag, offset| {
+            let Some(mut handle) = active.get() else {
+                return;
+            };
+            if let Some((x, y)) = handle.position(offset) {
+                active.set(Some(handle));
+                apply(gesture, x, y);
+            }
+        })
+    };
+    let finish = {
+        let active = active.clone();
+        let tick = tick.clone();
+        let on_drag = on_drag.clone();
+        Rc::new(move || {
+            if let Some(id) = tick.borrow_mut().take() {
+                id.remove();
+            }
+            if active.take().is_some() {
+                on_drag(false);
+            }
+        })
+    };
+    drag.connect_drag_begin({
+        let flush = flush.clone();
+        move |gesture, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            let (w, h) = drawn_size(&widget);
+            let Some(handle) = begin(x, y, w, h) else {
+                return;
+            };
+            active.set(Some(handle));
+            on_drag(true);
+            flush(gesture, (0.0, 0.0));
+            let weak = gesture.downgrade();
+            let sample = flush.clone();
+            *tick.borrow_mut() = Some(widget.add_tick_callback(move |_, _| {
+                let Some(gesture) = weak.upgrade() else {
+                    return gtk4::glib::ControlFlow::Break;
+                };
+                if let Some(offset) = gesture.offset() {
+                    sample(&gesture, offset);
+                }
+                gtk4::glib::ControlFlow::Continue
+            }));
+        }
+    });
+    drag.connect_drag_end({
+        let finish = finish.clone();
+        move |gesture, dx, dy| {
+            flush(gesture, (dx, dy));
+            finish();
+        }
+    });
+    drag.connect_cancel({
+        let finish = finish.clone();
+        move |_, _| finish()
+    });
+    area.connect_unmap(move |_| finish());
+    area.add_controller(drag);
+}
+
 fn attach_hue_drag(
     spectrum: &DrawingArea,
     hsv: Rc<Cell<(f64, f64, f64)>>,
     set_hsv: Rc<dyn Fn(f64, f64, f64)>,
+    on_drag: Rc<dyn Fn(bool)>,
 ) {
-    let drag = GestureDrag::new();
-    drag.set_button(1);
-    drag.connect_drag_begin({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, x, _| {
-            apply_hue(gesture, x, &hsv, &set_hsv);
-        }
-    });
-    drag.connect_drag_update({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, offset_x, _| {
-            let Some(start) = gesture.start_point() else {
-                return;
-            };
-            let (x, _) = resolve_drag_position(start, (offset_x, 0.0));
-            apply_hue(gesture, x, &hsv, &set_hsv);
-        }
-    });
-    spectrum.add_controller(drag);
+    let current = hsv.clone();
+    attach_handle_drag(
+        spectrum,
+        on_drag,
+        move |x, _, w, _| Some(rail_grab(x, current.get().0, w)),
+        move |gesture, x, _| apply_hue(gesture, x, &hsv, &set_hsv),
+    );
 }
 
 fn apply_hue(
@@ -1365,7 +1484,7 @@ fn apply_hue(
         return;
     };
     let (width, _) = drawn_size(&widget);
-    let hue = (x / width.max(1.0)).clamp(0.0, 1.0);
+    let hue = rail_value(x, width);
     let (_, saturation, value) = hsv.get();
     let (saturation, value) = hue_adjusted_sv(saturation, value);
     set_hsv(hue, saturation, value);
@@ -1378,28 +1497,27 @@ fn attach_plane_drag(
     hsv: Rc<Cell<(f64, f64, f64)>>,
     set_hsv: Rc<dyn Fn(f64, f64, f64)>,
     mirrored: bool,
+    on_drag: Rc<dyn Fn(bool)>,
 ) {
-    let drag = GestureDrag::new();
-    drag.set_button(1);
-    drag.connect_drag_begin({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, x, y| {
-            apply_plane(gesture, x, y, &hsv, &set_hsv, mirrored);
-        }
-    });
-    drag.connect_drag_update({
-        let hsv = hsv.clone();
-        let set_hsv = set_hsv.clone();
-        move |gesture, offset_x, offset_y| {
-            let Some(start) = gesture.start_point() else {
-                return;
-            };
-            let (x, y) = resolve_drag_position(start, (offset_x, offset_y));
-            apply_plane(gesture, x, y, &hsv, &set_hsv, mirrored);
-        }
-    });
-    field.add_controller(drag);
+    let current = hsv.clone();
+    attach_handle_drag(
+        field,
+        on_drag,
+        move |x, y, w, h| {
+            let (_, s, v) = current.get();
+            let (cx, cy) = plane_handle(s, v, w, h);
+            let cx = if mirrored { w - cx } else { cx };
+            let r = HANDLE_RADIUS + 2.0;
+            let dx = x - cx.clamp(r, (w - r).max(r));
+            let dy = y - cy.clamp(r, (h - r).max(r));
+            Some(if dx.hypot(dy) <= r {
+                HandleDrag::grab((cx, cy))
+            } else {
+                HandleDrag::pick((x, y))
+            })
+        },
+        move |gesture, x, y| apply_plane(gesture, x, y, &hsv, &set_hsv, mirrored),
+    );
 }
 
 fn apply_plane(

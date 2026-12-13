@@ -418,7 +418,8 @@ impl EditorState {
         self.background_style =
             crate::annotations::background_style_from_serializable(&background.style);
         self.background_padding = background.padding;
-        self.source_upscale = background.source_upscale;
+        // Upscaling now belongs to a single export, not the restored document.
+        self.source_upscale = super::upscale::SourceUpscale::Off;
         let shadow = background.effective_shadow_profile();
         self.shadow_opacity = shadow.opacity;
         self.shadow_blur = shadow.blur;

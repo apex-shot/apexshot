@@ -66,14 +66,6 @@ fn build_static_transform_panel_with_controls(
     body.add_css_class("editor-appearance-pages");
     body.add_css_class("editor-transform-panel-shell");
 
-    let studio_hint = Label::new(Some(&t(
-        "Studio preview. A non-default rendered pose needs activation for final images; backgrounds and normal edits stay free.",
-    )));
-    studio_hint.set_visible(!crate::studio_entitlement::studio_unlocked());
-    studio_hint.add_css_class("editor-transform-hint");
-    studio_hint.set_xalign(0.0);
-    studio_hint.set_wrap(true);
-
     // The preview card and layout tiles draw the image from this one texture.
     let texture = CardTexture::new(session, false);
     let mode_preview = TransformPreview::new(state, texture.clone());
@@ -198,7 +190,7 @@ fn build_static_transform_panel_with_controls(
     });
 
     cloud_button.add_css_class("editor-transform-cloud-icon");
-    cloud_button.set_label(&t("Share"));
+    super::footer::set_action_face(&cloud_button, &t("Share"));
     cloud_button.set_valign(Align::Center);
     copy_button.remove_css_class("editor-sidebar-action-button");
     copy_button.remove_css_class("editor-footer-icon-button");
@@ -455,7 +447,6 @@ fn build_static_transform_panel_with_controls(
     });
 
     body.append(&controls_row);
-    body.append(&studio_hint);
     body.append(&mode_preview.widget());
     body.append(&zoom_row);
     body.append(&rotation_row);

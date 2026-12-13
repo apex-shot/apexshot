@@ -69,6 +69,21 @@
                 font-weight: 700;
             }
 
+            .editor-border-corner-row.editor-movement-options {
+                border-radius: 8px;
+                padding: 3px;
+            }
+
+            .editor-movement-options button.editor-border-corner-option {
+                border-radius: 6px;
+                padding: 0 2px;
+                min-height: 28px;
+            }
+
+            .editor-movement-options button.editor-border-corner-option label.editor-movement-glyph {
+                font-size: 16px;
+            }
+
             button.editor-background-gradient-button {
                 padding: 0;
                 background-color: alpha(white, 0.04);
@@ -274,8 +289,12 @@
                 background-color: alpha(white, 0.06);
             }
 
-            button.editor-transform-cloud-icon:disabled {
-                color: alpha(white, 0.22);
+            /* Export also disables Share through the editor's editing lock. */
+            .editor-root button.editor-transform-cloud-icon:disabled,
+            .editor-root button.editor-transform-cloud-icon:disabled label,
+            .editor-root button.editor-transform-cloud-icon:disabled spinner {
+                color: #454545;
+                opacity: 1;
             }
 
             /* Both left panels keep the reset a quiet 28px square inside the
@@ -316,15 +335,15 @@
             button.editor-transform-cloud-icon {
                 min-width: 64px;
                 padding: 0 14px;
-                border-radius: 10px;
-                background: alpha(white, 0.10);
-                color: white;
+                border-radius: 8px;
+                background: #f5f5f5;
+                color: #191919;
                 font-size: 13px;
             }
 
             button.editor-transform-cloud-icon:hover {
-                background: alpha(white, 0.16);
-                color: white;
+                background: #dedede;
+                color: #111111;
             }
 
             button.editor-transform-copy-icon {
@@ -356,9 +375,39 @@
                 opacity: 1;
             }
 
-            /* Export in the former color chip's top-row slot: the slider
-             * track's 8px radius at the row's 28px control height, so the
-             * row does not grow. */
+            /* A bright lower rim and a thin dark keyline separate the
+             * Studio action from the toolbar without changing its height. */
+            .editor-root button.editor-export-pill.editor-export-upgrade {
+                min-width: 0;
+                padding: 0 11px 0 8px;
+                border-radius: 8px;
+                color: white;
+                background: linear-gradient(165deg, transparent 50%, alpha(#ffbd52, 0.52)),
+                            linear-gradient(110deg, #ff830c, #ed4a0a 46%, #cd3026);
+                box-shadow: inset 0 0 0 1px alpha(white, 0.22),
+                            inset 0 1px 2px alpha(#fff3c6, 0.32),
+                            inset 0 -2px 4px alpha(#ffb73c, 0.42),
+                            0 0 0 1px alpha(black, 0.75),
+                            0 2px 10px alpha(#ff560a, 0.32);
+            }
+
+            .editor-root button.editor-export-pill.editor-export-upgrade label {
+                color: white;
+                font-weight: 600;
+                text-shadow: 0 1px 2px alpha(#7d2100, 0.38);
+            }
+
+            .editor-root button.editor-export-pill.editor-export-upgrade:hover {
+                background: linear-gradient(165deg, transparent 45%, alpha(#ffca65, 0.55)),
+                            linear-gradient(110deg, #ff9518, #fc5510 46%, #df3829);
+            }
+
+            .editor-root button.editor-export-pill.editor-export-upgrade:active {
+                background: linear-gradient(110deg, #ea6507, #bd2e18);
+                box-shadow: inset 0 1px 3px alpha(#601100, 0.4),
+                            0 0 0 1px alpha(black, 0.6);
+            }
+
             button.editor-export-pill {
                 min-width: 72px;
                 min-height: 28px;
@@ -1120,15 +1169,21 @@
                 background: alpha(white, 0.10);
             }
 
-            /* Enter/Exit effect gallery tiles: the selected tile keeps a 2px
+            /* Enter/Exit effect gallery tiles: the selected tile keeps a rounded
              * inset foreground ring, including under the pointer, so the
              * chosen animation is unmistakable. The compact None row carries
              * the same ring, and the corner checkmark marks the selection in
              * both directions. */
+            .editor-root button.editor-motion-effect-tile.editor-effect-none {
+                min-height: 32px;
+                padding: 2px 6px;
+                border-radius: 8px;
+            }
+
             .editor-root button.editor-motion-effect-tile:checked,
             .editor-root button.editor-motion-effect-tile:checked:hover {
-                outline: 2px solid currentColor;
-                outline-offset: -2px;
+                outline: none;
+                box-shadow: inset 0 0 0 1.5px currentColor;
             }
 
             .editor-motion-effect-check {

@@ -308,10 +308,15 @@ pub(super) fn make_redraw(
             for (scope, button) in &text_scope_buttons {
                 button.set_active(*scope == segment.scope);
             }
-            preview.set_tooltip_text(None);
         } else {
-            preview.set_tooltip_text(None);
+            gallery.sync(text_phase.get(), Default::default());
+            for (animation, button) in &text_anim_buttons {
+                button.set_active(
+                    *animation == crate::recording::editor::model::MotionTextAnimation::None,
+                );
+            }
         }
+        preview.set_tooltip_text(None);
         if let Some(segment) = selected {
             intensity_slider.set_value(segment.intensity);
             intensity_value.set_label(&format!("{:.0}%", segment.intensity * 100.0));

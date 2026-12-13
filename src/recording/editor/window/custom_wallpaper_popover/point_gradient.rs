@@ -11,14 +11,15 @@ use std::rc::Rc;
 
 use gtk4::{
     prelude::*, Box as GtkBox, DrawingArea, Entry, EventControllerFocus, EventControllerMotion,
-    GestureDrag, Orientation,
+    Orientation,
 };
 
 use super::preview_picker::{PickerSlot, PreviewSampler};
 use super::{
-    bitmap_to_surface, draw_handle_ring, drawn_size, eyedropper_button, hex_string, hsv_to_rgb,
-    parse_hex, resolve_drag_position, rgb_to_hsv, rounded_rect, spectrum_handle_x, FillOps,
-    FIELD_RADIUS, HANDLE_RADIUS, SPECTRUM_BAR_THICKNESS, SPECTRUM_CONTENT_HEIGHT,
+    attach_handle_drag, bitmap_to_surface, draw_handle_ring, drawn_size, eyedropper_button,
+    hex_string, hsv_to_rgb, parse_hex, rail_grab, rail_value, rgb_to_hsv, rounded_rect,
+    spectrum_handle_x, FillOps, HandleDrag, FIELD_RADIUS, HANDLE_RADIUS, SPECTRUM_BAR_THICKNESS,
+    SPECTRUM_CONTENT_HEIGHT,
 };
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
@@ -311,7 +312,7 @@ fn draw_tint_bar(cr: &gtk4::cairo::Context, w: f64, h: f64, color: (u8, u8, u8))
     let (base, t) = tint_split(color);
     let bar_h = SPECTRUM_BAR_THICKNESS.min(h);
     let bar_y = (h - bar_h) / 2.0;
-    let wash = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, 0.0);
+    let wash = gtk4::cairo::LinearGradient::new(HANDLE_RADIUS, 0.0, w - HANDLE_RADIUS, 0.0);
     wash.add_color_stop_rgb(
         0.0,
         f64::from(base.0) / 255.0,
@@ -380,56 +381,6 @@ fn free_spot(gradient: &VideoGradient) -> (f64, f64) {
     best
 }
 
-/// Bookkeeping for a point drag whose model writes are coalesced to at most
-/// one per GTK frame. The pending coordinate is always the latest the pointer
-/// reported, so a burst of motion events still ends exactly under the cursor,
-/// and the serial fences out a tick left over from an earlier drag.
-#[derive(Default)]
-struct PointDragState {
-    serial: u64,
-    pending: Option<(u64, usize, f64, f64)>,
-}
-
-impl PointDragState {
-    fn serial(&self) -> u64 {
-        self.serial
-    }
-
-    fn begin(&mut self) -> u64 {
-        self.serial = self.serial.wrapping_add(1);
-        self.pending = None;
-        self.serial
-    }
-
-    fn update(&mut self, serial: u64, index: usize, position: (f64, f64)) {
-        if serial == self.serial {
-            self.pending = Some((serial, index, position.0, position.1));
-        }
-    }
-
-    /// The coordinate the next frame should commit, if any.
-    fn take_frame(&mut self, serial: u64) -> Option<(usize, f64, f64)> {
-        if serial != self.serial {
-            return None;
-        }
-        let (pending_serial, index, x, y) = self.pending?;
-        if pending_serial != serial {
-            return None;
-        }
-        self.pending = None;
-        Some((index, x, y))
-    }
-
-    /// Release: commit what is pending and close the drag, so a tick that
-    /// arrives afterwards finds nothing to write.
-    fn finish(&mut self) -> Option<(usize, f64, f64)> {
-        let last = self.take_frame(self.serial);
-        self.pending = None;
-        self.serial = self.serial.wrapping_add(1);
-        last
-    }
-}
-
 pub(super) fn build_point_gradient_page(
     fill: &FillOps,
     notify: &Rc<dyn Fn()>,
@@ -441,7 +392,6 @@ pub(super) fn build_point_gradient_page(
 
     let selected = Rc::new(Cell::new(0usize));
     let hovered: Rc<Cell<Option<Control>>> = Rc::new(Cell::new(None));
-    let dragging: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
 
     // Every edit goes through here: read the points, change them, write them
     // back as the fill, and let the editor repaint.
@@ -544,130 +494,47 @@ pub(super) fn build_point_gradient_page(
         }
     };
 
-    // A drag repaints the selection locally and writes the moved point to the
-    // model at most once per frame; releasing flushes whatever was still
-    // pending so the final position is never lost to a coalesced frame.
-    let drag_state = Rc::new(RefCell::new(PointDragState::default()));
-    let drag_tick: Rc<RefCell<Option<gtk4::TickCallbackId>>> = Rc::new(RefCell::new(None));
     let local_repaint: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-
-    let flush_drag: Rc<dyn Fn()> = {
-        let drag_state = drag_state.clone();
-        let commit = commit.clone();
-        Rc::new(move || {
-            let serial = drag_state.borrow().serial();
-            let Some((index, px, py)) = drag_state.borrow_mut().take_frame(serial) else {
-                return;
-            };
-            commit(&move |gradient: &mut VideoGradient| {
-                if let Some(point) = gradient.stops.get_mut(index) {
-                    point.position = px;
-                    point.y = py;
+    attach_handle_drag(
+        &plane,
+        on_drag.clone(),
+        {
+            let fill = fill.clone();
+            let selected = selected.clone();
+            let local_repaint = local_repaint.clone();
+            move |x, y, w, h| {
+                if let Some(control) = control_at(x, y, w, h) {
+                    run_control(control);
+                    return None;
                 }
-            });
-        })
-    };
-
-    let end_drag: Rc<dyn Fn()> = {
-        let dragging = dragging.clone();
-        let drag_state = drag_state.clone();
-        let drag_tick = drag_tick.clone();
-        let flush_drag = flush_drag.clone();
-        let on_drag = on_drag.clone();
-        Rc::new(move || {
-            if dragging.get().is_none() {
-                return;
-            }
-            if let Some(tick) = drag_tick.borrow_mut().take() {
-                tick.remove();
-            }
-            flush_drag();
-            drag_state.borrow_mut().finish();
-            dragging.set(None);
-            on_drag(false);
-        })
-    };
-
-    let drag = GestureDrag::new();
-    drag.connect_drag_begin({
-        let fill = fill.clone();
-        let selected = selected.clone();
-        let dragging = dragging.clone();
-        let plane = plane.clone();
-        let drag_state = drag_state.clone();
-        let drag_tick = drag_tick.clone();
-        let local_repaint = local_repaint.clone();
-        let on_drag = on_drag.clone();
-        move |_, x, y| {
-            let (w, h) = drawn_size(plane.upcast_ref());
-            dragging.set(None);
-            if let Some(control) = control_at(x, y, w, h) {
-                run_control(control);
-                return;
-            }
-            let gradient = points_view(&fill);
-            if let Some(index) = point_at(&gradient, selected.get(), x, y, w, h) {
+                let gradient = points_view(&fill);
+                let index = point_at(&gradient, selected.get(), x, y, w, h)?;
                 selected.set(index);
-                dragging.set(Some(index));
-                if let Some(tick) = drag_tick.borrow_mut().take() {
-                    tick.remove();
-                }
-                drag_state.borrow_mut().begin();
-                // Selection is a view change: repaint locally rather than
-                // pinging the editor and banking an undo step for it.
-                let repaint = local_repaint.borrow().clone();
-                if let Some(repaint) = repaint {
+                if let Some(repaint) = local_repaint.borrow().as_ref() {
                     repaint();
                 }
-                on_drag(true);
+                let point = &gradient.stops[index];
+                Some(HandleDrag::grab((point.position * w, point.y * h)))
             }
-        }
-    });
-    drag.connect_drag_update({
-        let dragging = dragging.clone();
-        let plane = plane.clone();
-        let drag_state = drag_state.clone();
-        let drag_tick = drag_tick.clone();
-        let flush_drag = flush_drag.clone();
-        move |gesture, dx, dy| {
-            let Some(index) = dragging.get() else {
-                return;
-            };
-            let Some((sx, sy)) = gesture.start_point() else {
-                return;
-            };
-            let (x, y) = resolve_drag_position((sx, sy), (dx, dy));
-            let (w, h) = drawn_size(plane.upcast_ref());
-            let (w, h) = (w.max(1.0), h.max(1.0));
-            let position = ((x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0));
-            let serial = drag_state.borrow().serial();
-            drag_state.borrow_mut().update(serial, index, position);
-            if drag_tick.borrow().is_some() {
-                return;
+        },
+        {
+            let commit = commit.clone();
+            let selected = selected.clone();
+            move |gesture, x, y| {
+                let Some(widget) = gesture.widget() else {
+                    return;
+                };
+                let (w, h) = drawn_size(&widget);
+                let index = selected.get();
+                commit(&move |gradient| {
+                    if let Some(point) = gradient.stops.get_mut(index) {
+                        point.position = (x / w).clamp(0.0, 1.0);
+                        point.y = (y / h).clamp(0.0, 1.0);
+                    }
+                });
             }
-            let tick_slot = drag_tick.clone();
-            let flush = flush_drag.clone();
-            let id = plane.add_tick_callback(move |_, _| {
-                tick_slot.borrow_mut().take();
-                flush();
-                gtk4::glib::ControlFlow::Break
-            });
-            *drag_tick.borrow_mut() = Some(id);
-        }
-    });
-    drag.connect_drag_end({
-        let end_drag = end_drag.clone();
-        move |_, _, _| end_drag()
-    });
-    drag.connect_cancel({
-        let end_drag = end_drag.clone();
-        move |_, _| end_drag()
-    });
-    plane.add_controller(drag);
-    plane.connect_unmap({
-        let end_drag = end_drag.clone();
-        move |_| end_drag()
-    });
+        },
+    );
 
     let motion = EventControllerMotion::new();
     motion.connect_motion({
@@ -706,60 +573,29 @@ pub(super) fn build_point_gradient_page(
     // The pure colour is read once per drag: washed all the way to white, a
     // colour no longer remembers its hue.
     let drag_base: Rc<Cell<(u8, u8, u8)>> = Rc::new(Cell::new((255, 255, 255)));
-    let apply_tint = {
-        let set_selected_color = set_selected_color.clone();
-        let drag_base = drag_base.clone();
-        let bar = bar.clone();
-        move |x: f64| {
-            let w = drawn_size(bar.upcast_ref()).0.max(1.0);
-            let r = HANDLE_RADIUS;
-            let t = ((x - r) / (w - 2.0 * r).max(1.0)).clamp(0.0, 1.0);
-            set_selected_color(tint_mix(drag_base.get(), t));
-        }
-    };
-    let tint_dragging = Rc::new(Cell::new(false));
-    let end_tint: Rc<dyn Fn()> = {
-        let tint_dragging = tint_dragging.clone();
-        let on_drag = on_drag.clone();
-        Rc::new(move || {
-            if tint_dragging.replace(false) {
-                on_drag(false);
+    attach_handle_drag(
+        &bar,
+        on_drag,
+        {
+            let selected_color = selected_color.clone();
+            let drag_base = drag_base.clone();
+            move |x, _, w, _| {
+                let (base, t) = tint_split(selected_color());
+                drag_base.set(base);
+                Some(rail_grab(x, t, w))
             }
-        })
-    };
-    let bar_drag = GestureDrag::new();
-    bar_drag.connect_drag_begin({
-        let apply_tint = apply_tint.clone();
-        let drag_base = drag_base.clone();
-        let selected_color = selected_color.clone();
-        let tint_dragging = tint_dragging.clone();
-        let on_drag = on_drag.clone();
-        move |_, x, _| {
-            drag_base.set(tint_split(selected_color()).0);
-            if !tint_dragging.replace(true) {
-                on_drag(true);
+        },
+        {
+            let set_selected_color = set_selected_color.clone();
+            move |gesture, x, _| {
+                let Some(widget) = gesture.widget() else {
+                    return;
+                };
+                let w = drawn_size(&widget).0;
+                set_selected_color(tint_mix(drag_base.get(), rail_value(x, w)));
             }
-            apply_tint(x);
-        }
-    });
-    bar_drag.connect_drag_update(move |gesture, dx, dy| {
-        if let Some(start) = gesture.start_point() {
-            apply_tint(resolve_drag_position(start, (dx, dy)).0);
-        }
-    });
-    bar_drag.connect_drag_end({
-        let end_tint = end_tint.clone();
-        move |_, _, _| end_tint()
-    });
-    bar_drag.connect_cancel({
-        let end_tint = end_tint.clone();
-        move |_, _| end_tint()
-    });
-    bar.add_controller(bar_drag);
-    bar.connect_unmap({
-        let end_tint = end_tint.clone();
-        move |_| end_tint()
-    });
+        },
+    );
     widget.append(&bar);
 
     // ── The hex pill and the eyedropper. ──
@@ -886,21 +722,26 @@ mod tests {
 
     #[test]
     fn a_point_drag_commits_its_latest_coordinate_on_release() {
-        let mut drag = PointDragState::default();
-        let serial = drag.begin();
-        drag.update(serial, 1, (0.2, 0.3));
-        assert_eq!(drag.take_frame(serial), Some((1, 0.2, 0.3)));
-        // Several motion events before the next frame collapse to the newest.
-        drag.update(serial, 1, (0.25, 0.35));
-        drag.update(serial, 1, (0.6, 0.4));
-        assert_eq!(drag.finish(), Some((1, 0.6, 0.4)));
+        let mut drag = HandleDrag::grab((70.0, 30.0));
+        assert_eq!(drag.position((0.0, 0.0)), None);
+        assert_eq!(drag.position((4.0, 2.0)), Some((74.0, 32.0)));
+        // The release offset is total movement, not an extra delta.
+        assert_eq!(drag.position((7.0, 6.0)), Some((77.0, 36.0)));
+        assert_eq!(drag.position((7.0, 6.0)), None);
+    }
 
-        // A tick from the finished drag cannot write into the next one.
-        let next = drag.begin();
-        drag.update(next, 0, (0.1, 0.1));
-        assert_eq!(drag.take_frame(serial), None);
-        assert_eq!(drag.take_frame(next), Some((0, 0.1, 0.1)));
-        assert_eq!(drag.finish(), None);
+    #[test]
+    fn grabbing_either_rail_keeps_the_pickup_offset() {
+        for value in [0.0, 0.25, 0.85, 1.0] {
+            let center = spectrum_handle_x(value, 192.0, HANDLE_RADIUS);
+            let mut drag = rail_grab(center + 3.0, value, 192.0);
+            assert_eq!(drag.position((0.0, 0.0)), None);
+            let (x, _) = drag.position((-3.0, 0.0)).unwrap();
+            assert_eq!(x, center - 3.0);
+            assert!((rail_value(center, 192.0) - value).abs() < 1e-9);
+        }
+        let mut click = rail_grab(80.0, 0.0, 192.0);
+        assert_eq!(click.position((0.0, 0.0)), Some((80.0, 0.0)));
     }
 
     #[test]

@@ -1322,6 +1322,9 @@ fn setup_editor_window_full(
         let session = motion_host.session();
         let mut runtime = session.runtime.borrow_mut();
         super::motion_project::restore_into(&mut runtime.motion, &path);
+        // Legacy projects kept the last enhancement as an editing preference.
+        // It must not turn an ordinary export, copy or share into a Studio action.
+        runtime.motion.appearance.source_upscale = super::upscale::SourceUpscale::Off;
         runtime.refresh_motion_surfaces();
     }
     *background_fill_slot.borrow_mut() = Some(Rc::new({
@@ -1342,13 +1345,17 @@ fn setup_editor_window_full(
     {
         let state = state.clone();
         let in_motion = in_motion.clone();
-        crate::studio_trial::attach_export_tooltip(&save_btn, move || {
-            if in_motion.get() {
-                crate::studio_entitlement::capabilities_for_motion_export()
-            } else {
-                state.lock().unwrap().studio_capabilities()
-            }
-        });
+        crate::studio_trial::attach_export_feedback(
+            &save_btn,
+            move || {
+                if in_motion.get() {
+                    crate::studio_entitlement::capabilities_for_motion_export()
+                } else {
+                    state.lock().unwrap().studio_capabilities()
+                }
+            },
+            footer::sync_export_face,
+        );
     }
 
     let tracked_window_id = next_tracked_window_id("annotate-editor");
@@ -2017,11 +2024,7 @@ fn setup_editor_window_full(
         &docked_inset,
     );
 
-    // The look chip and the Studio trial card share the band under the
-    // floating toolbar (and under a docked tool bar when one is up), centred
-    // on the toolbar. Both live over the static canvas, so the anchor reports
-    // coordinates in `canvas_overlay` and the chip only ever moves its margin.
-    let look_chip_holder: Rc<RefCell<Option<glib::WeakRef<GtkBox>>>> = Rc::new(RefCell::new(None));
+    // Seat the look chip below the floating toolbar and any docked tool bar.
     let look_dock_anchor: Rc<dyn Fn() -> Option<(f64, f64)>> = {
         // The chip's own tick callback retains this closure, so the overlay is
         // weak: chip -> tick -> anchor -> overlay -> chip would be a cycle.
@@ -2079,26 +2082,6 @@ fn setup_editor_window_full(
             Some((center_x, top_y + floating_bar::DOCK_PAD))
         })
     };
-    let trial_toast_anchor = Some(crate::studio_trial_toast::Anchor::new(
-        canvas_overlay.clone(),
-        {
-            let anchor = look_dock_anchor.clone();
-            let chip = look_chip_holder.clone();
-            Rc::new(move || {
-                let (center_x, top_y) = anchor()?;
-                let chip_bottom = chip
-                    .borrow()
-                    .as_ref()
-                    .and_then(|chip| chip.upgrade())
-                    .filter(|chip| chip.is_mapped())
-                    .map(|chip| f64::from(chip.margin_top()) + f64::from(chip.height()));
-                let top_y = chip_bottom
-                    .map(|bottom| top_y.max(bottom + floating_bar::DOCK_PAD))
-                    .unwrap_or(top_y);
-                Some((center_x, top_y))
-            })
-        },
-    ));
 
     color_status.set_tooltip_text(Some(&t("Colors")));
     color_status.set_cursor_from_name(Some("pointer"));
@@ -2821,7 +2804,6 @@ fn setup_editor_window_full(
         chip.root
             .set_margin_top(super::ui_support::EDITOR_LOOK_CHIP_TOP);
         canvas_overlay.add_overlay(&chip.root);
-        *look_chip_holder.borrow_mut() = Some(chip.root.downgrade());
         chip.root.add_tick_callback({
             let anchor = look_dock_anchor.clone();
             move |chip, _| {
@@ -3244,7 +3226,6 @@ fn setup_editor_window_full(
         traffic_minimize: traffic_minimize.clone(),
         traffic_zoom: traffic_zoom.clone(),
         canvas_overlay: canvas_overlay.clone(),
-        trial_toast_anchor: trial_toast_anchor.clone(),
         canvas_scroller: canvas_scroller.clone(),
         zoom_button: zoom_button.clone(),
         zoom_label: zoom_label.clone(),
@@ -3315,7 +3296,7 @@ fn setup_editor_window_full(
         stroke_size_button: stroke_size_button.clone(),
         stroke_size_list: line_inspector_list.clone(),
         in_motion: in_motion.clone(),
-        export_motion: motion_host.export_callback(),
+        export_session: motion_host.session(),
         look_pending_remove: look_chip
             .as_ref()
             .map(|chip| chip.pending_remove.clone())

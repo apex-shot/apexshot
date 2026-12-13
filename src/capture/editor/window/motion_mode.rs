@@ -18,6 +18,7 @@ mod text_pad;
 mod transition;
 mod typography;
 mod upscale_preview;
+pub(super) use upscale_preview::{choose_export_scale, show_output_result, OutputResult};
 mod watermark;
 mod watermark_pad;
 mod widgets;
@@ -178,6 +179,7 @@ mod tests {
         let transition = include_str!("motion_mode/transition.rs");
         assert!(
             transition.contains("Image::from_icon_name(\"dialog-warning-symbolic\")")
+                && transition.contains("Image::from_icon_name(\"user-trash-symbolic\")")
                 && transition.contains("icon.set_pixel_size(32)")
         );
         assert!(
@@ -201,7 +203,7 @@ mod tests {
 
     #[test]
     fn default_duration_matches_still_length() {
-        assert!((MotionState::default().duration - 6.0).abs() < f64::EPSILON);
+        assert!((MotionState::default().duration - 10.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -542,8 +544,9 @@ mod tests {
         );
         assert!(
             transition.contains("chrome.motion_tabs.set_visible(motion)")
-                && transition.contains("chrome.inspector_tabs.set_visible(!motion)"),
-            "Motion and Static tabs swap with the mode"
+                && transition.contains("chrome.inspector_tabs.set_visible(false)")
+                && !transition.contains("chrome.inspector_tabs.set_visible(!motion)"),
+            "Only the Motion tab row toggles; Static must not reveal an empty row"
         );
     }
 

@@ -570,10 +570,6 @@ impl MotionSession {
         self.runtime.borrow().motion.has_segments()
     }
 
-    pub(in crate::capture::editor::window) fn duration(&self) -> f64 {
-        self.runtime.borrow().motion.duration
-    }
-
     pub(in crate::capture::editor::window) fn capture_snapshot(&self, state: &EditorState) {
         // Single shared tool: Static and Motion edit the same MotionRuntime
         // directly (same Appearance builder), and the Static tick mirrors it
@@ -634,42 +630,54 @@ impl MotionSession {
     pub(in crate::capture::editor::window) fn export_mp4(
         &self,
         destination: &std::path::Path,
-    ) -> impl std::future::Future<Output = Result<PathBuf, String>> + 'static {
-        let runtime = self.runtime.borrow();
-        let source = self.source_snapshot();
-        let motion = runtime.motion.clone();
-        let prefers_dark = self.prefers_dark;
+        mode: crate::capture::editor::upscale::SourceUpscale,
+    ) -> impl std::future::Future<Output = Result<(PathBuf, Option<u32>), String>> + 'static {
+        let render = self.mp4_renderer(mode);
         let destination = destination.to_path_buf();
         let worker = gtk4::gio::spawn_blocking(move || {
-            let capabilities = crate::studio_entitlement::capabilities_for_motion_export();
-            crate::studio_entitlement::ensure_export_allowed(capabilities)
-                .map_err(|error| error.to_string())?;
-            // Captured before rendering: only a finished MP4 consumes one.
-            let trial_access = crate::studio_entitlement::studio_access(capabilities);
-            let source = source.ok_or_else(|| "Motion has no still to export".to_string())?;
-            let mode = motion.appearance.source_upscale;
-            let mut state = source();
-            state.source_upscale = mode;
-            let card = state
-                .to_motion_export_card()
-                .map_err(|error| error.to_string())?;
-            let result = super::super::motion_render::export_motion_card_mp4(
-                &card,
-                f64::from(mode.factor()),
-                &motion,
-                prefers_dark,
-                &destination,
+            let trial_access = crate::studio_entitlement::studio_access(
+                crate::studio_entitlement::capabilities_for_motion_export(),
             );
-            if result.is_ok() {
-                // The finished MP4 is this export's one trial output.
-                crate::studio_entitlement::finish_trial_export(trial_access);
-            }
-            result
+            render(&destination).map(|path| {
+                let remaining = crate::studio_entitlement::finish_trial_export(trial_access);
+                (path, remaining)
+            })
         });
         async move {
             worker
                 .await
                 .map_err(|_| crate::i18n::t("ApexShot lost contact with the export worker."))?
+        }
+    }
+
+    /// Freeze the timeline on GTK, then render off-thread. The caller counts
+    /// the output only after the local save or remote upload succeeds.
+    pub(in crate::capture::editor::window) fn mp4_renderer(
+        &self,
+        mode: crate::capture::editor::upscale::SourceUpscale,
+    ) -> impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static {
+        let runtime = self.runtime.borrow();
+        let source = self.source_snapshot();
+        let mut motion = runtime.motion.clone();
+        motion.appearance.source_upscale = mode;
+        let prefers_dark = self.prefers_dark;
+        move |destination: &std::path::Path| {
+            let capabilities = crate::studio_entitlement::capabilities_for_motion_export();
+            crate::studio_entitlement::ensure_export_allowed(capabilities)
+                .map_err(|error| error.to_string())?;
+            let source = source.ok_or_else(|| "Motion has no still to export".to_string())?;
+            let mut state = source();
+            state.source_upscale = mode;
+            let card = state
+                .to_motion_export_card()
+                .map_err(|error| error.to_string())?;
+            super::super::motion_render::export_motion_card_mp4(
+                &card,
+                f64::from(mode.factor()),
+                &motion,
+                prefers_dark,
+                destination,
+            )
         }
     }
 

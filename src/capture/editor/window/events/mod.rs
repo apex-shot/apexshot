@@ -76,9 +76,6 @@ pub(super) struct EventContext {
     pub traffic_minimize: Button,
     pub traffic_zoom: Button,
     pub canvas_overlay: Overlay,
-    /// Where the Studio trial card hangs: the canvas overlay plus the band
-    /// under the floating toolbar (see `studio_trial_toast::Anchor`).
-    pub trial_toast_anchor: Option<crate::studio_trial_toast::Anchor>,
     pub canvas_scroller: ScrolledWindow,
     pub zoom_button: Button,
     pub zoom_label: Label,
@@ -136,7 +133,7 @@ pub(super) struct EventContext {
     pub stroke_size_button: Button,
     pub stroke_size_list: gtk4::Box,
     pub in_motion: Rc<Cell<bool>>,
-    pub export_motion: super::motion_host::MotionExport,
+    pub export_session: Rc<super::motion_mode::MotionSession>,
     pub studio_mark: super::studio_mark::StudioMark,
     /// The chip's active removal action, offered beside a blocked static
     /// output so an automatically applied look can be dropped on the spot.
@@ -175,7 +172,6 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         traffic_minimize,
         traffic_zoom,
         canvas_overlay: _canvas_overlay,
-        trial_toast_anchor,
         canvas_scroller,
         zoom_button,
         zoom_label: _zoom_label,
@@ -232,7 +228,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         stroke_size_button,
         stroke_size_list,
         in_motion,
-        export_motion,
+        export_session,
         studio_mark,
         look_pending_remove,
     } = ctx;
@@ -292,8 +288,7 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         &save_spinner,
         &traffic_close,
         in_motion.clone(),
-        trial_toast_anchor,
-        export_motion,
+        export_session,
         studio_mark,
         look_pending_remove,
     );

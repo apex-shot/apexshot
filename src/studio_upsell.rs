@@ -63,6 +63,19 @@ const CSS: &str = r#"
         border-radius: 14px;
         box-shadow: none;
     }
+    /* Only the in-editor overlay, not standalone purchase or release windows. */
+    .apexshot-studio-scrim .apexshot-studio-card {
+        border-radius: 22px;
+        box-shadow: 0 16px 44px alpha(black, 0.32);
+    }
+    .apexshot-studio-scrim:not(.apexshot-studio-light) .apexshot-studio-card:not(.apexshot-studio-card-purchase) {
+        background: linear-gradient(to bottom, #292625, #202020);
+    }
+    .apexshot-studio-scrim button.apexshot-studio-primary,
+    .apexshot-studio-scrim button.apexshot-studio-ghost,
+    .apexshot-studio-scrim button.apexshot-studio-activate {
+        border-radius: 8px;
+    }
     .apexshot-studio-body { padding: 18px; }
     .apexshot-studio-body.apexshot-studio-body-offer { padding: 0 28px 22px 28px; }
 

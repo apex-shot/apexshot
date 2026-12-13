@@ -31,7 +31,7 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     _last_inspector: Rc<RefCell<String>>,
     in_motion: Rc<Cell<bool>>,
     refresh_history_inspectors: Rc<dyn Fn(&MotionState)>,
-) {
+) -> Rc<dyn Fn(&str)> {
     let camera = camera::Camera::new(parts, session);
     let redraw = sync::make_redraw(parts, session, chrome.clone(), camera.clone());
     // Playhead changes do not alter the inspector or track geometry. Updating
@@ -310,7 +310,39 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     });
     window.add_controller(delete_keys);
 
-    playback::install_timer(parts, session, redraw, in_motion);
+    playback::install_timer(parts, session, redraw.clone(), in_motion);
+
+    // Tab clicks need the same complete inspector sync as timeline clicks.
+    // Only explicit navigation selects the first clip, never a background redraw.
+    let runtime = session.runtime.clone();
+    Rc::new(move |page| {
+        if matches!(page, super::MOTION_PAGE | super::TEXT_PAGE) {
+            select_first_clip(&mut runtime.borrow_mut(), page == super::TEXT_PAGE);
+            redraw();
+        }
+    })
+}
+
+fn select_first_clip(runtime: &mut MotionRuntime, text_track: bool) {
+    runtime.source_selected = false;
+    runtime.hover_time = None;
+    runtime.hover_track = None;
+    runtime.preview_frame = None;
+    runtime.motion.selected = None;
+    runtime.motion.selected_text = None;
+    if text_track {
+        if let Some(text) = runtime.motion.text_segments.first() {
+            let pose =
+                (text.start + text.entrance_seconds().max(0.5)).min((text.start + text.end) * 0.5);
+            runtime.stop_auto_preview();
+            runtime.playing = false;
+            runtime.last_tick = None;
+            runtime.motion.selected_text = Some(0);
+            runtime.motion.playhead = pose;
+        }
+    } else {
+        camera::select_clip(runtime, 0);
+    }
 }
 
 fn start_motion_transition_preview(runtime: &mut MotionRuntime, segment_start: f64) {
@@ -385,6 +417,27 @@ fn motion_auto_preview_range(motion: &MotionState, segment_start: f64) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_tools_selects_only_the_first_clip_of_the_requested_track() {
+        let session = MotionSession::new(true, 0.0);
+        let mut runtime = session.runtime.borrow_mut();
+        runtime.motion.add_segment_at(1.0).unwrap();
+        runtime.motion.add_text_at(2.0).unwrap();
+        runtime.motion.add_text_at(4.0).unwrap();
+        select_first_clip(&mut runtime, false);
+        assert_eq!(runtime.motion.selected, Some(0));
+        assert_eq!(runtime.motion.selected_text, None);
+        select_first_clip(&mut runtime, true);
+        assert_eq!(runtime.motion.selected_text, Some(0));
+        assert_eq!(runtime.motion.selected, None);
+        assert!(runtime.motion.playhead > 2.0 && runtime.motion.playhead < 4.0);
+        runtime.motion.segments.clear();
+        select_first_clip(&mut runtime, false);
+        assert_eq!(runtime.motion.selected, None);
+        assert_eq!(runtime.motion.selected_text, None);
+        assert!(runtime.motion.segments.is_empty());
+    }
 
     #[test]
     fn auto_preview_restarts_after_the_previous_pass_ended() {

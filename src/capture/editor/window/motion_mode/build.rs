@@ -300,15 +300,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     inspector.add_css_class("editor-motion-tool-page");
     inspector.set_hexpand(false);
     inspector.set_vexpand(false);
-    let studio_hint = Label::new(Some(&t(
-        "Studio preview. MP4 export needs activation; local editing and project saves remain free.",
-    )));
-    studio_hint.set_visible(!crate::studio_entitlement::studio_unlocked());
-    studio_hint.add_css_class("editor-transform-hint");
-    studio_hint.set_wrap(true);
-    studio_hint.set_xalign(0.0);
-    inspector.append(&studio_hint);
-
     let clip_hint = Label::new(Some(&t(
         "Click a clip to edit it, or an empty lane spot to add a move or text",
     )));
@@ -482,16 +473,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     // Hidden while the empty state shows; the sync reveals it with the editor,
     // and it heads the Content group.
     text_title.set_visible(false);
-    let text_studio_hint = Label::new(Some(&t(
-        "Motion text and its animation are Studio previews; final MP4 export needs activation.",
-    )));
-    text_studio_hint.set_visible(!crate::studio_entitlement::studio_unlocked());
-    text_studio_hint.add_css_class("editor-transform-hint");
-    text_studio_hint.set_wrap(true);
-    text_studio_hint.set_xalign(0.0);
-    text_studio_hint.set_margin_end(16);
-    text_box.append(&text_studio_hint);
-
     // Empty state: the page is reachable with nothing selected, so it offers
     // the same add action the timeline does instead of a blank panel.
     let text_empty_box = GtkBox::new(Orientation::Vertical, 10);
@@ -1523,11 +1504,24 @@ fn text_position_anchor_icon(anchor: TextPositionAnchor) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_content_width(36);
     area.set_content_height(36);
-    area.set_halign(Align::Center);
-    area.set_valign(Align::Center);
     area.set_can_target(false);
-    area.set_draw_func(move |widget, cr, _width, _height| {
+    area.set_draw_func(move |widget, cr, width, height| {
         let color = widget.color();
+        let (w, h) = (f64::from(width), f64::from(height));
+        let (x, y, bw, bh) = match anchor {
+            TextPositionAnchor::Left => (3.0, 3.0, w * 0.44, h - 6.0),
+            TextPositionAnchor::Top => (3.0, 3.0, w - 6.0, h * 0.44),
+            TextPositionAnchor::Right => (w * 0.56 - 3.0, 3.0, w * 0.44, h - 6.0),
+            TextPositionAnchor::Bottom => (3.0, h * 0.56 - 3.0, w - 6.0, h * 0.44),
+        };
+        icon_rounded_rect(cr, x, y, bw, bh, 6.0);
+        cr.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            0.14,
+        );
+        let _ = cr.fill();
         cr.set_source_rgba(
             f64::from(color.red()),
             f64::from(color.green()),
@@ -1537,17 +1531,16 @@ fn text_position_anchor_icon(anchor: TextPositionAnchor) -> DrawingArea {
         cr.select_font_face(
             "Sans",
             gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
+            gtk4::cairo::FontWeight::Bold,
         );
         cr.set_font_size(10.0);
-        let (x, y) = match anchor {
-            TextPositionAnchor::Left => (4.0, 30.0),
-            TextPositionAnchor::Top => (11.0, 13.0),
-            TextPositionAnchor::Right => (20.0, 22.0),
-            TextPositionAnchor::Bottom => (11.0, 31.0),
-        };
-        cr.move_to(x, y);
-        let _ = cr.show_text("Aa");
+        if let Ok(extents) = cr.text_extents("Aa") {
+            cr.move_to(
+                x + (bw - extents.width()) * 0.5 - extents.x_bearing(),
+                y + (bh - extents.height()) * 0.5 - extents.y_bearing(),
+            );
+            let _ = cr.show_text("Aa");
+        }
     });
     area
 }

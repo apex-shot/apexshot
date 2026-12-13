@@ -572,7 +572,7 @@ fn stop_preview(runtime: &mut MotionRuntime) {
     runtime.last_tick = None;
 }
 
-fn select_clip(runtime: &mut MotionRuntime, index: usize) {
+pub(super) fn select_clip(runtime: &mut MotionRuntime, index: usize) {
     let Some(clip) = runtime.motion.segments.get(index) else {
         return;
     };

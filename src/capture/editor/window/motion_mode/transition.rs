@@ -37,7 +37,8 @@ pub(in crate::capture::editor::window) fn apply_editor_mode(
     chrome.bottom_left_stack.set_visible(!motion);
     chrome.motion_control.set_visible(!motion);
     chrome.history_control.set_visible(!motion);
-    chrome.inspector_tabs.set_visible(!motion);
+    // Static docks Appearance directly; the old tab buttons are both hidden.
+    chrome.inspector_tabs.set_visible(false);
     chrome.motion_tabs.set_visible(motion);
     if motion {
         chrome.inspector_stack.set_visible_child_name(MOTION_PAGE);
@@ -133,13 +134,13 @@ fn show_confirm(
 
     let (title, body, skip_field) = match kind {
         ConfirmKind::ToMotion => (
-            t("Annotations will be applied"),
-            t("Motion will play a snapshot of your annotations. Returning to Static restores the live tools. The original image stays unchanged unless you enable overwrite in Settings → Annotate."),
+            t("Switch to Motion?"),
+            t("Motion uses a snapshot. Switch back to Static to edit annotations."),
             "static_to_motion",
         ),
         ConfirmKind::ToStatic => (
-            t("Motion effects will be cleared"),
-            t("Motion effect segments can't be edited in Static mode and will be cleared if you continue."),
+            t("Clear motion effects?"),
+            t("Switching to Static removes all motion effects from this image."),
             "motion_to_static",
         ),
     };
@@ -154,7 +155,13 @@ fn show_confirm(
     card.set_hexpand(true);
     card.set_vexpand(true);
 
-    let icon = Image::from_icon_name("dialog-warning-symbolic");
+    let icon = match kind {
+        ConfirmKind::ToStatic => {
+            card.add_css_class("destructive");
+            Image::from_icon_name("user-trash-symbolic")
+        }
+        ConfirmKind::ToMotion => Image::from_icon_name("dialog-warning-symbolic"),
+    };
     icon.set_pixel_size(32);
     icon.set_halign(Align::Center);
     icon.add_css_class("editor-motion-confirm-icon");
@@ -179,7 +186,7 @@ fn show_confirm(
     skip.add_css_class("editor-motion-confirm-skip");
     skip.set_halign(Align::Center);
 
-    let buttons = GtkBox::new(Orientation::Horizontal, 8);
+    let buttons = GtkBox::new(Orientation::Horizontal, 10);
     buttons.set_halign(Align::Fill);
     buttons.set_homogeneous(true);
     let cancel = Button::with_label(&t("Cancel"));
@@ -188,7 +195,10 @@ fn show_confirm(
     cancel.add_css_class("editor-motion-confirm-button");
     cancel.add_css_class("editor-motion-confirm-secondary");
     cancel.set_hexpand(true);
-    let cont = Button::with_label(&t("Continue"));
+    let cont = Button::with_label(&t(match kind {
+        ConfirmKind::ToMotion => "Continue",
+        ConfirmKind::ToStatic => "Clear effects",
+    }));
     cont.set_has_frame(true);
     cont.add_css_class("editor-done-button");
     cont.add_css_class("editor-motion-confirm-button");

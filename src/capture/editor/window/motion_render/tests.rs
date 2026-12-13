@@ -115,6 +115,69 @@ mod tests {
     }
 
     #[test]
+    fn title_preview_uses_the_drop_layout_and_respects_sidebar_alignment() {
+        use super::MotionTextAlignment::{Center, Left, Right};
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let cr = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1000.0, 600.0);
+        let mut motion = MotionState::default();
+        motion.add_text_at(0.0);
+        motion.text_segments[0].text = "Title".into();
+        motion.text_segments[0].format.wrap_width = 0.35;
+        let composition = super::motion_canvas(1000.0, 600.0, &motion.appearance, &motion.frame);
+        let card = super::CardLayout::new(composition, stage, Default::default(), (0.5, 0.5));
+        for target in [
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (1, 1),
+            (2, 0),
+            (2, 1),
+            (2, 2),
+            (3, 1),
+        ] {
+            for alignment in [Left, Center, Right] {
+                motion.text_segments[0].format.alignment = alignment;
+                let preview = super::outside_text_layout_for_target(
+                    &cr,
+                    stage,
+                    &motion,
+                    0.5,
+                    composition,
+                    Some(target),
+                )
+                .unwrap();
+                let format = &mut motion.text_segments[0].format;
+                (format.outside_anchor, format.outside_alignment) = target;
+                let settled =
+                    super::outside_text_layout_at(&cr, stage, &motion, 0.5, composition).unwrap();
+                assert_eq!(
+                    (preview.x, preview.y, preview.text_width),
+                    (settled.x, settled.y, settled.text_width)
+                );
+                let (line, _) = super::outside_line(
+                    &cr,
+                    card,
+                    &motion.text_segments[0],
+                    0.5,
+                    &preview,
+                    preview.y,
+                    preview.heights[0],
+                )
+                .unwrap();
+                let (x, _, width, _) = line.ink_local();
+                let center = line.to_stage.transform_point(x + width * 0.5, 0.0).0;
+                let midpoint = preview.x + preview.text_width * 0.5;
+                match alignment {
+                    Left => assert!(center < midpoint - 5.0),
+                    Center => assert!((center - midpoint).abs() < 4.0),
+                    Right => assert!(center > midpoint + 5.0),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn outside_text_ignores_disabled_titles_and_obeys_width_and_gap() {
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();

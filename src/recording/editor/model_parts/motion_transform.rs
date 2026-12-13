@@ -1,4 +1,4 @@
-pub const DEFAULT_MOTION_DURATION_SECONDS: f64 = 6.0;
+pub const DEFAULT_MOTION_DURATION_SECONDS: f64 = 10.0;
 pub const MIN_MOTION_DURATION_SECONDS: f64 = 1.0;
 pub const MAX_MOTION_DURATION_SECONDS: f64 = 10.0;
 /// Fallback scale for the Motion inspector while no clip is selected, inside

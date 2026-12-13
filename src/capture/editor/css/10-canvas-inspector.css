@@ -517,15 +517,3 @@
                 outline: none;
                 outline-offset: 0;
             }
-
-            .editor-motion-watermark-section switch.editor-watermark-enable {
-                min-width: 32px;
-                min-height: 18px;
-                padding: 2px;
-            }
-
-            .editor-motion-watermark-section switch.editor-watermark-enable slider {
-                min-width: 16px;
-                min-height: 16px;
-                margin: 0;
-            }

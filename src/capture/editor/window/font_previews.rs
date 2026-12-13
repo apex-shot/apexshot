@@ -100,19 +100,21 @@ pub(super) struct Gallery {
 fn choice_row<T: Copy>(parent: &GtkBox, choices: &[(T, &str, &str)]) -> Vec<(T, ToggleButton)> {
     let row = GtkBox::new(Orientation::Horizontal, 0);
     row.add_css_class("editor-border-corner-row");
+    row.add_css_class("editor-movement-options");
     row.set_homogeneous(true);
     let mut first: Option<ToggleButton> = None;
     let mut buttons = Vec::new();
     for &(value, icon, name) in choices {
         let button = ToggleButton::new();
-        let content = GtkBox::new(Orientation::Vertical, 3);
-        content.append(&Label::new(Some(icon)));
         if choices.len() == 3 {
             let label = Label::new(Some(&t(name)));
             label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            content.append(&label);
+            button.set_child(Some(&label));
+        } else {
+            let glyph = Label::new(Some(icon));
+            glyph.add_css_class("editor-movement-glyph");
+            button.set_child(Some(&glyph));
         }
-        button.set_child(Some(&content));
         button.add_css_class("editor-border-corner-option");
         button.set_tooltip_text(Some(&t(name)));
         button.update_property(&[gtk4::accessible::Property::Label(&t(name))]);
@@ -126,6 +128,81 @@ fn choice_row<T: Copy>(parent: &GtkBox, choices: &[(T, &str, &str)]) -> Vec<(T, 
     }
     parent.append(&row);
     buttons
+}
+
+/// Shared selection, caption and compact None row for both animation galleries.
+pub(super) fn effect_tile(name: &str, compact: bool) -> (ToggleButton, DrawingArea, Label) {
+    let button = ToggleButton::new();
+    button.add_css_class("editor-font-preview-tile");
+    button.add_css_class("editor-motion-effect-tile");
+    button.set_hexpand(true);
+    button.set_tooltip_text(Some(name));
+    button.update_property(&[gtk4::accessible::Property::Label(name)]);
+    let overlay = gtk4::Overlay::new();
+    let area = DrawingArea::new();
+    area.set_can_target(false);
+    let label = Label::new(Some(name));
+    label.set_halign(gtk4::Align::Center);
+    label.set_single_line_mode(true);
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let check = gtk4::Image::from_icon_name(super::icon_names::custom::CHECK_SYMBOLIC);
+    check.add_css_class("editor-motion-effect-check");
+    check.set_pixel_size(12);
+    check.set_halign(gtk4::Align::End);
+    check.set_can_target(false);
+    if compact {
+        button.add_css_class("editor-effect-none");
+        area.set_content_width(16);
+        area.set_content_height(16);
+        area.set_valign(gtk4::Align::Center);
+        area.set_draw_func(|area, cr, _, _| {
+            let color = area.color();
+            cr.set_source_rgba(
+                color.red().into(),
+                color.green().into(),
+                color.blue().into(),
+                1.0,
+            );
+            cr.set_line_width(1.3);
+            cr.arc(8.0, 8.0, 6.5, 0.0, std::f64::consts::TAU);
+            cr.move_to(3.4, 3.4);
+            cr.line_to(12.6, 12.6);
+            let _ = cr.stroke();
+        });
+        let row = GtkBox::new(Orientation::Horizontal, 6);
+        row.set_halign(gtk4::Align::Center);
+        row.append(&area);
+        row.append(&label);
+        overlay.set_child(Some(&row));
+        check.set_valign(gtk4::Align::Center);
+        check.set_margin_end(4);
+    } else {
+        area.set_hexpand(true);
+        area.set_content_height(126);
+        overlay.set_child(Some(&area));
+        label.add_css_class("editor-font-preview-effect-label");
+        label.set_valign(gtk4::Align::Center);
+        label.set_margin_top(48);
+        label.set_can_target(false);
+        overlay.add_overlay(&label);
+        check.set_valign(gtk4::Align::Start);
+        check.set_margin_top(6);
+        check.set_margin_end(6);
+    }
+    overlay.add_overlay(&check);
+    button
+        .bind_property("active", &check, "visible")
+        .sync_create()
+        .build();
+    button.set_child(Some(&overlay));
+    (button, area, label)
+}
+
+// Preview-only content. Never insert the example into the user's timeline.
+fn example_lines() -> Vec<MotionTextSegment> {
+    let mut motion = crate::recording::editor::model::MotionState::default();
+    motion.add_text_at(0.0);
+    motion.text_segments
 }
 
 impl Gallery {
@@ -146,27 +223,27 @@ impl Gallery {
         heading.set_xalign(0.0);
         heading.add_css_class("editor-inspector-title");
         animations.append(&heading);
-        let movement = section_heading("Movement");
-        animations.append(&movement);
-        let options = GtkBox::new(Orientation::Vertical, 6);
+        let options = GtkBox::new(Orientation::Vertical, 8);
         animations.append(&options);
         let divider = gtk4::Separator::new(Orientation::Horizontal);
         divider.set_margin_top(6);
         divider.set_margin_bottom(6);
         animations.append(&divider);
         animations.append(&section_heading("Effects"));
+        options.append(&section_heading("Scale"));
         let scale = choice_row(
             &options,
             &[
                 (TextScale::None, "⊘", "None"),
-                (TextScale::Up, "↗", "Scale Up"),
-                (TextScale::Down, "↙", "Scale Down"),
+                (TextScale::Up, "↗", "Grow"),
+                (TextScale::Down, "↙", "Shrink"),
             ],
         );
+        options.append(&section_heading("Direction"));
         let direction = choice_row(
             &options,
             &[
-                (TextDirection::None, "⊘", "No movement"),
+                (TextDirection::None, "–", "No movement"),
                 (TextDirection::Left, "←", "Left"),
                 (TextDirection::Right, "→", "Right"),
                 (TextDirection::Up, "↑", "Up"),
@@ -193,7 +270,7 @@ impl Gallery {
         stagger.set_range(0.0, 100.0);
         stagger.set_increments(1.0, 10.0);
         timing.append(&stagger.widget());
-        let source = Rc::new(RefCell::new(Vec::<MotionTextSegment>::new()));
+        let source = Rc::new(RefCell::new(example_lines()));
         let mut previews = Vec::new();
         let mut presets = Vec::new();
         for count in 1..=3 {
@@ -225,16 +302,17 @@ impl Gallery {
         let mut effects = Vec::new();
         let mut first: Option<ToggleButton> = None;
         for effect in Effect::ALL {
-            let button = ToggleButton::new();
-            button.add_css_class("editor-font-preview-tile");
+            let (button, area, caption) = effect_tile(&t(effect.label()), effect == Effect::None);
             if let Some(first) = &first {
                 button.set_group(Some(first));
             } else {
                 first = Some(button.clone());
             }
-            let content = GtkBox::new(Orientation::Vertical, 4);
-            let area = DrawingArea::new();
-            area.set_content_height(60);
+            animations.append(&button);
+            effects.push((effect, button.clone()));
+            if effect == Effect::None {
+                continue;
+            }
             let hover = Rc::new(Cell::new(None::<Instant>));
             area.set_draw_func({
                 let source = source.clone();
@@ -244,10 +322,12 @@ impl Gallery {
                     let sample = hover
                         .get()
                         .map(|start| (effect, phase.get(), start.elapsed().as_secs_f64()));
+                    // Reserve the caption band at rest, then use the full tile on hover.
+                    let height = if sample.is_none() { h - 32 } else { h };
                     super::motion_render::paint_text_tile(
                         cr,
                         w,
-                        h,
+                        height,
                         &source.borrow(),
                         sample,
                         area.color(),
@@ -258,10 +338,9 @@ impl Gallery {
             pointer.connect_enter({
                 let hover = hover.clone();
                 let area = area.clone();
+                let caption = caption.clone();
                 move |_, _, _| {
-                    if effect == Effect::None {
-                        return;
-                    }
+                    caption.set_visible(false);
                     let start = Instant::now();
                     hover.set(Some(start));
                     let hover = hover.clone();
@@ -278,26 +357,21 @@ impl Gallery {
                     });
                 }
             });
-            pointer.connect_leave({
+            let reset = {
                 let area = area.clone();
-                move |_| {
+                move || {
                     hover.set(None);
+                    caption.set_visible(true);
                     area.queue_draw();
                 }
+            };
+            pointer.connect_leave({
+                let reset = reset.clone();
+                move |_| reset()
             });
+            button.connect_unmap(move |_| reset());
             button.add_controller(pointer);
-            content.append(&area);
-            let name = t(effect.label());
-            let effect_label = Label::new(Some(&name));
-            effect_label.add_css_class("editor-font-preview-effect-label");
-            effect_label.set_halign(gtk4::Align::Center);
-            effect_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            content.append(&effect_label);
-            button.set_child(Some(&content));
-            button.set_tooltip_text(Some(&name));
-            animations.append(&button);
             previews.push(area);
-            effects.push((effect, button));
         }
         Self {
             styles,
@@ -323,9 +397,12 @@ impl Gallery {
             source.extend(
                 segments
                     .iter()
-                    .filter(|s| s.same_group(text) && !s.is_disabled)
+                    .filter(|s| s.same_group(text) && !s.is_disabled && !s.text.trim().is_empty())
                     .cloned(),
             );
+        }
+        if source.is_empty() {
+            *source = example_lines();
         }
         for area in &self.previews {
             area.queue_draw();
@@ -352,5 +429,22 @@ impl Gallery {
             movement.direction != TextDirection::None || movement.scale != TextScale::None,
         );
         self.stagger.set_value(f64::from(movement.stagger_ms));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_has_visible_example_text_without_a_timeline_clip() {
+        let sample = example_lines();
+        for count in 1..=3 {
+            for serif in [false, true] {
+                let lines = Preset { count, serif }.lines(&sample);
+                assert_eq!(lines.len(), count);
+                assert!(lines.iter().all(|line| !line.text.trim().is_empty()));
+            }
+        }
     }
 }

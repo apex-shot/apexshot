@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -9,12 +8,6 @@ use crate::capture::editor::state::EditorState;
 
 use super::chrome::WindowChrome;
 use super::motion_mode::{self, MotionModeChrome, MotionModeParts, MotionSession};
-
-pub(super) type MotionExport = Rc<
-    dyn Fn(
-        &std::path::Path,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<PathBuf, String>>>>,
->;
 
 pub(super) struct MotionHost {
     pub(super) parts: MotionModeParts,
@@ -85,14 +78,6 @@ impl MotionHost {
         self.in_motion.clone()
     }
 
-    /// Motion's Export handler asks for a destination (Save chooser) and hands it
-    /// here, so the export writes where the user pointed instead of guessing
-    /// from the still's folder.
-    pub(super) fn export_callback(&self) -> MotionExport {
-        let session = self.session.clone();
-        Rc::new(move |destination: &std::path::Path| Box::pin(session.export_mp4(destination)))
-    }
-
     pub(super) fn install(&self, input: MotionHostInstallInputs<'_>) {
         let MotionHostInstallInputs {
             window,
@@ -139,36 +124,7 @@ impl MotionHost {
             (appearance_tab_btn.clone(), "motion-appearance"),
             (watermark_tab_btn.clone(), "motion-watermark"),
         ];
-        for (active_btn, page) in &tool_tabs {
-            let chrome = motion_chrome.clone();
-            let session = self.session.clone();
-            let text_title = self.parts.text.text_title.clone();
-            let text_empty_box = self.parts.text.text_empty_box.clone();
-            let text_editor_box = self.parts.text.text_editor_box.clone();
-            let page = *page;
-            active_btn.connect_clicked(move |_| {
-                // Opening Text with clips in the timeline binds the first
-                // one when nothing is selected, so its editor is live. The
-                // visibility swap happens here because the tab click does
-                // not itself run the inspector sync.
-                if page == motion_mode::TEXT_PAGE {
-                    let has_any_text = {
-                        let mut runtime = session.runtime.borrow_mut();
-                        if runtime.motion.selected_text.is_none()
-                            && !runtime.motion.text_segments.is_empty()
-                        {
-                            runtime.motion.selected_text = Some(0);
-                        }
-                        !runtime.motion.text_segments.is_empty()
-                    };
-                    text_title.set_visible(has_any_text);
-                    text_empty_box.set_visible(!has_any_text);
-                    text_editor_box.set_visible(has_any_text);
-                }
-                motion_mode::show_motion_tool_page(&chrome, page);
-            });
-        }
-        motion_mode::wire_motion_controls(
+        let select_track = motion_mode::wire_motion_controls(
             window,
             &self.parts,
             self.session.as_ref(),
@@ -228,6 +184,16 @@ impl MotionHost {
             }),
         );
 
+        for (active_btn, page) in &tool_tabs {
+            let chrome = motion_chrome.clone();
+            let select_track = select_track.clone();
+            let page = *page;
+            active_btn.connect_clicked(move |_| {
+                select_track(page);
+                motion_mode::show_motion_tool_page(&chrome, page);
+            });
+        }
+
         let enter_motion = {
             let state = state.clone();
             let session = self.session.clone();
@@ -235,16 +201,9 @@ impl MotionHost {
             let inspector_stack_enter = inspector_stack.clone();
             let appearance_slot_enter = self.appearance_slot.clone();
             let preview = self.parts.shell.preview.clone();
-            let ruler = self.parts.timeline.ruler.clone();
-            let motion_track = self.parts.timeline.motion_track.clone();
-            let text_track = self.parts.timeline.text_track.clone();
-            let playhead_overlay = self.parts.timeline.playhead_overlay.clone();
             let motion_chrome = motion_chrome.clone();
             let last_inspector = self.last_inspector.clone();
             let in_motion = self.in_motion.clone();
-            let duration_slider = self.parts.shared.duration_slider.clone();
-            let duration_value = self.parts.shared.duration_value.clone();
-            let inspector_syncing = self.parts.shared.inspector_syncing.clone();
             let static_interact_enter = static_appearance_interact.clone();
             Rc::new(move || {
                 if let Some(interact) = static_interact_enter.as_ref() {
@@ -266,22 +225,13 @@ impl MotionHost {
                     inspector_stack_enter.add_named(&fresh, Some("motion-appearance"));
                     *appearance_slot_enter.borrow_mut() = fresh;
                 }
-                let duration = session.duration();
-                inspector_syncing.set(true);
-                duration_slider.set_value(duration);
-                duration_value.set_label(&format!("{duration:.1}s"));
-                inspector_syncing.set(false);
                 motion_mode::apply_editor_mode(
                     &motion_chrome,
                     true,
                     last_inspector.borrow().as_str(),
                 );
                 in_motion.set(true);
-                preview.queue_draw();
-                ruler.queue_draw();
-                motion_track.queue_draw();
-                text_track.queue_draw();
-                playhead_overlay.queue_draw();
+                select_track(motion_mode::MOTION_PAGE);
             }) as Rc<dyn Fn()>
         };
         let leave_motion = {

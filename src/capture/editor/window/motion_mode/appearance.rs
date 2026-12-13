@@ -945,12 +945,6 @@ fn build_appearance_panel(
     // Paint the Custom summary chip once so it is correct before any edit.
     redraw_summary();
     background_page.append(&background_section);
-    let (export_quality, refresh_upscale) =
-        export_quality_section(window, session, motion_export, notify_interact.clone());
-    export_quality.add_tick_callback(move |_, _| {
-        refresh_upscale();
-        glib::ControlFlow::Continue
-    });
     // Late-bound switch so a look can open the card it changed. Only the
     // still panel carries the Transform page, so only it wires the listener;
     // that page is shown directly, so a look has no revealer to open there.
@@ -1296,7 +1290,7 @@ fn build_appearance_panel(
     ) -> (DrawingArea, Rc<Cell<bool>>) {
         const MAX_W: f64 = 44.0;
         const MAX_H: f64 = 46.0;
-        let corner_radius: f64 = if scale > 1.0 { 18.0 } else { 9.0 };
+        let corner_radius = 3.5 * scale;
         let (w, h) = if aspect >= 1.0 {
             let w = MAX_W * scale;
             (w, (w / aspect).max(10.0))
@@ -1325,8 +1319,8 @@ fn build_appearance_panel(
             let x = ((f64::from(width) - w) / 2.0).round() + 0.5;
             let y = ((f64::from(height) - h) / 2.0).round() + 0.5;
             let (w, h) = (w.round() - 1.0, h.round() - 1.0);
-            // Match the popover's circular corners without turning narrow ratios into pills.
-            let radius = corner_radius.min(w.min(h) * 0.3);
+            // Keep narrow presets rectangular at both picker sizes.
+            let radius = corner_radius.min(w.min(h) * 0.14);
             let outline = |cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64| {
                 cr.new_sub_path();
                 for (cx, cy, start) in [
@@ -2086,13 +2080,6 @@ fn build_appearance_panel(
     } else {
         style_page.append(&frame_row);
     }
-    if still_panel {
-        layout_page.append(&export_quality);
-    } else {
-        // Motion has no Transform page, so the export size rides the Style
-        // page right under the frame card.
-        style_page.append(&export_quality);
-    }
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
@@ -2204,236 +2191,6 @@ fn build_appearance_panel(
         });
     }
     root
-}
-
-/// Each Export quality tab's tooltip while it is available.
-const UPSCALE_MODE_TIPS: [&str; 3] = ["Export at the original size", "Neural 2×", "Neural 4×"];
-
-fn upscale_mode_at(index: usize) -> crate::capture::editor::upscale::SourceUpscale {
-    use crate::capture::editor::upscale::SourceUpscale;
-    match index {
-        1 => SourceUpscale::Neural2x,
-        2 => SourceUpscale::Neural4x,
-        _ => SourceUpscale::Off,
-    }
-}
-
-fn upscale_mode_index(mode: crate::capture::editor::upscale::SourceUpscale) -> usize {
-    match mode.factor() {
-        2 => 1,
-        4 => 2,
-        _ => 0,
-    }
-}
-
-/// The Export quality card: Off / 2× / 4× neural enlargement, the export
-/// size it produces, why enhancement is off when it is, and the free
-/// before / after sheet. Returns the card and its refresh, which the caller
-/// runs on every tick so the card follows the image and the selected mode.
-fn export_quality_section(
-    window: &ApplicationWindow,
-    session: &MotionSession,
-    motion_export: bool,
-    notify_interact: Rc<dyn Fn()>,
-) -> (GtkBox, Rc<dyn Fn()>) {
-    use crate::capture::editor::upscale::SourceUpscale;
-
-    let card = GtkBox::new(Orientation::Vertical, 10);
-    card.add_css_class("editor-motion-settings-section");
-    card.add_css_class("editor-upscale-section");
-
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    let title = Label::new(Some(&t("Export quality")));
-    title.add_css_class("editor-background-section-title");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    header.append(&title);
-    append_studio_badge(&header);
-    card.append(&header);
-
-    let tray = GtkBox::new(Orientation::Horizontal, 0);
-    tray.add_css_class("recording-editor-bg-tabs");
-    tray.add_css_class("editor-upscale-segmented");
-    tray.set_hexpand(true);
-    tray.set_homogeneous(true);
-    let tabs: Rc<Vec<ToggleButton>> = Rc::new(
-        ["Off", "2×", "4×"]
-            .iter()
-            .map(|label| motion_source_tab(label))
-            .collect(),
-    );
-    for (index, tab) in tabs.iter().enumerate() {
-        if index > 0 {
-            tab.set_group(Some(&tabs[0]));
-        }
-        tab.set_tooltip_text(Some(&t(UPSCALE_MODE_TIPS[index])));
-        tray.append(tab);
-    }
-    let initial = session.runtime.borrow().motion.appearance.source_upscale;
-    tabs[upscale_mode_index(initial)].set_active(true);
-    card.append(&tray);
-
-    let meta = GtkBox::new(Orientation::Horizontal, 6);
-    meta.add_css_class("editor-upscale-meta");
-    let source_size = Label::new(None);
-    source_size.add_css_class("editor-upscale-size");
-    source_size.set_xalign(0.0);
-    let arrow = Label::new(Some("→"));
-    arrow.add_css_class("editor-upscale-arrow");
-    let output_size = Label::new(None);
-    output_size.add_css_class("editor-upscale-output");
-    output_size.set_xalign(0.0);
-    meta.append(&source_size);
-    meta.append(&arrow);
-    meta.append(&output_size);
-    card.append(&meta);
-
-    let notice = Label::new(None);
-    notice.add_css_class("editor-upscale-notice");
-    notice.set_wrap(true);
-    notice.set_xalign(0.0);
-    notice.set_visible(false);
-    card.append(&notice);
-
-    // An action row: what it shows, then a chevron for the sheet it opens.
-    let compare = Button::new();
-    compare.add_css_class("editor-upscale-compare");
-    compare.set_has_frame(false);
-    compare.set_hexpand(true);
-    let compare_row = GtkBox::new(Orientation::Horizontal, 10);
-    let compare_icon = Image::from_icon_name(icon_names::custom::SQUARE_SPLIT_HORIZONTAL_SYMBOLIC);
-    compare_icon.set_pixel_size(16);
-    compare_icon.add_css_class("editor-upscale-compare-icon");
-    let compare_label = Label::new(Some(&t("Compare before / after")));
-    compare_label.add_css_class("editor-upscale-compare-label");
-    compare_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    compare_label.set_xalign(0.0);
-    compare_label.set_hexpand(true);
-    let compare_chevron = Image::from_icon_name(icon_names::CHEVRON_RIGHT_REGULAR);
-    compare_chevron.set_pixel_size(12);
-    compare_chevron.add_css_class("editor-upscale-compare-chevron");
-    compare_row.append(&compare_icon);
-    compare_row.append(&compare_label);
-    compare_row.append(&compare_chevron);
-    compare.set_child(Some(&compare_row));
-    compare.connect_clicked({
-        let window = window.downgrade();
-        let session = session.clone();
-        move |_| {
-            if let Some(window) = window.upgrade() {
-                super::upscale_preview::show(&window, &session, motion_export);
-            }
-        }
-    });
-    card.append(&compare);
-
-    card.append(&appearance_hint(
-        "Sharpens small screenshots on this device, up to 1 megapixel. Missing detail cannot always be recovered.",
-    ));
-
-    let syncing = Rc::new(Cell::new(false));
-    for (index, tab) in tabs.iter().enumerate() {
-        tab.connect_toggled({
-            let syncing = syncing.clone();
-            let session = session.clone();
-            let notify = notify_interact.clone();
-            move |button| {
-                if !button.is_active() || syncing.get() {
-                    return;
-                }
-                let mode = upscale_mode_at(index);
-                if mode != SourceUpscale::Off
-                    && super::upscale_preview::unavailable_reason(&session, mode, motion_export)
-                        .is_some()
-                {
-                    return;
-                }
-                if session.runtime.borrow().motion.appearance.source_upscale == mode {
-                    return;
-                }
-                notify();
-                let mut runtime = session.runtime.borrow_mut();
-                runtime.begin_motion_edit();
-                runtime.motion.appearance.source_upscale = mode;
-                drop(runtime);
-                if let Some(state) = session.source_state.borrow().as_ref() {
-                    state.lock().unwrap().source_upscale = mode;
-                }
-            }
-        });
-    }
-
-    // Availability only changes with the export's size, so it is re-checked
-    // when that changes; the tabs and size line follow the mode every tick.
-    let reasons: Rc<RefCell<[Option<String>; 2]>> = Rc::new(RefCell::new([None, None]));
-    let previous_size = Cell::new(None);
-    let previous_mode = Cell::new(None);
-    let refresh: Rc<dyn Fn()> =
-        {
-            let session = session.clone();
-            Rc::new(move || {
-                let size = (
-                    super::upscale_preview::source_dimensions(&session),
-                    super::upscale_preview::output_dimensions(&session, SourceUpscale::Off),
-                );
-                let size_changed = previous_size.replace(Some(size)) != Some(size);
-                if size_changed {
-                    let checked = [SourceUpscale::Neural2x, SourceUpscale::Neural4x].map(|mode| {
-                        super::upscale_preview::unavailable_reason(&session, mode, motion_export)
-                    });
-                    for (k, reason) in checked.iter().enumerate() {
-                        let tab = &tabs[k + 1];
-                        tab.set_sensitive(reason.is_none());
-                        let tip = reason
-                            .clone()
-                            .unwrap_or_else(|| t(UPSCALE_MODE_TIPS[k + 1]));
-                        tab.set_tooltip_text(Some(&tip));
-                    }
-                    compare.set_sensitive(checked[0].is_none());
-                    compare.set_tooltip_text(Some(&checked[0].clone().unwrap_or_else(|| {
-                        t("Preview neural enhancement without a Studio license")
-                    })));
-                    match &checked[0] {
-                        Some(reason) => {
-                            notice.set_text(reason);
-                            notice.set_visible(true);
-                        }
-                        None => notice.set_visible(false),
-                    }
-                    *reasons.borrow_mut() = checked;
-                }
-
-                let mode = session.runtime.borrow().motion.appearance.source_upscale;
-                if !size_changed && previous_mode.replace(Some(mode)) == Some(mode) {
-                    return;
-                }
-                previous_mode.set(Some(mode));
-                let index = upscale_mode_index(mode);
-                if !tabs[index].is_active() {
-                    syncing.set(true);
-                    tabs[index].set_active(true);
-                    syncing.set(false);
-                }
-                // A Motion export keeps its Frame size, so only a still export
-                // shows the size enhancement produces.
-                let enhancement_off = reasons.borrow()[0].is_some();
-                meta.set_visible(!motion_export && !enhancement_off);
-                let off = size.1;
-                if mode == SourceUpscale::Off {
-                    source_size.set_text(&format!("{} × {} px", off.0, off.1));
-                    arrow.set_visible(false);
-                    output_size.set_visible(false);
-                } else {
-                    let output = super::upscale_preview::output_dimensions(&session, mode);
-                    source_size.set_text(&format!("{} × {}", off.0, off.1));
-                    arrow.set_visible(true);
-                    output_size.set_visible(true);
-                    output_size.set_text(&format!("{} × {} px", output.0, output.1));
-                }
-            })
-        };
-    refresh();
-    (card, refresh)
 }
 
 fn motion_appearance_section(title: &str) -> GtkBox {
@@ -3596,11 +3353,9 @@ mod tests {
         super::MotionSession::new(true, 0.0).announce_look(panels);
     }
 
-    /// The panel exposes Background and Style only: the pose belongs to the
-    /// left Transform panel, so Motion must not reach its export size through
-    /// a Transform tab that is no longer there.
+    /// Editing and per-export resolution choices belong to different surfaces.
     #[test]
-    fn the_panel_exposes_two_tabs_and_keeps_motion_export_quality_on_style() {
+    fn the_panel_exposes_two_tabs_without_export_quality_controls() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
@@ -3608,9 +3363,9 @@ mod tests {
             "neither editor may expose a Transform tab",
         );
         assert!(
-            production_source.contains("style_page.append(&export_quality);")
-                && production_source.contains("layout_page.append(&export_quality);"),
-            "Motion must place the export size on Style and still keep the still panel's page",
+            !production_source.contains("export_quality")
+                && !production_source.contains("editor-upscale-"),
+            "Neither sidebar should store an export-only enhancement",
         );
         assert!(
             production_source

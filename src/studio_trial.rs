@@ -210,6 +210,15 @@ pub fn attach_export_tooltip<F>(button: &gtk4::Button, capabilities: F)
 where
     F: Fn() -> crate::studio_entitlement::StudioCapabilities + 'static,
 {
+    attach_export_feedback(button, capabilities, |_, _| {});
+}
+
+/// Refresh the tooltip and optional editor-specific styling from the same access check.
+pub(crate) fn attach_export_feedback(
+    button: &gtk4::Button,
+    capabilities: impl Fn() -> crate::studio_entitlement::StudioCapabilities + 'static,
+    update: impl Fn(&gtk4::Button, &crate::studio_entitlement::StudioAccess) + 'static,
+) {
     use gtk4::prelude::*;
 
     let button = button.clone();
@@ -222,7 +231,9 @@ where
         let original = original.clone();
         let owned = owned.clone();
         std::rc::Rc::new(move || {
-            match tooltip_text(crate::studio_entitlement::studio_access(capabilities())) {
+            let access = crate::studio_entitlement::studio_access(capabilities());
+            update(&button, &access);
+            match tooltip_text(access) {
                 Some(text) => {
                     if button.tooltip_text().as_deref() != Some(text.as_str()) {
                         button.set_tooltip_text(Some(text.as_str()));

@@ -366,7 +366,7 @@ fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMod
     cr.arc(cx, cy, KNOB, 0.0, TAU);
     cr.set_source_rgba(0.85, 0.85, 0.85, 0.86);
     let _ = cr.fill_preserve();
-    cr.set_source_rgba(0.16, 0.48, 1.0, 0.95);
+    cr.set_source_rgba(1.0, 0.404, 0.051, 0.95);
     cr.set_line_width(1.4);
     let _ = cr.stroke();
     let _ = cr.restore();
