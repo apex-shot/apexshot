@@ -786,15 +786,15 @@ impl ViewTransform {
         depth: f64,
     ) -> (f64, f64) {
         let mut z = 0.0;
-        let (cos_y, sin_y) = preview.transform.rotation_y.to_radians().sin_cos();
+        let (sin_y, cos_y) = preview.transform.rotation_y.to_radians().sin_cos();
         let (x2, z2) = (x * cos_y + z * sin_y, -x * sin_y + z * cos_y);
         x = x2;
         z = z2;
-        let (cos_x, sin_x) = preview.transform.rotation_x.to_radians().sin_cos();
+        let (sin_x, cos_x) = preview.transform.rotation_x.to_radians().sin_cos();
         let (y2, z3) = (y * cos_x - z * sin_x, y * sin_x + z * cos_x);
         y = y2;
         z = z3;
-        let (cos_z, sin_z) = preview.transform.rotation_z.to_radians().sin_cos();
+        let (sin_z, cos_z) = preview.transform.rotation_z.to_radians().sin_cos();
         let (x3, y3) = (x * cos_z - y * sin_z, x * sin_z + y * cos_z);
         let w = 1.0 / (1.0 + z / depth.max(1.0)).clamp(0.35, 2.5);
         (x3 * w, y3 * w)
@@ -838,10 +838,7 @@ impl ViewTransform {
         let z = sx * y - cx * sy * x;
         let depth = Self::static_preview_card_depth(preview, hw, hh).max(1.0);
         let w = (1.0 - z / depth).clamp(1.0 / 2.5, 1.0 / 0.35);
-        (
-            (0.5 + x / (2.0 * hw * w)).clamp(0.0, 1.0),
-            (0.5 + y / (2.0 * hh * w)).clamp(0.0, 1.0),
-        )
+        (0.5 + x / (2.0 * hw * w), 0.5 + y / (2.0 * hh * w))
     }
 
     fn static_preview_stage_point(&self, point: Point) -> Point {
