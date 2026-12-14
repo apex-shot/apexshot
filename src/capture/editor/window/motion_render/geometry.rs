@@ -254,7 +254,7 @@ impl CardLayout {
     }
 
     /// Original source width of the card.
-    fn img_w(&self) -> f64 {
+    pub(crate) fn img_w(&self) -> f64 {
         self.composition.image_rect.width / self.composition.draw_scale
     }
 
@@ -264,11 +264,11 @@ impl CardLayout {
     }
 
     /// Stage pixels per source pixel, including the composition's draw scale.
-    fn source_fit(&self) -> f64 {
+    pub(crate) fn source_fit(&self) -> f64 {
         self.composition.draw_scale * self.canvas_fit
     }
 
-    fn project(&self, image_x: f64, image_y: f64) -> (f64, f64) {
+    pub(crate) fn project(&self, image_x: f64, image_y: f64) -> (f64, f64) {
         let hw = self.composition.image_rect.width * self.canvas_fit * self.transform.scale / 2.0;
         let hh = self.composition.image_rect.height * self.canvas_fit * self.transform.scale / 2.0;
         let depth = card_depth(hw, hh, self.transform.perspective);
@@ -325,39 +325,30 @@ impl CardLayout {
         ))
     }
 
-    fn unproject(&self, view_x: f64, view_y: f64) -> (f64, f64) {
-        let mut best = (0.5, 0.5);
-        let mut best_distance = f64::INFINITY;
-        for row in 0..=12 {
-            for column in 0..=12 {
-                let u = column as f64 / 12.0;
-                let v = row as f64 / 12.0;
-                let point = self.project(u * self.img_w(), v * self.img_h());
-                let distance = (point.0 - view_x).powi(2) + (point.1 - view_y).powi(2);
-                if distance < best_distance {
-                    best_distance = distance;
-                    best = (u, v);
-                }
-            }
+    pub(crate) fn unproject(&self, view_x: f64, view_y: f64) -> (f64, f64) {
+        // Undo roll, then solve for the two card coordinates divided by
+        // the perspective denominator. Depth is linear in those coordinates,
+        // so we can recover the denominator without a grid search per event.
+        let (sz, cz) = self.transform.rotation_z.to_radians().sin_cos();
+        let (sx, cx) = self.transform.rotation_x.to_radians().sin_cos();
+        let (sy, cy) = self.transform.rotation_y.to_radians().sin_cos();
+        let hw = self.img_w() * self.source_fit() * self.transform.scale * 0.5;
+        let hh = self.img_h() * self.source_fit() * self.transform.scale * 0.5;
+        if (cx * cy).abs() < 1e-9 || hw <= 0.0 || hh <= 0.0 {
+            return (0.5, 0.5);
         }
-        for _ in 0..6 {
-            let point = self.project(best.0 * self.img_w(), best.1 * self.img_h());
-            let du = self.project((best.0 + 0.002) * self.img_w(), best.1 * self.img_h());
-            let dv = self.project(best.0 * self.img_w(), (best.1 + 0.002) * self.img_h());
-            let j00 = (du.0 - point.0) / 0.002;
-            let j10 = (du.1 - point.1) / 0.002;
-            let j01 = (dv.0 - point.0) / 0.002;
-            let j11 = (dv.1 - point.1) / 0.002;
-            let det = j00 * j11 - j01 * j10;
-            if det.abs() < 1e-7 {
-                break;
-            }
-            let dx = point.0 - view_x;
-            let dy = point.1 - view_y;
-            best.0 = (best.0 - (j11 * dx - j01 * dy) / det).clamp(0.0, 1.0);
-            best.1 = (best.1 - (-j10 * dx + j00 * dy) / det).clamp(0.0, 1.0);
-        }
-        best
+        let dx = view_x - self.cx;
+        let dy = view_y - self.cy;
+        let x = (cz * dx + sz * dy) / cy;
+        let y = (cz * dy - sz * dx - sx * sy * x) / cx;
+        let z = sx * y - cx * sy * x;
+        let depth = card_depth(hw, hh, self.transform.perspective).max(1.0);
+        // Match project_point's near-plane guard, including off-card drags.
+        let w = (1.0 - z / depth).clamp(1.0 / 2.5, 1.0 / 0.35);
+        (
+            (0.5 + x / (2.0 * hw * w)).clamp(0.0, 1.0),
+            (0.5 + y / (2.0 * hh * w)).clamp(0.0, 1.0),
+        )
     }
 }
 
@@ -416,8 +407,7 @@ pub(crate) fn motion_preview_card_layout(
 }
 
 /// Convert a pointer in the Motion preview back into the source artboard.
-/// A short Newton refinement keeps placement accurate for the non-linear
-/// perspective projection used by the card mesh.
+/// Invert the same perspective projection used by the card mesh.
 #[cfg(test)]
 pub fn view_point_to_motion_text_position(
     layout: CardLayout,

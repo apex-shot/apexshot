@@ -180,10 +180,7 @@ pub(super) fn wire_canvas_click(
                     && click_image.y <= (bounds.rect.y + bounds.rect.height) as f64;
 
                 let handle_hit = bounds.move_handles.iter().find_map(|(handle, center)| {
-                    let center_view = Point {
-                        x: center.x * t.scale + t.offset_x,
-                        y: center.y * t.scale + t.offset_y,
-                    };
+                    let center_view = t.image_to_view(*center);
                     let dx = x - center_view.x;
                     let dy = y - center_view.y;
                     if (dx * dx + dy * dy).sqrt() < MOVE_HANDLE_DRAG_RADIUS * 1.5 {
@@ -194,10 +191,7 @@ pub(super) fn wire_canvas_click(
                 });
 
                 let resize_hit = bounds.resize_handle.as_ref().is_some_and(|(_, resize_pos)| {
-                    let resize_view = Point {
-                        x: resize_pos.x * t.scale + t.offset_x,
-                        y: resize_pos.y * t.scale + t.offset_y,
-                    };
+                    let resize_view = t.image_to_view(*resize_pos);
                     let dx = x - resize_view.x;
                     let dy = y - resize_view.y;
                     dx.abs() < RESIZE_HANDLE_DRAG_SIZE * 1.5 && dy.abs() < RESIZE_HANDLE_DRAG_SIZE * 1.5
@@ -335,7 +329,7 @@ pub(super) fn wire_canvas_click(
                     }
                     // A handle extends beyond the shaft, especially at fit zoom.
                     // Let the drag gesture take it before changing selection.
-                    if st.arrow_control_handle_at(image_point, t.scale).is_some() {
+                    if st.arrow_handle_in_view(view_point, t).is_some() {
                         return;
                     }
                     st.select_action_at_point_with_scale(image_point, t.scale);
@@ -510,10 +504,7 @@ pub(super) fn wire_canvas_click(
                             let mut handle_drag_started = false;
                             if let Some(bounds) = bounds_opt {
                                 let handle_hit = bounds.move_handles.iter().find_map(|(h, center)| {
-                                    let cv = Point {
-                                        x: center.x * t.scale + t.offset_x,
-                                        y: center.y * t.scale + t.offset_y,
-                                    };
+                                    let cv = t.image_to_view(*center);
                                     let dx = x - cv.x;
                                     let dy = y - cv.y;
                                     if (dx*dx + dy*dy).sqrt() < MOVE_HANDLE_DRAG_RADIUS * 1.5 {
@@ -522,10 +513,7 @@ pub(super) fn wire_canvas_click(
                                 });
                                 let resize_hit = bounds.resize_handle.as_ref().is_some_and(
                                     |(_, rp)| {
-                                        let rv = Point {
-                                            x: rp.x * t.scale + t.offset_x,
-                                            y: rp.y * t.scale + t.offset_y,
-                                        };
+                                        let rv = t.image_to_view(*rp);
                                         (x - rv.x).abs() < RESIZE_HANDLE_DRAG_SIZE * 1.5
                                             && (y - rv.y).abs() < RESIZE_HANDLE_DRAG_SIZE * 1.5
                                     }

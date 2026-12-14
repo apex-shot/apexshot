@@ -371,6 +371,28 @@ pub fn draw_crop_overlay(
     active: bool,
     view_scale: f64,
 ) {
+    draw_mapped_crop_overlay(
+        context,
+        image_width,
+        image_height,
+        rect,
+        active,
+        view_scale,
+        |p| p,
+    );
+}
+
+/// Map the source-pixel crop through the same camera as the screenshot.
+/// Only the guide positions change; the handle sizes stay in screen pixels.
+pub(crate) fn draw_mapped_crop_overlay(
+    context: &gtk4::cairo::Context,
+    image_width: f64,
+    image_height: f64,
+    rect: Rect,
+    active: bool,
+    view_scale: f64,
+    project: impl Fn(Point) -> Point,
+) {
     let x = rect.x as f64;
     let y = rect.y as f64;
     let width = rect.width as f64;
@@ -380,25 +402,24 @@ pub fn draw_crop_overlay(
         return;
     }
 
-    let _ = context.save();
-    let _ = context.save();
-    context.rectangle(0.0, 0.0, image_width, image_height);
-    context.clip();
-    context.set_source_rgba(0.0, 0.0, 0.0, 0.48);
-    for (mx, my, mw, mh) in [
-        (0.0, 0.0, image_width, y),
-        (0.0, y + height, image_width, image_height - y - height),
-        (0.0, y, x, height),
-        (x + width, y, image_width - x - width, height),
-    ] {
-        if mw > 0.0 && mh > 0.0 {
-            context.rectangle(mx, my, mw, mh);
+    let outline = |x: f64, y: f64, w: f64, h: f64| {
+        let p = project(Point { x, y });
+        context.move_to(p.x, p.y);
+        for (x, y) in [(x + w, y), (x + w, y + h), (x, y + h)] {
+            let p = project(Point { x, y });
+            context.line_to(p.x, p.y);
         }
-    }
+        context.close_path();
+    };
+    let _ = context.save();
+    context.set_operator(gtk4::cairo::Operator::Over);
+    context.new_path();
+    outline(0.0, 0.0, image_width, image_height);
+    outline(x, y, width, height);
+    context.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+    context.set_source_rgba(0.0, 0.0, 0.0, 0.48);
     let _ = context.fill();
-    let _ = context.restore();
-
-    context.rectangle(x, y, width, height);
+    outline(x, y, width, height);
     let scale = view_scale.max(0.0001);
     context.set_line_width(3.0 / scale);
     context.set_source_rgba(0.0, 0.0, 0.0, 0.80);
@@ -413,10 +434,15 @@ pub fn draw_crop_overlay(
         let dx = width * (idx as f64) / 3.0;
         let dy = height * (idx as f64) / 3.0;
 
-        context.move_to(x + dx, y);
-        context.line_to(x + dx, y + height);
-        context.move_to(x, y + dy);
-        context.line_to(x + width, y + dy);
+        for ((ax, ay), (bx, by)) in [
+            ((x + dx, y), (x + dx, y + height)),
+            ((x, y + dy), (x + width, y + dy)),
+        ] {
+            let a = project(Point { x: ax, y: ay });
+            let b = project(Point { x: bx, y: by });
+            context.move_to(a.x, a.y);
+            context.line_to(b.x, b.y);
+        }
     }
     context.set_source_rgba(0.0, 0.0, 0.0, 0.38);
     context.set_line_width(2.0 / scale);
@@ -436,7 +462,8 @@ pub fn draw_crop_overlay(
         (mid_x, y + height),
         (x + width, y + height),
     ] {
-        context.rectangle(hx - handle / 2.0, hy - handle / 2.0, handle, handle);
+        let p = project(Point { x: hx, y: hy });
+        context.rectangle(p.x - handle / 2.0, p.y - handle / 2.0, handle, handle);
         context.set_source_rgba(0.08, 0.08, 0.09, 0.9);
         let _ = context.fill_preserve();
         context.set_source_rgba(0.0, 0.0, 0.0, 0.85);

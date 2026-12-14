@@ -95,8 +95,25 @@ impl EditorState {
             return false;
         };
 
-        let dx = point.x - anchor.x;
-        let dy = point.y - anchor.y;
+        let mut dx = point.x - anchor.x;
+        let mut dy = point.y - anchor.y;
+        // Rectangles use integer pixels. Carry fractional movement forward
+        // instead of rounding each event outward or losing the slower axis.
+        if matches!(
+            self.actions.get(index),
+            Some(
+                AnnotationAction::Box { .. }
+                    | AnnotationAction::Circle { .. }
+                    | AnnotationAction::Focus { .. }
+                    | AnnotationAction::Obfuscate { .. }
+            )
+        ) {
+            dx = dx.round();
+            dy = dy.round();
+        }
+        if dx.abs() < 0.0001 && dy.abs() < 0.0001 {
+            return false;
+        }
         let img_w = self.base_image.width() as i32;
         let img_h = self.base_image.height() as i32;
         let canvas_bounds = self.canvas_bounds_for_dimensions(img_w as u32, img_h as u32);
@@ -135,7 +152,10 @@ impl EditorState {
         if before.is_some() {
             self.history_interaction_before = before;
         }
-        self.select_drag_anchor = Some(point);
+        self.select_drag_anchor = Some(Point {
+            x: anchor.x + dx,
+            y: anchor.y + dy,
+        });
         self.clear_redo_history();
         if effect_action {
             self.select_drag_effect_dirty = true;
@@ -361,6 +381,33 @@ mod tests {
         assert!(!state.can_remove_selected_action());
         state.selected_action_index = Some(9);
         assert!(!state.can_remove_selected_action());
+    }
+
+    #[test]
+    fn fractional_drag_keeps_both_axes_in_sync() {
+        let mut state = EditorState::new(RgbaImage::new(100, 100));
+        state.push_action(AnnotationAction::Box {
+            rect: Rect {
+                x: 10,
+                y: 10,
+                width: 20,
+                height: 20,
+            },
+            color: DRAW_COLORS[0],
+            stroke_size: STROKE_WIDTH,
+            shadow: false,
+        });
+        state.select_drag_anchor = Some(Point { x: 15.0, y: 15.0 });
+        for i in 1..=10 {
+            state.update_select_drag(Point {
+                x: 15.0 + i as f64,
+                y: 15.0 + i as f64 * 0.2,
+            });
+        }
+        let AnnotationAction::Box { rect, .. } = &state.actions[0] else {
+            unreachable!()
+        };
+        assert_eq!((rect.x, rect.y), (20, 12));
     }
 
     #[test]

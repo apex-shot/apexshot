@@ -86,8 +86,14 @@ pub(super) fn wire_canvas_drag(
         drag_start_transform_begin.borrow_mut().replace(t);
         let view_point = Point { x, y };
 
+        // A crop handle straddles the image edge. Its outside half must
+        // be draggable even though it isn't part of the editable image.
         if !pan_begin.contains(view_point) || !t.contains_view(view_point) {
-            return;
+            let st = state_drag_begin.lock().unwrap();
+            if st.selected_tool != Tool::Crop || !st.crop_rect.is_some_and(|rect|
+                super::super::super::state::crop_handle_at(rect, view_point, t).is_some()) {
+                return;
+            }
         }
 
         let shift_pressed = gesture
@@ -97,7 +103,7 @@ pub(super) fn wire_canvas_drag(
         let mut st = state_drag_begin.lock().unwrap();
 
         if st.selected_tool == Tool::Crop {
-            st.begin_crop_drag(t.view_to_image_clamped(view_point), t.scale);
+            st.begin_crop_drag_in_view(view_point, t);
             st.drag_start_view = Some(view_point);
             drop(st);
             if let Some(area) = drawing_area_begin.upgrade() {
@@ -145,7 +151,7 @@ pub(super) fn wire_canvas_drag(
                 }
 
                 // 1a. Handle hit — check control handles first.
-                if let Some((handle_idx, centre)) = st.arrow_control_handle_at(image_point, t.scale) {
+                if let Some((handle_idx, centre)) = st.arrow_handle_in_view(view_point, t) {
                     st.arrow_control_dragging = Some(handle_idx);
                     st.arrow_editing_controls = true;
                     st.drag_start_view = Some(t.image_to_view(centre));
@@ -202,7 +208,7 @@ pub(super) fn wire_canvas_drag(
 
             if selected_is_arrow {
                 // 1a. Handle hit — always check this first regardless of arrow_editing_controls.
-                if let Some((handle_idx, centre)) = st.arrow_control_handle_at(image_point, t.scale) {
+                if let Some((handle_idx, centre)) = st.arrow_handle_in_view(view_point, t) {
                     st.arrow_control_dragging = Some(handle_idx);
                     st.arrow_editing_controls = true;
                     st.drag_start_view = Some(t.image_to_view(centre));
@@ -336,10 +342,7 @@ pub(super) fn wire_canvas_drag(
             if let Some(bounds) = bounds_opt {
                 // Hit-test left/right circles.
                 let handle_hit = bounds.move_handles.iter().find_map(|(h, center)| {
-                    let cv = Point {
-                        x: center.x * t.scale + t.offset_x,
-                        y: center.y * t.scale + t.offset_y,
-                    };
+                    let cv = t.image_to_view(*center);
                     let dx = x - cv.x;
                     let dy = y - cv.y;
                     if (dx * dx + dy * dy).sqrt() < MOVE_HANDLE_DRAG_RADIUS * 1.5 {
@@ -350,10 +353,7 @@ pub(super) fn wire_canvas_drag(
                 });
                 // Hit-test bottom-right resize box.
                 let resize_hit = bounds.resize_handle.as_ref().is_some_and(|(_, rp)| {
-                    let rv = Point {
-                        x: rp.x * t.scale + t.offset_x,
-                        y: rp.y * t.scale + t.offset_y,
-                    };
+                    let rv = t.image_to_view(*rp);
                     (x - rv.x).abs() < RESIZE_HANDLE_DRAG_SIZE * 1.5
                         && (y - rv.y).abs() < RESIZE_HANDLE_DRAG_SIZE * 1.5
                 });
@@ -651,12 +651,8 @@ pub(super) fn wire_canvas_drag(
                     && st.select_drag_anchor.is_some())
             {
                 let now = glib::monotonic_time();
-                if st.selected_arrow_style().is_none()
-                    && now - drag_last_redraw_update.get() < DRAG_REDRAW_INTERVAL_US
-                {
-                    return;
-                }
-
+                // Never discard motion samples. GTK coalesces queue_draw;
+                // only the asynchronous pixel effect needs a rate limit.
                 let moved = st.update_select_drag(t.view_to_image_clamped(current_view));
                 // Check if we moved/resized an effect action (obfuscate/focus).
                 // If so, trigger a real-time async rebuild so the effect updates
@@ -664,16 +660,17 @@ pub(super) fn wire_canvas_drag(
                 // Clear the dirty flag here so we don't re-schedule on every
                 // drag tick — the coalescing in rebuild_effects_async handles
                 // the case where a rebuild is already in-flight.
-                let needs_effect_rebuild = st.select_drag_effect_dirty;
+                let needs_effect_rebuild = st.select_drag_effect_dirty
+                    && now - drag_last_redraw_update.get() >= DRAG_REDRAW_INTERVAL_US;
                 if needs_effect_rebuild {
                     st.select_drag_effect_dirty = false;
+                    drag_last_redraw_update.set(now);
                 }
-                drag_last_redraw_update.set(now);
                 drop(st);
+                if needs_effect_rebuild {
+                    rebuild_effects_async_drag_update();
+                }
                 if moved {
-                    if needs_effect_rebuild {
-                        rebuild_effects_async_drag_update();
-                    }
                     if let Some(area) = drawing_area_update.upgrade() {
                         area.queue_draw();
                     }
@@ -695,14 +692,9 @@ pub(super) fn wire_canvas_drag(
 
             st.drag_shift_active = shift_pressed;
             st.update_drag(t.view_to_image(current_view));
-            let arrow = st.selected_tool == Tool::Arrow;
             drop(st);
-            let now = glib::monotonic_time();
-            if arrow || now - drag_last_redraw_update.get() >= DRAG_REDRAW_INTERVAL_US {
-                drag_last_redraw_update.set(now);
-                if let Some(area) = drawing_area_update.upgrade() {
-                    area.queue_draw();
-                }
+            if let Some(area) = drawing_area_update.upgrade() {
+                area.queue_draw();
             }
         }
     });
@@ -806,10 +798,11 @@ pub(super) fn wire_canvas_drag(
                     && st.select_drag_anchor.is_some())
             {
                 st.update_select_drag(t.view_to_image_clamped(current_view));
-                if st.end_select_drag_without_rebuild_and_check_effect() {
-                    rebuild_effects_async_drag_end.clone()();
-                }
+                let rebuild = st.end_select_drag_without_rebuild_and_check_effect();
                 drop(st);
+                if rebuild {
+                    rebuild_effects_async_drag_end();
+                }
 
                 sync_size_control_drag_end();
                 sync_select_inspector_drag_end();
@@ -837,8 +830,11 @@ pub(super) fn wire_canvas_drag(
                 return;
             }
 
-            if st.selected_tool == Tool::Arrow && t.contains_view(current_view) {
-                st.update_drag(t.view_to_image(current_view));
+            if st.drag_start.is_some() && t.contains_view(current_view) {
+                st.drag_shift_active = gesture
+                    .current_event_state()
+                    .contains(gdk::ModifierType::SHIFT_MASK);
+                st.update_drag(t.view_to_image_clamped(current_view));
             }
             if let Some(action) = st.finalize_drag_action() {
                 // Check if this action requires async effect rebuild

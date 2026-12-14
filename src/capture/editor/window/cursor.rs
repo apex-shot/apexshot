@@ -83,7 +83,7 @@ pub fn cursor_name_for_view_point(
     transform: ViewTransform,
     view_point: Point,
 ) -> &'static str {
-    if !transform.contains_view(view_point) {
+    if state.selected_tool != Tool::Crop && !transform.contains_view(view_point) {
         return "default";
     }
 
@@ -92,15 +92,12 @@ pub fn cursor_name_for_view_point(
         if state.arrow_control_dragging.is_some() {
             return "grabbing";
         }
-        if state
-            .arrow_control_handle_at(image_point, transform.scale)
-            .is_some()
-        {
+        if state.arrow_handle_in_view(view_point, transform).is_some() {
             return "grab";
         }
     }
     match state.selected_tool {
-        Tool::Crop => crop_hover_cursor_name(state, image_point, transform.scale),
+        Tool::Crop => crop_hover_cursor_name(state, view_point, transform),
         Tool::Select => select_hover_cursor_name(state, image_point, transform.scale),
         Tool::Text => "text",
         Tool::Background => "default",
@@ -167,17 +164,20 @@ pub fn cursor_name_for_view_point(
     }
 }
 
-fn crop_hover_cursor_name(state: &EditorState, point: Point, scale: f64) -> &'static str {
+fn crop_hover_cursor_name(state: &EditorState, point: Point, t: ViewTransform) -> &'static str {
     let Some(rect) = state.crop_rect else {
         return "crosshair";
     };
-    match super::super::state::crop_handle_at(rect, point, scale) {
+    match super::super::state::crop_handle_at(rect, point, t) {
+        None if !t.contains_view(point) => "default",
         Some(CropHandle::TopLeft | CropHandle::BottomRight) => "nwse-resize",
         Some(CropHandle::TopRight | CropHandle::BottomLeft) => "nesw-resize",
         Some(CropHandle::Top | CropHandle::Bottom) => "ns-resize",
         Some(CropHandle::Left | CropHandle::Right) => "ew-resize",
         Some(CropHandle::Move) => "grab",
-        Some(CropHandle::Create) | None if super::super::state::point_in_rect(point, rect) => {
+        Some(CropHandle::Create) | None
+            if super::super::state::point_in_rect(t.view_to_image(point), rect) =>
+        {
             "grab"
         }
         _ => "crosshair",

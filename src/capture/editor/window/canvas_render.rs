@@ -63,12 +63,23 @@ type BackgroundSignature = (
     bool,
 );
 
+/// Downscaled base raster behind the transformed still preview. Annotation
+/// changes repaint on a copy of this small surface instead of reconverting the
+/// full-resolution screenshot on every click.
+pub(super) struct StaticCardBase {
+    revision: u64,
+    edge: i32,
+    pub(super) surface: ImageSurface,
+    pub(super) scale: f64,
+}
+
 /// Surface caches shared by the canvas draw path (working image, background).
 #[derive(Clone)]
 pub(super) struct CanvasRenderCaches {
     pub working_surface: Rc<RefCell<Option<ImageSurface>>>,
     pub working_revision: Rc<Cell<u64>>,
-    pub static_card_surface: Rc<RefCell<Option<(u64, Vec<AnnotationAction>, ImageSurface)>>>,
+    pub static_card_base: Rc<RefCell<Option<StaticCardBase>>>,
+    pub static_scene_base: Rc<RefCell<Option<(BaseKey, ImageSurface)>>>,
     pub background_surface: Rc<RefCell<Option<ImageSurface>>>,
     pub background_signature: Rc<RefCell<Option<BackgroundSignature>>>,
     /// Long edge the cached background surface was blurred at. `f64::INFINITY`
@@ -87,7 +98,8 @@ impl CanvasRenderCaches {
         Self {
             working_surface: Rc::new(RefCell::new(None)),
             working_revision: Rc::new(Cell::new(0)),
-            static_card_surface: Rc::new(RefCell::new(None)),
+            static_card_base: Rc::new(RefCell::new(None)),
+            static_scene_base: Rc::new(RefCell::new(None)),
             background_surface: Rc::new(RefCell::new(None)),
             background_signature: Rc::new(RefCell::new(None)),
             background_edge: Rc::new(Cell::new(f64::INFINITY)),
@@ -122,6 +134,8 @@ pub(super) struct BaseKey {
     frame_style: crate::capture::editor::types::FrameStyle,
     /// Canvas offset and scale, then image offset and scale, in view pixels.
     view: (f64, f64, f64, f64, f64, f64),
+    /// Set while the frozen camera pose is painted instead of the flat image.
+    static_transform: Option<StaticImageTransform>,
 }
 
 /// The wallpaper pixels a Wallpaper fill would be built from right now: the
@@ -172,7 +186,7 @@ fn offscreen_surface(width: i32, height: i32, device_scale: f64) -> Option<Image
 
 /// Every committed annotation except the one being edited as text. Obfuscate
 /// and Focus are baked into the working image, so they are skipped here.
-fn draw_committed_annotations(
+pub(super) fn draw_committed_annotations(
     context: &Context,
     actions: &[AnnotationAction],
     editing_action_index: Option<usize>,
@@ -278,15 +292,35 @@ fn schedule_burst_tail(
     });
 }
 
-fn static_transform_for_preview(
-    stored: StaticImageTransform,
-    selected_tool: Tool,
-) -> StaticImageTransform {
-    if selected_tool == Tool::Background {
-        stored
-    } else {
-        StaticImageTransform::default()
+/// Keep the saved pose for every tool. Only Crop needs to reveal source
+/// corners that would otherwise be outside the stage. Fit the projected
+/// bounds by changing the temporary composition, never the document camera.
+fn preview_layout_for_tool(
+    mut layout: CompositionLayout,
+    transform: StaticImageTransform,
+    tool: Tool,
+) -> CompositionLayout {
+    if tool != Tool::Crop || transform.is_identity() {
+        return layout;
     }
+    let (w, h) = (layout.canvas_width, layout.canvas_height);
+    let stage = MotionStage::rect_at(0.0, 0.0, w, h);
+    let pose = transform.motion_transform();
+    let card = super::motion_render::CardLayout::new(layout, stage, pose, (0.5, 0.5));
+    let (x, y, width, height) = card.view_bounds();
+    if x >= 0.0 && y >= 0.0 && x + width <= w && y + height <= h {
+        return layout;
+    }
+    let fit = (w / width).min(h / height).min(1.0);
+    let image = &mut layout.image_rect;
+    let cx = image.x + image.width * 0.5 - pose.pos_x * w * 0.5;
+    let cy = image.y + image.height * 0.5 - pose.pos_y * h * 0.5;
+    image.width *= fit;
+    image.height *= fit;
+    layout.draw_scale *= fit;
+    image.x = (w - width * fit) * 0.5 + (cx - x) * fit + pose.pos_x * w * 0.5 - image.width * 0.5;
+    image.y = (h - height * fit) * 0.5 + (cy - y) * fit + pose.pos_y * h * 0.5 - image.height * 0.5;
+    layout
 }
 
 fn card_composition(
@@ -332,32 +366,53 @@ fn update_canvas_image_transform(
     transform.has_background = has_canvas;
 }
 
-fn static_motion_card_surface(
-    cache: &Rc<RefCell<Option<(u64, Vec<AnnotationAction>, ImageSurface)>>>,
+pub(super) fn static_card_base_surface(
+    cache: &Rc<RefCell<Option<StaticCardBase>>>,
     working_image: &RgbaImage,
     working_revision: u64,
-    actions: &[AnnotationAction],
-) -> Option<ImageSurface> {
-    if let Some((cached_revision, cached_actions, surface)) = cache.borrow().as_ref() {
-        if *cached_revision == working_revision && cached_actions == actions {
-            return Some(surface.clone());
+    target_edge: i32,
+) -> Option<StaticCardBase> {
+    let (source_w, source_h) = working_image.dimensions();
+    let source_long = source_w.max(source_h).max(1) as f64;
+    let edge = (f64::from(target_edge.max(1)).min(source_long)).max(1.0);
+    let edge = edge.round() as i32;
+    if let Some(cached) = cache.borrow().as_ref() {
+        if cached.revision == working_revision && cached.edge == edge {
+            return Some(StaticCardBase {
+                revision: cached.revision,
+                edge: cached.edge,
+                surface: cached.surface.clone(),
+                scale: cached.scale,
+            });
         }
     }
-    let surface = rgba_image_to_surface(working_image)?;
-    {
-        let context = Context::new(&surface).ok()?;
-        for action in actions {
-            if !matches!(
-                action,
-                AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
-            ) {
-                draw_annotation_action(&context, action);
-            }
-        }
-    }
-    surface.flush();
-    *cache.borrow_mut() = Some((working_revision, actions.to_vec(), surface.clone()));
-    Some(surface)
+    let scale = (f64::from(edge) / source_long).min(1.0);
+    let surface = if scale < 0.999 {
+        let scaled_w = ((f64::from(source_w) * scale).round() as u32).max(1);
+        let scaled_h = ((f64::from(source_h) * scale).round() as u32).max(1);
+        let scaled = image::imageops::resize(
+            working_image,
+            scaled_w,
+            scaled_h,
+            image::imageops::FilterType::Triangle,
+        );
+        rgba_image_to_surface(&scaled)?
+    } else {
+        rgba_image_to_surface(working_image)?
+    };
+    let base = StaticCardBase {
+        revision: working_revision,
+        edge,
+        surface,
+        scale,
+    };
+    *cache.borrow_mut() = Some(StaticCardBase {
+        revision: base.revision,
+        edge: base.edge,
+        surface: base.surface.clone(),
+        scale: base.scale,
+    });
+    Some(base)
 }
 
 fn paint_static_motion_card(
@@ -391,53 +446,569 @@ fn paint_static_motion_card(
     let _ = context.restore();
 }
 
-fn draw_static_motion_preview(
-    context: &Context,
-    card_surface_cache: &Rc<RefCell<Option<(u64, Vec<AnnotationAction>, ImageSurface)>>>,
-    working_image: &RgbaImage,
-    working_revision: u64,
-    actions: &[AnnotationAction],
-    layout: CompositionLayout,
-    canvas: ViewTransform,
+/// Configure `ViewTransform` to map pointer coordinates through the frozen
+/// camera pose painted on the canvas.
+fn apply_static_preview_transform(
     transform: &mut ViewTransform,
+    canvas: ViewTransform,
+    layout: CompositionLayout,
     has_canvas: bool,
     static_transform: StaticImageTransform,
-    background_corner_radius: f64,
-    frame_style: crate::capture::editor::types::FrameStyle,
-    border_thickness: f64,
-    border_color: crate::capture::editor::types::DrawColor,
-    shadow_opacity: f64,
-    shadow_blur: f64,
-    shadow_offset_x: f64,
-    shadow_offset_y: f64,
 ) {
     update_canvas_image_transform(transform, canvas, layout, has_canvas);
-    if let Some(surface) =
-        static_motion_card_surface(card_surface_cache, working_image, working_revision, actions)
-    {
-        let appearance = static_card_appearance(
-            background_corner_radius,
-            frame_style,
-            border_thickness,
-            [
-                border_color.r,
-                border_color.g,
-                border_color.b,
-                border_color.a,
-            ],
-            shadow_opacity,
-            shadow_blur,
-            (shadow_offset_x, shadow_offset_y),
-        );
-        paint_static_motion_card(
-            context,
-            &surface,
-            layout,
-            canvas,
-            static_transform,
-            &appearance,
-        );
+    transform.scale *= static_transform.zoom.max(0.01);
+    transform.static_preview = Some(crate::capture::editor::types::StaticPreviewView {
+        composition: layout,
+        transform: static_transform.motion_transform(),
+        canvas_offset_x: canvas.offset_x,
+        canvas_offset_y: canvas.offset_y,
+        canvas_scale: canvas.scale,
+    });
+}
+
+fn preview_local_affine(
+    t: ViewTransform,
+    point: crate::capture::editor::types::Point,
+) -> gtk4::cairo::Matrix {
+    use crate::capture::editor::types::Point;
+    let origin = t.image_to_view(point);
+    let unit_x = t.image_to_view(Point {
+        x: point.x + 1.0,
+        y: point.y,
+    });
+    let unit_y = t.image_to_view(Point {
+        x: point.x,
+        y: point.y + 1.0,
+    });
+    let a = unit_x.x - origin.x;
+    let b = unit_x.y - origin.y;
+    let c = unit_y.x - origin.x;
+    let d = unit_y.y - origin.y;
+    gtk4::cairo::Matrix::new(
+        a,
+        b,
+        c,
+        d,
+        origin.x - a * point.x - c * point.y,
+        origin.y - b * point.x - d * point.y,
+    )
+}
+
+fn preview_local_scale(t: ViewTransform, point: crate::capture::editor::types::Point) -> f64 {
+    use crate::capture::editor::types::Point;
+    let origin = t.image_to_view(point);
+    let unit_x = t.image_to_view(Point {
+        x: point.x + 1.0,
+        y: point.y,
+    });
+    let unit_y = t.image_to_view(Point {
+        x: point.x,
+        y: point.y + 1.0,
+    });
+    let sx = (unit_x.x - origin.x).hypot(unit_x.y - origin.y);
+    let sy = (unit_y.x - origin.x).hypot(unit_y.y - origin.y);
+    ((sx + sy) * 0.5).max(0.01)
+}
+
+fn projected_shadow_color(
+    color: crate::capture::editor::types::DrawColor,
+) -> crate::capture::editor::types::DrawColor {
+    crate::capture::editor::types::DrawColor::new(0.0, 0.0, 0.0, (color.a * 0.35).clamp(0.12, 0.35))
+}
+
+fn draw_projected_stroke_path(
+    context: &Context,
+    points: &[crate::capture::editor::types::Point],
+    closed: bool,
+    color: crate::capture::editor::types::DrawColor,
+    line_width: f64,
+) {
+    if points.is_empty() {
+        return;
     }
+    let _ = context.save();
+    context.new_path();
+    context.move_to(points[0].x, points[0].y);
+    for point in points.iter().skip(1) {
+        context.line_to(point.x, point.y);
+    }
+    if closed {
+        context.close_path();
+    }
+    context.set_source_rgba(color.r, color.g, color.b, color.a);
+    context.set_line_width(line_width.max(0.5));
+    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(gtk4::cairo::LineCap::Round);
+    let _ = context.stroke();
+    let _ = context.restore();
+}
+
+// Perspective does not preserve Bézier midpoints. Fit the screen-space
+// quadratic through the projected handle, not the projected control point.
+fn projected_arrow_controls(
+    t: ViewTransform,
+    points: &[crate::capture::editor::types::Point],
+) -> Vec<crate::capture::editor::types::Point> {
+    let mut projected: Vec<_> = crate::capture::editor::render::arrow_handle_centres(points)
+        .into_iter()
+        .map(|p| t.image_to_view(p))
+        .collect();
+    if let [a, mid, b] = projected.as_mut_slice() {
+        mid.x = 2.0 * mid.x - 0.5 * (a.x + b.x);
+        mid.y = 2.0 * mid.y - 0.5 * (a.y + b.y);
+    }
+    projected
+}
+
+fn projected_rect_path(
+    context: &Context,
+    t: ViewTransform,
+    rect: crate::capture::editor::types::Rect,
+) {
+    let corners = [
+        (rect.x as f64, rect.y as f64),
+        ((rect.x + rect.width) as f64, rect.y as f64),
+        ((rect.x + rect.width) as f64, (rect.y + rect.height) as f64),
+        (rect.x as f64, (rect.y + rect.height) as f64),
+    ]
+    .map(|(x, y)| t.image_to_view(crate::capture::editor::types::Point { x, y }));
+    context.new_path();
+    context.move_to(corners[0].x, corners[0].y);
+    for corner in corners.iter().skip(1) {
+        context.line_to(corner.x, corner.y);
+    }
+    context.close_path();
+}
+
+fn draw_projected_action(context: &Context, t: ViewTransform, action: &AnnotationAction) {
+    use crate::capture::editor::types::{AnnotationAction, Point};
+    match action {
+        AnnotationAction::Pen {
+            points,
+            color,
+            stroke_size,
+        } => {
+            if points.len() < 2 {
+                return;
+            }
+            let mid = points[points.len() / 2];
+            let projected: Vec<Point> =
+                points.iter().map(|point| t.image_to_view(*point)).collect();
+            draw_annotation_action(
+                context,
+                &AnnotationAction::Pen {
+                    points: projected,
+                    color: *color,
+                    stroke_size: stroke_size * preview_local_scale(t, mid),
+                },
+            );
+        }
+        AnnotationAction::Highlighter {
+            points,
+            color,
+            stroke_size,
+        } => {
+            if points.len() < 2 {
+                return;
+            }
+            let mid = points[points.len() / 2];
+            let projected: Vec<Point> =
+                points.iter().map(|point| t.image_to_view(*point)).collect();
+            draw_annotation_action(
+                context,
+                &AnnotationAction::Highlighter {
+                    points: projected,
+                    color: *color,
+                    stroke_size: stroke_size * preview_local_scale(t, mid),
+                },
+            );
+        }
+        AnnotationAction::Line {
+            start,
+            end,
+            color,
+            stroke_size,
+            shadow,
+        } => {
+            let mid = Point {
+                x: (start.x + end.x) / 2.0,
+                y: (start.y + end.y) / 2.0,
+            };
+            draw_annotation_action(
+                context,
+                &AnnotationAction::Line {
+                    start: t.image_to_view(*start),
+                    end: t.image_to_view(*end),
+                    color: *color,
+                    stroke_size: *stroke_size * preview_local_scale(t, mid),
+                    shadow: *shadow,
+                },
+            );
+        }
+        AnnotationAction::Arrow {
+            start,
+            end,
+            color,
+            stroke_size,
+            style,
+            control_points,
+            shadow,
+            reversed,
+        } => {
+            let mid = Point {
+                x: (start.x + end.x) / 2.0,
+                y: (start.y + end.y) / 2.0,
+            };
+            let scale = preview_local_scale(t, mid);
+            draw_annotation_action(
+                context,
+                &AnnotationAction::Arrow {
+                    start: t.image_to_view(*start),
+                    end: t.image_to_view(*end),
+                    color: *color,
+                    stroke_size: *stroke_size * scale,
+                    style: *style,
+                    control_points: control_points
+                        .as_ref()
+                        .map(|points| projected_arrow_controls(t, points)),
+                    shadow: *shadow,
+                    reversed: *reversed,
+                },
+            );
+        }
+        AnnotationAction::Box {
+            rect,
+            color,
+            stroke_size,
+            shadow,
+        } => {
+            let corners = [
+                Point {
+                    x: rect.x as f64,
+                    y: rect.y as f64,
+                },
+                Point {
+                    x: (rect.x + rect.width) as f64,
+                    y: rect.y as f64,
+                },
+                Point {
+                    x: (rect.x + rect.width) as f64,
+                    y: (rect.y + rect.height) as f64,
+                },
+                Point {
+                    x: rect.x as f64,
+                    y: (rect.y + rect.height) as f64,
+                },
+            ]
+            .map(|point| t.image_to_view(point));
+            let center = Point {
+                x: rect.x as f64 + rect.width as f64 / 2.0,
+                y: rect.y as f64 + rect.height as f64 / 2.0,
+            };
+            let width = stroke_size * preview_local_scale(t, center);
+            if *shadow {
+                let _ = context.save();
+                context.translate(3.0, 3.0);
+                draw_projected_stroke_path(
+                    context,
+                    &corners,
+                    true,
+                    projected_shadow_color(*color),
+                    width,
+                );
+                let _ = context.restore();
+            }
+            draw_projected_stroke_path(context, &corners, true, *color, width);
+        }
+        AnnotationAction::Circle {
+            rect,
+            color,
+            stroke_size,
+            shadow,
+        } => {
+            let cx = rect.x as f64 + rect.width as f64 / 2.0;
+            let cy = rect.y as f64 + rect.height as f64 / 2.0;
+            let rx = rect.width as f64 / 2.0;
+            let ry = rect.height as f64 / 2.0;
+            if rx <= 0.5 || ry <= 0.5 {
+                return;
+            }
+            let samples = 64usize;
+            let points: Vec<Point> = (0..=samples)
+                .map(|index| {
+                    let angle = std::f64::consts::TAU * index as f64 / samples as f64;
+                    t.image_to_view(Point {
+                        x: cx + rx * angle.cos(),
+                        y: cy + ry * angle.sin(),
+                    })
+                })
+                .collect();
+            let width = stroke_size * preview_local_scale(t, Point { x: cx, y: cy });
+            if *shadow {
+                let _ = context.save();
+                context.translate(3.0, 3.0);
+                draw_projected_stroke_path(
+                    context,
+                    &points,
+                    true,
+                    projected_shadow_color(*color),
+                    width,
+                );
+                let _ = context.restore();
+            }
+            draw_projected_stroke_path(context, &points, true, *color, width);
+        }
+        AnnotationAction::Text { position, .. } | AnnotationAction::Number { position, .. } => {
+            let matrix = preview_local_affine(t, *position);
+            let _ = context.save();
+            context.transform(matrix);
+            draw_annotation_action(context, action);
+            let _ = context.restore();
+        }
+        AnnotationAction::Obfuscate { rect, .. } | AnnotationAction::Focus { rect, .. } => {
+            // Only drafts reach here; committed effects are in the image.
+            projected_rect_path(context, t, *rect);
+            context.set_source_rgba(0.18, 0.48, 0.94, 0.18);
+            let _ = context.fill_preserve();
+            context.set_source_rgba(0.20, 0.56, 0.98, 0.95);
+            context.set_line_width(2.0);
+            let _ = context.stroke();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_projected_annotations(
+    context: &Context,
+    t: ViewTransform,
+    actions: &[AnnotationAction],
+    editing_action_index: Option<usize>,
+    draft_action: Option<&AnnotationAction>,
+    active_text_bounds: Option<&crate::capture::editor::types::TextEditBounds>,
+    active_text_input: Option<&super::super::state::TextInputState>,
+    font_family: &str,
+    font_size: f64,
+    image_width: f64,
+    image_height: f64,
+    corner_radius: f64,
+) {
+    use crate::capture::editor::types::Point;
+    let _ = context.save();
+    context.set_operator(gtk4::cairo::Operator::Over);
+    // Project the rounded source boundary as well as clipping to the stage.
+    let radius = (corner_radius * image_width.max(image_height) / 400.0)
+        .clamp(0.0, image_width.min(image_height) * 0.5);
+    context.new_path();
+    for (quadrant, (x, y)) in [
+        (image_width - radius, image_height - radius),
+        (radius, image_height - radius),
+        (radius, radius),
+        (image_width - radius, radius),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let steps = if radius > 0.0 { 12 } else { 1 };
+        for step in 0..=steps {
+            let angle =
+                (quadrant as f64 + step as f64 / steps as f64) * std::f64::consts::FRAC_PI_2;
+            let p = t.image_to_view(Point {
+                x: x + radius * angle.cos(),
+                y: y + radius * angle.sin(),
+            });
+            context.line_to(p.x, p.y);
+        }
+    }
+    context.close_path();
+    context.clip();
+
+    for (index, action) in actions.iter().enumerate() {
+        if Some(index) == editing_action_index
+            || matches!(
+                action,
+                AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
+            )
+        {
+            continue;
+        }
+        draw_projected_action(context, t, action);
+    }
+    if let Some(draft) = draft_action {
+        draw_projected_action(context, t, draft);
+    }
+    if let (Some(bounds), Some(input)) = (active_text_bounds, active_text_input) {
+        let anchor = Point {
+            x: bounds.rect.x as f64,
+            y: bounds.rect.y as f64,
+        };
+        let matrix = preview_local_affine(t, anchor);
+        let _ = context.save();
+        context.transform(matrix);
+        let font = crate::capture::editor::types::FontSettings {
+            family: font_family.to_string(),
+            size: font_size,
+            style: crate::capture::editor::types::FontStyle::Normal,
+            decoration: crate::capture::editor::types::TextDecoration::None,
+            alignment: crate::capture::editor::types::TextAlignment::Left,
+        };
+        draw_active_text_input(
+            context,
+            bounds,
+            &input.text,
+            input.cursor_position,
+            input.cursor_visible,
+            input.color,
+            &font,
+        );
+        let _ = context.restore();
+    }
+    let _ = context.restore();
+}
+
+/// Selection chrome for the transformed preview, drawn in view space so the
+/// outline, handles and caret track the projected card.
+#[allow(clippy::too_many_arguments)]
+fn draw_static_selection_overlay(
+    context: &Context,
+    t: ViewTransform,
+    selected_tool: Tool,
+    selected_action: Option<&AnnotationAction>,
+    select_resize_handle: Option<crate::capture::editor::types::SelectHandle>,
+    active_text_bounds: Option<&crate::capture::editor::types::TextEditBounds>,
+    active_text_input: Option<&super::super::state::TextInputState>,
+    arrow_editing_controls: bool,
+) {
+    let _ = context.save();
+    context.set_operator(gtk4::cairo::Operator::Over);
+    let project_rect = |context: &Context, rect| projected_rect_path(context, t, rect);
+    let draw_handle =
+        |context: &Context, center: crate::capture::editor::types::Point, active: bool| {
+            let view = t.image_to_view(center);
+            context.new_path();
+            context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+            context.set_line_width(2.0);
+            context.arc(
+                view.x,
+                view.y,
+                if active { 6.0 } else { 5.0 },
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = context.stroke();
+            context.new_path();
+            context.set_source_rgba(0.18, 0.47, 0.96, 1.0);
+            context.arc(
+                view.x,
+                view.y,
+                if active { 4.5 } else { 3.7 },
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = context.fill();
+        };
+
+    if let Some(active_bounds) = active_text_bounds {
+        project_rect(context, active_bounds.rect);
+        context.set_source_rgba(0.18, 0.47, 0.96, 1.0);
+        context.set_line_width(1.5);
+        let _ = context.stroke();
+        for (_, center) in &active_bounds.move_handles {
+            draw_handle(context, *center, false);
+        }
+        if let Some((_, center)) = &active_bounds.resize_handle {
+            draw_handle(context, *center, false);
+        }
+    }
+
+    if let Some(action) = selected_action {
+        let show_text_handles = (selected_tool == Tool::Select || selected_tool == Tool::Text)
+            && active_text_bounds.is_none();
+        if show_text_handles {
+            if let AnnotationAction::Text {
+                position,
+                text,
+                font,
+                max_width,
+                ..
+            } = action
+            {
+                let width =
+                    max_width.unwrap_or_else(|| (t.image_width - position.x).max(font.size * 1.8));
+                let bounds = text_action_bounds(context, *position, text, font, Some(width));
+                project_rect(context, bounds.rect);
+                context.set_source_rgba(0.18, 0.47, 0.96, 1.0);
+                context.set_line_width(1.5);
+                let _ = context.stroke();
+                for (_, center) in bounds.move_handles {
+                    draw_handle(context, center, false);
+                }
+                if let Some((_, center)) = bounds.resize_handle {
+                    draw_handle(context, center, false);
+                }
+            }
+        }
+        let show_selection = matches!(selected_tool, Tool::Select | Tool::Arrow)
+            || (matches!(selected_tool, Tool::Box | Tool::Circle)
+                && matches!(
+                    action,
+                    AnnotationAction::Box { .. } | AnnotationAction::Circle { .. }
+                ))
+            || (selected_tool == Tool::Obfuscate
+                && matches!(action, AnnotationAction::Obfuscate { .. }))
+            || (selected_tool == Tool::Focus && matches!(action, AnnotationAction::Focus { .. }))
+            || (selected_tool == Tool::Number && matches!(action, AnnotationAction::Number { .. }))
+            || ((selected_tool == Tool::Text)
+                && matches!(action, AnnotationAction::Text { .. })
+                && active_text_input.is_none());
+        if show_selection
+            && !matches!(
+                action,
+                AnnotationAction::Text { .. }
+                    | AnnotationAction::Line { .. }
+                    | AnnotationAction::Arrow { .. }
+            )
+        {
+            let selection_padding = if matches!(
+                action,
+                AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
+            ) {
+                0.0
+            } else {
+                selection_hit_padding_for_scale(t.scale)
+            };
+            if let Some(bounds) = crate::capture::editor::selection::action_bounds_with_padding(
+                action,
+                selection_padding,
+            ) {
+                if !matches!(
+                    action,
+                    AnnotationAction::Box { .. } | AnnotationAction::Circle { .. }
+                ) {
+                    project_rect(context, bounds);
+                    context.set_source_rgba(0.18, 0.47, 0.96, 1.0);
+                    context.set_line_width(2.0);
+                    let _ = context.stroke();
+                }
+                let handles = crate::capture::editor::selection::action_resize_handles(action);
+                for (handle, center) in handles {
+                    draw_handle(context, center, select_resize_handle == Some(handle));
+                }
+            }
+        }
+        if let AnnotationAction::Arrow {
+            control_points: Some(handles),
+            ..
+        } = action
+        {
+            if arrow_editing_controls || matches!(selected_tool, Tool::Arrow | Tool::Select) {
+                for center in crate::capture::editor::render::arrow_handle_centres(handles) {
+                    draw_handle(context, center, false);
+                }
+            }
+        }
+    }
+
+    let _ = context.restore();
 }
 
 /// Inputs for installing the canvas `set_draw_func`.
@@ -496,7 +1067,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
     let delete_selected_btn_draw = delete_selected_btn.clone();
     let working_surface = caches.working_surface.clone();
     let working_revision = caches.working_revision.clone();
-    let static_card_surface = caches.static_card_surface.clone();
+    let static_card_base = caches.static_card_base.clone();
+    let static_scene_base = caches.static_scene_base.clone();
     let background_surface = caches.background_surface.clone();
     let background_signature_cache = caches.background_signature.clone();
     let background_edge = caches.background_edge.clone();
@@ -529,7 +1101,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             actions,
             actions_len,
             cache_drag,
-            live_arrow,
+            live_action,
             draft_action,
             background_style,
             background_padding,
@@ -562,15 +1134,15 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         ) = {
             let st = state_draw.lock().unwrap();
             let (can_undo, can_redo) = st.history_availability();
-            // A moving top arrow can be painted over the cached frame too.
-            // Keep normal layer order when another action sits above it.
-            let live_arrow = st.selected_action_index.filter(|&index| {
+            // Only lift the top vector: earlier objects must stay behind
+            // subsequent annotations, and effects live in the working image.
+            let live_action = st.selected_action_index.filter(|&index| {
                 index + 1 == st.actions.len()
-                    && st.selected_arrow_style().is_some()
+                    && !EditorState::action_requires_effect_rebuild(&st.actions[index])
                     && (st.select_drag_anchor.is_some() || st.arrow_control_dragging.is_some())
                     && st.active_text_input.is_none()
             });
-            let cache_drag = live_arrow.is_some()
+            let cache_drag = live_action.is_some()
                 || (st.drag_start.is_some()
                     && matches!(
                         st.selected_tool,
@@ -580,6 +1152,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                             | Tool::Line
                             | Tool::Box
                             | Tool::Circle
+                            | Tool::Focus
+                            | Tool::Obfuscate
                     )
                     && st.select_drag_anchor.is_none()
                     && st.arrow_control_dragging.is_none()
@@ -598,7 +1172,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 },
                 st.actions.len(),
                 cache_drag,
-                live_arrow,
+                live_action,
                 st.draft_action(),
                 st.background_style.clone(),
                 st.background_padding,
@@ -647,7 +1221,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
 
         let image_width = working_image.width() as f64;
         let image_height = working_image.height() as f64;
-        let preview_transform = static_transform_for_preview(static_image_transform, selected_tool);
+        let preview_transform = static_image_transform;
         let transform_active = !preview_transform.is_identity();
 
         let has_background = background_style != BackgroundStyle::None;
@@ -736,6 +1310,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             image_rect_x: 0.0,
             image_rect_y: 0.0,
             canvas_draw_scale: draw_scale_factor,
+            static_preview: None,
         };
 
         let canvas_t = t;
@@ -1387,7 +1962,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         // and its annotations take the same clip, so neither reaches the
         // corners the base leaves transparent.
         let clip_static_scene = |context: &Context| {
-            if !has_canvas {
+            if !has_canvas && !transform_active {
                 return;
             }
             context.new_path();
@@ -1416,10 +1991,10 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             resolved
         };
 
+        if !cache_drag {
+            *drag_frame.borrow_mut() = None;
+        }
         if transform_active {
-            paint_base(context, interactive_frame, true);
-            let _ = context.save();
-            clip_static_scene(context);
             let layout = card_composition(
                 background_layout,
                 image_width,
@@ -1430,28 +2005,251 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 frame_style,
                 border_thickness,
             );
-            draw_static_motion_preview(
-                context,
-                &static_card_surface,
-                &working_image,
-                working_image_revision,
-                &actions,
-                layout,
-                canvas_t,
-                &mut t,
-                has_canvas,
-                preview_transform,
+            let layout = preview_layout_for_tool(layout, preview_transform, selected_tool);
+            apply_static_preview_transform(&mut t, canvas_t, layout, has_canvas, preview_transform);
+            let device_scale = context
+                .target()
+                .device_scale()
+                .0
+                .max(context.target().device_scale().1)
+                .max(f64::from(widget.scale_factor()))
+                .max(1.0);
+            let target_edge = (image_width.max(image_height) * canvas_t.scale * device_scale * 1.15)
+                .clamp(256.0, 2048.0)
+                .round() as i32;
+            let editing_action_index = active_text_input
+                .as_ref()
+                .and_then(|input| input.editing_action_index);
+
+            // Everything under the annotations (checkerboard, background fill
+            // and the warped card) is cached at widget resolution. Merely
+            // editing annotations then blits this base and projects the
+            // annotation vectors over it, so dragging an arrow handle never
+            // re-warps the whole screenshot.
+            let scene_key = BaseKey {
+                size: (width, height),
+                device_scale,
+                prefers_dark,
+                working_revision: working_image_revision,
+                background_style: background_style.clone(),
+                background_resolution: background_resolution(
+                    &background_style,
+                    &motion_runtime,
+                    &wallpaper_cache,
+                ),
+                background_padding,
+                background_aspect_ratio,
+                background_insert,
+                background_alignment,
+                shadow: (
+                    shadow_opacity,
+                    shadow_blur,
+                    shadow_offset_x,
+                    shadow_offset_y,
+                ),
                 background_corner_radius,
-                frame_style,
+                background_noise,
+                background_blur,
                 border_thickness,
                 border_color,
-                shadow_opacity,
-                shadow_blur,
-                shadow_offset_x,
-                shadow_offset_y,
+                frame_style,
+                view: (
+                    canvas_t.offset_x,
+                    canvas_t.offset_y,
+                    canvas_t.scale,
+                    t.offset_x,
+                    t.offset_y,
+                    t.scale,
+                ),
+                static_transform: Some(preview_transform),
+            };
+            let scene_surface = {
+                let cached = static_scene_base
+                    .borrow()
+                    .as_ref()
+                    .filter(|(cached_key, _)| *cached_key == scene_key)
+                    .map(|(_, surface)| surface.clone());
+                cached.or_else(|| {
+                    let surface = offscreen_surface(width, height, device_scale)?;
+                    let scene_context = Context::new(&surface).ok()?;
+                    let _ = paint_base(&scene_context, false, true);
+                    let base = static_card_base_surface(
+                        &static_card_base,
+                        &working_image,
+                        working_image_revision,
+                        target_edge,
+                    )?;
+                    let appearance = static_card_appearance(
+                        background_corner_radius,
+                        frame_style,
+                        border_thickness,
+                        [
+                            border_color.r,
+                            border_color.g,
+                            border_color.b,
+                            border_color.a,
+                        ],
+                        shadow_opacity,
+                        shadow_blur,
+                        (shadow_offset_x, shadow_offset_y),
+                    );
+                    let _ = scene_context.save();
+                    clip_static_scene(&scene_context);
+                    paint_static_motion_card(
+                        &scene_context,
+                        &base.surface,
+                        layout,
+                        canvas_t,
+                        preview_transform,
+                        &appearance,
+                    );
+                    let _ = scene_context.restore();
+                    surface.flush();
+                    *static_scene_base.borrow_mut() = Some((scene_key.clone(), surface.clone()));
+                    Some(surface)
+                })
+            };
+            // Freeze the committed vectors for this gesture, just as on a
+            // flat canvas. The live object is painted separately above them.
+            let editing_action_index = editing_action_index.or(live_action);
+            let mut annotations_baked = false;
+            let scene_surface = scene_surface.map(|base| {
+                if !cache_drag {
+                    return base;
+                }
+                let cached = drag_frame
+                    .borrow()
+                    .as_ref()
+                    .filter(|(key, len, editing, _)| {
+                        *key == scene_key && *len == actions_len && *editing == editing_action_index
+                    })
+                    .map(|(_, _, _, frame)| frame.clone());
+                let frame = cached.or_else(|| {
+                    let frame = offscreen_surface(width, height, device_scale)?;
+                    let drawing = Context::new(&frame).ok()?;
+                    drawing.set_source_surface(&base, 0.0, 0.0).ok()?;
+                    drawing.paint().ok()?;
+                    clip_static_scene(&drawing);
+                    let committed = state_draw.lock().unwrap().actions.clone();
+                    draw_projected_annotations(
+                        &drawing,
+                        t,
+                        &committed,
+                        editing_action_index,
+                        None,
+                        None,
+                        None,
+                        &text_font_family,
+                        text_size,
+                        image_width,
+                        image_height,
+                        background_corner_radius,
+                    );
+                    frame.flush();
+                    *drag_frame.borrow_mut() =
+                        Some((scene_key, actions_len, editing_action_index, frame.clone()));
+                    Some(frame)
+                });
+                annotations_baked = frame.is_some();
+                frame.unwrap_or(base)
+            });
+            if let Some(scene_surface) = scene_surface {
+                let _ = context.save();
+                context.set_operator(gtk4::cairo::Operator::Source);
+                if context.set_source_surface(&scene_surface, 0.0, 0.0).is_ok() {
+                    context.source().set_filter(gtk4::cairo::Filter::Bilinear);
+                    let _ = context.paint();
+                }
+                let _ = context.restore();
+            } else {
+                paint_base(context, interactive_frame, true);
+                let _ = context.save();
+                clip_static_scene(context);
+                if let Some(base) = static_card_base_surface(
+                    &static_card_base,
+                    &working_image,
+                    working_image_revision,
+                    target_edge,
+                ) {
+                    let appearance = static_card_appearance(
+                        background_corner_radius,
+                        frame_style,
+                        border_thickness,
+                        [
+                            border_color.r,
+                            border_color.g,
+                            border_color.b,
+                            border_color.a,
+                        ],
+                        shadow_opacity,
+                        shadow_blur,
+                        (shadow_offset_x, shadow_offset_y),
+                    );
+                    paint_static_motion_card(
+                        context,
+                        &base.surface,
+                        layout,
+                        canvas_t,
+                        preview_transform,
+                        &appearance,
+                    );
+                }
+                let _ = context.restore();
+            }
+            let _ = context.save();
+            clip_static_scene(context);
+            let fallback;
+            let committed = if cache_drag && !annotations_baked {
+                fallback = state_draw.lock().unwrap().actions.clone();
+                &fallback
+            } else {
+                &actions
+            };
+            draw_projected_annotations(
+                context,
+                t,
+                committed,
+                editing_action_index,
+                if live_action.is_some() {
+                    selected_action.as_ref()
+                } else {
+                    draft_action.as_ref()
+                },
+                active_text_bounds.as_ref(),
+                active_text_input.as_ref(),
+                &text_font_family,
+                text_size,
+                image_width,
+                image_height,
+                background_corner_radius,
+            );
+            paint_studio_mark(context, t);
+            draw_static_selection_overlay(
+                context,
+                t,
+                selected_tool,
+                selected_action.as_ref(),
+                select_resize_handle,
+                active_text_bounds.as_ref(),
+                active_text_input.as_ref(),
+                arrow_editing_controls,
             );
             let _ = context.restore();
-            paint_studio_mark(context, t);
+            // Draw the handles outside the stage clip so the full square
+            // remains visible even when the image touches the stage edge.
+            if selected_tool == Tool::Crop {
+                if let Some(rect) = crop_rect {
+                    crate::capture::editor::render::draw_mapped_crop_overlay(
+                        context,
+                        image_width,
+                        image_height,
+                        rect,
+                        true,
+                        1.0,
+                        |point| t.image_to_view(point),
+                    );
+                }
+            }
             *transform_draw.lock().unwrap() = t;
             return;
         }
@@ -1467,7 +2265,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         let editing_action_index = active_text_input
             .as_ref()
             .and_then(|input| input.editing_action_index)
-            .or(live_arrow);
+            .or(live_action);
         let mut annotations_baked = false;
         let mut base_painted = false;
         if !interactive_preview.active() {
@@ -1511,6 +2309,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     t.offset_y,
                     t.scale,
                 ),
+                static_transform: None,
             };
             let base = {
                 let cached = base_layer
@@ -1582,9 +2381,6 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 let _ = context.restore();
             }
         }
-        if !cache_drag {
-            *drag_frame.borrow_mut() = None;
-        }
         if !base_painted {
             annotations_baked = false;
             paint_base(context, interactive_frame, false);
@@ -1596,6 +2392,18 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
         context.scale(t.scale, t.scale);
         let _ = context.save();
         crate::capture::editor::render::clip_annotation_content_to_canvas(context, t);
+        if selected_tool == Tool::Crop {
+            // Wallpaper padding is editable normally, but isn't source content.
+            crate::capture::editor::render::rounded_rect_path(
+                context,
+                0.0,
+                0.0,
+                image_width,
+                image_height,
+                background_corner_radius * background_scale_factor,
+            );
+            context.clip();
+        }
 
         if !annotations_baked {
             if cache_drag {
@@ -1608,7 +2416,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             }
         }
 
-        if live_arrow.is_some() {
+        if live_action.is_some() {
             if let Some(arrow) = selected_action.as_ref() {
                 draw_annotation_action(context, arrow);
             }
@@ -1898,21 +2706,81 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editing_tools_preview_the_flat_image_without_changing_the_saved_transform() {
+    fn tilted_arrow_handle_round_trips_on_the_painted_curve() {
+        use crate::capture::editor::{render::arrow_handle_centres, types::Point};
+        let canvas = ViewTransform::for_image(800.0, 600.0);
+        let mut t = canvas;
+        let layout = BackgroundComposition::new(800.0, 600.0).compute();
+        apply_static_preview_transform(
+            &mut t,
+            canvas,
+            layout,
+            true,
+            StaticImageTransform {
+                yaw: 24.0,
+                pitch: -20.0,
+                roll: 12.0,
+                zoom: 1.3,
+                ..Default::default()
+            },
+        );
+        let points = [
+            Point { x: 50.0, y: 150.0 },
+            Point { x: 380.0, y: 780.0 },
+            Point { x: 730.0, y: 100.0 },
+        ];
+        let painted = arrow_handle_centres(&projected_arrow_controls(t, &points));
+        for (p, view) in arrow_handle_centres(&points).iter().zip(painted) {
+            let hit = t.view_to_image(view);
+            assert!((hit.x - p.x).hypot(hit.y - p.y) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn editing_tools_keep_the_saved_transform_visible_including_crop() {
+        let layout = BackgroundComposition::new(800.0, 600.0).compute();
         let stored = StaticImageTransform {
             pos_x: 1.0,
             yaw: 18.0,
             ..Default::default()
         };
         assert_eq!(
-            static_transform_for_preview(stored, Tool::Background),
-            stored
+            preview_layout_for_tool(layout, stored, Tool::Background),
+            layout
         );
-        for tool in [Tool::Select, Tool::Crop, Tool::Pen, Tool::Text] {
+        for tool in [
+            Tool::Select,
+            Tool::Pen,
+            Tool::Highlighter,
+            Tool::Arrow,
+            Tool::Line,
+            Tool::Box,
+            Tool::Circle,
+            Tool::Text,
+            Tool::Number,
+            Tool::Obfuscate,
+            Tool::Focus,
+        ] {
             assert_eq!(
-                static_transform_for_preview(stored, tool),
-                StaticImageTransform::default()
+                preview_layout_for_tool(layout, stored, tool),
+                layout,
+                "{tool:?} must keep the tilted/zoomed preview instead of recentering"
             );
+        }
+        let fitted = preview_layout_for_tool(layout, stored, Tool::Crop);
+        let canvas = ViewTransform::for_image(800.0, 600.0);
+        let mut t = canvas;
+        apply_static_preview_transform(&mut t, canvas, fitted, true, stored);
+        assert_eq!(
+            t.static_preview.unwrap().transform.rotation_y,
+            stored.motion_transform().rotation_y
+        );
+        for (x, y) in [(0.0, 0.0), (800.0, 0.0), (800.0, 600.0), (0.0, 600.0)] {
+            let view = t.image_to_view(crate::capture::editor::types::Point { x, y });
+            assert!(view.x >= -1e-6 && view.x <= layout.canvas_width + 1e-6);
+            assert!(view.y >= -1e-6 && view.y <= layout.canvas_height + 1e-6);
+            let hit = t.view_to_image(view);
+            assert!((hit.x - x).hypot(hit.y - y) < 1e-6);
         }
     }
 
@@ -2005,27 +2873,17 @@ mod tests {
                 let context = Context::new(&static_surface).expect("static context");
                 context.set_source_rgb(0.08, 0.18, 0.7);
                 context.paint().expect("static background fill");
-                let mut view = ViewTransform::for_image(48.0, 32.0);
                 let canvas = ViewTransform::for_image(48.0, 32.0);
-                draw_static_motion_preview(
+                let base_cache = Rc::new(RefCell::new(None));
+                let base = static_card_base_surface(&base_cache, &image, 1, i32::MAX)
+                    .expect("static card base");
+                paint_static_motion_card(
                     &context,
-                    &Rc::new(RefCell::new(None)),
-                    &image,
-                    1,
-                    &[],
+                    &base.surface,
                     static_layout,
                     canvas,
-                    &mut view,
-                    true,
                     frozen,
-                    8.0,
-                    frame_style,
-                    5.0,
-                    crate::capture::editor::types::DrawColor::new(1.0, 1.0, 1.0, 1.0),
-                    0.5,
-                    16.0,
-                    0.0,
-                    16.0,
+                    &appearance,
                 );
             }
             {

@@ -49,10 +49,11 @@ impl EditorState {
         }
 
         *current_style = style;
-        if matches!(style, ArrowStyle::Curved | ArrowStyle::Double)
-            && control_points
-                .as_ref()
-                .is_none_or(|points| points.len() < 3)
+        if !matches!(style, ArrowStyle::Curved | ArrowStyle::Double) {
+            *control_points = Some(vec![*start, *end]);
+        } else if control_points
+            .as_ref()
+            .is_none_or(|points| points.len() < 3)
         {
             let mid = Point {
                 x: (start.x + end.x) * 0.5,
@@ -97,8 +98,20 @@ impl EditorState {
         true
     }
 
-    /// Match the on-curve handle centres and the fixed screen-space handles.
+    /// Flat previews have a uniform radius in image space.
+    #[cfg(test)]
     pub fn arrow_control_handle_at(&self, point: Point, view_scale: f64) -> Option<(usize, Point)> {
+        let mut t = super::super::types::ViewTransform::for_image(1.0, 1.0);
+        t.scale = view_scale;
+        self.arrow_handle_in_view(t.image_to_view(point), t)
+    }
+
+    /// Measure the rendered handles in view pixels, including perspective.
+    pub fn arrow_handle_in_view(
+        &self,
+        point: Point,
+        t: super::super::types::ViewTransform,
+    ) -> Option<(usize, Point)> {
         let AnnotationAction::Arrow {
             control_points: Some(handles),
             ..
@@ -106,11 +119,14 @@ impl EditorState {
         else {
             return None;
         };
-        let radius = 11.0 / view_scale.max(0.01);
+        let radius = 11.0;
         super::super::render::arrow_handle_centres(handles)
             .iter()
             .enumerate()
-            .map(|(index, p)| (index, *p, (p.x - point.x).hypot(p.y - point.y)))
+            .map(|(index, p)| {
+                let view = t.image_to_view(*p);
+                (index, *p, (view.x - point.x).hypot(view.y - point.y))
+            })
             .filter(|(_, _, distance)| *distance <= radius)
             .min_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(index, centre, _)| (index, centre))
@@ -306,6 +322,12 @@ mod tests {
         assert!(state.set_selected_arrow_style(ArrowStyle::Curved));
         assert_eq!(state.selected_arrow_style(), Some(ArrowStyle::Curved));
         assert!(!state.set_selected_arrow_style(ArrowStyle::Curved));
+        assert!(state.set_selected_arrow_style(ArrowStyle::Standard));
+        assert!(
+            matches!(state.selected_action(), Some(AnnotationAction::Arrow {
+            control_points: Some(points), ..
+        }) if points.len() == 2)
+        );
     }
 
     #[test]

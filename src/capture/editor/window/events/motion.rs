@@ -91,6 +91,16 @@ pub(super) fn wire_canvas_motion(
             return;
         }
 
+        // GestureDrag already owns these events. Avoid rescanning every
+        // annotation or constructing new cursor textures during a stroke.
+        {
+            let st = state_motion.lock().unwrap();
+            if !st.active_text_is_dragging && (st.drag_start.is_some()
+                || st.select_drag_anchor.is_some() || st.arrow_control_dragging.is_some()) {
+                return;
+            }
+        }
+
         let is_highlighter = {
             let st = state_motion.lock().unwrap();
             st.selected_tool == Tool::Highlighter
@@ -183,10 +193,7 @@ pub(super) fn wire_canvas_motion(
 
             // Check move handles (convert to view coordinates)
             for (_handle, center) in &bounds.move_handles {
-                let center_view = Point {
-                    x: center.x * t.scale + t.offset_x,
-                    y: center.y * t.scale + t.offset_y,
-                };
+                let center_view = t.image_to_view(*center);
                 let dx = x - center_view.x;
                 let dy = y - center_view.y;
                 if (dx * dx + dy * dy).sqrt() < MOVE_HANDLE_DRAG_RADIUS {
@@ -199,10 +206,7 @@ pub(super) fn wire_canvas_motion(
 
             // Check resize handle
             if let Some((_, resize_pos)) = &bounds.resize_handle {
-                let resize_view = Point {
-                    x: resize_pos.x * t.scale + t.offset_x,
-                    y: resize_pos.y * t.scale + t.offset_y,
-                };
+                let resize_view = t.image_to_view(*resize_pos);
                 let dx = x - resize_view.x;
                 let dy = y - resize_view.y;
                 if dx.abs() < RESIZE_HANDLE_DRAG_SIZE && dy.abs() < RESIZE_HANDLE_DRAG_SIZE {

@@ -1,6 +1,8 @@
 use super::super::composition::BackgroundComposition;
 use super::super::selection::translate_action;
-use super::super::types::{AnnotationAction, CropAspectRatio, CropHandle, Point, Rect};
+use super::super::types::{
+    AnnotationAction, CropAspectRatio, CropHandle, Point, Rect, ViewTransform,
+};
 use super::history::HistoryKind;
 use super::EditorState;
 use crate::capture::editor::text_detect::{spawn_text_detection, TextDetector};
@@ -46,8 +48,19 @@ impl EditorState {
         )
     }
 
-    /// Begin creating, moving, or resizing the pending crop at an image point.
-    pub fn begin_crop_drag(&mut self, point: Point, view_scale: f64) {
+    #[cfg(test)]
+    fn begin_crop_drag(&mut self, point: Point, view_scale: f64) {
+        let mut t = ViewTransform::for_image(
+            self.base_image.width() as f64,
+            self.base_image.height() as f64,
+        );
+        t.scale = view_scale;
+        self.begin_crop_drag_in_view(t.image_to_view(point), t);
+    }
+
+    /// Hit handles in view pixels before mapping the drag into source pixels.
+    pub fn begin_crop_drag_in_view(&mut self, view: Point, t: ViewTransform) {
+        let point = t.view_to_image(view);
         let image_w = self.base_image.width() as f64;
         let image_h = self.base_image.height() as f64;
         if image_w < 2.0 || image_h < 2.0 {
@@ -56,7 +69,7 @@ impl EditorState {
         let start = clamp_point(point, image_w, image_h);
         let initial_rect = self.crop_rect;
         let handle = initial_rect
-            .and_then(|rect| crop_handle_at(rect, start, view_scale))
+            .and_then(|rect| crop_handle_at(rect, view, t))
             .unwrap_or_else(|| {
                 if initial_rect.is_some_and(|rect| {
                     point_in_rect(start, rect)
@@ -295,14 +308,13 @@ pub fn point_in_rect(point: Point, rect: Rect) -> bool {
         && point.y <= (rect.y + rect.height) as f64
 }
 
-pub fn crop_handle_at(rect: Rect, point: Point, scale: f64) -> Option<CropHandle> {
+pub fn crop_handle_at(rect: Rect, point: Point, t: ViewTransform) -> Option<CropHandle> {
     let x = rect.x as f64;
     let y = rect.y as f64;
     let right = x + rect.width as f64;
     let bottom = y + rect.height as f64;
     let mid_x = (x + right) / 2.0;
     let mid_y = (y + bottom) / 2.0;
-    let radius = (9.0 / scale.max(0.1)).min(rect.width.min(rect.height) as f64 / 3.0);
     [
         (CropHandle::TopLeft, x, y),
         (CropHandle::Top, mid_x, y),
@@ -314,9 +326,15 @@ pub fn crop_handle_at(rect: Rect, point: Point, scale: f64) -> Option<CropHandle
         (CropHandle::BottomRight, right, bottom),
     ]
     .into_iter()
-    .find_map(|(handle, hx, hy)| {
-        ((point.x - hx).abs() <= radius && (point.y - hy).abs() <= radius).then_some(handle)
+    .filter_map(|(handle, x, y)| {
+        let p = t.image_to_view(Point { x, y });
+        let dx = (point.x - p.x).abs();
+        let dy = (point.y - p.y).abs();
+        let radius = (t.scale * rect.width.min(rect.height) as f64 / 3.0).min(9.0);
+        (dx.max(dy) <= radius).then_some((handle, dx * dx + dy * dy))
     })
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(handle, _)| handle)
 }
 
 fn rect_from_drag(

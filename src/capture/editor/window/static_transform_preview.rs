@@ -10,8 +10,8 @@ use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use super::canvas_render::{draw_committed_annotations, static_card_base_surface, StaticCardBase};
 use crate::capture::editor::image_transform::StaticImageTransform;
-use crate::capture::editor::render::rgba_image_to_surface;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::AnnotationAction;
 use crate::i18n::t;
@@ -113,6 +113,7 @@ pub(super) struct CardTexture {
     runtime: Rc<RefCell<MotionRuntime>>,
     motion: bool,
     card: Rc<RefCell<Option<SidebarCard>>>,
+    base: Rc<RefCell<Option<StaticCardBase>>>,
     background: Rc<RefCell<Option<(u64, MotionAppearance, i32, i32, ImageSurface)>>>,
     tiles: Rc<RefCell<Vec<gtk4::glib::WeakRef<DrawingArea>>>>,
 }
@@ -130,6 +131,7 @@ impl CardTexture {
             runtime: session.runtime.clone(),
             motion,
             card: Default::default(),
+            base: Default::default(),
             background: Default::default(),
             tiles: Default::default(),
         }
@@ -160,7 +162,14 @@ impl CardTexture {
                     runtime.card_revision != card.revision
                 } else {
                     let state = state.lock().unwrap();
-                    card.revision != state.working_image_revision || card.actions != state.actions
+                    // Leave thumbnails alone during a gesture. The first
+                    // idle tick picks up the final geometry and any effects.
+                    state.drag_start.is_none()
+                        && state.select_drag_anchor.is_none()
+                        && state.arrow_control_dragging.is_none()
+                        && !state.active_text_is_dragging
+                        && (card.revision != state.working_image_revision
+                            || card.actions != state.actions)
                 }
             });
             if stale {
@@ -186,20 +195,31 @@ impl CardTexture {
         state: &Arc<Mutex<EditorState>>,
         runtime: &MotionRuntime,
     ) -> Option<SidebarCard> {
-        let (revision, actions, source) = if self.motion {
-            let card = runtime.card.as_ref()?;
-            (runtime.card_revision, Vec::new(), card.clone())
+        let (revision, actions, surface, scale) = if self.motion {
+            let source = runtime.card.as_ref()?;
+            let (surface, scale) = motion_render::scaled_card_texture(source, 640)
+                .unwrap_or_else(|| (source.clone(), 1.0));
+            (runtime.card_revision, Vec::new(), surface, scale)
         } else {
-            let state = state.lock().unwrap();
-            let image = state.to_motion_card_image().ok()?;
-            (
-                state.working_image_revision,
-                state.actions.clone(),
-                rgba_image_to_surface(&image)?,
-            )
+            let (revision, actions, image) = {
+                let state = state.lock().unwrap();
+                (
+                    state.working_image_revision,
+                    state.actions.clone(),
+                    state.working_image.clone(),
+                )
+            };
+            let base = static_card_base_surface(&self.base, &image, revision, 640)?;
+            let surface =
+                ImageSurface::create(Format::ARgb32, base.surface.width(), base.surface.height())
+                    .ok()?;
+            let cr = Context::new(&surface).ok()?;
+            cr.set_source_surface(&base.surface, 0.0, 0.0).ok()?;
+            cr.paint().ok()?;
+            cr.scale(base.scale, base.scale);
+            draw_committed_annotations(&cr, &actions, None);
+            (revision, actions, surface, base.scale)
         };
-        let (surface, scale) =
-            motion_render::scaled_card_texture(&source, 640).unwrap_or((source, 1.0));
         Some(SidebarCard {
             revision,
             actions,

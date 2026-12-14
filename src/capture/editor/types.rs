@@ -659,6 +659,18 @@ impl PickerColorState {
     }
 }
 
+/// The frozen camera pose shown in the editor preview while an editing tool
+/// is active. Pointer coordinates map through the same perspective projection
+/// the canvas uses to draw the card, so annotations land on the tilted card.
+#[derive(Debug, Clone, Copy)]
+pub struct StaticPreviewView {
+    pub composition: crate::capture::editor::composition::CompositionLayout,
+    pub transform: crate::recording::editor::model::MotionTransform,
+    pub canvas_offset_x: f64,
+    pub canvas_offset_y: f64,
+    pub canvas_scale: f64,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ViewTransform {
     pub scale: f64,
@@ -686,6 +698,8 @@ pub struct ViewTransform {
     pub image_rect_y: f64,
     /// Screenshot scale inside the canvas (insert). Maps screenshot px -> canvas px.
     pub canvas_draw_scale: f64,
+    /// Present while the frozen camera pose is painted on the canvas.
+    pub static_preview: Option<StaticPreviewView>,
 }
 
 impl ViewTransform {
@@ -705,6 +719,7 @@ impl ViewTransform {
             image_rect_x: 0.0,
             image_rect_y: 0.0,
             canvas_draw_scale: 1.0,
+            static_preview: None,
         }
     }
 
@@ -738,7 +753,48 @@ impl ViewTransform {
             image_rect_x: 0.0,
             image_rect_y: 0.0,
             canvas_draw_scale: 1.0,
+            static_preview: None,
         }
+    }
+
+    fn static_preview_layout(
+        &self,
+    ) -> Option<crate::capture::editor::window::motion_render::CardLayout> {
+        let preview = self.static_preview?;
+        let stage = crate::capture::editor::window::motion_render::MotionStage::rect_at(
+            0.0,
+            0.0,
+            preview.composition.canvas_width,
+            preview.composition.canvas_height,
+        );
+        Some(
+            crate::capture::editor::window::motion_render::CardLayout::new(
+                preview.composition,
+                stage,
+                preview.transform,
+                (0.5, 0.5),
+            ),
+        )
+    }
+
+    fn static_preview_stage_point(&self, point: Point) -> Point {
+        let preview = self.static_preview.expect("static preview mapping");
+        Point {
+            x: (point.x - preview.canvas_offset_x) / preview.canvas_scale.max(0.0001),
+            y: (point.y - preview.canvas_offset_y) / preview.canvas_scale.max(0.0001),
+        }
+    }
+
+    fn static_preview_contains(&self, point: Point) -> bool {
+        let Some(layout) = self.static_preview_layout() else {
+            return false;
+        };
+        let stage = self.static_preview_stage_point(point);
+        let (u, v) = layout.unproject(stage.x, stage.y);
+        let (px, py) = layout.project(u * self.image_width, v * self.image_height);
+        let canvas_scale = self.canvas_scale.max(0.0001);
+        let tolerance = 3.0 / canvas_scale;
+        ((px - stage.x).powi(2) + (py - stage.y).powi(2)).sqrt() <= tolerance
     }
 
     /// Bounds of the full editable canvas expressed in screenshot pixels.
@@ -758,23 +814,33 @@ impl ViewTransform {
     }
 
     pub fn contains_view(&self, point: Point) -> bool {
-        if self.has_background {
+        let inside_canvas = if self.has_background || self.static_preview.is_some() {
             let draw_width = self.canvas_width * self.canvas_scale;
             let draw_height = self.canvas_height * self.canvas_scale;
-            return point.x >= self.canvas_offset_x
+            point.x >= self.canvas_offset_x
                 && point.y >= self.canvas_offset_y
                 && point.x <= self.canvas_offset_x + draw_width
-                && point.y <= self.canvas_offset_y + draw_height;
-        }
-        let draw_width = self.image_width * self.scale;
-        let draw_height = self.image_height * self.scale;
-        point.x >= self.offset_x
-            && point.y >= self.offset_y
-            && point.x <= self.offset_x + draw_width
-            && point.y <= self.offset_y + draw_height
+                && point.y <= self.canvas_offset_y + draw_height
+        } else {
+            let draw_width = self.image_width * self.scale;
+            let draw_height = self.image_height * self.scale;
+            point.x >= self.offset_x
+                && point.y >= self.offset_y
+                && point.x <= self.offset_x + draw_width
+                && point.y <= self.offset_y + draw_height
+        };
+        inside_canvas && (self.static_preview.is_none() || self.static_preview_contains(point))
     }
 
     pub fn view_to_image(&self, point: Point) -> Point {
+        if let Some(layout) = self.static_preview_layout() {
+            let stage = self.static_preview_stage_point(point);
+            let (u, v) = layout.unproject(stage.x, stage.y);
+            return Point {
+                x: u * self.image_width,
+                y: v * self.image_height,
+            };
+        }
         let scale = self.scale.max(0.0001);
         Point {
             x: (point.x - self.offset_x) / scale,
@@ -784,6 +850,11 @@ impl ViewTransform {
 
     pub fn view_to_image_clamped(&self, point: Point) -> Point {
         let mut image_point = self.view_to_image(point);
+        if self.static_preview.is_some() {
+            image_point.x = image_point.x.clamp(0.0, self.image_width);
+            image_point.y = image_point.y.clamp(0.0, self.image_height);
+            return image_point;
+        }
         if self.has_background {
             let (min_x, min_y, max_x, max_y) = self.canvas_bounds_in_image_coords();
             let (lo_x, hi_x) = if min_x <= max_x {
@@ -806,6 +877,14 @@ impl ViewTransform {
     }
 
     pub fn image_to_view(&self, point: Point) -> Point {
+        if let Some(layout) = self.static_preview_layout() {
+            let preview = self.static_preview.expect("static preview mapping");
+            let (stage_x, stage_y) = layout.project(point.x, point.y);
+            return Point {
+                x: preview.canvas_offset_x + stage_x * preview.canvas_scale,
+                y: preview.canvas_offset_y + stage_y * preview.canvas_scale,
+            };
+        }
         Point {
             x: point.x * self.scale + self.offset_x,
             y: point.y * self.scale + self.offset_y,
@@ -965,7 +1044,7 @@ pub enum ResizeHandle {
     BottomRight,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextEditBounds {
     pub rect: Rect,
     pub move_handles: Vec<(MoveHandle, Point)>,
