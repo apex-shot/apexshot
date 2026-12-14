@@ -99,7 +99,6 @@ impl EditorState {
     }
 
     /// Flat previews have a uniform radius in image space.
-    #[cfg(test)]
     pub fn arrow_control_handle_at(&self, point: Point, view_scale: f64) -> Option<(usize, Point)> {
         let mut t = super::super::types::ViewTransform::for_image(1.0, 1.0);
         t.scale = view_scale;

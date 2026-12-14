@@ -458,8 +458,14 @@ fn apply_static_preview_transform(
     update_canvas_image_transform(transform, canvas, layout, has_canvas);
     transform.scale *= static_transform.zoom.max(0.01);
     transform.static_preview = Some(crate::capture::editor::types::StaticPreviewView {
-        composition: layout,
         transform: static_transform.motion_transform(),
+        canvas_width: layout.canvas_width,
+        canvas_height: layout.canvas_height,
+        image_rect_x: layout.image_rect.x,
+        image_rect_y: layout.image_rect.y,
+        image_rect_width: layout.image_rect.width,
+        image_rect_height: layout.image_rect.height,
+        draw_scale: layout.draw_scale,
         canvas_offset_x: canvas.offset_x,
         canvas_offset_y: canvas.offset_y,
         canvas_scale: canvas.scale,

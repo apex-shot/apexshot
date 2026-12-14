@@ -662,10 +662,19 @@ impl PickerColorState {
 /// The frozen camera pose shown in the editor preview while an editing tool
 /// is active. Pointer coordinates map through the same perspective projection
 /// the canvas uses to draw the card, so annotations land on the tilted card.
+///
+/// The geometry is plain numbers so the shared `types` module also compiles
+/// in the Windows editor, which has no Motion renderer of its own.
 #[derive(Debug, Clone, Copy)]
 pub struct StaticPreviewView {
-    pub composition: crate::capture::editor::composition::CompositionLayout,
     pub transform: crate::recording::editor::model::MotionTransform,
+    pub canvas_width: f64,
+    pub canvas_height: f64,
+    pub image_rect_x: f64,
+    pub image_rect_y: f64,
+    pub image_rect_width: f64,
+    pub image_rect_height: f64,
+    pub draw_scale: f64,
     pub canvas_offset_x: f64,
     pub canvas_offset_y: f64,
     pub canvas_scale: f64,
@@ -757,23 +766,81 @@ impl ViewTransform {
         }
     }
 
-    fn static_preview_layout(
+    fn static_preview_center(&self, preview: StaticPreviewView) -> (f64, f64) {
+        let cx = preview.image_rect_x + preview.image_rect_width * 0.5
+            - preview.transform.pos_x * preview.canvas_width * 0.5;
+        let cy = preview.image_rect_y + preview.image_rect_height * 0.5
+            - preview.transform.pos_y * preview.canvas_height * 0.5;
+        (cx, cy)
+    }
+
+    fn static_preview_card_depth(preview: StaticPreviewView, hw: f64, hh: f64) -> f64 {
+        let half_diagonal = hw.hypot(hh).max(1.0);
+        half_diagonal * (2.44 - preview.transform.perspective.clamp(0.0, 1.0) * 1.30).max(1.15)
+    }
+
+    fn static_preview_project_point(
+        preview: StaticPreviewView,
+        mut x: f64,
+        mut y: f64,
+        depth: f64,
+    ) -> (f64, f64) {
+        let mut z = 0.0;
+        let (cos_y, sin_y) = preview.transform.rotation_y.to_radians().sin_cos();
+        let (x2, z2) = (x * cos_y + z * sin_y, -x * sin_y + z * cos_y);
+        x = x2;
+        z = z2;
+        let (cos_x, sin_x) = preview.transform.rotation_x.to_radians().sin_cos();
+        let (y2, z3) = (y * cos_x - z * sin_x, y * sin_x + z * cos_x);
+        y = y2;
+        z = z3;
+        let (cos_z, sin_z) = preview.transform.rotation_z.to_radians().sin_cos();
+        let (x3, y3) = (x * cos_z - y * sin_z, x * sin_z + y * cos_z);
+        let w = 1.0 / (1.0 + z / depth.max(1.0)).clamp(0.35, 2.5);
+        (x3 * w, y3 * w)
+    }
+
+    fn static_preview_project_stage(
         &self,
-    ) -> Option<crate::capture::editor::window::motion_render::CardLayout> {
-        let preview = self.static_preview?;
-        let stage = crate::capture::editor::window::motion_render::MotionStage::rect_at(
-            0.0,
-            0.0,
-            preview.composition.canvas_width,
-            preview.composition.canvas_height,
-        );
-        Some(
-            crate::capture::editor::window::motion_render::CardLayout::new(
-                preview.composition,
-                stage,
-                preview.transform,
-                (0.5, 0.5),
-            ),
+        preview: StaticPreviewView,
+        image_x: f64,
+        image_y: f64,
+    ) -> (f64, f64) {
+        let hw = preview.image_rect_width * preview.transform.scale * 0.5;
+        let hh = preview.image_rect_height * preview.transform.scale * 0.5;
+        let depth = Self::static_preview_card_depth(preview, hw, hh);
+        let local_x = (image_x / self.image_width.max(0.0001) * 2.0 - 1.0) * hw;
+        let local_y = (image_y / self.image_height.max(0.0001) * 2.0 - 1.0) * hh;
+        let (x, y) = Self::static_preview_project_point(preview, local_x, local_y, depth);
+        let (cx, cy) = self.static_preview_center(preview);
+        (cx + x, cy + y)
+    }
+
+    fn static_preview_unproject_stage(
+        &self,
+        preview: StaticPreviewView,
+        stage_x: f64,
+        stage_y: f64,
+    ) -> (f64, f64) {
+        let (sz, cz) = preview.transform.rotation_z.to_radians().sin_cos();
+        let (sx, cx) = preview.transform.rotation_x.to_radians().sin_cos();
+        let (sy, cy) = preview.transform.rotation_y.to_radians().sin_cos();
+        let hw = preview.image_rect_width * preview.transform.scale * 0.5;
+        let hh = preview.image_rect_height * preview.transform.scale * 0.5;
+        if (cx * cy).abs() < 1e-9 || hw <= 0.0 || hh <= 0.0 {
+            return (0.5, 0.5);
+        }
+        let (center_x, center_y) = self.static_preview_center(preview);
+        let dx = stage_x - center_x;
+        let dy = stage_y - center_y;
+        let x = (cz * dx + sz * dy) / cy;
+        let y = (cz * dy - sz * dx - sx * sy * x) / cx;
+        let z = sx * y - cx * sy * x;
+        let depth = Self::static_preview_card_depth(preview, hw, hh).max(1.0);
+        let w = (1.0 - z / depth).clamp(1.0 / 2.5, 1.0 / 0.35);
+        (
+            (0.5 + x / (2.0 * hw * w)).clamp(0.0, 1.0),
+            (0.5 + y / (2.0 * hh * w)).clamp(0.0, 1.0),
         )
     }
 
@@ -786,12 +853,13 @@ impl ViewTransform {
     }
 
     fn static_preview_contains(&self, point: Point) -> bool {
-        let Some(layout) = self.static_preview_layout() else {
+        let Some(preview) = self.static_preview else {
             return false;
         };
         let stage = self.static_preview_stage_point(point);
-        let (u, v) = layout.unproject(stage.x, stage.y);
-        let (px, py) = layout.project(u * self.image_width, v * self.image_height);
+        let (u, v) = self.static_preview_unproject_stage(preview, stage.x, stage.y);
+        let (px, py) =
+            self.static_preview_project_stage(preview, u * self.image_width, v * self.image_height);
         let canvas_scale = self.canvas_scale.max(0.0001);
         let tolerance = 3.0 / canvas_scale;
         ((px - stage.x).powi(2) + (py - stage.y).powi(2)).sqrt() <= tolerance
@@ -833,9 +901,9 @@ impl ViewTransform {
     }
 
     pub fn view_to_image(&self, point: Point) -> Point {
-        if let Some(layout) = self.static_preview_layout() {
+        if let Some(preview) = self.static_preview {
             let stage = self.static_preview_stage_point(point);
-            let (u, v) = layout.unproject(stage.x, stage.y);
+            let (u, v) = self.static_preview_unproject_stage(preview, stage.x, stage.y);
             return Point {
                 x: u * self.image_width,
                 y: v * self.image_height,
@@ -877,9 +945,8 @@ impl ViewTransform {
     }
 
     pub fn image_to_view(&self, point: Point) -> Point {
-        if let Some(layout) = self.static_preview_layout() {
-            let preview = self.static_preview.expect("static preview mapping");
-            let (stage_x, stage_y) = layout.project(point.x, point.y);
+        if let Some(preview) = self.static_preview {
+            let (stage_x, stage_y) = self.static_preview_project_stage(preview, point.x, point.y);
             return Point {
                 x: preview.canvas_offset_x + stage_x * preview.canvas_scale,
                 y: preview.canvas_offset_y + stage_y * preview.canvas_scale,
