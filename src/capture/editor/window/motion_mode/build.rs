@@ -1096,7 +1096,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
 
     text_animation_section.append(&text_scope_box);
 
-    text_animation_section.append(&gallery.timing);
     let text_pages = gtk4::Stack::new();
     text_pages.set_vhomogeneous(false);
     text_pages.set_vexpand(true);

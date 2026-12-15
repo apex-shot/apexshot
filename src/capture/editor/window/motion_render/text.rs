@@ -1025,27 +1025,18 @@ fn outside_text_layout_for_target(
         2 => (x - gap - image_right, 0.0),
         _ => (0.0, y - gap - image_bottom),
     };
-    let start = texts.iter().map(|s| s.start).fold(f64::INFINITY, f64::min);
-    let end = texts.iter().map(|s| s.end).fold(0.0, f64::max);
-    let ease = |v: f64| {
-        let v = v.clamp(0.0, 1.0);
-        v * v * (3.0 - 2.0 * v)
-    };
-    let travel = ((end - start) * 0.35).clamp(0.001, 0.5);
-    let amount = ease((time - start) / travel).min(ease((end - time) / travel));
     let mut result = OutsideTextLayout {
         card_stage: MotionStage {
-            center_x: stage.center_x + dx * amount,
-            center_y: stage.center_y + dy * amount,
+            center_x: stage.center_x + dx,
+            center_y: stage.center_y + dy,
             ..stage
         },
         text_width,
         heights,
         font_size: font_size * scale,
-        // Travel with the image edge so the title never fades in over it.
-        x: x + dx * (amount - 1.0),
-        y: y + dy * (amount - 1.0),
-        alpha: amount,
+        x,
+        y,
+        alpha: 1.0,
     };
     if target.is_some() {
         return Some(result);

@@ -426,28 +426,11 @@ pub(super) fn install(
             }
         });
     }
-    for (order, button) in &gallery.order {
-        let order = *order;
-        let edit = edit_phase.clone();
-        button.connect_toggled(move |button| {
-            if button.is_active() {
-                edit(&|line, phase| line.format.movement[phase as usize].order = order);
-            }
-        });
-    }
     gallery.strength.connect_value_changed({
         let edit = edit_phase.clone();
         move |slider| {
             edit(&|line, phase| {
                 line.format.movement[phase as usize].strength = slider.value().round() as u8
-            })
-        }
-    });
-    gallery.stagger.connect_value_changed({
-        let edit = edit_phase.clone();
-        move |slider| {
-            edit(&|line, phase| {
-                line.format.movement[phase as usize].stagger_ms = slider.value().round() as u16
             })
         }
     });

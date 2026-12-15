@@ -358,7 +358,6 @@ pub(super) fn make_redraw(
                 != crate::recording::editor::model::MotionTextAnimation::None;
             text_scope_box.set_visible(animated);
             text_typewriter_box.set_visible(false);
-            text_transition_slider.widget().set_visible(animated);
             let text_duration = segment.duration();
             let text_transition_max_ms = text_duration.clamp(
                 MIN_MOTION_TEXT_TRANSITION_SECONDS,

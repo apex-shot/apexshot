@@ -1,8 +1,7 @@
 //! Motion's left panel. Both galleries use the same text as the canvas.
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextOrder,
-    TextScale,
+    MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextScale,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 use gtk4::cairo::{Context, LineCap, LineJoin};
@@ -88,13 +87,10 @@ impl Preset {
 pub(super) struct Gallery {
     pub styles: GtkBox,
     pub animations: GtkBox,
-    pub timing: GtkBox,
     pub effects: Vec<(Effect, ToggleButton)>,
     pub scale: Vec<(TextScale, ToggleButton)>,
     pub direction: Vec<(TextDirection, ToggleButton)>,
-    pub order: Vec<(TextOrder, ToggleButton)>,
     pub strength: FillSlider,
-    pub stagger: FillSlider,
     heading: Label,
     source: Rc<RefCell<Vec<MotionTextSegment>>>,
     previews: Vec<DrawingArea>,
@@ -237,21 +233,6 @@ impl Gallery {
         strength.set_range(0.0, 100.0);
         strength.set_increments(1.0, 5.0);
         options.append(&strength.widget());
-        let timing = GtkBox::new(Orientation::Vertical, 8);
-        let order = choice_row(
-            &timing,
-            &[
-                (TextOrder::Forward, "→", "Forward"),
-                (TextOrder::Reverse, "←", "Reverse"),
-                (TextOrder::Center, "≡", "Center out"),
-                (TextOrder::Shuffle, "⤨", "Shuffle"),
-            ],
-        );
-        let stagger =
-            FillSlider::new_with_value_text(&t("Effect stagger"), |v, _, _| format!("{v:.0}ms"));
-        stagger.set_range(0.0, 100.0);
-        stagger.set_increments(1.0, 10.0);
-        timing.append(&stagger.widget());
         let source = Rc::new(RefCell::new(example_lines()));
         let mut previews = Vec::new();
         let mut effects = Vec::new();
@@ -369,13 +350,10 @@ impl Gallery {
         Self {
             styles,
             animations,
-            timing,
             effects,
             scale,
             direction,
-            order,
             strength,
-            stagger,
             heading,
             source,
             previews,
@@ -413,14 +391,10 @@ impl Gallery {
         for (value, button) in &self.direction {
             button.set_active(*value == movement.direction);
         }
-        for (value, button) in &self.order {
-            button.set_active(*value == movement.order);
-        }
         self.strength.set_value(f64::from(movement.strength));
         self.strength.set_sensitive(
             movement.direction != TextDirection::None || movement.scale != TextScale::None,
         );
-        self.stagger.set_value(f64::from(movement.stagger_ms));
         for area in &self.previews {
             area.queue_draw();
         }

@@ -208,6 +208,58 @@ mod tests {
     }
 
     #[test]
+    fn outside_title_without_animation_stays_settled_and_animates_on_its_own() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        let index = motion.add_text_at(0.0).unwrap();
+        motion.set_text_range(index, 0.0, 3.0);
+        motion.text_segments[index].text = "Title".into();
+        assert_eq!(motion.text_segments[index].animation, MotionTextAnimation::None);
+        let composition =
+            super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+        let settled =
+            super::outside_text_layout_at(&context, stage, &motion, 1.0, composition).unwrap();
+        for time in [0.0, 0.05, 2.95, 3.0] {
+            let group =
+                super::outside_text_layout_at(&context, stage, &motion, time, composition).unwrap();
+            assert!((group.alpha - 1.0).abs() < 1e-9);
+            assert!((group.x - settled.x).abs() < 1e-9);
+            assert!((group.y - settled.y).abs() < 1e-9);
+            assert!((group.card_stage.center_x - settled.card_stage.center_x).abs() < 1e-9);
+            assert!((group.card_stage.center_y - settled.card_stage.center_y).abs() < 1e-9);
+        }
+
+        // A chosen animation moves the title itself, not the card group.
+        motion.set_selected_text_animation(MotionTextAnimation::Fade);
+        motion.set_selected_text_transition_duration(1.0);
+        let early =
+            super::outside_text_layout_at(&context, stage, &motion, 0.1, composition).unwrap();
+        assert!((early.x - settled.x).abs() < 1e-9);
+        assert!((early.y - settled.y).abs() < 1e-9);
+        assert!((early.card_stage.center_x - settled.card_stage.center_x).abs() < 1e-9);
+        assert!((early.card_stage.center_y - settled.card_stage.center_y).abs() < 1e-9);
+        let card = super::CardLayout::new(
+            composition,
+            early.card_stage,
+            crate::recording::editor::model::MotionTransform::default(),
+            (0.5, 0.5),
+        );
+        let (_, frame) = super::outside_line(
+            &context,
+            card,
+            &motion.text_segments[index],
+            0.1,
+            &early,
+            early.y,
+            early.heights[0],
+        )
+        .unwrap();
+        assert!(frame.is_some(), "the title's own fade drives the preview");
+    }
+
+    #[test]
     fn edge_animation_windows_are_bounded_to_half_a_short_project() {
         let mut motion = MotionState::default();
         motion.duration = 5.0;

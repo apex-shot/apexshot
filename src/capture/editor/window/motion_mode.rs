@@ -84,7 +84,6 @@ mod tests {
         assert!(sync.contains("let effect = segment.phase_effect(text_phase.get())"));
         assert!(sync.contains("text_scope_box.set_visible(animated)"));
         assert!(sync.contains("text_typewriter_box.set_visible(false)"));
-        assert!(sync.contains("text_transition_slider.widget().set_visible(animated)"));
         assert!(sync.contains("let duration = segment.phase_duration(phase)"));
         assert!(sync.contains("text_transition_slider.set_value(duration * 1000.0)"));
         let animation_change = controls.split("for (animation, button)").nth(1).unwrap();
