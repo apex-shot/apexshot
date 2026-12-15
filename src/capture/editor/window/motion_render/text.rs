@@ -1564,6 +1564,54 @@ fn draw_drop_targets(cr: &Context, stage: MotionStage, target: (u8, u8)) {
     let _ = cr.restore();
 }
 
+/// Paint a title whose position is free on the canvas or image. Emphasis and
+/// exit effects run through the shared per-unit painter; entrances keep the
+/// placement's own alpha/offset/reveal path.
+fn paint_free_motion_text(
+    context: &Context,
+    card_layout: CardLayout,
+    segment: &MotionTextSegment,
+    time: f64,
+) {
+    let frame = TextEffectFrame::at(segment, time).filter(|frame| frame.phase != 0);
+    let mut text = segment.clone();
+    if frame.is_some() {
+        text.animation = Effect::None;
+        text.format.emphasis_animation = Effect::None;
+        text.format.exit_animation = Effect::None;
+    }
+    let Some(mut placement) = motion_text_placement(context, card_layout, &text, time) else {
+        return;
+    };
+    let Some(frame) = frame else {
+        placement.paint(context);
+        return;
+    };
+    let _ = context.save();
+    if let Some(card) = placement.reference.card {
+        let points = [
+            card.project(0.0, 0.0),
+            card.project(card.img_w(), 0.0),
+            card.project(card.img_w(), card.img_h()),
+            card.project(0.0, card.img_h()),
+        ];
+        path_through_points(context, &points);
+        context.clip();
+        context.new_path();
+        placement.reference.card = None;
+    }
+    context.transform(placement.to_stage);
+    placement.to_stage = Matrix::identity();
+    paint_text_effect(
+        context,
+        &placement.layout,
+        frame,
+        placement.font_size,
+        || placement.paint(context),
+    );
+    let _ = context.restore();
+}
+
 fn paint_outside_motion_text(
     context: &Context,
     card: CardLayout,

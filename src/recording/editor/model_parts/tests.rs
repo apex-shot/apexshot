@@ -3316,6 +3316,51 @@ fn text_edge_resizing_preserves_each_animation_at_equivalent_local_times() {
 }
 
 #[test]
+fn text_animation_phases_have_their_own_gallery_lists() {
+    use crate::recording::editor::model::MotionTextAnimation as A;
+    assert_eq!(
+        A::phase_animations(1),
+        &[
+            A::None,
+            A::Wave,
+            A::Shimmer,
+            A::Twinkle,
+            A::Pulse,
+            A::Grow,
+            A::Shrink
+        ]
+    );
+    assert_eq!(
+        A::phase_animations(2),
+        &[
+            A::None,
+            A::Fade,
+            A::TypewriterOut,
+            A::Reveal,
+            A::Focus,
+            A::PopOut,
+            A::CascadeOut,
+            A::ScatterOut,
+            A::FadeDown,
+            A::FadeUp,
+            A::SlideFromLeft,
+            A::SlideFromRight,
+            A::Sink,
+            A::Lift,
+            A::Shrink,
+            A::Expand,
+            A::LettersSink,
+        ]
+    );
+    for animation in A::GALLERY {
+        assert!(!animation.label().is_empty(), "{animation:?}");
+    }
+    assert_eq!(A::Pop.exit_counterpart(), A::PopOut);
+    assert_eq!(A::Typewriter.exit_counterpart(), A::TypewriterOut);
+    assert_eq!(A::Fade.exit_counterpart(), A::Fade);
+}
+
+#[test]
 fn text_resizing_does_not_ratchet_timings_when_dragging_through_a_short_span() {
     let mut motion = MotionState::default();
     let clip = motion.add_text_at(0.0).unwrap();

@@ -349,9 +349,17 @@ pub(super) fn make_redraw(
             text_rotation_slider.set_value(segment.format.rotation);
             text_outline_slider.set_value(segment.format.outline_width);
             text_shadow_btn.set_active(shadow);
-            for (animation, button) in &text_anim_buttons {
-                let effect = segment.phase_effect(text_phase.get());
-                button.set_active(*animation == effect);
+            let phase = text_phase.get();
+            let effect = segment.phase_effect(text_phase.get());
+            let shown_effect = if phase == 2 && segment.format.mirror_enter_exit {
+                segment.animation.exit_counterpart()
+            } else {
+                effect
+            };
+            for (button_phase, animation, button) in &text_anim_buttons {
+                if *button_phase == phase {
+                    button.set_active(*animation == shown_effect);
+                }
             }
             text_mirror_switch.set_active(segment.format.mirror_enter_exit);
             let animated = segment.phase_effect(text_phase.get())
@@ -379,7 +387,6 @@ pub(super) fn make_redraw(
                 )
                 .min(text_duration);
             text_typewriter_slider.set_value(effective_typewriter * 1000.0);
-            let phase = text_phase.get();
             let mirrored = phase == 2 && segment.format.mirror_enter_exit;
             let movement = segment.format.movement[if mirrored { 0 } else { phase as usize }];
             gallery.sync(phase, movement);
@@ -389,11 +396,14 @@ pub(super) fn make_redraw(
                 button.set_active(*scope == segment.scope);
             }
         } else {
-            gallery.sync(text_phase.get(), Default::default());
-            for (animation, button) in &text_anim_buttons {
-                button.set_active(
-                    *animation == crate::recording::editor::model::MotionTextAnimation::None,
-                );
+            let phase = text_phase.get();
+            gallery.sync(phase, Default::default());
+            for (button_phase, animation, button) in &text_anim_buttons {
+                if *button_phase == phase {
+                    button.set_active(
+                        *animation == crate::recording::editor::model::MotionTextAnimation::None,
+                    );
+                }
             }
         }
         preview.set_tooltip_text(None);

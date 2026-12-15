@@ -410,10 +410,7 @@ pub(super) fn paint_motion_foreground(
     if drag_offset.is_none() {
         for segment in &motion.text_segments {
             if segment.format.free_position {
-                if let Some(placement) = motion_text_placement(context, card_layout, segment, time)
-                {
-                    placement.paint(context);
-                }
+                paint_free_motion_text(context, card_layout, segment, time);
             }
         }
     }

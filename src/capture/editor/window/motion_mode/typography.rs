@@ -631,7 +631,7 @@ mod tests {
     #[test]
     fn font_and_color_controls_reuse_the_existing_popover_components() {
         let source = include_str!("typography.rs");
-        let production = source.split("#[cfg(test)]").next().unwrap();
+        let production = source.split("#[cfg(test)]\nmod tests {").next().unwrap();
         assert!(production.contains("popover.add_css_class(\"editor-popover\")"));
         assert!(production.contains("editor-popover-list-item"));
         assert!(production.contains("editor-motion-font-category"));

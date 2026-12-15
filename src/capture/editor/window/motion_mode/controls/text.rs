@@ -355,7 +355,7 @@ pub(super) fn install(
         let syncing = parts.shared.inspector_syncing.clone();
         let redraw = redraw.clone();
         let request = request_text_transition_preview.clone();
-        Rc::new(move |change: &dyn Fn(&mut MotionTextSegment, u8)| {
+        Rc::new(move |change: &dyn Fn(&mut MotionTextSegment, u8, u8)| {
             if syncing.get() {
                 return;
             }
@@ -376,7 +376,7 @@ pub(super) fn install(
                     } else {
                         phase
                     };
-                    change(line, target);
+                    change(line, target, phase);
                 }
             }
             let duration = runtime.motion.text_segments[index].phase_duration(phase);
@@ -393,7 +393,7 @@ pub(super) fn install(
     };
     parts.text.text_mirror_switch.connect_active_notify({
         let edit = edit_phase.clone();
-        move |switch| edit(&|line, _| line.format.mirror_enter_exit = switch.is_active())
+        move |switch| edit(&|line, _, _| line.format.mirror_enter_exit = switch.is_active())
     });
     let gallery = &parts.text.gallery;
     for (scale, button) in &gallery.scale {
@@ -401,7 +401,7 @@ pub(super) fn install(
         let edit = edit_phase.clone();
         button.connect_toggled(move |button| {
             if button.is_active() {
-                edit(&|line, phase| {
+                edit(&|line, phase, _| {
                     let movement = &mut line.format.movement[phase as usize];
                     movement.scale = scale;
                     if scale != TextScale::None && movement.strength == 0 {
@@ -416,7 +416,7 @@ pub(super) fn install(
         let edit = edit_phase.clone();
         button.connect_toggled(move |button| {
             if button.is_active() {
-                edit(&|line, phase| {
+                edit(&|line, phase, _| {
                     let movement = &mut line.format.movement[phase as usize];
                     movement.direction = direction;
                     if direction != TextDirection::None && movement.strength == 0 {
@@ -429,7 +429,7 @@ pub(super) fn install(
     gallery.strength.connect_value_changed({
         let edit = edit_phase.clone();
         move |slider| {
-            edit(&|line, phase| {
+            edit(&|line, phase, _| {
                 line.format.movement[phase as usize].strength = slider.value().round() as u8
             })
         }
@@ -1171,7 +1171,7 @@ pub(super) fn install(
         let edit = edit_phase.clone();
         move |slider| {
             let seconds = slider.value() / 1000.0;
-            edit(&|line, phase| match phase {
+            edit(&|line, phase, _| match phase {
                 1 => line.format.emphasis_duration = seconds,
                 2 => line.format.exit_duration = seconds,
                 _ => {
@@ -1205,15 +1205,25 @@ pub(super) fn install(
         }
     });
 
-    for (animation, button) in &parts.text.text_anim_buttons {
+    for (animation, button) in parts
+        .text
+        .text_anim_buttons
+        .iter()
+        .map(|(_, animation, button)| (animation, button))
+    {
         let animation = *animation;
         let edit = edit_phase.clone();
         button.connect_toggled(move |button| {
             if button.is_active() {
-                edit(&|line, phase| match phase {
-                    1 => line.format.emphasis_animation = animation,
-                    2 => line.format.exit_animation = animation,
-                    _ => line.animation = animation,
+                edit(&|line, _, phase| {
+                    if phase == 2 {
+                        line.format.mirror_enter_exit = false;
+                    }
+                    match phase {
+                        1 => line.format.emphasis_animation = animation,
+                        2 => line.format.exit_animation = animation,
+                        _ => line.animation = animation,
+                    }
                 });
             }
         });
@@ -1223,7 +1233,7 @@ pub(super) fn install(
         let edit = edit_phase.clone();
         button.connect_toggled(move |button| {
             if button.is_active() {
-                edit(&|line, _| line.scope = scope);
+                edit(&|line, _, _| line.scope = scope);
             }
         });
     }

@@ -179,6 +179,20 @@ pub enum MotionTextAnimationFile {
     ZoomIn,
     ZoomOut,
     LettersRise,
+    Wave,
+    Shimmer,
+    Twinkle,
+    Pulse,
+    Grow,
+    TypewriterOut,
+    PopOut,
+    CascadeOut,
+    ScatterOut,
+    Sink,
+    Lift,
+    Shrink,
+    Expand,
+    LettersSink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -737,6 +751,20 @@ impl From<MotionTextAnimation> for MotionTextAnimationFile {
             MotionTextAnimation::ZoomIn => Self::ZoomIn,
             MotionTextAnimation::ZoomOut => Self::ZoomOut,
             MotionTextAnimation::LettersRise => Self::LettersRise,
+            MotionTextAnimation::Wave => Self::Wave,
+            MotionTextAnimation::Shimmer => Self::Shimmer,
+            MotionTextAnimation::Twinkle => Self::Twinkle,
+            MotionTextAnimation::Pulse => Self::Pulse,
+            MotionTextAnimation::Grow => Self::Grow,
+            MotionTextAnimation::TypewriterOut => Self::TypewriterOut,
+            MotionTextAnimation::PopOut => Self::PopOut,
+            MotionTextAnimation::CascadeOut => Self::CascadeOut,
+            MotionTextAnimation::ScatterOut => Self::ScatterOut,
+            MotionTextAnimation::Sink => Self::Sink,
+            MotionTextAnimation::Lift => Self::Lift,
+            MotionTextAnimation::Shrink => Self::Shrink,
+            MotionTextAnimation::Expand => Self::Expand,
+            MotionTextAnimation::LettersSink => Self::LettersSink,
         }
     }
 }
@@ -761,6 +789,20 @@ impl From<MotionTextAnimationFile> for MotionTextAnimation {
             MotionTextAnimationFile::ZoomIn => Self::ZoomIn,
             MotionTextAnimationFile::ZoomOut => Self::ZoomOut,
             MotionTextAnimationFile::LettersRise => Self::LettersRise,
+            MotionTextAnimationFile::Wave => Self::Wave,
+            MotionTextAnimationFile::Shimmer => Self::Shimmer,
+            MotionTextAnimationFile::Twinkle => Self::Twinkle,
+            MotionTextAnimationFile::Pulse => Self::Pulse,
+            MotionTextAnimationFile::Grow => Self::Grow,
+            MotionTextAnimationFile::TypewriterOut => Self::TypewriterOut,
+            MotionTextAnimationFile::PopOut => Self::PopOut,
+            MotionTextAnimationFile::CascadeOut => Self::CascadeOut,
+            MotionTextAnimationFile::ScatterOut => Self::ScatterOut,
+            MotionTextAnimationFile::Sink => Self::Sink,
+            MotionTextAnimationFile::Lift => Self::Lift,
+            MotionTextAnimationFile::Shrink => Self::Shrink,
+            MotionTextAnimationFile::Expand => Self::Expand,
+            MotionTextAnimationFile::LettersSink => Self::LettersSink,
         }
     }
 }
@@ -2265,5 +2307,14 @@ mod tests {
             1,
             "editing down to a single word drops stale word entries"
         );
+    }
+
+    #[test]
+    fn every_text_animation_round_trips_through_the_project_file() {
+        use crate::recording::editor::model::MotionTextAnimation;
+        for animation in MotionTextAnimation::GALLERY {
+            let file: MotionTextAnimationFile = animation.into();
+            assert_eq!(MotionTextAnimation::from(file), animation);
+        }
     }
 }

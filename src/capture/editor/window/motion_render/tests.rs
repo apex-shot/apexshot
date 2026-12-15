@@ -4665,4 +4665,68 @@ mod tests {
             "untouched words keep the title's base colour: {white}"
         );
     }
+    #[test]
+    fn free_canvas_title_renders_emphasis_and_exit_effects() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let canvas = MotionTextCoordinateSpace::Canvas;
+        let motion = title_motion(canvas, MotionTransform::default(), (0.5, 0.5), |motion| {
+            motion.set_selected_text_wrap_width(0.0);
+            motion.set_selected_text_alignment(MotionTextAlignment::Center);
+            let index = motion.selected_text.expect("title");
+            motion.set_text_range(index, 0.0, 3.0);
+            motion.text_segments[index].format.exit_animation = A::Fade;
+            motion.text_segments[index].format.exit_duration = 1.0;
+        });
+        let bright = |surface: &mut ImageSurface| {
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let (width, height) = (surface.width() as usize, surface.height() as usize);
+            let data = surface.data().unwrap();
+            let mut count = 0usize;
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = y * stride + x * 4;
+                    if data[offset] > 200 && data[offset + 1] > 200 && data[offset + 2] > 200 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        let mut calm = render_composition(&motion, 600, 400, 0.3);
+        let calm_count = bright(&mut calm);
+        let mut exiting = render_composition(&motion, 600, 400, 2.9);
+        let exit_count = bright(&mut exiting);
+        assert!(calm_count > 100, "{calm_count}");
+        assert!(exit_count * 4 < calm_count, "{calm_count} -> {exit_count}");
+
+        let mut revealed = motion.clone();
+        let index = revealed.selected_text.expect("title");
+        revealed.text_segments[index].format.exit_animation = A::TypewriterOut;
+        let mut full = render_composition(&revealed, 600, 400, 1.0);
+        let (left, _, full_right, _) = bright_bbox(&mut full).expect("full title");
+        let mut erasing = render_composition(&revealed, 600, 400, 2.2);
+        let (erased_left, _, erased_right, _) = bright_bbox(&mut erasing).expect("partly erased");
+        assert_eq!(erased_left, left, "erasing removes letters from the end");
+        assert!(
+            erased_right < full_right - 2,
+            "{erased_right} vs {full_right}"
+        );
+
+        let mut growing = motion.clone();
+        let index = growing.selected_text.expect("title");
+        growing.text_segments[index].format.exit_animation = A::None;
+        growing.text_segments[index].format.emphasis_animation = A::Grow;
+        growing.text_segments[index].format.emphasis_duration = 1.0;
+        let mut at_rest = render_composition(&growing, 600, 400, 0.2);
+        let (rest_left, _, rest_right, _) = bright_bbox(&mut at_rest).expect("rest");
+        let mut grown = render_composition(&growing, 600, 400, 1.95);
+        let (grown_left, _, grown_right, _) = bright_bbox(&mut grown).expect("grown");
+        assert!(
+            grown_right - grown_left > rest_right - rest_left + 2,
+            "{} vs {}",
+            grown_right - grown_left,
+            rest_right - rest_left
+        );
+    }
 }

@@ -107,7 +107,7 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
     pub text_rotation_slider: FillSlider,
     pub text_outline_slider: FillSlider,
     pub text_shadow_btn: ToggleButton,
-    pub text_anim_buttons: Vec<(MotionTextAnimation, ToggleButton)>,
+    pub text_anim_buttons: Vec<(u8, MotionTextAnimation, ToggleButton)>,
     pub text_scope_box: GtkBox,
     pub text_scope_buttons: Vec<(MotionTextScope, ToggleButton)>,
     pub text_transition_slider: FillSlider,

@@ -17,9 +17,24 @@ pub enum MotionTextAnimation {
     ZoomIn,
     ZoomOut,
     LettersRise,
+    Wave,
+    Shimmer,
+    Twinkle,
+    Pulse,
+    Grow,
+    TypewriterOut,
+    PopOut,
+    CascadeOut,
+    ScatterOut,
+    Sink,
+    Lift,
+    Shrink,
+    Expand,
+    LettersSink,
 }
 
 impl MotionTextAnimation {
+    /// The Enter animation list, also the historical shared list.
     pub const ALL: [Self; 17] = [
         Self::None,
         Self::Fade,
@@ -40,6 +55,97 @@ impl MotionTextAnimation {
         Self::LettersRise,
     ];
 
+    pub const EMPHASIS: [Self; 7] = [
+        Self::None,
+        Self::Wave,
+        Self::Shimmer,
+        Self::Twinkle,
+        Self::Pulse,
+        Self::Grow,
+        Self::Shrink,
+    ];
+
+    pub const EXIT: [Self; 17] = [
+        Self::None,
+        Self::Fade,
+        Self::TypewriterOut,
+        Self::Reveal,
+        Self::Focus,
+        Self::PopOut,
+        Self::CascadeOut,
+        Self::ScatterOut,
+        Self::FadeDown,
+        Self::FadeUp,
+        Self::SlideFromLeft,
+        Self::SlideFromRight,
+        Self::Sink,
+        Self::Lift,
+        Self::Shrink,
+        Self::Expand,
+        Self::LettersSink,
+    ];
+
+    /// Every card the gallery builds, grouped so each phase keeps its own
+    /// section and order.
+    pub const GALLERY: [Self; 31] = [
+        Self::None,
+        Self::Fade,
+        Self::Typewriter,
+        Self::Focus,
+        Self::Pop,
+        Self::Cascade,
+        Self::ScatterIn,
+        Self::Reveal,
+        Self::FadeUp,
+        Self::FadeDown,
+        Self::SlideFromRight,
+        Self::SlideFromLeft,
+        Self::SlideBottom,
+        Self::SlideTop,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::LettersRise,
+        Self::Wave,
+        Self::Shimmer,
+        Self::Twinkle,
+        Self::Pulse,
+        Self::Grow,
+        Self::Shrink,
+        Self::TypewriterOut,
+        Self::PopOut,
+        Self::CascadeOut,
+        Self::ScatterOut,
+        Self::Sink,
+        Self::Lift,
+        Self::Expand,
+        Self::LettersSink,
+    ];
+
+    pub fn phase_animations(phase: u8) -> &'static [Self] {
+        match phase {
+            1 => &Self::EMPHASIS,
+            2 => &Self::EXIT,
+            _ => &Self::ALL,
+        }
+    }
+
+    /// The Exit card that shows the same move as an Enter animation when the
+    /// exit is mirrored from the entrance.
+    pub fn exit_counterpart(self) -> Self {
+        match self {
+            Self::Typewriter => Self::TypewriterOut,
+            Self::Pop => Self::PopOut,
+            Self::Cascade => Self::CascadeOut,
+            Self::ScatterIn => Self::ScatterOut,
+            Self::LettersRise => Self::LettersSink,
+            Self::SlideTop => Self::Sink,
+            Self::SlideBottom => Self::Lift,
+            Self::ZoomIn => Self::Shrink,
+            Self::ZoomOut => Self::Expand,
+            other => other,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
@@ -59,6 +165,20 @@ impl MotionTextAnimation {
             Self::ZoomIn => "Zoom In",
             Self::ZoomOut => "Zoom Out",
             Self::LettersRise => "Letters Rise",
+            Self::Wave => "Wave",
+            Self::Shimmer => "Shimmer",
+            Self::Twinkle => "Twinkle",
+            Self::Pulse => "Pulse",
+            Self::Grow => "Grow",
+            Self::TypewriterOut => "Typewriter Out",
+            Self::PopOut => "Pop Out",
+            Self::CascadeOut => "Cascade Out",
+            Self::ScatterOut => "Scatter",
+            Self::Sink => "Sink",
+            Self::Lift => "Lift",
+            Self::Shrink => "Shrink",
+            Self::Expand => "Expand",
+            Self::LettersSink => "Letters Sink",
         }
     }
 }

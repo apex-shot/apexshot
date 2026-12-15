@@ -4,12 +4,10 @@ use crate::recording::editor::model::{
     MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextScale,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
-use gtk4::cairo::{Context, LineCap, LineJoin};
-use gtk4::{
-    gdk, glib, prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleButton,
-};
+use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
+use gtk4::{gdk, glib, prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleButton};
 use std::cell::{Cell, RefCell};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -87,11 +85,12 @@ impl Preset {
 pub(super) struct Gallery {
     pub styles: GtkBox,
     pub animations: GtkBox,
-    pub effects: Vec<(Effect, ToggleButton)>,
+    pub effects: Vec<(u8, Effect, ToggleButton)>,
     pub scale: Vec<(TextScale, ToggleButton)>,
     pub direction: Vec<(TextDirection, ToggleButton)>,
     pub strength: FillSlider,
     heading: Label,
+    phase_boxes: Vec<GtkBox>,
     source: Rc<RefCell<Vec<MotionTextSegment>>>,
     previews: Vec<DrawingArea>,
 }
@@ -184,7 +183,7 @@ fn example_lines() -> Vec<MotionTextSegment> {
 }
 
 impl Gallery {
-    pub(super) fn new(phase: Rc<Cell<u8>>) -> Self {
+    pub(super) fn new(_phase: Rc<Cell<u8>>) -> Self {
         let styles = GtkBox::new(Orientation::Vertical, 8);
         let animations = GtkBox::new(Orientation::Vertical, 8);
         for panel in [&styles, &animations] {
@@ -236,112 +235,122 @@ impl Gallery {
         let source = Rc::new(RefCell::new(example_lines()));
         let mut previews = Vec::new();
         let mut effects = Vec::new();
-        let mut first: Option<ToggleButton> = None;
-        for effect in Effect::ALL {
-            let (button, area, caption) = effect_tile(&t(effect.label()), effect == Effect::None);
-            if let Some(first) = &first {
-                button.set_group(Some(first));
-            } else {
-                first = Some(button.clone());
-            }
-            animations.append(&button);
-            effects.push((effect, button.clone()));
-            if effect == Effect::None {
-                continue;
-            }
-            let hover = Rc::new(Cell::new(None::<Instant>));
-            area.set_draw_func({
-                let source = source.clone();
-                let hover = hover.clone();
-                let phase = phase.clone();
-                let button = button.downgrade();
-                move |area, cr, w, h| {
-                    let full = area.color();
-                    if let Some(start) = hover.get() {
-                        // Hover plays the real animation at full strength,
-                        // like the Motion Enter/Exit gallery tiles.
-                        let sample = (effect, phase.get(), start.elapsed().as_secs_f64());
+        let mut phase_boxes = Vec::new();
+        for phase_index in 0..=2u8 {
+            let list = GtkBox::new(Orientation::Vertical, 8);
+            list.set_visible(phase_index == 0);
+            animations.append(&list);
+            phase_boxes.push(list.clone());
+            let mut first: Option<ToggleButton> = None;
+            for &effect in Effect::phase_animations(phase_index) {
+                let (button, area, caption) =
+                    effect_tile(&t(effect.label()), effect == Effect::None);
+                if let Some(first) = &first {
+                    button.set_group(Some(first));
+                } else {
+                    first = Some(button.clone());
+                }
+                list.append(&button);
+                effects.push((phase_index, effect, button.clone()));
+                if effect == Effect::None {
+                    continue;
+                }
+                let hover = Rc::new(Cell::new(None::<Instant>));
+                area.set_draw_func({
+                    let source = source.clone();
+                    let hover = hover.clone();
+                    let button = button.downgrade();
+                    move |area, cr, w, h| {
+                        let full = area.color();
+                        if let Some(start) = hover.get() {
+                            // Hover plays the real animation at full strength,
+                            // like the Motion Enter/Exit gallery tiles.
+                            let sample = (effect, phase_index, start.elapsed().as_secs_f64());
+                            super::motion_render::paint_text_tile(
+                                cr,
+                                w,
+                                h,
+                                &source.borrow(),
+                                Some(sample),
+                                full,
+                            );
+                            return;
+                        }
+                        // At rest the preview sits faded behind a centered glyph
+                        // and its caption, so the gallery reads as icons first and
+                        // comes alive under the pointer.
+                        let selected = button.upgrade().is_some_and(|button| button.is_active());
+                        let faded = if selected { 0.35 } else { 0.14 };
+                        let _ = cr.push_group();
                         super::motion_render::paint_text_tile(
                             cr,
                             w,
                             h,
                             &source.borrow(),
-                            Some(sample),
+                            None,
                             full,
                         );
-                        return;
+                        let _ = cr.pop_group_to_source();
+                        let _ = cr.paint_with_alpha(faded);
+                        paint_text_effect_glyph(
+                            cr,
+                            effect,
+                            f64::from(w) / 2.0,
+                            f64::from(h) / 2.0 - 9.0,
+                            (f64::from(h) * 0.22).clamp(18.0, 26.0),
+                            full,
+                        );
                     }
-                    // At rest the preview sits faded behind a centered glyph
-                    // and its caption, so the gallery reads as icons first and
-                    // comes alive under the pointer.
-                    let selected = button.upgrade().is_some_and(|button| button.is_active());
-                    let faded = if selected { 0.35 } else { 0.14 };
-                    let _ = cr.push_group();
-                    super::motion_render::paint_text_tile(
-                        cr,
-                        w,
-                        h,
-                        &source.borrow(),
-                        None,
-                        full,
-                    );
-                    let _ = cr.pop_group_to_source();
-                    let _ = cr.paint_with_alpha(faded);
-                    paint_text_effect_glyph(
-                        cr,
-                        effect,
-                        f64::from(w) / 2.0,
-                        f64::from(h) / 2.0 - 9.0,
-                        (f64::from(h) * 0.22).clamp(18.0, 26.0),
-                        full,
-                    );
-                }
-            });
-            let pointer = gtk4::EventControllerMotion::new();
-            pointer.connect_enter({
-                let hover = hover.clone();
-                let area = area.clone();
-                let caption = caption.clone();
-                move |_, _, _| {
-                    caption.set_visible(false);
-                    let start = Instant::now();
-                    hover.set(Some(start));
+                });
+                let pointer = gtk4::EventControllerMotion::new();
+                pointer.connect_enter({
                     let hover = hover.clone();
-                    let area = area.downgrade();
-                    glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
-                        let Some(area) = area.upgrade() else {
-                            return glib::ControlFlow::Break;
-                        };
-                        if hover.get() != Some(start) || !area.is_mapped() {
-                            return glib::ControlFlow::Break;
-                        }
+                    let area = area.clone();
+                    let caption = caption.clone();
+                    move |_, _, _| {
+                        caption.set_visible(false);
+                        let start = Instant::now();
+                        hover.set(Some(start));
+                        let hover = hover.clone();
+                        let area = area.downgrade();
+                        glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+                            let Some(area) = area.upgrade() else {
+                                return glib::ControlFlow::Break;
+                            };
+                            if hover.get() != Some(start) || !area.is_mapped() {
+                                return glib::ControlFlow::Break;
+                            }
+                            area.queue_draw();
+                            glib::ControlFlow::Continue
+                        });
+                    }
+                });
+                let reset = {
+                    let area = area.clone();
+                    move || {
+                        hover.set(None);
+                        caption.set_visible(true);
                         area.queue_draw();
-                        glib::ControlFlow::Continue
-                    });
-                }
-            });
-            let reset = {
-                let area = area.clone();
-                move || {
-                    hover.set(None);
-                    caption.set_visible(true);
-                    area.queue_draw();
-                }
-            };
-            pointer.connect_leave({
-                let reset = reset.clone();
-                move |_| reset()
-            });
-            button.connect_unmap(move |_| reset());
-            button.add_controller(pointer);
-            previews.push(area);
+                    }
+                };
+                pointer.connect_leave({
+                    let reset = reset.clone();
+                    move |_| reset()
+                });
+                button.connect_unmap(move |_| reset());
+                button.add_controller(pointer);
+                previews.push(area);
+            }
         }
         let preview_handles: Vec<_> = previews.iter().map(DrawingArea::downgrade).collect();
-        for (_, button) in &effects {
+        for (_, _, button) in &effects {
             button.connect_toggled({
                 let preview_handles = preview_handles.clone();
                 move |_| {
-                    for area in preview_handles.iter().filter_map(gtk4::glib::WeakRef::upgrade) {
+                    for area in preview_handles
+                        .iter()
+                        .filter_map(gtk4::glib::WeakRef::upgrade)
+                    {
                         area.queue_draw();
                     }
                 }
@@ -355,6 +364,7 @@ impl Gallery {
             direction,
             strength,
             heading,
+            phase_boxes,
             source,
             previews,
         }
@@ -385,6 +395,9 @@ impl Gallery {
             "Emphasis Animations",
             "Exit Animations",
         ][phase as usize]));
+        for (index, list) in self.phase_boxes.iter().enumerate() {
+            list.set_visible(index == phase as usize);
+        }
         for (value, button) in &self.scale {
             button.set_active(*value == movement.scale);
         }
@@ -449,13 +462,17 @@ fn paint_text_effect_glyph(
             cr.line_to(18.0, 18.0);
         }
         Effect::Fade => {
-            cr.arc(12.0, 12.0, 8.0, 0.0, TAU);
-            let _ = cr.stroke();
-            set_source(cr, color, 0.85);
-            cr.arc(12.0, 12.0, 6.0, -FRAC_PI_2, FRAC_PI_2);
-            cr.close_path();
-            let _ = cr.fill();
             set_source(cr, color, 1.0);
+            for row in 0..5 {
+                for col in 0..5 {
+                    let x = 4.2 + f64::from(col) * 3.9;
+                    let y = 4.2 + f64::from(row) * 3.9;
+                    let distance = ((x - 12.0).powi(2) + (y - 12.0).powi(2)).sqrt();
+                    let radius = (1.25 - distance * 0.085).clamp(0.45, 1.25);
+                    cr.arc(x, y, radius, 0.0, TAU);
+                    let _ = cr.fill();
+                }
+            }
             return;
         }
         Effect::Typewriter => {
@@ -473,20 +490,18 @@ fn paint_text_effect_glyph(
             cr.line_to(21.0, 19.0);
         }
         Effect::Focus => {
-            cr.move_to(3.5, 9.0);
-            cr.line_to(3.5, 3.5);
-            cr.line_to(9.0, 3.5);
-            cr.move_to(15.0, 3.5);
-            cr.line_to(20.5, 3.5);
-            cr.line_to(20.5, 9.0);
-            cr.move_to(20.5, 15.0);
-            cr.line_to(20.5, 20.5);
-            cr.line_to(15.0, 20.5);
-            cr.move_to(9.0, 20.5);
-            cr.line_to(3.5, 20.5);
-            cr.line_to(3.5, 15.0);
-            cr.new_sub_path();
-            cr.arc(12.0, 12.0, 2.2, 0.0, TAU);
+            cr.arc(12.0, 12.0, 8.6, 0.0, TAU);
+            for blade in 0..6 {
+                let angle = f64::from(blade) * TAU / 6.0 + 0.35;
+                let outer = (12.0 + angle.cos() * 8.4, 12.0 + angle.sin() * 8.4);
+                let inner_angle = angle + 1.05;
+                let inner = (
+                    12.0 + inner_angle.cos() * 3.4,
+                    12.0 + inner_angle.sin() * 3.4,
+                );
+                cr.move_to(outer.0, outer.1);
+                cr.line_to(inner.0, inner.1);
+            }
         }
         Effect::Pop => {
             cr.arc(12.0, 12.0, 3.4, 0.0, TAU);
@@ -575,6 +590,137 @@ fn paint_text_effect_glyph(
             cr.move_to(5.6, 14.0);
             cr.line_to(10.4, 14.0);
             arrow(cr, 18.0, 19.0, 18.0, 5.5);
+        }
+        Effect::Wave => {
+            cr.move_to(3.0, 7.0);
+            cr.line_to(12.5, 7.0);
+            cr.curve_to(16.0, 7.0, 18.5, 9.5, 18.5, 13.0);
+            cr.line_to(18.5, 20.5);
+        }
+        Effect::Shimmer => {
+            let sparkle = |cx: f64, cy: f64, radius: f64| {
+                cr.move_to(cx, cy - radius);
+                cr.curve_to(
+                    cx + radius * 0.12,
+                    cy - radius * 0.25,
+                    cx + radius * 0.25,
+                    cy - radius * 0.12,
+                    cx + radius,
+                    cy,
+                );
+                cr.curve_to(
+                    cx + radius * 0.25,
+                    cy + radius * 0.12,
+                    cx + radius * 0.12,
+                    cy + radius * 0.25,
+                    cx,
+                    cy + radius,
+                );
+                cr.curve_to(
+                    cx - radius * 0.12,
+                    cy + radius * 0.25,
+                    cx - radius * 0.25,
+                    cy + radius * 0.12,
+                    cx - radius,
+                    cy,
+                );
+                cr.curve_to(
+                    cx - radius * 0.25,
+                    cy - radius * 0.12,
+                    cx - radius * 0.12,
+                    cy - radius * 0.25,
+                    cx,
+                    cy - radius,
+                );
+                cr.close_path();
+            };
+            set_source(cr, color, 1.0);
+            sparkle(15.0, 9.0, 5.6);
+            let _ = cr.fill();
+            sparkle(7.5, 17.0, 3.0);
+            let _ = cr.fill();
+            return;
+        }
+        Effect::Twinkle => {
+            set_source(cr, color, 1.0);
+            cr.move_to(12.0, 3.0);
+            cr.curve_to(12.7, 8.0, 15.5, 11.0, 21.0, 12.0);
+            cr.curve_to(15.5, 13.0, 12.7, 16.0, 12.0, 21.0);
+            cr.curve_to(11.3, 16.0, 8.5, 13.0, 3.0, 12.0);
+            cr.curve_to(8.5, 11.0, 11.3, 8.0, 12.0, 3.0);
+            cr.close_path();
+            let _ = cr.fill();
+            return;
+        }
+        Effect::Pulse => {
+            cr.set_line_width(2.0);
+            for ray in 0..8 {
+                let angle = f64::from(ray) * TAU / 8.0;
+                cr.move_to(12.0 + angle.cos() * 5.6, 12.0 + angle.sin() * 5.6);
+                cr.line_to(12.0 + angle.cos() * 9.0, 12.0 + angle.sin() * 9.0);
+            }
+        }
+        Effect::Grow => {
+            arrow(cr, 10.5, 13.0, 19.5, 4.0);
+            arrow(cr, 13.0, 11.0, 4.0, 20.0);
+        }
+        Effect::Shrink => {
+            arrow(cr, 20.0, 3.5, 13.0, 10.5);
+            arrow(cr, 3.5, 20.0, 10.5, 13.0);
+        }
+        Effect::Expand => {
+            arrow(cr, 11.0, 13.0, 20.0, 4.0);
+            arrow(cr, 13.0, 11.0, 4.0, 20.0);
+        }
+        Effect::TypewriterOut => {
+            cr.move_to(3.5, 19.0);
+            cr.line_to(8.5, 5.5);
+            cr.line_to(13.5, 19.0);
+            cr.move_to(5.4, 14.3);
+            cr.line_to(11.6, 14.3);
+            cr.move_to(17.5, 4.5);
+            cr.line_to(17.5, 19.5);
+            cr.move_to(15.0, 4.5);
+            cr.line_to(20.0, 4.5);
+            cr.move_to(15.0, 19.5);
+            cr.line_to(20.0, 19.5);
+        }
+        Effect::PopOut => {
+            cr.move_to(5.5, 20.0);
+            cr.curve_to(6.5, 12.0, 7.5, 6.0, 10.0, 6.0);
+            cr.curve_to(11.6, 6.0, 12.0, 10.5, 14.5, 10.5);
+            cr.curve_to(16.0, 10.5, 17.0, 9.5, 18.5, 8.5);
+        }
+        Effect::CascadeOut => arrow(cr, 12.0, 4.5, 12.0, 19.5),
+        Effect::ScatterOut => {
+            arrow(cr, 5.0, 19.0, 19.0, 5.0);
+            arrow(cr, 6.0, 5.5, 17.5, 17.0);
+        }
+        Effect::Sink => {
+            cr.arc(12.0, 12.0, 8.6, 0.0, TAU);
+            arrow(cr, 12.0, 7.5, 12.0, 16.0);
+        }
+        Effect::Lift => {
+            set_source(cr, color, 1.0);
+            cr.arc(12.0, 12.0, 8.8, 0.0, TAU);
+            let _ = cr.fill();
+            cr.set_operator(Operator::Clear);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+            cr.move_to(12.0, 16.5);
+            cr.line_to(12.0, 7.5);
+            cr.move_to(8.7, 10.8);
+            cr.line_to(12.0, 7.5);
+            cr.line_to(15.3, 10.8);
+            let _ = cr.stroke();
+            cr.set_operator(Operator::Over);
+            return;
+        }
+        Effect::LettersSink => {
+            cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
+            cr.set_font_size(14.5);
+            cr.move_to(2.6, 18.2);
+            let _ = cr.show_text("Aa");
+            return;
         }
     }
     let _ = cr.stroke();
