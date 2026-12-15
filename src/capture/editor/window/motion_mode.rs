@@ -22,6 +22,7 @@ pub(super) use upscale_preview::{choose_export_scale, show_output_result, Output
 mod watermark;
 mod watermark_pad;
 mod widgets;
+mod word_styler;
 
 pub(super) use appearance::build_motion_appearance_panel;
 pub(super) use appearance::build_static_appearance_panel;
@@ -37,14 +38,12 @@ pub(super) use transition::{
     apply_editor_mode, install_confirm_overlay, request_enter_motion, request_leave_motion,
     show_motion_tool_page, MotionModeChrome,
 };
-pub(super) use watermark::build_motion_watermark_panel;
 pub(in crate::capture::editor::window) use widgets::position_slider_row;
 pub(super) const MOTION_PAGE: &str = "motion";
 pub(super) const STATIC_PAGE: &str = "static";
 /// Inspector stack pages owned by the Motion tool row, in tab order.
 pub(super) const TEXT_PAGE: &str = "motion-text";
 pub(super) const APPEARANCE_PAGE: &str = "motion-appearance";
-pub(super) const WATERMARK_PAGE: &str = "motion-watermark";
 
 #[cfg(test)]
 mod tests {
@@ -499,7 +498,7 @@ mod tests {
             tabs_at < motion_at && motion_at < scroll_at,
             "Motion tabs belong between the Static tabs and the scrolling page"
         );
-        for caption in ["\"Motion\"", "\"Text\"", "\"Canvas\"", "\"Logo\""] {
+        for caption in ["\"Motion\"", "\"Text\"", "\"Canvas\""] {
             assert!(
                 inspectors.contains(caption),
                 "the Motion row labels {caption} on its items"
@@ -507,7 +506,11 @@ mod tests {
         }
         assert!(
             inspectors.contains("motion_tabs.set_homogeneous(true)"),
-            "the four items share the 210px content width evenly"
+            "the three items share the 210px content width evenly"
+        );
+        assert!(
+            !inspectors.contains("MotionNavIcon::Logo"),
+            "watermark controls belong in shared Appearance, not a Motion tab"
         );
         assert!(
             hosts_no_preview_overlay(host),
@@ -597,8 +600,8 @@ mod tests {
             let panels = [
                 ("move", &host.parts.panels.inspector),
                 ("text", &host.parts.panels.text_inspector),
+                // Appearance now contains the watermark disclosure as well.
                 ("appearance", &host.parts.panels.appearance_inspector),
-                ("watermark", &host.parts.panels.watermark_inspector),
             ];
             let mut report = Vec::new();
             for (name, panel) in panels {

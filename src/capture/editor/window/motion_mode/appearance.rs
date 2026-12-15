@@ -2009,7 +2009,7 @@ fn build_appearance_panel(
     sync_frame_selection(&initial_frame);
     frame_section.append(&dim_row);
     frame_section.append(&frame_revealer);
-    let frame_row = if still_panel {
+    if still_panel {
         let body = GtkBox::new(Orientation::Vertical, 10);
         body.add_css_class("editor-frame-popover-body");
         // Focusable so the popover can hold focus itself on open, rather than
@@ -2018,11 +2018,7 @@ fn build_appearance_panel(
         body.append(&frame_section);
         frame_revealer.set_reveal_child(true);
         expand_button.set_visible(false);
-        body
-    } else {
-        motion_disclosure_row("Frame", &frame_section)
-    };
-    if still_panel {
+        session.set_frame_picker(body);
         // A look can change both sections. Leave Background and Border as the user set them.
         session.set_look_panel_listener(Rc::new(move |panels| {
             for (reveal, open) in [
@@ -2035,10 +2031,10 @@ fn build_appearance_panel(
                 }
             }
         }));
-        session.set_frame_picker(frame_row);
-    } else {
-        root.append(&frame_row);
     }
+
+    let watermark = super::watermark::build_motion_watermark_panel(window, session, preview);
+    root.append(&motion_disclosure_row("Watermark", &watermark));
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
@@ -2927,6 +2923,16 @@ mod tests {
             production_source.contains("border_section.append(&radius.widget());"),
             "The radius slider follows the corner tiles in Border",
         );
+    }
+
+    #[test]
+    fn shared_appearance_contains_watermark_without_a_motion_frame_row() {
+        let source = include_str!("appearance.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(production.contains("build_motion_watermark_panel(window, session, preview)"));
+        assert!(production.contains("motion_disclosure_row(\"Watermark\", &watermark)"));
+        assert!(!production.contains("motion_disclosure_row(\"Frame\", &frame_section)"));
+        assert!(production.contains("session.set_frame_picker(body)"));
     }
 
     #[test]

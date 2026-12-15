@@ -1636,7 +1636,6 @@ fn setup_editor_window_full(
         motion_tab_btn,
         text_tab_btn,
         appearance_tab_btn,
-        watermark_tab_btn,
         background_tab_btn,
         colors_tab_btn,
         inspector,
@@ -1663,7 +1662,6 @@ fn setup_editor_window_full(
         placeholder_inspector: &placeholder_inspector,
         motion_inspector: &motion_host.parts.panels.inspector,
         motion_appearance_inspector: &motion_host.parts.panels.appearance_inspector,
-        motion_watermark_inspector: &motion_host.parts.panels.watermark_inspector,
         motion_text_inspector: &motion_host.parts.panels.text_inspector,
     });
 
@@ -2750,6 +2748,7 @@ fn setup_editor_window_full(
                 return;
             };
             let previous = slot.borrow().clone();
+            let was_visible = stack.visible_child_name().as_deref() == Some("background");
             let fresh = background_panel::build_shared_background_panel(
                 &window,
                 &session,
@@ -2762,7 +2761,7 @@ fn setup_editor_window_full(
             stack.remove(&previous);
             stack.add_named(&fresh, Some("background"));
             *slot.borrow_mut() = fresh;
-            if !in_motion.get() && stack.visible_child_name().as_deref() == Some("background") {
+            if !in_motion.get() && was_visible {
                 stack.set_visible_child_name("background");
             }
         }
@@ -2775,6 +2774,7 @@ fn setup_editor_window_full(
         let state = state.clone();
         let interact = background_interact_forwarder.clone();
         let sync_static_transform = sync_static_transform.clone();
+        let refresh_background_inspector = refresh_background_inspector.clone();
         Rc::new(move || {
             refresh_background_inspector();
             let posed = state
@@ -2843,7 +2843,6 @@ fn setup_editor_window_full(
         motion_tab_btn: &motion_tab_btn,
         text_tab_btn: &text_tab_btn,
         appearance_tab_btn: &appearance_tab_btn,
-        watermark_tab_btn: &watermark_tab_btn,
         state: &state,
         empty_drop_zone,
         static_preview: &drawing_area,
@@ -3008,12 +3007,13 @@ fn setup_editor_window_full(
         let motion_session = motion_host.session();
         let state_sync = state.clone();
         drawing_area.add_tick_callback(move |_, _| {
-            let (appearance, frame, scene_shadow) = {
+            let (appearance, frame, scene_shadow, watermark) = {
                 let rt = motion_session.runtime.borrow();
                 (
                     rt.motion.appearance.clone(),
                     rt.motion.frame.clone(),
                     rt.motion.scene_shadow.clone(),
+                    rt.motion.watermark.clone(),
                 )
             };
             if let Ok(mut st) = state_sync.try_lock() {
@@ -3023,6 +3023,7 @@ fn setup_editor_window_full(
                     &scene_shadow,
                     &mut st,
                 );
+                st.watermark = watermark;
             }
             glib::ControlFlow::Continue
         });
@@ -3207,11 +3208,25 @@ fn setup_editor_window_full(
         sync_motion_crop_history: sync_motion_crop_history.clone(),
         undo_motion_history: Rc::new({
             let session = motion_host.session();
-            move || session.runtime.borrow_mut().undo_motion()
+            let refresh = refresh_background_inspector.clone();
+            move || {
+                let changed = session.runtime.borrow_mut().undo_motion();
+                if changed {
+                    refresh();
+                }
+                changed
+            }
         }),
         redo_motion_history: Rc::new({
             let session = motion_host.session();
-            move || session.runtime.borrow_mut().redo_motion()
+            let refresh = refresh_background_inspector.clone();
+            move || {
+                let changed = session.runtime.borrow_mut().redo_motion();
+                if changed {
+                    refresh();
+                }
+                changed
+            }
         }),
         draw_btn: draw_btn.clone(),
         arrow_btn: arrow_btn.clone(),

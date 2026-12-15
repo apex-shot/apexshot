@@ -323,6 +323,20 @@ impl MotionTextPlacement {
     }
 }
 
+fn motion_text_weight(bold: bool, weight: u16) -> pango::Weight {
+    if bold {
+        pango::Weight::Bold
+    } else {
+        match weight {
+            0..=349 => pango::Weight::Light,
+            350..=449 => pango::Weight::Normal,
+            450..=599 => pango::Weight::Medium,
+            600..=699 => pango::Weight::Semibold,
+            _ => pango::Weight::Bold,
+        }
+    }
+}
+
 fn motion_text_layout(
     context: &Context,
     format: &MotionTextFormat,
@@ -334,17 +348,7 @@ fn motion_text_layout(
     let mut description = pango::FontDescription::new();
     description.set_family(&format.font_family);
     description.set_absolute_size(font_size * f64::from(pango::SCALE));
-    description.set_weight(if format.bold {
-        pango::Weight::Bold
-    } else {
-        match format.weight {
-            0..=349 => pango::Weight::Light,
-            350..=449 => pango::Weight::Normal,
-            450..=599 => pango::Weight::Medium,
-            600..=699 => pango::Weight::Semibold,
-            _ => pango::Weight::Bold,
-        }
-    });
+    description.set_weight(motion_text_weight(format.bold, format.weight));
     description.set_style(if format.italic {
         pango::Style::Italic
     } else {
@@ -357,7 +361,89 @@ fn motion_text_layout(
             .line_spacing
             .clamp(MIN_MOTION_TEXT_LINE_SPACING, MAX_MOTION_TEXT_LINE_SPACING) as f32,
     );
-    if format.letter_spacing.abs() > 1e-6 {
+    if !format.word_styles.is_empty() && !text.is_empty() {
+        // Attribute runs cover every byte, with whitespace inheriting the base
+        // format, so overlapping Pango attributes never fight over a range.
+        let attributes = pango::AttrList::new();
+        let spans = crate::recording::editor::model::motion_text_word_spans(text);
+        let mut runs: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        let mut cursor = 0usize;
+        for (word, &(start, end)) in spans.iter().enumerate() {
+            if cursor < start {
+                runs.push((cursor, start, None));
+            }
+            runs.push((start, end, Some(word)));
+            cursor = end;
+        }
+        if cursor < text.len() {
+            runs.push((cursor, text.len(), None));
+        }
+        for (start, end, word) in runs {
+            if start >= end {
+                continue;
+            }
+            let style = word.and_then(|index| format.word_styles.get(index));
+            let family = style
+                .and_then(|style| style.font_family.as_deref())
+                .unwrap_or(&format.font_family);
+            let word_font = (font_size
+                * style.and_then(|style| style.size_scale).unwrap_or(1.0))
+                .max(1.0);
+            let bold = style.and_then(|style| style.bold).unwrap_or(format.bold);
+            let weight = style
+                .and_then(|style| style.weight)
+                .unwrap_or(format.weight);
+            let italic = style
+                .and_then(|style| style.italic)
+                .unwrap_or(format.italic);
+            let spacing = style
+                .and_then(|style| style.letter_spacing)
+                .unwrap_or(format.letter_spacing);
+            let color = style
+                .and_then(|style| style.color)
+                .unwrap_or([format.color[0], format.color[1], format.color[2]]);
+            let start = start as u32;
+            let end = end as u32;
+            let mut family_attr = pango::AttrString::new_family(family);
+            family_attr.set_start_index(start);
+            family_attr.set_end_index(end);
+            attributes.insert(family_attr);
+            let mut color_attr = pango::AttrColor::new_foreground(
+                (color[0].clamp(0.0, 1.0) * 65535.0).round() as u16,
+                (color[1].clamp(0.0, 1.0) * 65535.0).round() as u16,
+                (color[2].clamp(0.0, 1.0) * 65535.0).round() as u16,
+            );
+            color_attr.set_start_index(start);
+            color_attr.set_end_index(end);
+            attributes.insert(color_attr);
+            let mut size_attr = pango::AttrSize::new_size_absolute(
+                (word_font * f64::from(pango::SCALE)).round() as i32,
+            );
+            size_attr.set_start_index(start);
+            size_attr.set_end_index(end);
+            attributes.insert(size_attr);
+            let mut weight_attr =
+                pango::AttrInt::new_weight(motion_text_weight(bold, weight));
+            weight_attr.set_start_index(start);
+            weight_attr.set_end_index(end);
+            attributes.insert(weight_attr);
+            let mut style_attr = pango::AttrInt::new_style(if italic {
+                pango::Style::Italic
+            } else {
+                pango::Style::Normal
+            });
+            style_attr.set_start_index(start);
+            style_attr.set_end_index(end);
+            attributes.insert(style_attr);
+            let mut spacing_attr = pango::AttrInt::new_letter_spacing(
+                (spacing * word_font * f64::from(pango::SCALE)).round() as i32,
+            );
+            spacing_attr.set_start_index(start);
+            spacing_attr.set_end_index(end);
+            attributes.insert(spacing_attr);
+        }
+        layout.set_attributes(Some(&attributes));
+    } else if format.letter_spacing.abs() > 1e-6 {
         let attributes = pango::AttrList::new();
         attributes.insert(pango::AttrInt::new_letter_spacing(
             (format.letter_spacing * font_size * f64::from(pango::SCALE)).round() as i32,
@@ -519,10 +605,13 @@ pub(in crate::capture::editor::window) fn motion_text_placement(
     } else {
         0.0
     };
-    let left = f64::from(ink.x()) - outline;
-    let top = f64::from(ink.y()) - outline;
-    let right = f64::from(ink.x() + ink.width()) + outline;
-    let bottom = f64::from(ink.y() + ink.height()) + outline + shadow;
+    // Anchor and scale against the stable logical line box rather than glyph
+    // ink. Ink extents change with ascenders, descenders, and side bearings on
+    // every keystroke, which made the title wobble while the user typed.
+    let left = f64::from(logical.x()) - outline;
+    let top = f64::from(logical.y()) - outline;
+    let right = f64::from(logical.x() + logical.width()) + outline;
+    let bottom = f64::from(logical.y() + logical.height()) + outline + shadow;
     let rotation = motion_text_box_matrix(0.0, 0.0, box_w, box_h, format.rotation, 1.0);
     let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
         .map(|(x, y)| rotation.transform_point(x, y));
@@ -546,11 +635,65 @@ pub(in crate::capture::editor::window) fn motion_text_placement(
     let scale = ((reference.width - inset * 2.0).max(1.0) / (max_x - min_x).max(1.0))
         .min((reference.height - inset * 2.0).max(1.0) / (max_y - min_y).max(1.0))
         .min(1.0);
-    let half_w = (max_x - min_x) * scale * 0.5;
-    let half_h = (max_y - min_y) * scale * 0.5;
+    // Edge clamping still uses the bright ink bounds so the title can reach
+    // the frame edge; interior positions stay fixed to the stable logical box.
+    let scaled_rotation = motion_text_box_matrix(0.0, 0.0, box_w, box_h, format.rotation, scale);
+    let logical_center = (
+        f64::from(logical.x()) + f64::from(logical.width()) * 0.5,
+        f64::from(logical.y()) + f64::from(logical.height()) * 0.5,
+    );
+    let logical_center_scaled =
+        scaled_rotation.transform_point(logical_center.0, logical_center.1);
+    let ink_corners = [
+        (
+            f64::from(ink.x()) - outline,
+            f64::from(ink.y()) - outline,
+        ),
+        (
+            f64::from(ink.x() + ink.width()) + outline,
+            f64::from(ink.y()) - outline,
+        ),
+        (
+            f64::from(ink.x() + ink.width()) + outline,
+            f64::from(ink.y() + ink.height()) + outline + shadow,
+        ),
+        (
+            f64::from(ink.x()) - outline,
+            f64::from(ink.y() + ink.height()) + outline + shadow,
+        ),
+    ];
+    let ink_offsets = ink_corners.map(|(x, y)| {
+        let point = scaled_rotation.transform_point(x, y);
+        (
+            point.0 - logical_center_scaled.0,
+            point.1 - logical_center_scaled.1,
+        )
+    });
+    let ink_min_x = ink_offsets
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let ink_max_x = ink_offsets
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let ink_min_y = ink_offsets
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
+    let ink_max_y = ink_offsets
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
     let position_range = [
-        (half_w + inset, reference.width - half_w - inset),
-        (half_h + inset, reference.height - half_h - inset),
+        (
+            inset - ink_min_x,
+            reference.width - inset - ink_max_x,
+        ),
+        (
+            inset - ink_min_y,
+            reference.height - inset - ink_max_y,
+        ),
     ];
     let position_band = if segment.annotation_coordinate_space.is_canvas() {
         (0.0, 1.0)
@@ -624,25 +767,150 @@ impl MotionTextPlacement {
         context.set_line_cap(gtk4::cairo::LineCap::Round);
         let outline = self.format.outline_width * self.font_size;
         context.set_line_width(outline.max(0.0));
-        if self.format.shadow {
-            let _ = context.save();
-            context.translate(0.0, self.font_size * 0.06);
-            context.set_source_rgba(0.0, 0.0, 0.0, alpha * 0.42);
+        let has_word_paint = self
+            .format
+            .word_styles
+            .iter()
+            .any(|style| style.color.is_some() || style.shadow.is_some());
+        if has_word_paint {
+            self.paint_word_runs(context, alpha, format_color, outline);
+        } else {
+            if self.format.shadow {
+                let _ = context.save();
+                context.translate(0.0, self.font_size * 0.06);
+                context.set_source_rgba(0.0, 0.0, 0.0, alpha * 0.42);
+                pangocairo::functions::layout_path(context, &self.layout);
+                if outline > 0.0 {
+                    let _ = context.stroke_preserve();
+                }
+                let _ = context.fill();
+                let _ = context.restore();
+            }
+            context.set_source_rgba(format_color[0], format_color[1], format_color[2], alpha);
             pangocairo::functions::layout_path(context, &self.layout);
             if outline > 0.0 {
                 let _ = context.stroke_preserve();
             }
             let _ = context.fill();
-            let _ = context.restore();
         }
-        context.set_source_rgba(format_color[0], format_color[1], format_color[2], alpha);
-        pangocairo::functions::layout_path(context, &self.layout);
-        if outline > 0.0 {
-            let _ = context.stroke_preserve();
-        }
-        let _ = context.fill();
         let _ = context.restore();
     }
+
+    /// Paint word overrides without rectangle-clipping glyph colours: Pango
+    /// colours each shaped run directly, so a styled word can never repaint a
+    /// neighbour or a descender from the line above. Shadows and outlines are
+    /// drawn underneath first, then the coloured fill is laid over them.
+    fn paint_word_runs(
+        &self,
+        context: &Context,
+        alpha: f64,
+        base_color: [f64; 4],
+        outline: f64,
+    ) {
+        let text = self.layout.text();
+        let spans = crate::recording::editor::model::motion_text_word_spans(&text);
+        if spans.is_empty() {
+            return;
+        }
+        context.push_group();
+        let pad_x = outline.max(0.0) + self.font_size * 0.08;
+        let pad_y = outline.max(0.0);
+        for (word, (start, end)) in spans.into_iter().enumerate() {
+            let style = self.format.word_styles.get(word);
+            let color = style
+                .and_then(|style| style.color)
+                .unwrap_or([base_color[0], base_color[1], base_color[2]]);
+            let shadow = style
+                .and_then(|style| style.shadow)
+                .unwrap_or(self.format.shadow);
+            if !shadow && outline <= 0.0 {
+                continue;
+            }
+            let rects = motion_text_word_clip_rects(&self.layout, start, end);
+            if rects.is_empty() {
+                continue;
+            }
+            let _ = context.save();
+            let shadow_pad = if shadow {
+                self.font_size * 0.06
+            } else {
+                0.0
+            };
+            for (x, y, width, height) in rects {
+                context.rectangle(
+                    x - pad_x,
+                    y - pad_y,
+                    width + pad_x * 2.0,
+                    height + pad_y * 2.0 + shadow_pad,
+                );
+            }
+            context.clip();
+            if shadow {
+                let _ = context.save();
+                context.translate(0.0, self.font_size * 0.06);
+                context.set_source_rgba(0.0, 0.0, 0.0, 0.42);
+                context.new_path();
+                pangocairo::functions::layout_path(context, &self.layout);
+                if outline > 0.0 {
+                    let _ = context.stroke_preserve();
+                }
+                let _ = context.fill();
+                let _ = context.restore();
+            }
+            if outline > 0.0 {
+                context.set_source_rgb(color[0], color[1], color[2]);
+                context.new_path();
+                pangocairo::functions::layout_path(context, &self.layout);
+                let _ = context.stroke();
+            }
+            let _ = context.restore();
+        }
+        context.set_source_rgb(1.0, 1.0, 1.0);
+        context.new_path();
+        context.move_to(0.0, 0.0);
+        pangocairo::functions::show_layout(context, &self.layout);
+        if let Ok(pattern) = context.pop_group() {
+            let _ = context.set_source(&pattern);
+            let _ = context.paint_with_alpha(alpha);
+        }
+    }
+}
+
+/// Paragraph-local clip rectangles for one word, split at wrapped lines.
+fn motion_text_word_clip_rects(
+    layout: &pango::Layout,
+    start: usize,
+    end: usize,
+) -> Vec<(f64, f64, f64, f64)> {
+    let unit = f64::from(pango::SCALE);
+    let mut rects = Vec::new();
+    for line_index in 0..layout.line_count() {
+        let Some(line) = layout.line(line_index) else {
+            continue;
+        };
+        let line_start = line.start_index().max(0) as usize;
+        let line_end = line_start + line.length().max(0) as usize;
+        if line_end <= start || line_start >= end {
+            continue;
+        }
+        let from = start.max(line_start);
+        let to = end.min(line_end);
+        if to <= from {
+            continue;
+        }
+        let row = layout.index_to_pos(line_start as i32);
+        let top = f64::from(row.y()) / unit;
+        let height = f64::from(row.height()) / unit;
+        for pair in line.x_ranges(from as i32, to as i32).chunks_exact(2) {
+            let (a, b) = (f64::from(pair[0]) / unit, f64::from(pair[1]) / unit);
+            let x = a.min(b);
+            let width = (b - a).abs();
+            if width > 0.0 {
+                rects.push((x, top, width, height));
+            }
+        }
+    }
+    rects
 }
 
 /// Draw every title. Card-attached titles follow the camera; Canvas titles are
@@ -843,11 +1111,11 @@ fn outside_line(
         text.format.exit_animation = Effect::None;
     }
     let mut placement = motion_text_placement(context, reference, &text, time)?;
-    let (ink, _) = placement.layout.pixel_extents();
-    let ink_center = f64::from(ink.x()) + f64::from(ink.width()) * 0.5;
+    let (_, logical) = placement.layout.pixel_extents();
+    let logical_center = f64::from(logical.x()) + f64::from(logical.width()) * 0.5;
     placement
         .to_stage
-        .translate(ink_center - group.text_width * 0.5, 0.0);
+        .translate(logical_center - group.text_width * 0.5, 0.0);
     Some((placement, frame))
 }
 

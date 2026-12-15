@@ -210,7 +210,7 @@ fn canvas_watermark_ink(mark: &MotionWatermark) -> [f64; 4] {
 /// Paint a stage-fixed watermark. UI style samples call this directly with
 /// their own `MotionStage`; the Motion compositor calls it after the card and
 /// titles so the mark never inherits the camera transform.
-pub(in crate::capture::editor::window) fn paint_canvas_watermark(
+pub(crate) fn paint_canvas_watermark(
     context: &Context,
     stage: MotionStage,
     mark: &MotionWatermark,

@@ -257,6 +257,8 @@ pub struct MotionTextFormatFile {
     pub outline_width: f64,
     #[serde(default = "default_true")]
     pub shadow: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub word_styles: Vec<crate::recording::editor::model::MotionTextWordStyle>,
 }
 
 impl Default for MotionTextFormatFile {
@@ -284,6 +286,7 @@ impl Default for MotionTextFormatFile {
             rotation: 0.0,
             outline_width: 0.0,
             shadow: true,
+            word_styles: Vec::new(),
         }
     }
 }
@@ -807,6 +810,7 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
             rotation: value.rotation,
             outline_width: value.outline_width,
             shadow: value.shadow,
+            word_styles: value.word_styles.clone(),
         }
     }
 }
@@ -841,6 +845,43 @@ impl From<&MotionTextFormatFile> for MotionTextFormat {
             rotation: value.rotation,
             outline_width: value.outline_width,
             shadow: value.shadow,
+            word_styles: value
+                .word_styles
+                .iter()
+                .map(
+                    |style| crate::recording::editor::model::MotionTextWordStyle {
+                        font_family: style.font_family.clone(),
+                        size_scale: style.size_scale.map(|scale| {
+                            if scale.is_finite() {
+                                scale.clamp(0.05, 20.0)
+                            } else {
+                                1.0
+                            }
+                        }),
+                        bold: style.bold,
+                        weight: style.weight.map(|weight| weight.clamp(100, 900)),
+                        italic: style.italic,
+                        color: style.color.map(|color| {
+                            [
+                                color[0].clamp(0.0, 1.0),
+                                color[1].clamp(0.0, 1.0),
+                                color[2].clamp(0.0, 1.0),
+                            ]
+                        }),
+                        letter_spacing: style.letter_spacing.map(|spacing| {
+                            if spacing.is_finite() {
+                                spacing.clamp(
+                                    crate::recording::editor::model::MIN_MOTION_TEXT_LETTER_SPACING,
+                                    crate::recording::editor::model::MAX_MOTION_TEXT_LETTER_SPACING,
+                                )
+                            } else {
+                                0.0
+                            }
+                        }),
+                        shadow: style.shadow,
+                    },
+                )
+                .collect(),
         }
     }
 }
@@ -2096,5 +2137,133 @@ mod tests {
 
         delete_project(&first);
         let _ = std::fs::remove_file(&second);
+    }
+
+    #[test]
+    fn word_spans_keep_punctuation_and_split_only_on_whitespace() {
+        use crate::recording::editor::model::motion_text_word_spans;
+
+        assert_eq!(
+            motion_text_word_spans("One night only."),
+            vec![(0, 3), (4, 9), (10, 15)]
+        );
+        assert_eq!(
+            motion_text_word_spans("Bring\n your   friends."),
+            vec![(0, 5), (7, 11), (14, 22)]
+        );
+        assert!(motion_text_word_spans("   \n").is_empty());
+        assert_eq!(motion_text_word_spans("Title"), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn word_styles_round_trip_and_legacy_titles_inherit_everything() {
+        let source = source_image();
+        let mut motion = MotionState::default();
+        let index = motion.add_text_at(0.0).expect("title clip");
+        motion.set_selected_text_value("One night only.".into());
+        motion.edit_selected_text_words(&[0], |style| {
+            style.font_family = Some("DejaVu Serif".into());
+            style.size_scale = Some(1.5);
+            style.bold = Some(false);
+            style.weight = Some(500);
+            style.italic = Some(true);
+            style.color = Some([0.9, 0.1, 0.2]);
+            style.letter_spacing = Some(0.12);
+            style.shadow = Some(false);
+        });
+        motion.set_selected_text_words_size(&[2], 2.0);
+        let expected = motion.text_segments[index].clone();
+
+        let project = to_project(&motion, &source);
+        let json = serde_json::to_string(&project).expect("project serializes");
+        assert!(json.contains("word_styles"), "word styles are saved");
+        let restored: MotionProjectFile = serde_json::from_str(&json).expect("project parses");
+        let mut loaded = MotionState::default();
+        restored.apply_to(&mut loaded);
+        assert_eq!(loaded.text_segments, vec![expected]);
+        assert_eq!(
+            loaded.text_segments[0].format.word_styles[0].color.unwrap(),
+            [0.9, 0.1, 0.2]
+        );
+        assert!(
+            (loaded.text_segments[0].format.word_styles[2]
+                .size_scale
+                .unwrap()
+                - 2.0)
+                .abs()
+                < f64::EPSILON
+        );
+
+        let mut legacy = serde_json::to_value(&project).unwrap();
+        legacy
+            .get_mut("text_segments")
+            .and_then(|value| value.get_mut(0))
+            .and_then(|value| value.get_mut("format"))
+            .and_then(|value| value.as_object_mut())
+            .expect("format object")
+            .remove("word_styles");
+        let legacy: MotionProjectFile =
+            serde_json::from_value(legacy).expect("legacy title with word styles parses");
+        let mut restored = MotionState::default();
+        legacy.apply_to(&mut restored);
+        assert!(restored.text_segments[0].format.word_styles.is_empty());
+    }
+
+    #[test]
+    fn base_style_edits_clear_word_overrides_or_leave_other_properties() {
+        let mut motion = MotionState::default();
+        motion.add_text_at(0.0).expect("title clip");
+        motion.set_selected_text_value("One night only.".into());
+        motion.edit_selected_text_words(&[1], |style| {
+            style.color = Some([1.0, 0.0, 0.0]);
+            style.letter_spacing = Some(0.2);
+        });
+        motion.set_selected_text_words_size(&[1], 1.5);
+
+        motion.set_selected_text_color([0.1, 0.2, 0.3, 1.0]);
+        let style = &motion.selected_text_segment().unwrap().format.word_styles[1];
+        assert!(
+            style.color.is_none(),
+            "a base colour clears word colour overrides"
+        );
+        assert_eq!(style.letter_spacing, Some(0.2));
+        assert!(style.size_scale.is_some());
+
+        motion.set_selected_text_letter_spacing(0.05);
+        assert!(
+            motion.selected_text_segment().unwrap().format.word_styles[1]
+                .letter_spacing
+                .is_none()
+        );
+
+        motion.set_selected_text_size(1.2);
+        assert!(
+            motion.selected_text_segment().unwrap().format.word_styles[1]
+                .size_scale
+                .is_none()
+        );
+
+        motion.edit_selected_text_words(&[0, 2], |style| style.italic = Some(true));
+        motion.set_selected_text_italic(false);
+        assert!(motion
+            .selected_text_segment()
+            .unwrap()
+            .format
+            .word_styles
+            .iter()
+            .all(|style| style.italic.is_none()));
+
+        motion.edit_selected_text_words(&[0], |style| style.bold = Some(true));
+        motion.set_selected_text_value("Short".into());
+        assert_eq!(
+            motion
+                .selected_text_segment()
+                .unwrap()
+                .format
+                .word_styles
+                .len(),
+            1,
+            "editing down to a single word drops stale word entries"
+        );
     }
 }

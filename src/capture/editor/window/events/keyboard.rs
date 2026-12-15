@@ -32,6 +32,8 @@ pub(super) fn wire_window_keyboard(
     crop_apply_btn: &Button,
     crop_cancel_btn: &Button,
     sync_motion_crop_history: &Rc<dyn Fn()>,
+    undo_motion_history: &Rc<dyn Fn() -> bool>,
+    redo_motion_history: &Rc<dyn Fn() -> bool>,
     space_pan_active: &Rc<Cell<bool>>,
     space_pan_dragging: &Rc<Cell<bool>>,
     eyedropper_mode: &Rc<Cell<bool>>,
@@ -49,6 +51,8 @@ pub(super) fn wire_window_keyboard(
     let crop_apply_btn = crop_apply_btn.clone();
     let crop_cancel_btn = crop_cancel_btn.clone();
     let sync_motion_crop_history = sync_motion_crop_history.clone();
+    let undo_motion_history = undo_motion_history.clone();
+    let redo_motion_history = redo_motion_history.clone();
     super::text_input::wire_text_input(window, in_motion, state, transform, drawing_area);
     // Capture-phase Space handler: tool/chrome buttons are often focusable and
     // would activate on Space in the bubble phase, which breaks hand-pan after
@@ -176,11 +180,17 @@ pub(super) fn wire_window_keyboard(
         let pressed = key.to_unicode();
 
         if ctrl && (pressed == Some('z') || pressed == Some('Z')) {
-            let changed = if shift {
+            let static_changed = if shift {
                 state_keys.lock().unwrap().redo()
             } else {
                 state_keys.lock().unwrap().undo()
             };
+            let changed = static_changed
+                || if shift {
+                    redo_motion_history()
+                } else {
+                    undo_motion_history()
+                };
             if changed {
                 sync_motion_crop_history();
                 sync_select_inspector_keys();
@@ -192,7 +202,8 @@ pub(super) fn wire_window_keyboard(
         }
 
         if ctrl && (pressed == Some('y') || pressed == Some('Y')) {
-            if state_keys.lock().unwrap().redo() {
+            let static_changed = state_keys.lock().unwrap().redo();
+            if static_changed || redo_motion_history() {
                 sync_motion_crop_history();
                 sync_select_inspector_keys();
                 if let Some(area) = drawing_area_keys.upgrade() {

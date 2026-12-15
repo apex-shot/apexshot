@@ -4449,4 +4449,168 @@ mod tests {
             "and has just finished by the end of the clip"
         );
     }
+
+    #[test]
+    fn word_size_scale_changes_only_the_styled_word_in_the_layout() {
+        use crate::recording::editor::model::MotionTextFormat;
+
+        let surface =
+            ImageSurface::create(Format::ARgb32, 1, 1).unwrap();
+        let context = Context::new(&surface).unwrap();
+        let mut format = MotionTextFormat::default();
+        format.shadow = false;
+        let base = super::motion_text_layout(&context, &format, "One night", 40.0, 0.0);
+        format.word_styles.push(Default::default());
+        format.word_styles.push(
+            crate::recording::editor::model::MotionTextWordStyle {
+                size_scale: Some(1.8),
+                ..Default::default()
+            },
+        );
+        let styled =
+            super::motion_text_layout(&context, &format, "One night", 40.0, 0.0);
+        assert!(
+            styled.pixel_size().1 > base.pixel_size().1,
+            "a larger word raises the shaped line height"
+        );
+        let spans = crate::recording::editor::model::motion_text_word_spans("One night");
+        let first = super::motion_text_word_clip_rects(&styled, spans[0].0, spans[0].1);
+        let second = super::motion_text_word_clip_rects(&styled, spans[1].0, spans[1].1);
+        assert!(!first.is_empty() && !second.is_empty());
+        assert!(
+            second[0].0 > first[0].0 + first[0].2,
+            "each word clips to its own horizontal run"
+        );
+    }
+
+    #[test]
+    fn typing_does_not_jitter_the_title_line() {
+        let card = black_card(200, 150);
+        let context = Context::new(&card).unwrap();
+        let stage = MotionStage::frame(600.0, 400.0);
+        let appearance = MotionAppearance {
+            background_padding: 0.0,
+            background_fill_type: MotionBackgroundFillType::Color,
+            ..MotionAppearance::default()
+        };
+        let card = card_layout(
+            &card,
+            1.0,
+            stage,
+            &appearance,
+            None,
+            MotionTransform::default(),
+            (0.5, 0.5),
+        );
+        // A free-position title keeps its vertical line box put when
+        // descenders or ascenders appear while typing.
+        let vertical_origin = |text: &str| {
+            let motion = title_motion(
+                MotionTextCoordinateSpace::Canvas,
+                MotionTransform::default(),
+                (0.5, 0.5),
+                |motion| {
+                    motion.set_selected_text_value(text.into());
+                    motion.set_selected_text_wrap_width(0.5);
+                    motion.set_selected_text_alignment(MotionTextAlignment::Left);
+                },
+            );
+            let placement = super::motion_text_placement(
+                &context,
+                card,
+                &motion.text_segments[0],
+                0.5,
+            )
+            .unwrap();
+            let (_, logical) = placement.layout.pixel_extents();
+            placement
+                .to_stage
+                .transform_point(f64::from(logical.x()), f64::from(logical.y()))
+                .1
+        };
+        let before_y = vertical_origin("Title");
+        for text in ["Title g", "Title gy", "One night only"] {
+            let after_y = vertical_origin(text);
+            assert!(
+                (after_y - before_y).abs() < 0.01,
+                "typing {text:?} moved the title baseline from {before_y:?} to {after_y:?}"
+            );
+        }
+
+        // An outside-column title holds both axes steady; its left edge and
+        // line box must not chase the glyphs while typing.
+        let outside_origin = |text: &str| {
+            let mut motion = MotionState::default();
+            motion.add_text_at(0.0).expect("title clip");
+            motion.text_segments[0].text = text.into();
+            let composition =
+                super::motion_canvas(600.0, 400.0, &motion.appearance, &motion.frame);
+            let group = super::outside_text_layout_at(&context, stage, &motion, 0.5, composition)
+                .unwrap();
+            let (placement, _) = super::outside_line(
+                &context,
+                card,
+                &motion.text_segments[0],
+                0.5,
+                &group,
+                group.y,
+                group.heights[0],
+            )
+            .unwrap();
+            placement.to_stage.transform_point(0.0, 0.0)
+        };
+        let before = outside_origin("Title");
+        for text in ["Title g", "Title gy", "One night only"] {
+            let after = outside_origin(text);
+            assert!(
+                (after.0 - before.0).abs() < 0.01 && (after.1 - before.1).abs() < 0.01,
+                "typing {text:?} moved the outside title box from {before:?} to {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_paint_overrides_only_colour_the_selected_word() {
+        let motion = title_motion(
+            MotionTextCoordinateSpace::Canvas,
+            MotionTransform::default(),
+            (0.5, 0.5),
+            |motion| {
+                motion.set_selected_text_value("One night".into());
+                motion.set_selected_text_wrap_width(0.0);
+                motion.set_selected_text_color([1.0, 1.0, 1.0, 1.0]);
+                motion.edit_selected_text_words(&[1], |style| {
+                    style.color = Some([1.0, 0.0, 0.0]);
+                });
+            },
+        );
+        let mut frame = render_composition(&motion, 600, 400, 0.5);
+        frame.flush();
+        let stride = frame.stride() as usize;
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        let data = frame.data().unwrap();
+        let (mut red, mut white) = (0usize, 0usize);
+        for y in 0..height {
+            for x in 0..width {
+                let offset = y * stride + x * 4;
+                let (blue, green, red_channel) = (
+                    data[offset],
+                    data[offset + 1],
+                    data[offset + 2],
+                );
+                if red_channel > 170 && green < 110 && blue < 110 {
+                    red += 1;
+                }
+                if red_channel > 200 && green > 200 && blue > 200 {
+                    white += 1;
+                }
+            }
+        }
+        assert!(red > 20, "the styled word paints in its own colour: {red}");
+        assert!(
+            white > 20,
+            "untouched words keep the title's base colour: {white}"
+        );
+    }
 }

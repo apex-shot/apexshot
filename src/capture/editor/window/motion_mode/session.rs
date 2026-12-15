@@ -579,6 +579,15 @@ impl MotionSession {
             .map(|state| state.lock().unwrap().export_snapshot())
     }
 
+    /// Freeze the shared watermark before a static output snapshot is taken.
+    pub(in crate::capture::editor::window) fn sync_static_watermark(
+        &self,
+        state: &Arc<Mutex<EditorState>>,
+    ) {
+        let watermark = self.runtime.borrow().motion.watermark.clone();
+        state.lock().unwrap().watermark = watermark;
+    }
+
     pub(in crate::capture::editor::window) fn has_segments(&self) -> bool {
         self.runtime.borrow().motion.has_segments()
     }

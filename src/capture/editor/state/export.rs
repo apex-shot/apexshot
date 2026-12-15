@@ -8,7 +8,9 @@ use super::super::render::{
 use super::super::types::{
     AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, EditorError, FrameStyle, Rect,
 };
-use super::super::window::motion_render::{draw_frozen_card, static_card_appearance, MotionStage};
+use super::super::window::motion_render::{
+    draw_frozen_card, paint_canvas_watermark, static_card_appearance, MotionStage,
+};
 use super::EditorState;
 use crate::recording::editor::model::background_render::render_gradient;
 use image::RgbaImage;
@@ -239,6 +241,7 @@ impl EditorState {
         );
         let static_image_transform = self.static_image_transform;
         let scene_shadow = self.scene_shadow.clone();
+        let watermark = self.watermark.clone();
         move || {
             let mut snapshot = Self::new(RgbaImage::new(0, 0));
             snapshot.source_upscale = source_upscale;
@@ -268,6 +271,7 @@ impl EditorState {
             ) = appearance;
             snapshot.static_image_transform = static_image_transform;
             snapshot.scene_shadow = scene_shadow;
+            snapshot.watermark = watermark;
             snapshot
         }
     }
@@ -595,7 +599,42 @@ impl EditorState {
             // working-image render for source callers such as the eyedropper.
             self.render_with_background_and_annotations(&self.working_image)
         }?;
-        Ok(image)
+        if !self.watermark.enabled
+            || (self.watermark.image_file_name.is_none() && self.watermark.text.trim().is_empty())
+        {
+            return Ok(image);
+        }
+        let width = image.width();
+        let height = image.height();
+        let mut surface = rgba_image_to_surface(&image)
+            .ok_or_else(|| EditorError::ImageSave("could not create watermark surface".into()))?;
+        let watermark_image = self
+            .watermark
+            .image_file_name
+            .as_deref()
+            .and_then(|path| image::open(path).ok())
+            .and_then(|image| rgba_image_to_surface(&image.into_rgba8()));
+        {
+            let context = gtk4::cairo::Context::new(&surface)
+                .map_err(|error| EditorError::ImageSave(error.to_string()))?;
+            paint_canvas_watermark(
+                &context,
+                MotionStage::frame(f64::from(width), f64::from(height)),
+                &self.watermark,
+                watermark_image.as_ref(),
+            );
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface
+            .data()
+            .map_err(|error| EditorError::ImageSave(error.to_string()))?;
+        Ok(cairo_argb_to_rgba_image(
+            width,
+            height,
+            stride,
+            data.as_ref(),
+        ))
     }
 
     /// Prepare source pixels at export resolution while keeping annotation coordinates native.

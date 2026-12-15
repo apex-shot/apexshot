@@ -184,6 +184,31 @@ pub struct TextMovement {
     pub strength: u8,
 }
 
+/// Per-word typography layered over the title's base format. `None`
+/// inherits the base value, so untouched words follow whole-title edits.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MotionTextWordStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Multiplier over the title's `size`; `None` inherits the title size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    /// RGB colour override; alpha always follows the title's opacity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
+}
+
 /// Typography for one title. The defaults are the legacy card title: bold
 /// white text centred on its anchor with a soft shadow and natural width.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,6 +254,8 @@ pub struct MotionTextFormat {
     /// Outline width in em; 0 draws no outline.
     pub outline_width: f64,
     pub shadow: bool,
+    /// Optional overrides indexed by whitespace-separated word.
+    pub word_styles: Vec<MotionTextWordStyle>,
 }
 
 impl Default for MotionTextFormat {
@@ -261,8 +288,30 @@ impl Default for MotionTextFormat {
             rotation: 0.0,
             outline_width: 0.0,
             shadow: true,
+            word_styles: Vec::new(),
         }
     }
+}
+
+/// Byte spans of the whitespace-separated words in a title, punctuation
+/// kept with its word. The sidebar chips and renderer attributes share these
+/// spans so a chip always styles the word it shows.
+pub fn motion_text_word_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, character) in text.char_indices() {
+        if character.is_whitespace() {
+            if let Some(start) = start.take() {
+                spans.push((start, index));
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(start) = start {
+        spans.push((start, text.len()));
+    }
+    spans
 }
 
 impl MotionTextFormat {

@@ -34,7 +34,6 @@ pub(super) struct InspectorParts {
     pub motion_tab_btn: Button,
     pub text_tab_btn: Button,
     pub appearance_tab_btn: Button,
-    pub watermark_tab_btn: Button,
     pub background_tab_btn: Button,
     pub colors_tab_btn: Button,
     pub inspector: GtkBox,
@@ -67,7 +66,6 @@ pub(super) struct InspectorContentInputs<'a> {
     pub placeholder_inspector: &'a GtkBox,
     pub motion_inspector: &'a GtkBox,
     pub motion_appearance_inspector: &'a GtkBox,
-    pub motion_watermark_inspector: &'a GtkBox,
     pub motion_text_inspector: &'a GtkBox,
 }
 
@@ -152,11 +150,9 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     motion_tab_btn.add_css_class("active-tool");
     let text_tab_btn = motion_nav_button(MotionNavIcon::Text, "Text", "Text");
     let appearance_tab_btn = motion_nav_button(MotionNavIcon::Canvas, "Canvas", "Appearance");
-    let watermark_tab_btn = motion_nav_button(MotionNavIcon::Logo, "Logo", "Watermark");
     motion_tabs.append(&motion_tab_btn);
     motion_tabs.append(&text_tab_btn);
     motion_tabs.append(&appearance_tab_btn);
-    motion_tabs.append(&watermark_tab_btn);
 
     let inspector = GtkBox::new(Orientation::Vertical, 0);
     inspector.add_css_class("editor-left-inspector");
@@ -198,8 +194,6 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     inspector_stack.add_named(input.motion_inspector, Some("motion"));
     input.motion_appearance_inspector.set_visible(true);
     inspector_stack.add_named(input.motion_appearance_inspector, Some("motion-appearance"));
-    input.motion_watermark_inspector.set_visible(true);
-    inspector_stack.add_named(input.motion_watermark_inspector, Some("motion-watermark"));
     input.motion_text_inspector.set_visible(true);
     inspector_stack.add_named(input.motion_text_inspector, Some("motion-text"));
     inspector_stack.set_visible_child_name("placeholder");
@@ -217,7 +211,6 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
             "placeholder",
             "motion",
             "motion-appearance",
-            "motion-watermark",
             "motion-text",
             "select",
             "text",
@@ -241,7 +234,6 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
                     "placeholder",
                     "motion",
                     "motion-appearance",
-                    "motion-watermark",
                     "motion-text",
                 ] {
                     if let Some(w) = mapped_stack.child_by_name(name) {
@@ -271,7 +263,7 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
         move |stack| {
             let motion_page = matches!(
                 stack.visible_child_name().as_deref(),
-                Some("motion" | "motion-text" | "motion-appearance" | "motion-watermark")
+                Some("motion" | "motion-text" | "motion-appearance")
             );
             if !motion_page {
                 return;
@@ -289,7 +281,6 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
         motion_tab_btn,
         text_tab_btn,
         appearance_tab_btn,
-        watermark_tab_btn,
         background_tab_btn,
         colors_tab_btn,
         inspector,
@@ -297,13 +288,12 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     }
 }
 
-/// The four Motion tool pages, in navigation order.
+/// The Motion tool pages, in navigation order.
 #[derive(Clone, Copy)]
 enum MotionNavIcon {
     Motion,
     Text,
     Canvas,
-    Logo,
 }
 
 /// One Motion navigation item: a line icon above a short caption. The caption
@@ -383,20 +373,6 @@ fn draw_motion_nav_icon(context: &gtk4::cairo::Context, kind: MotionNavIcon) {
             context.line_to(x, y + radius);
             context.arc(x + radius, y + radius, radius, PI, PI + FRAC_PI_2);
             context.close_path();
-        }
-        MotionNavIcon::Logo => {
-            // A stamp: bulb handle, flared body, and the baseline it prints on.
-            context.move_to(7.6, 5.6);
-            context.line_to(7.6, 4.7);
-            context.arc(9.0, 4.7, 1.4, PI, TAU);
-            context.line_to(10.4, 5.6);
-            context.move_to(6.5, 5.6);
-            context.line_to(11.5, 5.6);
-            context.line_to(12.8, 10.0);
-            context.line_to(5.2, 10.0);
-            context.close_path();
-            context.move_to(3.5, 13.3);
-            context.line_to(14.5, 13.3);
         }
     }
 }

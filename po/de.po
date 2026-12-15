@@ -6352,3 +6352,30 @@ msgstr "Wasserzeichenstil"
 
 msgid "Watermark text"
 msgstr "Wasserzeichentext"
+
+msgid "Styling All"
+msgstr "Stil für alle"
+
+msgid "Styling {count} Item"
+msgstr "Stil für {count} Element"
+
+msgid "Styling {count} Items"
+msgstr "Stil für {count} Elemente"
+
+msgid "Clear"
+msgstr "Leeren"
+
+msgid "+ Add Motion"
+msgstr "+ Motion hinzufügen"
+
+msgid "Font Size"
+msgstr "Schriftgröße"
+
+msgid "Line height"
+msgstr "Zeilenhöhe"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "Wähle einen Motion-Clip aus oder füge einen an der Abspielposition hinzu"
+
+msgid "Weight"
+msgstr "Gewicht"

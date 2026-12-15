@@ -6238,3 +6238,30 @@ msgstr "水印样式"
 
 msgid "Watermark text"
 msgstr "水印文字"
+
+msgid "Styling All"
+msgstr "设置全部样式"
+
+msgid "Styling {count} Item"
+msgstr "设置 {count} 项的样式"
+
+msgid "Styling {count} Items"
+msgstr "设置 {count} 项的样式"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "+ Add Motion"
+msgstr "+ 添加 Motion"
+
+msgid "Font Size"
+msgstr "字体大小"
+
+msgid "Line height"
+msgstr "行高"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "选择一个 Motion 片段，或在播放头处添加一个"
+
+msgid "Weight"
+msgstr "字重"

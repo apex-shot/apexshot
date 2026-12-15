@@ -35,11 +35,11 @@ use super::parts::{
 use super::position_pad::MotionPositionPad;
 use super::text_pad::MotionTextPad;
 use super::typography::{MotionFontPicker, MotionTextColorPicker};
-use super::watermark::build_motion_watermark_panel;
 use super::widgets::{
     angle_slider_row, ease_preset_timing, format_duration_label, perspective_slider_row,
     position_slider_row, span_slider_row, spring_preset_timing, timing_curve_icon,
 };
+use super::word_styler::MotionWordStyler;
 use super::MotionSession;
 
 /// The frame button beside Motion in the canvas's floating bar: a shape at
@@ -685,6 +685,8 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
 
     let text_tools_card = GtkBox::new(Orientation::Vertical, 8);
     text_tools_card.add_css_class("editor-text-tools-card");
+    let text_word_styler = MotionWordStyler::new();
+    text_tools_card.append(&text_word_styler.widget());
     let text_font_picker = MotionFontPicker::new();
     text_tools_card.append(&text_font_picker.widget());
 
@@ -1139,7 +1141,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         .build();
 
     let appearance_inspector = build_motion_appearance_panel(window, &session, &preview, None);
-    let watermark_inspector = build_motion_watermark_panel(window, &session, &preview);
 
     let confirm_overlay = GtkBox::new(Orientation::Vertical, 0);
     confirm_overlay.add_css_class("editor-motion-confirm-scrim");
@@ -1336,7 +1337,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             panels: MotionPanelParts {
                 inspector,
                 appearance_inspector,
-                watermark_inspector,
                 text_inspector: text_box.clone(),
             },
             shared: MotionSharedControlParts {
@@ -1365,6 +1365,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 text_pos_pad,
                 text_pos_readout,
                 text_attach_buttons,
+                text_word_styler,
                 text_font_picker,
                 text_bold_btn,
                 text_italic_btn,

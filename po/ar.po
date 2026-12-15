@@ -6272,3 +6272,30 @@ msgstr "نمط العلامة المائية"
 
 msgid "Watermark text"
 msgstr "نص العلامة المائية"
+
+msgid "Styling All"
+msgstr "تنسيق الكل"
+
+msgid "Styling {count} Item"
+msgstr "تنسيق {count} عنصر"
+
+msgid "Styling {count} Items"
+msgstr "تنسيق {count} عناصر"
+
+msgid "Clear"
+msgstr "مسح"
+
+msgid "+ Add Motion"
+msgstr "+ إضافة Motion"
+
+msgid "Font Size"
+msgstr "حجم الخط"
+
+msgid "Line height"
+msgstr "ارتفاع السطر"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "اختر مقطع Motion أو أضف واحدًا عند رأس التشغيل"
+
+msgid "Weight"
+msgstr "السماكة"

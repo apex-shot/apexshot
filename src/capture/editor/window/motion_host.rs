@@ -18,7 +18,6 @@ pub(super) struct MotionHost {
     /// so sliders, swatches, and highlights match Static instead of
     /// window-open state.
     appearance_slot: Rc<RefCell<GtkBox>>,
-    watermark_slot: Rc<RefCell<GtkBox>>,
 }
 
 pub(super) struct MotionHostInstallInputs<'a> {
@@ -32,7 +31,6 @@ pub(super) struct MotionHostInstallInputs<'a> {
     pub motion_tab_btn: &'a Button,
     pub text_tab_btn: &'a Button,
     pub appearance_tab_btn: &'a Button,
-    pub watermark_tab_btn: &'a Button,
     pub state: &'a Arc<Mutex<EditorState>>,
     pub empty_drop_zone: bool,
     pub static_preview: &'a DrawingArea,
@@ -55,14 +53,12 @@ impl MotionHost {
         }
 
         let appearance_slot = Rc::new(RefCell::new(parts.panels.appearance_inspector.clone()));
-        let watermark_slot = Rc::new(RefCell::new(parts.panels.watermark_inspector.clone()));
         Self {
             parts,
             session: Rc::new(session),
             last_inspector: Rc::new(RefCell::new(String::from("placeholder"))),
             in_motion: Rc::new(Cell::new(false)),
             appearance_slot,
-            watermark_slot,
         }
     }
 
@@ -90,7 +86,6 @@ impl MotionHost {
             motion_tab_btn,
             text_tab_btn,
             appearance_tab_btn,
-            watermark_tab_btn,
             state,
             empty_drop_zone,
             static_preview,
@@ -114,15 +109,13 @@ impl MotionHost {
             motion_tab_btn: motion_tab_btn.clone(),
             text_tab_btn: text_tab_btn.clone(),
             appearance_tab_btn: appearance_tab_btn.clone(),
-            watermark_tab_btn: watermark_tab_btn.clone(),
         });
         // One navigation item per Motion tool; the table keeps the next
         // tab (Cursor, Camera, Audio, Frame, …) to a one-line addition.
-        let tool_tabs: [(Button, &str); 4] = [
+        let tool_tabs: [(Button, &str); 3] = [
             (motion_tab_btn.clone(), "motion"),
             (text_tab_btn.clone(), "motion-text"),
             (appearance_tab_btn.clone(), "motion-appearance"),
-            (watermark_tab_btn.clone(), "motion-watermark"),
         ];
         let select_track = motion_mode::wire_motion_controls(
             window,
@@ -135,21 +128,18 @@ impl MotionHost {
                 let window = window.downgrade();
                 let inspector_stack = inspector_stack.clone();
                 let appearance_slot = self.appearance_slot.clone();
-                let watermark_slot = self.watermark_slot.clone();
                 let session = self.session.clone();
                 let preview = self.parts.shell.preview.clone();
                 move |before| {
                     let Some(window) = window.upgrade() else {
                         return;
                     };
-                    let (appearance_changed, watermark_changed) = {
+                    let appearance_changed = {
                         let runtime = session.runtime.borrow();
-                        (
-                            before.appearance != runtime.motion.appearance
-                                || before.frame != runtime.motion.frame
-                                || before.scene_shadow != runtime.motion.scene_shadow,
-                            before.watermark != runtime.motion.watermark,
-                        )
+                        before.appearance != runtime.motion.appearance
+                            || before.frame != runtime.motion.frame
+                            || before.scene_shadow != runtime.motion.scene_shadow
+                            || before.watermark != runtime.motion.watermark
                     };
                     let visible_page = inspector_stack.visible_child_name();
                     if appearance_changed {
@@ -164,18 +154,6 @@ impl MotionHost {
                         inspector_stack.remove(&old_panel);
                         inspector_stack.add_named(&fresh, Some("motion-appearance"));
                         *appearance_slot.borrow_mut() = fresh;
-                    }
-                    if watermark_changed {
-                        let old_panel = watermark_slot.borrow().clone();
-                        let fresh = motion_mode::build_motion_watermark_panel(
-                            &window,
-                            session.as_ref(),
-                            &preview,
-                        );
-                        fresh.set_visible(true);
-                        inspector_stack.remove(&old_panel);
-                        inspector_stack.add_named(&fresh, Some("motion-watermark"));
-                        *watermark_slot.borrow_mut() = fresh;
                     }
                     if let Some(page) = visible_page {
                         inspector_stack.set_visible_child_name(&page);

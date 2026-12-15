@@ -6350,3 +6350,30 @@ msgstr "Estilo de marca de agua"
 
 msgid "Watermark text"
 msgstr "Texto de la marca de agua"
+
+msgid "Styling All"
+msgstr "Estilo de todo el texto"
+
+msgid "Styling {count} Item"
+msgstr "Estilo de {count} elemento"
+
+msgid "Styling {count} Items"
+msgstr "Estilo de {count} elementos"
+
+msgid "Clear"
+msgstr "Borrar"
+
+msgid "+ Add Motion"
+msgstr "+ Añadir Motion"
+
+msgid "Font Size"
+msgstr "Tamaño de fuente"
+
+msgid "Line height"
+msgstr "Altura de línea"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "Selecciona un clip de Motion o añade uno en el cabezal de reproducción"
+
+msgid "Weight"
+msgstr "Grosor"

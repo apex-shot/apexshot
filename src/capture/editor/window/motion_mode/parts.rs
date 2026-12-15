@@ -12,6 +12,7 @@ use super::anchor_pad::MotionAnchorPad;
 use super::position_pad::MotionPositionPad;
 use super::text_pad::MotionTextPad;
 use super::typography::{MotionFontPicker, MotionTextColorPicker};
+use super::word_styler::MotionWordStyler;
 
 pub(in crate::capture::editor::window) struct MotionModeParts {
     pub shell: MotionModeShellParts,
@@ -56,7 +57,6 @@ pub(in crate::capture::editor::window) struct MotionTimelineParts {
 pub(in crate::capture::editor::window) struct MotionPanelParts {
     pub inspector: GtkBox,
     pub appearance_inspector: GtkBox,
-    pub watermark_inspector: GtkBox,
     pub text_inspector: GtkBox,
 }
 
@@ -87,6 +87,7 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
     pub text_pos_pad: MotionTextPad,
     pub text_pos_readout: Label,
     pub text_attach_buttons: Vec<(MotionTextCoordinateSpace, ToggleButton)>,
+    pub text_word_styler: MotionWordStyler,
     pub text_font_picker: MotionFontPicker,
     pub text_bold_btn: ToggleButton,
     pub text_italic_btn: ToggleButton,

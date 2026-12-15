@@ -6363,3 +6363,30 @@ msgstr "Style du filigrane"
 
 msgid "Watermark text"
 msgstr "Texte du filigrane"
+
+msgid "Styling All"
+msgstr "Style de tout le texte"
+
+msgid "Styling {count} Item"
+msgstr "Style de {count} élément"
+
+msgid "Styling {count} Items"
+msgstr "Style de {count} éléments"
+
+msgid "Clear"
+msgstr "Effacer"
+
+msgid "+ Add Motion"
+msgstr "+ Ajouter Motion"
+
+msgid "Font Size"
+msgstr "Taille de police"
+
+msgid "Line height"
+msgstr "Hauteur de ligne"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "Sélectionnez un clip Motion ou ajoutez-en un à la tête de lecture"
+
+msgid "Weight"
+msgstr "Graisse"

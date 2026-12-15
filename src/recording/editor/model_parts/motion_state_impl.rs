@@ -487,6 +487,7 @@ impl MotionState {
         let index = self.text_group_indices().last()? + 1;
         let mut segment = self.text_segments[index - 1].clone();
         segment.text = "Title".into();
+        segment.format.word_styles.clear();
         self.text_segments.insert(index, segment);
         self.selected_text = Some(index);
         Some(index)
@@ -624,6 +625,8 @@ impl MotionState {
     pub fn set_selected_text_value(&mut self, text: String) {
         if let Some(index) = self.selected_text {
             if let Some(segment) = self.text_segments.get_mut(index) {
+                let words = motion_text_word_spans(&text).len();
+                segment.format.word_styles.truncate(words);
                 segment.text = text;
             }
         }
@@ -701,13 +704,22 @@ impl MotionState {
     }
 
     pub fn set_selected_text_font_family(&mut self, font_family: String) {
-        self.edit_selected_text_format(|format| format.font_family = font_family);
+        self.edit_selected_text_format(|format| {
+            format.font_family = font_family;
+            for style in &mut format.word_styles {
+                style.font_family = None;
+            }
+        });
     }
 
     pub fn set_selected_text_bold(&mut self, bold: bool) {
         self.edit_selected_text_format(|format| {
             format.bold = bold;
             format.weight = if bold { 700 } else { 400 };
+            for style in &mut format.word_styles {
+                style.bold = None;
+                style.weight = None;
+            }
         });
     }
 
@@ -715,15 +727,29 @@ impl MotionState {
         self.edit_selected_text_format(|format| {
             format.weight = weight;
             format.bold = weight >= 700;
+            for style in &mut format.word_styles {
+                style.bold = None;
+                style.weight = None;
+            }
         });
     }
 
     pub fn set_selected_text_italic(&mut self, italic: bool) {
-        self.edit_selected_text_format(|format| format.italic = italic);
+        self.edit_selected_text_format(|format| {
+            format.italic = italic;
+            for style in &mut format.word_styles {
+                style.italic = None;
+            }
+        });
     }
 
     pub fn set_selected_text_color(&mut self, color: [f64; 4]) {
-        self.edit_selected_text_format(|format| format.color = color);
+        self.edit_selected_text_format(|format| {
+            format.color = color;
+            for style in &mut format.word_styles {
+                style.color = None;
+            }
+        });
     }
 
     pub fn set_selected_text_opacity(&mut self, opacity: f64) {
@@ -757,6 +783,9 @@ impl MotionState {
                 MIN_MOTION_TEXT_LETTER_SPACING,
                 MAX_MOTION_TEXT_LETTER_SPACING,
             );
+            for style in &mut format.word_styles {
+                style.letter_spacing = None;
+            }
         });
     }
 
@@ -774,7 +803,57 @@ impl MotionState {
     }
 
     pub fn set_selected_text_shadow(&mut self, shadow: bool) {
-        self.edit_selected_text_format(|format| format.shadow = shadow);
+        self.edit_selected_text_format(|format| {
+            format.shadow = shadow;
+            for style in &mut format.word_styles {
+                style.shadow = None;
+            }
+        });
+    }
+
+    /// Style one or more words of the selected title without touching the
+    /// base format other words inherit.
+    pub fn edit_selected_text_words(
+        &mut self,
+        words: &[usize],
+        edit: impl Fn(&mut MotionTextWordStyle),
+    ) {
+        let Some(index) = self.selected_text else {
+            return;
+        };
+        let Some(segment) = self.text_segments.get_mut(index) else {
+            return;
+        };
+        let Some(max) = words.iter().copied().max() else {
+            return;
+        };
+        if segment.format.word_styles.len() <= max {
+            segment
+                .format
+                .word_styles
+                .resize_with(max + 1, MotionTextWordStyle::default);
+        }
+        for &word in words {
+            if let Some(style) = segment.format.word_styles.get_mut(word) {
+                edit(style);
+            }
+        }
+    }
+
+    pub fn set_selected_text_words_size(&mut self, words: &[usize], size: f64) {
+        let Some(index) = self.selected_text else {
+            return;
+        };
+        let Some(base) = self
+            .text_segments
+            .get(index)
+            .map(|segment| segment.size.max(1e-6))
+        else {
+            return;
+        };
+        let size = size.clamp(MIN_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_SIZE);
+        let scale = (size / base).clamp(0.05, 20.0);
+        self.edit_selected_text_words(words, |style| style.size_scale = Some(scale));
     }
 
     pub fn set_selected_text_transition_duration(&mut self, transition_duration: f64) {
@@ -800,6 +879,9 @@ impl MotionState {
         if let Some(index) = self.selected_text {
             if let Some(segment) = self.text_segments.get_mut(index) {
                 segment.size = size.clamp(MIN_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_SIZE);
+                for style in &mut segment.format.word_styles {
+                    style.size_scale = None;
+                }
             }
         }
     }

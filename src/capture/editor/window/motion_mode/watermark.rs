@@ -48,9 +48,8 @@ const STYLE_LOGO_PNG: &[u8] = include_bytes!(concat!(
     "/media/apexshot-logo-400.png"
 ));
 
-/// Watermark state is a dedicated Motion layer, not part of the background
-/// or card Appearance snapshot. Coordinates are normalized to the canvas so
-/// the chosen placement remains stable between preview and MP4 export.
+/// Watermark coordinates are normalized to the canvas so placement remains
+/// stable between static and motion previews and exports.
 ///
 /// The page keeps the picker and the text field on every mode so an upload on
 /// the Text page and typing on the Image page both have a way to reach the
@@ -63,8 +62,6 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
 ) -> GtkBox {
     let watermark = canvas_settings(&session.runtime.borrow().motion.watermark);
     let panel = GtkBox::new(Orientation::Vertical, 12);
-    panel.add_css_class("editor-inspector-placeholder-shell");
-    panel.add_css_class("editor-motion-inspector");
     panel.add_css_class("editor-motion-tool-page");
     panel.add_css_class("editor-motion-watermark-section");
     panel.set_hexpand(false);
@@ -73,13 +70,6 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let section = GtkBox::new(Orientation::Vertical, 10);
     section.add_css_class("editor-motion-settings-section");
     panel.append(&section);
-
-    let title = Label::new(Some(&t("Watermark")));
-    title.add_css_class("editor-inspector-title");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    title.set_valign(Align::Center);
-    section.append(&title);
 
     let body = GtkBox::new(Orientation::Vertical, 10);
     body.set_hexpand(true);

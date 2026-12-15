@@ -1331,6 +1331,24 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             virtual_h * canvas_t.scale,
         );
 
+        // The shared watermark sits on the composition, above annotations and
+        // independently of the image transform, just as it does in export.
+        let paint_watermark = |context: &Context| {
+            if selected_tool == Tool::Crop {
+                return;
+            }
+            if let Ok(runtime) = motion_runtime.try_borrow() {
+                if runtime.motion.watermark.enabled {
+                    super::motion_render::paint_canvas_watermark(
+                        context,
+                        scene_stage,
+                        &runtime.motion.watermark,
+                        runtime.watermark_surface.as_ref(),
+                    );
+                }
+            }
+        };
+
         // The Studio preview mark, in widget pixels: the whole composition, the
         // card as the frame last placed it, and the drawing area. It is skipped
         // while cropping.
@@ -2229,6 +2247,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 image_height,
                 background_corner_radius,
             );
+            paint_watermark(context);
             paint_studio_mark(context, t);
             draw_static_selection_overlay(
                 context,
@@ -2434,8 +2453,9 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
 
         let _ = context.restore();
 
-        // The Studio preview mark goes over the card and its annotations, and
+        // The watermark and Studio preview mark sit above the composition,
         // under the selection chrome.
+        paint_watermark(context);
         paint_studio_mark(context, t);
 
         let _ = context.save();

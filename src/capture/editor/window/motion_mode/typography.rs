@@ -1,6 +1,6 @@
 use gtk4::{
     prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation, PolicyType,
-    Popover, ScrolledWindow, SearchEntry,
+    Popover, ScrolledWindow,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -99,27 +99,16 @@ impl MotionFontPicker {
         popover.set_has_arrow(false);
         popover.set_autohide(true);
         popover.set_parent(&button);
-        let body = GtkBox::new(Orientation::Vertical, 4);
-        body.set_width_request(228);
-        let search = SearchEntry::new();
-        search.add_css_class("editor-motion-font-search");
-        search.set_placeholder_text(Some(&t("Search fonts…")));
-        search.set_search_delay(0);
-        body.append(&search);
-        let list = GtkBox::new(Orientation::Vertical, 0);
+        let body = GtkBox::new(Orientation::Vertical, 0);
+        body.set_width_request(214);
+        let list = GtkBox::new(Orientation::Vertical, 2);
         list.add_css_class("editor-popover-list");
-        let empty = Label::new(Some(&t("No fonts found")));
-        empty.add_css_class("editor-inspector-placeholder");
-        empty.set_margin_top(12);
-        empty.set_margin_bottom(12);
-        empty.set_visible(false);
         let scroll = ScrolledWindow::new();
         scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_max_content_height(236);
+        scroll.set_max_content_height(370);
         scroll.set_propagate_natural_height(true);
         scroll.set_child(Some(&list));
         body.append(&scroll);
-        body.append(&empty);
         popover.set_child(Some(&body));
 
         let selected = Rc::new(RefCell::new(crate::typography::UI_FONT_FAMILY.to_string()));
@@ -149,11 +138,7 @@ impl MotionFontPicker {
                 }
             })
         };
-        let mut rows: Vec<(String, usize, gtk4::glib::WeakRef<Button>)> = Vec::new();
-        let mut category_headings: Vec<(usize, &'static str, gtk4::glib::WeakRef<Label>)> =
-            Vec::new();
         let mut current_category = "";
-        let mut category_index = 0usize;
         for entry in entries.iter() {
             if entry.category != current_category {
                 current_category = entry.category;
@@ -164,10 +149,7 @@ impl MotionFontPicker {
                 }
                 heading.set_xalign(0.0);
                 list.append(&heading);
-                category_headings.push((category_index, entry.category, heading.downgrade()));
-                category_index += 1;
             }
-            let index = category_index - 1;
             let name = Label::new(Some(&entry.name));
             name.add_css_class("editor-motion-font-option-name");
             name.set_xalign(0.0);
@@ -176,7 +158,7 @@ impl MotionFontPicker {
             let name_attributes = gtk4::pango::AttrList::new();
             name_attributes.insert(gtk4::pango::AttrString::new_family(&entry.name));
             name_attributes.insert(gtk4::pango::AttrSize::new_size_absolute(
-                15 * gtk4::pango::SCALE,
+                18 * gtk4::pango::SCALE,
             ));
             name.set_attributes(Some(&name_attributes));
             let style = Label::new(Some(&entry.summary));
@@ -184,16 +166,16 @@ impl MotionFontPicker {
             style.set_xalign(0.0);
             style.set_max_width_chars(22);
             style.set_ellipsize(pango::EllipsizeMode::End);
-            let text_box = GtkBox::new(Orientation::Vertical, 1);
+            let text_box = GtkBox::new(Orientation::Vertical, 2);
             text_box.set_hexpand(true);
             text_box.set_valign(Align::Center);
             text_box.append(&name);
             text_box.append(&style);
             let check = Image::from_icon_name(super::super::icon_names::custom::CHECK_SYMBOLIC);
-            check.set_pixel_size(11);
+            check.set_pixel_size(12);
             check.add_css_class("editor-text-inspector-check");
             check.set_visible(entry.name == crate::typography::UI_FONT_FAMILY);
-            let row = GtkBox::new(Orientation::Horizontal, 6);
+            let row = GtkBox::new(Orientation::Horizontal, 8);
             row.set_valign(Align::Center);
             row.append(&text_box);
             row.append(&check);
@@ -207,7 +189,6 @@ impl MotionFontPicker {
                 ])
                 .child(&row)
                 .build();
-            option.set_size_request(-1, 42);
             option.update_property(&[gtk4::accessible::Property::Label(&entry.name)]);
             option.connect_clicked({
                 let choose = choose.clone();
@@ -221,73 +202,7 @@ impl MotionFontPicker {
                 }
             });
             list.append(&option);
-            rows.push((entry.name.clone(), index, option.downgrade()));
         }
-        search.connect_search_changed({
-            let empty = empty.downgrade();
-            let category_headings = category_headings.clone();
-            move |entry| {
-                let query = entry.text();
-                let mut found = false;
-                let mut category_found = vec![false; category_headings.len()];
-                for (family, category, row) in &rows {
-                    if let Some(row) = row.upgrade() {
-                        let matches = font_matches_query(family, &query);
-                        row.set_visible(matches);
-                        if matches {
-                            found = true;
-                            if let Some(flag) = category_found.get_mut(*category) {
-                                *flag = true;
-                            }
-                        }
-                    }
-                }
-                for (category, _name, heading) in &category_headings {
-                    if let Some(heading) = heading.upgrade() {
-                        heading.set_visible(*category_found.get(*category).unwrap_or(&false));
-                    }
-                }
-                if let Some(empty) = empty.upgrade() {
-                    empty.set_visible(!found);
-                }
-            }
-        });
-        search.connect_activate({
-            let choose = choose.clone();
-            let popover = popover.downgrade();
-            let entries = entries.clone();
-            move |entry| {
-                let query = entry.text();
-                if query.trim().is_empty() {
-                    return;
-                }
-                if let Some(entry) = entries
-                    .iter()
-                    .find(|entry| font_matches_query(&entry.name, &query))
-                {
-                    choose(entry.name.clone());
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                }
-            }
-        });
-        popover.connect_show({
-            let search = search.downgrade();
-            move |_| {
-                if let Some(search) = search.upgrade() {
-                    search.set_text("");
-                }
-            }
-        });
-        popover.connect_map({
-            let search = search.downgrade();
-            move |_| {
-                if let Some(search) = search.upgrade() {
-                    search.grab_focus();
-                }
-            }
-        });
         button.connect_clicked(move |_| popover.popup());
         super::super::sync_text_option_selection(
             &list,
@@ -449,6 +364,7 @@ fn font_family_style_summary(family: &pango::FontFamily) -> String {
     }
 }
 
+#[cfg(test)]
 fn font_matches_query(family: &str, query: &str) -> bool {
     let family = family.to_lowercase();
     query
@@ -718,9 +634,8 @@ mod tests {
         let production = source.split("#[cfg(test)]").next().unwrap();
         assert!(production.contains("popover.add_css_class(\"editor-popover\")"));
         assert!(production.contains("editor-popover-list-item"));
-        assert!(production.contains("SearchEntry::new()"));
-        assert!(production.contains("connect_search_changed"));
-        assert!(production.contains("No fonts found"));
+        assert!(production.contains("editor-motion-font-category"));
+        assert!(production.contains("editor-motion-font-option"));
         assert!(production.contains("build_color_picker("));
         assert!(production.contains("recording-editor-bg-custom-row"));
         assert!(production.contains("recording-editor-bg-custom-edit"));

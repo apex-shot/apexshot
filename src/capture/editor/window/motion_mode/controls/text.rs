@@ -3,8 +3,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::recording::editor::model::{
-    MotionState, MotionTextSegment, TextDirection, TextScale, MAX_MOTION_TEXT_SIZE,
-    MIN_MOTION_TEXT_SIZE,
+    MotionState, MotionTextSegment, TextDirection, TextScale, MAX_MOTION_TEXT_LETTER_SPACING,
+    MAX_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_LETTER_SPACING, MIN_MOTION_TEXT_SIZE,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
@@ -86,6 +86,21 @@ pub(super) fn install(
         }
     });
     let caret_blink = Rc::new(Cell::new(0i64));
+    let word_selection = parts.text.text_word_styler.selection();
+    parts.text.text_word_styler.connect_changed({
+        let session = session.runtime.clone();
+        let redraw = redraw.clone();
+        move |segment| {
+            if let Some(index) = segment {
+                let mut runtime = session.borrow_mut();
+                if runtime.motion.selected_text != Some(index) {
+                    runtime.motion.selected_text = Some(index);
+                    runtime.motion.selected = None;
+                }
+            }
+            redraw();
+        }
+    });
     let click = gtk4::GestureClick::new();
     click.set_button(1);
     click.connect_released({
@@ -759,6 +774,7 @@ pub(super) fn install(
         view.buffer().connect_changed({
             let gallery = parts.text.gallery.clone();
             let session = session.runtime.clone();
+            let redraw = redraw.clone();
             let request_live_preview = request_live_preview.clone();
             let syncing = parts.shared.inspector_syncing.clone();
             move |buffer| {
@@ -778,6 +794,7 @@ pub(super) fn install(
                     runtime.motion.set_selected_text_value(text);
                     gallery.refresh(&runtime.motion.text_segments, index);
                 }
+                redraw();
                 request_live_preview();
             }
         });
@@ -813,14 +830,22 @@ pub(super) fn install(
         let session = session.runtime.clone();
         let request_live_preview = request_live_preview.clone();
         let syncing = parts.shared.inspector_syncing.clone();
+        let word_selection = word_selection.clone();
         move |family| {
             if syncing.get() {
                 return;
             }
+            let words = word_selection.borrow().clone();
             {
                 let mut runtime = session.borrow_mut();
                 runtime.begin_motion_edit();
-                runtime.motion.set_selected_text_font_family(family);
+                if words.is_empty() {
+                    runtime.motion.set_selected_text_font_family(family);
+                } else {
+                    runtime.motion.edit_selected_text_words(&words, |style| {
+                        style.font_family = Some(family.clone());
+                    });
+                }
             }
             request_live_preview();
         }
@@ -831,21 +856,54 @@ pub(super) fn install(
         &parts.shared.inspector_syncing,
         &session.runtime,
         &request_live_preview,
-        |motion, active| motion.set_selected_text_bold(active),
+        {
+            let word_selection = word_selection.clone();
+            move |motion, active| {
+                let words = word_selection.borrow().clone();
+                if words.is_empty() {
+                    motion.set_selected_text_bold(active);
+                } else {
+                    motion.edit_selected_text_words(&words, |style| {
+                        style.bold = Some(active);
+                        style.weight = Some(if active { 700 } else { 400 });
+                    });
+                }
+            }
+        },
     );
     connect_text_toggle(
         &parts.text.text_italic_btn,
         &parts.shared.inspector_syncing,
         &session.runtime,
         &request_live_preview,
-        |motion, active| motion.set_selected_text_italic(active),
+        {
+            let word_selection = word_selection.clone();
+            move |motion, active| {
+                let words = word_selection.borrow().clone();
+                if words.is_empty() {
+                    motion.set_selected_text_italic(active);
+                } else {
+                    motion.edit_selected_text_words(&words, |style| style.italic = Some(active));
+                }
+            }
+        },
     );
     connect_text_toggle(
         &parts.text.text_shadow_btn,
         &parts.shared.inspector_syncing,
         &session.runtime,
         &request_live_preview,
-        |motion, active| motion.set_selected_text_shadow(active),
+        {
+            let word_selection = word_selection.clone();
+            move |motion, active| {
+                let words = word_selection.borrow().clone();
+                if words.is_empty() {
+                    motion.set_selected_text_shadow(active);
+                } else {
+                    motion.edit_selected_text_words(&words, |style| style.shadow = Some(active));
+                }
+            }
+        },
     );
 
     parts.text.text_color_picker.connect_changed({
@@ -853,23 +911,34 @@ pub(super) fn install(
         let request_live_preview = request_live_preview.clone();
         let redraw = redraw.clone();
         let syncing = parts.shared.inspector_syncing.clone();
+        let word_selection = word_selection.clone();
         move |(red, green, blue)| {
             if syncing.get() {
                 return;
             }
-            let mut runtime = session.borrow_mut();
-            let alpha = runtime
-                .motion
-                .selected_text_segment()
-                .map(|segment| segment.format.color[3])
-                .unwrap_or(1.0);
-            runtime.begin_motion_edit();
-            runtime.motion.set_selected_text_color([
+            let words = word_selection.borrow().clone();
+            let rgb = [
                 f64::from(red) / 255.0,
                 f64::from(green) / 255.0,
                 f64::from(blue) / 255.0,
-                alpha,
-            ]);
+            ];
+            let mut runtime = session.borrow_mut();
+            if words.is_empty() {
+                let alpha = runtime
+                    .motion
+                    .selected_text_segment()
+                    .map(|segment| segment.format.color[3])
+                    .unwrap_or(1.0);
+                runtime.begin_motion_edit();
+                runtime
+                    .motion
+                    .set_selected_text_color([rgb[0], rgb[1], rgb[2], alpha]);
+            } else {
+                runtime.begin_motion_edit();
+                runtime
+                    .motion
+                    .edit_selected_text_words(&words, |style| style.color = Some(rgb));
+            }
             drop(runtime);
             request_live_preview();
             redraw();
@@ -885,14 +954,23 @@ pub(super) fn install(
         let request_live_preview = request_live_preview.clone();
         let redraw = redraw.clone();
         let syncing = parts.shared.inspector_syncing.clone();
+        let word_selection = word_selection.clone();
         button.connect_toggled(move |button| {
             if syncing.get() || !button.is_active() {
                 return;
             }
+            let words = word_selection.borrow().clone();
             {
                 let mut runtime = session.borrow_mut();
                 runtime.begin_motion_edit();
-                runtime.motion.set_selected_text_weight(weight);
+                if words.is_empty() {
+                    runtime.motion.set_selected_text_weight(weight);
+                } else {
+                    runtime.motion.edit_selected_text_words(&words, |style| {
+                        style.weight = Some(weight);
+                        style.bold = Some(weight >= 700);
+                    });
+                }
             }
             request_live_preview();
             redraw();
@@ -928,20 +1006,29 @@ pub(super) fn install(
         let request_live_preview = request_live_preview.clone();
         let redraw = redraw.clone();
         let syncing = parts.shared.inspector_syncing.clone();
+        let word_selection = word_selection.clone();
         button.connect_clicked(move |_| {
             if syncing.get() {
                 return;
             }
+            let words = word_selection.borrow().clone();
             let mut runtime = session.borrow_mut();
-            let alpha = runtime
-                .motion
-                .selected_text_segment()
-                .map(|segment| segment.format.color[3])
-                .unwrap_or(1.0);
-            runtime.begin_motion_edit();
-            runtime
-                .motion
-                .set_selected_text_color([rgb[0], rgb[1], rgb[2], alpha]);
+            if words.is_empty() {
+                let alpha = runtime
+                    .motion
+                    .selected_text_segment()
+                    .map(|segment| segment.format.color[3])
+                    .unwrap_or(1.0);
+                runtime.begin_motion_edit();
+                runtime
+                    .motion
+                    .set_selected_text_color([rgb[0], rgb[1], rgb[2], alpha]);
+            } else {
+                runtime.begin_motion_edit();
+                runtime
+                    .motion
+                    .edit_selected_text_words(&words, |style| style.color = Some(rgb));
+            }
             drop(runtime);
             request_live_preview();
             redraw();
@@ -952,15 +1039,21 @@ pub(super) fn install(
         let request_live_preview = request_live_preview.clone();
         let redraw = redraw.clone();
         let syncing = parts.shared.inspector_syncing.clone();
+        let word_selection = word_selection.clone();
         move |slider| {
             if syncing.get() {
                 return;
             }
             let value = slider.value();
+            let words = word_selection.borrow().clone();
             {
                 let mut runtime = session.borrow_mut();
                 runtime.begin_motion_edit();
-                runtime.motion.set_selected_text_size(value);
+                if words.is_empty() {
+                    runtime.motion.set_selected_text_size(value);
+                } else {
+                    runtime.motion.set_selected_text_words_size(&words, value);
+                }
             }
             request_live_preview();
             redraw();
@@ -996,13 +1089,37 @@ pub(super) fn install(
         &request_live_preview,
         |motion, value| motion.set_selected_text_line_spacing(value),
     );
-    connect_text_value(
-        &parts.text.text_letter_spacing_slider,
-        &parts.shared.inspector_syncing,
-        &session.runtime,
-        &request_live_preview,
-        |motion, value| motion.set_selected_text_letter_spacing(value),
-    );
+    parts
+        .text
+        .text_letter_spacing_slider
+        .connect_value_changed({
+            let session = session.runtime.clone();
+            let request_live_preview = request_live_preview.clone();
+            let syncing = parts.shared.inspector_syncing.clone();
+            let word_selection = word_selection.clone();
+            move |slider| {
+                if syncing.get() {
+                    return;
+                }
+                let value = slider.value().clamp(
+                    MIN_MOTION_TEXT_LETTER_SPACING,
+                    MAX_MOTION_TEXT_LETTER_SPACING,
+                );
+                let words = word_selection.borrow().clone();
+                {
+                    let mut runtime = session.borrow_mut();
+                    runtime.begin_motion_edit();
+                    if words.is_empty() {
+                        runtime.motion.set_selected_text_letter_spacing(value);
+                    } else {
+                        runtime.motion.edit_selected_text_words(&words, |style| {
+                            style.letter_spacing = Some(value)
+                        });
+                    }
+                }
+                request_live_preview();
+            }
+        });
     connect_text_value(
         &parts.text.text_rotation_slider,
         &parts.shared.inspector_syncing,

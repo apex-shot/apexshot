@@ -43,6 +43,7 @@ pub(super) fn make_redraw(
     let text_pos_pad = parts.text.text_pos_pad.clone();
     let text_pos_readout = parts.text.text_pos_readout.clone();
     let text_attach_buttons = parts.text.text_attach_buttons.clone();
+    let text_word_styler = parts.text.text_word_styler.clone();
     let text_font_picker = parts.text.text_font_picker.clone();
     let text_bold_btn = parts.text.text_bold_btn.clone();
     let text_italic_btn = parts.text.text_italic_btn.clone();
@@ -130,9 +131,13 @@ pub(super) fn make_redraw(
         // (bound to the first clip when none is selected), never the
         // Add Text empty state.
         let has_any_text = !runtime.motion.text_segments.is_empty();
-        let display_text = selected_text
-            .clone()
-            .or_else(|| runtime.motion.text_segments.first().cloned());
+        let display_text_index = runtime
+            .motion
+            .selected_text
+            .filter(|&index| runtime.motion.text_segments.get(index).is_some())
+            .or_else(|| (!runtime.motion.text_segments.is_empty()).then_some(0));
+        let display_text =
+            display_text_index.and_then(|index| runtime.motion.text_segments.get(index).cloned());
         let anchor_surface = runtime
             .card_preview
             .clone()
@@ -155,6 +160,12 @@ pub(super) fn make_redraw(
         gallery.refresh(&segments, 0);
         drop(runtime);
         syncing.set(true);
+        if let Some((index, segment)) = display_text_index.zip(display_text.as_ref()) {
+            text_word_styler.sync(Some(index), &segment.text);
+        } else {
+            text_word_styler.sync(None, "");
+        }
+        let selected_words = text_word_styler.selected_words();
         duration_slider.set_value(duration);
         duration_value.set_label(&format_duration_label(duration));
         let transition_max_ms = selected
@@ -256,14 +267,42 @@ pub(super) fn make_redraw(
             for (space, button) in &text_attach_buttons {
                 button.set_active(space.is_canvas() == canvas);
             }
-            text_font_picker.set_family(&segment.format.font_family);
-            text_bold_btn.set_active(segment.format.bold);
-            text_italic_btn.set_active(segment.format.italic);
-            text_color_picker.set_color(segment.format.color);
+            let word_style = selected_words
+                .first()
+                .and_then(|&word| segment.format.word_styles.get(word));
+            let font_family = word_style
+                .and_then(|style| style.font_family.clone())
+                .unwrap_or_else(|| segment.format.font_family.clone());
+            let bold = word_style
+                .and_then(|style| style.bold)
+                .unwrap_or(segment.format.bold);
+            let italic = word_style
+                .and_then(|style| style.italic)
+                .unwrap_or(segment.format.italic);
+            let rgb = word_style.and_then(|style| style.color).unwrap_or([
+                segment.format.color[0],
+                segment.format.color[1],
+                segment.format.color[2],
+            ]);
+            let color = [rgb[0], rgb[1], rgb[2], segment.format.color[3]];
+            let size = segment.size * word_style.and_then(|style| style.size_scale).unwrap_or(1.0);
+            let weight = word_style
+                .and_then(|style| style.weight)
+                .unwrap_or(segment.format.weight);
+            let letter_spacing = word_style
+                .and_then(|style| style.letter_spacing)
+                .unwrap_or(segment.format.letter_spacing);
+            let shadow = word_style
+                .and_then(|style| style.shadow)
+                .unwrap_or(segment.format.shadow);
+            text_font_picker.set_family(&font_family);
+            text_bold_btn.set_active(bold);
+            text_italic_btn.set_active(italic);
+            text_color_picker.set_color(color);
             super::super::typography::sync_text_color_selection(
                 &text_color_swatches,
                 &text_color_custom_btn,
-                segment.format.color,
+                color,
             );
             text_opacity_slider.set_value(segment.format.color[3] * 100.0);
             for (alignment, button) in &text_alignment_buttons {
@@ -282,12 +321,12 @@ pub(super) fn make_redraw(
             for (index, button) in text_direction_buttons.iter().enumerate() {
                 button.set_active(index == usize::from(segment.format.outside_alignment));
             }
-            text_size_slider.set_value(segment.size);
+            text_size_slider.set_value(size);
             text_size_all_slider.set_value(segment.size);
-            let active_weight = if segment.format.bold {
+            let active_weight = if bold {
                 700
             } else {
-                match segment.format.weight {
+                match weight {
                     0..=349 => 300,
                     350..=449 => 400,
                     450..=599 => 500,
@@ -304,12 +343,12 @@ pub(super) fn make_redraw(
                     button.set_active(true);
                 }
             }
-            text_size_value.set_label(&format!("{:.0}%", segment.size * 100.0));
+            text_size_value.set_label(&format!("{:.0}%", size * 100.0));
             text_line_spacing_slider.set_value(segment.format.line_spacing);
-            text_letter_spacing_slider.set_value(segment.format.letter_spacing);
+            text_letter_spacing_slider.set_value(letter_spacing);
             text_rotation_slider.set_value(segment.format.rotation);
             text_outline_slider.set_value(segment.format.outline_width);
-            text_shadow_btn.set_active(segment.format.shadow);
+            text_shadow_btn.set_active(shadow);
             for (animation, button) in &text_anim_buttons {
                 let effect = segment.phase_effect(text_phase.get());
                 button.set_active(*animation == effect);

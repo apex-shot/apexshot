@@ -1400,6 +1400,78 @@
                 letter-spacing: 1px;
             }
 
+            /* Word chips above the typography tools: every word is a toggle
+             * so the same controls can style all words or just the picked
+             * ones. The panel only appears while a title has more than one
+             * word, and sits flat on the sidebar like the rest of its tools. */
+            .editor-motion-inspector .editor-text-word-styler {
+                padding: 0;
+                border: none;
+                border-radius: 0;
+                background: none;
+            }
+
+            .editor-motion-inspector .editor-text-word-heading {
+                color: rgba(255, 255, 255, 0.92);
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            .editor-motion-inspector button.editor-text-word-clear {
+                min-height: 28px;
+                padding: 0 6px;
+                border: none;
+                border-radius: 8px;
+                background: transparent;
+                background-image: none;
+                box-shadow: none;
+                color: #f87171;
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            .editor-motion-inspector button.editor-text-word-clear:hover {
+                background: alpha(#f87171, 0.12);
+                color: #fca5a5;
+            }
+
+            .editor-motion-inspector flowbox.editor-text-word-flow {
+                background: none;
+                outline: none;
+            }
+
+            .editor-motion-inspector flowbox.editor-text-word-flow > flowboxchild {
+                padding: 0;
+                background: none;
+                border: none;
+                outline: none;
+            }
+
+            .editor-motion-inspector button.editor-word-chip {
+                min-height: 32px;
+                min-width: 0;
+                padding: 0 10px;
+                border: none;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                background-image: none;
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.72);
+                font-size: 13px;
+                font-weight: 500;
+            }
+
+            .editor-motion-inspector button.editor-word-chip:hover {
+                background: alpha(white, 0.1);
+                color: rgba(255, 255, 255, 0.96);
+            }
+
+            .editor-motion-inspector button.editor-word-chip.selected,
+            .editor-motion-inspector button.editor-word-chip.selected:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
+            }
+
             /* Text editing tools in the right sidebar. Flat on the sidebar
              * like the left Motion tool pages: no card, same 8px rows,
              * headings and checked states as the left inspector. */
@@ -1468,8 +1540,8 @@
 
             .editor-motion-inspector .editor-text-tools-row button:checked,
             .editor-motion-inspector .editor-text-tools-row button:checked:hover {
-                background: alpha(white, 0.14);
-                color: #ffffff;
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
             }
 
             .editor-motion-inspector .editor-text-tools-row button.editor-text-tools-bold label {
@@ -1501,8 +1573,8 @@
 
             .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked,
             .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked:hover {
-                background: alpha(white, 0.10);
-                color: rgba(255, 255, 255, 0.96);
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
             }
 
             .editor-motion-inspector .editor-text-weight-glyph {
@@ -1532,7 +1604,7 @@
             }
 
             .editor-motion-inspector button.editor-text-weight-btn:checked .editor-text-weight-caption {
-                color: rgba(255, 255, 255, 0.9);
+                color: inherit;
             }
 
             .editor-motion-inspector .editor-text-tools-divider {
@@ -1605,22 +1677,33 @@
                 border-radius: 999px;
             }
 
+            .editor-root popover.editor-motion-font-popover > contents {
+                padding: 8px;
+                border-radius: 16px;
+                background-color: #1b1b1b;
+                border-color: rgba(255, 255, 255, 0.08);
+            }
+
             .editor-root popover.editor-motion-font-popover .editor-motion-font-category {
-                padding: 6px 8px 2px 8px;
-                font-size: 9px;
-                font-weight: 600;
-                color: rgba(255, 255, 255, 0.5);
+                padding: 8px 10px 4px 10px;
+                font-size: 12px;
+                font-weight: 500;
+                color: rgba(255, 255, 255, 0.52);
             }
 
             .editor-root popover.editor-motion-font-popover .editor-motion-font-category-divider {
-                margin-top: 4px;
-                border-top: 1px solid alpha(white, 0.08);
+                margin-top: 10px;
+                border-top: none;
             }
 
             .editor-root popover.editor-motion-font-popover button.editor-motion-font-option {
                 min-height: 0;
-                padding: 4px 8px;
-                border-radius: 8px;
+                padding: 8px 10px;
+                border-radius: 10px;
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option:hover {
+                background: rgba(255, 255, 255, 0.06);
             }
 
             .editor-root popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-name {
@@ -1628,12 +1711,25 @@
             }
 
             .editor-root popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-style {
-                font-size: 9px;
-                color: rgba(255, 255, 255, 0.48);
+                font-size: 11px;
+                color: rgba(255, 255, 255, 0.4);
             }
 
-            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active {
-                background: alpha(white, 0.09);
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active,
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active:hover {
+                background: alpha(#ff670d, 0.18);
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-motion-font-option-name {
+                color: #f0a07a;
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-motion-font-option-style {
+                color: alpha(#f0a07a, 0.72);
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-text-inspector-check {
+                color: #f0a07a;
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector button.editor-motion-font-button {
@@ -1656,6 +1752,36 @@
                 color: rgba(29, 33, 41, 0.55);
             }
 
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-word-heading {
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-word-clear {
+                background: transparent;
+                color: #dc2626;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-word-clear:hover {
+                background: rgba(220, 38, 38, 0.08);
+                color: #b91c1c;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-word-chip {
+                background: rgba(17, 24, 39, 0.05);
+                color: rgba(29, 33, 41, 0.72);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-word-chip:hover {
+                background: rgba(17, 24, 39, 0.08);
+                color: rgba(29, 33, 41, 0.96);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-word-chip.selected,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-word-chip.selected:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
+            }
+
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button {
                 background: rgba(17, 24, 39, 0.05);
                 color: rgba(29, 33, 41, 0.72);
@@ -1668,8 +1794,8 @@
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button:checked,
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button:checked:hover {
-                background: rgba(17, 24, 39, 0.10);
-                color: rgba(29, 33, 41, 0.92);
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row {
@@ -1688,8 +1814,8 @@
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked,
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked:hover {
-                background: rgba(17, 24, 39, 0.08);
-                color: rgba(29, 33, 41, 0.92);
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-caption {
@@ -1697,7 +1823,7 @@
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-weight-btn:checked .editor-text-weight-caption {
-                color: rgba(29, 33, 41, 0.88);
+                color: inherit;
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-divider {
@@ -1727,11 +1853,15 @@
             }
 
             .editor-root.editor-theme-light popover.editor-motion-font-popover .editor-motion-font-category {
-                color: rgba(29, 33, 41, 0.5);
+                color: rgba(29, 33, 41, 0.52);
             }
 
             .editor-root.editor-theme-light popover.editor-motion-font-popover .editor-motion-font-category-divider {
-                border-top-color: rgba(17, 24, 39, 0.08);
+                border-top: none;
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option:hover {
+                background: rgba(17, 24, 39, 0.05);
             }
 
             .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-name {
@@ -1739,9 +1869,22 @@
             }
 
             .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-style {
-                color: rgba(29, 33, 41, 0.5);
+                color: rgba(29, 33, 41, 0.42);
             }
 
-            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active {
-                background: rgba(17, 24, 39, 0.07);
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active,
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active:hover {
+                background: alpha(#ff670d, 0.18);
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-motion-font-option-name {
+                color: #ff670d;
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-motion-font-option-style {
+                color: alpha(#ff670d, 0.72);
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-text-inspector-check {
+                color: #ff670d;
             }

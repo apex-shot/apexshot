@@ -6246,3 +6246,30 @@ msgstr "透かしのスタイル"
 
 msgid "Watermark text"
 msgstr "透かしのテキスト"
+
+msgid "Styling All"
+msgstr "全体にスタイル設定"
+
+msgid "Styling {count} Item"
+msgstr "{count} 項目にスタイル設定"
+
+msgid "Styling {count} Items"
+msgstr "{count} 項目にスタイル設定"
+
+msgid "Clear"
+msgstr "クリア"
+
+msgid "+ Add Motion"
+msgstr "+ Motion を追加"
+
+msgid "Font Size"
+msgstr "フォントサイズ"
+
+msgid "Line height"
+msgstr "行の高さ"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "Motion クリップを選択するか、再生ヘッドの位置に追加してください"
+
+msgid "Weight"
+msgstr "太さ"

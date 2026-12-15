@@ -79,6 +79,7 @@ pub(super) fn wire_output_lifecycle(
     let copy_spinner = Spinner::new();
     copy_spinner.set_size_request(16, 16);
     let copy_icon = copy_btn.child();
+    let copy_session = export_session.clone();
     let studio_mark_copy = studio_mark.clone();
     let look_escape_copy = look_escape.clone();
     copy_btn.connect_clicked(move |_| {
@@ -114,6 +115,7 @@ pub(super) fn wire_output_lifecycle(
         let mode = crate::utils::clipboard::ScreenshotClipboardMode::from_config_value(
             &config.adv_clipboard_mode,
         );
+        copy_session.sync_static_watermark(&state_copy);
         let snapshot = state_copy.lock().unwrap().export_snapshot();
         let directory = crate::capture::unsaved::UnsavedCaptureStore::app_owned()
             .dir()
@@ -341,6 +343,7 @@ pub(super) fn wire_output_lifecycle(
         let source = if motion {
             ShareSource::Motion(upload_session.mp4_renderer(SourceUpscale::Off))
         } else {
+            upload_session.sync_static_watermark(&state_upload);
             ShareSource::Static(state_upload.lock().unwrap().export_snapshot())
         };
 
@@ -669,8 +672,10 @@ pub(super) fn wire_output_lifecycle(
             let overwrite_original =
                 overwrite_original && !(transparent_canvas && is_jpeg(&path_save));
             if !static_export_needs_chooser(&path_save, overwrite_original) {
+                export_session.sync_static_watermark(&state_save);
                 start_static_export(
                     state_save,
+                    export_session.motion_state(),
                     scale,
                     path_save.clone(),
                     path_save,
@@ -704,6 +709,7 @@ pub(super) fn wire_output_lifecycle(
             let spinner_done = export_spinner.clone();
             let button_done = export_btn.clone();
             let lock_done = export_lock.clone();
+            let session_done = export_session.clone();
             let chooser = static_export_chooser(&parent, &suggestion);
             chooser.connect_response(move |dialog, response| {
                 dialog.hide();
@@ -726,8 +732,10 @@ pub(super) fn wire_output_lifecycle(
                     return;
                 }
 
+                session_done.sync_static_watermark(&state_done);
                 start_static_export(
                     state_done.clone(),
+                    session_done.motion_state(),
                     scale,
                     path_done.clone(),
                     destination,
@@ -1069,6 +1077,7 @@ impl EditingLock {
 #[allow(clippy::too_many_arguments)]
 fn start_static_export(
     state: Arc<Mutex<EditorState>>,
+    motion: crate::recording::editor::model::MotionState,
     scale: SourceUpscale,
     source: PathBuf,
     destination: PathBuf,
@@ -1097,7 +1106,17 @@ fn start_static_export(
         let result = gio::spawn_blocking(move || {
             let mut edited = snapshot();
             edited.source_upscale = scale;
-            export_static_image(&source, &worker_destination, &edited, overwrite_original)
+            export_static_image(&source, &worker_destination, &edited, overwrite_original)?;
+            // The image sidecar keeps the editable base and annotations; the
+            // shared watermark and other motion state live in its companion.
+            super::super::super::motion_project::persist_motion_session(&motion, &source);
+            if !crate::utils::paths_alias(&source, &worker_destination) {
+                super::super::super::motion_project::persist_motion_session(
+                    &motion,
+                    &worker_destination,
+                );
+            }
+            Ok(())
         })
         .await
         .unwrap_or_else(|_| {

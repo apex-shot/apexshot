@@ -436,6 +436,8 @@ pub(super) fn wire_editor_events(ctx: EventContext) {
         &crop_apply_btn,
         &crop_cancel_btn,
         &sync_motion_crop_history,
+        &undo_motion_history,
+        &redo_motion_history,
         &space_pan_active,
         &space_pan_dragging,
         &eyedropper_mode,

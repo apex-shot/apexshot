@@ -9,7 +9,7 @@ use crate::capture::editor::state::EditorState;
 use crate::config::{load_config, save_config};
 use crate::i18n::t;
 
-use super::{MotionSession, APPEARANCE_PAGE, MOTION_PAGE, STATIC_PAGE, TEXT_PAGE, WATERMARK_PAGE};
+use super::{MotionSession, APPEARANCE_PAGE, MOTION_PAGE, STATIC_PAGE, TEXT_PAGE};
 
 pub(in crate::capture::editor::window) struct MotionModeChrome {
     pub mode_stack: Stack,
@@ -23,7 +23,6 @@ pub(in crate::capture::editor::window) struct MotionModeChrome {
     pub motion_tab_btn: Button,
     pub text_tab_btn: Button,
     pub appearance_tab_btn: Button,
-    pub watermark_tab_btn: Button,
 }
 
 pub(in crate::capture::editor::window) fn apply_editor_mode(
@@ -45,7 +44,6 @@ pub(in crate::capture::editor::window) fn apply_editor_mode(
         chrome.motion_tab_btn.add_css_class("active-tool");
         chrome.text_tab_btn.remove_css_class("active-tool");
         chrome.appearance_tab_btn.remove_css_class("active-tool");
-        chrome.watermark_tab_btn.remove_css_class("active-tool");
     } else {
         chrome
             .inspector_stack
@@ -67,7 +65,6 @@ pub(in crate::capture::editor::window) fn show_motion_tool_page(
         (&chrome.motion_tab_btn, MOTION_PAGE),
         (&chrome.text_tab_btn, TEXT_PAGE),
         (&chrome.appearance_tab_btn, APPEARANCE_PAGE),
-        (&chrome.watermark_tab_btn, WATERMARK_PAGE),
     ] {
         if button_page == page {
             button.add_css_class("active-tool");

@@ -6332,3 +6332,30 @@ msgstr "Стиль водяного знака"
 
 msgid "Watermark text"
 msgstr "Текст водяного знака"
+
+msgid "Styling All"
+msgstr "Стиль всего текста"
+
+msgid "Styling {count} Item"
+msgstr "Стиль для {count} элемента"
+
+msgid "Styling {count} Items"
+msgstr "Стиль для {count} элементов"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "+ Add Motion"
+msgstr "+ Добавить Motion"
+
+msgid "Font Size"
+msgstr "Размер шрифта"
+
+msgid "Line height"
+msgstr "Высота строки"
+
+msgid "Select a motion clip, or add one at the playhead"
+msgstr "Выберите клип Motion или добавьте новый на позиции воспроизведения"
+
+msgid "Weight"
+msgstr "Начертание"

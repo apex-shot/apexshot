@@ -5,6 +5,81 @@ use crate::capture::editor::render::{
 };
 
 #[test]
+fn static_watermark_is_flattened_and_survives_worker_snapshots() {
+    use crate::recording::editor::model::WatermarkMode;
+
+    let mut state = EditorState::new(RgbaImage::from_pixel(
+        320,
+        200,
+        image::Rgba([20, 20, 20, 255]),
+    ));
+    state.background_aspect_ratio = CropAspectRatio::Original;
+    let original = state.render_final_image().unwrap();
+    state.watermark.enabled = true;
+    state.watermark.canvas = true;
+    state.watermark.mode = WatermarkMode::Text;
+    state.watermark.text = "Example".into();
+    state.watermark.size = 0.6;
+    state.watermark.position = (0.5, 0.5);
+    let marked = state.render_final_image().unwrap();
+    assert_eq!(marked.dimensions(), original.dimensions());
+    assert_ne!(marked, original);
+
+    let snapshot = state.export_snapshot();
+    let worker = std::thread::spawn(move || snapshot().render_final_image().unwrap())
+        .join()
+        .unwrap();
+    assert_eq!(worker, marked);
+
+    state.watermark.enabled = false;
+    assert_eq!(state.render_final_image().unwrap(), original);
+}
+
+#[test]
+fn static_image_watermark_is_composited_after_the_transformed_card() {
+    use crate::recording::editor::model::WatermarkMode;
+
+    let mut state = EditorState::new(RgbaImage::from_pixel(
+        320,
+        200,
+        image::Rgba([20, 20, 20, 255]),
+    ));
+    state.background_aspect_ratio = CropAspectRatio::Original;
+    state.static_image_transform.yaw = 12.0;
+    let original = state.render_final_image().unwrap();
+    state.watermark.canvas = true;
+    state.watermark.mode = WatermarkMode::Image;
+    state.watermark.image_file_name =
+        Some(concat!(env!("CARGO_MANIFEST_DIR"), "/media/apexshot-logo-400.png").into());
+    state.watermark.size = 0.5;
+    state.watermark.position = (0.5, 0.5);
+    let marked = state.render_final_image().unwrap();
+    assert_eq!(marked.dimensions(), original.dimensions());
+    assert_ne!(marked, original);
+}
+
+#[test]
+fn static_watermark_handles_an_unavailable_image_without_losing_text() {
+    use crate::recording::editor::model::WatermarkMode;
+
+    let mut state = EditorState::new(RgbaImage::from_pixel(
+        320,
+        200,
+        image::Rgba([20, 20, 20, 255]),
+    ));
+    state.background_aspect_ratio = CropAspectRatio::Original;
+    let original = state.render_final_image().unwrap();
+    state.watermark.canvas = true;
+    state.watermark.mode = WatermarkMode::ImageText;
+    state.watermark.image_file_name = Some("/nonexistent/apexshot-watermark.png".into());
+    state.watermark.text = "Example".into();
+    state.watermark.size = 0.6;
+    assert_ne!(state.render_final_image().unwrap(), original);
+    state.watermark.text.clear();
+    assert_eq!(state.render_final_image().unwrap(), original);
+}
+
+#[test]
 fn appearance_export_dimensions_match_rendered_frames() {
     use crate::capture::editor::types::{BackgroundStyle, DrawColor, FrameStyle};
     for style in FrameStyle::ALL {
