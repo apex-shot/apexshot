@@ -573,34 +573,14 @@ pub(super) fn build(scale: f64, dark: bool) -> Timeline {
     let skip_back = icon_button("media-skip-backward-symbolic", &t("Skip back 1s"), scale);
     let skip_forward = icon_button("media-skip-forward-symbolic", &t("Skip forward 1s"), scale);
 
-    let add_btn = labeled_tool_button(
-        custom::SPLINE_SYMBOLIC,
-        &t("Motion"),
-        &t("Add motion at playhead"),
-        scale,
-    );
-    add_btn.add_css_class("recording-editor-timeline-tool-active");
-    let add_text_btn = labeled_tool_button(
-        custom::TYPE_SYMBOLIC,
-        &t("Text"),
-        &t("Add text at playhead"),
-        scale,
-    );
-
     let undo_btn = icon_button(custom::EDIT_UNDO_SYMBOLIC, &t("Undo"), scale);
     let redo_btn = icon_button(custom::EDIT_UNDO_RTL_SYMBOLIC, &t("Redo"), scale);
     undo_btn.set_sensitive(false);
     redo_btn.set_sensitive(false);
 
-    let toolbar = GtkBox::new(Orientation::Horizontal, 0);
+    let toolbar = gtk4::CenterBox::new();
     toolbar.add_css_class("recording-editor-timeline-toolbar");
     toolbar.set_hexpand(true);
-
-    let left = GtkBox::new(Orientation::Horizontal, px(4.0, scale));
-    left.set_halign(Align::Start);
-    left.set_hexpand(true);
-    left.append(&add_btn);
-    left.append(&add_text_btn);
 
     let center = GtkBox::new(Orientation::Horizontal, px(8.0, scale));
     center.add_css_class("recording-editor-timeline-transport");
@@ -618,9 +598,8 @@ pub(super) fn build(scale: f64, dark: bool) -> Timeline {
     right.append(&undo_btn);
     right.append(&redo_btn);
 
-    toolbar.append(&left);
-    toolbar.append(&center);
-    toolbar.append(&right);
+    toolbar.set_center_widget(Some(&center));
+    toolbar.set_end_widget(Some(&right));
 
     let ruler = rows_drawing_area(scale, RULER_HEIGHT, "recording-editor-card-ruler");
     let source_track = rows_drawing_area(
@@ -849,45 +828,6 @@ pub(super) fn build(scale: f64, dark: bool) -> Timeline {
             shared.notify_preview();
         })
     };
-
-    // ── Add buttons ──
-    // A click adds the lane's default clip at the playhead when the gap
-    // allows it, the same span the hover ghost promises.
-    let add_clip: Rc<dyn Fn(bool)> = {
-        let shared = shared.clone();
-        let redraw = redraw.clone();
-        let start_playback = start_playback.clone();
-        Rc::new(move |text: bool| {
-            let mut model = shared.model.borrow_mut();
-            let playhead = model.playhead;
-            let before = model.clone();
-            let preview = if text {
-                model.add_text_at(playhead);
-                None
-            } else {
-                model
-                    .add_segment_at(playhead)
-                    .map(|index| motion_preview_range(&model.segments[index]))
-            };
-            drop(model);
-            shared.record_edit(before);
-            shared.open(text);
-            redraw();
-            shared.notify_state();
-            shared.notify_preview();
-            if let Some(range) = preview {
-                start_playback(Some(range));
-            }
-        })
-    };
-    add_btn.connect_clicked({
-        let add_clip = add_clip.clone();
-        move |_| add_clip(false)
-    });
-    add_text_btn.connect_clicked({
-        let add_clip = add_clip.clone();
-        move |_| add_clip(true)
-    });
 
     // ── Scrub ──
     // The ruler is the grab surface; clicking and dragging move the head.
@@ -1359,22 +1299,6 @@ fn icon_button(icon_name: &str, tooltip: &str, scale: f64) -> Button {
     button
 }
 
-/// A labelled lane tool: icon plus name, the Add buttons' shape.
-fn labeled_tool_button(icon_name: &str, label: &str, tooltip: &str, scale: f64) -> Button {
-    let button = Button::new();
-    button.set_has_frame(false);
-    button.add_css_class("recording-editor-timeline-tool");
-    button.set_tooltip_text(Some(tooltip));
-    let row = GtkBox::new(Orientation::Horizontal, 6);
-    let text = Label::new(Some(label));
-    let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(px(18.0, scale));
-    row.append(&icon);
-    row.append(&text);
-    button.set_child(Some(&row));
-    button
-}
-
 /// A lane row: one height in logical px at the dock's scale, with the class.
 fn rows_drawing_area(scale: f64, height: f64, class: &str) -> DrawingArea {
     let row = DrawingArea::builder()
@@ -1481,12 +1405,13 @@ fn activate_lane(model: &mut Model, text: bool, x: f64, width: f64) -> Option<(f
             None
         } else {
             let time = model.snap_text_time(time, tolerance, None);
-            model.add_text_at(time).and_then(|index| {
-                let segment = model.text_segments.get(index)?;
-                let range = (segment.start, segment.end);
-                model.playhead = range.0;
-                Some(range)
-            })
+            let added = model.add_text_at(time);
+            if let Some(index) = added {
+                if let Some(start) = model.text_segments.get(index).map(|segment| segment.start) {
+                    model.playhead = start;
+                }
+            }
+            None
         }
     } else if let Some(index) = model.segment_index_at(time) {
         model.selected = Some(index);

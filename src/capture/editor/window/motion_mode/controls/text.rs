@@ -750,24 +750,14 @@ pub(super) fn install(
     parts.text.text_add_btn.connect_clicked({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
-        let request_text_transition_preview = request_text_transition_preview.clone();
         move |_| {
-            let new_text = {
+            {
                 let mut runtime = session.borrow_mut();
                 let playhead = runtime.motion.playhead;
                 runtime.begin_motion_edit();
-                runtime.motion.add_text_at(playhead).and_then(|index| {
-                    runtime
-                        .motion
-                        .text_segments
-                        .get(index)
-                        .map(|s| (s.start, s.entrance_seconds()))
-                })
-            };
-            redraw();
-            if let Some((start, entrance_seconds)) = new_text {
-                request_text_transition_preview(start, entrance_seconds);
+                runtime.motion.add_text_at(playhead);
             }
+            redraw();
         }
     });
     for (index, view) in parts.text.text_views.iter().enumerate() {
@@ -802,27 +792,17 @@ pub(super) fn install(
     parts.text.text_new_btn.connect_clicked({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
-        let request_text_transition_preview = request_text_transition_preview.clone();
         move |_| {
-            let new_text = {
+            {
                 let mut runtime = session.borrow_mut();
                 if runtime.motion.text_group_indices().count() >= 3 {
                     return;
                 }
 
                 runtime.begin_motion_edit();
-                runtime.motion.add_text_line().and_then(|index| {
-                    runtime
-                        .motion
-                        .text_segments
-                        .get(index)
-                        .map(|s| (s.start, s.entrance_seconds()))
-                })
-            };
-            redraw();
-            if let Some((start, entrance_seconds)) = new_text {
-                request_text_transition_preview(start, entrance_seconds);
+                runtime.motion.add_text_line();
             }
+            redraw();
         }
     });
 

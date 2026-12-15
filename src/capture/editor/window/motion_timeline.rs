@@ -18,9 +18,7 @@ use crate::recording::editor::model::{
 };
 use crate::typography::UI_FONT_FAMILY;
 
-use super::icon_names::custom::{
-    EDIT_UNDO_RTL_SYMBOLIC, EDIT_UNDO_SYMBOLIC, SPLINE_SYMBOLIC, TYPE_SYMBOLIC,
-};
+use super::icon_names::custom::{EDIT_UNDO_RTL_SYMBOLIC, EDIT_UNDO_SYMBOLIC};
 use super::motion_mode::{MotionHoverTrack, MotionRuntime};
 
 /// Row metrics of the compact dock, in logical pixels.
@@ -46,8 +44,6 @@ pub(super) struct MotionTimeline {
     pub play_btn: Button,
     pub skip_back: Button,
     pub skip_forward: Button,
-    pub add_btn: Button,
-    pub add_text_btn: Button,
     pub undo_btn: Button,
     pub redo_btn: Button,
     pub playhead_clock: Label,
@@ -92,24 +88,14 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
     let skip_back = icon_button("media-skip-backward-symbolic", &t("Skip back 1s"));
     let skip_forward = icon_button("media-skip-forward-symbolic", &t("Skip forward 1s"));
 
-    let add_btn = labeled_tool_button(SPLINE_SYMBOLIC, &t("Motion"), &t("Add motion at playhead"));
-    add_btn.add_css_class("recording-editor-timeline-tool-active");
-    let add_text_btn = labeled_tool_button(TYPE_SYMBOLIC, &t("Text"), &t("Add text at playhead"));
-
     let undo_btn = icon_button(EDIT_UNDO_SYMBOLIC, &t("Undo"));
     let redo_btn = icon_button(EDIT_UNDO_RTL_SYMBOLIC, &t("Redo"));
     undo_btn.set_sensitive(false);
     redo_btn.set_sensitive(false);
 
-    let toolbar = GtkBox::new(Orientation::Horizontal, 0);
+    let toolbar = gtk4::CenterBox::new();
     toolbar.add_css_class("recording-editor-timeline-toolbar");
     toolbar.set_hexpand(true);
-
-    let left = GtkBox::new(Orientation::Horizontal, 4);
-    left.set_halign(Align::Start);
-    left.set_hexpand(true);
-    left.append(&add_btn);
-    left.append(&add_text_btn);
 
     let center = GtkBox::new(Orientation::Horizontal, 8);
     center.add_css_class("recording-editor-timeline-transport");
@@ -127,9 +113,8 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
     right.append(&undo_btn);
     right.append(&redo_btn);
 
-    toolbar.append(&left);
-    toolbar.append(&center);
-    toolbar.append(&right);
+    toolbar.set_center_widget(Some(&center));
+    toolbar.set_end_widget(Some(&right));
 
     // The ruler and playhead are painted by hand rather than styled, so they
     // need the same light/dark decision the themed surfaces get.
@@ -220,8 +205,6 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
         play_btn,
         skip_back,
         skip_forward,
-        add_btn,
-        add_text_btn,
         undo_btn,
         redo_btn,
         playhead_clock,
@@ -479,21 +462,6 @@ fn icon_button(icon_name: &str, tooltip: &str) -> Button {
     icon.set_pixel_size(14);
     button.set_child(Some(&icon));
     button.set_valign(Align::Center);
-    button
-}
-
-fn labeled_tool_button(icon_name: &str, label: &str, tooltip: &str) -> Button {
-    let button = Button::new();
-    button.set_has_frame(false);
-    button.add_css_class("recording-editor-timeline-tool");
-    button.set_tooltip_text(Some(tooltip));
-    let row = GtkBox::new(Orientation::Horizontal, 6);
-    let text = Label::new(Some(label));
-    let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(18);
-    row.append(&icon);
-    row.append(&text);
-    button.set_child(Some(&row));
     button
 }
 

@@ -37,8 +37,6 @@ pub(in crate::capture::editor::window) struct MotionTimelineParts {
     pub play_btn: Button,
     pub skip_back: Button,
     pub skip_forward: Button,
-    pub add_btn: Button,
-    pub add_text_btn: Button,
     pub undo_btn: Button,
     pub redo_btn: Button,
     pub playhead_clock: Label,

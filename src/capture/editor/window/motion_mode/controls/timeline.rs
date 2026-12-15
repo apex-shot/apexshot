@@ -503,7 +503,6 @@ pub(super) fn install(
     text_click.connect_released({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
-        let request_text_transition_preview = request_text_transition_preview.clone();
         let text_track_dragged = text_track_dragged.clone();
         move |gesture, _, x, _| {
             if text_track_dragged.replace(false) {
@@ -513,7 +512,7 @@ pub(super) fn install(
                 .widget()
                 .map(|widget| widget.allocated_width().max(1) as f64)
                 .unwrap_or(1.0);
-            let new_text = {
+            {
                 let mut runtime = session.borrow_mut();
                 let duration = runtime.motion.duration.max(0.001);
                 let raw_time = ((x / width) * duration).clamp(0.0, duration);
@@ -522,28 +521,17 @@ pub(super) fn install(
                 if let Some(index) = runtime.motion.text_index_at(raw_time) {
                     runtime.motion.selected_text = Some(index);
                     runtime.motion.selected = None;
-                    None
                 } else {
                     let Some((time, _)) = insertion_span(&runtime.motion, true, raw_time, width)
                     else {
                         return;
                     };
                     runtime.begin_motion_edit();
-                    let added = runtime.motion.add_text_at(time);
+                    runtime.motion.add_text_at(time);
                     runtime.motion.selected = None;
-                    added.and_then(|index| {
-                        runtime
-                            .motion
-                            .text_segments
-                            .get(index)
-                            .map(|s| (s.start, s.entrance_seconds()))
-                    })
                 }
-            };
-            redraw();
-            if let Some((start, entrance_seconds)) = new_text {
-                request_text_transition_preview(start, entrance_seconds);
             }
+            redraw();
         }
     });
     parts.timeline.text_track.add_controller(text_click);
@@ -897,21 +885,6 @@ pub(super) fn install(
         board.add_controller(hover);
     }
 
-    parts.timeline.add_btn.connect_clicked({
-        let session = session.runtime.clone();
-        let redraw = redraw.clone();
-        move |_| {
-            {
-                let mut runtime = session.borrow_mut();
-                let playhead = runtime.motion.playhead;
-                runtime.source_selected = false;
-                runtime.begin_motion_edit();
-                runtime.motion.add_segment_at(playhead);
-            }
-            redraw();
-        }
-    });
-
     parts.transform.motion_add_btn.connect_clicked({
         let session = session.runtime.clone();
         let redraw = redraw.clone();
@@ -924,31 +897,6 @@ pub(super) fn install(
                 runtime.motion.add_segment_at(playhead);
             }
             redraw();
-        }
-    });
-
-    parts.timeline.add_text_btn.connect_clicked({
-        let session = session.runtime.clone();
-        let redraw = redraw.clone();
-        let request_text_transition_preview = request_text_transition_preview.clone();
-        move |_| {
-            let new_text = {
-                let mut runtime = session.borrow_mut();
-                let playhead = runtime.motion.playhead;
-                runtime.source_selected = false;
-                runtime.begin_motion_edit();
-                runtime.motion.add_text_at(playhead).and_then(|index| {
-                    runtime
-                        .motion
-                        .text_segments
-                        .get(index)
-                        .map(|s| (s.start, s.entrance_seconds()))
-                })
-            };
-            redraw();
-            if let Some((start, entrance_seconds)) = new_text {
-                request_text_transition_preview(start, entrance_seconds);
-            }
         }
     });
 }

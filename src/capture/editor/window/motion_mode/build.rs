@@ -1319,8 +1319,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 play_btn: timeline.play_btn,
                 skip_back: timeline.skip_back,
                 skip_forward: timeline.skip_forward,
-                add_btn: timeline.add_btn,
-                add_text_btn: timeline.add_text_btn,
                 undo_btn: timeline.undo_btn,
                 redo_btn: timeline.redo_btn,
                 playhead_clock: timeline.playhead_clock,
