@@ -342,9 +342,14 @@ fn draw_preview_frame(
 /// Effective preview time: the red hover line wins while idle over a clip,
 /// exactly as before — only where the frame comes from has changed.
 pub(in crate::capture::editor::window) fn preview_time(runtime: &MotionRuntime) -> f64 {
+    let hover_time = if runtime.inline_text_edit.is_some() {
+        None
+    } else {
+        runtime.hover_time
+    };
     hover_preview_frame(
         &runtime.motion,
-        runtime.hover_time,
+        hover_time,
         runtime.hover_track,
         runtime.playing,
     )

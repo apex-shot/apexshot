@@ -1,23 +1,27 @@
 //! Motion's left panel. Both galleries use the same text as the canvas.
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionTextAlignment, MotionTextAnimation as Effect, MotionTextSegment, TextDirection,
-    TextMovement, TextOrder, TextScale,
+    MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextOrder,
+    TextScale,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
+use gtk4::cairo::{Context, LineCap, LineJoin};
 use gtk4::{
-    glib, prelude::*, Box as GtkBox, Button, DrawingArea, Label, Orientation, ToggleButton,
+    gdk, glib, prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleButton,
 };
 use std::cell::{Cell, RefCell};
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 use std::time::Instant;
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(super) struct Preset {
     count: usize,
     serif: bool,
 }
 
+#[cfg(test)]
 impl Preset {
     pub(super) fn lines(self, source: &[MotionTextSegment]) -> Vec<MotionTextSegment> {
         let Some(first) = source.first() else {
@@ -43,7 +47,7 @@ impl Preset {
             }
             line.format.font_family = family.to_owned();
             line.format.bold = bold;
-            line.format.alignment = MotionTextAlignment::Center;
+            line.format.alignment = crate::recording::editor::model::MotionTextAlignment::Center;
             line.size = (title.size * ratio).max(0.5);
             result.push(line);
         };
@@ -85,7 +89,6 @@ pub(super) struct Gallery {
     pub styles: GtkBox,
     pub animations: GtkBox,
     pub timing: GtkBox,
-    pub presets: Vec<(Preset, Button)>,
     pub effects: Vec<(Effect, ToggleButton)>,
     pub scale: Vec<(TextScale, ToggleButton)>,
     pub direction: Vec<(TextDirection, ToggleButton)>,
@@ -133,62 +136,41 @@ fn choice_row<T: Copy>(parent: &GtkBox, choices: &[(T, &str, &str)]) -> Vec<(T, 
 /// Shared selection, caption and compact None row for both animation galleries.
 pub(super) fn effect_tile(name: &str, compact: bool) -> (ToggleButton, DrawingArea, Label) {
     let button = ToggleButton::new();
-    button.add_css_class("editor-font-preview-tile");
-    button.add_css_class("editor-motion-effect-tile");
     button.set_hexpand(true);
     button.set_tooltip_text(Some(name));
     button.update_property(&[gtk4::accessible::Property::Label(name)]);
-    let overlay = gtk4::Overlay::new();
-    let area = DrawingArea::new();
-    area.set_can_target(false);
     let label = Label::new(Some(name));
     label.set_halign(gtk4::Align::Center);
     label.set_single_line_mode(true);
     label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    if compact {
+        // Match the left sidebar's Background None row: one centered label
+        // that turns the selection orange instead of a ring and checkmark.
+        button.add_css_class("editor-motion-none-row");
+        button.set_child(Some(&label));
+        return (button, DrawingArea::new(), label);
+    }
+    button.add_css_class("editor-font-preview-tile");
+    button.add_css_class("editor-motion-effect-tile");
+    let overlay = gtk4::Overlay::new();
+    let area = DrawingArea::new();
+    area.set_can_target(false);
+    area.set_hexpand(true);
+    area.set_content_height(126);
     let check = gtk4::Image::from_icon_name(super::icon_names::custom::CHECK_SYMBOLIC);
     check.add_css_class("editor-motion-effect-check");
     check.set_pixel_size(12);
     check.set_halign(gtk4::Align::End);
     check.set_can_target(false);
-    if compact {
-        button.add_css_class("editor-effect-none");
-        area.set_content_width(16);
-        area.set_content_height(16);
-        area.set_valign(gtk4::Align::Center);
-        area.set_draw_func(|area, cr, _, _| {
-            let color = area.color();
-            cr.set_source_rgba(
-                color.red().into(),
-                color.green().into(),
-                color.blue().into(),
-                1.0,
-            );
-            cr.set_line_width(1.3);
-            cr.arc(8.0, 8.0, 6.5, 0.0, std::f64::consts::TAU);
-            cr.move_to(3.4, 3.4);
-            cr.line_to(12.6, 12.6);
-            let _ = cr.stroke();
-        });
-        let row = GtkBox::new(Orientation::Horizontal, 6);
-        row.set_halign(gtk4::Align::Center);
-        row.append(&area);
-        row.append(&label);
-        overlay.set_child(Some(&row));
-        check.set_valign(gtk4::Align::Center);
-        check.set_margin_end(4);
-    } else {
-        area.set_hexpand(true);
-        area.set_content_height(126);
-        overlay.set_child(Some(&area));
-        label.add_css_class("editor-font-preview-effect-label");
-        label.set_valign(gtk4::Align::Center);
-        label.set_margin_top(48);
-        label.set_can_target(false);
-        overlay.add_overlay(&label);
-        check.set_valign(gtk4::Align::Start);
-        check.set_margin_top(6);
-        check.set_margin_end(6);
-    }
+    overlay.set_child(Some(&area));
+    label.add_css_class("editor-font-preview-effect-label");
+    label.set_valign(gtk4::Align::Center);
+    label.set_margin_top(48);
+    label.set_can_target(false);
+    overlay.add_overlay(&label);
+    check.set_valign(gtk4::Align::Start);
+    check.set_margin_top(6);
+    check.set_margin_end(6);
     overlay.add_overlay(&check);
     button
         .bind_property("active", &check, "visible")
@@ -211,6 +193,7 @@ impl Gallery {
         let animations = GtkBox::new(Orientation::Vertical, 8);
         for panel in [&styles, &animations] {
             panel.add_css_class("editor-inspector-placeholder-shell");
+            panel.add_css_class("editor-motion-inspector");
         }
         let section_heading = |caption: &str| {
             let label = Label::new(Some(&t(caption)));
@@ -218,7 +201,6 @@ impl Gallery {
             label.add_css_class("editor-background-section-title");
             label
         };
-        styles.append(&section_heading("Text styles"));
         let heading = Label::new(None);
         heading.set_xalign(0.0);
         heading.add_css_class("editor-inspector-title");
@@ -272,33 +254,6 @@ impl Gallery {
         timing.append(&stagger.widget());
         let source = Rc::new(RefCell::new(example_lines()));
         let mut previews = Vec::new();
-        let mut presets = Vec::new();
-        for count in 1..=3 {
-            for serif in [false, true] {
-                let preset = Preset { count, serif };
-                let area = DrawingArea::new();
-                area.set_content_height(62);
-                area.set_draw_func({
-                    let source = source.clone();
-                    move |area, cr, w, h| {
-                        let lines = preset.lines(&source.borrow());
-                        super::motion_render::paint_text_tile(cr, w, h, &lines, None, area.color());
-                    }
-                });
-                let button = Button::new();
-                button.add_css_class("editor-font-preview-tile");
-                button.add_css_class("editor-text-preset");
-                button.set_child(Some(&area));
-                button.set_tooltip_text(Some(&format!(
-                    "{} · {}",
-                    t(["Title", "Title and subtitle", "Heading, title and subtitle"][count - 1]),
-                    if serif { "Serif" } else { "Sans" }
-                )));
-                styles.append(&button);
-                presets.push((preset, button));
-                previews.push(area);
-            }
-        }
         let mut effects = Vec::new();
         let mut first: Option<ToggleButton> = None;
         for effect in Effect::ALL {
@@ -318,19 +273,46 @@ impl Gallery {
                 let source = source.clone();
                 let hover = hover.clone();
                 let phase = phase.clone();
+                let button = button.downgrade();
                 move |area, cr, w, h| {
-                    let sample = hover
-                        .get()
-                        .map(|start| (effect, phase.get(), start.elapsed().as_secs_f64()));
-                    // Reserve the caption band at rest, then use the full tile on hover.
-                    let height = if sample.is_none() { h - 32 } else { h };
+                    let full = area.color();
+                    if let Some(start) = hover.get() {
+                        // Hover plays the real animation at full strength,
+                        // like the Motion Enter/Exit gallery tiles.
+                        let sample = (effect, phase.get(), start.elapsed().as_secs_f64());
+                        super::motion_render::paint_text_tile(
+                            cr,
+                            w,
+                            h,
+                            &source.borrow(),
+                            Some(sample),
+                            full,
+                        );
+                        return;
+                    }
+                    // At rest the preview sits faded behind a centered glyph
+                    // and its caption, so the gallery reads as icons first and
+                    // comes alive under the pointer.
+                    let selected = button.upgrade().is_some_and(|button| button.is_active());
+                    let faded = if selected { 0.35 } else { 0.14 };
+                    let _ = cr.push_group();
                     super::motion_render::paint_text_tile(
                         cr,
                         w,
-                        height,
+                        h,
                         &source.borrow(),
-                        sample,
-                        area.color(),
+                        None,
+                        full,
+                    );
+                    let _ = cr.pop_group_to_source();
+                    let _ = cr.paint_with_alpha(faded);
+                    paint_text_effect_glyph(
+                        cr,
+                        effect,
+                        f64::from(w) / 2.0,
+                        f64::from(h) / 2.0 - 9.0,
+                        (f64::from(h) * 0.22).clamp(18.0, 26.0),
+                        full,
                     );
                 }
             });
@@ -373,11 +355,21 @@ impl Gallery {
             button.add_controller(pointer);
             previews.push(area);
         }
+        let preview_handles: Vec<_> = previews.iter().map(DrawingArea::downgrade).collect();
+        for (_, button) in &effects {
+            button.connect_toggled({
+                let preview_handles = preview_handles.clone();
+                move |_| {
+                    for area in preview_handles.iter().filter_map(gtk4::glib::WeakRef::upgrade) {
+                        area.queue_draw();
+                    }
+                }
+            });
+        }
         Self {
             styles,
             animations,
             timing,
-            presets,
             effects,
             scale,
             direction,
@@ -429,7 +421,190 @@ impl Gallery {
             movement.direction != TextDirection::None || movement.scale != TextScale::None,
         );
         self.stagger.set_value(f64::from(movement.stagger_ms));
+        for area in &self.previews {
+            area.queue_draw();
+        }
     }
+}
+
+fn set_source(cr: &Context, color: gdk::RGBA, alpha: f64) {
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        f64::from(color.alpha()) * alpha,
+    );
+}
+
+fn arrow(cr: &Context, x1: f64, y1: f64, x2: f64, y2: f64) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let length = dx.hypot(dy).max(f64::EPSILON);
+    let (ux, uy) = (dx / length, dy / length);
+    let (px, py) = (-uy, ux);
+    cr.move_to(x1, y1);
+    cr.line_to(x2, y2);
+    cr.move_to(x2 - ux * 4.2 + px * 3.2, y2 - uy * 4.2 + py * 3.2);
+    cr.line_to(x2, y2);
+    cr.line_to(x2 - ux * 4.2 - px * 3.2, y2 - uy * 4.2 - py * 3.2);
+}
+
+/// A 24px line icon for each text animation, drawn in the same stroke
+/// language as the Motion Enter/Exit gallery's effect glyphs.
+fn paint_text_effect_glyph(
+    cr: &Context,
+    effect: Effect,
+    cx: f64,
+    cy: f64,
+    size: f64,
+    color: gdk::RGBA,
+) {
+    let _ = cr.save();
+    cr.translate(cx, cy);
+    cr.scale(size / 24.0, size / 24.0);
+    cr.translate(-12.0, -12.0);
+    cr.new_path();
+    cr.set_line_width(1.7);
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    set_source(cr, color, 1.0);
+    match effect {
+        Effect::None => {
+            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
+            cr.move_to(6.0, 6.0);
+            cr.line_to(18.0, 18.0);
+        }
+        Effect::Fade => {
+            cr.arc(12.0, 12.0, 8.0, 0.0, TAU);
+            let _ = cr.stroke();
+            set_source(cr, color, 0.85);
+            cr.arc(12.0, 12.0, 6.0, -FRAC_PI_2, FRAC_PI_2);
+            cr.close_path();
+            let _ = cr.fill();
+            set_source(cr, color, 1.0);
+            return;
+        }
+        Effect::Typewriter => {
+            cr.move_to(3.5, 7.0);
+            cr.line_to(12.5, 7.0);
+            cr.move_to(3.5, 12.0);
+            cr.line_to(14.5, 12.0);
+            cr.move_to(3.5, 17.0);
+            cr.line_to(9.5, 17.0);
+            cr.move_to(18.5, 5.0);
+            cr.line_to(18.5, 19.0);
+            cr.move_to(16.0, 5.0);
+            cr.line_to(21.0, 5.0);
+            cr.move_to(16.0, 19.0);
+            cr.line_to(21.0, 19.0);
+        }
+        Effect::Focus => {
+            cr.move_to(3.5, 9.0);
+            cr.line_to(3.5, 3.5);
+            cr.line_to(9.0, 3.5);
+            cr.move_to(15.0, 3.5);
+            cr.line_to(20.5, 3.5);
+            cr.line_to(20.5, 9.0);
+            cr.move_to(20.5, 15.0);
+            cr.line_to(20.5, 20.5);
+            cr.line_to(15.0, 20.5);
+            cr.move_to(9.0, 20.5);
+            cr.line_to(3.5, 20.5);
+            cr.line_to(3.5, 15.0);
+            cr.new_sub_path();
+            cr.arc(12.0, 12.0, 2.2, 0.0, TAU);
+        }
+        Effect::Pop => {
+            cr.arc(12.0, 12.0, 3.4, 0.0, TAU);
+            for ray in 0..8 {
+                let angle = f64::from(ray) * TAU / 8.0;
+                cr.move_to(12.0 + angle.cos() * 6.2, 12.0 + angle.sin() * 6.2);
+                cr.line_to(12.0 + angle.cos() * 9.2, 12.0 + angle.sin() * 9.2);
+            }
+        }
+        Effect::Cascade => {
+            for (x, y) in [(3.0, 3.0), (8.5, 8.5), (14.0, 14.0)] {
+                cr.rectangle(x, y, 7.0, 7.0);
+            }
+        }
+        Effect::ScatterIn => {
+            arrow(cr, 4.0, 4.0, 8.8, 8.8);
+            arrow(cr, 20.0, 4.0, 15.2, 8.8);
+            arrow(cr, 4.0, 20.0, 8.8, 15.2);
+            arrow(cr, 20.0, 20.0, 15.2, 15.2);
+            let _ = cr.stroke();
+            cr.arc(12.0, 12.0, 1.8, 0.0, TAU);
+            let _ = cr.fill();
+            return;
+        }
+        Effect::Reveal => {
+            cr.move_to(3.0, 12.0);
+            cr.curve_to(7.0, 5.5, 17.0, 5.5, 21.0, 12.0);
+            cr.curve_to(17.0, 18.5, 7.0, 18.5, 3.0, 12.0);
+            cr.close_path();
+            cr.new_sub_path();
+            cr.arc(12.0, 12.0, 2.6, 0.0, TAU);
+            let _ = cr.stroke();
+            cr.arc(12.0, 12.0, 1.0, 0.0, TAU);
+            let _ = cr.fill();
+            return;
+        }
+        Effect::FadeUp => {
+            arrow(cr, 12.0, 16.0, 12.0, 5.5);
+            let _ = cr.stroke();
+            set_source(cr, color, 0.5);
+            cr.move_to(8.0, 19.5);
+            cr.line_to(16.0, 19.5);
+            let _ = cr.stroke();
+            set_source(cr, color, 0.25);
+            cr.move_to(10.0, 22.0);
+            cr.line_to(14.0, 22.0);
+            return;
+        }
+        Effect::FadeDown => {
+            arrow(cr, 12.0, 8.0, 12.0, 18.5);
+            let _ = cr.stroke();
+            set_source(cr, color, 0.5);
+            cr.move_to(8.0, 4.5);
+            cr.line_to(16.0, 4.5);
+            let _ = cr.stroke();
+            set_source(cr, color, 0.25);
+            cr.move_to(10.0, 2.0);
+            cr.line_to(14.0, 2.0);
+            return;
+        }
+        Effect::SlideFromRight => arrow(cr, 20.0, 12.0, 4.0, 12.0),
+        Effect::SlideFromLeft => arrow(cr, 4.0, 12.0, 20.0, 12.0),
+        Effect::SlideBottom => {
+            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
+            arrow(cr, 12.0, 17.0, 12.0, 7.5);
+        }
+        Effect::SlideTop => {
+            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
+            arrow(cr, 12.0, 7.0, 12.0, 16.5);
+        }
+        Effect::ZoomIn | Effect::ZoomOut => {
+            cr.arc(10.5, 10.5, 6.2, 0.0, TAU);
+            cr.move_to(15.0, 15.0);
+            cr.line_to(20.2, 20.2);
+            cr.move_to(7.5, 10.5);
+            cr.line_to(13.5, 10.5);
+            if effect == Effect::ZoomIn {
+                cr.move_to(10.5, 7.5);
+                cr.line_to(10.5, 13.5);
+            }
+        }
+        Effect::LettersRise => {
+            cr.move_to(4.0, 18.5);
+            cr.line_to(8.0, 6.5);
+            cr.line_to(12.0, 18.5);
+            cr.move_to(5.6, 14.0);
+            cr.line_to(10.4, 14.0);
+            arrow(cr, 18.0, 19.0, 18.0, 5.5);
+        }
+    }
+    let _ = cr.stroke();
+    let _ = cr.restore();
 }
 
 #[cfg(test)]

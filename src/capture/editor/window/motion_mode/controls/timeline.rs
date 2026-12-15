@@ -912,6 +912,21 @@ pub(super) fn install(
         }
     });
 
+    parts.transform.motion_add_btn.connect_clicked({
+        let session = session.runtime.clone();
+        let redraw = redraw.clone();
+        move |_| {
+            {
+                let mut runtime = session.borrow_mut();
+                let playhead = runtime.motion.playhead;
+                runtime.source_selected = false;
+                runtime.begin_motion_edit();
+                runtime.motion.add_segment_at(playhead);
+            }
+            redraw();
+        }
+    });
+
     parts.timeline.add_text_btn.connect_clicked({
         let session = session.runtime.clone();
         let redraw = redraw.clone();

@@ -895,6 +895,15 @@ pub(crate) fn build_color_picker(
     build_color_picker_with_last_row(get, set, notify, None, Rc::new(|_| {}))
 }
 
+pub(crate) fn build_compact_color_picker(
+    get: Rc<dyn Fn() -> (u8, u8, u8)>,
+    set: Rc<dyn Fn((u8, u8, u8))>,
+    notify: Rc<dyn Fn()>,
+    eyedrop: Rc<dyn Fn()>,
+) -> ColorPicker {
+    build_color_picker_with_last_row(get, set, notify, Some(eyedrop), Rc::new(|_| {}))
+}
+
 /// What the picker's last row carries. The shared text-colour and gradient-stop
 /// pickers keep the swatch + hex + "rgb" bar; the fill card puts its hex pill
 /// beside a screen eyedropper instead.

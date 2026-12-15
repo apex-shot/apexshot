@@ -12,7 +12,7 @@ use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::DrawColor;
 use crate::i18n::t;
 
-const PALETTE: [(&str, u32); 21] = [
+pub(super) const PALETTE: [(&str, u32); 21] = [
     ("Black", 0x121212),
     ("Gray", 0x777777),
     ("Red", 0xf43d2b),
@@ -36,7 +36,7 @@ const PALETTE: [(&str, u32); 21] = [
     ("Light pink", 0xffc2e7),
 ];
 
-fn palette_color(rgb: u32) -> DrawColor {
+pub(super) fn palette_color(rgb: u32) -> DrawColor {
     DrawColor::new(
         f64::from((rgb >> 16) & 0xff) / 255.0,
         f64::from((rgb >> 8) & 0xff) / 255.0,

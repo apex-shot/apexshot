@@ -4,10 +4,12 @@ use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleBut
 
 use crate::i18n::t;
 
-/// The text-only tab tray a tool page uses for its own sections.
+/// The text-only tab tray a tool page uses for its own sections. It uses the
+/// same pill tray as the Appearance source tabs so every page's tabs match.
 pub(super) fn panel_text_tabs() -> GtkBox {
     let tray = GtkBox::new(Orientation::Horizontal, 0);
-    tray.add_css_class("editor-secondary-tabs");
+    tray.add_css_class("recording-editor-bg-tabs");
+    tray.add_css_class("editor-motion-source-tabs");
     tray.set_hexpand(true);
     tray.set_homogeneous(true);
     tray
@@ -22,7 +24,7 @@ pub(super) fn panel_text_tab(caption: &str, full_name: &str) -> ToggleButton {
     let label = Label::new(Some(&caption));
     label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     let button = ToggleButton::new();
-    button.add_css_class("editor-secondary-tab");
+    button.add_css_class("recording-editor-bg-tab");
     button.set_has_frame(false);
     button.set_hexpand(true);
     button.set_child(Some(&label));

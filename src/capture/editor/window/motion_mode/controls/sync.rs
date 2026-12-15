@@ -47,9 +47,12 @@ pub(super) fn make_redraw(
     let text_bold_btn = parts.text.text_bold_btn.clone();
     let text_italic_btn = parts.text.text_italic_btn.clone();
     let text_color_picker = parts.text.text_color_picker.clone();
+    let text_color_custom_btn = parts.text.text_color_picker.trigger_button();
+    let text_color_swatches = parts.text.text_color_swatches.clone();
     let text_opacity_slider = parts.text.text_opacity_slider.clone();
     let text_alignment_buttons = parts.text.text_alignment_buttons.clone();
     let text_width_slider = parts.text.text_width_slider.clone();
+    let text_width_auto_btn = parts.text.text_width_auto_btn.clone();
     let gallery = parts.text.gallery.clone();
     let text_phase = parts.text.text_phase.clone();
     let text_mirror_switch = parts.text.text_mirror_switch.clone();
@@ -57,6 +60,8 @@ pub(super) fn make_redraw(
     let text_anchor_buttons = parts.text.text_anchor_buttons.clone();
     let text_direction_buttons = parts.text.text_direction_buttons.clone();
     let text_size_slider = parts.text.text_size_slider.clone();
+    let text_size_all_slider = parts.text.text_size_all_slider.clone();
+    let text_weight_buttons = parts.text.text_weight_buttons.clone();
     let text_size_value = parts.text.text_size_value.clone();
     let text_line_spacing_slider = parts.text.text_line_spacing_slider.clone();
     let text_letter_spacing_slider = parts.text.text_letter_spacing_slider.clone();
@@ -70,6 +75,8 @@ pub(super) fn make_redraw(
     let text_typewriter_box = parts.text.text_typewriter_box.clone();
     let text_typewriter_slider = parts.text.text_typewriter_slider.clone();
     let clip_hint = parts.shared.clip_hint.clone();
+    let composition_section = parts.transform.composition_section.clone();
+    let motion_empty_box = parts.transform.motion_empty_box.clone();
     let scale_slider = parts.transform.scale_slider.clone();
     let intensity_slider = parts.transform.intensity_slider.clone();
     let intensity_value = parts.transform.intensity_value.clone();
@@ -221,7 +228,9 @@ pub(super) fn make_redraw(
         text_title.set_visible(has_any_text);
         text_empty_box.set_visible(!has_any_text);
         text_editor_box.set_visible(has_any_text);
-        clip_hint.set_visible(camera.showing_layouts() && !has_clip && !has_text);
+        clip_hint.set_visible(false);
+        motion_empty_box.set_visible(!has_clip);
+        composition_section.set_visible(has_clip);
         // Only show fields for the lines sharing this clip’s timing.
         for (index, view) in text_views.iter().enumerate() {
             let field_visible = index < segments.len();
@@ -251,11 +260,21 @@ pub(super) fn make_redraw(
             text_bold_btn.set_active(segment.format.bold);
             text_italic_btn.set_active(segment.format.italic);
             text_color_picker.set_color(segment.format.color);
+            super::super::typography::sync_text_color_selection(
+                &text_color_swatches,
+                &text_color_custom_btn,
+                segment.format.color,
+            );
             text_opacity_slider.set_value(segment.format.color[3] * 100.0);
             for (alignment, button) in &text_alignment_buttons {
                 button.set_active(*alignment == segment.format.alignment);
             }
             text_width_slider.set_value(segment.format.wrap_width);
+            if segment.format.wrap_width <= 0.0 {
+                text_width_auto_btn.add_css_class("editor-auto-active");
+            } else {
+                text_width_auto_btn.remove_css_class("editor-auto-active");
+            }
             text_gap_slider.set_value(segment.format.outside_gap);
             for (index, button) in text_anchor_buttons.iter().enumerate() {
                 button.set_active(index == usize::from(segment.format.outside_anchor));
@@ -264,6 +283,27 @@ pub(super) fn make_redraw(
                 button.set_active(index == usize::from(segment.format.outside_alignment));
             }
             text_size_slider.set_value(segment.size);
+            text_size_all_slider.set_value(segment.size);
+            let active_weight = if segment.format.bold {
+                700
+            } else {
+                match segment.format.weight {
+                    0..=349 => 300,
+                    350..=449 => 400,
+                    450..=599 => 500,
+                    _ => 700,
+                }
+            };
+            for (weight, button) in &text_weight_buttons {
+                if *weight != active_weight {
+                    button.set_active(false);
+                }
+            }
+            for (weight, button) in &text_weight_buttons {
+                if *weight == active_weight {
+                    button.set_active(true);
+                }
+            }
             text_size_value.set_label(&format!("{:.0}%", segment.size * 100.0));
             text_line_spacing_slider.set_value(segment.format.line_spacing);
             text_letter_spacing_slider.set_value(segment.format.letter_spacing);
@@ -319,6 +359,8 @@ pub(super) fn make_redraw(
             }
         }
         preview.set_tooltip_text(None);
+        perspective_slider.set_value(perspective_intensity);
+        perspective_value.set_label(&format!("{:.0}%", perspective_intensity * 100.0));
         if let Some(segment) = selected {
             intensity_slider.set_value(segment.intensity);
             intensity_value.set_label(&format!("{:.0}%", segment.intensity * 100.0));
@@ -329,8 +371,6 @@ pub(super) fn make_redraw(
             pitch_value.set_label(&format!("{:.0}°", segment.to.rotation_x));
             roll_slider.set_value(segment.to.rotation_z);
             roll_value.set_label(&format!("{:.0}°", segment.to.rotation_z));
-            perspective_slider.set_value(perspective_intensity);
-            perspective_value.set_label(&format!("{:.0}%", perspective_intensity * 100.0));
             position_pad.set_position(segment.to.pos_x, segment.to.pos_y);
             pos_x_slider.set_value(segment.to.pos_x);
             pos_x_value.set_label(&format!("{:.0}", segment.to.pos_x * 1000.0));

@@ -196,6 +196,9 @@ pub struct MotionTextFormat {
     pub emphasis_duration: f64,
     pub font_family: String,
     pub bold: bool,
+    /// Extra weight for the regular (unbolded) face: 300 light, 400 regular,
+    /// 500 medium. 700 or above renders bold.
+    pub weight: u16,
     pub italic: bool,
     /// RGB with alpha as the title's opacity.
     pub color: [f64; 4],
@@ -239,6 +242,7 @@ impl Default for MotionTextFormat {
             emphasis_duration: 0.5,
             font_family: crate::typography::UI_FONT_FAMILY.to_string(),
             bold: true,
+            weight: 400,
             italic: false,
             color: [1.0, 1.0, 1.0, 1.0],
             alignment: MotionTextAlignment::Center,

@@ -1,3 +1,4 @@
+use super::super::super::static_transform_panel::transform_mode_tab;
 use super::super::super::static_transform_preview::{
     transform_layouts_section, transform_reset_icon, CardTexture, TransformMode, TransformPreview,
 };
@@ -58,6 +59,7 @@ pub(super) struct Camera {
     syncing: Rc<Cell<bool>>,
     layout_page: GtkBox,
     clip_box: GtkBox,
+    stage_header: GtkBox,
     gallery: gallery::EdgeGallery,
     gallery_widget: GtkBox,
     last_selection: Rc<Cell<Option<usize>>>,
@@ -89,44 +91,50 @@ impl Camera {
         };
         let root = &parts.transform.camera_panel;
         root.add_css_class("editor-inspector-placeholder-shell");
+        root.add_css_class("editor-appearance-pages");
+        root.add_css_class("editor-transform-panel-shell");
         let zoom =
             FillSlider::new_with_value_text(&t("Zoom"), |v, _, _| format!("{:.0}%", v * 100.0));
         zoom.set_range(MIN_MOTION_ZOOM, MAX_MOTION_ZOOM);
         zoom.set_increments(0.01, 0.1);
         zoom.set_value(1.0);
         let (_, _, roll) = super::super::widgets::angle_slider_row(&t("Rotation"), 0.0);
-        let modes = GtkBox::new(Orientation::Horizontal, 2);
+        let perspective = parts.transform.perspective_slider.clone();
+        let zoom_tab = transform_mode_tab(TransformMode::Zoom);
+        let tilt_tab = transform_mode_tab(TransformMode::Tilt);
+        tilt_tab.set_group(Some(&zoom_tab));
+        let modes = GtkBox::new(Orientation::Horizontal, 0);
+        modes.add_css_class("editor-transform-tabs");
         modes.set_homogeneous(true);
-        modes.add_css_class("editor-secondary-tabs");
         modes.set_hexpand(true);
-        let mut first: Option<ToggleButton> = None;
-        for mode in [TransformMode::Zoom, TransformMode::Tilt] {
-            let button = ToggleButton::with_label(&t(mode.label()));
-            button.add_css_class("editor-secondary-tab");
-            if let Some(first) = &first {
-                button.set_group(Some(first));
-            } else {
-                first = Some(button.clone());
+        modes.append(&zoom_tab);
+        modes.append(&tilt_tab);
+        zoom_tab.set_active(true);
+        roll.widget().set_visible(false);
+        perspective.set_sensitive(false);
+        pad.set_mode(TransformMode::Zoom);
+        tilt_tab.connect_toggled({
+            let pad = pad.clone();
+            let zoom = zoom.widget();
+            let roll = roll.widget();
+            let perspective = perspective.clone();
+            move |tab| {
+                let tilt = tab.is_active();
+                pad.set_mode(if tilt {
+                    TransformMode::Tilt
+                } else {
+                    TransformMode::Zoom
+                });
+                zoom.set_visible(!tilt);
+                roll.set_visible(tilt);
+                perspective.set_sensitive(tilt);
             }
-            button.connect_toggled({
-                let pad = pad.clone();
-                let zoom = zoom.widget();
-                let roll = roll.widget();
-                move |button| {
-                    if button.is_active() {
-                        pad.set_mode(mode);
-                        zoom.set_visible(mode == TransformMode::Zoom);
-                        roll.set_visible(mode == TransformMode::Tilt);
-                    }
-                }
-            });
-            modes.append(&button);
-            button.set_active(mode == TransformMode::Zoom);
-        }
+        });
         let reset = Button::new();
         reset.set_child(Some(&transform_reset_icon()));
         reset.set_tooltip_text(Some(&t("Reset this pose")));
         reset.add_css_class("editor-transform-reset-icon");
+        reset.set_valign(gtk4::Align::Center);
         let header = GtkBox::new(Orientation::Horizontal, 8);
         header.append(&modes);
         header.append(&reset);
@@ -137,6 +145,7 @@ impl Camera {
         layout_page.append(&pad.widget());
         layout_page.append(&zoom.widget());
         layout_page.append(&roll.widget());
+        layout_page.append(&perspective.widget());
         layout_page.append(&layouts);
         root.append(&layout_page);
 
@@ -232,6 +241,7 @@ impl Camera {
             syncing: parts.shared.inspector_syncing.clone(),
             layout_page,
             clip_box: parts.transform.clip_box.clone(),
+            stage_header,
             gallery,
             gallery_widget,
             last_selection: Rc::new(Cell::new(initial_selection)),
@@ -305,6 +315,7 @@ impl Camera {
         let showing_gallery = stage != Stage::Layout;
         self.layout_page.set_visible(!showing_gallery);
         self.gallery_widget.set_visible(showing_gallery);
+        self.stage_header.set_visible(clip.is_some());
         // The clip card holds the timing controls, which belong to Layouts.
         self.clip_box
             .set_visible(clip.is_some() && !showing_gallery);

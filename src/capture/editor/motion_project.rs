@@ -229,6 +229,8 @@ pub struct MotionTextFormatFile {
     pub font_family: String,
     #[serde(default = "default_true")]
     pub bold: bool,
+    #[serde(default = "default_text_weight")]
+    pub weight: u16,
     #[serde(default)]
     pub italic: bool,
     #[serde(default = "default_text_color")]
@@ -268,6 +270,7 @@ impl Default for MotionTextFormatFile {
             emphasis_duration: 0.5,
             font_family: default_text_font_family(),
             bold: true,
+            weight: 400,
             italic: false,
             color: default_text_color(),
             alignment: MotionTextAlignmentFile::Center,
@@ -294,6 +297,10 @@ fn default_text_outside_gap() -> f64 {
 }
 fn default_text_outside_alignment() -> u8 {
     1
+}
+
+fn default_text_weight() -> u16 {
+    400
 }
 
 fn default_text_font_family() -> String {
@@ -786,6 +793,7 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
             emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
             font_family: value.font_family.clone(),
             bold: value.bold,
+            weight: value.weight.clamp(100, 900),
             italic: value.italic,
             color: value.color,
             alignment: value.alignment.into(),
@@ -814,6 +822,7 @@ impl From<&MotionTextFormatFile> for MotionTextFormat {
             emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
             font_family: value.font_family.clone(),
             bold: value.bold,
+            weight: value.weight.clamp(100, 900),
             italic: value.italic,
             color: value.color,
             alignment: value.alignment.into(),

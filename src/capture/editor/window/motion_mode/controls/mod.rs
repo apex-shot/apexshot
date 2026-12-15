@@ -263,6 +263,11 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
             {
                 return glib::Propagation::Proceed;
             }
+            let history_shortcut = state.contains(gdk::ModifierType::CONTROL_MASK)
+                && matches!(key, gdk::Key::z | gdk::Key::Z | gdk::Key::y | gdk::Key::Y);
+            if !history_shortcut && session.borrow().inline_text_edit.is_some() {
+                return glib::Propagation::Proceed;
+            }
             if matches!(key, gdk::Key::z | gdk::Key::Z)
                 && state.contains(gdk::ModifierType::CONTROL_MASK)
             {

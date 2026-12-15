@@ -2,10 +2,13 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::recording::editor::model::{MotionState, MotionTextSegment, TextDirection, TextScale};
+use crate::recording::editor::model::{
+    MotionState, MotionTextSegment, TextDirection, TextScale, MAX_MOTION_TEXT_SIZE,
+    MIN_MOTION_TEXT_SIZE,
+};
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
-use super::super::{MotionModeParts, MotionRuntime, MotionSession};
+use super::super::{InlineTextEdit, MotionModeParts, MotionRuntime, MotionSession};
 use super::{Redraw, RequestLivePreview, RequestTextTransitionPreview};
 
 const TEXT_LAYOUT_EASE_SECONDS: f64 = 0.32;
@@ -82,13 +85,14 @@ pub(super) fn install(
             );
         }
     });
+    let caret_blink = Rc::new(Cell::new(0i64));
     let click = gtk4::GestureClick::new();
     click.set_button(1);
     click.connect_released({
         let session = session.runtime.clone();
         let preview = parts.shell.preview.downgrade();
-        let fields = parts.text.text_views.clone();
         let redraw = redraw.clone();
+        let caret_blink = caret_blink.clone();
         move |_, _, x, y| {
             let Some(preview) = preview.upgrade() else {
                 return;
@@ -99,31 +103,226 @@ pub(super) fn install(
             let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
                 return;
             };
-            let mut runtime = session.borrow_mut();
-            let time = super::super::preview::preview_time(&runtime);
-            let Some((index, _)) = super::super::super::motion_render::hovered_text(
-                &cr,
-                placement.layout,
-                &runtime.motion,
-                time,
-                (x, y),
-            ) else {
+            let (hit, cursor) = {
+                let runtime = session.borrow();
+                let time = super::super::preview::preview_time(&runtime);
+                let hit = super::super::super::motion_render::hovered_text(
+                    &cr,
+                    placement.layout,
+                    &runtime.motion,
+                    time,
+                    (x, y),
+                );
+                let cursor = hit.and_then(|(index, _)| {
+                    super::super::super::motion_render::text_caret_index(
+                        &cr,
+                        placement.layout,
+                        &runtime.motion,
+                        time,
+                        index,
+                        (x, y),
+                    )
+                });
+                (hit, cursor)
+            };
+            let Some((index, _)) = hit else {
+                let mut runtime = session.borrow_mut();
+                if runtime.inline_text_edit.take().is_some() {
+                    drop(runtime);
+                    redraw();
+                }
                 return;
             };
+            let cursor = cursor.unwrap_or_else(|| {
+                session
+                    .borrow()
+                    .motion
+                    .text_segments
+                    .get(index)
+                    .map_or(0, |segment| segment.text.len())
+            });
+            let mut runtime = session.borrow_mut();
+            runtime.cancel_auto_preview();
+            runtime.playing = false;
+            runtime.last_tick = None;
+            runtime.hover_time = None;
+            runtime.hover_track = None;
             runtime.motion.selected_text = Some(index);
             runtime.motion.selected = None;
-            let field = runtime.motion.text_group_indices().position(|i| i == index);
+            runtime.inline_text_edit = Some(InlineTextEdit { index, cursor });
+            runtime.inline_text_caret_visible = true;
+            caret_blink.set(0);
             drop(runtime);
+            preview.set_focusable(true);
+            preview.grab_focus();
             super::super::show_motion_tool_page(&chrome, super::super::TEXT_PAGE);
             redraw();
-            if let Some(view) = field.and_then(|i| fields.get(i)) {
-                if view.is_mapped() {
-                    view.grab_focus();
-                }
-            }
         }
     });
     parts.shell.preview.add_controller(click);
+
+    // Inline text editing keys are handled directly by the preview while a
+    // title is being edited there. Escape or leaving focus commits the text.
+    let key = gtk4::EventControllerKey::new();
+    key.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    key.connect_key_pressed({
+        let session = session.runtime.clone();
+        let redraw = redraw.clone();
+        let request_live_preview = request_live_preview.clone();
+        let caret_blink = caret_blink.clone();
+        move |_, keyval, _, state| {
+            use gtk4::gdk::{Key, ModifierType};
+            use gtk4::glib::Propagation;
+            let mut runtime = session.borrow_mut();
+            let Some(edit) = runtime.inline_text_edit else {
+                return Propagation::Proceed;
+            };
+            let Some(segment) = runtime.motion.text_segments.get(edit.index) else {
+                runtime.inline_text_edit = None;
+                drop(runtime);
+                redraw();
+                return Propagation::Stop;
+            };
+            let mut text = segment.text.clone();
+            runtime.inline_text_caret_visible = true;
+            caret_blink.set(0);
+            let mut cursor = edit.cursor.min(text.len());
+            while cursor > 0 && !text.is_char_boundary(cursor) {
+                cursor -= 1;
+            }
+            let control = state.contains(ModifierType::CONTROL_MASK);
+            let alt = state.contains(ModifierType::ALT_MASK);
+            if control && matches!(keyval, Key::z | Key::Z | Key::y | Key::Y) {
+                return Propagation::Proceed;
+            }
+            let mut changed = false;
+            match keyval {
+                Key::Escape => {
+                    runtime.inline_text_edit = None;
+                    drop(runtime);
+                    redraw();
+                    return Propagation::Stop;
+                }
+                Key::Tab => {
+                    runtime.inline_text_edit = None;
+                    drop(runtime);
+                    redraw();
+                    return Propagation::Proceed;
+                }
+                Key::Return | Key::KP_Enter => {
+                    text.insert(cursor, '\n');
+                    cursor += 1;
+                    changed = true;
+                }
+                Key::BackSpace => {
+                    if cursor > 0 {
+                        let previous = text[..cursor]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(index, _)| index);
+                        text.replace_range(previous..cursor, "");
+                        cursor = previous;
+                        changed = true;
+                    }
+                }
+                Key::Delete => {
+                    if cursor < text.len() {
+                        let next = text[cursor..]
+                            .char_indices()
+                            .nth(1)
+                            .map_or(text.len(), |(index, _)| cursor + index);
+                        text.replace_range(cursor..next, "");
+                        changed = true;
+                    }
+                }
+                Key::Left => {
+                    if cursor > 0 {
+                        cursor = text[..cursor]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(index, _)| index);
+                    }
+                }
+                Key::Right => {
+                    if cursor < text.len() {
+                        cursor = text[cursor..]
+                            .char_indices()
+                            .nth(1)
+                            .map_or(text.len(), |(index, _)| cursor + index);
+                    }
+                }
+                Key::Home => cursor = 0,
+                Key::End => cursor = text.len(),
+                Key::Up | Key::Down => {}
+                _ => {
+                    if !control && !alt {
+                        if let Some(character) = keyval.to_unicode() {
+                            if !character.is_control() {
+                                text.insert(cursor, character);
+                                cursor += character.len_utf8();
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if changed {
+                runtime.begin_motion_edit();
+                runtime.motion.selected_text = Some(edit.index);
+                runtime.motion.set_selected_text_value(text);
+            }
+            runtime.inline_text_edit = Some(InlineTextEdit {
+                index: edit.index,
+                cursor,
+            });
+            drop(runtime);
+            redraw();
+            if changed {
+                request_live_preview();
+            }
+            Propagation::Stop
+        }
+    });
+    parts.shell.preview.add_controller(key);
+
+    let focus = gtk4::EventControllerFocus::new();
+    focus.connect_leave({
+        let session = session.runtime.clone();
+        let redraw = redraw.clone();
+        move |_| {
+            let mut runtime = session.borrow_mut();
+            if runtime.inline_text_edit.take().is_some() {
+                drop(runtime);
+                redraw();
+            }
+        }
+    });
+    parts.shell.preview.add_controller(focus);
+    parts.shell.preview.add_tick_callback({
+        let session = session.runtime.clone();
+        let caret_blink = caret_blink.clone();
+        move |widget, clock| {
+            let now = clock.frame_time();
+            let Ok(mut runtime) = session.try_borrow_mut() else {
+                return gtk4::glib::ControlFlow::Continue;
+            };
+            if runtime.inline_text_edit.is_none() {
+                runtime.inline_text_caret_visible = true;
+                caret_blink.set(0);
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            let last = caret_blink.get();
+            if last == 0 {
+                caret_blink.set(now);
+            } else if now.saturating_sub(last) >= 530_000 {
+                caret_blink.set(now);
+                runtime.inline_text_caret_visible = !runtime.inline_text_caret_visible;
+                drop(runtime);
+                widget.queue_draw();
+            }
+            gtk4::glib::ControlFlow::Continue
+        }
+    });
     for (phase, button) in &parts.text.phase_buttons {
         let phase = *phase;
         let selected = parts.text.text_phase.clone();
@@ -133,35 +332,6 @@ pub(super) fn install(
                 selected.set(phase);
                 redraw();
             }
-        });
-    }
-    for (preset, button) in &parts.text.gallery.presets {
-        let preset = *preset;
-        let runtime = session.runtime.clone();
-        let redraw = redraw.clone();
-        button.connect_clicked(move |_| {
-            let mut runtime = runtime.borrow_mut();
-            let index = runtime.motion.selected_text.unwrap_or(0);
-            let segments = &runtime.motion.text_segments;
-            let Some(text) = segments.get(index) else {
-                return;
-            };
-            let (start, end) = (text.start, text.end);
-            let group = |s: &MotionTextSegment| s.start == start && s.end == end;
-            let source: Vec<_> = segments.iter().filter(|s| group(s)).cloned().collect();
-            let lines = preset.lines(&source);
-            let first = segments.iter().position(group).unwrap_or(index);
-            runtime.begin_motion_command();
-            runtime.motion.text_segments.retain(|s| !group(s));
-            runtime.motion.text_segments.splice(first..first, lines);
-            runtime.motion.selected_text = Some(first);
-            if runtime.motion.playhead <= start || runtime.motion.playhead >= end {
-                runtime.motion.playhead = (start + end) * 0.5;
-            }
-            runtime.motion.selected = None;
-            runtime.preview_frame = None;
-            drop(runtime);
-            redraw();
         });
     }
     let edit_phase = {
@@ -681,6 +851,7 @@ pub(super) fn install(
     parts.text.text_color_picker.connect_changed({
         let session = session.runtime.clone();
         let request_live_preview = request_live_preview.clone();
+        let redraw = redraw.clone();
         let syncing = parts.shared.inspector_syncing.clone();
         move |(red, green, blue)| {
             if syncing.get() {
@@ -701,8 +872,32 @@ pub(super) fn install(
             ]);
             drop(runtime);
             request_live_preview();
+            redraw();
         }
     });
+    parts.text.text_bold_btn.connect_toggled({
+        let redraw = redraw.clone();
+        move |_| redraw()
+    });
+    for (weight, button) in &parts.text.text_weight_buttons {
+        let weight = *weight;
+        let session = session.runtime.clone();
+        let request_live_preview = request_live_preview.clone();
+        let redraw = redraw.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        button.connect_toggled(move |button| {
+            if syncing.get() || !button.is_active() {
+                return;
+            }
+            {
+                let mut runtime = session.borrow_mut();
+                runtime.begin_motion_edit();
+                runtime.motion.set_selected_text_weight(weight);
+            }
+            request_live_preview();
+            redraw();
+        });
+    }
 
     connect_text_value(
         &parts.text.text_opacity_slider,
@@ -717,18 +912,83 @@ pub(super) fn install(
         &session.runtime,
         &request_live_preview,
         |motion, value| {
+            let wrap_width = if value <= 0.0 {
+                0.0
+            } else {
+                value.max(crate::recording::editor::model::MIN_MOTION_TEXT_WIDTH)
+            };
             for text in &mut motion.text_segments {
-                text.format.wrap_width = value;
+                text.format.wrap_width = wrap_width;
             }
         },
     );
-    connect_text_value(
-        &parts.text.text_size_slider,
-        &parts.shared.inspector_syncing,
-        &session.runtime,
-        &request_live_preview,
-        |motion, value| motion.set_selected_text_size(value),
-    );
+    for (rgb, button) in &parts.text.text_color_swatches {
+        let rgb = *rgb;
+        let session = session.runtime.clone();
+        let request_live_preview = request_live_preview.clone();
+        let redraw = redraw.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        button.connect_clicked(move |_| {
+            if syncing.get() {
+                return;
+            }
+            let mut runtime = session.borrow_mut();
+            let alpha = runtime
+                .motion
+                .selected_text_segment()
+                .map(|segment| segment.format.color[3])
+                .unwrap_or(1.0);
+            runtime.begin_motion_edit();
+            runtime
+                .motion
+                .set_selected_text_color([rgb[0], rgb[1], rgb[2], alpha]);
+            drop(runtime);
+            request_live_preview();
+            redraw();
+        });
+    }
+    parts.text.text_size_slider.connect_value_changed({
+        let session = session.runtime.clone();
+        let request_live_preview = request_live_preview.clone();
+        let redraw = redraw.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        move |slider| {
+            if syncing.get() {
+                return;
+            }
+            let value = slider.value();
+            {
+                let mut runtime = session.borrow_mut();
+                runtime.begin_motion_edit();
+                runtime.motion.set_selected_text_size(value);
+            }
+            request_live_preview();
+            redraw();
+        }
+    });
+    parts.text.text_size_all_slider.connect_value_changed({
+        let session = session.runtime.clone();
+        let request_live_preview = request_live_preview.clone();
+        let redraw = redraw.clone();
+        let syncing = parts.shared.inspector_syncing.clone();
+        move |slider| {
+            if syncing.get() {
+                return;
+            }
+            let value = slider
+                .value()
+                .clamp(MIN_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_SIZE);
+            {
+                let mut runtime = session.borrow_mut();
+                runtime.begin_motion_edit();
+                for text in &mut runtime.motion.text_segments {
+                    text.size = value;
+                }
+            }
+            request_live_preview();
+            redraw();
+        }
+    });
     connect_text_value(
         &parts.text.text_line_spacing_slider,
         &parts.shared.inspector_syncing,

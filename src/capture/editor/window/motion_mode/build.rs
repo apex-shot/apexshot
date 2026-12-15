@@ -299,7 +299,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     inspector.add_css_class("editor-motion-inspector");
     inspector.add_css_class("editor-motion-tool-page");
     inspector.set_hexpand(false);
-    inspector.set_vexpand(false);
+    inspector.set_vexpand(true);
     let clip_hint = Label::new(Some(&t(
         "Click a clip to edit it, or an empty lane spot to add a move or text",
     )));
@@ -309,6 +309,42 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     clip_hint.set_max_width_chars(22);
     clip_hint.set_visible(false);
     inspector.append(&clip_hint);
+
+    // Empty state for the Move page: nothing selected in the motion lane
+    // mirrors the Text page's empty state, tinted to the motion clip blue.
+    let motion_empty_box = GtkBox::new(Orientation::Vertical, 10);
+    motion_empty_box.set_vexpand(true);
+    motion_empty_box.set_valign(Align::Center);
+    motion_empty_box.set_margin_end(16);
+    let motion_empty_glyph = panel_line_icon(|cr| {
+        use std::f64::consts::TAU;
+        cr.arc(3.5, 14.5, 2.0, 0.0, TAU);
+        cr.new_sub_path();
+        cr.arc(14.5, 3.5, 2.0, 0.0, TAU);
+        cr.new_sub_path();
+        cr.move_to(4.5, 13.0);
+        cr.curve_to(7.0, 13.0, 11.0, 5.0, 13.5, 5.0);
+    });
+    motion_empty_glyph.set_content_width(28);
+    motion_empty_glyph.set_content_height(28);
+    motion_empty_glyph.add_css_class("editor-motion-empty-glyph");
+    motion_empty_glyph.set_halign(Align::Center);
+    motion_empty_box.append(&motion_empty_glyph);
+    let motion_empty_subtitle =
+        Label::new(Some(&t("Select a motion clip, or add one at the playhead")));
+    motion_empty_subtitle.add_css_class("editor-text-empty-subtitle");
+    motion_empty_subtitle.set_hexpand(true);
+    motion_empty_subtitle.set_xalign(0.5);
+    motion_empty_subtitle.set_justify(Justification::Center);
+    motion_empty_subtitle.set_wrap(true);
+    motion_empty_subtitle.set_max_width_chars(28);
+    motion_empty_box.append(&motion_empty_subtitle);
+    let motion_add_btn = Button::with_label(&t("+ Add Motion"));
+    motion_add_btn.set_has_frame(false);
+    motion_add_btn.add_css_class("editor-motion-add-button");
+    motion_add_btn.set_halign(Align::Center);
+    motion_empty_box.append(&motion_add_btn);
+    inspector.append(&motion_empty_box);
 
     let clip_box = GtkBox::new(Orientation::Vertical, 10);
     clip_box.set_hexpand(true);
@@ -354,8 +390,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     rotation_section.append(&roll_slider.widget());
 
     let (perspective_value, perspective_slider) = perspective_slider_row(0.18);
-    rotation_section.append(&perspective_value);
-    rotation_section.append(&perspective_slider.widget());
 
     let position_section = motion_settings_section("Position");
     position_section.add_css_class("editor-motion-position-section");
@@ -383,9 +417,12 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     ease_slider.set_value(1200.0);
     timing_section.append(&ease_value);
     let duration_row = GtkBox::new(Orientation::Horizontal, 6);
+    duration_row.add_css_class("editor-duration-row");
     let fit_duration = ToggleButton::new();
     fit_duration.set_tooltip_text(Some(&t("Fit transition to clip duration")));
-    fit_duration.add_css_class("editor-transform-mode");
+    fit_duration.set_has_frame(false);
+    fit_duration.add_css_class("editor-duration-fit-button");
+    fit_duration.set_valign(Align::Center);
     fit_duration.set_child(Some(&panel_line_icon(|cr| {
         // A double-headed arrow between the clip's start and end stops.
         cr.move_to(2.0, 5.5);
@@ -557,6 +594,34 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     // their controls are built. The alignment and width controls are the
     // real Typography controls kept wired; the anchor and direction
     // toggles are visual until their model lands.
+    let text_alignment_buttons: Vec<(MotionTextAlignment, ToggleButton)> = MotionTextAlignment::ALL
+        .iter()
+        .map(|&alignment| {
+            let button = text_icon_toggle_button(alignment.label());
+            let icon = text_alignment_icon(alignment);
+            button.connect_toggled({
+                let icon = icon.clone();
+                move |_| icon.queue_draw()
+            });
+            button.set_child(Some(&icon));
+            (alignment, button)
+        })
+        .collect();
+    if let Some((_, first)) = text_alignment_buttons.first() {
+        for (index, (_, button)) in text_alignment_buttons.iter().enumerate() {
+            if index > 0 {
+                button.set_group(Some(first));
+            }
+        }
+    }
+    let text_alignment_row = GtkBox::new(Orientation::Horizontal, 6);
+    text_alignment_row.add_css_class("editor-text-align-row");
+    text_alignment_row.set_hexpand(true);
+    text_alignment_row.set_homogeneous(true);
+    for (_, button) in &text_alignment_buttons {
+        text_alignment_row.append(button);
+    }
+
     let text_position_section = GtkBox::new(Orientation::Vertical, 8);
     text_position_section.add_css_class("editor-motion-settings-section");
     let position_header = GtkBox::new(Orientation::Horizontal, 6);
@@ -616,18 +681,35 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         anchor_row.append(&cell);
     }
     text_position_section.append(&anchor_row);
+    text_position_section.append(&text_alignment_row);
 
-    let typography_section = motion_settings_section("Typography");
+    let text_tools_card = GtkBox::new(Orientation::Vertical, 8);
+    text_tools_card.add_css_class("editor-text-tools-card");
     let text_font_picker = MotionFontPicker::new();
-    typography_section.append(&text_font_picker.widget());
+    text_tools_card.append(&text_font_picker.widget());
+
+    let text_size_slider = FillSlider::new_with_value_text(&t("Font Size"), |value, _, _| {
+        format!("{:.1}", value * 10.0)
+    });
+    text_size_slider.set_range(MIN_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_SIZE);
+    text_size_slider.set_increments(0.01, 0.1);
+    text_size_slider.set_value(DEFAULT_MOTION_TEXT_SIZE);
+    text_tools_card.append(&text_size_slider.widget());
+    let text_size_value = Label::new(None);
+    text_size_value.set_visible(false);
 
     let text_font_style_row = GtkBox::new(Orientation::Horizontal, 6);
-    text_font_style_row.add_css_class("recording-editor-zoom-easing");
+    text_font_style_row.add_css_class("editor-text-tools-row");
     text_font_style_row.set_hexpand(true);
     text_font_style_row.set_homogeneous(true);
-    let text_bold_btn = toggle_row_button(&t("Bold"));
-    let text_italic_btn = toggle_row_button(&t("Italic"));
+    let text_bold_btn = text_glyph_toggle_button("B", "Bold", "editor-text-tools-bold");
+    let text_italic_btn = text_icon_toggle_button("Italic");
+    text_italic_btn.add_css_class("editor-text-tools-btn");
+    text_italic_btn.add_css_class("editor-text-tools-italic");
+    text_italic_btn.set_child(Some(&text_italic_icon()));
     let text_shadow_btn = text_icon_toggle_button("Shadow");
+    text_shadow_btn.add_css_class("editor-text-tools-btn");
+    text_shadow_btn.add_css_class("editor-text-tools-shadow");
     let shadow_icon = text_shadow_icon();
     text_shadow_btn.connect_toggled({
         let shadow_icon = shadow_icon.clone();
@@ -636,45 +718,132 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_shadow_btn.set_child(Some(&shadow_icon));
     text_font_style_row.append(&text_bold_btn);
     text_font_style_row.append(&text_italic_btn);
-    typography_section.append(&text_font_style_row);
+    text_font_style_row.append(&text_shadow_btn);
+    text_tools_card.append(&text_font_style_row);
 
-    let text_color_picker = MotionTextColorPicker::new();
-    typography_section.append(&text_color_picker.widget());
+    let weight_heading = Label::new(Some(&t("Weight")));
+    weight_heading.add_css_class("editor-background-section-title");
+    weight_heading.set_xalign(0.0);
+    text_tools_card.append(&weight_heading);
+    let text_weight_row = GtkBox::new(Orientation::Horizontal, 6);
+    text_weight_row.add_css_class("editor-text-weight-row");
+    text_weight_row.set_hexpand(true);
+    text_weight_row.set_homogeneous(true);
+    let mut text_weight_buttons = Vec::new();
+    let mut weight_first: Option<ToggleButton> = None;
+    for (weight, name, class) in [
+        (300u16, "Light", "editor-text-weight-light"),
+        (400, "Regular", "editor-text-weight-regular"),
+        (500, "Medium", "editor-text-weight-medium"),
+        (700, "Bold", "editor-text-weight-bold"),
+    ] {
+        let button = ToggleButton::new();
+        button.add_css_class("editor-text-weight-btn");
+        button.add_css_class(class);
+        button.set_has_frame(false);
+        button.set_hexpand(true);
+        button.set_tooltip_text(Some(&t(name)));
+        button.update_property(&[gtk4::accessible::Property::Label(&t(name))]);
+        let content = GtkBox::new(Orientation::Vertical, 2);
+        content.set_valign(Align::Center);
+        content.set_halign(Align::Center);
+        let glyph = Label::new(Some("Aa"));
+        glyph.add_css_class("editor-text-weight-glyph");
+        glyph.set_halign(Align::Center);
+        let caption = Label::new(Some(&t(name)));
+        caption.add_css_class("editor-text-weight-caption");
+        caption.set_halign(Align::Center);
+        content.append(&glyph);
+        content.append(&caption);
+        button.set_child(Some(&content));
+        if let Some(first) = &weight_first {
+            button.set_group(Some(first));
+        } else {
+            weight_first = Some(button.clone());
+        }
+        if weight == 400 {
+            button.set_active(true);
+        }
+        text_weight_row.append(&button);
+        text_weight_buttons.push((weight, button));
+    }
+    text_tools_card.append(&text_weight_row);
+
+    let text_line_spacing_slider =
+        FillSlider::new_with_value_text(&t("Line height"), |value, _, _| format!("{value:.2}x"));
+    text_line_spacing_slider.set_range(MIN_MOTION_TEXT_LINE_SPACING, MAX_MOTION_TEXT_LINE_SPACING);
+    text_line_spacing_slider.set_increments(0.01, 0.1);
+    text_line_spacing_slider.set_value(DEFAULT_MOTION_TEXT_LINE_SPACING);
+    text_tools_card.append(&text_line_spacing_slider.widget());
+
+    let text_letter_spacing_slider =
+        FillSlider::new_with_value_text(&t("Letter spacing"), |value, _, _| {
+            format!("{value:.2}em")
+        });
+    text_letter_spacing_slider.set_range(
+        MIN_MOTION_TEXT_LETTER_SPACING,
+        MAX_MOTION_TEXT_LETTER_SPACING,
+    );
+    text_letter_spacing_slider.set_increments(0.01, 0.05);
+    text_letter_spacing_slider.set_value(DEFAULT_MOTION_TEXT_LETTER_SPACING);
+    text_tools_card.append(&text_letter_spacing_slider.widget());
+
     let text_opacity_slider =
         FillSlider::new_with_value_text(&t("Opacity"), |value, _, _| format!("{value:.0}%"));
     text_opacity_slider.set_range(0.0, 100.0);
     text_opacity_slider.set_increments(1.0, 10.0);
     text_opacity_slider.set_value(100.0);
-    typography_section.append(&text_opacity_slider.widget());
+    let text_rotation_slider =
+        FillSlider::new_with_value_text(&t("Rotation"), |value, _, _| format!("{value:.0}°"));
+    text_rotation_slider.set_range(MIN_MOTION_TEXT_ROTATION, MAX_MOTION_TEXT_ROTATION);
+    text_rotation_slider.set_increments(1.0, 15.0);
+    text_rotation_slider.set_value(0.0);
+    let text_outline_slider =
+        FillSlider::new_with_value_text(&t("Outline"), |value, _, _| format!("{value:.2}em"));
+    text_outline_slider.set_range(0.0, MAX_MOTION_TEXT_OUTLINE);
+    text_outline_slider.set_increments(0.005, 0.05);
+    text_outline_slider.set_value(0.0);
+    let text_hidden_sliders = GtkBox::new(Orientation::Vertical, 8);
+    text_hidden_sliders.set_visible(false);
+    text_hidden_sliders.append(&text_opacity_slider.widget());
+    text_hidden_sliders.append(&text_rotation_slider.widget());
+    text_hidden_sliders.append(&text_outline_slider.widget());
+    text_tools_card.append(&text_hidden_sliders);
 
-    let text_alignment_buttons: Vec<(MotionTextAlignment, ToggleButton)> = MotionTextAlignment::ALL
-        .iter()
-        .map(|&alignment| {
-            let button = text_icon_toggle_button(alignment.label());
-            let icon = text_alignment_icon(alignment);
-            button.connect_toggled({
-                let icon = icon.clone();
-                move |_| icon.queue_draw()
-            });
-            button.set_child(Some(&icon));
-            (alignment, button)
-        })
-        .collect();
-    if let Some((_, first)) = text_alignment_buttons.first() {
-        for (index, (_, button)) in text_alignment_buttons.iter().enumerate() {
-            if index > 0 {
-                button.set_group(Some(first));
-            }
-        }
+    let text_divider = gtk4::Separator::new(Orientation::Horizontal);
+    text_divider.add_css_class("editor-text-tools-divider");
+    text_tools_card.append(&text_divider);
+    let colors_heading = Label::new(Some(&t("Colors")));
+    colors_heading.add_css_class("editor-background-section-title");
+    colors_heading.set_xalign(0.0);
+    text_tools_card.append(&colors_heading);
+
+    let text_palette = gtk4::Grid::new();
+    text_palette.add_css_class("editor-color-palette");
+    text_palette.add_css_class("editor-text-palette");
+    text_palette.set_column_spacing(3);
+    text_palette.set_row_spacing(3);
+    text_palette.set_column_homogeneous(true);
+    text_palette.set_row_homogeneous(true);
+    text_palette.set_halign(Align::Fill);
+    text_palette.set_hexpand(true);
+    let text_color_picker = MotionTextColorPicker::new();
+    text_palette.attach(&text_color_picker.widget(), 0, 0, 1, 1);
+    let mut text_color_swatches = Vec::new();
+    for (index, (name, rgb)) in super::super::color_control::PALETTE.iter().take(19).enumerate() {
+        let color = super::super::color_control::palette_color(*rgb);
+        let (red, green, blue, _) = crate::capture::editor::color::draw_color_to_rgba_u8(color);
+        let value = [
+            f64::from(red) / 255.0,
+            f64::from(green) / 255.0,
+            f64::from(blue) / 255.0,
+        ];
+        let swatch = text_color_swatch_button(value, name);
+        let slot = index + 1;
+        text_palette.attach(&swatch, (slot % 5) as i32, (slot / 5) as i32, 1, 1);
+        text_color_swatches.push((value, swatch));
     }
-    let text_alignment_row = GtkBox::new(Orientation::Horizontal, 6);
-    text_alignment_row.add_css_class("editor-text-align-row");
-    text_alignment_row.set_hexpand(true);
-    text_alignment_row.set_homogeneous(true);
-    for (_, button) in &text_alignment_buttons {
-        text_alignment_row.append(button);
-    }
-    text_position_section.append(&text_alignment_row);
+    text_tools_card.append(&text_palette);
 
     let mut text_direction_buttons = Vec::new();
     let mut direction_first: Option<ToggleButton> = None;
@@ -709,7 +878,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             }
         }
     });
-    text_width_slider.set_range(0.2, 0.6);
+    text_width_slider.set_range(0.0, 0.6);
     text_width_slider.set_increments(0.01, 0.1);
     text_width_slider.set_value(DEFAULT_MOTION_TEXT_CANVAS_WIDTH);
     text_width_slider.widget().set_tooltip_text(Some(&t(
@@ -721,13 +890,13 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let text_width_auto_btn = Button::with_label(&t("Auto"));
     text_width_auto_btn.add_css_class("editor-position-auto-btn");
     text_width_auto_btn.set_has_frame(false);
-    text_width_auto_btn.set_valign(Align::Start);
+    text_width_auto_btn.set_valign(Align::Center);
     text_width_auto_btn.set_tooltip_text(Some(&t(
         "Paragraph width; Auto keeps the natural line width",
     )));
     text_width_auto_btn.connect_clicked({
         let text_width_slider = text_width_slider.clone();
-        move |_| text_width_slider.set_value(0.35)
+        move |_| text_width_slider.set_value(0.0)
     });
     text_width_row.append(&text_width_auto_btn);
     text_position_section.append(&text_width_row);
@@ -752,47 +921,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_position_section.append(&text_gap_slider.widget());
     text_editor_box.append(&text_position_section);
 
-    let (_, text_size_value, text_size_slider) = span_slider_row(
-        &t("Size"),
-        DEFAULT_MOTION_TEXT_SIZE,
-        MIN_MOTION_TEXT_SIZE,
-        MAX_MOTION_TEXT_SIZE,
-    );
-    typography_section.append(&text_size_slider.widget());
-
-    let text_line_spacing_slider =
-        FillSlider::new_with_value_text(&t("Line spacing"), |value, _, _| format!("{value:.2}x"));
-    text_line_spacing_slider.set_range(MIN_MOTION_TEXT_LINE_SPACING, MAX_MOTION_TEXT_LINE_SPACING);
-    text_line_spacing_slider.set_increments(0.01, 0.1);
-    text_line_spacing_slider.set_value(DEFAULT_MOTION_TEXT_LINE_SPACING);
-    typography_section.append(&text_line_spacing_slider.widget());
-
-    let text_letter_spacing_slider =
-        FillSlider::new_with_value_text(&t("Letter spacing"), |value, _, _| {
-            format!("{value:.2}em")
-        });
-    text_letter_spacing_slider.set_range(
-        MIN_MOTION_TEXT_LETTER_SPACING,
-        MAX_MOTION_TEXT_LETTER_SPACING,
-    );
-    text_letter_spacing_slider.set_increments(0.01, 0.05);
-    text_letter_spacing_slider.set_value(DEFAULT_MOTION_TEXT_LETTER_SPACING);
-    typography_section.append(&text_letter_spacing_slider.widget());
-
-    let text_rotation_slider =
-        FillSlider::new_with_value_text(&t("Rotation"), |value, _, _| format!("{value:.0}°"));
-    text_rotation_slider.set_range(MIN_MOTION_TEXT_ROTATION, MAX_MOTION_TEXT_ROTATION);
-    text_rotation_slider.set_increments(1.0, 15.0);
-    text_rotation_slider.set_value(0.0);
-    typography_section.append(&text_rotation_slider.widget());
-
-    let text_outline_slider =
-        FillSlider::new_with_value_text(&t("Outline"), |value, _, _| format!("{value:.2}em"));
-    text_outline_slider.set_range(0.0, MAX_MOTION_TEXT_OUTLINE);
-    text_outline_slider.set_increments(0.005, 0.05);
-    text_outline_slider.set_value(0.0);
-    typography_section.append(&text_outline_slider.widget());
-
     // The attach buttons, pad and readout stay built and wired for the
     // preview drag; the panel positions text through the anchor and width
     // controls instead of a Placement section.
@@ -811,14 +939,11 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     )));
     text_pos_readout.add_css_class("recording-editor-zoom-kicker");
     text_pos_readout.set_xalign(0.0);
-    typography_section.append(&text_shadow_btn);
-    // Typography stays built for its wiring; the panel returns it once its
-    // icon controls land.
-    typography_section.set_visible(false);
     let text_animation_section = GtkBox::new(Orientation::Vertical, 8);
     text_animation_section.set_margin_end(16);
     let text_phase = Rc::new(Cell::new(0u8));
     let gallery = super::super::font_previews::Gallery::new(text_phase.clone());
+    gallery.styles.append(&text_tools_card);
     let text_anim_buttons = gallery.effects.clone();
     let phase_row = GtkBox::new(Orientation::Horizontal, 0);
     phase_row.set_homogeneous(true);
@@ -1115,9 +1240,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 );
             }
             let _ = context.restore();
-            let Some(point) = pointer.get().or_else(|| drag.get().map(|d| d.point)) else {
-                return;
-            };
+            let point = pointer.get().or_else(|| drag.get().map(|d| d.point));
             let Ok(runtime) = session_runtime.try_borrow() else {
                 return;
             };
@@ -1134,14 +1257,48 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             );
             if let Some(drag) = drag.get() {
                 drag.draw(context, layout, &runtime.motion, time);
-            } else if let Some((_, bounds)) = super::super::motion_render::hovered_text(
-                context,
-                layout,
-                &runtime.motion,
-                time,
-                point,
-            ) {
-                super::super::motion_render::draw_text_hover(context, bounds);
+            } else if let Some(edit) = runtime.inline_text_edit {
+                if let Some(bounds) = super::super::motion_render::text_bounds_at(
+                    context,
+                    layout,
+                    &runtime.motion,
+                    time,
+                    edit.index,
+                ) {
+                    super::super::motion_render::draw_text_hover(context, bounds);
+                    super::super::motion_render::draw_text_drag_bar(context, bounds);
+                }
+                if runtime.inline_text_caret_visible {
+                    if let Some(line) = super::super::motion_render::text_caret_line(
+                        context,
+                        layout,
+                        &runtime.motion,
+                        time,
+                        edit.index,
+                        edit.cursor,
+                    ) {
+                        super::super::motion_render::draw_text_caret(context, line);
+                    }
+                }
+            } else if let Some(point) = point {
+                if let Some((_, bounds)) = super::super::motion_render::hovered_text(
+                    context,
+                    layout,
+                    &runtime.motion,
+                    time,
+                    point,
+                ) {
+                    super::super::motion_render::draw_text_hover(context, bounds);
+                    super::super::motion_render::draw_text_drag_bar(context, bounds);
+                } else if let Some(bounds) = super::super::motion_render::active_text_bounds(
+                    context,
+                    layout,
+                    &runtime.motion,
+                    time,
+                    runtime.motion.selected_text,
+                ) {
+                    super::super::motion_render::draw_text_drag_bar(context, bounds);
+                }
             }
         }
     });
@@ -1215,11 +1372,15 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 text_opacity_slider,
                 text_alignment_buttons,
                 text_width_slider,
+                text_width_auto_btn,
                 text_gap_slider,
                 text_anchor_buttons,
                 text_direction_buttons,
                 text_size_slider,
+                text_size_all_slider,
+                text_weight_buttons,
                 text_size_value,
+                text_color_swatches,
                 text_line_spacing_slider,
                 text_letter_spacing_slider,
                 text_rotation_slider,
@@ -1235,6 +1396,9 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             transform: MotionTransformControlParts {
                 camera_panel: GtkBox::new(Orientation::Vertical, 8),
                 clip_box,
+                composition_section,
+                motion_empty_box,
+                motion_add_btn,
                 scale_slider,
                 intensity_slider,
                 intensity_value,
@@ -1321,6 +1485,50 @@ fn toggle_row<T: Copy>(buttons: &[(T, ToggleButton)]) -> GtkBox {
 /// same Pango font map that shapes the text.
 /// One quiet icon toggle for the Typography section: no label pill, just the
 /// glyph, with the full name in the tooltip.
+fn text_glyph_toggle_button(glyph: &str, tooltip: &str, class: &str) -> ToggleButton {
+    let button = ToggleButton::new();
+    button.add_css_class("editor-text-tools-btn");
+    button.add_css_class(class);
+    button.set_has_frame(false);
+    button.set_hexpand(true);
+    button.set_tooltip_text(Some(&t(tooltip)));
+    button.update_property(&[gtk4::accessible::Property::Label(&t(tooltip))]);
+    let label = Label::new(Some(glyph));
+    label.set_valign(Align::Center);
+    button.set_child(Some(&label));
+    button
+}
+
+fn text_color_swatch_button(rgb: [f64; 3], name: &str) -> Button {
+    let button = Button::new();
+    button.set_has_frame(false);
+    button.set_halign(Align::Center);
+    button.set_valign(Align::Center);
+    button.add_css_class("editor-color-swatch");
+    button.add_css_class("editor-text-color-swatch");
+    button.set_tooltip_text(Some(&t(name)));
+    button.update_property(&[gtk4::accessible::Property::Label(&t(name))]);
+    let area = DrawingArea::new();
+    area.set_content_width(22);
+    area.set_content_height(22);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+    area.set_can_target(false);
+    area.set_draw_func(move |_, cr, width, height| {
+        let w = f64::from(width.max(1));
+        let h = f64::from(height.max(1));
+        let radius = ((w.min(h) * 0.5) - 0.5).max(1.0);
+        cr.arc(w * 0.5, h * 0.5, radius, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(rgb[0], rgb[1], rgb[2]);
+        cr.fill_preserve().ok();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+        cr.set_line_width(0.8);
+        cr.stroke().ok();
+    });
+    button.set_child(Some(&area));
+    button
+}
+
 fn text_icon_toggle_button(tooltip: &str) -> ToggleButton {
     let button = ToggleButton::new();
     button.add_css_class("editor-text-icon-btn");
@@ -1377,12 +1585,33 @@ fn draw_text_exit_icon(cr: &gtk4::cairo::Context) {
 }
 
 /// Bold/Italic as a single-letter glyph button.
-fn text_style_icon_button(tooltip: &str, glyph: &str, glyph_class: &str) -> ToggleButton {
-    let button = text_icon_toggle_button(tooltip);
-    let label = Label::new(Some(glyph));
-    label.add_css_class(glyph_class);
-    button.set_child(Some(&label));
-    button
+/// An italic glyph: slanted stem with top and bottom serifs.
+fn text_italic_icon() -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(18);
+    area.set_content_height(18);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+    area.set_can_target(false);
+    area.set_draw_func(|widget, cr, _width, _height| {
+        let color = widget.color();
+        cr.set_source_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            f64::from(color.alpha()),
+        );
+        cr.set_line_width(1.5);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.move_to(6.8, 3.6);
+        cr.line_to(14.2, 3.6);
+        cr.move_to(12.3, 3.6);
+        cr.line_to(6.7, 14.4);
+        cr.move_to(3.8, 14.4);
+        cr.line_to(11.2, 14.4);
+        cr.stroke().ok();
+    });
+    area
 }
 
 /// The shadow toggle's glyph: a card outline with its soft drop behind it.
@@ -1396,14 +1625,14 @@ fn text_shadow_icon() -> DrawingArea {
     area.set_draw_func(|widget, cr, _width, _height| {
         let color = widget.color();
         cr.set_line_width(1.5);
-        icon_rounded_rect(cr, 6.0, 6.0, 9.0, 9.0, 2.0);
+        icon_rounded_rect(cr, 6.5, 6.5, 8.5, 8.5, 2.0);
         cr.set_source_rgba(
             f64::from(color.red()),
             f64::from(color.green()),
             f64::from(color.blue()),
-            f64::from(color.alpha()) * 0.35,
+            f64::from(color.alpha()) * 0.38,
         );
-        cr.fill_preserve().ok();
+        cr.fill().ok();
         icon_rounded_rect(cr, 3.0, 3.0, 9.0, 9.0, 2.0);
         cr.set_source_rgba(
             f64::from(color.red()),
@@ -1411,7 +1640,7 @@ fn text_shadow_icon() -> DrawingArea {
             f64::from(color.blue()),
             f64::from(color.alpha()),
         );
-        cr.stroke().ok();
+        cr.fill().ok();
     });
     area
 }

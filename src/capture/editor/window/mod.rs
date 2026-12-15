@@ -1754,7 +1754,6 @@ fn setup_editor_window_full(
     inspector.prepend(&share_row);
     right_inspector.append(&sidebar_utility_controls);
     right_inspector.append(&right_scroll);
-
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
     workspace.set_hexpand(true);
     workspace.set_vexpand(true);

@@ -705,7 +705,17 @@ impl MotionState {
     }
 
     pub fn set_selected_text_bold(&mut self, bold: bool) {
-        self.edit_selected_text_format(|format| format.bold = bold);
+        self.edit_selected_text_format(|format| {
+            format.bold = bold;
+            format.weight = if bold { 700 } else { 400 };
+        });
+    }
+
+    pub fn set_selected_text_weight(&mut self, weight: u16) {
+        self.edit_selected_text_format(|format| {
+            format.weight = weight;
+            format.bold = weight >= 700;
+        });
     }
 
     pub fn set_selected_text_italic(&mut self, italic: bool) {

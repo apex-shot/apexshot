@@ -24,7 +24,7 @@ struct TransformControls {
     reset: Button,
 }
 
-fn transform_mode_tab(mode: TransformMode) -> ToggleButton {
+pub(super) fn transform_mode_tab(mode: TransformMode) -> ToggleButton {
     let name = t(mode.label());
     let icon = super::motion_mode::appearance_tabs::panel_line_icon(move |cr| {
         use std::f64::consts::TAU;

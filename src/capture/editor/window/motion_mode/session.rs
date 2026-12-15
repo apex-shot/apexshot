@@ -108,6 +108,12 @@ pub(in crate::capture::editor::window) struct PreviewResult {
     pub(in crate::capture::editor::window) bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::capture::editor::window) struct InlineTextEdit {
+    pub(in crate::capture::editor::window) index: usize,
+    pub(in crate::capture::editor::window) cursor: usize,
+}
+
 pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) snapshot: Option<RgbaImage>,
     pub(in crate::capture::editor::window) card: Option<gtk4::cairo::ImageSurface>,
@@ -156,6 +162,11 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     /// Which track row the pointer is over, so an empty row can show its add
     /// affordance. UI-only.
     pub(in crate::capture::editor::window) hover_track: Option<MotionHoverTrack>,
+    /// Inline text editing directly on the preview: the segment being edited
+    /// and its caret byte offset. UI-only.
+    pub(in crate::capture::editor::window) inline_text_edit: Option<InlineTextEdit>,
+    /// Blink phase for the inline editing caret. Reset to visible on input.
+    pub(in crate::capture::editor::window) inline_text_caret_visible: bool,
     /// Device-pixel density the preview composes at: the widget's scale factor
     /// for a paused still, 1 while playing. Raster preview details (the scene
     /// radius and its outline) scale with it so the corners look identical at
@@ -203,6 +214,8 @@ impl MotionRuntime {
             source_selected: false,
             hover_time: None,
             hover_track: None,
+            inline_text_edit: None,
+            inline_text_caret_visible: true,
             preview_density: 1.0,
             preview_content_gen: 0,
             preview_frame: None,

@@ -1001,6 +1001,115 @@
                 background: alpha(#111827, 0.15);
             }
 
+            /* Auto is a state, not just an action: light it in the same orange
+             * selection colour the Background None row uses. */
+            .editor-motion-inspector button.editor-position-auto-btn.editor-auto-active,
+            .editor-motion-inspector button.editor-position-auto-btn.editor-auto-active:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-position-auto-btn.editor-auto-active,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-position-auto-btn.editor-auto-active:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
+            }
+
+            /* The fit-transition toggle beside the duration slider: a compact
+             * square button matching the row height, lit in the selected
+             * orange so the fitted state is unmistakable. */
+            button.editor-duration-fit-button {
+                min-width: 32px;
+                min-height: 32px;
+                padding: 0;
+                border: none;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.72);
+            }
+
+            .editor-motion-tool-page .editor-duration-row .recording-editor-fill-slider {
+                margin: 0;
+            }
+
+            button.editor-duration-fit-button:hover {
+                background: alpha(white, 0.10);
+                color: white;
+            }
+
+            button.editor-duration-fit-button:checked,
+            button.editor-duration-fit-button:checked:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
+            }
+
+            .editor-root.editor-theme-light button.editor-duration-fit-button {
+                background: alpha(#111827, 0.06);
+                color: alpha(#1d2129, 0.72);
+            }
+
+            .editor-root.editor-theme-light button.editor-duration-fit-button:hover {
+                background: alpha(#111827, 0.10);
+                color: #1d2129;
+            }
+
+            .editor-root.editor-theme-light button.editor-duration-fit-button:checked,
+            .editor-root.editor-theme-light button.editor-duration-fit-button:checked:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
+            }
+
+            /* The animation galleries' None rows use the same chrome as the
+             * left sidebar's Background None row, including its orange
+             * selected state. */
+            .editor-root button.editor-motion-none-row {
+                min-height: 32px;
+                margin: 0;
+                padding: 0 10px;
+                border: none;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                box-shadow: none;
+                color: alpha(white, 0.72);
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            .editor-root button.editor-motion-none-row label {
+                color: inherit;
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            .editor-root button.editor-motion-none-row:hover {
+                background: alpha(white, 0.10);
+                color: alpha(white, 0.96);
+            }
+
+            .editor-root button.editor-motion-none-row:checked,
+            .editor-root button.editor-motion-none-row:checked:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
+                box-shadow: none;
+            }
+
+            .editor-root.editor-theme-light button.editor-motion-none-row {
+                background: alpha(#111827, 0.05);
+                color: alpha(#1d2129, 0.72);
+            }
+
+            .editor-root.editor-theme-light button.editor-motion-none-row:hover {
+                background: alpha(#111827, 0.08);
+                color: alpha(#1d2129, 0.96);
+            }
+
+            .editor-root.editor-theme-light button.editor-motion-none-row:checked,
+            .editor-root.editor-theme-light button.editor-motion-none-row:checked:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
+            }
+
             /* The tab pages are flat: the tab already names the group, so the
              * groups sit straight on the sidebar instead of on cards. Scoped
              * to the pages because the Motion tool panels share the class. */
@@ -1111,6 +1220,29 @@
 
             button.editor-text-add-button:hover {
                 background: #f25f0a;
+                color: white;
+            }
+
+            /* Move page empty state: the same centered glyph, subtitle, and
+             * add button as the Text page, tinted to the motion clip blue. */
+            .editor-motion-empty-glyph {
+                color: #0a84ff;
+            }
+
+            button.editor-motion-add-button {
+                min-height: 32px;
+                padding: 0 16px;
+                border: none;
+                border-radius: 8px;
+                background: #0a84ff;
+                box-shadow: none;
+                color: white;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            button.editor-motion-add-button:hover {
+                background: #0a76e6;
                 color: white;
             }
 
@@ -1266,4 +1398,350 @@
             .editor-motion-inspector .editor-text-scope-letters {
                 font-size: 15px;
                 letter-spacing: 1px;
+            }
+
+            /* Text editing tools in the right sidebar. Flat on the sidebar
+             * like the left Motion tool pages: no card, same 8px rows,
+             * headings and checked states as the left inspector. */
+            .editor-motion-inspector .editor-text-tools-card {
+                padding: 0;
+                background: none;
+                border: none;
+                border-radius: 0;
+            }
+
+            .editor-motion-inspector .editor-text-tools-card .recording-editor-fill-slider {
+                margin: 0;
+            }
+
+            .editor-motion-inspector button.editor-motion-font-button {
+                min-height: 44px;
+                padding: 0 10px;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                background-image: none;
+                border: none;
+                box-shadow: none;
+                outline: none;
+            }
+
+            .editor-motion-inspector button.editor-motion-font-button:hover {
+                background: alpha(white, 0.10);
+            }
+
+            .editor-motion-inspector .editor-motion-font-glyph {
+                font-size: 19px;
+                font-weight: 600;
+                color: rgba(255, 255, 255, 0.95);
+                min-width: 30px;
+            }
+
+            .editor-motion-inspector .editor-motion-font-title {
+                font-size: 11px;
+                font-weight: 600;
+                color: rgba(255, 255, 255, 0.92);
+            }
+
+            .editor-motion-inspector .editor-motion-font-family {
+                font-size: 10px;
+                color: rgba(255, 255, 255, 0.55);
+            }
+
+            .editor-motion-inspector .editor-text-tools-row button,
+            .editor-motion-inspector .editor-text-tools-row button.editor-text-tools-btn {
+                min-height: 32px;
+                min-width: 0;
+                padding: 0;
+                border: none;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+                background-image: none;
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.72);
+                font-size: 13px;
+            }
+
+            .editor-motion-inspector .editor-text-tools-row button:hover {
+                background: alpha(white, 0.10);
+                color: rgba(255, 255, 255, 0.96);
+            }
+
+            .editor-motion-inspector .editor-text-tools-row button:checked,
+            .editor-motion-inspector .editor-text-tools-row button:checked:hover {
+                background: alpha(white, 0.14);
+                color: #ffffff;
+            }
+
+            .editor-motion-inspector .editor-text-tools-row button.editor-text-tools-bold label {
+                font-weight: 700;
+                font-size: 15px;
+            }
+
+            .editor-motion-inspector .editor-text-weight-row {
+                padding: 3px;
+                border-radius: 8px;
+                background: alpha(white, 0.06);
+            }
+
+            .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn {
+                min-height: 38px;
+                padding: 2px 0;
+                border: none;
+                border-radius: 6px;
+                background: transparent;
+                background-image: none;
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.55);
+            }
+
+            .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:hover {
+                background: transparent;
+                color: rgba(255, 255, 255, 0.92);
+            }
+
+            .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked,
+            .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked:hover {
+                background: alpha(white, 0.10);
+                color: rgba(255, 255, 255, 0.96);
+            }
+
+            .editor-motion-inspector .editor-text-weight-glyph {
+                font-size: 13px;
+                color: inherit;
+            }
+
+            .editor-motion-inspector .editor-text-weight-light .editor-text-weight-glyph {
+                font-weight: 300;
+            }
+
+            .editor-motion-inspector .editor-text-weight-regular .editor-text-weight-glyph {
+                font-weight: 400;
+            }
+
+            .editor-motion-inspector .editor-text-weight-medium .editor-text-weight-glyph {
+                font-weight: 500;
+            }
+
+            .editor-motion-inspector .editor-text-weight-bold .editor-text-weight-glyph {
+                font-weight: 700;
+            }
+
+            .editor-motion-inspector .editor-text-weight-caption {
+                font-size: 9px;
+                color: rgba(255, 255, 255, 0.45);
+            }
+
+            .editor-motion-inspector button.editor-text-weight-btn:checked .editor-text-weight-caption {
+                color: rgba(255, 255, 255, 0.9);
+            }
+
+            .editor-motion-inspector .editor-text-tools-divider {
+                background: alpha(white, 0.10);
+                min-height: 1px;
+                margin: 2px 0;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette.editor-color-palette,
+            .editor-motion-inspector .editor-text-palette {
+                margin: 0;
+                padding: 0;
+                background: transparent;
+                border: none;
+                border-radius: 0;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-color-swatch,
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-text-color-custom {
+                min-width: 22px;
+                min-height: 22px;
+                padding: 3px;
+                margin: 0;
+                border: none;
+                border-radius: 999px;
+                background: transparent;
+                background-image: none;
+                box-shadow: none;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-color-swatch:hover,
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-text-color-custom:hover {
+                background: transparent;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-color-swatch.selected,
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-text-color-custom.selected {
+                box-shadow: 0 0 0 2px #ff670d;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette .editor-text-color-picker-row {
+                min-height: 0;
+                padding: 0;
+                margin: 0;
+                border-radius: 0;
+                background: transparent;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette .recording-editor-bg-custom-edit,
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-text-color-custom {
+                min-height: 22px;
+                min-width: 22px;
+                padding: 3px;
+                border: none;
+                border-radius: 999px;
+                background: transparent;
+                background-image: none;
+                box-shadow: none;
+                color: inherit;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette .recording-editor-bg-custom-edit:hover,
+            .editor-root .editor-motion-inspector .editor-text-palette button.editor-text-color-custom:hover {
+                background: transparent;
+            }
+
+            .editor-root .editor-motion-inspector .editor-text-palette .recording-editor-bg-custom-swatch {
+                min-width: 22px;
+                min-height: 22px;
+                border-radius: 999px;
+            }
+
+            .editor-root popover.editor-motion-font-popover .editor-motion-font-category {
+                padding: 6px 8px 2px 8px;
+                font-size: 9px;
+                font-weight: 600;
+                color: rgba(255, 255, 255, 0.5);
+            }
+
+            .editor-root popover.editor-motion-font-popover .editor-motion-font-category-divider {
+                margin-top: 4px;
+                border-top: 1px solid alpha(white, 0.08);
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option {
+                min-height: 0;
+                padding: 4px 8px;
+                border-radius: 8px;
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-name {
+                color: rgba(255, 255, 255, 0.95);
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-style {
+                font-size: 9px;
+                color: rgba(255, 255, 255, 0.48);
+            }
+
+            .editor-root popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active {
+                background: alpha(white, 0.09);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-motion-font-button {
+                background: rgba(17, 24, 39, 0.05);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-motion-font-button:hover {
+                background: rgba(17, 24, 39, 0.09);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-motion-font-glyph {
+                color: rgba(29, 33, 41, 0.95);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-motion-font-title {
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-motion-font-family {
+                color: rgba(29, 33, 41, 0.55);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button {
+                background: rgba(17, 24, 39, 0.05);
+                color: rgba(29, 33, 41, 0.72);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button:hover {
+                background: rgba(17, 24, 39, 0.08);
+                color: rgba(29, 33, 41, 0.96);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button:checked,
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-row button:checked:hover {
+                background: rgba(17, 24, 39, 0.10);
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row {
+                background: rgba(17, 24, 39, 0.06);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn {
+                background: transparent;
+                color: rgba(29, 33, 41, 0.55);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:hover {
+                background: transparent;
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked,
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-row button.editor-text-weight-btn:checked:hover {
+                background: rgba(17, 24, 39, 0.08);
+                color: rgba(29, 33, 41, 0.92);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-weight-caption {
+                color: rgba(29, 33, 41, 0.5);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-weight-btn:checked .editor-text-weight-caption {
+                color: rgba(29, 33, 41, 0.88);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-tools-divider {
+                background: rgba(17, 24, 39, 0.08);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-inspector .editor-text-palette.editor-color-palette {
+                background: transparent;
+            }
+
+            .editor-root popover.editor-text-color-popover .recording-editor-custom-value-row .recording-editor-custom-hex,
+            .editor-root popover.editor-text-color-popover .recording-editor-custom-value-row .recording-editor-custom-hex:focus,
+            .editor-root popover.editor-text-color-popover .recording-editor-custom-value-row .recording-editor-custom-hex:focus-visible {
+                min-height: 30px;
+                padding: 0 2px;
+                background: transparent;
+                background-image: none;
+                border: none;
+                outline: none;
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.9);
+            }
+
+            .editor-root.editor-theme-light popover.editor-text-color-popover .recording-editor-custom-value-row .recording-editor-custom-hex:focus {
+                color: rgba(29, 33, 41, 0.9);
+                background: transparent;
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover .editor-motion-font-category {
+                color: rgba(29, 33, 41, 0.5);
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover .editor-motion-font-category-divider {
+                border-top-color: rgba(17, 24, 39, 0.08);
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-name {
+                color: rgba(29, 33, 41, 0.95);
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option .editor-motion-font-option-style {
+                color: rgba(29, 33, 41, 0.5);
+            }
+
+            .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active {
+                background: rgba(17, 24, 39, 0.07);
             }

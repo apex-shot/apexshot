@@ -120,7 +120,9 @@ pub(in crate::capture::editor::window) fn perspective_slider_row(
 ) -> (Label, FillSlider) {
     let value = Label::new(Some(&format!("{:.0}%", initial * 100.0)));
     value.set_visible(false);
-    let slider = FillSlider::new(&t("Perspective"));
+    let slider = FillSlider::new_with_value_text(&t("Perspective"), |value, _, _| {
+        format!("{:.0}%", value * 100.0)
+    });
     slider.set_range(0.0, 1.0);
     slider.set_increments(0.01, 0.1);
     slider.set_value(initial);

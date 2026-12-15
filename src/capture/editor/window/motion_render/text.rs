@@ -222,6 +222,62 @@ impl MotionTextPlacement {
         (stage_px / x.hypot(y).max(1e-6)).min(self.font_size * 0.35)
     }
 
+    fn ink_stage_bounds(&self) -> Option<[f64; 4]> {
+        let (ink, _) = self.layout.pixel_extents();
+        if ink.width() <= 0 && ink.height() <= 0 {
+            return None;
+        }
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        let mut top = f64::INFINITY;
+        let mut bottom = f64::NEG_INFINITY;
+        for px in [f64::from(ink.x()), f64::from(ink.x() + ink.width())] {
+            for py in [f64::from(ink.y()), f64::from(ink.y() + ink.height())] {
+                let (u, v) = self.to_stage.transform_point(px, py);
+                left = left.min(u);
+                right = right.max(u);
+                top = top.min(v);
+                bottom = bottom.max(v);
+            }
+        }
+        Some([
+            left,
+            top,
+            (right - left).max(1.0),
+            (bottom - top).max(1.0),
+        ])
+    }
+
+    fn visual_stage_bounds(&self) -> Option<[f64; 4]> {
+        let [x, y, w, h] = self.ink_stage_bounds()?;
+        let pad_x = (w * 0.21).max(13.0);
+        let pad_y = (h * 0.72).max(15.0);
+        Some([x - pad_x, y - pad_y, w + pad_x * 2.0, h + pad_y * 2.0])
+    }
+
+    fn caret_stage_line(&self, byte: usize, text: &str) -> ((f64, f64), (f64, f64)) {
+        let unit = f64::from(pango::SCALE);
+        let layout_text = self.layout.text();
+        let mut clamped = byte.min(text.len());
+        while clamped > 0 && !text.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        let mut offset = if text.is_empty() { 0 } else { clamped };
+        offset = offset.min(layout_text.len());
+        while offset > 0 && !layout_text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let rect = self.layout.index_to_pos(offset as i32);
+        let left = rect.x().min(rect.x() + rect.width());
+        let x = f64::from(left) / unit;
+        let top = f64::from(rect.y()) / unit;
+        let bottom = top + f64::from(rect.height().max(1)) / unit;
+        (
+            self.to_stage.transform_point(x, top),
+            self.to_stage.transform_point(x, bottom),
+        )
+    }
+
     pub(in crate::capture::editor::window) fn anchor_view_point(&self) -> (f64, f64) {
         if let Some(card) = self.reference.card {
             card.project(self.anchor.0, self.anchor.1)
@@ -281,7 +337,13 @@ fn motion_text_layout(
     description.set_weight(if format.bold {
         pango::Weight::Bold
     } else {
-        pango::Weight::Normal
+        match format.weight {
+            0..=349 => pango::Weight::Light,
+            350..=449 => pango::Weight::Normal,
+            450..=599 => pango::Weight::Medium,
+            600..=699 => pango::Weight::Semibold,
+            _ => pango::Weight::Bold,
+        }
     });
     description.set_style(if format.italic {
         pango::Style::Italic
@@ -789,6 +851,54 @@ fn outside_line(
     Some((placement, frame))
 }
 
+fn text_segment_is_active(segment: &MotionTextSegment, time: f64) -> bool {
+    !segment.is_disabled && !segment.text.trim().is_empty() && time >= segment.start && time <= segment.end
+}
+
+/// Placement of one visible title at `time`, whether it sits on the card,
+/// in the canvas, or in the outside title column.
+fn visible_text_placement(
+    context: &Context,
+    card: CardLayout,
+    motion: &MotionState,
+    time: f64,
+    index: usize,
+) -> Option<MotionTextPlacement> {
+    let segment = motion.text_segments.get(index)?;
+    if !text_segment_is_active(segment, time) {
+        return None;
+    }
+    if segment.format.free_position {
+        let placement = motion_text_placement(context, card, segment, time)?;
+        if placement.effective_alpha() < 0.02 {
+            return None;
+        }
+        return Some(placement);
+    }
+    let group = outside_text_layout_at(context, card.stage, motion, time, card.composition)?;
+    if group.alpha < 0.02 {
+        return None;
+    }
+    let mut top = group.y;
+    for ((i, line), &height) in motion
+        .text_segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.format.free_position && text_segment_is_active(s, time))
+        .zip(&group.heights)
+    {
+        if i == index {
+            let (placement, _) = outside_line(context, card, line, time, &group, top, height)?;
+            if placement.effective_alpha() < 0.02 {
+                return None;
+            }
+            return Some(placement);
+        }
+        top += height;
+    }
+    None
+}
+
 pub(super) fn hovered_text(
     context: &Context,
     card: CardLayout,
@@ -796,52 +906,138 @@ pub(super) fn hovered_text(
     time: f64,
     pointer: (f64, f64),
 ) -> Option<(usize, [f64; 4])> {
-    let group = outside_text_layout_at(context, card.stage, motion, time, card.composition)?;
-    if group.alpha < 0.02 {
-        return None;
-    }
     let (x, y) = pointer;
-    let mut top = group.y;
-    for ((index, line), &height) in motion
+    if let Some(group) = outside_text_layout_at(context, card.stage, motion, time, card.composition) {
+        if group.alpha >= 0.02 {
+            let mut top = group.y;
+            for ((index, line), &height) in motion
+                .text_segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.format.free_position && text_segment_is_active(s, time))
+                .zip(&group.heights)
+            {
+                if y >= top - 16.0 && y <= top + height + 16.0 {
+                    if let Some((placement, _)) =
+                        outside_line(context, card, line, time, &group, top, height)
+                    {
+                        if placement.effective_alpha() >= 0.02 {
+                            if let Some([bx, by, bw, bh]) = placement.ink_stage_bounds() {
+                                if x >= bx - 6.0
+                                    && x <= bx + bw + 6.0
+                                    && y >= by - 5.0
+                                    && y <= by + bh + 5.0
+                                {
+                                    if let Some(bounds) = placement.visual_stage_bounds() {
+                                        return Some((index, bounds));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                top += height;
+            }
+        }
+    }
+    for (index, segment) in motion
         .text_segments
         .iter()
         .enumerate()
-        .filter(|(_, s)| !s.format.free_position)
-        .filter(|(_, s)| {
-            !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end
-        })
-        .zip(&group.heights)
+        .filter(|(_, s)| s.format.free_position && text_segment_is_active(s, time))
     {
-        if y >= top - 16.0 && y <= top + height + 16.0 {
-            let (placement, _) = outside_line(context, card, line, time, &group, top, height)?;
-            let (ink, _) = placement.layout.pixel_extents();
-            let mut left = f64::INFINITY;
-            let mut right = f64::NEG_INFINITY;
-            let mut upper = f64::INFINITY;
-            let mut lower = f64::NEG_INFINITY;
-            for px in [ink.x(), ink.x() + ink.width()] {
-                for py in [ink.y(), ink.y() + ink.height()] {
-                    let (u, v) = placement.to_stage.transform_point(px.into(), py.into());
-                    left = left.min(u);
-                    right = right.max(u);
-                    upper = upper.min(v);
-                    lower = lower.max(v);
-                }
-            }
-            if x >= left - 6.0 && x <= right + 6.0 && y >= upper - 5.0 && y <= lower + 5.0 {
-                let format = &line.format;
-                return Some((
-                    index,
-                    group.drop_outline(
-                        card.stage,
-                        (format.outside_anchor, format.outside_alignment),
-                    ),
-                ));
+        let Some(placement) = motion_text_placement(context, card, segment, time) else {
+            continue;
+        };
+        if placement.contains_stage_point(x, y, placement.local_slop(6.0)) {
+            if let Some(bounds) = placement.visual_stage_bounds() {
+                return Some((index, bounds));
             }
         }
-        top += height;
     }
     None
+}
+
+/// Tight stage-space ink bounds of the preferred active title, or the first
+/// visible one when nothing is selected. Used by the empty-space drag hint.
+pub(in crate::capture::editor::window) fn active_text_bounds(
+    context: &Context,
+    card: CardLayout,
+    motion: &MotionState,
+    time: f64,
+    preferred: Option<usize>,
+) -> Option<[f64; 4]> {
+    if let Some(index) = preferred {
+        if let Some(bounds) =
+            visible_text_placement(context, card, motion, time, index).and_then(|p| p.visual_stage_bounds())
+        {
+            return Some(bounds);
+        }
+    }
+    for (index, segment) in motion.text_segments.iter().enumerate() {
+        if !text_segment_is_active(segment, time) {
+            continue;
+        }
+        if let Some(bounds) =
+            visible_text_placement(context, card, motion, time, index).and_then(|p| p.visual_stage_bounds())
+        {
+            return Some(bounds);
+        }
+    }
+    None
+}
+
+/// Tight stage-space ink bounds of one title, for the inline editor outline.
+pub(in crate::capture::editor::window) fn text_bounds_at(
+    context: &Context,
+    card: CardLayout,
+    motion: &MotionState,
+    time: f64,
+    index: usize,
+) -> Option<[f64; 4]> {
+    visible_text_placement(context, card, motion, time, index)?.visual_stage_bounds()
+}
+
+/// Caret byte offset nearest to a stage-space pointer on the given title.
+pub(in crate::capture::editor::window) fn text_caret_index(
+    context: &Context,
+    card: CardLayout,
+    motion: &MotionState,
+    time: f64,
+    index: usize,
+    pointer: (f64, f64),
+) -> Option<usize> {
+    let placement = visible_text_placement(context, card, motion, time, index)?;
+    let (x, y) = placement.to_local(pointer.0, pointer.1)?;
+    let unit = f64::from(pango::SCALE);
+    let (_, byte_index, trailing) = placement
+        .layout
+        .xy_to_index((x * unit).round() as i32, (y * unit).round() as i32);
+    let text = &motion.text_segments.get(index)?.text;
+    let mut cursor = byte_index.clamp(0, text.len() as i32) as usize;
+    while cursor > 0 && !text.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    if trailing > 0 {
+        if let Some(ch) = text[cursor..].chars().next() {
+            cursor += ch.len_utf8();
+        }
+    }
+    Some(cursor)
+}
+
+/// Stage-space caret line for a byte offset inside the given title.
+pub(in crate::capture::editor::window) fn text_caret_line(
+    context: &Context,
+    card: CardLayout,
+    motion: &MotionState,
+    time: f64,
+    index: usize,
+    cursor: usize,
+) -> Option<((f64, f64), (f64, f64))> {
+    let placement = visible_text_placement(context, card, motion, time, index)?;
+    let segment = motion.text_segments.get(index)?;
+    Some(placement.caret_stage_line(cursor, &segment.text))
 }
 
 #[derive(Clone, Copy)]
@@ -896,6 +1092,9 @@ impl TextDrag {
         origin: (f64, f64),
     ) -> Option<Self> {
         let (index, _) = hovered_text(cr, card, motion, time, origin)?;
+        if motion.text_segments.get(index)?.format.free_position {
+            return None;
+        }
         let group = outside_text_layout_at(cr, card.stage, motion, time, card.composition)?;
         let format = &motion.text_segments[index].format;
         let offset = card_offset(card.stage, &group);
@@ -1003,11 +1202,68 @@ impl OutsideTextLayout {
 }
 
 pub(super) fn draw_text_hover(cr: &Context, [x, y, w, h]: [f64; 4]) {
+    let radius = (w.min(h) * 0.22).clamp(8.0, 18.0);
     let _ = cr.save();
     cr.new_path();
-    rounded_rectangle(cr, x, y, w, h, 12.0_f64.min(w.min(h) * 0.5));
-    cr.set_source_rgba(0.2, 0.2, 0.2, 0.36);
-    cr.set_line_width(1.6);
+    rounded_rectangle(cr, x, y, w, h, radius);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.38);
+    cr.set_line_width(4.0);
+    let _ = cr.stroke();
+    cr.new_path();
+    rounded_rectangle(cr, x, y, w, h, radius);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.82);
+    cr.set_line_width(2.0);
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
+
+/// Pill handle centered under a title, hinting that it can be dragged.
+pub(in crate::capture::editor::window) fn draw_text_drag_bar(cr: &Context, [x, y, w, h]: [f64; 4]) {
+    let width = (w * 0.48).clamp(36.0, 160.0);
+    let height = (h * 0.115).clamp(6.0, 12.0);
+    let gap = (h * 0.025).clamp(2.0, 4.0);
+    let bar_x = x + (w - width) * 0.5;
+    let bar_y = y + h + gap;
+    let _ = cr.save();
+    let halo = 1.4;
+    cr.new_path();
+    rounded_rectangle(
+        cr,
+        bar_x - halo,
+        bar_y - halo,
+        width + halo * 2.0,
+        height + halo * 2.0,
+        (height + halo * 2.0) * 0.5,
+    );
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.42);
+    let _ = cr.fill();
+    cr.new_path();
+    rounded_rectangle(cr, bar_x, bar_y, width, height, height * 0.5);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.88);
+    let _ = cr.fill();
+    let _ = cr.restore();
+}
+
+/// Inline editing caret in stage space, with a dark halo so it reads on any
+/// background.
+pub(in crate::capture::editor::window) fn draw_text_caret(
+    cr: &Context,
+    ((x0, y0), (x1, y1)): ((f64, f64), (f64, f64)),
+) {
+    let _ = cr.save();
+    cr.new_path();
+    cr.move_to(x0, y0);
+    cr.line_to(x1, y1);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+    cr.set_line_width(3.6);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    let _ = cr.stroke();
+    cr.new_path();
+    cr.move_to(x0, y0);
+    cr.line_to(x1, y1);
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+    cr.set_line_width(1.9);
+    cr.set_line_cap(gtk4::cairo::LineCap::Round);
     let _ = cr.stroke();
     let _ = cr.restore();
 }
