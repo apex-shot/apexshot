@@ -334,6 +334,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn default_one() -> f64 {
     1.0
 }
@@ -380,6 +384,8 @@ pub struct MotionSegmentFile {
     pub is_disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_pose: Option<MotionTransformFile>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub entry_pose_is_opening: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_pose: Option<MotionTransformFile>,
     pub from: MotionTransformFile,
@@ -714,6 +720,7 @@ impl From<&MotionSegment> for MotionSegmentFile {
             zoom_anchor_y: value.zoom_anchor_y,
             is_disabled: value.is_disabled,
             entry_pose: value.entry_pose.map(Into::into),
+            entry_pose_is_opening: value.entry_pose_is_opening,
             exit_pose: value.exit_pose.map(Into::into),
             from: value.from.into(),
             to: value.to.into(),
@@ -733,6 +740,7 @@ impl From<&MotionSegmentFile> for MotionSegment {
             zoom_anchor_y: value.zoom_anchor_y,
             is_disabled: value.is_disabled,
             entry_pose: value.entry_pose.map(Into::into),
+            entry_pose_is_opening: value.entry_pose_is_opening,
             exit_pose: value.exit_pose.map(Into::into),
             from: value.from.into(),
             to: value.to.into(),
@@ -1470,6 +1478,8 @@ pub fn has_user_edits(motion: &MotionState) -> bool {
         ..MotionAppearance::default()
     };
     motion.has_segments()
+        || motion.enter_seconds != defaults.enter_seconds
+        || motion.exit_seconds != defaults.exit_seconds
         || motion.duration != defaults.duration
         || motion.perspective_intensity != defaults.perspective_intensity
         || motion.motion_blur != defaults.motion_blur
@@ -1632,6 +1642,7 @@ mod tests {
             start: 0.0,
             end: 2.0,
             zoom_mode: MotionZoomMode::Manual,
+            entry_pose_is_opening: false,
             entry_pose: Some(MotionTransform {
                 scale: 0.8,
                 ..MotionTransform::default()
@@ -1681,6 +1692,53 @@ mod tests {
     }
 
     #[test]
+    fn disabled_edge_effect_durations_are_saved() {
+        let source = source_image();
+        let mut motion = MotionState {
+            enter_seconds: 0.4,
+            exit_seconds: 1.2,
+            ..MotionState::default()
+        };
+        assert_eq!(motion.enter_animation, MotionEdgeAnimation::None);
+        assert_eq!(motion.exit_animation, MotionEdgeAnimation::None);
+        assert!(has_user_edits(&motion));
+        persist_motion_session(&motion, &source);
+        let project = load_project(&source).expect("edge durations must persist");
+        delete_project(&source);
+        std::fs::remove_file(source).unwrap();
+        let mut restored = MotionState::default();
+        project.apply_to(&mut restored);
+        assert_eq!(restored.enter_seconds, 0.4);
+        assert_eq!(restored.exit_seconds, 1.2);
+    }
+
+    #[test]
+    fn opening_start_overrides_round_trip_as_opening_poses() {
+        let mut motion = MotionState::default();
+        motion.add_segment_at(0.0).unwrap();
+        motion.set_camera_poses(
+            Some(MotionTransform {
+                scale: 1.5,
+                ..MotionTransform::default()
+            }),
+            MotionTransform {
+                scale: 2.0,
+                ..MotionTransform::default()
+            },
+            None,
+            true,
+        );
+        let project = to_project(&motion, Path::new("opening-pose.png"));
+        let json = serde_json::to_string(&project).unwrap();
+        let restored: MotionProjectFile = serde_json::from_str(&json).unwrap();
+        let mut state = MotionState::default();
+        restored.apply_to(&mut state);
+        assert!(state.segments[0].entry_pose_is_opening);
+        assert_eq!(state.segments[0].entry_pose.unwrap().scale, 1.5);
+        assert_eq!(state.segments[0].incoming_pose().scale, 1.5);
+    }
+
+    #[test]
     fn a_segment_counts_as_a_user_edit() {
         let mut motion = MotionState::default();
         motion.segments.push(MotionSegment {
@@ -1688,6 +1746,7 @@ mod tests {
             end: 2.0,
             zoom_mode: MotionZoomMode::Manual,
             entry_pose: None,
+            entry_pose_is_opening: false,
             exit_pose: None,
             intensity: 1.0,
             zoom_anchor_x: 0.5,
@@ -1754,6 +1813,7 @@ mod tests {
             end: 3.0,
             zoom_mode: MotionZoomMode::Manual,
             entry_pose: None,
+            entry_pose_is_opening: false,
             exit_pose: None,
             intensity: 0.8,
             zoom_anchor_x: 0.25,

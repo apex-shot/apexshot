@@ -1617,14 +1617,11 @@ fn paint_animated_title(
     let font = placement.font_size;
     // Grow and Shrink run underneath either transition, with their own
     // grouping. Keep the transition's offsets and clipping on the outside.
-    paint_text_effect(context, layout, frame, font, || {
-        if frame.phase != 1 && segment.scales_over_clip() {
-            if let Some(scale) = TextEffectFrame::emphasis(segment, time) {
-                paint_text_effect(context, layout, scale, font, || placement.paint(context));
-                return;
-            }
-        }
-        placement.paint(context);
+    let scale = (frame.phase != 1 && segment.scales_over_clip())
+        .then(|| TextEffectFrame::emphasis(segment, time))
+        .flatten();
+    paint_text_effect_layered(context, layout, frame, scale, font, || {
+        placement.paint(context)
     });
 }
 

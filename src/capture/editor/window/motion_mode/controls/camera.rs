@@ -586,15 +586,24 @@ impl Camera {
                 } else {
                     target = pose.unwrap_or_default();
                 }
-                runtime.motion.set_camera_poses(entry, target, exit);
+                let entry_is_opening = if at_start {
+                    pose.is_some()
+                } else {
+                    clip.entry_pose_is_opening
+                };
+                runtime
+                    .motion
+                    .set_camera_poses(entry, target, exit, entry_is_opening);
                 last_selection.set(runtime.motion.selected);
+                let mut replay_to_end = false;
                 if let Some(clip) = runtime.motion.selected_segment() {
                     let time = pose_time(clip, at_start, at_end);
                     runtime.motion.playhead = time;
+                    replay_to_end = pose_reaches_transition_end(clip, time);
                 }
                 drop(runtime);
                 redraw();
-                if animate {
+                if animate && replay_to_end {
                     replay(start);
                 } else {
                     live();
@@ -610,11 +619,25 @@ impl Camera {
             {
                 let dragging = dragging.clone();
                 let runtime = session.runtime.clone();
+                let start_pose = self.start_pose.clone();
+                let end_pose = self.end_pose.clone();
+                let live = live.clone();
                 move || {
                     dragging.set(false);
-                    let start = runtime.borrow().motion.selected_segment().map(|s| s.start);
-                    if let Some(start) = start {
+                    let (start, replay_to_end) = {
+                        let runtime = runtime.borrow();
+                        let Some(clip) = runtime.motion.selected_segment() else {
+                            return;
+                        };
+                        let at_start = clip.start == 0.0 && start_pose.is_active();
+                        let at_end = clip.start == 0.0 && end_pose.is_active();
+                        let time = pose_time(clip, at_start, at_end);
+                        (clip.start, pose_reaches_transition_end(clip, time))
+                    };
+                    if replay_to_end {
                         replay(start);
+                    } else {
+                        live();
                     }
                 }
             },
@@ -694,6 +717,14 @@ fn pose_time(clip: &MotionSegment, start: bool, end: bool) -> f64 {
     }
 }
 
+/// Whether the playhead at `time` is resting on the clip's end pose. Start
+/// and legacy Layout edits keep a still preview at their own pose instead of
+/// replaying the transition to its end.
+fn pose_reaches_transition_end(clip: &MotionSegment, time: f64) -> bool {
+    let end = clip.start + clip.duration().min(clip.timing.transition_duration);
+    (time - end).abs() <= 1e-6
+}
+
 fn preview_edge(runtime: &mut MotionRuntime, exit: bool) {
     stop_preview(runtime);
     runtime.hover_time = None;
@@ -768,4 +799,28 @@ fn effect_icon(effect: Rc<Cell<MotionEdgeAnimation>>) -> DrawingArea {
         gallery::paint_glyph_centered(cr, effect.get(), w / 2.0, h / 2.0, 18.0, area.color());
     });
     area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::editor::model::{MotionState, MotionTransform};
+
+    #[test]
+    fn start_and_layout_pose_edits_do_not_replay_past_the_active_pose() {
+        let mut motion = MotionState::default();
+        let index = motion.add_segment_at(0.0).expect("opening move");
+        motion.set_selected_transition_ms(600);
+        motion.segments[index].exit_pose = Some(MotionTransform {
+            scale: 1.5,
+            ..MotionTransform::default()
+        });
+        let clip = &motion.segments[index];
+        let start = pose_time(clip, true, false);
+        let layout = layout_time(clip);
+        let end = pose_time(clip, false, true);
+        assert!(!pose_reaches_transition_end(clip, start));
+        assert!(!pose_reaches_transition_end(clip, layout));
+        assert!(pose_reaches_transition_end(clip, end));
+    }
 }

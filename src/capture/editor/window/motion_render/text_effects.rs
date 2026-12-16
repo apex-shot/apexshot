@@ -204,6 +204,237 @@ fn reveal_opacity(pos: f64, amount: f64) -> f64 {
     ((edge - pos) / fade + 0.5).clamp(0.0, 1.0)
 }
 
+#[derive(Clone, Copy)]
+struct TextUnitMotion {
+    opacity: f64,
+    dx: f64,
+    dy: f64,
+    zoom: f64,
+    rotate: f64,
+    shimmer: bool,
+    reveal: bool,
+    blur: f64,
+    p: f64,
+    amount: f64,
+}
+
+fn text_unit_motion(
+    frame: TextEffectFrame,
+    unit: &TextUnit,
+    index: usize,
+    unit_count: usize,
+    font: f64,
+) -> Option<TextUnitMotion> {
+    let p = frame.progress(unit.rank, unit_count);
+    let emphasis = frame.phase == 1;
+    let exit = frame.phase == 2;
+    let amount = if emphasis {
+        (p * std::f64::consts::PI).sin() * frame.strength
+    } else {
+        (1.0 - p).powi(2)
+    };
+    let rank_pos = if unit_count > 1 {
+        f64::from(unit.rank as u32) / (unit_count - 1) as f64
+    } else {
+        0.5
+    };
+    let mut opacity = if emphasis { 1.0 } else { 1.0 - amount };
+    let (mut dx, mut dy, mut zoom, mut rotate) = (0.0, 0.0, 1.0, 0.0);
+    let mut shimmer = false;
+    let mut reveal = false;
+    if emphasis {
+        match frame.effect {
+            Effect::None => opacity = 1.0,
+            Effect::Wave => {
+                let phase = p * std::f64::consts::TAU - f64::from(unit.rank as u32) * 0.45;
+                dy = 0.11 * amount * phase.sin();
+            }
+            Effect::Shimmer => {
+                opacity = 1.0;
+                shimmer = true;
+            }
+            Effect::Twinkle => {
+                let bump = emphasis_glow(rank_pos, p, -0.25, 1.5, 4.0, unit_count);
+                opacity = 1.0 - 0.30 * amount * bump;
+            }
+            Effect::Pulse => zoom = 1.0 + 0.05 * amount * amount,
+            Effect::Grow => zoom = 1.0 + 0.125 * amount * amount,
+            Effect::Shrink => zoom = 1.0 - 0.125 * amount * amount,
+            Effect::Fade => opacity = 1.0 - 0.6 * amount,
+            _ => {}
+        }
+    } else if exit {
+        match frame.effect {
+            Effect::None => opacity = 1.0,
+            Effect::Typewriter | Effect::TypewriterOut => {
+                opacity = if p > 0.0 { 1.0 } else { 0.0 };
+            }
+            Effect::Reveal => {
+                opacity = 1.0;
+                reveal = true;
+            }
+            Effect::Focus => {}
+            Effect::Pop | Effect::PopOut => {
+                let q = 1.0 - p;
+                if q < 0.3 {
+                    let t = q / 0.3;
+                    zoom = 1.0 + 0.08 * t * t * (3.0 - 2.0 * t);
+                } else {
+                    let t = ((q - 0.3) / 0.7).clamp(0.0, 1.0);
+                    zoom = 1.08 * (1.0 - t * t * t);
+                }
+            }
+            Effect::Cascade | Effect::CascadeOut => dy = 1.4 * amount,
+            Effect::ScatterIn | Effect::ScatterOut => {
+                let (sx, sy, spin, shrink) = scatter_motion(index);
+                dx = sx * amount;
+                dy = sy * amount;
+                rotate = spin * amount;
+                zoom = (1.0 - shrink * amount).max(0.05);
+            }
+            Effect::FadeDown => dy = 0.45 * amount,
+            Effect::FadeUp => dy = -0.45 * amount,
+            Effect::SlideFromLeft => dx = 1.6 * amount,
+            Effect::SlideFromRight => dx = -1.6 * amount,
+            Effect::SlideTop | Effect::Sink => dy = 0.6 * amount,
+            Effect::SlideBottom | Effect::Lift => dy = -0.6 * amount,
+            Effect::ZoomIn | Effect::Shrink => zoom = (1.0 - 0.6 * amount).max(0.05),
+            Effect::ZoomOut | Effect::Expand => zoom = 1.0 + 0.6 * amount,
+            Effect::LettersRise | Effect::LettersSink => dy = amount,
+            _ => {}
+        }
+    } else {
+        match frame.effect {
+            Effect::None => opacity = 1.0,
+            Effect::Typewriter | Effect::TypewriterOut => {
+                opacity = if p > 0.0 { 1.0 } else { 0.0 };
+            }
+            Effect::Reveal => {
+                opacity = 1.0;
+                reveal = true;
+            }
+            Effect::Focus => {}
+            Effect::Pop | Effect::PopOut => zoom = back_out(p).max(0.0),
+            Effect::Cascade | Effect::CascadeOut => dy = -1.4 * amount,
+            Effect::ScatterIn | Effect::ScatterOut => {
+                let (sx, sy, spin, shrink) = scatter_motion(index);
+                dx = sx * amount;
+                dy = sy * amount;
+                rotate = spin * amount;
+                zoom = (1.0 - shrink * amount).max(0.05);
+            }
+            Effect::FadeUp => dy = 0.45 * amount,
+            Effect::FadeDown => dy = -0.45 * amount,
+            Effect::SlideFromLeft => dx = -1.6 * amount,
+            Effect::SlideFromRight => dx = 1.6 * amount,
+            Effect::SlideTop => dy = -0.6 * amount,
+            Effect::SlideBottom => dy = 0.6 * amount,
+            Effect::ZoomIn | Effect::Shrink => zoom = (1.0 - 0.65 * amount).max(0.05),
+            Effect::ZoomOut | Effect::Expand => zoom = 1.0 + 0.65 * amount,
+            Effect::LettersRise | Effect::LettersSink => dy = amount,
+            _ => {}
+        }
+    }
+    let strength = amount * f64::from(frame.movement.strength.min(100)) / 100.0;
+    zoom += match frame.movement.scale {
+        TextScale::None => 0.0,
+        TextScale::Up => -strength,
+        TextScale::Down => strength,
+    };
+    match frame.movement.direction {
+        TextDirection::None => {}
+        TextDirection::Left => dx += strength,
+        TextDirection::Right => dx -= strength,
+        TextDirection::Up => dy += strength,
+        TextDirection::Down => dy -= strength,
+    }
+    if opacity <= 0.0 || zoom <= 0.01 {
+        return None;
+    }
+    let blur = if frame.effect == Effect::Focus && !emphasis {
+        amount * font * 0.14
+    } else {
+        0.0
+    };
+    Some(TextUnitMotion {
+        opacity,
+        dx,
+        dy,
+        zoom,
+        rotate,
+        shimmer,
+        reveal,
+        blur,
+        p,
+        amount,
+    })
+}
+
+fn apply_unit_motion(cr: &Context, unit: &TextUnit, motion: TextUnitMotion, font: f64) {
+    let cx = unit.x + unit.w * 0.5;
+    let cy = unit.y + unit.h * 0.5;
+    cr.translate(cx + motion.dx * font, cy + motion.dy * font);
+    if motion.rotate != 0.0 {
+        cr.rotate(motion.rotate);
+    }
+    cr.scale(motion.zoom, motion.zoom);
+    cr.translate(-cx, -cy);
+}
+
+fn transform_unit_point(
+    unit: &TextUnit,
+    motion: TextUnitMotion,
+    font: f64,
+    x: f64,
+    y: f64,
+) -> (f64, f64) {
+    let cx = unit.x + unit.w * 0.5;
+    let cy = unit.y + unit.h * 0.5;
+    let mut px = (x - cx) * motion.zoom;
+    let mut py = (y - cy) * motion.zoom;
+    if motion.rotate != 0.0 {
+        let (sin, cos) = motion.rotate.sin_cos();
+        let rx = px * cos - py * sin;
+        let ry = px * sin + py * cos;
+        px = rx;
+        py = ry;
+    }
+    (px + cx + motion.dx * font, py + cy + motion.dy * font)
+}
+
+fn transformed_unit_corners(
+    unit: &TextUnit,
+    motion: TextUnitMotion,
+    font: f64,
+) -> [(f64, f64); 4] {
+    [
+        transform_unit_point(unit, motion, font, unit.x, unit.y),
+        transform_unit_point(unit, motion, font, unit.x + unit.w, unit.y),
+        transform_unit_point(unit, motion, font, unit.x + unit.w, unit.y + unit.h),
+        transform_unit_point(unit, motion, font, unit.x, unit.y + unit.h),
+    ]
+}
+
+fn under_unit_index(outer: &TextUnit, units: &[TextUnit]) -> Option<usize> {
+    if units.is_empty() {
+        return None;
+    }
+    if units.len() == 1 {
+        return Some(0);
+    }
+    let overlap = |unit: &TextUnit| {
+        let width = (outer.x + outer.w).min(unit.x + unit.w) - outer.x.max(unit.x);
+        let height = (outer.y + outer.h).min(unit.y + unit.h) - outer.y.max(unit.y);
+        width.max(0.0) * height.max(0.0)
+    };
+    units
+        .iter()
+        .enumerate()
+        .max_by(|(_, left), (_, right)| overlap(left).total_cmp(&overlap(right)))
+        .filter(|(_, unit)| overlap(unit) > 0.0)
+        .map(|(index, _)| index)
+}
+
 fn paint_text_effect(
     cr: &Context,
     layout: &pango::Layout,
@@ -211,178 +442,116 @@ fn paint_text_effect(
     font: f64,
     paint: impl Fn(),
 ) {
+    paint_text_effect_layered(cr, layout, frame, None, font, paint);
+}
+
+fn paint_text_effect_layered(
+    cr: &Context,
+    layout: &pango::Layout,
+    frame: TextEffectFrame,
+    under: Option<TextEffectFrame>,
+    font: f64,
+    paint: impl Fn(),
+) {
     let units = text_units(layout, frame);
     let unit_count = units.len();
-    let _ = cr.save();
-    let (width, height) = layout.pixel_size();
-    let margin = 2.5 * font;
-    cr.rectangle(
-        -margin,
-        -margin,
-        f64::from(width) + 2.0 * margin,
-        f64::from(height) + 2.0 * margin,
-    );
-    cr.clip();
-    cr.push_group();
-    paint();
-    let pattern = cr.pop_group();
-    let _ = cr.restore();
-    let Ok(pattern) = pattern else { return };
-    for (i, unit) in units.iter().enumerate() {
-        let p = frame.progress(unit.rank, units.len());
-        let emphasis = frame.phase == 1;
-        let exit = frame.phase == 2;
-        let amount = if emphasis {
-            (p * std::f64::consts::PI).sin() * frame.strength
-        } else {
-            (1.0 - p).powi(2)
-        };
-        let rank_pos = if unit_count > 1 {
-            f64::from(unit.rank as u32) / (unit_count - 1) as f64
-        } else {
-            0.5
-        };
-        let mut opacity = if emphasis { 1.0 } else { 1.0 - amount };
-        let (mut dx, mut dy, mut zoom, mut rotate) = (0.0, 0.0, 1.0, 0.0);
-        let mut shimmer = false;
-        let mut reveal = false;
-        if emphasis {
-            match frame.effect {
-                Effect::None => opacity = 1.0,
-                Effect::Wave => {
-                    let phase = p * std::f64::consts::TAU - f64::from(unit.rank as u32) * 0.45;
-                    dy = 0.11 * amount * phase.sin();
-                }
-                Effect::Shimmer => {
-                    opacity = 1.0;
-                    shimmer = true;
-                }
-                Effect::Twinkle => {
-                    let bump = emphasis_glow(rank_pos, p, -0.25, 1.5, 4.0, unit_count);
-                    opacity = 1.0 - 0.30 * amount * bump;
-                }
-                Effect::Pulse => zoom = 1.0 + 0.05 * amount * amount,
-                Effect::Grow => zoom = 1.0 + 0.125 * amount * amount,
-                Effect::Shrink => zoom = 1.0 - 0.125 * amount * amount,
-                Effect::Fade => opacity = 1.0 - 0.6 * amount,
-                _ => {}
+    let base_pattern = {
+        let _ = cr.save();
+        let (width, height) = layout.pixel_size();
+        let margin = 2.5 * font;
+        cr.rectangle(
+            -margin,
+            -margin,
+            f64::from(width) + 2.0 * margin,
+            f64::from(height) + 2.0 * margin,
+        );
+        cr.clip();
+        cr.push_group();
+        paint();
+        let pattern = cr.pop_group();
+        let _ = cr.restore();
+        match pattern {
+            Ok(pattern) => pattern,
+            Err(_) => return,
+        }
+    };
+    // Grow and Shrink scale the title underneath a transition. Build that
+    // scaled source once, then clip each transition unit to its transformed
+    // bounds so the outer transition never crops strokes the scaling moved.
+    let (pattern, under_units) = if let Some(under_frame) = under {
+        let under_units = text_units(layout, under_frame);
+        let under_motions: Vec<_> = under_units
+            .iter()
+            .enumerate()
+            .map(|(index, unit)| {
+                text_unit_motion(under_frame, unit, index, under_units.len(), font)
+            })
+            .collect();
+        let _ = cr.save();
+        cr.push_group();
+        for (index, unit) in under_units.iter().enumerate() {
+            let Some(motion) = under_motions[index] else {
+                continue;
+            };
+            let _ = cr.save();
+            apply_unit_motion(cr, unit, motion, font);
+            if under_units.len() > 1 {
+                cr.rectangle(unit.x, unit.y, unit.w, unit.h);
+                cr.clip();
             }
-        } else if exit {
-            match frame.effect {
-                Effect::None => opacity = 1.0,
-                Effect::Typewriter | Effect::TypewriterOut => {
-                    opacity = if p > 0.0 { 1.0 } else { 0.0 };
-                }
-                Effect::Reveal => {
-                    opacity = 1.0;
-                    reveal = true;
-                }
-                Effect::Focus => {}
-                Effect::Pop | Effect::PopOut => {
-                    let q = 1.0 - p;
-                    if q < 0.3 {
-                        let t = q / 0.3;
-                        zoom = 1.0 + 0.08 * t * t * (3.0 - 2.0 * t);
-                    } else {
-                        let t = ((q - 0.3) / 0.7).clamp(0.0, 1.0);
-                        zoom = 1.08 * (1.0 - t * t * t);
+            let _ = cr.set_source(&base_pattern);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
+        let grouped = cr.pop_group();
+        let _ = cr.restore();
+        let Ok(pattern) = grouped else { return };
+        (pattern, Some((under_units, under_motions)))
+    } else {
+        (base_pattern, None)
+    };
+    for (index, unit) in units.iter().enumerate() {
+        let Some(motion) = text_unit_motion(frame, unit, index, unit_count, font) else {
+            continue;
+        };
+        let _ = cr.save();
+        apply_unit_motion(cr, unit, motion, font);
+        let mut gradient_span = (unit.x, unit.x + unit.w.max(1.0));
+        if unit_count > 1 {
+            let mut clipped = false;
+            if let Some((under_units, under_motions)) = &under_units {
+                if let Some(under_index) = under_unit_index(unit, under_units) {
+                    if let Some(under_motion) = under_motions[under_index] {
+                        let corners = transformed_unit_corners(unit, under_motion, font);
+                        path_through_points(cr, &corners);
+                        cr.clip();
+                        let min_x = corners
+                            .iter()
+                            .map(|point| point.0)
+                            .fold(f64::INFINITY, f64::min);
+                        let max_x = corners
+                            .iter()
+                            .map(|point| point.0)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        gradient_span = (min_x, max_x.max(min_x + 1.0));
+                        clipped = true;
                     }
                 }
-                Effect::Cascade | Effect::CascadeOut => dy = 1.4 * amount,
-                Effect::ScatterIn | Effect::ScatterOut => {
-                    let (sx, sy, spin, shrink) = scatter_motion(i);
-                    dx = sx * amount;
-                    dy = sy * amount;
-                    rotate = spin * amount;
-                    zoom = (1.0 - shrink * amount).max(0.05);
-                }
-                Effect::FadeDown => dy = 0.45 * amount,
-                Effect::FadeUp => dy = -0.45 * amount,
-                Effect::SlideFromLeft => dx = 1.6 * amount,
-                Effect::SlideFromRight => dx = -1.6 * amount,
-                Effect::SlideTop | Effect::Sink => dy = 0.6 * amount,
-                Effect::SlideBottom | Effect::Lift => dy = -0.6 * amount,
-                Effect::ZoomIn | Effect::Shrink => zoom = (1.0 - 0.6 * amount).max(0.05),
-                Effect::ZoomOut | Effect::Expand => zoom = 1.0 + 0.6 * amount,
-                Effect::LettersRise | Effect::LettersSink => dy = amount,
-                _ => {}
             }
-        } else {
-            match frame.effect {
-                Effect::None => opacity = 1.0,
-                Effect::Typewriter | Effect::TypewriterOut => {
-                    opacity = if p > 0.0 { 1.0 } else { 0.0 };
-                }
-                Effect::Reveal => {
-                    opacity = 1.0;
-                    reveal = true;
-                }
-                Effect::Focus => {}
-                Effect::Pop | Effect::PopOut => zoom = back_out(p).max(0.0),
-                Effect::Cascade | Effect::CascadeOut => dy = -1.4 * amount,
-                Effect::ScatterIn | Effect::ScatterOut => {
-                    let (sx, sy, spin, shrink) = scatter_motion(i);
-                    dx = sx * amount;
-                    dy = sy * amount;
-                    rotate = spin * amount;
-                    zoom = (1.0 - shrink * amount).max(0.05);
-                }
-                Effect::FadeUp => dy = 0.45 * amount,
-                Effect::FadeDown => dy = -0.45 * amount,
-                Effect::SlideFromLeft => dx = -1.6 * amount,
-                Effect::SlideFromRight => dx = 1.6 * amount,
-                Effect::SlideTop => dy = -0.6 * amount,
-                Effect::SlideBottom => dy = 0.6 * amount,
-                Effect::ZoomIn | Effect::Shrink => zoom = (1.0 - 0.65 * amount).max(0.05),
-                Effect::ZoomOut | Effect::Expand => zoom = 1.0 + 0.65 * amount,
-                Effect::LettersRise | Effect::LettersSink => dy = amount,
-                _ => {}
+            if !clipped {
+                cr.rectangle(unit.x, unit.y, unit.w, unit.h);
+                cr.clip();
             }
         }
-        let strength = amount * f64::from(frame.movement.strength.min(100)) / 100.0;
-        zoom += match frame.movement.scale {
-            TextScale::None => 0.0,
-            TextScale::Up => -strength,
-            TextScale::Down => strength,
-        };
-        match frame.movement.direction {
-            TextDirection::None => {}
-            TextDirection::Left => dx += strength,
-            TextDirection::Right => dx -= strength,
-            TextDirection::Up => dy += strength,
-            TextDirection::Down => dy -= strength,
-        }
-        if opacity <= 0.0 || zoom <= 0.01 {
-            continue;
-        }
-        let _ = cr.save();
-        let cx = unit.x + unit.w * 0.5;
-        let cy = unit.y + unit.h * 0.5;
-        cr.translate(cx + dx * font, cy + dy * font);
-        if rotate != 0.0 {
-            cr.rotate(rotate);
-        }
-        cr.scale(zoom, zoom);
-        cr.translate(-cx, -cy);
-        if units.len() > 1 {
-            cr.rectangle(unit.x, unit.y, unit.w, unit.h);
-            cr.clip();
-        }
-        let blur = if frame.effect == Effect::Focus && !emphasis {
-            amount * font * 0.14
-        } else {
-            0.0
-        };
-        if shimmer || reveal {
-            let x0 = unit.x;
-            let x1 = unit.x + unit.w.max(1.0);
+        if motion.shimmer || motion.reveal {
+            let (x0, x1) = gradient_span;
             let gradient = gtk4::cairo::LinearGradient::new(x0, 0.0, x1, 0.0);
             const STEPS: usize = 24;
             for step in 0..=STEPS {
                 let t = step as f64 / STEPS as f64;
                 let x = x0 + (x1 - x0) * t;
-                let alpha = if shimmer {
-                    let center = x0 + (x1 - x0) * (-0.25 + 1.5 * p);
+                let alpha = if motion.shimmer {
+                    let center = x0 + (x1 - x0) * (-0.25 + 1.5 * motion.p);
                     let band = ((x1 - x0) * 0.28).max(font * 1.5);
                     let d = ((x - center) / band).abs();
                     let bump = if d >= 1.0 {
@@ -390,16 +559,16 @@ fn paint_text_effect(
                     } else {
                         0.5 * (1.0 + (std::f64::consts::PI * d).cos())
                     };
-                    1.0 - 0.42 * amount * (1.0 - bump)
+                    1.0 - 0.42 * motion.amount * (1.0 - bump)
                 } else {
                     let norm = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
-                    reveal_opacity(norm, amount)
+                    reveal_opacity(norm, motion.amount)
                 };
                 gradient.add_color_stop_rgba(t, 1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0));
             }
             let _ = cr.set_source(&pattern);
             let _ = cr.mask(&gradient);
-        } else if blur > 0.2 {
+        } else if motion.blur > 0.2 {
             const KERNEL: [(f64, f64, f64); 13] = [
                 (0.0, 0.0, 0.32),
                 (-1.0, 0.0, 0.10),
@@ -417,14 +586,14 @@ fn paint_text_effect(
             ];
             for (ox, oy, weight) in KERNEL {
                 let _ = cr.save();
-                cr.translate(ox * blur, oy * blur);
+                cr.translate(ox * motion.blur, oy * motion.blur);
                 let _ = cr.set_source(&pattern);
-                let _ = cr.paint_with_alpha(opacity * weight);
+                let _ = cr.paint_with_alpha(motion.opacity * weight);
                 let _ = cr.restore();
             }
         } else {
             let _ = cr.set_source(&pattern);
-            let _ = cr.paint_with_alpha(opacity);
+            let _ = cr.paint_with_alpha(motion.opacity);
         }
         let _ = cr.restore();
     }

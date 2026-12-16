@@ -170,6 +170,7 @@ impl MotionState {
             zoom_anchor_x: anchor_x,
             zoom_anchor_y: anchor_y,
             is_disabled: false,
+            entry_pose_is_opening: false,
             from: incoming,
             to: incoming,
             timing,
@@ -296,9 +297,11 @@ impl MotionState {
         entry: Option<MotionTransform>,
         target: MotionTransform,
         exit: Option<MotionTransform>,
+        entry_is_opening: bool,
     ) {
         if let Some(segment) = self.selected_segment_mut() {
             segment.entry_pose = entry;
+            segment.entry_pose_is_opening = entry_is_opening;
             segment.to = target;
             segment.exit_pose = exit;
         }
