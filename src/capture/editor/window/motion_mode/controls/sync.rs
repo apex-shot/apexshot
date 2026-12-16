@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionState, MotionTimingKind, MAX_MOTION_DURATION_SECONDS, MAX_MOTION_TEXT_TRANSITION_SECONDS,
-    MIN_MOTION_TEXT_TRANSITION_SECONDS, MIN_MOTION_TRANSITION_SECONDS,
+    MotionState, MotionTextAnimation, MotionTimingKind, MAX_MOTION_DURATION_SECONDS,
+    MAX_MOTION_TEXT_TRANSITION_SECONDS, MIN_MOTION_TEXT_TRANSITION_SECONDS,
+    MIN_MOTION_TRANSITION_SECONDS,
 };
 
 use super::super::widgets::format_duration_label;
@@ -357,7 +358,9 @@ pub(super) fn make_redraw(
                 effect
             };
             for (button_phase, animation, button) in &text_anim_buttons {
-                if *button_phase == phase {
+                if *animation == MotionTextAnimation::None {
+                    button.set_active(shown_effect == MotionTextAnimation::None);
+                } else if *button_phase == phase {
                     button.set_active(*animation == shown_effect);
                 }
             }
@@ -399,10 +402,10 @@ pub(super) fn make_redraw(
             let phase = text_phase.get();
             gallery.sync(phase, Default::default());
             for (button_phase, animation, button) in &text_anim_buttons {
-                if *button_phase == phase {
-                    button.set_active(
-                        *animation == crate::recording::editor::model::MotionTextAnimation::None,
-                    );
+                if *animation == MotionTextAnimation::None {
+                    button.set_active(true);
+                } else if *button_phase == phase {
+                    button.set_active(false);
                 }
             }
         }

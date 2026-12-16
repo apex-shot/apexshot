@@ -90,6 +90,7 @@ pub(super) struct Gallery {
     pub direction: Vec<(TextDirection, ToggleButton)>,
     pub strength: FillSlider,
     heading: Label,
+    options: GtkBox,
     phase_boxes: Vec<GtkBox>,
     source: Rc<RefCell<Vec<MotionTextSegment>>>,
     previews: Vec<DrawingArea>,
@@ -232,29 +233,26 @@ impl Gallery {
         strength.set_range(0.0, 100.0);
         strength.set_increments(1.0, 5.0);
         options.append(&strength.widget());
+        let (none_button, _none_area, _none_caption) =
+            effect_tile(&t(Effect::None.label()), true);
+        animations.append(&none_button);
         let source = Rc::new(RefCell::new(example_lines()));
         let mut previews = Vec::new();
-        let mut effects = Vec::new();
+        let mut effects = vec![(0u8, Effect::None, none_button.clone())];
         let mut phase_boxes = Vec::new();
         for phase_index in 0..=2u8 {
             let list = GtkBox::new(Orientation::Vertical, 8);
             list.set_visible(phase_index == 0);
             animations.append(&list);
             phase_boxes.push(list.clone());
-            let mut first: Option<ToggleButton> = None;
             for &effect in Effect::phase_animations(phase_index) {
-                let (button, area, caption) =
-                    effect_tile(&t(effect.label()), effect == Effect::None);
-                if let Some(first) = &first {
-                    button.set_group(Some(first));
-                } else {
-                    first = Some(button.clone());
-                }
-                list.append(&button);
-                effects.push((phase_index, effect, button.clone()));
                 if effect == Effect::None {
                     continue;
                 }
+                let (button, area, caption) = effect_tile(&t(effect.label()), false);
+                button.set_group(Some(&none_button));
+                list.append(&button);
+                effects.push((phase_index, effect, button.clone()));
                 let hover = Rc::new(Cell::new(None::<Instant>));
                 area.set_draw_func({
                     let source = source.clone();
@@ -364,6 +362,7 @@ impl Gallery {
             direction,
             strength,
             heading,
+            options,
             phase_boxes,
             source,
             previews,
@@ -395,6 +394,7 @@ impl Gallery {
             "Emphasis Animations",
             "Exit Animations",
         ][phase as usize]));
+        self.options.set_visible(phase != 1);
         for (index, list) in self.phase_boxes.iter().enumerate() {
             list.set_visible(index == phase as usize);
         }
@@ -473,21 +473,21 @@ fn paint_text_effect_glyph(
                     let _ = cr.fill();
                 }
             }
+            let _ = cr.restore();
             return;
         }
-        Effect::Typewriter => {
-            cr.move_to(3.5, 7.0);
-            cr.line_to(12.5, 7.0);
-            cr.move_to(3.5, 12.0);
-            cr.line_to(14.5, 12.0);
-            cr.move_to(3.5, 17.0);
-            cr.line_to(9.5, 17.0);
-            cr.move_to(18.5, 5.0);
-            cr.line_to(18.5, 19.0);
-            cr.move_to(16.0, 5.0);
-            cr.line_to(21.0, 5.0);
-            cr.move_to(16.0, 19.0);
-            cr.line_to(21.0, 19.0);
+        Effect::Typewriter | Effect::TypewriterOut => {
+            cr.move_to(3.5, 19.0);
+            cr.line_to(8.5, 5.5);
+            cr.line_to(13.5, 19.0);
+            cr.move_to(5.4, 14.3);
+            cr.line_to(11.6, 14.3);
+            cr.move_to(17.5, 4.5);
+            cr.line_to(17.5, 19.5);
+            cr.move_to(15.0, 4.5);
+            cr.line_to(20.0, 4.5);
+            cr.move_to(15.0, 19.5);
+            cr.line_to(20.0, 19.5);
         }
         Effect::Focus => {
             cr.arc(12.0, 12.0, 8.6, 0.0, TAU);
@@ -503,28 +503,24 @@ fn paint_text_effect_glyph(
                 cr.line_to(inner.0, inner.1);
             }
         }
-        Effect::Pop => {
-            cr.arc(12.0, 12.0, 3.4, 0.0, TAU);
-            for ray in 0..8 {
-                let angle = f64::from(ray) * TAU / 8.0;
-                cr.move_to(12.0 + angle.cos() * 6.2, 12.0 + angle.sin() * 6.2);
-                cr.line_to(12.0 + angle.cos() * 9.2, 12.0 + angle.sin() * 9.2);
-            }
+        Effect::Pop | Effect::PopOut => {
+            cr.move_to(5.5, 20.0);
+            cr.curve_to(6.5, 12.0, 7.5, 6.0, 10.0, 6.0);
+            cr.curve_to(11.6, 6.0, 12.0, 10.5, 14.5, 10.5);
+            cr.curve_to(16.0, 10.5, 17.0, 9.5, 18.5, 8.5);
         }
-        Effect::Cascade => {
-            for (x, y) in [(3.0, 3.0), (8.5, 8.5), (14.0, 14.0)] {
-                cr.rectangle(x, y, 7.0, 7.0);
-            }
-        }
-        Effect::ScatterIn => {
-            arrow(cr, 4.0, 4.0, 8.8, 8.8);
-            arrow(cr, 20.0, 4.0, 15.2, 8.8);
-            arrow(cr, 4.0, 20.0, 8.8, 15.2);
-            arrow(cr, 20.0, 20.0, 15.2, 15.2);
-            let _ = cr.stroke();
-            cr.arc(12.0, 12.0, 1.8, 0.0, TAU);
-            let _ = cr.fill();
-            return;
+        Effect::Cascade | Effect::CascadeOut => arrow(cr, 12.0, 4.5, 12.0, 19.5),
+        Effect::ScatterIn | Effect::ScatterOut => {
+            cr.move_to(2.5, 21.5);
+            cr.line_to(20.5, 3.5);
+            cr.move_to(14.0, 3.5);
+            cr.line_to(20.5, 3.5);
+            cr.line_to(20.5, 10.0);
+            cr.move_to(2.5, 2.5);
+            cr.line_to(20.5, 20.5);
+            cr.move_to(20.5, 14.0);
+            cr.line_to(20.5, 20.5);
+            cr.line_to(14.0, 20.5);
         }
         Effect::Reveal => {
             cr.move_to(3.0, 12.0);
@@ -536,41 +532,32 @@ fn paint_text_effect_glyph(
             let _ = cr.stroke();
             cr.arc(12.0, 12.0, 1.0, 0.0, TAU);
             let _ = cr.fill();
+            let _ = cr.restore();
             return;
         }
-        Effect::FadeUp => {
-            arrow(cr, 12.0, 16.0, 12.0, 5.5);
-            let _ = cr.stroke();
-            set_source(cr, color, 0.5);
-            cr.move_to(8.0, 19.5);
-            cr.line_to(16.0, 19.5);
-            let _ = cr.stroke();
-            set_source(cr, color, 0.25);
-            cr.move_to(10.0, 22.0);
-            cr.line_to(14.0, 22.0);
-            return;
-        }
-        Effect::FadeDown => {
-            arrow(cr, 12.0, 8.0, 12.0, 18.5);
-            let _ = cr.stroke();
-            set_source(cr, color, 0.5);
-            cr.move_to(8.0, 4.5);
-            cr.line_to(16.0, 4.5);
-            let _ = cr.stroke();
-            set_source(cr, color, 0.25);
-            cr.move_to(10.0, 2.0);
-            cr.line_to(14.0, 2.0);
-            return;
-        }
+        Effect::FadeUp => arrow(cr, 12.0, 20.0, 12.0, 4.5),
+        Effect::FadeDown => arrow(cr, 12.0, 4.0, 12.0, 19.5),
         Effect::SlideFromRight => arrow(cr, 20.0, 12.0, 4.0, 12.0),
         Effect::SlideFromLeft => arrow(cr, 4.0, 12.0, 20.0, 12.0),
-        Effect::SlideBottom => {
-            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
-            arrow(cr, 12.0, 17.0, 12.0, 7.5);
+        Effect::SlideBottom | Effect::Lift => {
+            set_source(cr, color, 1.0);
+            cr.arc(12.0, 12.0, 8.8, 0.0, TAU);
+            let _ = cr.fill();
+            cr.set_operator(Operator::Clear);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+            cr.move_to(12.0, 16.5);
+            cr.line_to(12.0, 7.5);
+            cr.move_to(8.7, 10.8);
+            cr.line_to(12.0, 7.5);
+            cr.line_to(15.3, 10.8);
+            let _ = cr.stroke();
+            cr.set_operator(Operator::Over);
+            let _ = cr.restore();
+            return;
         }
-        Effect::SlideTop => {
-            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
-            arrow(cr, 12.0, 7.0, 12.0, 16.5);
+        Effect::SlideTop | Effect::Sink => {
+            cr.arc(12.0, 12.0, 8.6, 0.0, TAU);
+            arrow(cr, 12.0, 7.5, 12.0, 16.0);
         }
         Effect::ZoomIn | Effect::ZoomOut => {
             cr.arc(10.5, 10.5, 6.2, 0.0, TAU);
@@ -583,13 +570,13 @@ fn paint_text_effect_glyph(
                 cr.line_to(10.5, 13.5);
             }
         }
-        Effect::LettersRise => {
-            cr.move_to(4.0, 18.5);
-            cr.line_to(8.0, 6.5);
-            cr.line_to(12.0, 18.5);
-            cr.move_to(5.6, 14.0);
-            cr.line_to(10.4, 14.0);
-            arrow(cr, 18.0, 19.0, 18.0, 5.5);
+        Effect::LettersRise | Effect::LettersSink => {
+            cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
+            cr.set_font_size(14.5);
+            cr.move_to(2.6, 18.2);
+            let _ = cr.show_text("Aa");
+            let _ = cr.restore();
+            return;
         }
         Effect::Wave => {
             cr.move_to(3.0, 7.0);
@@ -639,6 +626,7 @@ fn paint_text_effect_glyph(
             let _ = cr.fill();
             sparkle(7.5, 17.0, 3.0);
             let _ = cr.fill();
+            let _ = cr.restore();
             return;
         }
         Effect::Twinkle => {
@@ -650,6 +638,7 @@ fn paint_text_effect_glyph(
             cr.curve_to(8.5, 11.0, 11.3, 8.0, 12.0, 3.0);
             cr.close_path();
             let _ = cr.fill();
+            let _ = cr.restore();
             return;
         }
         Effect::Pulse => {
@@ -671,56 +660,6 @@ fn paint_text_effect_glyph(
         Effect::Expand => {
             arrow(cr, 11.0, 13.0, 20.0, 4.0);
             arrow(cr, 13.0, 11.0, 4.0, 20.0);
-        }
-        Effect::TypewriterOut => {
-            cr.move_to(3.5, 19.0);
-            cr.line_to(8.5, 5.5);
-            cr.line_to(13.5, 19.0);
-            cr.move_to(5.4, 14.3);
-            cr.line_to(11.6, 14.3);
-            cr.move_to(17.5, 4.5);
-            cr.line_to(17.5, 19.5);
-            cr.move_to(15.0, 4.5);
-            cr.line_to(20.0, 4.5);
-            cr.move_to(15.0, 19.5);
-            cr.line_to(20.0, 19.5);
-        }
-        Effect::PopOut => {
-            cr.move_to(5.5, 20.0);
-            cr.curve_to(6.5, 12.0, 7.5, 6.0, 10.0, 6.0);
-            cr.curve_to(11.6, 6.0, 12.0, 10.5, 14.5, 10.5);
-            cr.curve_to(16.0, 10.5, 17.0, 9.5, 18.5, 8.5);
-        }
-        Effect::CascadeOut => arrow(cr, 12.0, 4.5, 12.0, 19.5),
-        Effect::ScatterOut => {
-            arrow(cr, 5.0, 19.0, 19.0, 5.0);
-            arrow(cr, 6.0, 5.5, 17.5, 17.0);
-        }
-        Effect::Sink => {
-            cr.arc(12.0, 12.0, 8.6, 0.0, TAU);
-            arrow(cr, 12.0, 7.5, 12.0, 16.0);
-        }
-        Effect::Lift => {
-            set_source(cr, color, 1.0);
-            cr.arc(12.0, 12.0, 8.8, 0.0, TAU);
-            let _ = cr.fill();
-            cr.set_operator(Operator::Clear);
-            cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
-            cr.move_to(12.0, 16.5);
-            cr.line_to(12.0, 7.5);
-            cr.move_to(8.7, 10.8);
-            cr.line_to(12.0, 7.5);
-            cr.line_to(15.3, 10.8);
-            let _ = cr.stroke();
-            cr.set_operator(Operator::Over);
-            return;
-        }
-        Effect::LettersSink => {
-            cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
-            cr.set_font_size(14.5);
-            cr.move_to(2.6, 18.2);
-            let _ = cr.show_text("Aa");
-            return;
         }
     }
     let _ = cr.stroke();
