@@ -1694,7 +1694,7 @@ mod tests {
     #[test]
     fn disabled_edge_effect_durations_are_saved() {
         let source = source_image();
-        let mut motion = MotionState {
+        let motion = MotionState {
             enter_seconds: 0.4,
             exit_seconds: 1.2,
             ..MotionState::default()

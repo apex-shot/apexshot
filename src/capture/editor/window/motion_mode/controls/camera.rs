@@ -598,8 +598,8 @@ impl Camera {
                 let mut replay_to_end = false;
                 if let Some(clip) = runtime.motion.selected_segment() {
                     let time = pose_time(clip, at_start, at_end);
-                    runtime.motion.playhead = time;
                     replay_to_end = pose_reaches_transition_end(clip, time);
+                    runtime.motion.playhead = time;
                 }
                 drop(runtime);
                 redraw();
