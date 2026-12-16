@@ -129,6 +129,75 @@ impl MotionTextAnimation {
         }
     }
 
+    /// Which Animate By choices a preset supports in each phase. Presets that
+    /// split naturally (letters/words or lines/blocks) do not offer the other
+    /// grouping.
+    pub fn supports_scope_in_phase(self, phase: u8, scope: MotionTextScope) -> bool {
+        use MotionTextScope::{Block, Character, Line, Word};
+        let allowed: &[MotionTextScope] = match (phase, self) {
+            (1, Self::Wave | Self::Twinkle) => &[Character, Word],
+            (1, Self::Shimmer | Self::Grow | Self::Shrink) => &[Block, Line],
+            (1, Self::Pulse) => &[Block, Line, Word],
+            (
+                _,
+                Self::Typewriter
+                | Self::TypewriterOut
+                | Self::Pop
+                | Self::PopOut
+                | Self::Cascade
+                | Self::CascadeOut
+                | Self::ScatterIn
+                | Self::ScatterOut
+                | Self::LettersRise
+                | Self::LettersSink,
+            ) => &[Character, Word],
+            (_, Self::Reveal) => &[Block, Line],
+            (_, Self::SlideTop | Self::SlideBottom | Self::Sink | Self::Lift) => {
+                &[Word, Line, Character]
+            }
+            _ => &[Character, Word, Line, Block],
+        };
+        allowed.contains(&scope)
+    }
+
+    pub fn default_scope_for_phase(self, phase: u8) -> MotionTextScope {
+        use MotionTextScope::{Block, Character, Word};
+        match (phase, self) {
+            (
+                _,
+                Self::Typewriter
+                | Self::TypewriterOut
+                | Self::Pop
+                | Self::PopOut
+                | Self::Cascade
+                | Self::CascadeOut
+                | Self::ScatterIn
+                | Self::ScatterOut
+                | Self::LettersRise
+                | Self::LettersSink,
+            ) => Character,
+            (_, Self::Focus | Self::SlideTop | Self::SlideBottom | Self::Sink | Self::Lift) => {
+                Word
+            }
+            (1, Self::Wave | Self::Twinkle) => Character,
+            (1, Self::Shimmer | Self::Grow | Self::Shrink | Self::Pulse) => Block,
+            (_, Self::Reveal) => Block,
+            _ => Block,
+        }
+    }
+
+    /// Default loop period for looping Emphasis presets. Grow and Shrink run
+    /// once across the clip instead of looping.
+    pub fn emphasis_loop_period(self) -> Option<f64> {
+        match self {
+            Self::Wave => Some(1.2),
+            Self::Shimmer => Some(2.4),
+            Self::Twinkle => Some(1.6),
+            Self::Pulse => Some(2.0),
+            _ => None,
+        }
+    }
+
     /// The Exit card that shows the same move as an Enter animation when the
     /// exit is mirrored from the entrance.
     pub fn exit_counterpart(self) -> Self {
@@ -339,6 +408,9 @@ pub struct MotionTextFormat {
     pub mirror_enter_exit: bool,
     pub exit_duration: f64,
     pub emphasis_duration: f64,
+    /// Animate By choices per phase beyond Enter (`scope` on the segment).
+    pub emphasis_scope: Option<MotionTextScope>,
+    pub exit_scope: Option<MotionTextScope>,
     pub font_family: String,
     pub bold: bool,
     /// Extra weight for the regular (unbolded) face: 300 light, 400 regular,
@@ -387,6 +459,8 @@ impl Default for MotionTextFormat {
             mirror_enter_exit: false,
             exit_duration: 0.5,
             emphasis_duration: 0.5,
+            emphasis_scope: None,
+            exit_scope: None,
             font_family: crate::typography::UI_FONT_FAMILY.to_string(),
             bold: true,
             weight: 400,
@@ -511,6 +585,24 @@ impl MotionTextSegment {
             _ => self.transition_duration,
         }
         .min(self.duration())
+    }
+
+    pub fn phase_scope(&self, phase: u8) -> MotionTextScope {
+        match phase {
+            1 => self.format.emphasis_scope.unwrap_or(self.scope),
+            2 if !self.format.mirror_enter_exit => {
+                self.format.exit_scope.unwrap_or(self.scope)
+            }
+            _ => self.scope,
+        }
+    }
+
+    pub fn set_phase_scope(&mut self, phase: u8, scope: MotionTextScope) {
+        match phase {
+            1 => self.format.emphasis_scope = Some(scope),
+            2 => self.format.exit_scope = Some(scope),
+            _ => self.scope = scope,
+        }
     }
 
     pub fn sample(&self, time: f64) -> Option<MotionTextStyle> {

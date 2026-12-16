@@ -5407,3 +5407,153 @@ fn a_zoom_placement_is_refused_while_the_zoom_track_is_locked() {
     assert!(state.zoom_clips.is_empty());
     assert!(!state.undo_zoom_edit());
 }
+
+#[test]
+fn emphasis_presets_declare_their_loop_periods() {
+    use MotionTextAnimation as A;
+    assert_eq!(A::Wave.emphasis_loop_period(), Some(1.2));
+    assert_eq!(A::Shimmer.emphasis_loop_period(), Some(2.4));
+    assert_eq!(A::Twinkle.emphasis_loop_period(), Some(1.6));
+    assert_eq!(A::Pulse.emphasis_loop_period(), Some(2.0));
+    for animation in [A::None, A::Grow, A::Shrink, A::Fade] {
+        assert_eq!(animation.emphasis_loop_period(), None, "{animation:?}");
+    }
+}
+
+#[test]
+fn every_preset_declares_the_scopes_it_supports_per_phase() {
+    use MotionTextAnimation as A;
+    use MotionTextScope::{Block, Character, Line, Word};
+    let all = [Character, Word, Line, Block];
+    let supports = |phase, animation: A| -> Vec<MotionTextScope> {
+        all.iter()
+            .copied()
+            .filter(|scope| animation.supports_scope_in_phase(phase, *scope))
+            .collect()
+    };
+    for phase in [0u8, 2] {
+        for animation in A::GALLERY {
+            let expected: &[MotionTextScope] = match animation {
+                A::Typewriter
+                | A::TypewriterOut
+                | A::Pop
+                | A::PopOut
+                | A::Cascade
+                | A::CascadeOut
+                | A::ScatterIn
+                | A::ScatterOut
+                | A::LettersRise
+                | A::LettersSink => &[Character, Word],
+                A::Reveal => &[Line, Block],
+                A::SlideTop | A::SlideBottom | A::Sink | A::Lift => {
+                    &[Character, Word, Line]
+                }
+                _ => all.as_slice(),
+            };
+            assert_eq!(
+                supports(phase, animation),
+                expected,
+                "phase {phase}, {animation:?}"
+            );
+        }
+    }
+    assert_eq!(supports(1, A::None), all.to_vec());
+    assert_eq!(supports(1, A::Wave), vec![Character, Word]);
+    assert_eq!(supports(1, A::Twinkle), vec![Character, Word]);
+    assert_eq!(supports(1, A::Shimmer), vec![Line, Block]);
+    assert_eq!(supports(1, A::Grow), vec![Line, Block]);
+    assert_eq!(supports(1, A::Shrink), vec![Line, Block]);
+    assert_eq!(supports(1, A::Pulse), vec![Word, Line, Block]);
+}
+
+#[test]
+fn every_preset_declares_its_default_scope_per_phase() {
+    use MotionTextAnimation as A;
+    use MotionTextScope::{Block, Character, Word};
+    for animation in A::GALLERY {
+        let expected = match animation {
+            A::Typewriter
+            | A::TypewriterOut
+            | A::Pop
+            | A::PopOut
+            | A::Cascade
+            | A::CascadeOut
+            | A::ScatterIn
+            | A::ScatterOut
+            | A::LettersRise
+            | A::LettersSink => Character,
+            A::Focus | A::SlideTop | A::SlideBottom | A::Sink | A::Lift => Word,
+            _ => Block,
+        };
+        for phase in [0u8, 2] {
+            assert_eq!(
+                animation.default_scope_for_phase(phase),
+                expected,
+                "phase {phase}, {animation:?}"
+            );
+            assert!(animation.supports_scope_in_phase(
+                phase,
+                animation.default_scope_for_phase(phase)
+            ));
+        }
+    }
+    assert_eq!(A::Wave.default_scope_for_phase(1), Character);
+    assert_eq!(A::Twinkle.default_scope_for_phase(1), Character);
+    for animation in [A::Shimmer, A::Grow, A::Shrink, A::Pulse] {
+        assert_eq!(animation.default_scope_for_phase(1), Block, "{animation:?}");
+    }
+}
+
+#[test]
+fn one_title_keeps_independent_enter_emphasis_and_exit_settings() {
+    use MotionTextAnimation as A;
+    use MotionTextScope::{Block, Character, Word};
+    let mut motion = MotionState::default();
+    let index = motion.add_text_at(0.0).expect("title clip");
+    motion.set_text_range(index, 0.0, 6.0);
+    motion.set_selected_text_animation(A::Fade);
+    motion.set_selected_text_scope(Block);
+    motion.set_selected_text_scope_in_phase(1, Character);
+    motion.set_selected_text_scope_in_phase(2, Word);
+    {
+        let segment = &mut motion.text_segments[index];
+        segment.format.emphasis_animation = A::Wave;
+        segment.format.emphasis_duration = 1.2;
+        segment.format.exit_animation = A::SlideTop;
+        segment.format.exit_duration = 0.8;
+    }
+    let segment = &motion.text_segments[index];
+    assert_eq!(segment.phase_effect(0), A::Fade);
+    assert_eq!(segment.phase_effect(1), A::Wave);
+    assert_eq!(segment.phase_effect(2), A::SlideTop);
+    assert_eq!(segment.phase_scope(0), Block);
+    assert_eq!(segment.phase_scope(1), Character);
+    assert_eq!(segment.phase_scope(2), Word);
+    assert!((segment.phase_duration(0) - segment.transition_duration).abs() < 1e-9);
+    assert!((segment.phase_duration(1) - 1.2).abs() < 1e-9);
+    assert!((segment.phase_duration(2) - 0.8).abs() < 1e-9);
+
+    let mut mirrored = segment.clone();
+    mirrored.format.mirror_enter_exit = true;
+    assert_eq!(mirrored.phase_effect(2), A::Fade);
+    assert_eq!(mirrored.phase_scope(2), Block);
+    assert!((mirrored.phase_duration(2) - mirrored.phase_duration(0)).abs() < 1e-9);
+}
+
+#[test]
+fn choosing_an_animation_falls_back_only_from_unsupported_scopes() {
+    use MotionTextAnimation as A;
+    use MotionTextScope::{Block, Character, Line, Word};
+    let mut motion = MotionState::default();
+    motion.add_text_at(0.0).expect("title clip");
+    motion.set_selected_text_scope(Line);
+    motion.set_selected_text_animation(A::Fade);
+    assert_eq!(motion.text_segments[0].scope, Line, "Fade supports Line");
+    motion.set_selected_text_animation(A::Typewriter);
+    assert_eq!(motion.text_segments[0].scope, Character);
+    motion.set_selected_text_scope(Word);
+    motion.set_selected_text_animation(A::Reveal);
+    assert_eq!(motion.text_segments[0].scope, Block);
+    assert!(A::Reveal.supports_scope_in_phase(2, Line));
+    assert!(!A::Reveal.supports_scope_in_phase(2, Word));
+}

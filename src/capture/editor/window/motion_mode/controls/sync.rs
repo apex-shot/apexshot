@@ -57,6 +57,7 @@ pub(super) fn make_redraw(
     let text_width_auto_btn = parts.text.text_width_auto_btn.clone();
     let gallery = parts.text.gallery.clone();
     let text_phase = parts.text.text_phase.clone();
+    let text_mirror_row = parts.text.text_mirror_row.clone();
     let text_mirror_switch = parts.text.text_mirror_switch.clone();
     let text_gap_slider = parts.text.text_gap_slider.clone();
     let text_anchor_buttons = parts.text.text_anchor_buttons.clone();
@@ -364,6 +365,7 @@ pub(super) fn make_redraw(
                     button.set_active(*animation == shown_effect);
                 }
             }
+            text_mirror_row.set_visible(phase != 1);
             text_mirror_switch.set_active(segment.format.mirror_enter_exit);
             let animated = segment.phase_effect(text_phase.get())
                 != crate::recording::editor::model::MotionTextAnimation::None;
@@ -374,10 +376,26 @@ pub(super) fn make_redraw(
                 MIN_MOTION_TEXT_TRANSITION_SECONDS,
                 MAX_MOTION_TEXT_TRANSITION_SECONDS,
             ) * 1000.0;
+            let period = phase == 1;
+            let timing_label = if period {
+                t("Period")
+            } else {
+                t("Duration")
+            };
+            text_transition_slider.set_label(&timing_label);
             text_transition_slider.set_range(
-                MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0,
-                text_transition_max_ms,
+                if period {
+                    500.0
+                } else {
+                    MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0
+                },
+                if period { 4000.0 } else { text_transition_max_ms },
             );
+            let mirrored = phase == 2 && segment.format.mirror_enter_exit;
+            let timing_enabled = animated
+                && !mirrored
+                && !(period && effect.emphasis_loop_period().is_none());
+            text_transition_slider.set_sensitive(timing_enabled);
             text_typewriter_slider.set_range(
                 MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0,
                 text_transition_max_ms,
@@ -390,16 +408,38 @@ pub(super) fn make_redraw(
                 )
                 .min(text_duration);
             text_typewriter_slider.set_value(effective_typewriter * 1000.0);
-            let mirrored = phase == 2 && segment.format.mirror_enter_exit;
             let movement = segment.format.movement[if mirrored { 0 } else { phase as usize }];
             gallery.sync(phase, movement);
             let duration = segment.phase_duration(phase);
             text_transition_slider.set_value(duration * 1000.0);
+            let scope_phase = if mirrored { 0 } else { phase };
+            let active_scope = if mirrored {
+                segment.scope
+            } else {
+                segment.phase_scope(phase)
+            };
+            let scope_interactive = animated && !mirrored;
             for (scope, button) in &text_scope_buttons {
-                button.set_active(*scope == segment.scope);
+                let active = *scope == active_scope;
+                let enabled =
+                    scope_interactive && shown_effect.supports_scope_in_phase(scope_phase, *scope);
+                button.set_active(active);
+                button.set_sensitive(enabled);
+                if active {
+                    button.add_css_class("editor-text-scope-selected");
+                } else {
+                    button.remove_css_class("editor-text-scope-selected");
+                }
+                if enabled {
+                    button.remove_css_class("editor-text-scope-disabled");
+                } else {
+                    button.add_css_class("editor-text-scope-disabled");
+                }
             }
         } else {
             let phase = text_phase.get();
+            text_mirror_row.set_visible(phase != 1);
+            text_scope_box.set_visible(false);
             gallery.sync(phase, Default::default());
             for (button_phase, animation, button) in &text_anim_buttons {
                 if *animation == MotionTextAnimation::None {

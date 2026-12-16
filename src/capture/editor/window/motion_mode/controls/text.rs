@@ -3,8 +3,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::recording::editor::model::{
-    MotionState, MotionTextSegment, TextDirection, TextScale, MAX_MOTION_TEXT_LETTER_SPACING,
-    MAX_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_LETTER_SPACING, MIN_MOTION_TEXT_SIZE,
+    MotionState, MotionTextAnimation, MotionTextSegment, TextDirection, TextScale,
+    MAX_MOTION_TEXT_LETTER_SPACING, MAX_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_LETTER_SPACING,
+    MIN_MOTION_TEXT_SIZE,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
@@ -1216,6 +1217,8 @@ pub(super) fn install(
         button.connect_toggled(move |button| {
             if button.is_active() {
                 edit(&|line, _, phase| {
+                    let was_mirrored = line.format.mirror_enter_exit;
+                    let previous_emphasis = line.format.emphasis_animation;
                     if phase == 2 {
                         line.format.mirror_enter_exit = false;
                     }
@@ -1223,6 +1226,37 @@ pub(super) fn install(
                         1 => line.format.emphasis_animation = animation,
                         2 => line.format.exit_animation = animation,
                         _ => line.animation = animation,
+                    }
+                    if animation != MotionTextAnimation::None {
+                        let existing = match phase {
+                            1 => line.phase_scope(1),
+                            2 if was_mirrored => line.scope,
+                            2 => line.phase_scope(2),
+                            _ => line.scope,
+                        };
+                        let scope = if animation.supports_scope_in_phase(phase, existing) {
+                            existing
+                        } else {
+                            animation.default_scope_for_phase(phase)
+                        };
+                        match phase {
+                            1 => line.format.emphasis_scope = Some(scope),
+                            2 => line.format.exit_scope = Some(scope),
+                            _ => line.scope = scope,
+                        }
+                        if phase == 1 {
+                            if let Some(period) = animation.emphasis_loop_period() {
+                                let previous_default = previous_emphasis.emphasis_loop_period();
+                                if previous_default.is_none()
+                                    || (line.format.emphasis_duration
+                                        - previous_default.unwrap_or_default())
+                                    .abs()
+                                        < 1e-6
+                                {
+                                    line.format.emphasis_duration = period;
+                                }
+                            }
+                        }
                     }
                 });
             }
@@ -1233,7 +1267,7 @@ pub(super) fn install(
         let edit = edit_phase.clone();
         button.connect_toggled(move |button| {
             if button.is_active() {
-                edit(&|line, _, _| line.scope = scope);
+                edit(&|line, target, _| line.set_phase_scope(target, scope));
             }
         });
     }

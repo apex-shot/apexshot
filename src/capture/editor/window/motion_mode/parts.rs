@@ -75,6 +75,7 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
     pub phase_buttons: Vec<(u8, ToggleButton)>,
     pub text_drag: Rc<Cell<Option<super::super::motion_render::TextDrag>>>,
     pub text_phase: Rc<Cell<u8>>,
+    pub text_mirror_row: GtkBox,
     pub text_mirror_switch: gtk4::Switch,
     pub text_title: Label,
     pub text_empty_box: GtkBox,

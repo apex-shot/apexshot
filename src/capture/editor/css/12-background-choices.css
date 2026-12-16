@@ -1325,12 +1325,40 @@
                 border: none;
                 box-shadow: none;
                 background: alpha(currentColor, 0.06);
+                color: rgba(255, 255, 255, 0.9);
             }
             .editor-motion-inspector button.editor-text-scope-button:hover {
                 background: alpha(currentColor, 0.10);
             }
-            .editor-motion-inspector button.editor-text-scope-button:checked {
-                background: alpha(currentColor, 0.16);
+            .editor-motion-inspector button.editor-text-scope-button label {
+                color: inherit;
+            }
+            .editor-motion-inspector button.editor-text-scope-button:checked,
+            .editor-motion-inspector button.editor-text-scope-button:checked:hover,
+            .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-selected,
+            .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-selected:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
+            }
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button {
+                color: rgba(29, 33, 41, 0.9);
+            }
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button:checked,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button:checked:hover,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-selected,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-selected:hover {
+                background: alpha(#ff670d, 0.18);
+                color: #ff670d;
+            }
+            .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-disabled,
+            .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-disabled:hover {
+                opacity: 0.38;
+                background: alpha(currentColor, 0.04);
+                color: alpha(white, 0.7);
+            }
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-disabled,
+            .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-scope-button.editor-text-scope-disabled:hover {
+                color: rgba(29, 33, 41, 0.7);
             }
             button.editor-font-preview-tile:checked {
                 background: alpha(white, 0.10);

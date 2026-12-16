@@ -38,7 +38,7 @@ impl TextEffectFrame {
                 return Some(Self {
                     effect,
                     movement,
-                    scope: line.scope,
+                    scope: line.phase_scope(phase),
                     phase,
                     elapsed,
                     duration,
@@ -144,22 +144,6 @@ fn text_units(layout: &pango::Layout, frame: TextEffectFrame) -> Vec<TextUnit> {
     units
 }
 
-/// A raised-cosine pulse travelling across the units of a text, in letter
-/// widths. With a single unit the pulse passes through its centre instead.
-fn emphasis_pulse(pos: f64, p: f64, start: f64, travel: f64, half_width: f64, count: usize) -> f64 {
-    let center = start + p * travel;
-    let d = if count > 1 {
-        (pos - center) * (count - 1) as f64
-    } else {
-        (pos - center) * 13.0
-    };
-    if d.abs() >= half_width {
-        0.0
-    } else {
-        0.5 * (1.0 + (std::f64::consts::PI * d / half_width).cos())
-    }
-}
-
 /// A soft gaussian brightness wave travelling across the units of a text.
 fn emphasis_glow(pos: f64, p: f64, start: f64, travel: f64, sigma: f64, count: usize) -> f64 {
     let center = start + p * travel;
@@ -210,19 +194,6 @@ fn paint_text_effect(
     paint: impl Fn(),
 ) {
     let units = text_units(layout, frame);
-    let min_x = units.iter().map(|u| u.x).fold(f64::INFINITY, f64::min);
-    let max_x = units
-        .iter()
-        .map(|u| u.x + u.w)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let text_width = (max_x - min_x).max(1.0);
-    let min_y = units.iter().map(|u| u.y).fold(f64::INFINITY, f64::min);
-    let max_y = units
-        .iter()
-        .map(|u| u.y + u.h)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let block_cx = min_x + text_width * 0.5;
-    let block_cy = (min_y + max_y) * 0.5;
     let unit_count = units.len();
     let _ = cr.save();
     let (width, height) = layout.pixel_size();
@@ -248,7 +219,6 @@ fn paint_text_effect(
         } else {
             (1.0 - p).powi(2)
         };
-        let pos = (unit.x + unit.w * 0.5 - min_x) / text_width;
         let rank_pos = if unit_count > 1 {
             f64::from(unit.rank as u32) / (unit_count - 1) as f64
         } else {
@@ -256,7 +226,8 @@ fn paint_text_effect(
         };
         let mut opacity = if emphasis { 1.0 } else { 1.0 - amount };
         let (mut dx, mut dy, mut zoom, mut rotate) = (0.0, 0.0, 1.0, 0.0);
-        let mut block_scale = false;
+        let mut shimmer = false;
+        let mut reveal = false;
         if emphasis {
             match frame.effect {
                 Effect::None => opacity = 1.0,
@@ -265,25 +236,16 @@ fn paint_text_effect(
                     dy = 0.11 * amount * phase.sin();
                 }
                 Effect::Shimmer => {
-                    let bump = emphasis_pulse(rank_pos, p, -0.25, 1.5, 6.0, unit_count);
-                    opacity = 1.0 - 0.42 * amount * (1.0 - bump);
+                    opacity = 1.0;
+                    shimmer = true;
                 }
                 Effect::Twinkle => {
                     let bump = emphasis_glow(rank_pos, p, -0.25, 1.5, 4.0, unit_count);
-                    opacity = 1.0 - 0.27 * amount * (1.0 - bump);
+                    opacity = 1.0 - 0.30 * amount * bump;
                 }
-                Effect::Pulse => {
-                    zoom = 1.0 + 0.05 * amount;
-                    block_scale = true;
-                }
-                Effect::Grow => {
-                    zoom = 1.0 + 0.125 * amount;
-                    block_scale = true;
-                }
-                Effect::Shrink => {
-                    zoom = 1.0 - 0.125 * amount;
-                    block_scale = true;
-                }
+                Effect::Pulse => zoom = 1.0 + 0.05 * amount,
+                Effect::Grow => zoom = 1.0 + 0.125 * amount,
+                Effect::Shrink => zoom = 1.0 - 0.125 * amount,
                 Effect::Fade => opacity = 1.0 - 0.6 * amount,
                 _ => {}
             }
@@ -293,7 +255,10 @@ fn paint_text_effect(
                 Effect::Typewriter | Effect::TypewriterOut => {
                     opacity = if p > 0.0 { 1.0 } else { 0.0 };
                 }
-                Effect::Reveal => opacity = reveal_opacity(pos, amount),
+                Effect::Reveal => {
+                    opacity = 1.0;
+                    reveal = true;
+                }
                 Effect::Focus => {}
                 Effect::Pop | Effect::PopOut => {
                     let q = 1.0 - p;
@@ -319,14 +284,8 @@ fn paint_text_effect(
                 Effect::SlideFromRight => dx = -1.6 * amount,
                 Effect::SlideTop | Effect::Sink => dy = 0.6 * amount,
                 Effect::SlideBottom | Effect::Lift => dy = -0.6 * amount,
-                Effect::ZoomIn | Effect::Shrink => {
-                    zoom = (1.0 - 0.6 * amount).max(0.05);
-                    block_scale = true;
-                }
-                Effect::ZoomOut | Effect::Expand => {
-                    zoom = 1.0 + 0.6 * amount;
-                    block_scale = true;
-                }
+                Effect::ZoomIn | Effect::Shrink => zoom = (1.0 - 0.6 * amount).max(0.05),
+                Effect::ZoomOut | Effect::Expand => zoom = 1.0 + 0.6 * amount,
                 Effect::LettersRise | Effect::LettersSink => dy = amount,
                 _ => {}
             }
@@ -336,7 +295,10 @@ fn paint_text_effect(
                 Effect::Typewriter | Effect::TypewriterOut => {
                     opacity = if p > 0.0 { 1.0 } else { 0.0 };
                 }
-                Effect::Reveal => opacity = reveal_opacity(pos, amount),
+                Effect::Reveal => {
+                    opacity = 1.0;
+                    reveal = true;
+                }
                 Effect::Focus => {}
                 Effect::Pop | Effect::PopOut => zoom = back_out(p).max(0.0),
                 Effect::Cascade | Effect::CascadeOut => dy = -1.4 * amount,
@@ -353,14 +315,8 @@ fn paint_text_effect(
                 Effect::SlideFromRight => dx = 1.6 * amount,
                 Effect::SlideTop => dy = -0.6 * amount,
                 Effect::SlideBottom => dy = 0.6 * amount,
-                Effect::ZoomIn | Effect::Shrink => {
-                    zoom = (1.0 - 0.65 * amount).max(0.05);
-                    block_scale = true;
-                }
-                Effect::ZoomOut | Effect::Expand => {
-                    zoom = 1.0 + 0.65 * amount;
-                    block_scale = true;
-                }
+                Effect::ZoomIn | Effect::Shrink => zoom = (1.0 - 0.65 * amount).max(0.05),
+                Effect::ZoomOut | Effect::Expand => zoom = 1.0 + 0.65 * amount,
                 Effect::LettersRise | Effect::LettersSink => dy = amount,
                 _ => {}
             }
@@ -382,11 +338,8 @@ fn paint_text_effect(
             continue;
         }
         let _ = cr.save();
-        let (cx, cy) = if block_scale {
-            (block_cx, block_cy)
-        } else {
-            (unit.x + unit.w * 0.5, unit.y + unit.h * 0.5)
-        };
+        let cx = unit.x + unit.w * 0.5;
+        let cy = unit.y + unit.h * 0.5;
         cr.translate(cx + dx * font, cy + dy * font);
         if rotate != 0.0 {
             cr.rotate(rotate);
@@ -402,7 +355,33 @@ fn paint_text_effect(
         } else {
             0.0
         };
-        if blur > 0.2 {
+        if shimmer || reveal {
+            let x0 = unit.x;
+            let x1 = unit.x + unit.w.max(1.0);
+            let gradient = gtk4::cairo::LinearGradient::new(x0, 0.0, x1, 0.0);
+            const STEPS: usize = 24;
+            for step in 0..=STEPS {
+                let t = step as f64 / STEPS as f64;
+                let x = x0 + (x1 - x0) * t;
+                let alpha = if shimmer {
+                    let center = x0 + (x1 - x0) * (-0.25 + 1.5 * p);
+                    let band = ((x1 - x0) * 0.28).max(font * 1.5);
+                    let d = ((x - center) / band).abs();
+                    let bump = if d >= 1.0 {
+                        0.0
+                    } else {
+                        0.5 * (1.0 + (std::f64::consts::PI * d).cos())
+                    };
+                    1.0 - 0.42 * amount * (1.0 - bump)
+                } else {
+                    let norm = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+                    reveal_opacity(norm, amount)
+                };
+                gradient.add_color_stop_rgba(t, 1.0, 1.0, 1.0, alpha.clamp(0.0, 1.0));
+            }
+            let _ = cr.set_source(&pattern);
+            let _ = cr.mask(&gradient);
+        } else if blur > 0.2 {
             const KERNEL: [(f64, f64, f64); 13] = [
                 (0.0, 0.0, 0.32),
                 (-1.0, 0.0, 0.10),
@@ -494,7 +473,7 @@ pub(super) fn paint_text_tile(
             let frame = TextEffectFrame {
                 effect,
                 phase,
-                scope: line.scope,
+                scope: line.phase_scope(phase),
                 movement: line.format.movement[index],
                 duration,
                 elapsed,

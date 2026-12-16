@@ -4717,6 +4717,7 @@ mod tests {
         let index = growing.selected_text.expect("title");
         growing.text_segments[index].format.exit_animation = A::None;
         growing.text_segments[index].format.emphasis_animation = A::Grow;
+        growing.text_segments[index].format.emphasis_scope = Some(MotionTextScope::Block);
         growing.text_segments[index].format.emphasis_duration = 1.0;
         let mut at_rest = render_composition(&growing, 600, 400, 0.2);
         let (rest_left, _, rest_right, _) = bright_bbox(&mut at_rest).expect("rest");
@@ -4736,6 +4737,123 @@ mod tests {
             (returned_right - returned_left).abs_diff(rest_width) <= 1,
             "emphasis returns to rest: {} vs {rest_width}",
             returned_right - returned_left
+        );
+    }
+
+    #[test]
+    fn free_canvas_title_renders_enter_emphasis_and_exit_on_one_title() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let canvas = MotionTextCoordinateSpace::Canvas;
+        let motion = title_motion(canvas, MotionTransform::default(), (0.5, 0.5), |motion| {
+            motion.set_selected_text_wrap_width(0.0);
+            motion.set_selected_text_alignment(MotionTextAlignment::Center);
+            let index = motion.selected_text.expect("title");
+            motion.set_text_range(index, 0.0, 6.0);
+            let segment = &mut motion.text_segments[index];
+            segment.animation = A::Fade;
+            segment.transition_duration = 0.6;
+            segment.format.emphasis_animation = A::Grow;
+            segment.format.emphasis_scope = Some(MotionTextScope::Block);
+            segment.format.emphasis_duration = 1.0;
+            segment.format.exit_animation = A::Fade;
+            segment.format.exit_duration = 0.6;
+        });
+        let bright = |surface: &mut ImageSurface| {
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let (width, height) = (surface.width() as usize, surface.height() as usize);
+            let data = surface.data().unwrap();
+            let mut count = 0usize;
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = y * stride + x * 4;
+                    if data[offset] > 200 && data[offset + 1] > 200 && data[offset + 2] > 200 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        let rest = bright(&mut render_composition(&motion, 600, 400, 1.5));
+        let entering = bright(&mut render_composition(&motion, 600, 400, 0.15));
+        let emphasis = bright(&mut render_composition(&motion, 600, 400, 3.0));
+        let exiting = bright(&mut render_composition(&motion, 600, 400, 5.85));
+        assert!(rest > 100, "{rest}");
+        assert!(entering * 3 < rest, "enter: {entering} vs {rest}");
+        assert!(
+            emphasis > rest + 50,
+            "emphasis grows the title on the same clip: {emphasis} vs {rest}"
+        );
+        assert!(exiting * 3 < rest, "exit: {exiting} vs {rest}");
+    }
+
+    #[test]
+    fn text_effect_gradients_paint_reveal_and_shimmer_across_each_unit() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let canvas = MotionTextCoordinateSpace::Canvas;
+        let reveal_motion = title_motion(
+            canvas,
+            MotionTransform::default(),
+            (0.5, 0.5),
+            |motion| {
+                motion.set_selected_text_wrap_width(0.0);
+                motion.set_selected_text_alignment(MotionTextAlignment::Center);
+                let index = motion.selected_text.expect("title");
+                motion.set_text_range(index, 0.0, 3.0);
+                let segment = &mut motion.text_segments[index];
+                segment.animation = A::Reveal;
+                segment.scope = MotionTextScope::Block;
+                segment.transition_duration = 1.0;
+            },
+        );
+        let mut full = render_composition(&reveal_motion, 600, 400, 1.5);
+        let (left, _, right, _) = bright_bbox(&mut full).expect("full title");
+        let mut revealing = render_composition(&reveal_motion, 600, 400, 0.5);
+        let (reveal_left, _, reveal_right, _) =
+            bright_bbox(&mut revealing).expect("partly revealed");
+        assert_eq!(reveal_left, left, "Reveal starts from the left edge");
+        assert!(
+            reveal_right < right - 2,
+            "Reveal masks the right edge until the wipe finishes: {reveal_right} vs {right}"
+        );
+
+        let shimmer_motion = title_motion(
+            canvas,
+            MotionTransform::default(),
+            (0.5, 0.5),
+            |motion| {
+                motion.set_selected_text_wrap_width(0.0);
+                motion.set_selected_text_alignment(MotionTextAlignment::Center);
+                let index = motion.selected_text.expect("title");
+                motion.set_text_range(index, 0.0, 3.0);
+                let segment = &mut motion.text_segments[index];
+                segment.format.emphasis_animation = A::Shimmer;
+                segment.format.emphasis_scope = Some(MotionTextScope::Block);
+                segment.format.emphasis_duration = 1.0;
+            },
+        );
+        let bright = |surface: &mut ImageSurface| {
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let (width, height) = (surface.width() as usize, surface.height() as usize);
+            let data = surface.data().unwrap();
+            let mut count = 0usize;
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = y * stride + x * 4;
+                    if data[offset] > 200 && data[offset + 1] > 200 && data[offset + 2] > 200 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        let rest = bright(&mut render_composition(&shimmer_motion, 600, 400, 0.2));
+        let shining = bright(&mut render_composition(&shimmer_motion, 600, 400, 1.5));
+        assert!(rest > 100, "{rest}");
+        assert!(
+            shining < rest,
+            "the shimmer wave dims most of the block behind its bright band: {shining} vs {rest}"
         );
     }
 

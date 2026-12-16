@@ -1064,7 +1064,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_scope_box.append(&text_scope_row);
 
     let text_transition_slider = FillSlider::new_with_value_text(&t("Duration"), |value, _, _| {
-        format!("{:.2}s", value / 1000.0)
+        format!("{}s", (value / 10.0).round() / 100.0)
     });
     text_transition_slider.set_range(
         MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0,
@@ -1352,6 +1352,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 text_drag,
                 phase_buttons,
                 text_phase,
+                text_mirror_row: mirror_row,
                 text_mirror_switch,
                 text_title,
                 text_empty_box,

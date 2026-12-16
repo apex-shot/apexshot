@@ -86,6 +86,16 @@ mod tests {
         assert!(sync.contains("text_typewriter_box.set_visible(false)"));
         assert!(sync.contains("let duration = segment.phase_duration(phase)"));
         assert!(sync.contains("text_transition_slider.set_value(duration * 1000.0)"));
+        assert!(sync.contains("text_mirror_row.set_visible(phase != 1)"));
+        assert!(sync.contains("t(\"Period\")"));
+        assert!(sync.contains("editor-text-scope-selected"));
+        assert!(sync.contains("editor-text-scope-disabled"));
+        assert!(sync.contains("effect.emphasis_loop_period().is_none()"));
+        assert!(controls.contains("line.set_phase_scope(target, scope)"));
+        assert!(controls.contains("animation.supports_scope_in_phase(phase, existing)"));
+        let css = include_str!("../css/12-background-choices.css");
+        assert!(css.contains("editor-text-scope-selected"));
+        assert!(css.contains("editor-text-scope-disabled"));
         let animation_change = controls.split("for (animation, button)").nth(1).unwrap();
         assert!(animation_change.contains("1 => line.format.emphasis_animation = animation"));
         assert!(animation_change.contains("2 => line.format.exit_animation = animation"));

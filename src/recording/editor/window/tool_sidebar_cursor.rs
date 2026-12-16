@@ -1225,6 +1225,7 @@ pub(crate) struct FillSlider {
     drag_started_listeners: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
     drag_ended_listeners: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
     value_text: Rc<dyn Fn(f64, f64, f64) -> String>,
+    label: Rc<RefCell<String>>,
 }
 
 impl FillSlider {
@@ -1259,11 +1260,12 @@ impl FillSlider {
             drag_started_listeners: Rc::new(RefCell::new(Vec::new())),
             drag_ended_listeners: Rc::new(RefCell::new(Vec::new())),
             value_text: Rc::new(value_text),
+            label: Rc::new(RefCell::new(label.to_string())),
         };
         area.set_draw_func({
             let slider = slider.clone();
-            let label = label.to_string();
             move |widget, cr, width, height| {
+                let label = slider.label.borrow().clone();
                 slider.draw(widget, cr, width, height, &label);
             }
         });
@@ -1322,6 +1324,13 @@ impl FillSlider {
 
     pub(crate) fn widget(&self) -> DrawingArea {
         self.area.clone()
+    }
+
+    pub(crate) fn set_label(&self, label: &str) {
+        if *self.label.borrow() != label {
+            *self.label.borrow_mut() = label.to_string();
+            self.area.queue_draw();
+        }
     }
 
     pub(crate) fn value(&self) -> f64 {

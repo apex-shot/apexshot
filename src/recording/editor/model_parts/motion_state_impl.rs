@@ -635,6 +635,11 @@ impl MotionState {
     pub fn set_selected_text_animation(&mut self, animation: MotionTextAnimation) {
         if let Some(index) = self.selected_text {
             if let Some(segment) = self.text_segments.get_mut(index) {
+                if animation != MotionTextAnimation::None
+                    && !animation.supports_scope_in_phase(0, segment.scope)
+                {
+                    segment.scope = animation.default_scope_for_phase(0);
+                }
                 segment.animation = animation;
             }
         }
@@ -644,6 +649,14 @@ impl MotionState {
         if let Some(index) = self.selected_text {
             if let Some(segment) = self.text_segments.get_mut(index) {
                 segment.scope = scope;
+            }
+        }
+    }
+
+    pub fn set_selected_text_scope_in_phase(&mut self, phase: u8, scope: MotionTextScope) {
+        if let Some(index) = self.selected_text {
+            if let Some(segment) = self.text_segments.get_mut(index) {
+                segment.set_phase_scope(phase, scope);
             }
         }
     }

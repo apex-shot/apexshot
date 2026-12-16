@@ -239,6 +239,10 @@ pub struct MotionTextFormatFile {
     pub exit_duration: f64,
     #[serde(default = "default_text_phase_duration")]
     pub emphasis_duration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emphasis_scope: Option<MotionTextScopeFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_scope: Option<MotionTextScopeFile>,
     #[serde(default = "default_text_font_family")]
     pub font_family: String,
     #[serde(default = "default_true")]
@@ -284,6 +288,8 @@ impl Default for MotionTextFormatFile {
             mirror_enter_exit: false,
             exit_duration: 0.5,
             emphasis_duration: 0.5,
+            emphasis_scope: None,
+            exit_scope: None,
             font_family: default_text_font_family(),
             bold: true,
             weight: 400,
@@ -836,6 +842,8 @@ impl From<&MotionTextFormat> for MotionTextFormatFile {
             mirror_enter_exit: value.mirror_enter_exit,
             exit_duration: value.exit_duration.clamp(0.05, 10.0),
             emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
+            emphasis_scope: value.emphasis_scope.map(Into::into),
+            exit_scope: value.exit_scope.map(Into::into),
             font_family: value.font_family.clone(),
             bold: value.bold,
             weight: value.weight.clamp(100, 900),
@@ -866,6 +874,8 @@ impl From<&MotionTextFormatFile> for MotionTextFormat {
             mirror_enter_exit: value.mirror_enter_exit,
             exit_duration: value.exit_duration.clamp(0.05, 10.0),
             emphasis_duration: value.emphasis_duration.clamp(0.05, 10.0),
+            emphasis_scope: value.emphasis_scope.map(Into::into),
+            exit_scope: value.exit_scope.map(Into::into),
             font_family: value.font_family.clone(),
             bold: value.bold,
             weight: value.weight.clamp(100, 900),
@@ -2307,6 +2317,50 @@ mod tests {
             1,
             "editing down to a single word drops stale word entries"
         );
+    }
+
+    #[test]
+    fn per_phase_scopes_round_trip_and_legacy_titles_leave_them_unset() {
+        let source = source_image();
+        let mut motion = MotionState::default();
+        let index = motion.add_text_at(0.0).expect("title clip");
+        motion.set_selected_text_animation(MotionTextAnimation::Fade);
+        motion.set_selected_text_scope(MotionTextScope::Block);
+        motion.set_selected_text_scope_in_phase(1, MotionTextScope::Character);
+        motion.set_selected_text_scope_in_phase(2, MotionTextScope::Word);
+        motion.set_selected_text_transition_duration(1.2);
+        motion.text_segments[index].format.emphasis_duration = 1.6;
+        motion.text_segments[index].format.exit_duration = 0.8;
+        let expected = motion.text_segments[index].clone();
+
+        let project = to_project(&motion, &source);
+        let json = serde_json::to_string(&project).expect("project serializes");
+        assert!(json.contains(r#""emphasis_scope":"character""#));
+        assert!(json.contains(r#""exit_scope":"word""#));
+        let restored: MotionProjectFile = serde_json::from_str(&json).expect("project parses");
+        let mut loaded = MotionState::default();
+        restored.apply_to(&mut loaded);
+        assert_eq!(loaded.text_segments, vec![expected]);
+
+        let mut legacy = serde_json::to_value(&project).unwrap();
+        let format = legacy
+            .get_mut("text_segments")
+            .and_then(|value| value.get_mut(0))
+            .and_then(|value| value.get_mut("format"))
+            .and_then(|value| value.as_object_mut())
+            .expect("format object");
+        format.remove("emphasis_scope");
+        format.remove("exit_scope");
+        let legacy: MotionProjectFile =
+            serde_json::from_value(legacy).expect("legacy per-phase scopes parse");
+        let mut restored = MotionState::default();
+        legacy.apply_to(&mut restored);
+        let segment = &restored.text_segments[0];
+        assert_eq!(segment.format.emphasis_scope, None);
+        assert_eq!(segment.format.exit_scope, None);
+        assert_eq!(segment.phase_scope(0), MotionTextScope::Block);
+        assert_eq!(segment.phase_scope(1), MotionTextScope::Block);
+        assert_eq!(segment.phase_scope(2), MotionTextScope::Block);
     }
 
     #[test]
