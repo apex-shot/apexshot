@@ -381,15 +381,15 @@ fn apply_unit_motion(cr: &Context, unit: &TextUnit, motion: TextUnitMotion, font
     cr.translate(-cx, -cy);
 }
 
-fn transform_unit_point(
-    unit: &TextUnit,
+fn transform_corner_point(
+    origin: &TextUnit,
     motion: TextUnitMotion,
     font: f64,
     x: f64,
     y: f64,
 ) -> (f64, f64) {
-    let cx = unit.x + unit.w * 0.5;
-    let cy = unit.y + unit.h * 0.5;
+    let cx = origin.x + origin.w * 0.5;
+    let cy = origin.y + origin.h * 0.5;
     let mut px = (x - cx) * motion.zoom;
     let mut py = (y - cy) * motion.zoom;
     if motion.rotate != 0.0 {
@@ -403,15 +403,16 @@ fn transform_unit_point(
 }
 
 fn transformed_unit_corners(
+    origin: &TextUnit,
     unit: &TextUnit,
     motion: TextUnitMotion,
     font: f64,
 ) -> [(f64, f64); 4] {
     [
-        transform_unit_point(unit, motion, font, unit.x, unit.y),
-        transform_unit_point(unit, motion, font, unit.x + unit.w, unit.y),
-        transform_unit_point(unit, motion, font, unit.x + unit.w, unit.y + unit.h),
-        transform_unit_point(unit, motion, font, unit.x, unit.y + unit.h),
+        transform_corner_point(origin, motion, font, unit.x, unit.y),
+        transform_corner_point(origin, motion, font, unit.x + unit.w, unit.y),
+        transform_corner_point(origin, motion, font, unit.x + unit.w, unit.y + unit.h),
+        transform_corner_point(origin, motion, font, unit.x, unit.y + unit.h),
     ]
 }
 
@@ -522,7 +523,12 @@ fn paint_text_effect_layered(
             if let Some((under_units, under_motions)) = &under_units {
                 if let Some(under_index) = under_unit_index(unit, under_units) {
                     if let Some(under_motion) = under_motions[under_index] {
-                        let corners = transformed_unit_corners(unit, under_motion, font);
+                        let corners = transformed_unit_corners(
+                            &under_units[under_index],
+                            unit,
+                            under_motion,
+                            font,
+                        );
                         path_through_points(cr, &corners);
                         cr.clip();
                         let min_x = corners
