@@ -74,14 +74,15 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
     } else {
         1.0 - (1.0 - linear).powi(3)
     };
+    let alpha = ease_edge_progress(if exit { 1.0 - linear } else { linear });
     let mut frame = EdgeFrame::IDENTITY;
     match effect {
         MotionEdgeAnimation::None => {}
         MotionEdgeAnimation::Fade => {
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::Focus => {
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
             frame.soften = if exit {
                 1.0 - 0.75 * eased
             } else {
@@ -94,7 +95,7 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
             } else {
                 0.65 + 0.35 * eased
             };
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::ZoomOut => {
             frame.scale = if exit {
@@ -102,7 +103,7 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
             } else {
                 1.4 - 0.4 * eased
             };
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::Left => {
             frame.translate_x = if exit { -eased } else { -1.0 + eased };
@@ -126,7 +127,7 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
             } else {
                 0.35 * (1.0 - eased)
             };
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::Drop => {
             frame.translate_y = if exit {
@@ -134,12 +135,12 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
             } else {
                 -0.35 * (1.0 - eased)
             };
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::Pop => {
             let phase = if exit { 1.0 - linear } else { linear };
             frame.scale = 0.6 + 0.4 * spring_edge_progress(phase);
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::Emerge => {
             frame.scale = if exit {
@@ -152,7 +153,7 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
             } else {
                 0.08 * (1.0 - eased)
             };
-            frame.alpha = if exit { 1.0 - eased } else { eased };
+            frame.alpha = alpha;
         }
         MotionEdgeAnimation::Reveal => {
             frame.reveal = Some(if exit { 1.0 - eased } else { eased });

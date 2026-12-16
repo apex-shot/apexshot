@@ -384,11 +384,7 @@ pub(super) fn make_redraw(
                 MAX_MOTION_TEXT_TRANSITION_SECONDS,
             ) * 1000.0;
             let period = phase == 1;
-            let timing_label = if period {
-                t("Period")
-            } else {
-                t("Duration")
-            };
+            let timing_label = if period { t("Period") } else { t("Duration") };
             text_transition_slider.set_label(&timing_label);
             text_transition_slider.set_range(
                 if period {
@@ -396,12 +392,15 @@ pub(super) fn make_redraw(
                 } else {
                     MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0
                 },
-                if period { 4000.0 } else { text_transition_max_ms },
+                if period {
+                    4000.0
+                } else {
+                    text_transition_max_ms
+                },
             );
             let mirrored = phase == 2 && segment.format.mirror_enter_exit;
-            let timing_enabled = animated
-                && !mirrored
-                && !(period && effect.emphasis_loop_period().is_none());
+            let timing_enabled =
+                animated && !mirrored && !(period && effect.emphasis_loop_period().is_none());
             text_transition_slider.set_sensitive(timing_enabled);
             text_typewriter_slider.set_range(
                 MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0,

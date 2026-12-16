@@ -33,7 +33,9 @@ pub(super) use parts::MotionModeParts;
 pub(in crate::capture::editor::window) use position_pad::MotionPositionPad;
 use preview::draw_motion_preview;
 pub(super) use preview::{preview_time, same_backdrop_appearance};
-pub(super) use session::{InlineTextEdit, LookPanels, MotionHoverTrack, MotionRuntime, MotionSession};
+pub(super) use session::{
+    InlineTextEdit, LookPanels, MotionHoverTrack, MotionRuntime, MotionSession,
+};
 pub(super) use transition::{
     apply_editor_mode, install_confirm_overlay, request_enter_motion, request_leave_motion,
     show_motion_tool_page, MotionModeChrome,

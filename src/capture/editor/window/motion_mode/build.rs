@@ -832,7 +832,11 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let text_color_picker = MotionTextColorPicker::new();
     text_palette.attach(&text_color_picker.widget(), 0, 0, 1, 1);
     let mut text_color_swatches = Vec::new();
-    for (index, (name, rgb)) in super::super::color_control::PALETTE.iter().take(19).enumerate() {
+    for (index, (name, rgb)) in super::super::color_control::PALETTE
+        .iter()
+        .take(19)
+        .enumerate()
+    {
         let color = super::super::color_control::palette_color(*rgb);
         let (red, green, blue, _) = crate::capture::editor::color::draw_color_to_rgba_u8(color);
         let value = [
