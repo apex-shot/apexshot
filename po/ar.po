@@ -6299,3 +6299,9 @@ msgstr "اختر مقطع Motion أو أضف واحدًا عند رأس التش
 
 msgid "Weight"
 msgstr "السماكة"
+
+msgid "End"
+msgstr "النهاية"
+
+msgid "Period"
+msgstr "مدة الدورة"

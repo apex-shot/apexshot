@@ -6377,3 +6377,9 @@ msgstr "Selecciona un clip de Motion o añade uno en el cabezal de reproducción
 
 msgid "Weight"
 msgstr "Grosor"
+
+msgid "End"
+msgstr "Fin"
+
+msgid "Period"
+msgstr "Período"

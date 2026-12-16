@@ -6265,3 +6265,9 @@ msgstr "选择一个 Motion 片段，或在播放头处添加一个"
 
 msgid "Weight"
 msgstr "字重"
+
+msgid "End"
+msgstr "结束"
+
+msgid "Period"
+msgstr "周期"

@@ -6390,3 +6390,9 @@ msgstr "Sélectionnez un clip Motion ou ajoutez-en un à la tête de lecture"
 
 msgid "Weight"
 msgstr "Graisse"
+
+msgid "End"
+msgstr "Fin"
+
+msgid "Period"
+msgstr "Période"

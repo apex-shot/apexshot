@@ -6273,3 +6273,9 @@ msgstr "Motion クリップを選択するか、再生ヘッドの位置に追�
 
 msgid "Weight"
 msgstr "太さ"
+
+msgid "End"
+msgstr "終了"
+
+msgid "Period"
+msgstr "周期"
