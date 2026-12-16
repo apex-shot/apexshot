@@ -63,7 +63,9 @@ impl TextEffectFrame {
                     | Effect::CascadeOut
                     | Effect::LettersRise
                     | Effect::LettersSink => 0.75,
-                    Effect::Focus if self.phase == 2 => 0.65,
+                    Effect::Focus => 0.65,
+                    Effect::Pop | Effect::PopOut => 0.45,
+                    Effect::ScatterIn | Effect::ScatterOut => 0.55,
                     _ => 0.0,
                 }
         };
@@ -169,6 +171,37 @@ fn emphasis_glow(pos: f64, p: f64, start: f64, travel: f64, sigma: f64, count: u
     (-0.5 * (d / sigma).powi(2)).exp()
 }
 
+fn back_out(p: f64) -> f64 {
+    let c1 = 1.70158_f64;
+    let c3 = c1 + 1.0;
+    let t = p - 1.0;
+    1.0 + c3 * t * t * t + c1 * t * t
+}
+
+/// Stable per-character starting offset, rotation and scale for Scatter.
+fn scatter_motion(index: usize) -> (f64, f64, f64, f64) {
+    let hash = |seed: f64| {
+        let value = ((index as f64 + 1.0) * 12.9898 + seed * 78.233).sin() * 43758.5453;
+        value - value.floor()
+    };
+    let angle = hash(0.0) * std::f64::consts::TAU;
+    let distance = 0.9 + hash(1.0) * 1.1;
+    let spin = (hash(2.0) - 0.5) * 0.7;
+    let shrink = 0.25 + hash(3.0) * 0.25;
+    (
+        angle.cos() * distance,
+        angle.sin() * distance,
+        spin,
+        shrink,
+    )
+}
+
+fn reveal_opacity(pos: f64, amount: f64) -> f64 {
+    let fade = 0.5;
+    let edge = (1.0 - amount) + fade * (0.5 - amount);
+    ((edge - pos) / fade + 0.5).clamp(0.0, 1.0)
+}
+
 fn paint_text_effect(
     cr: &Context,
     layout: &pango::Layout,
@@ -193,11 +226,12 @@ fn paint_text_effect(
     let unit_count = units.len();
     let _ = cr.save();
     let (width, height) = layout.pixel_size();
+    let margin = 2.5 * font;
     cr.rectangle(
-        -font,
-        -font,
-        f64::from(width) + 2.0 * font,
-        f64::from(height) + 2.0 * font,
+        -margin,
+        -margin,
+        f64::from(width) + 2.0 * margin,
+        f64::from(height) + 2.0 * margin,
     );
     cr.clip();
     cr.push_group();
@@ -221,108 +255,80 @@ fn paint_text_effect(
             0.5
         };
         let mut opacity = if emphasis { 1.0 } else { 1.0 - amount };
-        let (mut dx, mut dy, mut zoom) = (0.0, 0.0, 1.0);
-        let mut wipe = 1.0;
+        let (mut dx, mut dy, mut zoom, mut rotate) = (0.0, 0.0, 1.0, 0.0);
         let mut block_scale = false;
         if emphasis {
             match frame.effect {
                 Effect::None => opacity = 1.0,
                 Effect::Wave => {
                     let phase = p * std::f64::consts::TAU - f64::from(unit.rank as u32) * 0.45;
-                    dy = 0.12 * phase.sin();
+                    dy = 0.11 * amount * phase.sin();
                 }
                 Effect::Shimmer => {
-                    let bump = emphasis_pulse(rank_pos, p, -0.35, 1.7, 3.5, unit_count);
-                    opacity = 0.58 + 0.42 * bump;
+                    let bump = emphasis_pulse(rank_pos, p, -0.25, 1.5, 6.0, unit_count);
+                    opacity = 1.0 - 0.42 * amount * (1.0 - bump);
                 }
                 Effect::Twinkle => {
-                    let bump = emphasis_glow(rank_pos, p, -0.35, 1.7, 2.4, unit_count);
-                    opacity = 0.73 + 0.27 * bump;
+                    let bump = emphasis_glow(rank_pos, p, -0.25, 1.5, 4.0, unit_count);
+                    opacity = 1.0 - 0.27 * amount * (1.0 - bump);
                 }
                 Effect::Pulse => {
-                    zoom = 1.0 + 0.05 * (1.0 - (1.0 - p).powi(3));
+                    zoom = 1.0 + 0.05 * amount;
                     block_scale = true;
                 }
                 Effect::Grow => {
-                    zoom = 1.0 + 0.125 * p;
+                    zoom = 1.0 + 0.125 * amount;
                     block_scale = true;
                 }
                 Effect::Shrink => {
-                    zoom = 1.0 - 0.125 * p;
+                    zoom = 1.0 - 0.125 * amount;
                     block_scale = true;
                 }
                 Effect::Fade => opacity = 1.0 - 0.6 * amount,
-                Effect::Pop => zoom += 0.25 * amount,
-                Effect::Cascade => dy = -1.8 * amount,
-                Effect::ScatterIn => {
-                    let angle = i as f64 * 2.4 + 0.7;
-                    dx = angle.cos() * amount * 1.6;
-                    dy = angle.sin() * amount * 1.6;
-                    zoom -= 0.45 * amount;
-                }
-                Effect::Reveal => {
-                    wipe = 1.0 - amount;
-                    opacity = 1.0;
-                }
-                Effect::FadeUp => dy = 0.55 * amount,
-                Effect::FadeDown => dy = -0.55 * amount,
-                Effect::SlideFromLeft => dx = -1.6 * amount,
-                Effect::SlideFromRight => dx = 1.6 * amount,
-                Effect::SlideTop | Effect::Sink => dy = -amount,
-                Effect::SlideBottom | Effect::Lift => dy = amount,
-                Effect::ZoomIn => zoom -= 0.65 * amount,
-                Effect::ZoomOut | Effect::Expand => zoom += 0.65 * amount,
-                Effect::LettersRise | Effect::LettersSink => {
-                    dy = amount;
-                    zoom -= 0.25 * amount;
-                }
-                Effect::Typewriter | Effect::TypewriterOut => opacity = 1.0 - amount,
-                Effect::Focus | Effect::PopOut | Effect::CascadeOut | Effect::ScatterOut => {}
+                _ => {}
             }
         } else if exit {
             match frame.effect {
                 Effect::None => opacity = 1.0,
-                Effect::Fade => {}
                 Effect::Typewriter | Effect::TypewriterOut => {
                     opacity = if p > 0.0 { 1.0 } else { 0.0 };
                 }
-                Effect::Reveal => {
-                    let fade = 0.55;
-                    let edge = (1.0 - amount) * (1.0 + fade);
-                    opacity = ((edge - pos) / fade).clamp(0.0, 1.0);
-                }
+                Effect::Reveal => opacity = reveal_opacity(pos, amount),
                 Effect::Focus => {}
                 Effect::Pop | Effect::PopOut => {
-                    zoom += -0.7 * amount + 0.24 * (p * std::f64::consts::PI).sin();
-                    block_scale = true;
+                    let q = 1.0 - p;
+                    if q < 0.3 {
+                        let t = q / 0.3;
+                        zoom = 1.0 + 0.08 * t * t * (3.0 - 2.0 * t);
+                    } else {
+                        let t = ((q - 0.3) / 0.7).clamp(0.0, 1.0);
+                        zoom = 1.08 * (1.0 - t * t * t);
+                    }
                 }
-                Effect::Cascade | Effect::CascadeOut => dy = 1.8 * amount,
+                Effect::Cascade | Effect::CascadeOut => dy = 1.4 * amount,
                 Effect::ScatterIn | Effect::ScatterOut => {
-                    let angle = i as f64 * 2.4 + 0.7;
-                    dx = angle.cos() * amount * 1.6;
-                    dy = angle.sin() * amount * 1.6;
-                    zoom -= 0.45 * amount;
+                    let (sx, sy, spin, shrink) = scatter_motion(i);
+                    dx = sx * amount;
+                    dy = sy * amount;
+                    rotate = spin * amount;
+                    zoom = (1.0 - shrink * amount).max(0.05);
                 }
-                Effect::FadeDown => dy = 0.55 * amount,
-                Effect::FadeUp => dy = -0.55 * amount,
+                Effect::FadeDown => dy = 0.45 * amount,
+                Effect::FadeUp => dy = -0.45 * amount,
                 Effect::SlideFromLeft => dx = 1.6 * amount,
                 Effect::SlideFromRight => dx = -1.6 * amount,
-                Effect::SlideTop | Effect::Sink => dy = amount,
-                Effect::SlideBottom | Effect::Lift => dy = -amount,
+                Effect::SlideTop | Effect::Sink => dy = 0.6 * amount,
+                Effect::SlideBottom | Effect::Lift => dy = -0.6 * amount,
                 Effect::ZoomIn | Effect::Shrink => {
-                    zoom -= 0.6 * amount;
+                    zoom = (1.0 - 0.6 * amount).max(0.05);
                     block_scale = true;
                 }
                 Effect::ZoomOut | Effect::Expand => {
-                    zoom += 0.6 * amount;
+                    zoom = 1.0 + 0.6 * amount;
                     block_scale = true;
                 }
-                Effect::LettersRise | Effect::LettersSink => {
-                    dy = amount;
-                    zoom -= 0.25 * amount;
-                }
-                Effect::Wave | Effect::Shimmer | Effect::Twinkle | Effect::Pulse | Effect::Grow => {
-                }
+                Effect::LettersRise | Effect::LettersSink => dy = amount,
+                _ => {}
             }
         } else {
             match frame.effect {
@@ -330,36 +336,33 @@ fn paint_text_effect(
                 Effect::Typewriter | Effect::TypewriterOut => {
                     opacity = if p > 0.0 { 1.0 } else { 0.0 };
                 }
-                Effect::Fade | Effect::Focus => {}
-                Effect::Pop | Effect::PopOut => {
-                    zoom += -0.7 * amount + 0.24 * (p * std::f64::consts::PI).sin();
-                }
-                Effect::Cascade | Effect::CascadeOut => dy = -1.8 * amount,
+                Effect::Reveal => opacity = reveal_opacity(pos, amount),
+                Effect::Focus => {}
+                Effect::Pop | Effect::PopOut => zoom = back_out(p).max(0.0),
+                Effect::Cascade | Effect::CascadeOut => dy = -1.4 * amount,
                 Effect::ScatterIn | Effect::ScatterOut => {
-                    let angle = i as f64 * 2.4 + 0.7;
-                    dx = angle.cos() * amount * 1.6;
-                    dy = angle.sin() * amount * 1.6;
-                    zoom -= 0.45 * amount;
+                    let (sx, sy, spin, shrink) = scatter_motion(i);
+                    dx = sx * amount;
+                    dy = sy * amount;
+                    rotate = spin * amount;
+                    zoom = (1.0 - shrink * amount).max(0.05);
                 }
-                Effect::Reveal => {
-                    wipe = 1.0 - amount;
-                    opacity = 1.0;
-                }
-                Effect::FadeUp => dy = 0.55 * amount,
-                Effect::FadeDown => dy = -0.55 * amount,
+                Effect::FadeUp => dy = 0.45 * amount,
+                Effect::FadeDown => dy = -0.45 * amount,
                 Effect::SlideFromLeft => dx = -1.6 * amount,
                 Effect::SlideFromRight => dx = 1.6 * amount,
-                Effect::SlideTop => dy = -amount,
-                Effect::SlideBottom => dy = amount,
-                Effect::ZoomIn | Effect::Shrink => zoom -= 0.65 * amount,
-                Effect::ZoomOut | Effect::Expand => zoom += 0.65 * amount,
-                Effect::LettersRise | Effect::LettersSink => {
-                    dy = amount;
-                    zoom -= 0.25 * amount;
+                Effect::SlideTop => dy = -0.6 * amount,
+                Effect::SlideBottom => dy = 0.6 * amount,
+                Effect::ZoomIn | Effect::Shrink => {
+                    zoom = (1.0 - 0.65 * amount).max(0.05);
+                    block_scale = true;
                 }
-                Effect::Sink | Effect::Lift => {}
-                Effect::Wave | Effect::Shimmer | Effect::Twinkle | Effect::Pulse | Effect::Grow => {
+                Effect::ZoomOut | Effect::Expand => {
+                    zoom = 1.0 + 0.65 * amount;
+                    block_scale = true;
                 }
+                Effect::LettersRise | Effect::LettersSink => dy = amount,
+                _ => {}
             }
         }
         let strength = amount * f64::from(frame.movement.strength.min(100)) / 100.0;
@@ -375,7 +378,7 @@ fn paint_text_effect(
             TextDirection::Up => dy += strength,
             TextDirection::Down => dy -= strength,
         }
-        if opacity <= 0.0 {
+        if opacity <= 0.0 || zoom <= 0.01 {
             continue;
         }
         let _ = cr.save();
@@ -385,21 +388,41 @@ fn paint_text_effect(
             (unit.x + unit.w * 0.5, unit.y + unit.h * 0.5)
         };
         cr.translate(cx + dx * font, cy + dy * font);
-        cr.scale(zoom.max(0.01), zoom.max(0.01));
+        if rotate != 0.0 {
+            cr.rotate(rotate);
+        }
+        cr.scale(zoom, zoom);
         cr.translate(-cx, -cy);
-        if units.len() > 1 || wipe < 1.0 {
-            cr.rectangle(unit.x, unit.y, unit.w * wipe, unit.h);
+        if units.len() > 1 {
+            cr.rectangle(unit.x, unit.y, unit.w, unit.h);
             cr.clip();
         }
-        if frame.effect == Effect::Focus && amount > 0.015 {
-            let spread = if exit { 0.09 } else { 0.05 };
-            for step in 0..12 {
-                let angle = f64::from(step) * 2.4;
-                let radius = font * amount * spread * f64::from(step).sqrt();
+        let blur = if frame.effect == Effect::Focus && !emphasis {
+            amount * font * 0.14
+        } else {
+            0.0
+        };
+        if blur > 0.2 {
+            const KERNEL: [(f64, f64, f64); 13] = [
+                (0.0, 0.0, 0.32),
+                (-1.0, 0.0, 0.10),
+                (1.0, 0.0, 0.10),
+                (0.0, -1.0, 0.10),
+                (0.0, 1.0, 0.10),
+                (-0.7, -0.7, 0.055),
+                (0.7, -0.7, 0.055),
+                (-0.7, 0.7, 0.055),
+                (0.7, 0.7, 0.055),
+                (-1.8, 0.0, 0.015),
+                (1.8, 0.0, 0.015),
+                (0.0, -1.8, 0.015),
+                (0.0, 1.8, 0.015),
+            ];
+            for (ox, oy, weight) in KERNEL {
                 let _ = cr.save();
-                cr.translate(radius * angle.cos(), radius * angle.sin());
+                cr.translate(ox * blur, oy * blur);
                 let _ = cr.set_source(&pattern);
-                let _ = cr.paint_with_alpha(opacity / 8.0);
+                let _ = cr.paint_with_alpha(opacity * weight);
                 let _ = cr.restore();
             }
         } else {
@@ -457,12 +480,13 @@ pub(super) fn paint_text_tile(
             let elapsed = match phase {
                 1 => elapsed % duration,
                 2 => {
-                    // Hold the title at rest briefly, then play the exit.
-                    let cycle = elapsed % (duration + 0.5);
-                    if cycle < 0.5 {
-                        duration
+                    // Play the exit as soon as the tile is hovered, then hold
+                    // the title at rest before looping.
+                    let cycle = elapsed % (duration + 0.45);
+                    if cycle < duration {
+                        duration - cycle
                     } else {
-                        duration - (cycle - 0.5)
+                        duration
                     }
                 }
                 _ => (elapsed % (duration + 0.5)).min(duration),

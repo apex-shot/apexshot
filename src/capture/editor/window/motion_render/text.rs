@@ -1573,7 +1573,7 @@ fn paint_free_motion_text(
     segment: &MotionTextSegment,
     time: f64,
 ) {
-    let frame = TextEffectFrame::at(segment, time).filter(|frame| frame.phase != 0);
+    let frame = TextEffectFrame::at(segment, time);
     let mut text = segment.clone();
     if frame.is_some() {
         text.animation = Effect::None;

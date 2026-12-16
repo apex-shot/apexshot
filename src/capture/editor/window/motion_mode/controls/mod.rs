@@ -105,8 +105,18 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     let request_live_preview = {
         let session = session.runtime.clone();
         let preview = parts.shell.preview.clone();
+        let gallery = parts.text.gallery.clone();
         let gen = Rc::new(Cell::new(0u32));
         Rc::new(move || {
+            {
+                let runtime = session.borrow();
+                let segments: Vec<_> = runtime
+                    .motion
+                    .text_group_indices()
+                    .map(|index| runtime.motion.text_segments[index].clone())
+                    .collect();
+                gallery.refresh(&segments, 0);
+            }
             session.borrow_mut().live_preview = true;
             preview.queue_draw();
             let token = gen.get().wrapping_add(1);

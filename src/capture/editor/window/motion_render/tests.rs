@@ -4720,13 +4720,80 @@ mod tests {
         growing.text_segments[index].format.emphasis_duration = 1.0;
         let mut at_rest = render_composition(&growing, 600, 400, 0.2);
         let (rest_left, _, rest_right, _) = bright_bbox(&mut at_rest).expect("rest");
-        let mut grown = render_composition(&growing, 600, 400, 1.95);
+        let rest_width = rest_right - rest_left;
+        let mut grown = render_composition(&growing, 600, 400, 1.5);
         let (grown_left, _, grown_right, _) = bright_bbox(&mut grown).expect("grown");
         assert!(
-            grown_right - grown_left > rest_right - rest_left + 2,
+            grown_right - grown_left > rest_width + 2,
             "{} vs {}",
             grown_right - grown_left,
-            rest_right - rest_left
+            rest_width
+        );
+        let mut returned = render_composition(&growing, 600, 400, 2.9);
+        let (returned_left, _, returned_right, _) =
+            bright_bbox(&mut returned).expect("returned");
+        assert!(
+            (returned_right - returned_left).abs_diff(rest_width) <= 1,
+            "emphasis returns to rest: {} vs {rest_width}",
+            returned_right - returned_left
         );
     }
+
+    #[test]
+    fn free_canvas_title_renders_enter_effects() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let canvas = MotionTextCoordinateSpace::Canvas;
+        let motion = title_motion(canvas, MotionTransform::default(), (0.5, 0.5), |motion| {
+            motion.set_selected_text_wrap_width(0.0);
+            motion.set_selected_text_alignment(MotionTextAlignment::Center);
+            let index = motion.selected_text.expect("title");
+            motion.set_text_range(index, 0.0, 3.0);
+            motion.text_segments[index].animation = A::Pop;
+            motion.text_segments[index].transition_duration = 1.0;
+        });
+        let bright_count = |surface: &mut ImageSurface| {
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let (width, height) = (surface.width() as usize, surface.height() as usize);
+            let data = surface.data().unwrap();
+            let mut count = 0usize;
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = y * stride + x * 4;
+                    if data[offset] > 200 && data[offset + 1] > 200 && data[offset + 2] > 200 {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        let mut starting = render_composition(&motion, 600, 400, 0.02);
+        let starting_count = bright_count(&mut starting);
+        let mut resting = render_composition(&motion, 600, 400, 1.2);
+        let resting_count = bright_count(&mut resting);
+        assert!(resting_count > 100, "{resting_count}");
+        assert!(
+            starting_count * 4 < resting_count,
+            "enter effect should start hidden: {starting_count} vs {resting_count}"
+        );
+    }
+
+    #[test]
+    fn text_effect_curves_return_to_rest_and_reveal_across_the_line() {
+        assert!(super::back_out(0.0).abs() < 1e-9);
+        assert!((super::back_out(1.0) - 1.0).abs() < 1e-9);
+        assert!(super::back_out(0.6) > 1.0, "pop overshoots before settling");
+        assert!((super::reveal_opacity(0.0, 1.0)).abs() < 1e-9);
+        assert!((super::reveal_opacity(1.0, 0.0) - 1.0).abs() < 1e-9);
+        let middle = super::reveal_opacity(0.5, 0.5);
+        assert!(middle > 0.2 && middle < 0.8, "{middle}");
+        assert!(super::reveal_opacity(0.0, 0.5) > super::reveal_opacity(0.9, 0.5));
+        let a = super::scatter_motion(0);
+        let b = super::scatter_motion(0);
+        let c = super::scatter_motion(1);
+        assert_eq!(a, b, "scatter paths are stable across frames");
+        assert_ne!(a, c, "letters scatter differently");
+        assert!(a.3 > 0.0 && a.3 < 1.0);
+    }
+
 }

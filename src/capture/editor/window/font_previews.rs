@@ -183,6 +183,24 @@ fn example_lines() -> Vec<MotionTextSegment> {
     motion.text_segments
 }
 
+/// The previews show the text being edited as soon as it has content; an
+/// empty or brand-new title keeps the neutral Title placeholder.
+fn preview_lines(segments: &[MotionTextSegment], selected: usize) -> Vec<MotionTextSegment> {
+    let mut source = Vec::new();
+    if let Some(text) = segments.get(selected) {
+        source.extend(
+            segments
+                .iter()
+                .filter(|s| s.same_group(text) && !s.is_disabled && !s.text.trim().is_empty())
+                .cloned(),
+        );
+    }
+    if source.is_empty() {
+        source = example_lines();
+    }
+    source
+}
+
 impl Gallery {
     pub(super) fn new(_phase: Rc<Cell<u8>>) -> Self {
         let styles = GtkBox::new(Orientation::Vertical, 8);
@@ -370,19 +388,7 @@ impl Gallery {
     }
 
     pub(super) fn refresh(&self, segments: &[MotionTextSegment], selected: usize) {
-        let mut source = self.source.borrow_mut();
-        source.clear();
-        if let Some(text) = segments.get(selected) {
-            source.extend(
-                segments
-                    .iter()
-                    .filter(|s| s.same_group(text) && !s.is_disabled && !s.text.trim().is_empty())
-                    .cloned(),
-            );
-        }
-        if source.is_empty() {
-            *source = example_lines();
-        }
+        *self.source.borrow_mut() = preview_lines(segments, selected);
         for area in &self.previews {
             area.queue_draw();
         }
@@ -669,6 +675,30 @@ fn paint_text_effect_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_lines_follow_the_edited_text_and_fall_back_to_title() {
+        let fallback = preview_lines(&[], 0);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].text, "Title");
+
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        motion.add_text_at(0.0);
+        let index = motion.selected_text.expect("selected title");
+        assert_eq!(preview_lines(&motion.text_segments, index)[0].text, "Title");
+        motion.set_selected_text_value("My headline".into());
+        let lines = preview_lines(&motion.text_segments, index);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "My headline");
+
+        motion.add_text_line();
+        let second = motion.selected_text.expect("second line");
+        motion.set_selected_text_value("Subtitle".into());
+        let lines = preview_lines(&motion.text_segments, second);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "My headline");
+        assert_eq!(lines[1].text, "Subtitle");
+    }
 
     #[test]
     fn every_preset_has_visible_example_text_without_a_timeline_clip() {
