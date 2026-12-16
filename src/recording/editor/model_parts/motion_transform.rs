@@ -247,6 +247,10 @@ pub struct MotionSegment {
     pub zoom_anchor_y: f64,
     pub is_disabled: bool,
     pub entry_pose: Option<MotionTransform>,
+    /// True when `entry_pose` was authored by the opening clip's Start
+    /// control. Legacy per-clip entry poses stay active when the clip moves;
+    /// an opening override only applies while the clip starts at zero.
+    pub entry_pose_is_opening: bool,
     pub exit_pose: Option<MotionTransform>,
     pub from: MotionTransform,
     pub to: MotionTransform,
@@ -262,9 +266,16 @@ impl MotionSegment {
     }
 
     /// The pose the camera already holds when this clip starts. A persisted
-    /// entry pose wins; otherwise the chained entry pose does.
+    /// legacy entry pose wins; an opening-only Start override applies only
+    /// while the clip remains at zero, leaving the reconciled incoming pose
+    /// in charge after it is moved.
     pub fn incoming_pose(&self) -> MotionTransform {
-        self.entry_pose.unwrap_or(self.from)
+        if let Some(entry) = self.entry_pose {
+            if !self.entry_pose_is_opening || self.start <= 1e-9 {
+                return entry;
+            }
+        }
+        self.from
     }
 
     fn sample(&self, time: f64) -> MotionTransform {

@@ -408,29 +408,29 @@ impl MotionTextColorPicker {
         swatch.set_can_target(false);
         let value = Rc::new(Cell::new((255, 255, 255)));
         swatch.set_draw_func(move |_, context, width, height| {
-                let w = f64::from(width.max(1));
-                let h = f64::from(height.max(1));
-                let (cx, cy) = (w * 0.5, h * 0.5);
-                let radius = (w.min(h) * 0.5) - 0.5;
-                let colors = [
-                    (1.0, 0.25, 0.25),
-                    (1.0, 0.68, 0.18),
-                    (1.0, 0.9, 0.2),
-                    (0.26, 0.8, 0.45),
-                    (0.18, 0.72, 0.9),
-                    (0.38, 0.42, 0.95),
-                    (0.82, 0.3, 0.86),
-                ];
-                for (index, &(r, g, b)) in colors.iter().enumerate() {
-                    let start = index as f64 * std::f64::consts::TAU / colors.len() as f64;
-                    let end = (index + 1) as f64 * std::f64::consts::TAU / colors.len() as f64;
-                    context.move_to(cx, cy);
-                    context.arc(cx, cy, radius, start, end + 0.01);
-                    context.close_path();
-                    context.set_source_rgb(r, g, b);
-                    context.fill().ok();
-                }
-            });
+            let w = f64::from(width.max(1));
+            let h = f64::from(height.max(1));
+            let (cx, cy) = (w * 0.5, h * 0.5);
+            let radius = (w.min(h) * 0.5) - 0.5;
+            let colors = [
+                (1.0, 0.25, 0.25),
+                (1.0, 0.68, 0.18),
+                (1.0, 0.9, 0.2),
+                (0.26, 0.8, 0.45),
+                (0.18, 0.72, 0.9),
+                (0.38, 0.42, 0.95),
+                (0.82, 0.3, 0.86),
+            ];
+            for (index, &(r, g, b)) in colors.iter().enumerate() {
+                let start = index as f64 * std::f64::consts::TAU / colors.len() as f64;
+                let end = (index + 1) as f64 * std::f64::consts::TAU / colors.len() as f64;
+                context.move_to(cx, cy);
+                context.arc(cx, cy, radius, start, end + 0.01);
+                context.close_path();
+                context.set_source_rgb(r, g, b);
+                context.fill().ok();
+            }
+        });
         trigger.set_child(Some(&swatch));
         let edit = trigger.clone();
         row.append(&trigger);
@@ -462,9 +462,7 @@ impl MotionTextColorPicker {
                 if let Some(swatch) = swatch.upgrade() {
                     swatch.queue_draw();
                 }
-                if let Some(repaint) =
-                    repaint.borrow().as_ref().and_then(std::rc::Weak::upgrade)
-                {
+                if let Some(repaint) = repaint.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
                     repaint();
                 }
             })
@@ -498,9 +496,8 @@ impl MotionTextColorPicker {
                         });
                     let _ = sender.send(picked);
                 });
-                gtk4::glib::timeout_add_local(
-                    std::time::Duration::from_millis(50),
-                    move || match receiver.try_recv() {
+                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                    match receiver.try_recv() {
                         Ok(Some(rgb)) => {
                             set_color(rgb);
                             notify();
@@ -513,8 +510,8 @@ impl MotionTextColorPicker {
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             gtk4::glib::ControlFlow::Break
                         }
-                    },
-                );
+                    }
+                });
             })
         };
         let picker = build_color_picker(get_color, set_color, notify, eyedrop);

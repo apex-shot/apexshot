@@ -6359,3 +6359,9 @@ msgstr "Выберите клип Motion или добавьте новый на
 
 msgid "Weight"
 msgstr "Начертание"
+
+msgid "End"
+msgstr "Конец"
+
+msgid "Period"
+msgstr "Период"

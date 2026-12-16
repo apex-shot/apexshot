@@ -151,8 +151,14 @@ pub(super) fn make_redraw(
         let duration = runtime.motion.duration;
         let selected_index = runtime.motion.selected;
         let segment_count = runtime.motion.segments.len();
-        let enter_animation = runtime.motion.enter_animation;
-        let exit_animation = runtime.motion.exit_animation;
+        let enter_animation = (
+            runtime.motion.enter_animation,
+            runtime.motion.edge_seconds(false),
+        );
+        let exit_animation = (
+            runtime.motion.exit_animation,
+            runtime.motion.edge_seconds(true),
+        );
         let transform_timing = runtime.motion.selected_transform_timing().clamped();
         let segments: Vec<_> = runtime
             .motion
@@ -242,8 +248,9 @@ pub(super) fn make_redraw(
         text_empty_box.set_visible(!has_any_text);
         text_editor_box.set_visible(has_any_text);
         clip_hint.set_visible(false);
-        motion_empty_box.set_visible(!has_clip);
-        composition_section.set_visible(has_clip);
+        let empty_layout = camera.showing_layouts() && !has_clip;
+        motion_empty_box.set_visible(empty_layout);
+        composition_section.set_visible(!empty_layout);
         // Only show fields for the lines sharing this clip’s timing.
         for (index, view) in text_views.iter().enumerate() {
             let field_visible = index < segments.len();
@@ -377,11 +384,7 @@ pub(super) fn make_redraw(
                 MAX_MOTION_TEXT_TRANSITION_SECONDS,
             ) * 1000.0;
             let period = phase == 1;
-            let timing_label = if period {
-                t("Period")
-            } else {
-                t("Duration")
-            };
+            let timing_label = if period { t("Period") } else { t("Duration") };
             text_transition_slider.set_label(&timing_label);
             text_transition_slider.set_range(
                 if period {
@@ -389,12 +392,15 @@ pub(super) fn make_redraw(
                 } else {
                     MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0
                 },
-                if period { 4000.0 } else { text_transition_max_ms },
+                if period {
+                    4000.0
+                } else {
+                    text_transition_max_ms
+                },
             );
             let mirrored = phase == 2 && segment.format.mirror_enter_exit;
-            let timing_enabled = animated
-                && !mirrored
-                && !(period && effect.emphasis_loop_period().is_none());
+            let timing_enabled =
+                animated && !mirrored && !(period && effect.emphasis_loop_period().is_none());
             text_transition_slider.set_sensitive(timing_enabled);
             text_typewriter_slider.set_range(
                 MIN_MOTION_TEXT_TRANSITION_SECONDS * 1000.0,

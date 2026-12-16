@@ -1602,14 +1602,27 @@ fn paint_free_motion_text(
     }
     context.transform(placement.to_stage);
     placement.to_stage = Matrix::identity();
-    paint_text_effect(
-        context,
-        &placement.layout,
-        frame,
-        placement.font_size,
-        || placement.paint(context),
-    );
+    paint_animated_title(context, &placement, segment, frame, time);
     let _ = context.restore();
+}
+
+fn paint_animated_title(
+    context: &Context,
+    placement: &MotionTextPlacement,
+    segment: &MotionTextSegment,
+    frame: TextEffectFrame,
+    time: f64,
+) {
+    let layout = &placement.layout;
+    let font = placement.font_size;
+    // Grow and Shrink run underneath either transition, with their own
+    // grouping. Keep the transition's offsets and clipping on the outside.
+    let scale = (frame.phase != 1 && segment.scales_over_clip())
+        .then(|| TextEffectFrame::emphasis(segment, time))
+        .flatten();
+    paint_text_effect_layered(context, layout, frame, scale, font, || {
+        placement.paint(context)
+    });
 }
 
 fn paint_outside_motion_text(
@@ -1635,13 +1648,7 @@ fn paint_outside_motion_text(
                 let _ = context.save();
                 context.transform(placement.to_stage);
                 placement.to_stage = Matrix::identity();
-                paint_text_effect(
-                    context,
-                    &placement.layout,
-                    frame,
-                    placement.font_size,
-                    || placement.paint(context),
-                );
+                paint_animated_title(context, &placement, segment, frame, time);
                 let _ = context.restore();
             } else {
                 placement.paint(context);

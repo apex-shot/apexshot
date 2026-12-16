@@ -6370,3 +6370,9 @@ msgstr "Selecione um clipe de Motion ou adicione um no indicador de reprodução
 
 msgid "Weight"
 msgstr "Peso"
+
+msgid "End"
+msgstr "Fim"
+
+msgid "Period"
+msgstr "Período"

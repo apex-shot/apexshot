@@ -268,29 +268,24 @@ impl EdgeGallery {
             let redraw = Rc::downgrade(&redraw);
             button.connect_clicked(move |button| {
                 let is_exit = exit.get();
-                let changed = {
+                {
                     let mut runtime = runtime.borrow_mut();
                     let current = if is_exit {
                         runtime.motion.exit_animation
                     } else {
                         runtime.motion.enter_animation
                     };
-                    if current == effect {
-                        false
-                    } else {
+                    if current != effect {
                         runtime.begin_motion_command();
                         if is_exit {
                             runtime.motion.exit_animation = effect;
                         } else {
                             runtime.motion.enter_animation = effect;
                         }
-                        true
                     }
-                };
-                if !changed {
-                    button.set_active(true);
-                    return;
+                    super::preview_edge(&mut runtime, is_exit);
                 }
+                button.set_active(true);
                 selected.set(effect);
                 for preview in previews.iter().filter_map(|preview| preview.upgrade()) {
                     preview.queue_draw();

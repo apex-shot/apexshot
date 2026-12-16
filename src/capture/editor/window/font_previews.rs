@@ -251,8 +251,7 @@ impl Gallery {
         strength.set_range(0.0, 100.0);
         strength.set_increments(1.0, 5.0);
         options.append(&strength.widget());
-        let (none_button, _none_area, _none_caption) =
-            effect_tile(&t(Effect::None.label()), true);
+        let (none_button, _none_area, _none_caption) = effect_tile(&t(Effect::None.label()), true);
         animations.append(&none_button);
         let source = Rc::new(RefCell::new(example_lines()));
         let mut previews = Vec::new();

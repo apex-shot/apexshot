@@ -422,6 +422,8 @@ pub struct MotionState {
     /// treatment, not a timed segment, so they do not appear on the track.
     pub enter_animation: MotionEdgeAnimation,
     pub exit_animation: MotionEdgeAnimation,
+    pub enter_seconds: f64,
+    pub exit_seconds: f64,
     /// The compositor-level `perspectiveIntensity`. It is deliberately
     /// independent of timed effect segments so every camera move shares one
     /// projection depth.
@@ -437,6 +439,20 @@ pub struct MotionState {
     pub scene_shadow: MotionSceneShadow,
 }
 
+impl MotionState {
+    pub const DEFAULT_EDGE_SECONDS: f64 = 0.6;
+
+    /// Retain requested durations when a project temporarily gets shorter.
+    pub fn edge_seconds(&self, exit: bool) -> f64 {
+        let seconds = if exit {
+            self.exit_seconds
+        } else {
+            self.enter_seconds
+        };
+        seconds.clamp(0.1, 4.0).min(self.duration * 0.5).max(1e-6)
+    }
+}
+
 impl Default for MotionState {
     fn default() -> Self {
         Self {
@@ -445,6 +461,8 @@ impl Default for MotionState {
             playhead: 0.0,
             enter_animation: MotionEdgeAnimation::None,
             exit_animation: MotionEdgeAnimation::None,
+            enter_seconds: Self::DEFAULT_EDGE_SECONDS,
+            exit_seconds: Self::DEFAULT_EDGE_SECONDS,
             perspective_intensity: DEFAULT_MOTION_END_PERSPECTIVE,
             motion_blur: 0.0,
             motion_blur_settings: MotionBlurSettings::default(),

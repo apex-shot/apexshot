@@ -1153,9 +1153,44 @@ fn draw_motion_clip_details(
         (thumb_x, y + (clip_h - thumb_h) / 2.0, thumb_w, thumb_h)
     });
     if let Some((thumb_x, thumb_y, thumb_w, thumb_h)) = thumb_rect {
-        paint_motion_thumbnail(
-            cr, runtime, segment.to, thumb_x, thumb_y, thumb_w, thumb_h, opacity,
-        );
+        if segment.start == 0.0
+            && animated
+            && thumb_w >= 44.0
+            && segment.timing.transition_duration > 0.0
+        {
+            let half = (thumb_w - 2.0) * 0.5;
+            paint_motion_thumbnail(
+                cr,
+                runtime,
+                segment.incoming_pose(),
+                thumb_x,
+                thumb_y,
+                half,
+                thumb_h,
+                opacity,
+            );
+            paint_motion_thumbnail(
+                cr,
+                runtime,
+                segment.final_pose(),
+                thumb_x + half + 2.0,
+                thumb_y,
+                half,
+                thumb_h,
+                opacity,
+            );
+        } else {
+            paint_motion_thumbnail(
+                cr,
+                runtime,
+                segment.final_pose(),
+                thumb_x,
+                thumb_y,
+                thumb_w,
+                thumb_h,
+                opacity,
+            );
+        }
     }
     if show_labels {
         let labels_x = thumb_rect.map_or(body_x + 12.0, |(x, _, w, _)| x + w + 10.0);
@@ -1434,7 +1469,11 @@ fn draw_motion_clip_labels(
         return;
     }
 
-    let title = t("Animation");
+    let title = if segment.start == 0.0 {
+        t("Intro")
+    } else {
+        t("Animation")
+    };
     cr.move_to(x, center_y - 3.0);
     let _ = cr.show_text(&title);
 

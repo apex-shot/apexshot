@@ -579,12 +579,79 @@ impl MotionTextSegment {
 
     pub fn phase_duration(&self, phase: u8) -> f64 {
         match phase {
+            1 if self
+                .format
+                .emphasis_animation
+                .emphasis_loop_period()
+                .is_some() =>
+            {
+                // A short title can show just part of a cycle without changing its speed.
+                return self.format.emphasis_duration.clamp(0.5, 4.0);
+            }
+            1 if self.scales_over_clip() => self.duration(),
             1 => self.format.emphasis_duration,
             2 if !self.format.mirror_enter_exit => self.format.exit_duration,
             _ if self.animation == MotionTextAnimation::Typewriter => self.typewriter_time,
             _ => self.transition_duration,
         }
         .min(self.duration())
+    }
+
+    pub fn scales_over_clip(&self) -> bool {
+        matches!(
+            self.format.emphasis_animation,
+            MotionTextAnimation::Grow | MotionTextAnimation::Shrink
+        )
+    }
+
+    /// Only active transitions consume hold time. A movement can be set even
+    /// when the phase has no named preset.
+    fn active_transition(&self, phase: u8) -> f64 {
+        let index = if phase == 2 && self.format.mirror_enter_exit {
+            0
+        } else {
+            phase as usize
+        };
+        let movement = self.format.movement[index];
+        if self.phase_effect(phase) == MotionTextAnimation::None
+            && movement.direction == TextDirection::None
+            && movement.scale == TextScale::None
+        {
+            return 0.0;
+        }
+        self.phase_duration(phase)
+    }
+
+    pub fn emphasis_window(&self) -> (f64, f64) {
+        if self.scales_over_clip() {
+            return (self.start, self.end);
+        }
+        let start = self.start + self.active_transition(0);
+        let end = self.end - self.active_transition(2);
+        (start, end.max(start))
+    }
+
+    /// Elapsed time within one cycle, its period, and the strength remaining
+    /// as a partial final cycle settles into the exit.
+    pub fn emphasis_sample(&self, time: f64) -> Option<(f64, f64, f64)> {
+        let (start, end) = self.emphasis_window();
+        let duration = self.phase_duration(1);
+        if duration <= 0.0 || !(start..end).contains(&time) {
+            return None;
+        }
+        if self
+            .format
+            .emphasis_animation
+            .emphasis_loop_period()
+            .is_some()
+        {
+            let elapsed = (time - start).rem_euclid(duration);
+            let settle = (duration * 0.15).min(0.15);
+            let strength = ((end - time) / settle).min(1.0);
+            Some((elapsed, duration, strength))
+        } else {
+            Some((time - start, end - start, 1.0))
+        }
     }
 
     pub fn phase_scope(&self, phase: u8) -> MotionTextScope {
@@ -691,12 +758,12 @@ impl MotionTextSegment {
                 _ => result.alpha *= eased,
             }
         }
-        let emphasis_start = span * 0.5 - self.format.emphasis_duration * 0.5;
-        let emphasis_progress = (local - emphasis_start) / self.format.emphasis_duration.max(0.001);
-        if (0.0..=1.0).contains(&emphasis_progress) {
-            let pulse = (emphasis_progress * std::f64::consts::PI).sin();
+        if let Some((elapsed, duration, strength)) = self.emphasis_sample(time) {
+            let pulse = (elapsed / duration * std::f64::consts::PI).sin() * strength;
             match self.format.emphasis_animation {
-                MotionTextAnimation::None => {}
+                MotionTextAnimation::None
+                | MotionTextAnimation::Grow
+                | MotionTextAnimation::Shrink => {}
                 MotionTextAnimation::SlideFromLeft => result.offset_x -= 12.0 * pulse,
                 MotionTextAnimation::SlideFromRight => result.offset_x += 12.0 * pulse,
                 MotionTextAnimation::SlideTop => result.offset_y -= 12.0 * pulse,

@@ -6379,3 +6379,9 @@ msgstr "Wähle einen Motion-Clip aus oder füge einen an der Abspielposition hin
 
 msgid "Weight"
 msgstr "Gewicht"
+
+msgid "End"
+msgstr "Ende"
+
+msgid "Period"
+msgstr "Periodendauer"

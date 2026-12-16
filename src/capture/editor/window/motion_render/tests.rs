@@ -2817,6 +2817,103 @@ mod tests {
     }
 
     #[test]
+    fn moving_an_opening_start_override_into_a_gap_uses_the_reconciled_incoming_pose() {
+        let mut motion = MotionState::default();
+        motion.set_duration(6.0);
+        let index = motion.add_segment_at(0.0).expect("opening move");
+        motion.set_selected_transition_ms(600);
+        let start = MotionTransform {
+            scale: 1.5,
+            ..MotionTransform::default()
+        };
+        motion.set_camera_poses(
+            Some(start),
+            MotionTransform {
+                scale: 2.0,
+                ..MotionTransform::default()
+            },
+            None,
+            true,
+        );
+        assert_eq!(motion.segments[index].incoming_pose(), start);
+
+        motion.move_segment(index, 2.0);
+        let moved = &motion.segments[index];
+        assert!((moved.start - 2.0).abs() < 1e-9);
+        assert_eq!(moved.entry_pose, Some(start), "the authored Start stays stored");
+        assert!(moved.entry_pose_is_opening);
+        assert_eq!(moved.from, MotionTransform::default());
+        assert_eq!(moved.incoming_pose(), MotionTransform::default());
+        assert!((motion.sample(moved.start).scale - 1.0).abs() < 1e-6);
+
+        motion.move_segment(index, 0.0);
+        assert_eq!(motion.segments[index].incoming_pose(), start);
+    }
+
+    #[test]
+    fn moving_a_legacy_entry_pose_keeps_it_active() {
+        let mut motion = MotionState::default();
+        motion.set_duration(6.0);
+        let index = motion.add_segment_at(0.0).expect("legacy move");
+        motion.set_selected_transition_ms(600);
+        let legacy = MotionTransform {
+            scale: 1.25,
+            ..MotionTransform::default()
+        };
+        motion.set_camera_poses(
+            Some(legacy),
+            MotionTransform {
+                scale: 1.5,
+                ..MotionTransform::default()
+            },
+            None,
+            false,
+        );
+        motion.move_segment(index, 2.0);
+        let moved = &motion.segments[index];
+        assert!(!moved.entry_pose_is_opening);
+        assert_eq!(moved.incoming_pose(), legacy);
+    }
+
+    #[test]
+    fn moving_an_opening_start_override_into_a_flush_seam_uses_the_previous_final_pose() {
+        let mut motion = MotionState::default();
+        motion.set_duration(6.0);
+        let opening = motion.add_segment_at(0.0).expect("opening move");
+        motion.set_selected_transition_ms(600);
+        let start = MotionTransform {
+            scale: 1.25,
+            ..MotionTransform::default()
+        };
+        motion.set_camera_poses(
+            Some(start),
+            MotionTransform {
+                scale: 1.5,
+                ..MotionTransform::default()
+            },
+            None,
+            true,
+        );
+        let second = motion.add_segment_at(1.0).expect("following move");
+        let previous_final = MotionTransform {
+            scale: 2.5,
+            ..MotionTransform::default()
+        };
+        motion.segments[second].to = previous_final;
+
+        motion.move_segment(opening, 2.0);
+        let moved = motion
+            .segments
+            .iter()
+            .find(|segment| (segment.start - 2.0).abs() < 1e-9)
+            .expect("moved opening clip");
+        assert_eq!(moved.from, previous_final);
+        assert_eq!(moved.incoming_pose(), previous_final);
+        assert_eq!(moved.entry_pose, Some(start));
+        assert!(moved.entry_pose_is_opening);
+    }
+
+    #[test]
     fn an_explicit_pose_edit_turns_a_held_clip_into_an_animation() {
         let mut motion = motion_with_first_clip();
         motion.add_segment_at(1.0).expect("a flush second move");
@@ -2845,6 +2942,7 @@ mod tests {
                 rotation_y: 4.0,
                 ..incoming
             }),
+            false,
         );
         assert_eq!(motion.segments[1].animation_changes(), (true, true));
 
@@ -4719,7 +4817,7 @@ mod tests {
         growing.text_segments[index].format.emphasis_animation = A::Grow;
         growing.text_segments[index].format.emphasis_scope = Some(MotionTextScope::Block);
         growing.text_segments[index].format.emphasis_duration = 1.0;
-        let mut at_rest = render_composition(&growing, 600, 400, 0.2);
+        let mut at_rest = render_composition(&growing, 600, 400, 0.0);
         let (rest_left, _, rest_right, _) = bright_bbox(&mut at_rest).expect("rest");
         let rest_width = rest_right - rest_left;
         let mut grown = render_composition(&growing, 600, 400, 1.5);
@@ -4730,13 +4828,74 @@ mod tests {
             grown_right - grown_left,
             rest_width
         );
-        let mut returned = render_composition(&growing, 600, 400, 2.9);
-        let (returned_left, _, returned_right, _) =
-            bright_bbox(&mut returned).expect("returned");
+        let mut returned = render_composition(&growing, 600, 400, 3.0);
+        let (returned_left, _, returned_right, _) = bright_bbox(&mut returned).expect("returned");
         assert!(
             (returned_right - returned_left).abs_diff(rest_width) <= 1,
             "emphasis returns to rest: {} vs {rest_width}",
             returned_right - returned_left
+        );
+    }
+
+    #[test]
+    fn emphasis_repeats_between_transitions_and_scales_across_the_title() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let mut motion = MotionState::default();
+        let index = motion.add_text_at(0.0).unwrap();
+        motion.set_text_range(index, 0.0, 6.0);
+        let line = &mut motion.text_segments[index];
+        line.animation = A::Fade;
+        line.transition_duration = 0.5;
+        line.format.mirror_enter_exit = false;
+        line.format.exit_animation = A::Fade;
+        line.format.exit_duration = 1.0;
+        line.format.emphasis_duration = 1.0;
+        for effect in [A::Wave, A::Shimmer, A::Twinkle, A::Pulse] {
+            line.format.emphasis_animation = effect;
+            assert_eq!(line.emphasis_window(), (0.5, 5.0));
+            assert_eq!(line.emphasis_sample(0.75), Some((0.25, 1.0, 1.0)));
+            assert_eq!(line.emphasis_sample(4.75), line.emphasis_sample(0.75));
+            assert!(line.emphasis_sample(5.0).is_none());
+        }
+        for effect in [A::Grow, A::Shrink] {
+            line.format.emphasis_animation = effect;
+            assert_eq!(line.emphasis_sample(0.25), Some((0.25, 6.0, 1.0)));
+            assert_eq!(line.emphasis_sample(5.75), Some((5.75, 6.0, 1.0)));
+        }
+    }
+
+    #[test]
+    fn block_grow_under_a_character_transition_does_not_clip_scaled_strokes() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let canvas = MotionTextCoordinateSpace::Canvas;
+        let grow_only = title_motion(canvas, MotionTransform::default(), (0.5, 0.5), |motion| {
+            motion.set_selected_text_wrap_width(0.0);
+            motion.set_selected_text_alignment(MotionTextAlignment::Center);
+            let index = motion.selected_text.expect("title");
+            motion.set_selected_text_value("WIDE TITLE HERE".into());
+            motion.set_text_range(index, 0.0, 2.0);
+            let line = &mut motion.text_segments[index];
+            line.animation = A::None;
+            line.format.emphasis_animation = A::Grow;
+            line.format.emphasis_scope = Some(MotionTextScope::Block);
+        });
+        let mut combined = grow_only.clone();
+        let index = combined.selected_text.expect("title");
+        combined.text_segments[index].animation = A::Fade;
+        combined.text_segments[index].scope = MotionTextScope::Character;
+        combined.text_segments[index].transition_duration = 1.0;
+
+        let mut grow_surface = render_composition(&grow_only, 600, 400, 0.98);
+        let grow = bright_bbox(&mut grow_surface).expect("grow title");
+        let mut combined_surface = render_composition(&combined, 600, 400, 0.98);
+        let joined = bright_bbox(&mut combined_surface).expect("combined title");
+        assert!(
+            grow.0.abs_diff(joined.0) <= 2,
+            "left edge clipped: grow {grow:?}, combined {joined:?}"
+        );
+        assert!(
+            grow.2.abs_diff(joined.2) <= 2,
+            "right edge clipped: grow {grow:?}, combined {joined:?}"
         );
     }
 
@@ -4848,8 +5007,12 @@ mod tests {
             }
             count
         };
-        let rest = bright(&mut render_composition(&shimmer_motion, 600, 400, 0.2));
+        let rest = bright(&mut render_composition(&shimmer_motion, 600, 400, 1.0));
         let shining = bright(&mut render_composition(&shimmer_motion, 600, 400, 1.5));
+        assert_eq!(
+            shining,
+            bright(&mut render_composition(&shimmer_motion, 600, 400, 2.5))
+        );
         assert!(rest > 100, "{rest}");
         assert!(
             shining < rest,
