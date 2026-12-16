@@ -412,7 +412,9 @@ telemetry_distro() {
         (
             . /etc/os-release
             printf '%s' "${ID:-linux}"
-            [[ -n "${VERSION_ID:-}" ]] && printf ':%s' "$VERSION_ID"
+            if [[ -n "${VERSION_ID:-}" ]]; then
+                printf ':%s' "$VERSION_ID"
+            fi
         )
     else
         printf 'linux'
