@@ -1,7 +1,6 @@
 /// Entrance and exit card treatments live at the project's edges: the first
 /// and last window fade, slide, zoom, or reveal the composed card while the
 /// backdrop, titles, and watermark stay put.
-const EDGE_ANIMATION_SECONDS: f64 = 0.6;
 
 /// The card-only frame produced by one edge animation at a given progress.
 #[derive(Clone, Copy)]
@@ -68,8 +67,13 @@ fn slide_alpha(exit: bool, progress: f64) -> f64 {
 }
 
 fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFrame {
-    let eased = ease_edge_progress(progress);
     let linear = progress.clamp(0.0, 1.0);
+    // Arrive gently, then accelerate away from the resting pose on exit.
+    let eased = if exit {
+        linear.powi(3)
+    } else {
+        1.0 - (1.0 - linear).powi(3)
+    };
     let mut frame = EdgeFrame::IDENTITY;
     match effect {
         MotionEdgeAnimation::None => {}
@@ -133,12 +137,8 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
             frame.alpha = if exit { 1.0 - eased } else { eased };
         }
         MotionEdgeAnimation::Pop => {
-            let spring = spring_edge_progress(linear);
-            frame.scale = if exit {
-                1.0 - 0.4 * spring
-            } else {
-                0.6 + 0.4 * spring
-            };
+            let phase = if exit { 1.0 - linear } else { linear };
+            frame.scale = 0.6 + 0.4 * spring_edge_progress(phase);
             frame.alpha = if exit { 1.0 - eased } else { eased };
         }
         MotionEdgeAnimation::Emerge => {
@@ -162,20 +162,19 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
 }
 
 /// The active card edge animation for the playhead, if the project has one.
-/// The window is 0.6s with the last "window" and first "window" seconds
-/// bounded to half a short project, so the two never overlap.
 fn edge_animation_at(motion: &MotionState, time: f64) -> Option<(MotionEdgeAnimation, bool, f64)> {
     let duration = motion.duration.max(1e-6);
-    let window = (duration * 0.5).min(EDGE_ANIMATION_SECONDS).max(1e-6);
+    let enter = motion.edge_seconds(false);
+    let exit = motion.edge_seconds(true);
     let time = time.clamp(0.0, duration);
-    if motion.enter_animation != MotionEdgeAnimation::None && time <= window {
-        return Some((motion.enter_animation, false, time / window));
+    if motion.enter_animation != MotionEdgeAnimation::None && time <= enter {
+        return Some((motion.enter_animation, false, time / enter));
     }
-    if motion.exit_animation != MotionEdgeAnimation::None && time >= duration - window {
+    if motion.exit_animation != MotionEdgeAnimation::None && time >= duration - exit {
         return Some((
             motion.exit_animation,
             true,
-            (time - (duration - window)) / window,
+            (time - (duration - exit)) / exit,
         ));
     }
     None

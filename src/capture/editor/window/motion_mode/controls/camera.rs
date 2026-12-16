@@ -59,7 +59,11 @@ pub(super) struct Camera {
     syncing: Rc<Cell<bool>>,
     layout_page: GtkBox,
     clip_box: GtkBox,
-    stage_header: GtkBox,
+    edge_duration: FillSlider,
+    pose_row: GtkBox,
+    start_pose: ToggleButton,
+    middle_pose: ToggleButton,
+    end_pose: ToggleButton,
     gallery: gallery::EdgeGallery,
     gallery_widget: GtkBox,
     last_selection: Rc<Cell<Option<usize>>>,
@@ -141,6 +145,19 @@ impl Camera {
         // The pose editor and gallery occupy the same left-panel slot. Only
         // one of them is visible for the stage the inspector is showing.
         let layout_page = GtkBox::new(Orientation::Vertical, 8);
+        let pose_row = GtkBox::new(Orientation::Horizontal, 0);
+        pose_row.add_css_class("editor-transform-tabs");
+        pose_row.set_homogeneous(true);
+        let start_pose = ToggleButton::with_label(&t("Start"));
+        let middle_pose = ToggleButton::with_label(&t("Layout"));
+        let end_pose = ToggleButton::with_label(&t("End"));
+        middle_pose.set_group(Some(&start_pose));
+        end_pose.set_group(Some(&start_pose));
+        end_pose.set_active(true);
+        pose_row.append(&start_pose);
+        pose_row.append(&middle_pose);
+        pose_row.append(&end_pose);
+        layout_page.append(&pose_row);
         layout_page.append(&header);
         layout_page.append(&pad.widget());
         layout_page.append(&zoom.widget());
@@ -228,6 +245,12 @@ impl Camera {
             .inspector
             .insert_child_after(&stage_header, Some(&parts.shared.clip_hint));
 
+        let edge_duration =
+            FillSlider::new_with_value_text(&t("Duration"), |v, _, _| format!("{v:.0}ms"));
+        edge_duration.set_range(100.0, 4000.0);
+        edge_duration.set_increments(10.0, 100.0);
+        stage_header.append(&edge_duration.widget());
+
         let initial_selection = session.runtime.borrow().motion.selected;
         Self {
             pad,
@@ -241,7 +264,11 @@ impl Camera {
             syncing: parts.shared.inspector_syncing.clone(),
             layout_page,
             clip_box: parts.transform.clip_box.clone(),
-            stage_header,
+            edge_duration,
+            pose_row,
+            start_pose,
+            middle_pose,
+            end_pose,
             gallery,
             gallery_widget,
             last_selection: Rc::new(Cell::new(initial_selection)),
@@ -261,8 +288,8 @@ impl Camera {
         selected_index: Option<usize>,
         segment_count: usize,
         perspective: f64,
-        enter_animation: MotionEdgeAnimation,
-        exit_animation: MotionEdgeAnimation,
+        (enter_animation, enter_seconds): (MotionEdgeAnimation, f64),
+        (exit_animation, exit_seconds): (MotionEdgeAnimation, f64),
     ) {
         let mut stage = self.stage.get();
         // A clip picked in the timeline always takes the inspector back to
@@ -274,7 +301,25 @@ impl Camera {
         if let Some(index) = selected_index.filter(|index| *index < segment_count) {
             self.last_selection.set(Some(index));
         }
-        let pose = clip.map(|clip| clip.to).unwrap_or_default();
+        let opening =
+            clip.is_some_and(|clip| clip.start == 0.0 && clip.timing.transition_duration > 0.0);
+        self.pose_row.set_visible(opening);
+        let has_middle = opening && clip.is_some_and(|clip| clip.exit_pose.is_some());
+        self.middle_pose.set_visible(has_middle);
+        if !opening || (!has_middle && self.middle_pose.is_active()) {
+            self.end_pose.set_active(true);
+        }
+        let pose = clip
+            .map(|clip| {
+                if self.start_pose.is_active() {
+                    clip.incoming_pose()
+                } else if opening && self.end_pose.is_active() {
+                    clip.exit_pose.unwrap_or(clip.to)
+                } else {
+                    clip.to
+                }
+            })
+            .unwrap_or_default();
         self.pad.set_transform(StaticImageTransform {
             yaw: pose.rotation_y,
             pitch: pose.rotation_x,
@@ -315,7 +360,7 @@ impl Camera {
         let showing_gallery = stage != Stage::Layout;
         self.layout_page.set_visible(!showing_gallery);
         self.gallery_widget.set_visible(showing_gallery);
-        self.stage_header.set_visible(clip.is_some());
+        self.edge_duration.widget().set_visible(showing_gallery);
         // The clip card holds the timing controls, which belong to Layouts.
         self.clip_box
             .set_visible(clip.is_some() && !showing_gallery);
@@ -324,6 +369,14 @@ impl Camera {
                 Stage::Exit => exit_animation,
                 _ => enter_animation,
             };
+            let seconds = if stage == Stage::Exit {
+                exit_seconds
+            } else {
+                enter_seconds
+            };
+            self.edge_duration.set_value(seconds * 1000.0);
+            self.edge_duration
+                .set_sensitive(active != MotionEdgeAnimation::None);
             self.gallery.sync(stage == Stage::Exit, active);
         }
         self.sync_nav(selected_index, segment_count);
@@ -340,7 +393,52 @@ impl Camera {
         live: RequestLivePreview,
         replay: RequestTransitionPreview,
     ) {
+        for button in [&self.start_pose, &self.middle_pose, &self.end_pose] {
+            let runtime = session.runtime.clone();
+            let redraw = redraw.clone();
+            let syncing = self.syncing.clone();
+            let start = button == &self.start_pose;
+            let end = button == &self.end_pose;
+            button.connect_clicked(move |button| {
+                if syncing.get() {
+                    return;
+                }
+                button.set_active(true);
+                let mut runtime = runtime.borrow_mut();
+                let Some(clip) = runtime.motion.selected_segment() else {
+                    return;
+                };
+                let time = pose_time(clip, start, end);
+                stop_preview(&mut runtime);
+                runtime.motion.playhead = time;
+                drop(runtime);
+                redraw();
+            });
+        }
         self.gallery.install(redraw.clone());
+        self.edge_duration.connect_value_changed({
+            let runtime = session.runtime.clone();
+            let stage = self.stage.clone();
+            let syncing = self.syncing.clone();
+            let redraw = redraw.clone();
+            move |slider| {
+                if syncing.get() || stage.get() == Stage::Layout {
+                    return;
+                }
+                let exit = stage.get() == Stage::Exit;
+                let mut runtime = runtime.borrow_mut();
+                let seconds = (slider.value() / 1000.0).min(runtime.motion.duration * 0.5);
+                runtime.begin_motion_edit();
+                if exit {
+                    runtime.motion.exit_seconds = seconds;
+                } else {
+                    runtime.motion.enter_seconds = seconds;
+                }
+                preview_edge(&mut runtime, exit);
+                drop(runtime);
+                redraw();
+            }
+        });
         for (stage, button, _) in &self.stages {
             let stage = *stage;
             let current = self.stage.clone();
@@ -381,6 +479,7 @@ impl Camera {
                             }
                             runtime.motion.selected = None;
                             runtime.motion.selected_text = None;
+                            preview_edge(&mut runtime, stage == Stage::Exit);
                         }
                     }
                 }
@@ -448,6 +547,8 @@ impl Camera {
             }
         });
         let edit = {
+            let start_pose = self.start_pose.clone();
+            let end_pose = self.end_pose.clone();
             let runtime = session.runtime.clone();
             let syncing = self.syncing.clone();
             let replay = replay.clone();
@@ -472,17 +573,23 @@ impl Camera {
                     return;
                 };
                 let start = clip.start;
-                let (enter, exit) = (clip.entry_pose, clip.exit_pose);
-                // Preserve legacy per-clip poses when editing the layout.
-                runtime.motion.set_camera_poses(
-                    enter,
-                    pose.map(StaticImageTransform::motion_transform)
-                        .unwrap_or_default(),
-                    exit,
-                );
+                let mut entry = clip.entry_pose;
+                let mut target = clip.to;
+                let mut exit = clip.exit_pose;
+                let pose = pose.map(StaticImageTransform::motion_transform);
+                let at_start = start == 0.0 && start_pose.is_active();
+                let at_end = start == 0.0 && end_pose.is_active();
+                if at_start {
+                    entry = pose;
+                } else if at_end && exit.is_some() && clip.timing.transition_duration > 0.0 {
+                    exit = Some(pose.unwrap_or_default());
+                } else {
+                    target = pose.unwrap_or_default();
+                }
+                runtime.motion.set_camera_poses(entry, target, exit);
                 last_selection.set(runtime.motion.selected);
                 if let Some(clip) = runtime.motion.selected_segment() {
-                    let time = layout_time(clip);
+                    let time = pose_time(clip, at_start, at_end);
                     runtime.motion.playhead = time;
                 }
                 drop(runtime);
@@ -574,6 +681,39 @@ impl Camera {
             Some(index) => index + 1 < segment_count,
             None => segment_count > 0,
         });
+    }
+}
+
+fn pose_time(clip: &MotionSegment, start: bool, end: bool) -> f64 {
+    if start {
+        clip.start
+    } else if end {
+        clip.start + clip.duration().min(clip.timing.transition_duration)
+    } else {
+        layout_time(clip)
+    }
+}
+
+fn preview_edge(runtime: &mut MotionRuntime, exit: bool) {
+    stop_preview(runtime);
+    runtime.hover_time = None;
+    runtime.hover_track = None;
+    let motion = &mut runtime.motion;
+    let duration = motion.edge_seconds(exit);
+    let (effect, start, end) = if exit {
+        (
+            motion.exit_animation,
+            motion.duration - duration,
+            motion.duration,
+        )
+    } else {
+        (motion.enter_animation, 0.0, duration)
+    };
+    motion.playhead = start;
+    if effect != MotionEdgeAnimation::None {
+        runtime.playing = true;
+        runtime.preview_end = Some(end);
+        runtime.last_tick = Some(std::time::Instant::now());
     }
 }
 

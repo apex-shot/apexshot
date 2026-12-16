@@ -4719,7 +4719,7 @@ mod tests {
         growing.text_segments[index].format.emphasis_animation = A::Grow;
         growing.text_segments[index].format.emphasis_scope = Some(MotionTextScope::Block);
         growing.text_segments[index].format.emphasis_duration = 1.0;
-        let mut at_rest = render_composition(&growing, 600, 400, 0.2);
+        let mut at_rest = render_composition(&growing, 600, 400, 0.0);
         let (rest_left, _, rest_right, _) = bright_bbox(&mut at_rest).expect("rest");
         let rest_width = rest_right - rest_left;
         let mut grown = render_composition(&growing, 600, 400, 1.5);
@@ -4730,14 +4730,40 @@ mod tests {
             grown_right - grown_left,
             rest_width
         );
-        let mut returned = render_composition(&growing, 600, 400, 2.9);
-        let (returned_left, _, returned_right, _) =
-            bright_bbox(&mut returned).expect("returned");
+        let mut returned = render_composition(&growing, 600, 400, 3.0);
+        let (returned_left, _, returned_right, _) = bright_bbox(&mut returned).expect("returned");
         assert!(
             (returned_right - returned_left).abs_diff(rest_width) <= 1,
             "emphasis returns to rest: {} vs {rest_width}",
             returned_right - returned_left
         );
+    }
+
+    #[test]
+    fn emphasis_repeats_between_transitions_and_scales_across_the_title() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        let mut motion = MotionState::default();
+        let index = motion.add_text_at(0.0).unwrap();
+        motion.set_text_range(index, 0.0, 6.0);
+        let line = &mut motion.text_segments[index];
+        line.animation = A::Fade;
+        line.transition_duration = 0.5;
+        line.format.mirror_enter_exit = false;
+        line.format.exit_animation = A::Fade;
+        line.format.exit_duration = 1.0;
+        line.format.emphasis_duration = 1.0;
+        for effect in [A::Wave, A::Shimmer, A::Twinkle, A::Pulse] {
+            line.format.emphasis_animation = effect;
+            assert_eq!(line.emphasis_window(), (0.5, 5.0));
+            assert_eq!(line.emphasis_sample(0.75), Some((0.25, 1.0, 1.0)));
+            assert_eq!(line.emphasis_sample(4.75), line.emphasis_sample(0.75));
+            assert!(line.emphasis_sample(5.0).is_none());
+        }
+        for effect in [A::Grow, A::Shrink] {
+            line.format.emphasis_animation = effect;
+            assert_eq!(line.emphasis_sample(0.25), Some((0.25, 6.0, 1.0)));
+            assert_eq!(line.emphasis_sample(5.75), Some((5.75, 6.0, 1.0)));
+        }
     }
 
     #[test]
@@ -4848,8 +4874,12 @@ mod tests {
             }
             count
         };
-        let rest = bright(&mut render_composition(&shimmer_motion, 600, 400, 0.2));
+        let rest = bright(&mut render_composition(&shimmer_motion, 600, 400, 1.0));
         let shining = bright(&mut render_composition(&shimmer_motion, 600, 400, 1.5));
+        assert_eq!(
+            shining,
+            bright(&mut render_composition(&shimmer_motion, 600, 400, 2.5))
+        );
         assert!(rest > 100, "{rest}");
         assert!(
             shining < rest,

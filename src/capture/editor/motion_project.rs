@@ -527,6 +527,10 @@ pub struct MotionProjectFile {
     pub enter_animation: MotionEdgeAnimationFile,
     #[serde(default)]
     pub exit_animation: MotionEdgeAnimationFile,
+    #[serde(default)]
+    pub enter_seconds: Option<f64>,
+    #[serde(default)]
+    pub exit_seconds: Option<f64>,
     pub duration: f64,
     pub perspective_intensity: f64,
     pub motion_blur: f64,
@@ -1318,6 +1322,8 @@ pub fn to_project(motion: &MotionState, source_path: &Path) -> MotionProjectFile
         title,
         enter_animation: motion.enter_animation.into(),
         exit_animation: motion.exit_animation.into(),
+        enter_seconds: Some(motion.enter_seconds),
+        exit_seconds: Some(motion.exit_seconds),
         duration: motion.duration,
         perspective_intensity: motion.perspective_intensity,
         motion_blur: motion.motion_blur,
@@ -1336,6 +1342,14 @@ impl MotionProjectFile {
     pub fn apply_to(&self, motion: &mut MotionState) {
         motion.enter_animation = self.enter_animation.into();
         motion.exit_animation = self.exit_animation.into();
+        motion.enter_seconds = self
+            .enter_seconds
+            .unwrap_or(MotionState::DEFAULT_EDGE_SECONDS)
+            .clamp(0.1, 4.0);
+        motion.exit_seconds = self
+            .exit_seconds
+            .unwrap_or(MotionState::DEFAULT_EDGE_SECONDS)
+            .clamp(0.1, 4.0);
         motion.duration = self.duration;
         motion.perspective_intensity = self.perspective_intensity;
         motion.motion_blur = self.motion_blur;
@@ -1610,6 +1624,8 @@ mod tests {
         let mut motion = MotionState {
             enter_animation: MotionEdgeAnimation::Pop,
             exit_animation: MotionEdgeAnimation::Reveal,
+            enter_seconds: 0.4,
+            exit_seconds: 1.2,
             ..MotionState::default()
         };
         motion.segments.push(MotionSegment {
@@ -1646,11 +1662,17 @@ mod tests {
         // camera poses, with no edge treatment.
         let mut legacy_value = serde_json::to_value(&project).unwrap();
         let object = legacy_value.as_object_mut().unwrap();
+        assert_eq!(state.enter_seconds, 0.4);
+        assert_eq!(state.exit_seconds, 1.2);
+        object.remove("enter_seconds");
+        object.remove("exit_seconds");
         object.remove("enter_animation");
         object.remove("exit_animation");
         let legacy: MotionProjectFile = serde_json::from_value(legacy_value).unwrap();
         let mut state = MotionState::default();
         legacy.apply_to(&mut state);
+        assert_eq!(state.enter_seconds, 0.6);
+        assert_eq!(state.exit_seconds, 0.6);
         assert_eq!(state.enter_animation, MotionEdgeAnimation::None);
         assert_eq!(state.exit_animation, MotionEdgeAnimation::None);
         assert_eq!(state.segments.len(), 1);

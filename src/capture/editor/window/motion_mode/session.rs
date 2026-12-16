@@ -56,6 +56,7 @@ pub(in crate::capture::editor::window) struct PendingAutoPreview {
     pub(in crate::capture::editor::window) start: f64,
     pub(in crate::capture::editor::window) end: f64,
     pub(in crate::capture::editor::window) pose_time: f64,
+    clip_start: f64,
     clip_end: f64,
     pub(in crate::capture::editor::window) ready_at: Instant,
 }
@@ -71,7 +72,7 @@ impl PendingAutoPreview {
                 .map(|segment| (segment.start, segment.end)),
         };
         selected_range.is_some_and(|(start, end)| {
-            (start - self.start).abs() <= 1e-6 && (end - self.clip_end).abs() <= 1e-6
+            (start - self.clip_start).abs() <= 1e-6 && (end - self.clip_end).abs() <= 1e-6
         })
     }
 }
@@ -383,12 +384,15 @@ impl MotionRuntime {
             return;
         }
 
-        let clip_end = match lane {
-            AutoPreviewLane::Motion => self.motion.selected_segment().map(|segment| segment.end),
+        let clip_bounds = match lane {
+            AutoPreviewLane::Motion => self
+                .motion
+                .selected_segment()
+                .map(|segment| (segment.start, segment.end)),
             AutoPreviewLane::Text => self
                 .motion
                 .selected_text_segment()
-                .map(|segment| segment.end),
+                .map(|segment| (segment.start, segment.end)),
         };
 
         self.cancel_auto_preview();
@@ -399,7 +403,7 @@ impl MotionRuntime {
         self.hover_track = None;
         self.live_preview = false;
         self.motion.playhead = pose_time;
-        let Some(clip_end) = clip_end else {
+        let Some((clip_start, clip_end)) = clip_bounds else {
             return;
         };
         if end <= start {
@@ -410,6 +414,7 @@ impl MotionRuntime {
             start,
             end,
             pose_time,
+            clip_start,
             clip_end,
             ready_at: now + AUTO_PREVIEW_QUIET_PERIOD,
         });
@@ -1440,6 +1445,7 @@ mod tests {
             start: 0.0,
             end: 0.3,
             pose_time: 0.2,
+            clip_start: 0.0,
             clip_end: 1.0,
             ready_at: now,
         });

@@ -380,11 +380,15 @@ pub(super) fn install(
                     change(line, target, phase);
                 }
             }
-            let duration = runtime.motion.text_segments[index].phase_duration(phase);
-            let from = match phase {
-                1 => (start + end - duration) * 0.5,
-                2 => end - duration,
-                _ => start,
+            let line = &runtime.motion.text_segments[index];
+            let duration = line.phase_duration(phase);
+            let (from, duration) = match phase {
+                1 => {
+                    let (from, until) = line.emphasis_window();
+                    (from, duration.min(until - from))
+                }
+                2 => (end - duration, duration),
+                _ => (start, duration),
             };
             runtime.preview_frame = None;
             drop(runtime);

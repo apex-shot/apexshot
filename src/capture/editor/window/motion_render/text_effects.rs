@@ -10,20 +10,25 @@ struct TextEffectFrame {
     phase: u8,
     elapsed: f64,
     duration: f64,
+    strength: f64,
 }
 
 impl TextEffectFrame {
+    fn emphasis(line: &MotionTextSegment, time: f64) -> Option<Self> {
+        let (elapsed, duration, strength) = line.emphasis_sample(time)?;
+        Some(Self {
+            effect: line.phase_effect(1),
+            movement: line.format.movement[1],
+            scope: line.phase_scope(1),
+            phase: 1,
+            elapsed,
+            duration,
+            strength,
+        })
+    }
+
     fn at(line: &MotionTextSegment, time: f64) -> Option<Self> {
         for phase in [2, 0, 1] {
-            let duration = line.phase_duration(phase);
-            let elapsed = match phase {
-                2 => line.end - time,
-                1 => time - (line.start + line.end - duration) * 0.5,
-                _ => time - line.start,
-            };
-            if duration <= 0.0 || !(0.0..duration).contains(&elapsed) {
-                continue;
-            }
             let effect = line.phase_effect(phase);
             let index = if phase == 2 && line.format.mirror_enter_exit {
                 0
@@ -35,6 +40,18 @@ impl TextEffectFrame {
                 || movement.direction != TextDirection::None
                 || movement.scale != TextScale::None
             {
+                if phase == 1 {
+                    return Self::emphasis(line, time);
+                }
+                let duration = line.phase_duration(phase);
+                let elapsed = if phase == 2 {
+                    line.end - time
+                } else {
+                    time - line.start
+                };
+                if !(0.0..duration).contains(&elapsed) {
+                    continue;
+                }
                 return Some(Self {
                     effect,
                     movement,
@@ -42,6 +59,7 @@ impl TextEffectFrame {
                     phase,
                     elapsed,
                     duration,
+                    strength: 1.0,
                 });
             }
         }
@@ -215,7 +233,7 @@ fn paint_text_effect(
         let emphasis = frame.phase == 1;
         let exit = frame.phase == 2;
         let amount = if emphasis {
-            (p * std::f64::consts::PI).sin()
+            (p * std::f64::consts::PI).sin() * frame.strength
         } else {
             (1.0 - p).powi(2)
         };
@@ -243,9 +261,9 @@ fn paint_text_effect(
                     let bump = emphasis_glow(rank_pos, p, -0.25, 1.5, 4.0, unit_count);
                     opacity = 1.0 - 0.30 * amount * bump;
                 }
-                Effect::Pulse => zoom = 1.0 + 0.05 * amount,
-                Effect::Grow => zoom = 1.0 + 0.125 * amount,
-                Effect::Shrink => zoom = 1.0 - 0.125 * amount,
+                Effect::Pulse => zoom = 1.0 + 0.05 * amount * amount,
+                Effect::Grow => zoom = 1.0 + 0.125 * amount * amount,
+                Effect::Shrink => zoom = 1.0 - 0.125 * amount * amount,
                 Effect::Fade => opacity = 1.0 - 0.6 * amount,
                 _ => {}
             }
@@ -477,6 +495,7 @@ pub(super) fn paint_text_tile(
                 movement: line.format.movement[index],
                 duration,
                 elapsed,
+                strength: 1.0,
             };
             paint_text_effect(cr, &layout, frame, font, paint);
         } else {

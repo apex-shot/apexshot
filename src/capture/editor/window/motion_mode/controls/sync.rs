@@ -151,8 +151,14 @@ pub(super) fn make_redraw(
         let duration = runtime.motion.duration;
         let selected_index = runtime.motion.selected;
         let segment_count = runtime.motion.segments.len();
-        let enter_animation = runtime.motion.enter_animation;
-        let exit_animation = runtime.motion.exit_animation;
+        let enter_animation = (
+            runtime.motion.enter_animation,
+            runtime.motion.edge_seconds(false),
+        );
+        let exit_animation = (
+            runtime.motion.exit_animation,
+            runtime.motion.edge_seconds(true),
+        );
         let transform_timing = runtime.motion.selected_transform_timing().clamped();
         let segments: Vec<_> = runtime
             .motion
@@ -242,8 +248,9 @@ pub(super) fn make_redraw(
         text_empty_box.set_visible(!has_any_text);
         text_editor_box.set_visible(has_any_text);
         clip_hint.set_visible(false);
-        motion_empty_box.set_visible(!has_clip);
-        composition_section.set_visible(has_clip);
+        let empty_layout = camera.showing_layouts() && !has_clip;
+        motion_empty_box.set_visible(empty_layout);
+        composition_section.set_visible(!empty_layout);
         // Only show fields for the lines sharing this clip’s timing.
         for (index, view) in text_views.iter().enumerate() {
             let field_visible = index < segments.len();
