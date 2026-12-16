@@ -437,6 +437,26 @@ class InstallerTestCase(unittest.TestCase):
 
 
 class SuccessAndFailureTests(InstallerTestCase):
+    def test_arch_install_with_optional_version_id(self):
+        for release, expected in (
+            ("ID=cachyos\nID_LIKE=arch\n", "cachyos"),
+            ('ID=arch\nVERSION_ID=""\n', "arch"),
+            ('ID=arch\nVERSION_ID="1.2"\n', "arch:1.2"),
+        ):
+            with self.subTest(release=release):
+                environment = self.environment("arch")
+                os_release = environment.root / "os-release"
+                os_release.write_text(release)
+                script = environment.script
+                script.write_text(script.read_text().replace("/etc/os-release", str(os_release)))
+
+                result = environment.run(stdin=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(environment.package_calls())
+                events = environment.wait_for_events(5)
+                self.assert_success_events(environment, events)
+                self.assertEqual({event["distro"] for event in events}, {expected})
+
     def test_each_installer_reports_success_and_a_no_display_launch(self):
         for distro in INSTALLERS:
             with self.subTest(distro=distro):
