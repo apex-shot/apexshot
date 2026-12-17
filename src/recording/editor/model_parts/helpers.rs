@@ -1048,12 +1048,16 @@ pub fn format_size(bytes: u64) -> String {
 /// (the vertical standard short-form apps use) instead of a 608px
 /// wide letterbox, and 21:9 caps its long edge at 1920 like scope ratios do.
 /// Even values keep the MP4 encoder's yuv420p happy.
-pub const FRAME_ASPECT_RATIOS: [(&str, u32, u32); 6] = [
+pub const FRAME_ASPECT_RATIOS: [(&str, u32, u32); 10] = [
     ("21:9", 1920, 822),
     ("16:9", 1920, 1080),
+    ("3:2", 1620, 1080),
     ("4:3", 1440, 1080),
+    ("5:4", 1350, 1080),
     ("9:16", 1080, 1920),
     ("3:4", 1080, 1440),
+    ("4:5", 1080, 1350),
+    ("2:3", 1080, 1620),
     ("1:1", 1080, 1080),
 ];
 

@@ -1092,6 +1092,65 @@ impl PointerSidecar {
         Self::load_logged(&path)
     }
 
+    /// Older local fullscreen tracks can contain logical positions but no
+    /// bounds. Only recover those on a matching single scaled display. Never
+    /// rewrite the recording or infer a monitor from the pointer's extrema.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn recover_fullscreen_region(&mut self, video: &Path, width: u32, height: u32) {
+        use crate::recording::recording_manifest::RecordingManifest;
+
+        if self.region.is_area()
+            || self.source != PointerDataSource::Recorded
+            || self.pointer.is_empty()
+            || !crate::gnome_shell::current_session_supports_gnome_shell_overlay()
+        {
+            return;
+        }
+        let path = Self::sidecar_path(video);
+        if self.sidecar_directory.as_deref() != path.parent() {
+            return;
+        }
+        let Some(manifest) = std::fs::read(RecordingManifest::path_for(&path))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<RecordingManifest>(&bytes).ok())
+        else {
+            return;
+        };
+        if manifest.target.as_deref() != Some("screen")
+            || manifest.width.is_some()
+            || manifest.height.is_some()
+            || manifest.device_pixel_ratio != 1.0
+        {
+            return;
+        }
+        let Ok(monitors) = crate::gnome_shell::query_mutter_monitor_configs() else {
+            return;
+        };
+        let [monitor] = monitors.as_slice() else {
+            return;
+        };
+        if monitor.scale <= 1.0
+            || monitor.physical_width as u32 != width
+            || monitor.physical_height as u32 != height
+        {
+            return;
+        }
+        let Some(region) = monitor.logical_region() else {
+            return;
+        };
+        let inside = |x: f64, y: f64| {
+            (0.0..f64::from(region.w)).contains(&x) && (0.0..f64::from(region.h)).contains(&y)
+        };
+        if region.x == 0
+            && region.y == 0
+            && self.pointer.iter().all(|p| inside(p.x, p.y))
+            && self.clicks.iter().all(|p| inside(p.x, p.y))
+        {
+            self.region = region;
+            self.device_pixel_ratio = monitor.scale;
+        }
+    }
+
     pub fn write(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

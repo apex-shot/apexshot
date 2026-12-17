@@ -1,3 +1,36 @@
+            button.recording-editor-cancel-scan {
+                min-height: 0;
+                padding: 4px 14px 4px 4px;
+                background: #300d0e;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.24);
+                border: 1px solid #651819;
+                border-radius: 15px;
+            }
+
+            button.recording-editor-cancel-scan:hover {
+                background: #4a1113;
+            }
+
+            button.recording-editor-cancel-scan label {
+                color: white;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            .recording-editor-cancel-scan .scan-stop-icon {
+                min-width: 30px;
+                min-height: 30px;
+                border-radius: 10px;
+                background: #dc0808;
+            }
+
+            .recording-editor-cancel-scan .scan-stop-square {
+                min-width: 12px;
+                min-height: 12px;
+                border-radius: 3px;
+                background: white;
+            }
+
             /* ── Redaction mode cards ──
              *
              * Each tile is a full-bleed Cairo render (see redaction_modes.rs),

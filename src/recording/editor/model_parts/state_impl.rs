@@ -1,6 +1,10 @@
 impl VideoEditState {
     pub fn new(metadata: VideoMetadata) -> Self {
-        let sidecar = PointerSidecar::load_next_to_video(&metadata.path);
+        let mut sidecar = PointerSidecar::load_next_to_video(&metadata.path);
+        #[cfg(target_os = "linux")]
+        if let Some(track) = &mut sidecar {
+            track.recover_fullscreen_region(&metadata.path, metadata.width, metadata.height);
+        }
         let project_media = seed_project_media(&metadata);
         let title = title_from_path(&metadata.path);
         Self {
@@ -21,6 +25,7 @@ impl VideoEditState {
             segment_starts: vec![0.0],
             segment_speeds: vec![1.0],
             segment_muted: vec![false],
+            segment_cursor_hidden: vec![false],
             zoom_clips: Vec::new(),
             zoom_camera: ZoomCameraSettings::default(),
             zoom_camera_cache: Default::default(),
@@ -526,6 +531,7 @@ impl VideoEditState {
                 .iter()
                 .any(|speed| (*speed - 1.0).abs() > 1e-6)
             || self.segment_muted.iter().any(|muted| *muted)
+            || self.segment_cursor_hidden.iter().any(|hidden| *hidden)
     }
 
     pub fn is_muted(&self) -> bool {

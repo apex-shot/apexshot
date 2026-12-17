@@ -519,6 +519,25 @@ impl VideoEditState {
         self.segment_muted[index] = muted;
     }
 
+    pub fn selected_clip_cursor_hidden(&self) -> Option<bool> {
+        self.active_segment_index()
+            .map(|index| self.segment_is_cursor_hidden(index))
+    }
+
+    pub fn set_selected_clip_cursor_hidden(&mut self, hidden: bool) {
+        if self.video_locked {
+            return;
+        }
+        let Some(index) = self.active_segment_index() else {
+            return;
+        };
+        self.selected_segment = Some(index);
+        if index >= self.segment_cursor_hidden.len() {
+            self.segment_cursor_hidden.resize(index + 1, false);
+        }
+        self.segment_cursor_hidden[index] = hidden;
+    }
+
     pub fn remove_selected_clip(&mut self) {
         if self.video_locked {
             return;
@@ -558,6 +577,25 @@ impl VideoEditState {
 
     pub fn segment_is_muted(&self, index: usize) -> bool {
         self.segment_muted.get(index).copied().unwrap_or(false)
+    }
+
+    pub fn segment_is_cursor_hidden(&self, index: usize) -> bool {
+        self.segment_cursor_hidden
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn cursor_hide_alpha_for_source(&self, source_t: f64) -> f64 {
+        if self.cursor.hidden
+            || self
+                .segment_index_at_source(source_t)
+                .is_some_and(|index| self.segment_is_cursor_hidden(index))
+        {
+            0.0
+        } else {
+            1.0
+        }
     }
 
     pub fn speed_for_source(&self, source_t: f64) -> f64 {
@@ -965,6 +1003,33 @@ impl VideoEditState {
             clip.center = center;
         }
         self.protect_zoom_clip(index);
+    }
+
+    pub fn zoom_animation_is_default(&self) -> bool {
+        let camera = self.zoom_camera.clamped();
+        let defaults = ZoomCameraSettings::default();
+        if self.zoom_classic
+            || camera.start_early
+            || (camera.speed - defaults.speed).abs() > 1e-6
+            || (camera.smoothness - defaults.smoothness).abs() > 1e-6
+            || (camera.motion_blur - defaults.motion_blur).abs() > 1e-6
+        {
+            return false;
+        }
+        let Some(clip) = self.selected_zoom_clip() else {
+            return true;
+        };
+        let default_easing = match clip.mode {
+            ZoomMode::Auto => ZoomEasing::Smooth,
+            ZoomMode::Manual => ZoomEasing::Glide,
+        };
+        !(clip.instant
+            || clip.easing != default_easing
+            || clip.ease_ms != DEFAULT_ZOOM_EASE_MS
+            || clip.rotation_x.abs() > 1e-9
+            || clip.rotation_y.abs() > 1e-9
+            || clip.rotation_z.abs() > 1e-9
+            || clip.perspective.abs() > 1e-9)
     }
 
     pub fn reset_zoom_animation(&mut self) {

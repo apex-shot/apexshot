@@ -275,7 +275,7 @@
             }
 
             .editor-theme-light.recording-editor-modal-blur {
-                filter: blur(8px) brightness(0.78);
+                filter: none;
             }
 
             .editor-theme-light.recording-editor-dialog:not(.recording-editor-crop-dialog),
@@ -288,7 +288,7 @@
 
             .editor-theme-light.recording-editor-dialog:not(.recording-editor-crop-dialog) .recording-editor-dialog-bg {
                 background: #ffffff;
-                border: none;
+                border: 1px solid alpha(#111827, 0.08);
                 box-shadow: none;
             }
 

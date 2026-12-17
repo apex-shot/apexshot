@@ -79,6 +79,7 @@ pub struct VideoEditState {
     pub segment_starts: Vec<f64>,
     pub segment_speeds: Vec<f64>,
     pub segment_muted: Vec<bool>,
+    pub segment_cursor_hidden: Vec<bool>,
     pub zoom_clips: Vec<ZoomClip>,
     pub zoom_camera: ZoomCameraSettings,
     pub(super) zoom_camera_cache: std::sync::Arc<std::sync::Mutex<ZoomCameraCache>>,

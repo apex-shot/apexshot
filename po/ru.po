@@ -6365,3 +6365,150 @@ msgstr "Конец"
 
 msgid "Period"
 msgstr "Период"
+
+msgid "1 clip"
+msgstr "1 клип"
+
+msgid "Add music"
+msgstr "Добавить музыку"
+
+msgid "Audio Settings"
+msgstr "Настройки звука"
+
+msgid "Auto zoom"
+msgstr "Автомасштабирование"
+
+msgid "Back to layers"
+msgstr "Вернуться к слоям"
+
+msgid "Cancel scanning"
+msgstr "Отменить сканирование"
+
+msgid "Delete audio track?"
+msgstr "Удалить аудиодорожку?"
+
+msgid "Delete redaction"
+msgstr "Убрать скрытие"
+
+msgid "Delete redaction?"
+msgstr "Убрать скрытие?"
+
+msgid "Delete video clip"
+msgstr "Удалить видеоклип"
+
+msgid "Delete video clip?"
+msgstr "Удалить видеоклип?"
+
+msgid "Delete zoom?"
+msgstr "Убрать масштабирование?"
+
+msgid "Face"
+msgstr "Лицо"
+
+msgid "Hide Cursor"
+msgstr "Скрыть курсор"
+
+msgid "Hide the cursor while this clip plays."
+msgstr "Скрывать курсор при воспроизведении этого клипа."
+
+msgid "Hover to Add Zoom"
+msgstr "Наведите курсор, чтобы добавить масштабирование"
+
+msgid "Layers"
+msgstr "Слои"
+
+msgid "Manual zoom"
+msgstr "Масштабирование вручную"
+
+msgid "Mask"
+msgstr "Маска"
+
+msgid "Music"
+msgstr "Музыка"
+
+msgid "Music Settings"
+msgstr "Настройки музыки"
+
+msgid "Nothing private found"
+msgstr "Конфиденциальные данные не найдены"
+
+msgid "Open a video to see its layers"
+msgstr "Откройте видео, чтобы увидеть его слои"
+
+msgid "Original length: {original}"
+msgstr "Исходная длительность: {original}"
+
+msgid "Remove music?"
+msgstr "Убрать музыку?"
+
+msgid "The content covered by this mask will be visible in the exported video."
+msgstr "В экспортированном видео будет видно то, что закрывала эта маска."
+
+msgid "The scan found no matching content. Use Manual to cover anything it missed."
+msgstr "Совпадений не найдено. Выберите «Вручную», чтобы скрыть пропущенные данные."
+
+msgid "This removes the background music from the project."
+msgstr "Фоновая музыка будет удалена из проекта."
+
+msgid "This removes the clip from the timeline. Your original recording stays intact."
+msgstr "Клип будет удалён с монтажной шкалы. Исходная запись останется без изменений."
+
+msgid "This removes the recording’s audio from every clip."
+msgstr "Звук исходной записи будет удалён из всех клипов."
+
+msgid "This removes the selected zoom from the timeline."
+msgstr "Выбранное масштабирование будет удалено с монтажной шкалы."
+
+msgid "Use Zoom to place a manual zoom on the recording."
+msgstr "Нажмите «Увеличить», чтобы вручную добавить масштабирование в запись."
+
+msgid "Video Settings"
+msgstr "Настройки видео"
+
+msgid "Video clips"
+msgstr "Видеоклипы"
+
+msgid "{count} clips"
+msgstr "Клипов: {count}"
+
+msgid "Post"
+msgstr "Публикация"
+
+msgid "Portrait"
+msgstr "Вертикальный"
+
+msgid "Story"
+msgstr "История"
+
+msgid "Tweet"
+msgstr "Твит"
+
+msgid "Cover"
+msgstr "Обложка"
+
+msgid "Banner"
+msgstr "Баннер"
+
+msgid "Thumbnail"
+msgstr "Миниатюра"
+
+msgid "Long"
+msgstr "Длинный"
+
+msgid "Optimal"
+msgstr "Оптимальный"
+
+msgid "W"
+msgstr "Ш"
+
+msgid "H"
+msgstr "В"
+
+msgid "Delivery address confirmed"
+msgstr "Адрес доставки подтверждён"
+
+msgid "Please check the details."
+msgstr "Проверьте данные."
+
+msgid "Account details"
+msgstr "Данные аккаунта"

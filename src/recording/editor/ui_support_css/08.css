@@ -43,37 +43,49 @@
                 font-size: 12px;
             }
 
-            /* The one switch shape the app uses: a 30x16 track with a 16px
-             * thumb, so the padding brings the painted pill to 34x20. */
-            switch.recording-editor-zoom-switch {
-                min-width: 30px;
-                min-height: 16px;
-                padding: 2px;
-                background: alpha(white, 0.12);
-                border: none;
-                border-radius: 999px;
-            }
-
-            switch.recording-editor-zoom-switch slider {
+            /* The sidebar's boolean control: the image editor's compact
+             * check toggle instead of GTK's pill switch. */
+            checkbutton.recording-editor-toggle {
                 min-width: 16px;
                 min-height: 16px;
+                padding: 4px;
                 margin: 0;
-                background: #e8e4e0;
+                background: transparent;
                 border: none;
-                border-radius: 999px;
                 box-shadow: none;
             }
 
-            switch.recording-editor-zoom-switch:checked {
-                background: #ff670d;
+            checkbutton.recording-editor-toggle check {
+                min-width: 16px;
+                min-height: 16px;
+                background-image: none;
+                background-color: alpha(white, 0.06);
+                border: 1px solid alpha(white, 0.16);
+                color: #ffffff;
+                box-shadow: none;
             }
 
-            switch.recording-editor-zoom-switch:checked slider {
-                background: #f4ece6;
+            checkbutton.recording-editor-toggle check:hover {
+                border-color: alpha(white, 0.28);
+                background-color: alpha(white, 0.10);
             }
 
-            switch.recording-editor-zoom-switch:disabled {
-                opacity: 0.35;
+            checkbutton.recording-editor-toggle:checked check,
+            checkbutton.recording-editor-toggle check:checked {
+                background-color: #ff670d;
+                border-color: #ff670d;
+                color: #ffffff;
+            }
+
+            checkbutton.recording-editor-toggle:disabled check {
+                background-color: alpha(white, 0.03);
+                border-color: alpha(white, 0.10);
+                color: alpha(white, 0.35);
+            }
+
+            checkbutton.recording-editor-toggle:focus-visible check {
+                outline: 2px solid #ff7c2f;
+                outline-offset: 2px;
             }
 
             .editor-theme-light .recording-editor-workspace {
@@ -92,10 +104,15 @@
                 background: #000000;
             }
 
-            /* The empty preview has no video to cover that black canvas, so
-             * its hint takes the light text the dark theme already uses. */
+            .editor-theme-light .recording-editor-preview-canvas.recording-editor-preview-empty {
+                background: alpha(#111827, 0.025);
+                border: 1px solid alpha(#111827, 0.18);
+            }
+
+            /* The empty preview sits on the light stage, so its hint takes
+             * the dark text the light theme uses elsewhere. */
             .editor-theme-light .recording-editor-empty-preview-hint {
-                color: alpha(white, 0.55);
+                color: alpha(#1d2129, 0.55);
             }
 
             .editor-theme-light .recording-editor-timeline-dock {
@@ -394,6 +411,30 @@
                 color: inherit;
             }
 
+            .editor-theme-light .recording-editor-zoom-transition {
+                background: alpha(#111827, 0.06);
+            }
+
+            .editor-theme-light button.recording-editor-zoom-transition-btn {
+                color: alpha(#1d2129, 0.58);
+            }
+
+            .editor-theme-light button.recording-editor-zoom-transition-btn:hover {
+                background: alpha(#111827, 0.04);
+                color: alpha(#1d2129, 0.86);
+            }
+
+            .editor-theme-light button.recording-editor-zoom-transition-btn:checked,
+            .editor-theme-light button.recording-editor-zoom-transition-btn:checked:hover {
+                background: alpha(#111827, 0.10);
+                color: #1d2129;
+            }
+
+            .editor-theme-light button.recording-editor-zoom-transition-btn:checked label,
+            .editor-theme-light button.recording-editor-zoom-transition-btn:checked:hover label {
+                color: inherit;
+            }
+
             .editor-theme-light .recording-editor-zoom-hint {
                 color: alpha(#1d2129, 0.42);
             }
@@ -427,8 +468,28 @@
                 color: alpha(#1d2129, 0.72);
             }
 
-            .editor-theme-light switch.recording-editor-zoom-switch {
-                background: alpha(#111827, 0.16);
+            .editor-theme-light checkbutton.recording-editor-toggle check {
+                background-color: #ffffff;
+                border-color: alpha(#111827, 0.28);
+                color: #1d2129;
+            }
+
+            .editor-theme-light checkbutton.recording-editor-toggle check:hover {
+                border-color: alpha(#111827, 0.42);
+                background-color: #f8fafc;
+            }
+
+            .editor-theme-light checkbutton.recording-editor-toggle:checked check,
+            .editor-theme-light checkbutton.recording-editor-toggle check:checked {
+                background-color: #ff670d;
+                border-color: #cf530b;
+                color: #ffffff;
+            }
+
+            .editor-theme-light checkbutton.recording-editor-toggle:disabled check {
+                background-color: alpha(#111827, 0.04);
+                border-color: alpha(#111827, 0.12);
+                color: alpha(#1d2129, 0.35);
             }
 
             /* The pill carries the surface in both themes; the thumb is the

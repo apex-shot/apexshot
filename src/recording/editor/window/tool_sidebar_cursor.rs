@@ -13,15 +13,6 @@ fn build_cursor_panel(
     panel.set_hexpand(true);
     panel.set_vexpand(true);
 
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.add_css_class("recording-editor-zoom-header");
-    header.set_hexpand(true);
-    let title = Label::new(Some(&t("Cursor")));
-    title.add_css_class("recording-editor-zoom-title");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    header.append(&title);
-
     let tabs = GtkBox::new(Orientation::Horizontal, 0);
     tabs.add_css_class("recording-editor-cursor-tabs");
     tabs.set_hexpand(true);
@@ -36,7 +27,7 @@ fn build_cursor_panel(
     tabs.append(&motion_tab);
     tabs.append(&effects_tab);
 
-    let style = build_cursor_style_tab(state.clone(), on_change.clone(), pause_playback.clone());
+    let style = build_cursor_style_tab(state.clone(), on_change.clone());
     let motion = build_cursor_motion_tab(state.clone(), on_change.clone(), pause_playback.clone());
     let effects = build_cursor_effects_tab(state.clone(), on_change.clone());
     style.widget.set_visible(true);
@@ -68,12 +59,13 @@ fn build_cursor_panel(
     unavailable_title.add_css_class("recording-editor-cursor-unavailable-title");
     unavailable_title.set_xalign(0.0);
     unavailable_title.set_wrap(true);
+    unavailable_title.set_max_width_chars(20);
 
     let unavailable_detail = Label::new(None);
     unavailable_detail.add_css_class("recording-editor-cursor-unavailable-detail");
     unavailable_detail.set_xalign(0.0);
     unavailable_detail.set_wrap(true);
-    unavailable_detail.set_max_width_chars(30);
+    unavailable_detail.set_max_width_chars(22);
 
     unavailable.append(&unavailable_title);
     unavailable.append(&unavailable_detail);
@@ -96,7 +88,6 @@ fn build_cursor_panel(
     block_unavailable_input.set_propagation_phase(gtk4::PropagationPhase::Capture);
     unavailable.add_controller(block_unavailable_input);
 
-    panel.append(&header);
     panel.append(&pointer_overlay);
 
     style_tab.connect_toggled({
@@ -249,20 +240,13 @@ fn write_cursor(
 fn build_cursor_style_tab(
     state: Arc<Mutex<VideoEditState>>,
     on_change: Rc<dyn Fn()>,
-    pause_playback: PausePlayback,
 ) -> CursorPanel {
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.add_css_class("recording-editor-zoom-body");
     body.add_css_class("recording-editor-cursor-tab-body");
     body.set_hexpand(true);
 
-    let hint = Label::new(Some(&t("Shown over the recording in preview and export")));
-    hint.add_css_class("recording-editor-zoom-hint");
-    hint.set_wrap(true);
-    hint.set_xalign(0.0);
-    body.append(&hint);
-
-    let style_section = sidebar_section(&t("Style"), true, false);
+    let style_section = sidebar_section(&t("Style"), false);
 
     let grid = Grid::new();
     grid.add_css_class("recording-editor-cursor-grid");
@@ -283,7 +267,9 @@ fn build_cursor_style_tab(
             column.set_halign(Align::Fill);
             let preview = DrawingArea::new();
             preview.add_css_class("recording-editor-cursor-preview");
-            preview.set_content_width(72);
+            // Two columns share the 190px content box inside the section
+            // card, so 64px previews keep the Cursor panel at 242px.
+            preview.set_content_width(64);
             preview.set_content_height(56);
             preview.set_hexpand(true);
             let preview_state = state.clone();
@@ -295,6 +281,9 @@ fn build_cursor_style_tab(
             let name = Label::new(Some(&t(theme.label())));
             name.add_css_class("recording-editor-cursor-card-label");
             name.set_xalign(0.5);
+            name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            name.set_max_width_chars(9);
+            card.set_tooltip_text(Some(&t(theme.label())));
             column.append(&preview);
             column.append(&name);
             card.set_child(Some(&column));
@@ -327,25 +316,9 @@ fn build_cursor_style_tab(
     shadow_row.scale.set_range(0.0, 1.0);
     shadow_row.scale.set_increments(0.05, 0.1);
 
-    let default_row = GtkBox::new(Orientation::Horizontal, 8);
-    default_row.add_css_class("recording-editor-zoom-classic");
-    default_row.set_hexpand(true);
-    let default_label = Label::new(Some(&t("Always use the default cursor")));
-    default_label.add_css_class("recording-editor-zoom-classic-label");
-    default_label.set_xalign(0.0);
-    default_label.set_hexpand(true);
-    default_label.set_valign(Align::Center);
-    let always_default = Switch::new();
-    always_default.add_css_class("recording-editor-zoom-switch");
-    always_default.set_valign(Align::Center);
-    always_default.set_halign(Align::End);
-    default_row.append(&default_label);
-    default_row.append(&always_default);
-
     style_section.body.append(&grid);
     style_section.body.append(&size_row.widget);
     style_section.body.append(&shadow_row.widget);
-    style_section.body.append(&default_row);
     body.append(&style_section.root);
 
     let syncing = Rc::new(Cell::new(false));
@@ -363,22 +336,11 @@ fn build_cursor_style_tab(
         on_change.clone(),
         |cursor, value| cursor.shadow = value,
     );
-    bind_switch(
-        &always_default,
-        syncing.clone(),
-        pause_playback,
-        on_change,
-        {
-            let state = state.clone();
-            move |active| state.lock().unwrap().cursor.always_use_default = active
-        },
-    );
 
     let refresh = {
         let cards = cards;
         let size_scale = size_row.scale.clone();
         let shadow_scale = shadow_row.scale.clone();
-        let always_default = always_default.clone();
         let syncing = syncing.clone();
         Rc::new(move || {
             let cursor = state.lock().unwrap().cursor;
@@ -389,7 +351,6 @@ fn build_cursor_style_tab(
             syncing.set(true);
             size_scale.set_value(cursor.size);
             shadow_scale.set_value(cursor.shadow);
-            sync_switch(&always_default, cursor.always_use_default);
             syncing.set(false);
         }) as Rc<dyn Fn()>
     };
@@ -410,7 +371,7 @@ fn build_cursor_motion_tab(
     body.add_css_class("recording-editor-cursor-tab-body");
     body.set_hexpand(true);
 
-    let movement_section = sidebar_section(&t("Movement"), true, false);
+    let movement_section = sidebar_section(&t("Movement"), false);
 
     let presets = GtkBox::new(Orientation::Horizontal, 8);
     presets.add_css_class("recording-editor-motion-preset-row");
@@ -440,15 +401,15 @@ fn build_cursor_motion_tab(
     shake_label.add_css_class("recording-editor-zoom-classic-label");
     shake_label.set_xalign(0.0);
     shake_label.set_hexpand(true);
-    let shake_switch = Switch::new();
-    shake_switch.add_css_class("recording-editor-zoom-switch");
-    shake_switch.set_valign(Align::Center);
-    shake_switch.set_halign(Align::End);
+    shake_label.set_wrap(true);
+    shake_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    shake_label.set_max_width_chars(16);
+    let shake_switch = sidebar_toggle(&t("Remove cursor shake"));
     shake_row.append(&shake_label);
     shake_row.append(&shake_switch);
     movement_section.body.append(&shake_row);
 
-    let rotation_section = sidebar_section(&t("Rotation"), true, false);
+    let rotation_section = sidebar_section(&t("Rotation"), false);
 
     let rotation_modes = GtkBox::new(Orientation::Horizontal, 0);
     rotation_modes.add_css_class("recording-editor-cursor-segments");
@@ -480,23 +441,7 @@ fn build_cursor_motion_tab(
     angle_slider.set_increments(5.0, 45.0);
     rotation_section.body.append(&angle_slider.widget());
 
-    let visibility_section = sidebar_section(&t("Visibility"), true, false);
-
-    // The whole-edit hide: one switch that takes the rendered cursor out of
-    // the preview and the export, with no timeline range to place or manage.
-    let hidden_row = GtkBox::new(Orientation::Horizontal, 8);
-    hidden_row.add_css_class("recording-editor-zoom-classic");
-    hidden_row.set_hexpand(true);
-    let hidden_label = Label::new(Some(&t("Hide cursor")));
-    hidden_label.add_css_class("recording-editor-zoom-classic-label");
-    hidden_label.set_xalign(0.0);
-    hidden_label.set_hexpand(true);
-    let hidden_switch = Switch::new();
-    hidden_switch.add_css_class("recording-editor-zoom-switch");
-    hidden_switch.set_valign(Align::Center);
-    hidden_switch.set_halign(Align::End);
-    hidden_row.append(&hidden_label);
-    hidden_row.append(&hidden_switch);
+    let visibility_section = sidebar_section(&t("Visibility"), false);
 
     let idle_row = GtkBox::new(Orientation::Horizontal, 8);
     idle_row.add_css_class("recording-editor-zoom-classic");
@@ -505,17 +450,13 @@ fn build_cursor_motion_tab(
     idle_label.add_css_class("recording-editor-zoom-classic-label");
     idle_label.set_xalign(0.0);
     idle_label.set_hexpand(true);
-    let idle_switch = Switch::new();
-    idle_switch.add_css_class("recording-editor-zoom-switch");
-    idle_switch.set_valign(Align::Center);
-    idle_switch.set_halign(Align::End);
+    let idle_switch = sidebar_toggle(&t("Hide when idle"));
     idle_row.append(&idle_label);
     idle_row.append(&idle_switch);
 
     let idle_delay_row = cursor_slider_row(&t("Idle delay"));
     idle_delay_row.scale.set_range(120.0, 5000.0);
     idle_delay_row.scale.set_increments(40.0, 200.0);
-    visibility_section.body.append(&hidden_row);
     visibility_section.body.append(&idle_row);
     visibility_section.body.append(&idle_delay_row.widget);
 
@@ -526,10 +467,10 @@ fn build_cursor_motion_tab(
     loop_label.add_css_class("recording-editor-zoom-classic-label");
     loop_label.set_xalign(0.0);
     loop_label.set_hexpand(true);
-    let loop_switch = Switch::new();
-    loop_switch.add_css_class("recording-editor-zoom-switch");
-    loop_switch.set_valign(Align::Center);
-    loop_switch.set_halign(Align::End);
+    loop_label.set_wrap(true);
+    loop_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    loop_label.set_max_width_chars(16);
+    let loop_switch = sidebar_toggle(&t("Loop cursor position"));
     loop_row.append(&loop_label);
     loop_row.append(&loop_switch);
     visibility_section.body.append(&loop_row);
@@ -605,16 +546,6 @@ fn build_cursor_motion_tab(
         state.clone(),
         on_change.clone(),
         |cursor, value| cursor.idle_ms = value,
-    );
-    bind_switch(
-        &hidden_switch,
-        syncing.clone(),
-        pause_playback.clone(),
-        on_change.clone(),
-        {
-            let state = state.clone();
-            move |active| state.lock().unwrap().cursor.hidden = active
-        },
     );
     bind_switch(
         &idle_switch,
@@ -725,7 +656,6 @@ fn build_cursor_motion_tab(
         let smooth_btn = smooth_btn.clone();
         let smooth_scale = smooth_row.scale.clone();
         let speed_scale = speed_row.scale.clone();
-        let hidden_switch = hidden_switch.clone();
         let idle_switch = idle_switch.clone();
         let idle_delay_scale = idle_delay_row.scale.clone();
         let velocity_btn = velocity_btn.clone();
@@ -756,7 +686,6 @@ fn build_cursor_motion_tab(
             }
             smooth_scale.set_value(cursor.smooth);
             speed_scale.set_value(cursor.speed);
-            sync_switch(&hidden_switch, cursor.hidden);
             sync_switch(&idle_switch, cursor.hide_idle);
             idle_delay_scale.set_value(cursor.idle_ms);
             idle_delay_scale.set_sensitive(cursor.hide_idle);
@@ -793,9 +722,13 @@ fn motion_preset_card(title: &str, hint: &str) -> ToggleButton {
     let name = Label::new(Some(title));
     name.add_css_class("recording-editor-motion-preset-label");
     name.set_xalign(0.5);
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name.set_max_width_chars(10);
     let detail = Label::new(Some(hint));
     detail.add_css_class("recording-editor-motion-preset-hint");
     detail.set_xalign(0.5);
+    detail.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    detail.set_max_width_chars(12);
     column.append(&name);
     column.append(&detail);
     card.set_child(Some(&column));
@@ -813,7 +746,7 @@ fn build_cursor_effects_tab(
 
     let live = DrawingArea::new();
     live.add_css_class("recording-editor-click-live-preview");
-    live.set_content_width(240);
+    live.set_content_width(200);
     live.set_content_height(88);
     live.set_hexpand(true);
     let anim_t = Rc::new(Cell::new(0.0));
@@ -850,7 +783,7 @@ fn build_cursor_effects_tab(
     }
     body.append(&live);
 
-    let clicks_section = sidebar_section(&t("Clicks"), true, false);
+    let clicks_section = sidebar_section(&t("Clicks"), false);
     let click_row = GtkBox::new(Orientation::Horizontal, 6);
     click_row.add_css_class("recording-editor-click-effect-row");
     click_row.set_hexpand(true);
@@ -903,7 +836,7 @@ fn build_cursor_effects_tab(
         }
     });
 
-    let sound_section = sidebar_section(&t("Sound"), true, false);
+    let sound_section = sidebar_section(&t("Sound"), false);
 
     let sound_row = GtkBox::new(Orientation::Horizontal, 6);
     sound_row.add_css_class("recording-editor-click-effect-row");

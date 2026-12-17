@@ -1,135 +1,273 @@
-use crate::capture::editor::window::icon_names;
-use crate::recording::editor::model::{EditorTool, VideoEditState};
-use gtk4::{prelude::*, Align, Box as GtkBox, Image, Orientation, ToggleButton};
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-
 use crate::i18n::t;
+use gtk4::{
+    prelude::*, Align, Box as GtkBox, DrawingArea, Label, Orientation, Stack, ToggleButton,
+};
 
-pub(super) struct ToolSection {
-    pub widget: GtkBox,
-    pub refresh: Rc<dyn Fn()>,
+#[derive(Clone, Copy)]
+pub(super) enum Glyph {
+    Canvas,
+    Cursor,
+    Redact,
+    Clips,
+    Video,
+    Zoom,
+    ZoomClip,
+    Mask,
+    Face,
+    Text,
+    Audio,
+    Music,
+    AddMusic,
+    Clock,
 }
 
-/// The tool bar that caps the left column: one icon per tool, with the
-/// selected tool's controls stacked directly beneath it.
-///
-/// Icons follow the reference — media, cursor, and a frame grid — rather than
-/// one button per `EditorTool`. The tools a bare recording opens with (Cursor,
-/// Background) map onto the media and cursor icons; the timeline-driven panels
-/// (Zoom, Hide, Clips) are reached by selecting a clip in the timeline.
-pub(super) fn build_tool_section(
-    state: Arc<Mutex<VideoEditState>>,
-    on_change: Rc<dyn Fn()>,
-) -> ToolSection {
-    let root = GtkBox::new(Orientation::Horizontal, 4);
-    root.add_css_class("recording-editor-tool-section");
-    root.set_hexpand(false);
-    root.set_vexpand(false);
-    root.set_halign(Align::Fill);
-
-    let background = tool_icon_button(icon_names::custom::IMAGE_ALT_SYMBOLIC, &t("Background"));
-    background.set_tooltip_text(Some(&t("Background")));
-    background.connect_clicked({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        move |button| {
-            state.lock().unwrap().selected_tool = EditorTool::Background;
-            button.set_active(true);
-            on_change();
-        }
-    });
-    root.append(&background);
-
-    let cursor = tool_icon_button(icon_names::POINTER_PRIMARY_CLICK, &t("Cursor"));
-    cursor.set_tooltip_text(Some(&t("Cursor")));
-    cursor.set_active(true);
-    cursor.connect_clicked({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        move |button| {
-            state.lock().unwrap().selected_tool = EditorTool::Cursor;
-            button.set_active(true);
-            on_change();
-        }
-    });
-    root.append(&cursor);
-
-    // Frame and motion tools. These drive the timeline rather than the
-    // sidebar, so selecting one hands the sidebar back to whatever the
-    // timeline currently has selected.
-    let clips = tool_icon_button(
-        icon_names::custom::OVERLAPPING_WINDOWS_SYMBOLIC,
-        &t("Clips"),
-    );
-    clips.set_tooltip_text(Some(&t("Clips")));
-    clips.connect_clicked({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        move |button| {
-            let mut guard = state.lock().unwrap();
-            guard.selected_tool = EditorTool::Timeline;
-            drop(guard);
-            button.set_active(true);
-            on_change();
-        }
-    });
-    root.append(&clips);
-
-    let refresh = {
-        let background = background.clone();
-        let cursor = cursor.clone();
-        let clips = clips.clone();
-        Rc::new(move || {
-            let (tool, _has_video) = {
-                let guard = state.lock().unwrap();
-                (guard.selected_tool, guard.has_source_video())
+impl Glyph {
+    pub(super) fn widget(self) -> DrawingArea {
+        let area = DrawingArea::new();
+        area.set_content_width(18);
+        area.set_content_height(18);
+        area.set_halign(Align::Center);
+        area.set_valign(Align::Center);
+        area.set_draw_func(move |area, cr, w, h| {
+            use gtk4::cairo::{LineCap, LineJoin, Operator};
+            use std::f64::consts::{PI, TAU};
+            let color = area.color();
+            cr.scale(w as f64 / 20., h as f64 / 20.);
+            cr.set_source_rgba(
+                color.red() as f64,
+                color.green() as f64,
+                color.blue() as f64,
+                color.alpha() as f64,
+            );
+            cr.set_line_width(1.7);
+            cr.set_line_cap(LineCap::Round);
+            cr.set_line_join(LineJoin::Round);
+            let rect = |x: f64, y: f64, width: f64, height: f64, r: f64| {
+                cr.new_sub_path();
+                cr.arc(x + width - r, y + r, r, -PI / 2., 0.);
+                cr.arc(x + width - r, y + height - r, r, 0., PI / 2.);
+                cr.arc(x + r, y + height - r, r, PI / 2., PI);
+                cr.arc(x + r, y + r, r, PI, PI * 1.5);
+                cr.close_path();
             };
-            // Timeline has its own icon; the other two go inactive while a
-            // timeline selection drives the panel below.
-            background.set_active(tool == EditorTool::Background);
-            cursor.set_active(tool == EditorTool::Cursor);
-            clips.set_active(tool == EditorTool::Timeline);
-        }) as Rc<dyn Fn()>
-    };
-
-    ToolSection {
-        widget: root,
-        refresh,
+            let line = |x, y, u, v| {
+                cr.move_to(x, y);
+                cr.line_to(u, v);
+            };
+            cr.push_group();
+            match self {
+                Self::Canvas => {
+                    rect(2., 2., 12., 12., 3.);
+                    let _ = cr.stroke();
+                    cr.set_operator(Operator::Clear);
+                    rect(6., 6., 13., 13., 3.);
+                    let _ = cr.fill();
+                    cr.set_operator(Operator::Over);
+                    rect(7., 7., 11., 11., 2.5);
+                    let _ = cr.stroke();
+                }
+                Self::Cursor => {
+                    cr.move_to(3., 2.);
+                    for (x, y) in [
+                        (17., 10.),
+                        (11.5, 11.5),
+                        (15., 17.),
+                        (12., 18.5),
+                        (8.5, 13.),
+                        (5., 17.),
+                    ] {
+                        cr.line_to(x, y);
+                    }
+                    cr.close_path();
+                    let _ = cr.stroke();
+                }
+                Self::Clips => {
+                    rect(1., 1., 18., 18., 5.);
+                    let _ = cr.fill();
+                    cr.set_operator(Operator::Clear);
+                    line(1., 6., 19., 6.);
+                    line(6., 1., 7., 6.);
+                    line(12., 1., 13., 6.);
+                    let _ = cr.stroke();
+                    let y = 12.5;
+                    cr.move_to(8., y - 2.6);
+                    cr.line_to(13., y);
+                    cr.line_to(8., y + 2.6);
+                    cr.close_path();
+                    let _ = cr.fill();
+                    let _ = cr.stroke();
+                }
+                Self::Video => {
+                    rect(2., 3., 16., 14., 3.);
+                    let _ = cr.fill();
+                    cr.set_operator(Operator::Clear);
+                    cr.move_to(8., 6.6);
+                    cr.line_to(13.5, 10.);
+                    cr.line_to(8., 13.4);
+                    cr.close_path();
+                    let _ = cr.fill();
+                    cr.set_operator(Operator::Over);
+                }
+                Self::Zoom => {
+                    cr.arc(8.5, 8.5, 7.6, 0., TAU);
+                    let _ = cr.fill();
+                    line(13.5, 13.5, 18., 18.);
+                    cr.set_line_width(2.7);
+                    let _ = cr.stroke();
+                    cr.set_operator(Operator::Clear);
+                    line(5.8, 8.5, 11.2, 8.5);
+                    line(8.5, 5.8, 8.5, 11.2);
+                    cr.set_line_width(1.6);
+                    let _ = cr.stroke();
+                }
+                Self::ZoomClip => {
+                    cr.arc(8.5, 8.5, 5.8, 0., TAU);
+                    let _ = cr.stroke();
+                    line(12.9, 12.9, 17.5, 17.5);
+                    let _ = cr.stroke();
+                }
+                Self::Face => {
+                    cr.arc(10., 10., 8., 0., TAU);
+                    let _ = cr.stroke();
+                    for x in [7., 13.] {
+                        line(x, 7., x, 8.5);
+                    }
+                    let _ = cr.stroke();
+                    cr.arc(10., 10., 4., 0.6, 2.54);
+                    let _ = cr.stroke();
+                }
+                Self::Text => {
+                    line(3., 6., 3., 3.);
+                    cr.line_to(17., 3.);
+                    cr.line_to(17., 6.);
+                    line(10., 3., 10., 17.);
+                    line(7., 17., 13., 17.);
+                    let _ = cr.stroke();
+                }
+                Self::Redact => {
+                    rect(2., 4., 16., 12., 3.);
+                    let _ = cr.stroke();
+                    rect(5., 8., 10., 4., 1.);
+                    let _ = cr.fill();
+                }
+                Self::Mask => {
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            rect(1.5 + 6. * i as f64, 1.5 + 6. * j as f64, 5., 5., 1.);
+                            cr.set_source_rgba(
+                                color.red() as f64,
+                                color.green() as f64,
+                                color.blue() as f64,
+                                if (i + j) % 2 == 0 { 1. } else { 0.45 },
+                            );
+                            let _ = cr.fill();
+                        }
+                    }
+                }
+                Self::Audio => {
+                    rect(6., 1., 8., 13., 4.);
+                    let _ = cr.fill();
+                    cr.arc(10., 9., 7., 0., PI);
+                    line(10., 16., 10., 18.5);
+                    let _ = cr.stroke();
+                }
+                Self::Music | Self::AddMusic => {
+                    cr.arc(6., 15., 3.5, 0., TAU);
+                    let _ = cr.fill();
+                    line(8.6, 15., 8.6, 4.);
+                    cr.line_to(17., 2.);
+                    cr.line_to(17., 5.);
+                    cr.line_to(8.6, 7.);
+                    let _ = cr.stroke();
+                    if matches!(self, Self::AddMusic) {
+                        line(12., 13., 18., 13.);
+                        line(15., 10., 15., 16.);
+                        let _ = cr.stroke();
+                    }
+                }
+                Self::Clock => {
+                    cr.arc(10., 10., 7.4, 0., TAU);
+                    let _ = cr.stroke();
+                    line(10., 10., 10., 5.2);
+                    line(10., 10., 13.7, 12.2);
+                    let _ = cr.stroke();
+                }
+            }
+            cr.set_operator(Operator::Over);
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+        });
+        area
     }
 }
 
-fn tool_icon_button(icon_name: &str, label: &str) -> ToggleButton {
-    let button = ToggleButton::new();
-    button.add_css_class("recording-editor-tool-section-btn");
-    button.set_has_frame(false);
-    button.set_hexpand(true);
-    button.set_tooltip_text(Some(label));
-    let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(18);
-    icon.set_halign(Align::Center);
-    icon.set_valign(Align::Center);
-    button.set_child(Some(&icon));
-    button
+pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
+    let root = GtkBox::new(Orientation::Horizontal, 2);
+    root.add_css_class("recording-editor-tool-section");
+    root.set_homogeneous(true);
+    let mut first = None;
+    let redact = ToggleButton::new();
+    for (name, icon, label) in [
+        ("canvas", Glyph::Canvas, t("Canvas")),
+        ("cursor", Glyph::Cursor, t("Cursor")),
+        ("redact", Glyph::Redact, t("Redact")),
+    ] {
+        let button = if name == "redact" {
+            redact.clone()
+        } else {
+            ToggleButton::new()
+        };
+        button.add_css_class("recording-editor-tool-section-btn");
+        button.set_has_frame(false);
+        let content = GtkBox::new(Orientation::Vertical, 3);
+        content.set_halign(Align::Center);
+        content.set_valign(Align::Center);
+        let symbol = icon.widget();
+        symbol.set_content_width(16);
+        symbol.set_content_height(16);
+        content.append(&symbol);
+        let caption = Label::new(Some(&label));
+        caption.set_max_width_chars(9);
+        caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        content.append(&caption);
+        button.set_child(Some(&content));
+        button.set_tooltip_text(Some(&label));
+        if let Some(first) = &first {
+            button.set_group(Some(first));
+        } else {
+            button.set_active(true);
+            first = Some(button.clone());
+        }
+        button.connect_toggled({
+            let pages = pages.clone();
+            move |button| {
+                if button.is_active() {
+                    pages.set_visible_child_name(name);
+                }
+            }
+        });
+        root.append(&button);
+    }
+    (root, redact)
 }
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn rail_exposes_background_next_to_cursor() {
-        let source = include_str!("tool_section.rs");
-        assert!(
-            source.contains("EditorTool::Background"),
-            "rail must be able to select the Background tool"
-        );
-        assert!(
-            source.contains("\"Background\""),
-            "rail needs a Background button next to Cursor"
-        );
-        assert!(
-            source.contains("IMAGE_ALT_SYMBOLIC"),
-            "Background rail button should reuse the image-editor backdrop icon"
-        );
+        let source = include_str!("tool_section.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let canvas = source
+            .find(r#"("canvas", Glyph::Canvas, t("Canvas"))"#)
+            .unwrap();
+        let cursor = source
+            .find(r#"("cursor", Glyph::Cursor, t("Cursor"))"#)
+            .unwrap();
+        assert!(canvas < cursor);
+        assert!(source.contains("pages.set_visible_child_name(name)"));
+        assert!(include_str!("tool_sidebar.rs")
+            .contains(r#"pages.add_named(&background_panel.widget, Some("canvas"))"#));
     }
 
     #[test]

@@ -43,9 +43,9 @@ pub const MAX_MOTION_TEXT_SIZE: f64 = 2.2;
 /// rectangle is the full stage and their position band is the full 0..1.
 pub const MIN_MOTION_TEXT_CANVAS_POS: f64 = 0.0;
 pub const MAX_MOTION_TEXT_CANVAS_POS: f64 = 1.0;
-/// New Canvas titles open as a left-aligned paragraph a little under half the
-/// composition wide; 0 keeps the legacy natural-width, card-relative title.
-pub const DEFAULT_MOTION_TEXT_CANVAS_WIDTH: f64 = 0.45;
+/// Auto width reserves only the space a new outside title actually needs.
+/// Explicit paragraph widths remain part of the saved title format.
+pub const DEFAULT_MOTION_TEXT_CANVAS_WIDTH: f64 = 0.0;
 pub const DEFAULT_MOTION_TEXT_TYPEWRITER_SECONDS: f64 = 0.8;
 pub const DEFAULT_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.55;
 pub const MIN_MOTION_TEXT_TRANSITION_SECONDS: f64 = 0.05;

@@ -972,9 +972,7 @@ pub fn bind_zoom_track(
     area.add_controller(menu);
 }
 
-/// Pressing the sound lane opens it and picks the piece under the pointer, so
-/// the Clip panel edits the sound of the piece that was clicked. The lane has
-/// no clips of its own: it draws the composition's pieces and their waveform.
+/// The waveform represents the whole source track, not independent audio clips.
 pub fn bind_sound_lane(
     area: &DrawingArea,
     state: Arc<Mutex<VideoEditState>>,
@@ -987,23 +985,13 @@ pub fn bind_sound_lane(
         let state = state.clone();
         let redraw = redraw.clone();
         let lanes = lanes.clone();
-        move |gesture, _, x, _| {
-            let width = gesture
-                .widget()
-                .map(|widget| widget.allocated_width().max(1) as f64)
-                .unwrap_or(1.0);
+        move |_, _, _, _| {
             {
                 let mut guard = state.lock().unwrap();
-                // The piece under the pointer is the one the video lane draws
-                // there, so the click selects it exactly as a click on the
-                // video clip would.
-                let segment = video_layout(&guard, width)
-                    .into_iter()
-                    .find(|&(_, _, x0, x1)| x >= x0 && x <= x1)
-                    .map(|(_, segment, _, _)| segment);
-                if let Some(index) = segment {
-                    select_video(&mut guard, Some(index));
-                }
+                guard.selected_tool = crate::recording::editor::model::EditorTool::Audio;
+                guard.selected_zoom = None;
+                guard.selected_segment = None;
+                guard.set_add_zoom_tool(false);
             }
             lanes.open(TimelineLane::Sound);
             redraw();

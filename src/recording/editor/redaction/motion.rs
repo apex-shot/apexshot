@@ -784,7 +784,12 @@ fn estimate_translation(
     height: usize,
 ) -> FrameEstimate {
     let frame_len = width * height;
-    if previous.len() < frame_len || current.len() < frame_len || width < 8 || height < 8 {
+    if previous == current
+        || previous.len() < frame_len
+        || current.len() < frame_len
+        || width < 8
+        || height < 8
+    {
         return FrameEstimate {
             dx: 0,
             dy: 0,

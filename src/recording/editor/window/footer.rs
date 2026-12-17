@@ -1,10 +1,11 @@
 use super::dialogs;
 use super::export_flow;
 use crate::recording::editor::ffmpeg;
-use crate::recording::editor::model::{format_size, VideoEditState};
+use crate::recording::editor::model::VideoEditState;
 use gtk4::{
-    gio, glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, FileChooserAction,
-    FileChooserNative, FileFilter, Image, Label, Orientation, ResponseType, Spinner,
+    gio, glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea,
+    FileChooserAction, FileChooserNative, FileFilter, Image, Label, Orientation, ResponseType,
+    Spinner,
 };
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -107,6 +108,124 @@ fn icon_action_button(icon_name: &str, tooltip: &str) -> Button {
     button
 }
 
+/// Paint the same export arrow and upgrade disc the image editor's Export
+/// button uses.
+fn export_action_icon(upgrade: bool) -> DrawingArea {
+    let icon = DrawingArea::new();
+    icon.set_content_width(16);
+    icon.set_content_height(16);
+    icon.set_valign(Align::Center);
+    icon.set_draw_func(move |area, cr, width, height| {
+        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
+        let color = area.color();
+        cr.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            color.alpha().into(),
+        );
+        cr.set_line_width(1.35);
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        if upgrade {
+            // Cut the arrow out of the disc so the gradient shows through.
+            cr.push_group();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.arc(8.0, 8.0, 7.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            cr.set_operator(gtk4::cairo::Operator::Clear);
+            cr.move_to(8.0, 11.5);
+            cr.line_to(8.0, 4.5);
+            cr.move_to(4.9, 7.6);
+            cr.line_to(8.0, 4.5);
+            cr.line_to(11.1, 7.6);
+            let _ = cr.stroke();
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint();
+            return;
+        }
+        cr.move_to(5.0, 4.0);
+        cr.line_to(8.0, 1.0);
+        cr.line_to(11.0, 4.0);
+        cr.move_to(8.0, 1.0);
+        cr.line_to(8.0, 10.0);
+        cr.move_to(4.5, 6.0);
+        cr.line_to(3.5, 6.0);
+        cr.curve_to(2.0, 6.0, 2.0, 7.0, 2.0, 8.0);
+        cr.line_to(2.0, 13.0);
+        cr.curve_to(2.0, 14.0, 2.5, 15.0, 4.0, 15.0);
+        cr.line_to(12.0, 15.0);
+        cr.curve_to(13.5, 15.0, 14.0, 14.0, 14.0, 13.0);
+        cr.line_to(14.0, 8.0);
+        cr.curve_to(14.0, 7.0, 14.0, 6.0, 12.5, 6.0);
+        cr.line_to(11.5, 6.0);
+        let _ = cr.stroke();
+    });
+    icon
+}
+
+fn set_export_button_face(button: &Button, face: &str) {
+    let upgrade = button.has_css_class("recording-editor-export-upgrade");
+    let row = GtkBox::new(Orientation::Horizontal, 6);
+    row.set_halign(Align::Center);
+    row.set_valign(Align::Center);
+    row.append(&export_action_icon(upgrade));
+    let label = Label::new(Some(face));
+    label.set_valign(Align::Center);
+    row.append(&label);
+    button.set_child(Some(&row));
+}
+
+/// Only a Studio export that exhausted its trial should offer an upgrade.
+/// The click handler still runs the normal export gate, including its retry.
+pub(super) fn sync_export_face(button: &Button, access: &crate::studio_entitlement::StudioAccess) {
+    use crate::studio_entitlement::{StudioAccess, StudioEntitlementError};
+    // Busy and success faces own their child until export completes.
+    if !button.is_sensitive() || button.has_css_class("editor-button-success") {
+        return;
+    }
+    let upgrade = matches!(
+        access,
+        StudioAccess::Blocked(StudioEntitlementError::NotActivated)
+    );
+    if button.has_css_class("recording-editor-export-upgrade") == upgrade {
+        return;
+    }
+    if upgrade {
+        button.add_css_class("recording-editor-export-upgrade");
+        set_export_button_face(button, &t("Upgrade"));
+    } else {
+        button.remove_css_class("recording-editor-export-upgrade");
+        set_export_button_face(button, &t("Export"));
+    }
+}
+
+fn export_button_label(button: &Button) -> String {
+    button
+        .child()
+        .and_then(|child| child.downcast::<GtkBox>().ok())
+        .and_then(|row| row.last_child())
+        .and_then(|child| child.downcast::<Label>().ok())
+        .map(|label| label.text().to_string())
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| t("Export").into())
+}
+
+fn set_export_button_label(button: &Button, text: &str) {
+    if let Some(label) = button
+        .child()
+        .and_then(|child| child.downcast::<GtkBox>().ok())
+        .and_then(|row| row.last_child())
+        .and_then(|child| child.downcast::<Label>().ok())
+    {
+        if label.text() != text {
+            label.set_text(text);
+        }
+    } else {
+        button.set_label(text);
+    }
+}
+
 pub(super) fn build_export_action(
     window: &ApplicationWindow,
     state: Arc<Mutex<VideoEditState>>,
@@ -120,11 +239,7 @@ pub(super) fn build_export_action(
     button.add_css_class("recording-editor-title-export");
     button.set_tooltip_text(Some(&t("Export the edited MP4")));
     button.set_valign(Align::Center);
-
-    let label = Label::new(Some(&t("Export")));
-    label.set_halign(Align::Center);
-    label.set_valign(Align::Center);
-    button.set_child(Some(&label));
+    set_export_button_face(&button, &t("Export"));
 
     let spinner = Spinner::new();
     spinner.set_size_request(12, 12);
@@ -146,16 +261,6 @@ pub(super) fn build_export_action(
     );
 
     (button, spinner)
-}
-
-pub(super) fn update_estimate(label: &Label, state: &Arc<Mutex<VideoEditState>>, _trim_only: bool) {
-    let state = state.lock().unwrap();
-    let trim_only = !state.needs_reencode();
-    label.set_text(&format!(
-        "~{}",
-        format_size(state.estimated_size_bytes(trim_only)),
-    ));
-    label.set_tooltip_text(Some(&t("Estimated export size")));
 }
 
 fn wire_upload_button(
@@ -549,9 +654,9 @@ fn start_card_export(
     export_cancellation: &Arc<AtomicBool>,
 ) {
     state.lock().unwrap().export_settings = export_state.export_settings;
-    let idle_label = export_button.label().unwrap_or_else(|| t("Export").into());
+    let idle_label = export_button_label(export_button);
     exporting.set(true);
-    export_button.set_label(&t("Exporting…"));
+    set_export_button_label(export_button, &t("Exporting…"));
     spinner.set_visible(true);
     spinner.start();
     for control in controls {
@@ -563,7 +668,7 @@ fn start_card_export(
     let exporting = exporting.clone();
     let export_button = export_button.clone();
     let restore = Rc::new(move || {
-        export_button.set_label(&idle_label);
+        set_export_button_label(&export_button, &idle_label);
         spinner.stop();
         spinner.set_visible(false);
         for control in &controls {
@@ -738,8 +843,8 @@ mod tests {
         let export = source.split("fn wire_export_button(").nth(1).unwrap();
         assert!(export.contains("if exporting.get()"));
         assert!(export.contains("export_flow_active.get()"));
-        assert!(export.contains("export_button.set_label(&t(\"Exporting…\"))"));
-        assert!(export.contains("export_button.set_label(&idle_label)"));
+        assert!(export.contains("set_export_button_label(export_button, &t(\"Exporting…\"))"));
+        assert!(export.contains("set_export_button_label(&export_button, &idle_label)"));
         assert!(export.contains("control.set_sensitive(false)"));
         let card = include_str!("export_card.rs");
         let hand_backs = card

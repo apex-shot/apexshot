@@ -199,20 +199,6 @@ pub fn tooltip_text(access: crate::studio_entitlement::StudioAccess) -> Option<S
     }
 }
 
-/// Keep `button`'s tooltip showing the trial count for the capabilities
-/// `capabilities` returns, restoring the tooltip it had at attach time
-/// whenever the output is free or licensed.
-///
-/// Editors change their Studio usage through many controls, so the tooltip
-/// follows them on a quiet timer instead of each control remembering to push
-/// an update. The timer stops with the button's window.
-pub fn attach_export_tooltip<F>(button: &gtk4::Button, capabilities: F)
-where
-    F: Fn() -> crate::studio_entitlement::StudioCapabilities + 'static,
-{
-    attach_export_feedback(button, capabilities, |_, _| {});
-}
-
 /// Refresh the tooltip and optional editor-specific styling from the same access check.
 pub(crate) fn attach_export_feedback(
     button: &gtk4::Button,

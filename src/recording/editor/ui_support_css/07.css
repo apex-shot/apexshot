@@ -8,88 +8,60 @@
 
             .recording-editor-stage {
                 min-height: 0;
-                /* The video play area is the one surface that is not the
-                 * chrome: it stays black so it matches the preview scene
-                 * once a video loads (`recording-editor-preview-bg`, which
-                 * uses this same token) and the export's fill-less backdrop. */
-                background: @recording-editor-video-surface;
-                border-radius: 12px;
+                background: @recording-editor-stage-surface;
             }
 
             .recording-editor-stage-tools {
-                padding: 0 16px 14px 16px;
+                margin: 6px 0 14px 0;
+                padding: 6px;
+                background: @recording-editor-surface;
+                border-radius: 9px;
             }
 
             button.recording-editor-stage-chip {
-                min-height: 28px;
-                padding: 0 10px;
+                min-height: 34px;
+                padding: 0 14px;
                 border: none;
-                border-radius: 8px;
+                border-radius: 5px;
                 background: transparent;
-                color: alpha(white, 0.72);
+                box-shadow: none;
+                color: rgba(255, 255, 255, 0.86);
             }
 
             button.recording-editor-stage-chip:hover {
                 background: alpha(white, 0.06);
-                color: alpha(white, 0.94);
+                color: #ffffff;
+            }
+
+            button.recording-editor-frame-chip {
+                padding: 0 12px;
+            }
+
+            .recording-editor-stage-chip drawingarea {
+                color: inherit;
             }
 
             .recording-editor-stage-chip-label {
                 color: inherit;
                 font-size: 12px;
-                font-weight: 500;
+                font-weight: 600;
             }
 
             .recording-editor-stage-rule {
                 min-width: 1px;
-                min-height: 14px;
-                background: alpha(white, 0.14);
-            }
-
-            popover.recording-editor-stage-aspect,
-            popover.recording-editor-stage-aspect contents,
-            popover.recording-editor-stage-aspect > contents,
-            popover.recording-editor-stage-aspect > arrow {
-                padding: 0;
-                margin: 0;
-                min-width: 0;
-                min-height: 0;
-                background: #1c1c1c;
-                border: none;
-                outline: none;
-                box-shadow: none;
-                border-radius: 4px;
-            }
-
-            .recording-editor-stage-aspect-list {
-                min-width: 88px;
-                padding: 4px;
-                border-radius: 4px;
-                border: none;
-                outline: none;
-                background: #1c1c1c;
-                box-shadow: none;
-            }
-
-            button.recording-editor-stage-aspect-item {
-                min-height: 26px;
-                padding: 0 10px;
-                border: none;
-                border-radius: 4px;
-                background: transparent;
-                color: alpha(white, 0.78);
-                font-size: 12px;
-            }
-
-            button.recording-editor-stage-aspect-item:hover {
-                background: alpha(white, 0.08);
-                color: alpha(white, 0.96);
+                min-height: 18px;
+                margin: 0 6px;
+                background: alpha(white, 0.12);
             }
 
             /* ── Light theme: the stage chrome sits on the light video surface ── */
 
+            .editor-theme-light .recording-editor-stage-tools {
+                background: #eef0f5;
+            }
+
             .editor-theme-light button.recording-editor-stage-chip {
-                color: alpha(#1d2129, 0.72);
+                color: #1d2129;
             }
 
             .editor-theme-light button.recording-editor-stage-chip:hover {
@@ -98,28 +70,7 @@
             }
 
             .editor-theme-light .recording-editor-stage-rule {
-                background: alpha(#111827, 0.14);
-            }
-
-            .editor-theme-light popover.recording-editor-stage-aspect,
-            .editor-theme-light popover.recording-editor-stage-aspect contents,
-            .editor-theme-light popover.recording-editor-stage-aspect > contents,
-            .editor-theme-light popover.recording-editor-stage-aspect > arrow,
-            .editor-theme-light .recording-editor-stage-aspect-list {
-                background: #ffffff;
-            }
-
-            .editor-theme-light .recording-editor-stage-aspect-list {
-                border: 1px solid alpha(#111827, 0.14);
-            }
-
-            .editor-theme-light button.recording-editor-stage-aspect-item {
-                color: alpha(#1d2129, 0.78);
-            }
-
-            .editor-theme-light button.recording-editor-stage-aspect-item:hover {
-                background: alpha(#111827, 0.08);
-                color: #1d2129;
+                background: alpha(#111827, 0.12);
             }
 
             .recording-editor-timeline-dock {
@@ -335,8 +286,8 @@
             }
 
             .recording-editor-tool-sidebar {
-                min-width: 288px;
-                max-width: 288px;
+                min-width: 242px;
+                max-width: 242px;
                 background: transparent;
                 border-left: none;
             }
@@ -761,6 +712,54 @@
             }
 
             button.recording-editor-zoom-mode-btn:disabled {
+                opacity: 0.35;
+            }
+
+            .recording-editor-zoom-transition {
+                padding: 4px;
+                border-radius: 10px;
+                background: alpha(white, 0.05);
+            }
+
+            button.recording-editor-zoom-transition-btn {
+                min-height: 46px;
+                padding: 6px 4px 5px;
+                border: none;
+                border-radius: 8px;
+                background: transparent;
+                color: alpha(white, 0.62);
+                font-size: 11px;
+                font-weight: 600;
+                box-shadow: none;
+            }
+
+            button.recording-editor-zoom-transition-btn label {
+                color: inherit;
+                font-size: 11px;
+                font-weight: 600;
+            }
+
+            button.recording-editor-zoom-transition-btn drawingarea {
+                color: inherit;
+            }
+
+            button.recording-editor-zoom-transition-btn:hover {
+                color: alpha(white, 0.88);
+                background: alpha(white, 0.04);
+            }
+
+            button.recording-editor-zoom-transition-btn:checked,
+            button.recording-editor-zoom-transition-btn:checked:hover {
+                background: alpha(white, 0.13);
+                color: #ffffff;
+            }
+
+            button.recording-editor-zoom-transition-btn:checked label,
+            button.recording-editor-zoom-transition-btn:checked:hover label {
+                color: inherit;
+            }
+
+            button.recording-editor-zoom-transition-btn:disabled {
                 opacity: 0.35;
             }
 

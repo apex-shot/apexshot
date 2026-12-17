@@ -6271,3 +6271,150 @@ msgstr "结束"
 
 msgid "Period"
 msgstr "周期"
+
+msgid "1 clip"
+msgstr "1 个片段"
+
+msgid "Add music"
+msgstr "添加音乐"
+
+msgid "Audio Settings"
+msgstr "音频设置"
+
+msgid "Auto zoom"
+msgstr "自动缩放"
+
+msgid "Back to layers"
+msgstr "返回图层"
+
+msgid "Cancel scanning"
+msgstr "取消扫描"
+
+msgid "Delete audio track?"
+msgstr "删除音轨？"
+
+msgid "Delete redaction"
+msgstr "移除遮挡"
+
+msgid "Delete redaction?"
+msgstr "移除遮挡？"
+
+msgid "Delete video clip"
+msgstr "删除视频片段"
+
+msgid "Delete video clip?"
+msgstr "删除视频片段？"
+
+msgid "Delete zoom?"
+msgstr "删除缩放？"
+
+msgid "Face"
+msgstr "人脸"
+
+msgid "Hide Cursor"
+msgstr "隐藏光标"
+
+msgid "Hide the cursor while this clip plays."
+msgstr "播放此片段时隐藏光标。"
+
+msgid "Hover to Add Zoom"
+msgstr "悬停以添加缩放"
+
+msgid "Layers"
+msgstr "图层"
+
+msgid "Manual zoom"
+msgstr "手动缩放"
+
+msgid "Mask"
+msgstr "蒙版"
+
+msgid "Music"
+msgstr "音乐"
+
+msgid "Music Settings"
+msgstr "音乐设置"
+
+msgid "Nothing private found"
+msgstr "未发现隐私信息"
+
+msgid "Open a video to see its layers"
+msgstr "打开视频以查看图层"
+
+msgid "Original length: {original}"
+msgstr "原始时长：{original}"
+
+msgid "Remove music?"
+msgstr "移除音乐？"
+
+msgid "The content covered by this mask will be visible in the exported video."
+msgstr "导出的视频将显示此蒙版遮挡的内容。"
+
+msgid "The scan found no matching content. Use Manual to cover anything it missed."
+msgstr "扫描未找到匹配的内容。请使用“手动”遮挡遗漏的内容。"
+
+msgid "This removes the background music from the project."
+msgstr "这会从项目中移除背景音乐。"
+
+msgid "This removes the clip from the timeline. Your original recording stays intact."
+msgstr "这会从时间轴中移除片段，不会改动原始录制文件。"
+
+msgid "This removes the recording’s audio from every clip."
+msgstr "这会从所有片段中移除录制的音频。"
+
+msgid "This removes the selected zoom from the timeline."
+msgstr "这会从时间轴中移除所选缩放。"
+
+msgid "Use Zoom to place a manual zoom on the recording."
+msgstr "使用“Zoom”为录制内容添加手动缩放。"
+
+msgid "Video Settings"
+msgstr "视频设置"
+
+msgid "Video clips"
+msgstr "视频片段"
+
+msgid "{count} clips"
+msgstr "{count} 个片段"
+
+msgid "Post"
+msgstr "帖子"
+
+msgid "Portrait"
+msgstr "竖版"
+
+msgid "Story"
+msgstr "快拍"
+
+msgid "Tweet"
+msgstr "推文"
+
+msgid "Cover"
+msgstr "封面"
+
+msgid "Banner"
+msgstr "横幅"
+
+msgid "Thumbnail"
+msgstr "缩略图"
+
+msgid "Long"
+msgstr "长图"
+
+msgid "Optimal"
+msgstr "最佳"
+
+msgid "W"
+msgstr "宽"
+
+msgid "H"
+msgstr "高"
+
+msgid "Delivery address confirmed"
+msgstr "收货地址已确认"
+
+msgid "Please check the details."
+msgstr "请核对详细信息。"
+
+msgid "Account details"
+msgstr "账户信息"

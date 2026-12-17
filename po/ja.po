@@ -6279,3 +6279,150 @@ msgstr "終了"
 
 msgid "Period"
 msgstr "周期"
+
+msgid "1 clip"
+msgstr "1 クリップ"
+
+msgid "Add music"
+msgstr "音楽を追加"
+
+msgid "Audio Settings"
+msgstr "音声設定"
+
+msgid "Auto zoom"
+msgstr "自動ズーム"
+
+msgid "Back to layers"
+msgstr "レイヤーに戻る"
+
+msgid "Cancel scanning"
+msgstr "スキャンをキャンセル"
+
+msgid "Delete audio track?"
+msgstr "音声トラックを削除しますか？"
+
+msgid "Delete redaction"
+msgstr "秘匿を解除"
+
+msgid "Delete redaction?"
+msgstr "秘匿を解除しますか？"
+
+msgid "Delete video clip"
+msgstr "動画クリップを削除"
+
+msgid "Delete video clip?"
+msgstr "動画クリップを削除しますか？"
+
+msgid "Delete zoom?"
+msgstr "ズームを解除しますか？"
+
+msgid "Face"
+msgstr "顔"
+
+msgid "Hide Cursor"
+msgstr "カーソルを非表示"
+
+msgid "Hide the cursor while this clip plays."
+msgstr "このクリップの再生中はカーソルを非表示にします。"
+
+msgid "Hover to Add Zoom"
+msgstr "カーソルを合わせてズームを追加"
+
+msgid "Layers"
+msgstr "レイヤー"
+
+msgid "Manual zoom"
+msgstr "手動ズーム"
+
+msgid "Mask"
+msgstr "マスク"
+
+msgid "Music"
+msgstr "音楽"
+
+msgid "Music Settings"
+msgstr "音楽設定"
+
+msgid "Nothing private found"
+msgstr "個人情報は見つかりませんでした"
+
+msgid "Open a video to see its layers"
+msgstr "動画を開くとレイヤーが表示されます"
+
+msgid "Original length: {original}"
+msgstr "元の長さ：{original}"
+
+msgid "Remove music?"
+msgstr "音楽を削除しますか？"
+
+msgid "The content covered by this mask will be visible in the exported video."
+msgstr "このマスクで隠した内容が書き出した動画に表示されます。"
+
+msgid "The scan found no matching content. Use Manual to cover anything it missed."
+msgstr "該当する内容は見つかりませんでした。見落としがあれば「手動」で隠してください。"
+
+msgid "This removes the background music from the project."
+msgstr "プロジェクトから BGM を削除します。"
+
+msgid "This removes the clip from the timeline. Your original recording stays intact."
+msgstr "タイムラインからクリップを削除します。元の録画は変更されません。"
+
+msgid "This removes the recording’s audio from every clip."
+msgstr "すべてのクリップから録画時の音声を削除します。"
+
+msgid "This removes the selected zoom from the timeline."
+msgstr "選択したズームをタイムラインから削除します。"
+
+msgid "Use Zoom to place a manual zoom on the recording."
+msgstr "「ズーム」で録画に手動ズームを追加できます。"
+
+msgid "Video Settings"
+msgstr "動画設定"
+
+msgid "Video clips"
+msgstr "動画クリップ"
+
+msgid "{count} clips"
+msgstr "{count} クリップ"
+
+msgid "Post"
+msgstr "投稿"
+
+msgid "Portrait"
+msgstr "縦長"
+
+msgid "Story"
+msgstr "ストーリー"
+
+msgid "Tweet"
+msgstr "ツイート"
+
+msgid "Cover"
+msgstr "カバー"
+
+msgid "Banner"
+msgstr "バナー"
+
+msgid "Thumbnail"
+msgstr "サムネイル"
+
+msgid "Long"
+msgstr "縦長"
+
+msgid "Optimal"
+msgstr "最適"
+
+msgid "W"
+msgstr "幅"
+
+msgid "H"
+msgstr "高"
+
+msgid "Delivery address confirmed"
+msgstr "配送先を確認しました"
+
+msgid "Please check the details."
+msgstr "内容をご確認ください。"
+
+msgid "Account details"
+msgstr "アカウント情報"

@@ -139,6 +139,25 @@ pub struct MutterMonitorInfo {
     pub scale: f64,
 }
 
+impl MutterMonitorInfo {
+    /// Use the active logical scale, not the mode's preferred scale.
+    pub(crate) fn logical_region(
+        &self,
+    ) -> Option<crate::recording::editor::sidecar::CaptureRegion> {
+        if !self.scale.is_finite() || self.scale <= 0.0 {
+            return None;
+        }
+        let w = (f64::from(self.physical_width) / self.scale).round() as u32;
+        let h = (f64::from(self.physical_height) / self.scale).round() as u32;
+        (w > 0 && h > 0).then_some(crate::recording::editor::sidecar::CaptureRegion {
+            x: self.logical_x,
+            y: self.logical_y,
+            w,
+            h,
+        })
+    }
+}
+
 pub fn query_mutter_monitor_configs() -> Result<Vec<MutterMonitorInfo>, String> {
     if let Some(msg) = crate::app_identity::host_escape_blocked("gdbus") {
         return Err(msg);
@@ -885,5 +904,25 @@ mod tests {
         );
         assert_eq!((monitor.logical_width, monitor.logical_height), (1536, 960));
         assert_eq!(monitor.scale, 1.25);
+    }
+
+    #[test]
+    fn fullscreen_pointer_bounds_follow_the_active_fractional_scale() {
+        let monitor = MutterMonitorInfo {
+            logical_x: 0,
+            logical_y: 0,
+            logical_width: 1920,
+            logical_height: 1200,
+            physical_width: 1920,
+            physical_height: 1200,
+            scale: 1.25,
+        };
+        let region = monitor.logical_region().unwrap();
+        assert_eq!((region.w, region.h), (1536, 960));
+        let track = crate::recording::editor::sidecar::PointerSidecar::new(0, region);
+        assert_eq!(
+            track.map_to_video(201.0, 198.0, 1920.0, 1200.0),
+            (251.25, 247.5)
+        );
     }
 }

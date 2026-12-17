@@ -1,6 +1,7 @@
+use super::crop_dialog;
+use super::frame_picker;
 use super::redaction_layer::{PreviewRedactionFrame, RedactionLayer};
 use super::squircle_clip::{relative_camera_transform, SquircleClip};
-use super::{crop_dialog, footer};
 use crate::recording::editor::click_effect::ease_out_cubic;
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
@@ -9,9 +10,8 @@ use crate::recording::editor::model::{
     VideoEditState, VideoGradient, ZoomMode, FRAME_ASPECT_RATIOS,
 };
 use crate::recording::editor::redaction::{
-    match_scan_boxes, scan_found_label, scan_readout_time, MaskHover, RedactionKind, RedactionMask,
-    RedactionRect, RedactionSpan, ScanFrame, ScanTargets, SCAN_DONE_FADE_SECONDS,
-    SCAN_DONE_HOLD_SECONDS,
+    match_scan_boxes, MaskHover, RedactionKind, RedactionMask, RedactionRect, RedactionSpan,
+    ScanFrame, ScanTargets, SCAN_DONE_FADE_SECONDS, SCAN_DONE_HOLD_SECONDS,
 };
 use crate::recording::editor::ripple_preview::{PreviewRipple, PreviewRippleClick};
 use crate::recording::editor::sidecar::CursorMotion;
@@ -52,25 +52,20 @@ const REDACTION_HANDLE_HIT_RADIUS: f64 = 10.0;
 /// The side of a drawn resize handle, in layer pixels.
 const REDACTION_HANDLE_SIZE: f64 = 7.0;
 
-pub(super) fn build_preview(
-    state: Arc<Mutex<VideoEditState>>,
-    estimate_label: Label,
-) -> (GtkBox, MediaStream, Button) {
-    build_preview_inner(state, estimate_label, None, true, Rc::new(|| {}))
+pub(super) fn build_preview(state: Arc<Mutex<VideoEditState>>) -> (GtkBox, MediaStream, Button) {
+    build_preview_inner(state, None, true, Rc::new(|| {}))
 }
 
 pub(super) fn build_preview_with_media(
     state: Arc<Mutex<VideoEditState>>,
-    estimate_label: Label,
     media: Option<MediaStream>,
     on_change: Rc<dyn Fn()>,
 ) -> (GtkBox, MediaStream, Button) {
-    build_preview_inner(state, estimate_label, media, false, on_change)
+    build_preview_inner(state, media, false, on_change)
 }
 
 fn build_preview_inner(
     state: Arc<Mutex<VideoEditState>>,
-    estimate_label: Label,
     media: Option<MediaStream>,
     show_player_bar: bool,
     on_change: Rc<dyn Fn()>,
@@ -143,6 +138,9 @@ fn build_preview_inner(
 
     let overlay = Overlay::new();
     overlay.add_css_class("recording-editor-preview-canvas");
+    if !has_video {
+        overlay.add_css_class("recording-editor-preview-empty");
+    }
     overlay.set_hexpand(true);
     overlay.set_vexpand(true);
     overlay.set_halign(Align::Fill);
@@ -231,7 +229,7 @@ fn build_preview_inner(
     redaction_layer.attach_picture(&picture);
     squircle.add_camera_overlay(&redaction_layer);
     // Display state for the scan preview: the current frame's texture, the
-    // boxes gliding between frames, and the readout chip's cached layout.
+    // boxes gliding between frames.
     let scan_overlay: Rc<RefCell<ScanOverlay>> = Rc::new(RefCell::new(ScanOverlay::default()));
     let preview_playing = Rc::new(Cell::new(false));
     let camera_cursor = DrawingArea::new();
@@ -329,6 +327,36 @@ fn build_preview_inner(
     add_zoom_bar.append(&add_zoom_auto);
     overlay.add_overlay(&add_zoom_bar);
 
+    let cancel_scan = Button::new();
+    cancel_scan.add_css_class("recording-editor-cancel-scan");
+    cancel_scan.set_has_frame(false);
+    cancel_scan.set_halign(Align::Center);
+    cancel_scan.set_valign(Align::Start);
+    cancel_scan.set_margin_top(12);
+    cancel_scan.set_visible(false);
+    let cancel_row = GtkBox::new(Orientation::Horizontal, 9);
+    let stop = GtkBox::new(Orientation::Horizontal, 0);
+    stop.add_css_class("scan-stop-icon");
+    let square = GtkBox::new(Orientation::Horizontal, 0);
+    square.set_halign(Align::Center);
+    square.set_valign(Align::Center);
+    square.set_hexpand(true);
+    square.add_css_class("scan-stop-square");
+    stop.append(&square);
+    cancel_row.append(&stop);
+    cancel_row.append(&Label::new(Some(&t("Cancel scanning"))));
+    cancel_scan.set_child(Some(&cancel_row));
+    cancel_scan.connect_clicked({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        move |_| {
+            if super::redaction_panel::redaction_scanning(&state.lock().unwrap()) {
+                super::redaction_panel::cancel_redaction_scan(state.clone(), on_change.clone());
+            }
+        }
+    });
+    overlay.add_overlay(&cancel_scan);
+
     let player = build_player_bar(true);
     wire_aspect_menu(
         &player.list,
@@ -336,7 +364,6 @@ fn build_preview_inner(
         &player.aspect_label,
         &player.aspect_icon,
         state.clone(),
-        estimate_label,
     );
     let play_button = player.play_button.clone();
     let clock = player.clock.clone();
@@ -364,6 +391,7 @@ fn build_preview_inner(
         let cursor_layer_tick = cursor_layer.clone();
         let camera_cursor = camera_cursor.clone();
         let empty_hint = empty_hint.clone();
+        let cancel_scan_tick = cancel_scan.clone();
         let add_zoom_bar_tick = add_zoom_bar.clone();
         let add_zoom_hint_tick = add_zoom_hint.clone();
         let add_zoom_auto_tick = add_zoom_auto.clone();
@@ -408,6 +436,7 @@ fn build_preview_inner(
                 background,
                 retained,
                 redact_armed,
+                scanning,
             ) = {
                 let s = state.lock().unwrap();
                 let source_t = s.source_playhead();
@@ -438,8 +467,10 @@ fn build_preview_inner(
                         && s.redact.drawing
                         && !playing
                         && s.has_source_video(),
+                    super::redaction_panel::redaction_scanning(&s),
                 )
             };
+            cancel_scan_tick.set_visible(scanning);
             // Mask rects follow the frame the picture shows, not the transport
             // tick's playhead sample. Paused and scrubbing frames keep the
             // playhead path (`None`).
@@ -529,6 +560,14 @@ fn build_preview_inner(
                 displayed_source_t,
                 placing,
             );
+            let has_video = duration > 0.0;
+            if overlay_tick.has_css_class("recording-editor-preview-empty") == has_video {
+                if has_video {
+                    overlay_tick.remove_css_class("recording-editor-preview-empty");
+                } else {
+                    overlay_tick.add_css_class("recording-editor-preview-empty");
+                }
+            }
             apply_preview_background(
                 &bg_css,
                 &bg_picture,
@@ -536,7 +575,7 @@ fn build_preview_inner(
                 &last_wallpaper,
                 &last_gradient,
                 &background,
-                duration > 0.0,
+                has_video,
                 dims,
             );
             cursor_layer.queue_draw();
@@ -1113,9 +1152,11 @@ fn build_preview_inner(
             // A press on the prompt's button is that button's, not a
             // placement.
             if let Some(picked) = overlay.pick(x, y, gtk4::PickFlags::DEFAULT) {
-                let button = add_zoom_auto.upcast_ref::<gtk4::Widget>();
-                if &picked == button || picked.is_ancestor(button) {
-                    return;
+                for button in [&add_zoom_auto, &cancel_scan] {
+                    let button = button.upcast_ref::<gtk4::Widget>();
+                    if &picked == button || picked.is_ancestor(button) {
+                        return;
+                    }
                 }
             }
             let Some((px, py)) = video_layer_point(&cursor_layer, x, y) else {
@@ -1186,64 +1227,15 @@ fn build_preview_inner(
 pub(super) fn build_stage_tools(
     window: &ApplicationWindow,
     state: Arc<Mutex<VideoEditState>>,
-    estimate_label: Label,
     on_change: Rc<dyn Fn()>,
 ) -> GtkBox {
-    let bar = GtkBox::new(Orientation::Horizontal, 10);
+    let bar = GtkBox::new(Orientation::Horizontal, 0);
     bar.add_css_class("recording-editor-stage-tools");
     bar.set_halign(Align::Center);
     bar.set_valign(Align::End);
-    bar.set_hexpand(true);
+    bar.set_hexpand(false);
 
-    let initial = {
-        let guard = state.lock().unwrap();
-        guard.canvas_label()
-    };
-    let aspect = Button::new();
-    aspect.set_has_frame(false);
-    aspect.add_css_class("recording-editor-stage-chip");
-    aspect.set_tooltip_text(Some(&t("Change aspect ratio")));
-    let aspect_label = Label::new(Some(initial));
-    aspect_label.add_css_class("recording-editor-stage-chip-label");
-    aspect.set_child(Some(&aspect_label));
-
-    let popover = Popover::new();
-    popover.set_has_arrow(false);
-    popover.set_position(gtk4::PositionType::Top);
-    popover.add_css_class("recording-editor-stage-aspect");
-    let list = GtkBox::new(Orientation::Vertical, 2);
-    list.add_css_class("recording-editor-stage-aspect-list");
-    popover.set_child(Some(&list));
-    popover.set_parent(&aspect);
-    aspect.connect_clicked({
-        let popover = popover.clone();
-        let trigger = aspect.clone();
-        move |_| {
-            align_popover_to_trigger(&popover, &trigger, true);
-            popover.popup()
-        }
-    });
-
-    append_stage_aspect_item(
-        &list,
-        &popover,
-        &aspect_label,
-        "Original",
-        None,
-        state.clone(),
-        on_change.clone(),
-    );
-    for &(label, width, height) in &FRAME_ASPECT_RATIOS {
-        append_stage_aspect_item(
-            &list,
-            &popover,
-            &aspect_label,
-            label,
-            Some((width, height)),
-            state.clone(),
-            on_change.clone(),
-        );
-    }
+    let frame = frame_picker::build_frame_chip(state.clone(), on_change.clone());
 
     let rule = Separator::new(Orientation::Vertical);
     rule.add_css_class("recording-editor-stage-rule");
@@ -1254,6 +1246,7 @@ pub(super) fn build_stage_tools(
     crop.add_css_class("recording-editor-stage-chip");
     crop.set_tooltip_text(Some(&t("Crop video")));
     let crop_row = GtkBox::new(Orientation::Horizontal, 6);
+    crop_row.set_valign(Align::Center);
     let crop_icon = Image::from_icon_name(icon_names::custom::CROP_SYMBOLIC);
     crop_icon.set_pixel_size(13);
     let crop_label = Label::new(Some(&t("Crop video")));
@@ -1268,52 +1261,10 @@ pub(super) fn build_stage_tools(
         crop.connect_clicked(move |_| crop_dialog::show_crop(&window, &state, on_change.clone()));
     }
 
-    let estimate_rule = Separator::new(Orientation::Vertical);
-    estimate_rule.add_css_class("recording-editor-stage-rule");
-    estimate_rule.set_valign(Align::Center);
-    // Paint once at build: afterwards every edit refreshes it through the
-    // same helper, so the footer never shows a stale value.
-    footer::update_estimate(&estimate_label, &state, false);
-
-    bar.append(&aspect);
+    bar.append(&frame);
     bar.append(&rule);
     bar.append(&crop);
-    bar.append(&estimate_rule);
-    bar.append(&estimate_label);
     bar
-}
-
-fn append_stage_aspect_item(
-    list: &GtkBox,
-    popover: &Popover,
-    aspect_label: &Label,
-    label: &'static str,
-    size: Option<(u32, u32)>,
-    state: Arc<Mutex<VideoEditState>>,
-    on_change: Rc<dyn Fn()>,
-) {
-    let item = Button::new();
-    item.set_has_frame(false);
-    item.add_css_class("recording-editor-stage-aspect-item");
-    item.set_hexpand(true);
-    item.set_child(Some(&Label::new(Some(label))));
-    item.connect_clicked({
-        let aspect_label = aspect_label.clone();
-        let popover = popover.clone();
-        move |_| {
-            {
-                let mut guard = state.lock().unwrap();
-                match size {
-                    Some((width, height)) => guard.apply_aspect_ratio(width, height),
-                    None => guard.reset_aspect_ratio(),
-                }
-                aspect_label.set_text(guard.canvas_label());
-            }
-            popover.popdown();
-            on_change();
-        }
-    });
-    list.append(&item);
 }
 
 pub(super) fn build_empty_player_bar() -> GtkBox {
@@ -1433,7 +1384,6 @@ fn wire_aspect_menu(
     aspect_label: &Label,
     aspect_icon: &Image,
     state: Arc<Mutex<VideoEditState>>,
-    estimate_label: Label,
 ) {
     append_aspect_item(
         list,
@@ -1442,7 +1392,6 @@ fn wire_aspect_menu(
         aspect_icon,
         "Original",
         state.clone(),
-        estimate_label.clone(),
         None,
     );
     for &(label, width, height) in &FRAME_ASPECT_RATIOS {
@@ -1453,7 +1402,6 @@ fn wire_aspect_menu(
             aspect_icon,
             label,
             state.clone(),
-            estimate_label.clone(),
             Some((width, height)),
         );
     }
@@ -1466,7 +1414,6 @@ fn append_aspect_item(
     aspect_icon: &Image,
     label: &'static str,
     state: Arc<Mutex<VideoEditState>>,
-    estimate_label: Label,
     size: Option<(u32, u32)>,
 ) {
     let item = Button::new();
@@ -1500,7 +1447,6 @@ fn append_aspect_item(
         aspect_label.set_text(label);
         aspect_icon.set_icon_name(Some(aspect_ratio_icon(label)));
         popover.popdown();
-        footer::update_estimate(&estimate_label, &state, false);
     });
     list.append(&item);
 }
@@ -2308,16 +2254,6 @@ fn scan_bracket_color(kind: RedactionKind) -> (f64, f64, f64) {
     }
 }
 
-/// Readout chip, matching the preview's over-footage pill
-/// (`.recording-editor-add-zoom-bar` / `.recording-editor-stage-chip`): a dark
-/// translucent fill, rounded corners, and the editor's Inter type.
-const SCAN_CHIP_MARGIN: f64 = 10.0;
-const SCAN_CHIP_PAD_X: f64 = 10.0;
-const SCAN_CHIP_PAD_Y: f64 = 6.0;
-const SCAN_CHIP_RADIUS: f64 = 8.0;
-const SCAN_CHIP_LINE_GAP: f64 = 2.0;
-const SCAN_CHIP_FILL_ALPHA: f64 = 0.62;
-
 /// One box's glide between the previous scan frame and the newest one.
 struct ScanBoxAnim {
     kind: RedactionKind,
@@ -2368,13 +2304,12 @@ fn lerp_redaction_rect(a: RedactionRect, b: RedactionRect, t: f64) -> RedactionR
 }
 
 /// What the scan preview keeps between draws: the current frame's texture, the
-/// boxes gliding toward the newest frame, and the readout chip's layout.
+/// boxes gliding toward the newest frame.
 #[derive(Default)]
 struct ScanOverlay {
     frame: Option<std::sync::Arc<[u8]>>,
     surface: Option<gtk4::cairo::ImageSurface>,
     boxes: Vec<ScanBoxAnim>,
-    chip: Option<ScanChip>,
 }
 
 impl ScanOverlay {
@@ -2421,75 +2356,6 @@ impl ScanOverlay {
     }
 }
 
-/// The readout's two text lines, laid out once and re-texted as the scan
-/// advances.
-struct ScanChip {
-    line_one: pango::Layout,
-    line_two: pango::Layout,
-    text_one: String,
-    text_two: String,
-    width: f64,
-    height: f64,
-}
-
-impl ScanChip {
-    fn new(cr: &gtk4::cairo::Context) -> Self {
-        let context = pangocairo::functions::create_context(cr);
-        if let Ok(mut options) = gtk4::cairo::FontOptions::new() {
-            options.set_hint_style(gtk4::cairo::HintStyle::None);
-            options.set_hint_metrics(gtk4::cairo::HintMetrics::Off);
-            pangocairo::functions::context_set_font_options(&context, Some(&options));
-        }
-        Self {
-            line_one: scan_chip_layout(&context, 12.0, pango::Weight::Semibold),
-            line_two: scan_chip_layout(&context, 11.0, pango::Weight::Normal),
-            text_one: String::new(),
-            text_two: String::new(),
-            width: 0.0,
-            height: 0.0,
-        }
-    }
-
-    fn set_text(&mut self, one: &str, two: &str) {
-        if self.text_one != one {
-            self.line_one.set_text(one);
-            self.text_one.clear();
-            self.text_one.push_str(one);
-        }
-        if self.text_two != two {
-            self.line_two.set_text(two);
-            self.text_two.clear();
-            self.text_two.push_str(two);
-        }
-        let (width_one, height_one) = pango_layout_size(&self.line_one);
-        let (width_two, height_two) = pango_layout_size(&self.line_two);
-        self.width = width_one.max(width_two);
-        self.height = height_one + height_two + SCAN_CHIP_LINE_GAP;
-    }
-
-    fn line_one_height(&self) -> f64 {
-        pango_layout_size(&self.line_one).1
-    }
-}
-
-fn scan_chip_layout(context: &pango::Context, size: f64, weight: pango::Weight) -> pango::Layout {
-    let layout = pango::Layout::new(context);
-    let mut description = pango::FontDescription::new();
-    description.set_family(crate::typography::UI_FONT_FAMILY);
-    description.set_absolute_size(size * f64::from(pango::SCALE));
-    description.set_weight(weight);
-    layout.set_font_description(Some(&description));
-    layout
-}
-
-fn pango_layout_size(layout: &pango::Layout) -> (f64, f64) {
-    let (_, logical) = layout.extents();
-    (
-        f64::from(logical.width()) / f64::from(pango::SCALE),
-        f64::from(logical.height()) / f64::from(pango::SCALE),
-    )
-}
-
 /// Build the Cairo texture for one scan frame. The frame's RGB is expanded to
 /// Cairo's native `Rgb24` layout (`B, G, R, 0` on little-endian).
 fn scan_surface(frame: &ScanFrame) -> Option<gtk4::cairo::ImageSurface> {
@@ -2519,59 +2385,42 @@ fn scan_surface(frame: &ScanFrame) -> Option<gtk4::cairo::ImageSurface> {
     .ok()
 }
 
-fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
-    use std::f64::consts::PI;
-    let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
-    let _ = cr.arc(x + width - radius, y + radius, radius, -PI / 2.0, 0.0);
-    let _ = cr.arc(
-        x + width - radius,
-        y + height - radius,
-        radius,
-        0.0,
-        PI / 2.0,
-    );
-    let _ = cr.arc(x + radius, y + height - radius, radius, PI / 2.0, PI);
-    let _ = cr.arc(x + radius, y + radius, radius, PI, 3.0 * PI / 2.0);
-    cr.close_path();
-}
-
-fn draw_scan_chip(
+/// A moving highlight across the redaction being built: the scan boxes while
+/// a scan runs, and the box the pointer is drawing by hand. The finished lane
+/// stays static; the motion belongs to the mask taking shape on the video.
+fn draw_build_sweep(
     cr: &gtk4::cairo::Context,
-    overlay: &mut ScanOverlay,
-    frame_time: f64,
-    targets: ScanTargets,
-    found: (usize, usize),
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    color: (f64, f64, f64),
+    alpha: f64,
+    animate: bool,
 ) {
-    let line_one = format!("{} · {}", t("Scanning"), scan_readout_time(frame_time));
-    let line_two = scan_found_label(targets, found);
-    let chip = overlay.chip.get_or_insert_with(|| ScanChip::new(cr));
-    chip.set_text(&line_one, &line_two);
-
-    let x = SCAN_CHIP_MARGIN;
-    let y = SCAN_CHIP_MARGIN;
-    let box_width = chip.width + SCAN_CHIP_PAD_X * 2.0;
-    let box_height = chip.height + SCAN_CHIP_PAD_Y * 2.0;
-    rounded_rect(cr, x, y, box_width, box_height, SCAN_CHIP_RADIUS);
-    cr.set_source_rgba(0.0, 0.0, 0.0, SCAN_CHIP_FILL_ALPHA);
-    let _ = cr.fill();
-
-    cr.move_to(x + SCAN_CHIP_PAD_X, y + SCAN_CHIP_PAD_Y);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
-    pangocairo::functions::show_layout(cr, &chip.line_one);
-    cr.new_path();
-
-    let line_one_height = chip.line_one_height();
-    cr.move_to(
-        x + SCAN_CHIP_PAD_X,
-        y + SCAN_CHIP_PAD_Y + line_one_height + SCAN_CHIP_LINE_GAP,
-    );
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.72);
-    pangocairo::functions::show_layout(cr, &chip.line_two);
-    cr.new_path();
+    if width < 2.0 || height < 2.0 || alpha <= 0.001 {
+        return;
+    }
+    let phase = if animate {
+        (glib::monotonic_time() as f64 / 1_600_000.0).fract()
+    } else {
+        0.35
+    };
+    let band = (width * 0.55).clamp(20.0, 160.0);
+    let center = x + (width + band) * phase - band / 2.0;
+    let half = band / 2.0;
+    let sweep = gtk4::cairo::LinearGradient::new(center - half, y, center + half, y);
+    for (stop, stop_alpha) in [(0.0, 0.0), (0.5, alpha), (1.0, 0.0)] {
+        sweep.add_color_stop_rgba(stop, color.0, color.1, color.2, stop_alpha);
+    }
+    let _ = cr.save();
+    cr.rectangle(x, y, width, height);
+    cr.clip();
+    let _ = cr.set_source(&sweep);
+    let _ = cr.paint();
+    let _ = cr.restore();
 }
 
-/// Draw the scanner's frame, its lock-on brackets and the readout chip while a
-/// scan runs, then the done or cancel fade back to the live frame.
 fn draw_scan_overlay(
     state: &VideoEditState,
     cr: &gtk4::cairo::Context,
@@ -2651,6 +2500,22 @@ fn draw_scan_overlay(
         if alpha <= 0.001 {
             continue;
         }
+        if active_scan && animate {
+            if let Some((x, y, box_w, box_h)) =
+                redaction_widget_rect(state, rect, view, width, height)
+            {
+                draw_build_sweep(
+                    cr,
+                    x,
+                    y,
+                    box_w,
+                    box_h,
+                    scan_bracket_color(boxed.kind),
+                    0.22 * alpha,
+                    true,
+                );
+            }
+        }
         draw_redaction_brackets(
             state,
             rect,
@@ -2662,18 +2527,6 @@ fn draw_scan_overlay(
             alpha,
             scan_bracket_color(boxed.kind),
         );
-    }
-
-    if active_scan {
-        if let Some(targets) = state.redact.scan_targets {
-            draw_scan_chip(
-                cr,
-                &mut overlay,
-                frame.time,
-                targets,
-                state.redact.scan_found,
-            );
-        }
     }
 }
 
@@ -2716,11 +2569,14 @@ fn draw_preview_overlays(
             state.metadata.width as f64,
             state.metadata.height as f64,
         ) {
-            frame.alpha *= state.cursor_hide_alpha();
+            frame.alpha *= state.cursor_hide_alpha_for_source(source_t);
             let cursor = overlay_cursor(state.cursor, zoom);
             // Click effects are sized as fractions of the source video width,
             // mapped into the same zoomed space the click points use.
+            let unit = crate::recording::editor::cursor_sprite::video_overlay_scale(w, h);
             let reference_width = state.metadata.width as f64 * w / view.2.max(1.0);
+            let _ = cr.save();
+            cr.scale(unit, unit);
             for (x, y, progress) in sidecar.click_ripples_in_video_at(
                 source_t,
                 cursor.click_window_seconds(),
@@ -2733,20 +2589,20 @@ fn draw_preview_overlays(
                 let (px, py) = source_to_zoomed_point(x, y, view, w, h);
                 crate::recording::editor::cursor_sprite::draw_click(
                     cr,
-                    px,
-                    py,
+                    px / unit,
+                    py / unit,
                     progress,
                     cursor,
                     frame.alpha,
-                    reference_width,
+                    reference_width / unit,
                 );
             }
             let (px, py) = source_to_zoomed_point(frame.x, frame.y, view, w, h);
             let capture = sidecar.cursor_capture(&state.metadata.path, &frame);
             crate::recording::editor::cursor_sprite::draw_recorded(
                 cr,
-                px,
-                py,
+                px / unit,
+                py / unit,
                 1.0,
                 crate::recording::editor::model::press_cursor_scale(sidecar, source_t),
                 &frame,
@@ -2754,12 +2610,13 @@ fn draw_preview_overlays(
                 cursor,
                 frame.alpha,
             );
+            let _ = cr.restore();
         }
     }
 
     if !draw_cursor {
         // While a scan runs, show the frame the scanner is analysing, its
-        // lock-on brackets and a small readout. After it finishes, hold the
+        // lock-on brackets. After it finishes, hold the
         // last frame for a final lock, then cross-fade back to the live frame
         // where the reveal plays.
         if let Some(overlay) = scan_overlay {
@@ -2809,9 +2666,22 @@ fn draw_preview_overlays(
             let height = (y1 - y0).abs();
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.52);
             cr.rectangle(x, y, width, height);
-            let _ = cr.fill_preserve();
+            let _ = cr.fill();
+            let animations = gtk4::Settings::default()
+                .map_or(true, |settings| settings.is_gtk_enable_animations());
+            draw_build_sweep(
+                cr,
+                x,
+                y,
+                width,
+                height,
+                (1.0, 0.62, 0.20),
+                if animations { 0.24 } else { 0.12 },
+                animations,
+            );
             cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
             cr.set_line_width(2.0);
+            cr.rectangle(x, y, width, height);
             let _ = cr.stroke();
         }
         if let Some(rect) = redact_resize_draft {
@@ -3209,35 +3079,21 @@ mod tests {
     }
 
     #[test]
-    fn stage_tools_row_shows_the_export_estimate() {
-        // The estimate label was orphaned once before when its home was
-        // removed (f3f9195); pin that the footer row parents it so a future
-        // cleanup cannot silently drop it again.
+    fn stage_tools_row_opens_the_frame_picker_without_an_estimate() {
         let source = include_str!("preview.rs");
-        let start = source
-            .find("fn build_stage_tools")
-            .expect("stage tools builder");
-        let rest = &source[start..];
-        let end = rest
-            .find("\nfn append_stage_aspect_item")
-            .expect("stage tools end");
-        let body = &rest[..end];
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            body.contains("estimate_label: Label"),
-            "stage tools must take the estimate label"
+            production.contains("frame_picker::build_frame_chip(state.clone(), on_change.clone())"),
+            "the stage bar frame chip must open the frame picker"
         );
         assert!(
-            body.contains("bar.append(&estimate_label)"),
-            "stage tools must parent the estimate label"
-        );
-        assert!(
-            body.contains("footer::update_estimate(&estimate_label, &state"),
-            "stage tools must paint the estimate on first build"
+            !production.contains("estimate_label"),
+            "the stage bar must not carry an export size estimate"
         );
         let window = include_str!("mod.rs");
         assert!(
-            window.contains("estimate_label.add_css_class(\"recording-editor-estimate\")"),
-            "the estimate label must carry its muted styling"
+            !window.contains("recording-editor-estimate"),
+            "the window must not create the removed estimate label"
         );
     }
 

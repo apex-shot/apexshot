@@ -1,16 +1,166 @@
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::format_size;
 use gtk4::{
-    glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, Label, Orientation, Popover,
+    gdk, glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, Label, Orientation,
+    Popover,
 };
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
-/// The width of the editor's export card, whose visual language every notice
-/// dialog in this editor follows.
-const DIALOG_CARD_WIDTH: i32 = 420;
+/// The width of the compact dialog card, matching the image editor's confirm
+/// card: padding is carried by the root insets, leaving a ~268px content box.
+const DIALOG_CARD_WIDTH: i32 = 320;
 
-/// The body width the export card's type ramp comfortably wraps to.
-const DIALOG_BODY_CHARS: i32 = 52;
+/// The body width the compact card's type ramp comfortably wraps to.
+const DIALOG_BODY_CHARS: i32 = 38;
+
+struct PendingModal {
+    window: glib::WeakRef<ApplicationWindow>,
+    popover: glib::WeakRef<Popover>,
+    focus: Option<glib::WeakRef<gtk4::Widget>>,
+}
+
+struct ShownModal {
+    window: glib::WeakRef<ApplicationWindow>,
+    popover: glib::WeakRef<Popover>,
+}
+
+thread_local! {
+    // A dialog asked for while its editor is minimized or unfocused lives
+    // here until the editor is active again. Creating the popup surface while
+    // the parent is hidden lets it show up on the desktop on its own; these
+    // requests are pure state until they are shown inside the window.
+    static PENDING_MODALS: RefCell<VecDeque<PendingModal>> = RefCell::new(VecDeque::new());
+    static SHOWN_MODALS: RefCell<Vec<ShownModal>> = RefCell::new(Vec::new());
+    static MODAL_WATCHERS: RefCell<Vec<glib::WeakRef<ApplicationWindow>>> = RefCell::new(Vec::new());
+}
+
+fn can_show_editor_modal(window: &ApplicationWindow) -> bool {
+    if !window.is_visible() || !window.is_active() {
+        return false;
+    }
+    let minimized = window
+        .surface()
+        .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
+        .is_some_and(|toplevel| toplevel.state().contains(gdk::ToplevelState::MINIMIZED));
+    !minimized
+}
+
+fn window_has_shown_modal(window: &ApplicationWindow) -> bool {
+    SHOWN_MODALS.with(|shown| {
+        let mut shown = shown.borrow_mut();
+        shown.retain(|entry| {
+            entry
+                .popover
+                .upgrade()
+                .is_some_and(|popover| popover.is_visible() && popover.parent().is_some())
+        });
+        shown
+            .iter()
+            .any(|entry| entry.window.upgrade().is_some_and(|w| w == *window))
+    })
+}
+
+fn ensure_modal_watcher(window: &ApplicationWindow) {
+    MODAL_WATCHERS.with(|watchers| {
+        let mut watchers = watchers.borrow_mut();
+        watchers.retain(|weak| weak.upgrade().is_some());
+        if watchers
+            .iter()
+            .any(|weak| weak.upgrade().is_some_and(|w| w == *window))
+        {
+            return;
+        }
+        watchers.push(window.downgrade());
+        window.connect_is_active_notify(|window| {
+            if window.is_active() {
+                flush_pending_modals(window);
+            }
+        });
+        window.connect_map(|window| {
+            let window = window.clone();
+            glib::idle_add_local_once(move || flush_pending_modals(&window));
+        });
+        if let Some(toplevel) = window
+            .surface()
+            .and_then(|surface| surface.downcast::<gdk::Toplevel>().ok())
+        {
+            let owner = window.downgrade();
+            toplevel.connect_notify_local(Some("state"), move |_, _| {
+                if let Some(window) = owner.upgrade() {
+                    if can_show_editor_modal(&window) {
+                        flush_pending_modals(&window);
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn flush_pending_modals(window: &ApplicationWindow) {
+    if !can_show_editor_modal(window) || window_has_shown_modal(window) {
+        return;
+    }
+    loop {
+        let next = PENDING_MODALS.with(|pending| {
+            let mut pending = pending.borrow_mut();
+            let index = pending
+                .iter()
+                .position(|item| item.window.upgrade().is_some_and(|w| w == *window))?;
+            Some(pending.remove(index))
+        });
+        let Some(item) = next.flatten() else {
+            return;
+        };
+        let Some(popover) = item.popover.upgrade() else {
+            continue;
+        };
+        if popover.parent().is_none() || popover.is_visible() {
+            continue;
+        }
+        let focus = item.focus.and_then(|widget| widget.upgrade());
+        SHOWN_MODALS.with(|shown| {
+            shown.borrow_mut().push(ShownModal {
+                window: window.downgrade(),
+                popover: popover.downgrade(),
+            });
+        });
+        show_editor_popup_now(&popover, window, focus);
+        return;
+    }
+}
+
+fn show_editor_popup_now(
+    popover: &Popover,
+    window: &ApplicationWindow,
+    focus: Option<gtk4::Widget>,
+) {
+    set_editor_modal_blur(window, true);
+    center_editor_popup(popover, window);
+    popover.popup();
+    if let Some(focus) = &focus {
+        focus.grab_focus();
+    }
+    glib::idle_add_local_once({
+        let popover = popover.downgrade();
+        let parent = window.downgrade();
+        let focus = focus.map(|widget| widget.downgrade());
+        move || {
+            let (Some(popover), Some(parent)) = (popover.upgrade(), parent.upgrade()) else {
+                return;
+            };
+            if popover.parent().is_some() && popover.is_visible() && parent.is_visible() {
+                center_editor_popup(&popover, &parent);
+                if let Some(focus) = focus.and_then(|widget| widget.upgrade()) {
+                    if popover.is_visible() {
+                        focus.grab_focus();
+                    }
+                }
+            }
+        }
+    });
+}
 
 pub(super) fn popup_on_editor(
     parent: &ApplicationWindow,
@@ -43,8 +193,6 @@ pub(super) fn prepare_editor_popup(
     popover.set_has_arrow(false);
     popover.set_position(gtk4::PositionType::Bottom);
     popover.set_child(Some(card));
-    set_editor_modal_blur(parent, true);
-    center_editor_popup(&popover, parent);
     let parent_weak = parent.downgrade();
     popover
         .connect_closed(move |popover| close_editor_popup_with_parent(popover, Some(&parent_weak)));
@@ -52,20 +200,25 @@ pub(super) fn prepare_editor_popup(
 }
 
 pub(super) fn present_editor_popup(popover: &Popover, parent: &ApplicationWindow) {
-    center_editor_popup(popover, parent);
-    popover.popup();
-    glib::idle_add_local_once({
-        let popover = popover.downgrade();
-        let parent = parent.downgrade();
-        move || {
-            let (Some(popover), Some(parent)) = (popover.upgrade(), parent.upgrade()) else {
-                return;
-            };
-            if popover.parent().is_some() && popover.is_visible() && parent.is_visible() {
-                center_editor_popup(&popover, &parent);
-            }
-        }
+    present_editor_popup_focusing(popover, parent, None);
+}
+
+fn present_editor_popup_focusing(
+    popover: &Popover,
+    parent: &ApplicationWindow,
+    focus: Option<gtk4::Widget>,
+) {
+    PENDING_MODALS.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        pending.retain(|item| item.popover.upgrade().is_some() && item.window.upgrade().is_some());
+        pending.push_back(PendingModal {
+            window: parent.downgrade(),
+            popover: popover.downgrade(),
+            focus: focus.map(|widget| widget.downgrade()),
+        });
     });
+    ensure_modal_watcher(parent);
+    flush_pending_modals(parent);
     // GTK takes the dialog down without any of its own buttons too: the
     // editor pops every popover down the moment its window loses
     // activation — opening another window does exactly that — and the
@@ -101,14 +254,18 @@ pub(super) fn close_editor_popup_with_parent(
     popover: &Popover,
     parent: Option<&glib::WeakRef<ApplicationWindow>>,
 ) {
-    if let Some(parent) = parent.and_then(|parent| parent.upgrade()) {
-        set_editor_modal_blur(&parent, false);
+    let window = parent.and_then(|parent| parent.upgrade());
+    if let Some(parent) = &window {
+        set_editor_modal_blur(parent, false);
     }
     if popover.is_visible() {
         popover.popdown();
     }
     if popover.parent().is_some() {
         popover.unparent();
+    }
+    if let Some(window) = window {
+        glib::idle_add_local_once(move || flush_pending_modals(&window));
     }
 }
 
@@ -270,13 +427,7 @@ pub(super) fn show_success(parent: &ApplicationWindow, path: PathBuf) {
 
 /// Editor notices use a compact centered card. Export and its progress
 /// dialogs retain their wider layout and separate action styling.
-fn show_notice(
-    parent: &ApplicationWindow,
-    icon_name: &str,
-    title: &str,
-    message: &str,
-    action: &str,
-) {
+fn notice_card(icon_name: &str, title: &str, message: &str) -> (GtkBox, GtkBox) {
     let wrapper = GtkBox::new(Orientation::Vertical, 0);
     wrapper.add_css_class("recording-editor-dialog-bg");
     wrapper.add_css_class("recording-editor-notice");
@@ -300,6 +451,88 @@ fn show_notice(
         label.set_xalign(0.5);
         root.append(&label);
     }
+    (wrapper, root)
+}
+
+pub(super) fn confirm_action(
+    parent: &ApplicationWindow,
+    title: &str,
+    message: &str,
+    destructive: bool,
+    confirm: impl Fn() + 'static,
+) {
+    let icon = if destructive {
+        "user-trash-symbolic"
+    } else {
+        "system-search-symbolic"
+    };
+    let (wrapper, root) = notice_card(icon, title, message);
+    wrapper.add_css_class("video-confirm");
+    if destructive {
+        wrapper.add_css_class("destructive");
+    }
+    let buttons = GtkBox::new(Orientation::Horizontal, 10);
+    buttons.set_homogeneous(true);
+    let cancel = Button::with_label(&t(if destructive { "Cancel" } else { "Close" }));
+    let accept = Button::with_label(&t(if destructive { "Delete" } else { "Scan again" }));
+    cancel.add_css_class("recording-editor-secondary-button");
+    accept.add_css_class("recording-editor-primary-button");
+    buttons.append(&cancel);
+    buttons.append(&accept);
+    root.append(&buttons);
+
+    let dialog = prepare_editor_popup(parent, &wrapper);
+    set_editor_root_sensitive(parent, false);
+    dialog.connect_closed({
+        let parent = parent.downgrade();
+        move |_| {
+            if let Some(parent) = parent.upgrade() {
+                set_editor_root_sensitive(&parent, true);
+            }
+        }
+    });
+    cancel.connect_clicked({
+        let dialog = dialog.downgrade();
+        move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                close_editor_popup(&dialog);
+            }
+        }
+    });
+    accept.connect_clicked({
+        let dialog = dialog.downgrade();
+        move |_| {
+            if let Some(dialog) = dialog.upgrade() {
+                close_editor_popup(&dialog);
+                confirm();
+            }
+        }
+    });
+    let keys = gtk4::EventControllerKey::new();
+    keys.connect_key_pressed({
+        let dialog = dialog.downgrade();
+        move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape {
+                if let Some(dialog) = dialog.upgrade() {
+                    close_editor_popup(&dialog);
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }
+    });
+    dialog.add_controller(keys);
+    present_editor_popup_focusing(&dialog, parent, Some(cancel.clone().upcast()));
+}
+
+fn show_notice(
+    parent: &ApplicationWindow,
+    icon_name: &str,
+    title: &str,
+    message: &str,
+    action: &str,
+) {
+    let (wrapper, root) = notice_card(icon_name, title, message);
     let close = Button::with_label(action);
     close.set_has_frame(false);
     close.add_css_class("recording-editor-primary-button");
@@ -313,7 +546,7 @@ pub(super) fn show_manual_zoom_notice(parent: &ApplicationWindow) {
         parent,
         "zoom-in-symbolic",
         &t("No pointer data found"),
-        &t("Use Detect in Zoom to find recorded clicks, or place zooms manually."),
+        &t("Use Zoom to place a manual zoom on the recording."),
         &t("Got it"),
     );
 }

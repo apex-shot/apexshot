@@ -19,7 +19,6 @@ const SCRIM_CLASS: &str = "apexshot-studio-scrim";
 pub(crate) const LIGHT_CLASS: &str = "apexshot-studio-light";
 const CARD_WIDTH: f64 = 600.0;
 const NATURAL_WIDTH_CHARS: i32 = 20;
-const HERO_HEIGHT: f64 = 150.0;
 const CTA_WIDTH: f64 = 320.0;
 const HEADLINE_WIDTH_CHARS: i32 = 26;
 const OFFER_TITLE_WIDTH_CHARS: i32 = 34;
@@ -46,10 +45,6 @@ pub(crate) fn px(value: f64) -> i32 {
 }
 
 const CSS: &str = r#"
-    /* The card borrows the editor's own dialog surface (see
-       14-upscale-preview.css): a #141414 sheet, hairline rims, 7-14px radii,
-       muted secondary copy and the flat #ff670d action. The purchase card is
-       the one exception: it carries a low amber glow behind the price. */
     window.apexshot-studio-prompt { background: transparent; }
     .apexshot-studio-scrim {
         background: rgba(0, 0, 0, 0.55);
@@ -261,31 +256,74 @@ const CSS: &str = r#"
     }
     .apexshot-studio-light entry.apexshot-studio-entry:focus-within { border-color: alpha(#111827, 0.30); }
 
-    /* The purchase card: charcoal warmed by a low amber glow, the one-time
-       price as the dominant element, and the terms beneath it as plain,
-       readable text. */
+    /* Keep the glass highlights below the copy, with a thin lit rim. */
     .apexshot-studio-card.apexshot-studio-card-purchase {
-        background-color: #111214;
-        background-image: linear-gradient(
-            to top,
-            rgba(255, 138, 61, 0.18) 0%,
-            rgba(255, 138, 61, 0.06) 26%,
-            rgba(255, 138, 61, 0) 54%
-        );
-        border-color: rgba(255, 190, 140, 0.18);
+        background-color: #191514;
+        background-image:
+            radial-gradient(ellipse at 96% 112%, #ffbd64 0%, rgba(255, 103, 13, 0.74) 18%, transparent 44%),
+            radial-gradient(ellipse at 4% 120%, #fd6622 0%, rgba(209, 63, 9, 0.58) 24%, transparent 48%),
+            linear-gradient(to bottom, alpha(white, 0.05), transparent 32%, alpha(#ff670d, 0.14));
+        border-radius: 24px;
+        border-color: alpha(white, 0.18);
+        border-top-color: alpha(white, 0.32);
+    }
+    .apexshot-studio-card-purchase button.apexshot-studio-primary.apexshot-studio-cta {
+        min-height: 44px;
+        border-radius: 12px;
+        border: 1px solid alpha(white, 0.35);
+        background-color: #d74906;
+        background-image: linear-gradient(110deg, alpha(#fb5212, 0.55), transparent 48%, alpha(#ffac40, 0.46)),
+                          linear-gradient(to bottom, alpha(white, 0.15), transparent);
+        box-shadow: inset 0 1px alpha(white, 0.22), 0 5px 16px alpha(black, 0.20);
+        text-shadow: 0 1px 3px alpha(black, 0.32);
+    }
+    .apexshot-studio-card-purchase button.apexshot-studio-primary.apexshot-studio-cta:hover {
+        background-color: #ef590b;
+        border-color: alpha(white, 0.62);
+    }
+    .apexshot-studio-card-purchase button.apexshot-studio-primary.apexshot-studio-cta:active {
+        background-color: #b83b04;
+    }
+    .apexshot-studio-card-purchase entry.apexshot-studio-entry {
+        background: alpha(white, 0.12);
+        border: 1px solid alpha(white, 0.30);
+        border-radius: 12px;
+        box-shadow: inset 0 1px alpha(white, 0.10);
+    }
+    .apexshot-studio-card-purchase entry.apexshot-studio-entry:focus-within {
+        background: alpha(white, 0.16);
+        border-color: alpha(white, 0.72);
+        outline: none;
+    }
+    .apexshot-studio-card-purchase entry.apexshot-studio-entry placeholder {
+        color: currentColor;
+        opacity: 0.78;
+    }
+    .apexshot-studio-card-purchase button.apexshot-studio-activate {
+        border-radius: 12px;
+    }
+    .apexshot-studio-card-purchase button.apexshot-studio-link,
+    .apexshot-studio-card-purchase .apexshot-studio-fineprint {
+        color: alpha(white, 0.88);
+        text-shadow: 0 1px 4px alpha(black, 0.52);
+    }
+    .apexshot-studio-light .apexshot-studio-card-purchase button.apexshot-studio-link,
+    .apexshot-studio-light.apexshot-studio-card-purchase button.apexshot-studio-link,
+    .apexshot-studio-light .apexshot-studio-card-purchase .apexshot-studio-fineprint,
+    .apexshot-studio-light.apexshot-studio-card-purchase .apexshot-studio-fineprint {
+        color: alpha(#111827, 0.78);
+        text-shadow: none;
     }
     .apexshot-studio-offer-title {
         font-size: 26px;
         font-weight: 600;
         letter-spacing: -0.6px;
         color: #f7f7f8;
-        text-shadow: 0 0 22px #111214, 0 0 10px #111214, 0 0 4px #111214;
     }
     .apexshot-studio-offer-subtitle {
         font-size: 14px;
         font-weight: 500;
         color: rgba(255, 255, 255, 0.74);
-        text-shadow: 0 0 12px #111214, 0 0 4px #111214;
     }
     .apexshot-studio-price {
         font-size: 38px;
@@ -304,24 +342,19 @@ const CSS: &str = r#"
     }
     .apexshot-studio-light .apexshot-studio-card.apexshot-studio-card-purchase,
     .apexshot-studio-light.apexshot-studio-card.apexshot-studio-card-purchase {
-        background-color: #fbf7f2;
-        background-image: linear-gradient(
-            to top,
-            rgba(209, 91, 18, 0.16) 0%,
-            rgba(209, 91, 18, 0.05) 26%,
-            rgba(209, 91, 18, 0) 54%
-        );
-        border-color: rgba(209, 91, 18, 0.18);
+        background-color: #fff8f2;
+        background-image:
+            radial-gradient(ellipse at 96% 112%, #ffc57a, transparent 46%),
+            radial-gradient(ellipse at 4% 120%, #ffab84, transparent 50%);
+        border-color: alpha(white, 0.78);
     }
     .apexshot-studio-light .apexshot-studio-offer-title,
     .apexshot-studio-light.apexshot-studio-card .apexshot-studio-offer-title {
         color: #111827;
-        text-shadow: 0 0 22px #fbf7f2, 0 0 10px #fbf7f2, 0 0 4px #fbf7f2;
     }
     .apexshot-studio-light .apexshot-studio-offer-subtitle,
     .apexshot-studio-light.apexshot-studio-card .apexshot-studio-offer-subtitle {
         color: rgba(17, 24, 39, 0.72);
-        text-shadow: 0 0 12px #fbf7f2, 0 0 4px #fbf7f2;
     }
     .apexshot-studio-light .apexshot-studio-price,
     .apexshot-studio-light.apexshot-studio-card .apexshot-studio-price { color: #0f172a; }
@@ -596,14 +629,7 @@ fn present(
         }
     });
 
-    let (card, focus_target) = build_card(
-        error,
-        capabilities,
-        dark,
-        &dismiss,
-        &retry,
-        escape.as_deref(),
-    );
+    let (card, focus_target) = build_card(error, capabilities, &dismiss, &retry, escape.as_deref());
     let entrance = Revealer::new();
     entrance.set_transition_type(RevealerTransitionType::Crossfade);
     entrance.set_transition_duration(220);
@@ -669,7 +695,6 @@ pub(crate) fn standalone_purchase_card(dark: bool, dismiss: Rc<dyn Fn()>) -> Gtk
     let (card, _) = build_card(
         &StudioEntitlementError::NotActivated,
         StudioCapabilities::default(),
-        dark,
         &dismiss,
         &retry,
         None,
@@ -683,7 +708,6 @@ pub(crate) fn standalone_purchase_card(dark: bool, dismiss: Rc<dyn Fn()>) -> Gtk
 fn build_card(
     error: &StudioEntitlementError,
     capabilities: StudioCapabilities,
-    dark: bool,
     dismiss: &Rc<dyn Fn()>,
     retry: &Rc<dyn Fn()>,
     escape: Option<&StudioEscape>,
@@ -713,7 +737,7 @@ fn build_card(
         body.add_css_class("apexshot-studio-body-offer");
         card.add_css_class("apexshot-studio-card-purchase");
         let (title, subtitle) = card_copy(error);
-        card.append(&hero(&title, &subtitle, dark, dismiss));
+        card.append(&hero(&title, &subtitle, dismiss));
         card.append(&body);
         let focus_target = build_offer_body(
             &body,
@@ -952,16 +976,11 @@ fn purchase_terms() -> GtkBox {
     block
 }
 
-/// The top of the purchase card: a compact ordered-dither field in the accent
-/// that is densest at the top and dissolves into the sheet, with the headline
-/// set over its quiet lower edge. The words are measured so a wrapped title
-/// can never be clipped by the field's height.
-fn hero(title: &str, subtitle: &str, dark: bool, dismiss: &Rc<dyn Fn()>) -> Overlay {
+/// Measure the heading as the main child so translated text can wrap.
+fn hero(title: &str, subtitle: &str, dismiss: &Rc<dyn Fn()>) -> Overlay {
     let overlay = Overlay::new();
-    overlay.set_child(Some(&crate::dither_field::dither_field(dark, HERO_HEIGHT)));
-
     let words = GtkBox::new(Orientation::Vertical, px(8.0));
-    words.set_valign(Align::End);
+    words.set_margin_top(px(44.0));
     words.set_margin_start(px(28.0));
     words.set_margin_end(px(28.0));
     words.set_margin_bottom(px(8.0));
@@ -971,8 +990,7 @@ fn hero(title: &str, subtitle: &str, dark: bool, dismiss: &Rc<dyn Fn()>) -> Over
     lede.set_max_width_chars(OFFER_SUBTITLE_WIDTH_CHARS);
     words.append(&headline);
     words.append(&lede);
-    overlay.add_overlay(&words);
-    overlay.set_measure_overlay(&words, true);
+    overlay.set_child(Some(&words));
 
     let close = close_button();
     close.set_halign(Align::End);

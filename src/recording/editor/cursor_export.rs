@@ -65,6 +65,13 @@ pub(super) fn write_rgba_track_with_view<W: Write>(
         rotation_ratio: cursor.rotate_on_x_movement_ratio,
         base_rotation_deg: cursor.base_rotation_deg,
     };
+    let (video_w, video_h) = state.video_rect_dimensions();
+    let (target_w, target_h) = if source_space {
+        (video_w, video_h)
+    } else {
+        (width, height)
+    };
+    let unit = cursor_sprite::video_overlay_scale(f64::from(target_w), f64::from(target_h));
     let mut surface = ImageSurface::create(Format::ARgb32, width as i32, height as i32)?;
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     for index in 0..frames {
@@ -89,14 +96,8 @@ pub(super) fn write_rgba_track_with_view<W: Write>(
         };
         // Click effects are sized as fractions of the source video width, so
         // map that width into the same zoomed space the click points use.
-        let (video_w, video_h) = state.video_rect_dimensions();
-        let reference_width = state.metadata.width as f64
-            * if source_space {
-                video_w as f64
-            } else {
-                width as f64
-            }
-            / zw.max(1) as f64;
+        let reference_width = state.metadata.width as f64 * f64::from(target_w) / zw.max(1) as f64;
+        cr.scale(unit, unit);
         let mut overlay_cursor = cursor;
         overlay_cursor.size = cursor_sprite::overlay_scale(cursor.size, scale);
         if let Some(mut frame) = sidecar.presented_in_video_at(
@@ -105,7 +106,7 @@ pub(super) fn write_rgba_track_with_view<W: Write>(
             state.metadata.width as f64,
             state.metadata.height as f64,
         ) {
-            frame.alpha *= state.cursor_hide_alpha();
+            frame.alpha *= state.cursor_hide_alpha_for_source(source_t);
             for (x, y, progress) in sidecar.click_ripples_in_video_at(
                 source_t,
                 overlay_cursor.click_window_seconds(),
@@ -119,7 +120,7 @@ pub(super) fn write_rgba_track_with_view<W: Write>(
                 }
                 let (px, py) = source_to_zoomed_point(x, y, view, width as f64, height as f64);
                 let _ = cr.save();
-                cr.translate(px, py);
+                cr.translate(px / unit, py / unit);
                 if source_space {
                     cr.scale(
                         zw as f64 / video_w.max(1) as f64,
@@ -133,14 +134,14 @@ pub(super) fn write_rgba_track_with_view<W: Write>(
                     progress,
                     overlay_cursor,
                     frame.alpha,
-                    reference_width,
+                    reference_width / unit,
                 );
                 let _ = cr.restore();
             }
             let (px, py) =
                 source_to_zoomed_point(frame.x, frame.y, view, width as f64, height as f64);
             let _ = cr.save();
-            cr.translate(px, py);
+            cr.translate(px / unit, py / unit);
             if source_space {
                 cr.scale(
                     zw as f64 / video_w.max(1) as f64,
