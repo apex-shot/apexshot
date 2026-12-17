@@ -72,10 +72,7 @@ fn build_preview_inner(
 ) -> (GtkBox, MediaStream, Button) {
     let (path, has_video) = {
         let state = state.lock().unwrap();
-        (
-            state.metadata.path.clone(),
-            state.metadata.duration_seconds > 0.0,
-        )
+        (state.footage_path(), state.metadata.duration_seconds > 0.0)
     };
 
     let root = GtkBox::new(Orientation::Vertical, 0);

@@ -583,14 +583,17 @@ async fn start_recording_with_commands(
     if stream_cursor_metadata && session.action == RecordingTerminalAction::Save {
         if let Some(timeline) = session.timeline.as_ref() {
             let (clicks, presses) = kwin_clicks::clicks_and_presses(&raw_clicks, timeline);
-            controls::write_stream_cursor_metadata_sidecar(
+            if controls::write_stream_cursor_metadata_sidecar(
                 &session.path,
                 target,
                 timeline,
                 f64::from(fps),
                 clicks,
                 presses,
-            );
+            ) && config.cursor
+            {
+                editor::playable::finish(&session.path).await;
+            }
         }
     }
     Ok(session)

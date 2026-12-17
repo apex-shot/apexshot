@@ -54,7 +54,9 @@ pub use audio::{
 pub(crate) use audio::{
     mic_meter_level, set_meter_sources, speaker_meter_level, stop_meter_streams,
 };
-pub use capture_handlers::{copy_screenshot_to_clipboard, open_file};
+pub use capture_handlers::{
+    copy_screenshot_to_clipboard, open_file, spawn_editor_subprocess, unsaved_capture_save_config,
+};
 pub use recording_handlers::{
     notify_daemon_recording_ended, notify_daemon_recording_paused,
     notify_daemon_recording_restarted, notify_daemon_recording_resumed,
@@ -371,10 +373,19 @@ pub fn start_daemon_subprocess() -> anyhow::Result<()> {
 
 /// Whether a daemon is reachable on the session bus.
 pub fn is_daemon_running() -> bool {
-    let Ok(conn) = zbus::blocking::Connection::session() else {
+    let Ok(conn) = zbus::blocking::connection::Builder::session()
+        .and_then(|builder| builder.method_timeout(Duration::from_millis(300)).build())
+    else {
         return false;
     };
-    zbus::blocking::Proxy::new(&conn, DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, DAEMON_INTERFACE).is_ok()
+    // Constructing a proxy does not require a live owner. Probe the actual
+    // object: the daemon claims its name before the action queue is ready.
+    let Ok(proxy) =
+        zbus::blocking::Proxy::new(&conn, DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, DAEMON_INTERFACE)
+    else {
+        return false;
+    };
+    proxy.call::<_, _, bool>("IsRecording", &()).is_ok()
 }
 
 /// Start the tray/hotkey daemon if needed and wait briefly for D-Bus readiness.
@@ -392,7 +403,8 @@ pub fn ensure_daemon_running() -> bool {
     }
 
     // D-Bus name claim + tray setup usually finishes within a few hundred ms.
-    for _ in 0..40 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
         if is_daemon_running() {
             return true;

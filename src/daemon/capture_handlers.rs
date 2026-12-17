@@ -225,6 +225,7 @@ fn dismiss_card_locked(state: &mut DaemonState, id: u64) {
 
 pub(super) struct AddedPreviewCard {
     pub stdin: Arc<Mutex<ChildStdin>>,
+    shown: std::sync::mpsc::Receiver<()>,
 }
 
 /// Add a card to its display's stack: make room first, then renumber every
@@ -281,11 +282,12 @@ pub(super) fn add_preview_card(
         id
     };
 
+    let (shown_tx, shown) = std::sync::mpsc::channel();
     if let Some(stdout) = stdout {
-        watch_preview_card_events(id, stdout, used, status, state.clone());
+        watch_preview_card_events(id, stdout, used, status, state.clone(), shown_tx);
     }
 
-    Some(AddedPreviewCard { stdin })
+    Some(AddedPreviewCard { stdin, shown })
 }
 
 pub(super) fn apply_screenshot_after_capture_actions(
@@ -396,6 +398,7 @@ fn apply_saved_capture_after_capture_actions(
     // arrived: it keeps showing the saved path, so naming must keep that name.
     let keep_original_name = Arc::new(AtomicBool::new(false));
     let mut card_stdin = None;
+    let mut first_frame = None;
     let card_copy = crate::utils::clipboard::card_copy_kind(&config, false);
     let mut card_owns_copy = false;
 
@@ -415,6 +418,7 @@ fn apply_saved_capture_after_capture_actions(
                 card_owns_copy = added.is_some() && card_copy.is_some();
                 if let Some(card) = added {
                     card_stdin = Some(card.stdin);
+                    first_frame = Some(card.shown);
                 }
             }
             Err(error) => {
@@ -451,6 +455,20 @@ fn apply_saved_capture_after_capture_actions(
             copy_saved_capture_to_clipboard(&saved, &config);
         }
 
+        // Before the first frame the card may not even have opened the
+        // file yet. Never move it out from under a slow-starting card.
+        if let Some(shown) = first_frame {
+            match shown.recv_timeout(Duration::from_secs(2)) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    keep_original_name.store(true, Ordering::Relaxed);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) if card_owns_copy => {
+                    copy_saved_capture_to_clipboard(&saved, &config);
+                }
+                Err(_) => {}
+            }
+        }
         let gate = keep_original_name;
         let organized =
             crate::organizer_hook::organize_saved_capture_gated(saved_path, &config, &|| {
@@ -516,6 +534,7 @@ fn watch_preview_card_events(
     used: Option<Arc<AtomicBool>>,
     status: Arc<Mutex<PreviewCardStatus>>,
     state: Arc<Mutex<DaemonState>>,
+    shown: std::sync::mpsc::Sender<()>,
 ) {
     std::thread::spawn(move || {
         use std::io::BufRead;
@@ -546,6 +565,7 @@ fn watch_preview_card_events(
                     }
                 }
                 Some(CardEvent::Shown) => {
+                    let _ = shown.send(());
                     if let Ok(mut status) = status.lock() {
                         status.shown = true;
                     }
@@ -701,7 +721,7 @@ pub(super) fn save_and_open(
 
 /// Save config for a capture that lands in app-owned storage because the user
 /// turned auto-save off: always lossless PNG, never the export folder.
-pub(super) fn unsaved_capture_save_config(base: SaveConfig, dir: &std::path::Path) -> SaveConfig {
+pub fn unsaved_capture_save_config(base: SaveConfig, dir: &std::path::Path) -> SaveConfig {
     base.with_format(ImageFormat::Png)
         .with_output_dir(dir)
         .with_prefix("unsaved")
@@ -1254,7 +1274,7 @@ pub(super) fn spawn_empty_image_editor_subprocess() {
 /// Spawn `apexshot edit <path>` as a subprocess on desktops that need process
 /// isolation. KDE Wayland opens the editor directly to avoid extra taskbar /
 /// loading artifacts in Plasma.
-pub(super) fn spawn_editor_subprocess(path: std::path::PathBuf) {
+pub fn spawn_editor_subprocess(path: std::path::PathBuf) {
     if crate::preview_launch::should_use_direct_editor_launch() {
         if let Err(e) = crate::capture::open_image_editor(path) {
             eprintln!("[daemon] Failed to open editor directly: {e}");

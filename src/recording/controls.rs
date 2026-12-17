@@ -1488,14 +1488,15 @@ pub async fn run_recording_with_native_controls(
             {
                 super::notify_daemon_event(event);
             }
-            if let Some(pointer_track) = pointer_track.take() {
-                pointer_track.finish_save(&path, timeline.as_ref());
-            }
+            let mut editable = pointer_track
+                .take()
+                .is_some_and(|track| track.finish_save(&path, timeline.as_ref()));
             if config.target == super::RecordingTarget::Window || stream_cursor_metadata {
+                editable = false;
                 if let Some(timeline) = timeline.as_ref() {
                     let (clicks, presses) =
                         super::kwin_clicks::clicks_and_presses(&raw_clicks, timeline);
-                    write_stream_cursor_metadata_sidecar(
+                    editable = write_stream_cursor_metadata_sidecar(
                         &path,
                         config.target,
                         timeline,
@@ -1506,6 +1507,9 @@ pub async fn run_recording_with_native_controls(
                 } else {
                     PointerSidecar::delete_next_to_video(&path);
                 }
+            }
+            if editable && config.cursor {
+                super::editor::playable::finish(&path).await;
             }
             Ok((path, StopAction::Save))
         }
@@ -1646,7 +1650,9 @@ async fn run_recording_with_shell_mask(
                 if let Some(event) = super::daemon_event_for_terminal_action(action) {
                     super::notify_daemon_event(event);
                 }
-                pointer_track.finish_save(&path, timeline.as_ref());
+                if pointer_track.finish_save(&path, timeline.as_ref()) && config.cursor {
+                    super::editor::playable::finish(&path).await;
+                }
                 break (path, StopAction::Save);
             }
             super::RecordedSession {

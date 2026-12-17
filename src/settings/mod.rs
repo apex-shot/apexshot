@@ -382,6 +382,7 @@ fn build_settings_window_at(
         .default_height(default_height)
         .build();
 
+    crate::recording::editor::window::release_grabs_for_capture(&window);
     window.set_decorated(false);
     window.add_css_class("editor-window");
 

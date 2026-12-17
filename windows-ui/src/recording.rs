@@ -90,6 +90,11 @@ pub mod editor {
     #[rustfmt::skip]
     pub mod redaction;
 
+    #[cfg(windows)]
+    #[path = "../../../../src/recording/editor/playable.rs"]
+    #[rustfmt::skip]
+    pub mod playable;
+
     pub mod ffmpeg {
         use std::path::{Path, PathBuf};
         use std::process::Command;

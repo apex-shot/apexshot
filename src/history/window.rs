@@ -122,6 +122,8 @@ pub fn build_history_window(app: &Application) {
         .default_height((680.0 * ui_scale).round() as i32)
         .build();
 
+    #[cfg(target_os = "linux")]
+    crate::recording::editor::window::release_grabs_for_capture(&window);
     window.set_decorated(false);
     window.add_css_class("editor-window");
 

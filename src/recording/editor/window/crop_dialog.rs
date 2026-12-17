@@ -49,7 +49,7 @@ pub(super) fn show_crop(
         let guard = state.lock().unwrap();
         let crop = guard.crop_or_full();
         (
-            guard.metadata.path.clone(),
+            guard.footage_path(),
             guard.metadata.width.max(1) as f64,
             guard.metadata.height.max(1) as f64,
             crop,

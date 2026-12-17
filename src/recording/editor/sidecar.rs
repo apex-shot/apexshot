@@ -809,6 +809,8 @@ pub struct PointerSidecar {
     /// original recording's sidecar.
     #[serde(skip)]
     pub sidecar_directory: Option<PathBuf>,
+    #[serde(skip)]
+    cursor_source: Option<PathBuf>,
     /// Source instants the edit cuts at, ascending. Pushed in by the editor
     /// before it draws or exports; runtime-only, like the plan built from it.
     #[serde(skip)]
@@ -910,6 +912,7 @@ impl PointerSidecar {
             webcam: None,
             screen_file: None,
             sidecar_directory: None,
+            cursor_source: None,
             cuts_seconds: Vec::new(),
             shake_threshold: DEFAULT_REMOVE_SHAKE_THRESHOLD,
             device_pixel_ratio: 1.0,
@@ -1068,8 +1071,12 @@ impl PointerSidecar {
         path.is_file().then_some(path)
     }
 
-    /// The clean footage to use when editing a video that already includes its camera.
+    /// Clean footage for the editor, never the rendered cursor or camera.
+    /// A recording-ID folder follows the public MP4 across moves and renames.
     pub fn editable_video_path(&self, video_path: &Path) -> Option<PathBuf> {
+        if self.screen_file.is_none() {
+            return self.cursor_source.clone();
+        }
         let file = self.screen_file.as_deref()?;
         let name = Path::new(file);
         if !matches!(
@@ -1089,7 +1096,20 @@ impl PointerSidecar {
         if !path.is_file() {
             return Self::load_migrate_legacy_sidecar(video_path);
         }
-        Self::load_logged(&path)
+        let mut track = Self::load_logged(&path)?;
+        let source = path.with_extension("source");
+        if source.is_dir() {
+            let clean = source
+                .join("screen")
+                .with_extension(video_path.extension()?);
+            track.cursor_source = clean.is_file().then_some(clean);
+            if track.editable_video_path(video_path).is_none() {
+                // Only the playable copy survived. Keep zoom data, but never
+                // paint a second pointer on top of a baked one.
+                track.mark_inferred_from_video();
+            }
+        }
+        Some(track)
     }
 
     /// Older local fullscreen tracks can contain logical positions but no
@@ -1106,7 +1126,7 @@ impl PointerSidecar {
         {
             return;
         }
-        let path = Self::sidecar_path(video);
+        let path = Self::resolved_sidecar_path(video);
         if self.sidecar_directory.as_deref() != path.parent() {
             return;
         }
@@ -1164,6 +1184,10 @@ impl PointerSidecar {
         let path = Self::recording_sidecar_path(video_path)
             .unwrap_or_else(|| Self::sidecar_path(video_path));
         self.write(&path)?;
+        // A reused path hash now owns a new recording, not the old footage.
+        if path == Self::sidecar_path(video_path) {
+            let _ = std::fs::remove_dir_all(path.with_extension("source"));
+        }
         Ok(path)
     }
 
@@ -1198,6 +1222,7 @@ impl PointerSidecar {
             let mut manifest_path = current_path.as_os_str().to_os_string();
             manifest_path.push(".recording.json");
             let _ = std::fs::remove_file(manifest_path);
+            let _ = std::fs::remove_dir_all(current_path.with_extension("source"));
             remove_sidecar(&current_path);
         }
 
@@ -2170,6 +2195,36 @@ mod recording_location_tests {
 
         let _ = std::fs::remove_dir_all(recording_directory(&id));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playable_recording_edits_clean_frames_and_never_overlays_a_missing_source() {
+        let id = unique_id(0x8100);
+        let dir = video_dir("cursor-playback");
+        let video = dir.join("recording.mp4");
+        write_tagged_video(&video, &id);
+        let track = sidecar_with_pointer(20.0, 40.0);
+        let source = track
+            .write_next_to_video(&video)
+            .unwrap()
+            .with_extension("source");
+        std::fs::create_dir(&source).unwrap();
+        let clean = source.join("screen.mp4");
+        std::fs::write(&clean, b"clean frames").unwrap();
+        let renamed = dir.join("renamed.mp4");
+        std::fs::rename(video, &renamed).unwrap();
+        let loaded = PointerSidecar::load_next_to_video(&renamed).unwrap();
+        assert!(loaded.can_render_cursor_overlay());
+        assert_eq!(loaded.editable_video_path(&renamed).as_ref(), Some(&clean));
+        assert_eq!(loaded.pointer, track.pointer);
+
+        std::fs::remove_file(clean).unwrap();
+        let fallback = PointerSidecar::load_next_to_video(&renamed).unwrap();
+        assert!(!fallback.can_render_cursor_overlay());
+        assert!(fallback.editable_video_path(&renamed).is_none());
+        PointerSidecar::delete_next_to_video(&renamed);
+        assert!(!source.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

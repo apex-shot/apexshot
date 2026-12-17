@@ -559,6 +559,17 @@ async fn async_main(args: Vec<String>) {
                         // Daemon handled it — exit this short-lived subprocess immediately.
                         return;
                     }
+                    // Desktop shortcuts survive an upgrade or daemon exit.
+                    // Recover the normal capture pipeline rather than silently
+                    // switching to standalone behavior. Keep explicit CLI options local.
+                    if args.len() == 3
+                        && tokio::task::spawn_blocking(apexshot::daemon::ensure_daemon_running)
+                            .await
+                            .unwrap_or(false)
+                        && trigger_daemon_action(action).await
+                    {
+                        return;
+                    }
                 }
             }
             // Daemon not running — do the capture in-process as before.
@@ -1084,7 +1095,12 @@ mod tests {
             .and_then(|rest| rest.split("\"record\" =>").next())
             .unwrap();
         assert!(capture.contains("if trigger_daemon_action(action).await {"));
-        assert!(capture.contains("cli::handlers::run_capture(&args);"));
+        let recovery = capture
+            .find("apexshot::daemon::ensure_daemon_running")
+            .unwrap();
+        let fallback = capture.find("cli::handlers::run_capture(&args);").unwrap();
+        assert!(recovery < fallback);
+        assert!(capture[recovery..fallback].contains("trigger_daemon_action(action).await"));
     }
 
     #[test]

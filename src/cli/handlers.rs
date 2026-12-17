@@ -385,8 +385,12 @@ pub(crate) fn run_capture(args: &[String]) {
         );
     }
 
+    let unsaved = !app_config.after_capture_save && output_path.is_none();
     if let Some(path) = output_path {
         config = config.with_output_dir(path);
+    } else if unsaved {
+        let store = apexshot::capture::unsaved::UnsavedCaptureStore::app_owned();
+        config = apexshot::daemon::unsaved_capture_save_config(config, store.dir());
     }
 
     if let Some(p) = prefix {
@@ -454,14 +458,42 @@ pub(crate) fn run_capture(args: &[String]) {
 
     // The no-daemon path names and indexes the saved screenshot too, so every
     // later use below works with the final path.
-    let saved_path = apexshot::organizer_hook::organize_saved_capture(saved_path, &app_config);
+    let saved_path = if unsaved {
+        saved_path
+    } else {
+        apexshot::organizer_hook::organize_saved_capture(saved_path, &app_config)
+    };
     println!("Saved to: {}", saved_path.display());
+
+    if app_config.after_capture_copy_file_to_clipboard {
+        let mode = apexshot::utils::clipboard::ScreenshotClipboardMode::from_config_value(
+            &app_config.adv_clipboard_mode,
+        );
+        let mode = if apexshot::cloud::upload::should_defer_text_clipboard_to_share_url(&app_config)
+        {
+            apexshot::utils::clipboard::ScreenshotClipboardMode::ImageOnly
+        } else if unsaved {
+            mode.for_unsaved_capture()
+        } else {
+            mode
+        };
+        if let Err(err) = apexshot::utils::clipboard::copy_screenshot_with_mode(&saved_path, mode) {
+            eprintln!("Failed to copy screenshot: {err}");
+        }
+    }
 
     // Hotkeys normally go through the daemon (which auto-uploads). When the
     // daemon is down we fall back to this in-process path — still honor
     // Settings → Cloud → "Upload after capture" so Ubuntu/GNOME keybindings
     // don't silently skip cloud upload.
     apexshot::cloud::upload::spawn_auto_upload_after_capture(saved_path.clone());
+
+    if app_config.after_capture_open_annotate {
+        apexshot::daemon::spawn_editor_subprocess(saved_path.clone());
+    }
+    if !app_config.after_capture_show_quick_access {
+        return;
+    }
 
     // Keep preview in a subprocess on desktops where that preserves the
     // existing GTK isolation / shell tracking behavior. KDE Wayland uses a

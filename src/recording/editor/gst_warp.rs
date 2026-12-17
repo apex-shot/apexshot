@@ -128,7 +128,7 @@ impl WarpSetup {
             return None;
         }
         Some(Self {
-            source: state.metadata.path.clone(),
+            source: state.footage_path(),
             start,
             end,
             frame_rate: state.metadata.export_frame_rate(),
