@@ -16,10 +16,12 @@ use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::VideoGradient;
 use crate::recording::editor::window::custom_wallpaper_popover::bitmap_to_surface;
 
-/// Tallest the Wallpaper tab's grid viewport grows before it scrolls. About
-/// four rows of 56px tiles plus their spacing, which keeps the shared Padding
-/// and Radius rows in view under the grid on a normal window.
-const BACKGROUND_WALLPAPER_GRID_MAX_HEIGHT: i32 = 320;
+/// Short landscape wallpaper thumbnails and a fixed four-row viewport,
+/// matching the image editor's Appearance sidebar so the two catalogs read
+/// identically.
+const WALLPAPER_THUMB_HEIGHT: i32 = 36;
+const WALLPAPER_VISIBLE_ROWS: i32 = 4;
+const WALLPAPER_PAGE_HEIGHT: i32 = WALLPAPER_VISIBLE_ROWS * (WALLPAPER_THUMB_HEIGHT + 4);
 
 fn video_wallpaper_files() -> Vec<&'static str> {
     crate::capture::editor::window::background_panel::MOTION_WALLPAPER_FILES
@@ -73,27 +75,22 @@ fn build_background_panel(
 ) -> BackgroundPanel {
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("recording-editor-zoom-panel");
+    panel.add_css_class("recording-editor-background-panel");
+    panel.add_css_class("editor-motion-inspector");
+    panel.add_css_class("editor-appearance-pages");
     panel.set_hexpand(true);
     panel.set_vexpand(true);
 
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.add_css_class("recording-editor-zoom-header");
-    header.set_hexpand(true);
-    let title = Label::new(Some(&t("Background")));
-    title.add_css_class("recording-editor-zoom-title");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    header.append(&title);
-    panel.append(&header);
 
     // Which source the fill comes from. `None` lives in the model as the
     // absence of a fill, so it is reached by clearing rather than by holding a
     // tab: the tabs pick *what* fills, and the None row below turns it off.
     let source_row = GtkBox::new(Orientation::Horizontal, 0);
     source_row.add_css_class("recording-editor-bg-tabs");
+    source_row.add_css_class("editor-motion-source-tabs");
     source_row.set_hexpand(true);
     source_row.set_homogeneous(true);
-    let wallpaper_tab = bg_tab_button(&t("Wallpaper"));
+    let wallpaper_tab = bg_tab_button(&t("Wallpapers"));
     let custom_tab = bg_tab_button(&t("Custom"));
     let image_tab = bg_tab_button(&t("Image"));
     custom_tab.set_group(Some(&wallpaper_tab));
@@ -125,31 +122,31 @@ fn build_background_panel(
     let grid = Grid::new();
     grid.add_css_class("editor-motion-wallpaper-grid");
     grid.add_css_class("recording-editor-bg-wallpaper-grid");
-    grid.set_column_spacing(8);
-    grid.set_row_spacing(8);
+    grid.set_column_spacing(6);
+    grid.set_row_spacing(4);
     grid.set_column_homogeneous(true);
     grid.set_hexpand(false);
     grid.set_halign(Align::Fill);
 
     let syncing = Rc::new(Cell::new(false));
     let files = video_wallpaper_files();
-    let cards: Vec<(String, ToggleButton)> = files
+    let cards: Vec<(String, Button)> = files
         .iter()
         .enumerate()
         .map(|(index, &file_name)| {
-            let card = ToggleButton::new();
+            let card = Button::new();
             card.add_css_class("editor-background-gradient-button");
             card.add_css_class("editor-background-preview-size-regular");
             card.add_css_class("editor-motion-wallpaper-thumbnail");
             card.set_has_frame(false);
-            card.set_size_request(56, 56);
-            card.set_hexpand(false);
-            card.set_halign(Align::Center);
+            card.set_size_request(-1, WALLPAPER_THUMB_HEIGHT);
+            card.set_hexpand(true);
+            card.set_halign(Align::Fill);
             card.set_valign(Align::Start);
             card.set_tooltip_text(Some(file_name));
             let thumb = DrawingArea::new();
-            thumb.set_content_width(56);
-            thumb.set_content_height(56);
+            thumb.set_content_height(WALLPAPER_THUMB_HEIGHT - 4);
+            thumb.set_hexpand(true);
             card.set_child(Some(&thumb));
             // Decode the small bundled thumb off the critical path so
             // opening the panel stays instant with 60 tiles.
@@ -171,8 +168,8 @@ fn build_background_panel(
                 let on_change = on_change.clone();
                 let syncing = syncing.clone();
                 let file_name = file_name.to_string();
-                card.connect_clicked(move |button| {
-                    if syncing.get() || !button.is_active() {
+                card.connect_clicked(move |_| {
+                    if syncing.get() {
                         return;
                     }
                     let full = wallpaper_full_path(&file_name);
@@ -190,21 +187,22 @@ fn build_background_panel(
             (file_name.to_string(), card)
         })
         .collect();
-    if let Some(first) = cards.first().map(|(_, card)| card.clone()) {
-        for (_, card) in cards.iter().skip(1) {
-            card.set_group(Some(&first));
-        }
-    }
-    // The grid lives in its own capped viewport. `max_content_height` grows it
-    // with its content up to the cap and scrolls past it, so the shared Padding
-    // and Radius rows below stay in reach without a short catalog leaving a gap.
-    let grid_scroll = ScrolledWindow::new();
+    // The grid scrolls inside a fixed four-row viewport, exactly like the
+    // image editor's Appearance panel, so the shared rows below stay in view.
+    let grid_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .propagate_natural_width(false)
+        .propagate_natural_height(false)
+        .height_request(WALLPAPER_PAGE_HEIGHT)
+        .child(&grid)
+        .build();
     grid_scroll.add_css_class("recording-editor-bg-wallpaper-scroll");
-    grid_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    grid_scroll.set_propagate_natural_height(true);
-    grid_scroll.set_max_content_height(BACKGROUND_WALLPAPER_GRID_MAX_HEIGHT);
     grid_scroll.set_hexpand(true);
-    grid_scroll.set_child(Some(&grid));
+    grid_scroll.connect_map(|scroll| {
+        let scroll = scroll.clone();
+        glib::idle_add_local_once(move || scroll.vadjustment().set_value(0.0));
+    });
     wallpaper_page.append(&grid_scroll);
 
     // --- Custom source: a summary row that opens the Custom Wallpaper dialog. ---
@@ -267,9 +265,11 @@ fn build_background_panel(
     image_page.append(&image_row);
 
     // --- Padding and Radius: number pill + slider, per the mock. ---
-    let padding_row = bg_value_row(&t("Padding"));
-    padding_row.scale.set_range(0.0, 80.0);
-    padding_row.scale.set_increments(1.0, 4.0);
+    // Padding uses the image editor's reference-percent readout and range;
+    // both editors store the same 400px-long-edge slider units.
+    let padding_row = bg_value_row(&t("Padding"), |value| format!("{:.0}%", value / 4.0));
+    padding_row.scale.set_range(0.0, 200.0);
+    padding_row.scale.set_increments(2.0, 20.0);
     bind_bg_value(
         &padding_row,
         &syncing,
@@ -282,9 +282,9 @@ fn build_background_panel(
     // long edge, so the number in the pill matches what export draws. The 0-40
     // ceiling matches the image editor's Border Radius slider, and the mask
     // uses the same squircle corner profile.
-    let radius_row = bg_value_row(&t("Radius"));
+    let radius_row = bg_value_row(&t("Radius"), |value| format!("{value:.0}"));
     radius_row.scale.set_range(0.0, 40.0);
-    radius_row.scale.set_increments(1.0, 4.0);
+    radius_row.scale.set_increments(0.4, 4.0);
     bind_bg_value(
         &radius_row,
         &syncing,
@@ -305,15 +305,8 @@ fn build_background_panel(
     pages.append(&image_page);
     body.append(&pages);
 
-    // Padding and Radius describe the fill, not the source, so every tab gets
-    // them. They follow the pages inside the scroll rather than pinning to the
-    // panel's bottom edge: a pinned footer left a tall field of empty space
-    // between a short Custom or Image page and the sliders. Here they sit
-    // right under whichever page is open, in their own card, and the wallpaper
-    // grid scrolls in its own capped viewport above them so 60 tiles never
-    // push them away.
-    let frame_section = sidebar_section(&t("Frame"), true, false);
-    let options = GtkBox::new(Orientation::Vertical, 6);
+    let frame_section = sidebar_section(&t("Frame"), false);
+    let options = GtkBox::new(Orientation::Vertical, 8);
     options.add_css_class("recording-editor-bg-options");
     options.set_hexpand(true);
     options.append(&padding_row.widget);
@@ -471,10 +464,12 @@ fn build_background_panel(
             custom_page.set_visible(matches!(active_page.get(), BgPage::Custom));
             image_page.set_visible(matches!(active_page.get(), BgPage::Image));
 
-            // Both sliders are shared footer controls, so they show on every
-            // source tab. Padding used to hide itself until a fill was picked;
-            // as a plain fill control it must keep showing a value that was set
-            // before any fill exists, or that value could never be adjusted.
+            // Keep frame values visible across tabs, even when the fill is cleared.
+            let has_background = !background.is_none();
+            for row in [&padding_row_value, &radius_row_value] {
+                row.widget.set_sensitive(has_background);
+                row.widget.set_opacity(if has_background { 1.0 } else { 0.45 });
+            }
             padding_row_value.sync_value(padding);
             radius_row_value.sync_value(radius);
 
@@ -542,9 +537,7 @@ fn build_background_panel(
             if is_wallpaper {
                 let active = wallpaper_file_name_from_background(&background);
                 for (file_name, card) in &cards {
-                    let on = active.as_deref() == Some(file_name.as_str());
-                    card.set_active(on);
-                    if on {
+                    if active.as_deref() == Some(file_name.as_str()) {
                         card.add_css_class("active-background-option");
                     } else {
                         card.remove_css_class("active-background-option");
@@ -552,7 +545,6 @@ fn build_background_panel(
                 }
             } else {
                 for (_, card) in &cards {
-                    card.set_active(false);
                     card.remove_css_class("active-background-option");
                 }
             }
@@ -571,6 +563,12 @@ fn bg_tab_button(label: &str) -> ToggleButton {
     button.add_css_class("recording-editor-bg-tab");
     button.set_has_frame(false);
     button.set_hexpand(true);
+    button.set_tooltip_text(Some(label));
+    button.update_property(&[gtk4::accessible::Property::Label(label)]);
+    if let Some(child) = button.child().and_downcast::<Label>() {
+        child.set_max_width_chars(7);
+        child.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    }
     button
 }
 
@@ -631,14 +629,15 @@ struct BgValueRow {
     syncing: Rc<Cell<bool>>,
 }
 
-fn bg_value_row(label: &str) -> BgValueRow {
+fn bg_value_row(
+    label: &str,
+    format: impl Fn(f64) -> String + 'static,
+) -> BgValueRow {
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.add_css_class("recording-editor-bg-value-row");
     row.set_hexpand(true);
 
-    // `FillSlider::new` shows a 0-100 percentage, which would render a 24px
-    // padding on an 0-80 range as "30". Show the real value in px instead.
-    let scale = FillSlider::new_with_value_text(label, |value, _, _| format!("{value:.0}px"));
+    let scale = FillSlider::new_with_value_text(label, move |value, _, _| format(value));
     let track = scale.widget();
     track.set_hexpand(true);
     track.set_size_request(-1, 32);
@@ -816,7 +815,7 @@ fn paint_wallpaper_thumb(
     let source_h = surface.height().max(1) as f64;
     let scale = (width as f64 / source_w).max(height as f64 / source_h);
     let _ = cr.save();
-    wallpaper_thumb_rounded_rect(cr, 0.0, 0.0, width as f64, height as f64, 11.0);
+    wallpaper_thumb_rounded_rect(cr, 0.0, 0.0, width as f64, height as f64, 4.0);
     cr.clip();
     cr.translate(
         (width as f64 - source_w * scale) * 0.5,

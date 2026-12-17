@@ -930,6 +930,91 @@ struct OutsideTextLayout {
 const GUIDE_MARGIN: f64 = 0.10;
 const GUIDE_PADDING: f64 = 0.032;
 
+/// Ease the image independently of the title's own animation. Work in timeline
+/// seconds so scrubbing, playback and export all land on the same framing.
+fn outside_card_stage(
+    context: &Context,
+    stage: MotionStage,
+    motion: &MotionState,
+    time: f64,
+    composition: CompositionLayout,
+    active: Option<&OutsideTextLayout>,
+) -> MotionStage {
+    const EASE: f64 = 0.4;
+    let mut previous: Option<&MotionTextSegment> = None;
+    let mut next = None;
+    // Titles sharing a range are measured as one column. The two groups
+    // straddling this time are the only ones that can affect the framing.
+    for title in &motion.text_segments {
+        if title.format.free_position || title.is_disabled || title.text.trim().is_empty() {
+            continue;
+        }
+        if time < (title.start + title.end) * 0.5 {
+            next = Some(title);
+            break;
+        }
+        previous = Some(title);
+    }
+
+    let settled = || active.map_or(stage, |group| group.card_stage);
+    let at = |title: &MotionTextSegment| {
+        if time > title.start && time < title.end {
+            return settled();
+        }
+        let middle = (title.start + title.end) * 0.5;
+        outside_text_layout_at(context, stage, motion, middle, composition)
+            .map_or(stage, |group| group.card_stage)
+    };
+    let blend = |from: MotionStage, to: MotionStage, start: f64, end: f64| {
+        let t = ((time - start) / (end - start).max(f64::EPSILON)).clamp(0.0, 1.0);
+        let mix = t * t * (3.0 - 2.0 * t);
+        MotionStage {
+            center_x: from.center_x + (to.center_x - from.center_x) * mix,
+            center_y: from.center_y + (to.center_y - from.center_y) * mix,
+            ..stage
+        }
+    };
+
+    // Bridge closely spaced titles directly instead of racing to the center
+    // and back. For touching clips borrow at most half of either title.
+    if let (Some(left), Some(right)) = (previous, next) {
+        let gap = right.start - left.end;
+        if gap < 2.0 * EASE {
+            let extra = (EASE - gap).max(0.0) * 0.5;
+            let start = left.end - extra.min(left.duration() * 0.5);
+            let end = right.start + extra.min(right.duration() * 0.5);
+            if time >= start && time <= end {
+                return blend(at(left), at(right), start, end);
+            }
+            return settled();
+        }
+    }
+    if let Some(left) = previous {
+        if time > left.end && time < left.end + EASE {
+            return blend(at(left), stage, left.end, (left.end + EASE).min(motion.duration));
+        }
+    }
+    if let Some(right) = next {
+        if time < right.start && time > right.start - EASE {
+            return blend(stage, at(right), (right.start - EASE).max(0.0), right.start);
+        }
+    }
+    settled()
+}
+
+/// At a shared endpoint the incoming title owns the frame. Keep stacked
+/// lines together and use the same set for measuring, painting and picking.
+fn outside_lines_at(
+    motion: &MotionState,
+    time: f64,
+) -> impl Iterator<Item = (usize, &MotionTextSegment)> {
+    let lines = motion.text_segments.iter().enumerate().filter(move |(_, s)| {
+        !s.format.free_position && text_segment_is_active(s, time)
+    });
+    let incoming = lines.clone().any(|(_, s)| s.start == time);
+    lines.filter(move |(_, s)| !incoming || s.start == time)
+}
+
 fn outside_text_layout_at(
     context: &Context,
     stage: MotionStage,
@@ -948,12 +1033,7 @@ fn outside_text_layout_for_target(
     composition: CompositionLayout,
     target: Option<(u8, u8)>,
 ) -> Option<OutsideTextLayout> {
-    let texts: Vec<_> = motion
-        .text_segments
-        .iter()
-        .filter(|s| !s.format.free_position)
-        .filter(|s| !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end)
-        .collect();
+    let texts: Vec<_> = outside_lines_at(motion, time).map(|(_, s)| s).collect();
     let first = texts.first()?;
     let (anchor, direction) = target.unwrap_or((
         first.format.outside_anchor.min(3),
@@ -997,8 +1077,10 @@ fn outside_text_layout_for_target(
         })
         .collect();
     if auto {
-        // Leave a little room for rounding without changing the line breaks.
-        text_width = text_width.min(natural_width + font_size * 0.12);
+        // Leave room for the layout inset plus glyph overhang. A tight
+        // natural box otherwise triggers the ink clamp as the last letter
+        // changes, shifting the whole line while typing.
+        text_width = text_width.min(natural_width + font_size * 0.06 + 4.0);
     }
     let total: f64 = heights.iter().sum();
     let scale = ((stage.bounds_h - inset * 2.0) / total.max(1.0)).min(1.0);
@@ -1139,12 +1221,7 @@ fn visible_text_placement(
         return None;
     }
     let mut top = group.y;
-    for ((i, line), &height) in motion
-        .text_segments
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| !s.format.free_position && text_segment_is_active(s, time))
-        .zip(&group.heights)
+    for ((i, line), &height) in outside_lines_at(motion, time).zip(&group.heights)
     {
         if i == index {
             let (placement, _) = outside_line(context, card, line, time, &group, top, height)?;
@@ -1169,12 +1246,7 @@ pub(super) fn hovered_text(
     if let Some(group) = outside_text_layout_at(context, card.stage, motion, time, card.composition) {
         if group.alpha >= 0.02 {
             let mut top = group.y;
-            for ((index, line), &height) in motion
-                .text_segments
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| !s.format.free_position && text_segment_is_active(s, time))
-                .zip(&group.heights)
+            for ((index, line), &height) in outside_lines_at(motion, time).zip(&group.heights)
             {
                 if y >= top - 16.0 && y <= top + height + 16.0 {
                     if let Some((placement, _)) =
@@ -1634,12 +1706,7 @@ fn paint_outside_motion_text(
     group: &OutsideTextLayout,
 ) {
     let mut y = group.y;
-    for (segment, height) in motion
-        .text_segments
-        .iter()
-        .filter(|s| !s.format.free_position)
-        .filter(|s| !s.is_disabled && !s.text.trim().is_empty() && time >= s.start && time <= s.end)
-        .zip(&group.heights)
+    for ((_, segment), height) in outside_lines_at(motion, time).zip(&group.heights)
     {
         if let Some((mut placement, frame)) =
             outside_line(context, card, segment, time, group, y, *height)

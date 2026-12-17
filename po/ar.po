@@ -6305,3 +6305,150 @@ msgstr "النهاية"
 
 msgid "Period"
 msgstr "مدة الدورة"
+
+msgid "1 clip"
+msgstr "مقطع واحد"
+
+msgid "Add music"
+msgstr "إضافة موسيقى"
+
+msgid "Audio Settings"
+msgstr "إعدادات الصوت"
+
+msgid "Auto zoom"
+msgstr "تكبير تلقائي"
+
+msgid "Back to layers"
+msgstr "العودة إلى الطبقات"
+
+msgid "Cancel scanning"
+msgstr "إلغاء الفحص"
+
+msgid "Delete audio track?"
+msgstr "هل تريد حذف المسار الصوتي؟"
+
+msgid "Delete redaction"
+msgstr "إزالة الإخفاء"
+
+msgid "Delete redaction?"
+msgstr "هل تريد إزالة الإخفاء؟"
+
+msgid "Delete video clip"
+msgstr "حذف مقطع الفيديو"
+
+msgid "Delete video clip?"
+msgstr "هل تريد حذف مقطع الفيديو؟"
+
+msgid "Delete zoom?"
+msgstr "هل تريد حذف التكبير؟"
+
+msgid "Face"
+msgstr "وجه"
+
+msgid "Hide Cursor"
+msgstr "إخفاء المؤشر"
+
+msgid "Hide the cursor while this clip plays."
+msgstr "إخفاء المؤشر أثناء تشغيل هذا المقطع."
+
+msgid "Hover to Add Zoom"
+msgstr "مرّر المؤشر لإضافة تكبير"
+
+msgid "Layers"
+msgstr "الطبقات"
+
+msgid "Manual zoom"
+msgstr "تكبير يدوي"
+
+msgid "Mask"
+msgstr "قناع"
+
+msgid "Music"
+msgstr "الموسيقى"
+
+msgid "Music Settings"
+msgstr "إعدادات الموسيقى"
+
+msgid "Nothing private found"
+msgstr "لم يُعثر على معلومات خاصة"
+
+msgid "Open a video to see its layers"
+msgstr "افتح فيديو لعرض طبقاته"
+
+msgid "Original length: {original}"
+msgstr "المدة الأصلية: {original}"
+
+msgid "Remove music?"
+msgstr "هل تريد إزالة الموسيقى؟"
+
+msgid "The content covered by this mask will be visible in the exported video."
+msgstr "سيظهر المحتوى الذي يغطيه هذا القناع في الفيديو المُصدَّر."
+
+msgid "The scan found no matching content. Use Manual to cover anything it missed."
+msgstr "لم يعثر الفحص على محتوى مطابق. استخدم «يدوي» لإخفاء أي شيء فات الفحص."
+
+msgid "This removes the background music from the project."
+msgstr "سيؤدي هذا إلى إزالة موسيقى الخلفية من المشروع."
+
+msgid "This removes the clip from the timeline. Your original recording stays intact."
+msgstr "سيُزال المقطع من المخطط الزمني. سيبقى التسجيل الأصلي كما هو."
+
+msgid "This removes the recording’s audio from every clip."
+msgstr "سيُزال صوت التسجيل من جميع المقاطع."
+
+msgid "This removes the selected zoom from the timeline."
+msgstr "سيُزال التكبير المحدد من المخطط الزمني."
+
+msgid "Use Zoom to place a manual zoom on the recording."
+msgstr "استخدم «تكبير» لإضافة تكبير يدوي إلى التسجيل."
+
+msgid "Video Settings"
+msgstr "إعدادات الفيديو"
+
+msgid "Video clips"
+msgstr "مقاطع الفيديو"
+
+msgid "{count} clips"
+msgstr "عدد المقاطع: {count}"
+
+msgid "Post"
+msgstr "منشور"
+
+msgid "Portrait"
+msgstr "عمودي"
+
+msgid "Story"
+msgstr "قصة"
+
+msgid "Tweet"
+msgstr "تغريدة"
+
+msgid "Cover"
+msgstr "غلاف"
+
+msgid "Banner"
+msgstr "لافتة"
+
+msgid "Thumbnail"
+msgstr "صورة مصغرة"
+
+msgid "Long"
+msgstr "طويل"
+
+msgid "Optimal"
+msgstr "مثالي"
+
+msgid "W"
+msgstr "ع"
+
+msgid "H"
+msgstr "ا"
+
+msgid "Delivery address confirmed"
+msgstr "تم تأكيد عنوان التوصيل"
+
+msgid "Please check the details."
+msgstr "يرجى التحقق من التفاصيل."
+
+msgid "Account details"
+msgstr "تفاصيل الحساب"

@@ -14,6 +14,31 @@ pub fn widget_is_light(widget: &impl gtk4::prelude::IsA<Widget>) -> bool {
     false
 }
 
+pub(super) fn draw_scan_activity(
+    state: &VideoEditState,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+) {
+    let w = f64::from(width);
+    let h = f64::from(height);
+    if w < 1.0 || h < 4.0 {
+        return;
+    }
+    let _ = cr.save();
+    for (_, _, left, right) in video_layout(state, w) {
+        rounded_rect(cr, left, 2., right - left, h - 4., 5.);
+    }
+    cr.clip();
+    cr.set_source_rgba(1., 0.42, 0.1, 0.12);
+    let _ = cr.paint();
+    let edge = redaction_scan_head_x(state, state.redact.scan_fraction, w).clamp(0., w);
+    cr.rectangle(0., 0., edge, h);
+    cr.set_source_rgba(1., 0.42, 0.1, 0.22);
+    let _ = cr.fill();
+    let _ = cr.restore();
+}
+
 pub fn draw_ruler(
     state: &Arc<Mutex<VideoEditState>>,
     light: bool,
@@ -543,6 +568,9 @@ pub fn draw_zoom_clips(
             draw_one_zoom(&state, cr, w, h, index, start, end, dragging, true, light);
         }
     }
+    if state.has_source_video() && clips.is_empty() && hover_time.is_none() {
+        draw_empty_zoom_lane(cr, w, h, light);
+    }
     if let Some(start) = hover_time {
         // A hovering pointer previews the next click. With a clip on the
         // clipboard that click pastes, so the "add a clip here" box would be
@@ -555,6 +583,52 @@ pub fn draw_zoom_clips(
             }
         }
     }
+}
+
+/// The open Zoom lane with nothing on it: one dashed drop area in the zoom
+/// clips' blue, inviting a hover to place the first clip.
+fn draw_empty_zoom_lane(cr: &gtk4::cairo::Context, w: f64, h: f64, light: bool) {
+    let margin_x = 4.0;
+    let margin_y = 4.0;
+    let (edge, ink) = if light {
+        ((0.08, 0.22, 0.62, 0.52), (0.05, 0.16, 0.52, 0.86))
+    } else {
+        ((0.34, 0.48, 1.0, 0.58), (0.52, 0.64, 1.0, 0.92))
+    };
+    rounded_rect(
+        cr,
+        margin_x,
+        margin_y,
+        (w - margin_x * 2.0).max(0.0),
+        (h - margin_y * 2.0).max(0.0),
+        6.0,
+    );
+    cr.set_source_rgba(edge.0, edge.1, edge.2, edge.3);
+    cr.set_line_width(1.0);
+    cr.set_dash(&[5.0, 4.0], 0.0);
+    let _ = cr.stroke();
+    cr.set_dash(&[], 0.0);
+
+    let label = t("Hover to Add Zoom");
+    cr.select_font_face(
+        crate::typography::UI_FONT_FAMILY,
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Bold,
+    );
+    cr.set_font_size(11.0);
+    let text_w = cr
+        .text_extents(&label)
+        .ok()
+        .map_or(0.0, |extents| extents.x_advance());
+    let (ascent, descent) = cr
+        .font_extents()
+        .map_or((8.5, 2.5), |extents| (extents.ascent(), extents.descent()));
+    cr.set_source_rgba(ink.0, ink.1, ink.2, ink.3);
+    cr.move_to(
+        ((w - text_w) / 2.0).max(margin_x + 4.0),
+        (h - (ascent + descent)) / 2.0 + ascent,
+    );
+    let _ = cr.show_text(&label);
 }
 
 pub fn draw_one_zoom(
@@ -907,7 +981,9 @@ impl RedactionLaneSegment {
 
     /// Where the right edge is this frame.
     pub fn displayed_end(&self, now: std::time::Instant) -> f64 {
-        let elapsed = now.saturating_duration_since(self.extended_at).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(self.extended_at)
+            .as_secs_f64();
         let progress = (elapsed / REDACTION_BAR_GROW_SECONDS).clamp(0.0, 1.0);
         self.previous_end
             + (self.end - self.previous_end)
@@ -1073,13 +1149,13 @@ fn redaction_mask_draw_alpha(
     anim: Option<&RedactionLaneAnim<'_>>,
     mask_alpha: f64,
 ) -> Option<f64> {
-    let replaced_by_scan = anim
-        .and_then(|anim| anim.scan_targets)
-        .is_some_and(|targets| match mask.kind {
-            RedactionKind::Face => targets.faces,
-            RedactionKind::Text => targets.text,
-            RedactionKind::Manual => false,
-        });
+    let replaced_by_scan =
+        anim.and_then(|anim| anim.scan_targets)
+            .is_some_and(|targets| match mask.kind {
+                RedactionKind::Face => targets.faces,
+                RedactionKind::Text => targets.text,
+                RedactionKind::Manual => false,
+            });
     if replaced_by_scan {
         return None;
     }
@@ -1132,8 +1208,7 @@ pub fn draw_redaction_lane(
 
     let mut bars = Vec::new();
     for (mask_index, mask) in state.redactions.iter().enumerate() {
-        let Some(alpha) =
-            redaction_mask_draw_alpha(state, mask, mask_index, anim, mask_alpha)
+        let Some(alpha) = redaction_mask_draw_alpha(state, mask, mask_index, anim, mask_alpha)
         else {
             continue;
         };
@@ -1223,7 +1298,10 @@ pub(crate) fn redaction_mask_groups(state: &VideoEditState) -> Vec<RedactionGrou
     group_redaction_ranges(&ranges)
 }
 
-fn redaction_kind_is_replaced_by_scan(state: &VideoEditState, kind: RedactionKind) -> bool {
+pub(crate) fn redaction_kind_is_replaced_by_scan(
+    state: &VideoEditState,
+    kind: RedactionKind,
+) -> bool {
     state.redact.scan_targets.is_some_and(|targets| match kind {
         RedactionKind::Face => targets.faces,
         RedactionKind::Text => targets.text,

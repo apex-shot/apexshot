@@ -45,11 +45,7 @@ impl VideoEditState {
             return;
         }
         let duration = self.metadata.duration_seconds.max(0.0);
-        let final_cut = self
-            .cuts
-            .last()
-            .copied()
-            .unwrap_or(self.trim_start_seconds);
+        let final_cut = self.cuts.last().copied().unwrap_or(self.trim_start_seconds);
         let floor = (self.trim_start_seconds + MIN_TRIM_DURATION_SECONDS)
             .max(final_cut + MIN_TRIM_DURATION_SECONDS)
             .min(duration);
@@ -164,6 +160,13 @@ impl VideoEditState {
         self.segment_speeds.insert(insert_pos + 1, speed);
         let muted = self.segment_muted.get(insert_pos).copied().unwrap_or(false);
         self.segment_muted.insert(insert_pos + 1, muted);
+        let cursor_hidden = self
+            .segment_cursor_hidden
+            .get(insert_pos)
+            .copied()
+            .unwrap_or(false);
+        self.segment_cursor_hidden
+            .insert(insert_pos + 1, cursor_hidden);
         // Update segment_order: shift indices >= insert_pos+1, insert new segment after original
         for idx in self.segment_order.iter_mut() {
             if *idx > insert_pos {
@@ -228,6 +231,9 @@ impl VideoEditState {
         if removed_seg < self.segment_muted.len() {
             self.segment_muted.remove(removed_seg);
         }
+        if removed_seg < self.segment_cursor_hidden.len() {
+            self.segment_cursor_hidden.remove(removed_seg);
+        }
         if let Some(sel) = self.selected_segment {
             self.selected_segment = if sel == removed_seg {
                 Some(merged_seg)
@@ -288,6 +294,7 @@ impl VideoEditState {
         self.segment_starts = vec![self.timeline_offset_seconds.max(0.0)];
         self.segment_speeds = vec![1.0];
         self.segment_muted = vec![false];
+        self.segment_cursor_hidden = vec![false];
         self.selected_segment = None;
         self.composition_changed();
     }
@@ -368,5 +375,4 @@ impl VideoEditState {
             .enumerate()
             .any(|(pos, &seg)| pos != seg)
     }
-
 }

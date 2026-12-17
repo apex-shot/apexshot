@@ -11,6 +11,7 @@ mod export_flow;
 mod export_options;
 #[allow(dead_code)]
 mod footer;
+mod frame_picker;
 mod frame_stream;
 #[allow(dead_code)]
 mod inspector;
@@ -170,6 +171,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("editor-root");
     root.add_css_class("recording-editor-root");
+    root.set_overflow(gtk4::Overflow::Hidden);
     let prefers_dark = crate::capture::editor::ui_support::prefers_dark_glass_theme();
     if prefers_dark {
         root.add_css_class("editor-theme-dark");
@@ -228,26 +230,33 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let export_flow_active: export_flow::FlowActive = Rc::new(Cell::new(false));
     let export_cancellation = Arc::new(AtomicBool::new(false));
     let close_after_export = Rc::new(Cell::new(false));
-    let (title_bar, title_label, presets_btn, export_btn) = build_window_controls(
+    let (right_header, title_label, presets_btn, export_btn) = build_window_controls(
         &window,
         state.clone(),
         exporting.clone(),
         export_cancellation.clone(),
         export_flow_active.clone(),
     );
-    // The Export tooltip carries the free-trial count and follows the
-    // counter after an export finishes, which no edit refresh covers.
+    // The Export button carries the free-trial count and switches its face
+    // when the trial is exhausted, following the counter after an export
+    // finishes, which no edit refresh covers.
     {
         let state = state.clone();
-        crate::studio_trial::attach_export_tooltip(&export_btn, move || {
-            crate::studio_entitlement::capabilities_for_video(&state.lock().unwrap())
-        });
+        crate::studio_trial::attach_export_feedback(
+            &export_btn,
+            move || crate::studio_entitlement::capabilities_for_video(&state.lock().unwrap()),
+            footer::sync_export_face,
+        );
     }
-    root.append(&title_bar);
+    let left_header = column_header(&window);
+    let left_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    left_spacer.set_hexpand(true);
+    left_header.append(&left_spacer);
+    left_header.append(&presets_btn);
+    let stage_header = column_header(&window);
+    stage_header.append(&title_label);
 
-    let estimate_label = Label::new(None);
-    estimate_label.add_css_class("recording-editor-estimate");
-
+    let aspect_label = Label::new(None);
     let paint_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let ping = {
@@ -258,22 +267,23 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         let presets_btn = presets_btn.clone();
         let export_btn = export_btn.clone();
         let exporting = exporting.clone();
-        let estimate_label = estimate_label.clone();
+        let aspect_label = aspect_label.clone();
         Rc::new(move || {
-            let (name, has_video, scanning) = {
+            let (name, has_video, scanning, aspect) = {
                 let state = state.lock().unwrap();
                 (
                     state.title.clone(),
                     state.has_source_video(),
                     state.redact.scan.is_some() || state.redact.scan_targets.is_some(),
+                    state.canvas_label(),
                 )
             };
+            aspect_label.set_text(aspect);
             title_label.set_text(&name);
             title_label.set_tooltip_text(Some(&name));
             let enabled = has_video && !exporting.get();
             export_btn.set_sensitive(enabled && !scanning);
             presets_btn.set_sensitive(enabled);
-            footer::update_estimate(&estimate_label, &state, false);
             if let Some(paint) = paint_slot.borrow().clone() {
                 paint();
             }
@@ -295,25 +305,15 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     stage.set_hexpand(true);
     stage.set_vexpand(true);
     let preview_media = media.borrow().clone();
-    let (preview_widget, _, _) = preview::build_preview_with_media(
-        state.clone(),
-        estimate_label.clone(),
-        preview_media,
-        ping.clone(),
-    );
+    let (preview_widget, _, _) =
+        preview::build_preview_with_media(state.clone(), preview_media, ping.clone());
+    stage.append(&stage_header);
     stage.append(&preview_widget);
     stage.append(&preview::build_stage_tools(
         &window,
         state.clone(),
-        estimate_label,
         ping.clone(),
     ));
-    workspace.append(&stage);
-
-    // Tools sit on the right: a compact icon bar picks the tool, and the
-    // selected tool's controls stack directly beneath it.
-    let tools = tool_section::build_tool_section(state.clone(), ping.clone());
-
     let pause_playback_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let sidebar_pause_playback = {
         let pause_playback_slot = pause_playback_slot.clone();
@@ -323,7 +323,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
             }
         }) as Rc<dyn Fn()>
     };
-    let sidebar = tool_sidebar::build_tool_sidebar(
+    let (sidebar, layers) = tool_sidebar::build_tool_sidebar(
         state.clone(),
         media.clone(),
         ping.clone(),
@@ -334,9 +334,29 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     tools_column.add_css_class("recording-editor-tools-column");
     tools_column.set_hexpand(false);
     tools_column.set_vexpand(true);
-    tools_column.append(&tools.widget);
+    tools_column.append(&left_header);
     tools_column.append(&sidebar.widget);
     workspace.append(&tools_column);
+    workspace.append(&stage);
+
+    let right_sidebar = GtkBox::new(Orientation::Vertical, 0);
+    right_sidebar.add_css_class("recording-editor-right-sidebar");
+    right_sidebar.set_hexpand(false);
+    right_sidebar.set_vexpand(true);
+    right_sidebar.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH, -1);
+    right_sidebar.append(&right_header);
+    // GTK's width request is only a minimum. Keep the active inspector's
+    // natural width out of workspace measurement when switching selections.
+    let inspector = Overlay::new();
+    inspector.set_vexpand(true);
+    inspector.set_hexpand(false);
+    inspector.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH, -1);
+    inspector.add_overlay(&layers);
+    inspector.set_measure_overlay(&layers, false);
+    inspector.set_clip_overlay(&layers, true);
+    right_sidebar.append(&inspector);
+    workspace.append(&right_sidebar);
+
     root.append(&workspace);
 
     let (timeline, paint, pause_playback) = timeline_card::build_timeline_card(
@@ -355,14 +375,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         spawn_filmstrip_job(metadata, filmstrip.clone(), state.clone(), paint);
     }
     *pause_playback_slot.borrow_mut() = Some(pause_playback);
-    *refresh_slot.borrow_mut() = Some({
-        let refresh_tools = tools.refresh;
-        let refresh_sidebar = sidebar.refresh;
-        Rc::new(move || {
-            refresh_tools();
-            refresh_sidebar();
-        }) as Rc<dyn Fn()>
-    });
+    *refresh_slot.borrow_mut() = Some(sidebar.refresh);
     let drop_target = DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
     drop_target.connect_drop({
         let state = state.clone();
@@ -372,7 +385,9 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         let ping = ping.clone();
         let export_flow_active = export_flow_active.clone();
         move |_, value, _, _| {
-            if export_flow_active.get() {
+            if export_flow_active.get()
+                || dialogs::editor_root(&window).is_some_and(|root| !root.is_sensitive())
+            {
                 return false;
             }
             let Ok(file) = value.get::<gio::File>() else {
@@ -497,8 +512,14 @@ fn build_zoom_history_keys(
     export_flow_active: export_flow::FlowActive,
 ) -> EventControllerKey {
     let keys = EventControllerKey::new();
-    keys.connect_key_pressed(move |_, key, _, modifiers| {
-        if export_flow_active.get() {
+    keys.connect_key_pressed(move |controller, key, _, modifiers| {
+        if export_flow_active.get()
+            || controller
+                .widget()
+                .and_downcast::<ApplicationWindow>()
+                .and_then(|window| dialogs::editor_root(&window))
+                .is_some_and(|root| !root.is_sensitive())
+        {
             return glib::Propagation::Stop;
         }
         // Escape puts the armed Add zoom or Draw mask tool away from anywhere
@@ -581,6 +602,26 @@ pub(crate) fn sweep_popovers_on_deactivate(window: &(impl IsA<gtk4::Window> + Is
             }
         });
     });
+    // Minimizing does not always flip `is-active` on every compositor. Watch
+    // the toplevel state as well so an open popover can never outlive its
+    // window onto the desktop.
+    let window_ref: &gtk4::Window = window.upcast_ref();
+    if let Some(toplevel) = window_ref
+        .surface()
+        .and_then(|surface| surface.downcast::<gtk4::gdk::Toplevel>().ok())
+    {
+        let owner = window.clone().upcast::<gtk4::Window>().downgrade();
+        toplevel.connect_notify_local(Some("state"), move |toplevel, _| {
+            if toplevel
+                .state()
+                .contains(gtk4::gdk::ToplevelState::MINIMIZED)
+            {
+                if let Some(window) = owner.upgrade() {
+                    popdown_popovers(&window);
+                }
+            }
+        });
+    }
 }
 
 /// Pop down every popover in `root`'s tree that is still up.
@@ -858,8 +899,19 @@ fn placeholder_edit_state() -> VideoEditState {
         has_audio: false,
         frame_rate: DEFAULT_FRAME_RATE,
     });
+    // Import replaces this placeholder with the recording's own canvas.
+    state.apply_aspect_ratio(1440, 1080);
     state.title = t("Drop a recording to begin");
     state
+}
+
+// Each column paints its own header so the canvas extends to the top edge.
+fn column_header(window: &ApplicationWindow) -> GtkBox {
+    let bar = GtkBox::new(Orientation::Horizontal, 6);
+    bar.add_css_class("recording-editor-window-controls");
+    bar.set_valign(Align::Start);
+    crate::capture::editor::ui_support::install_window_drag(&bar, window);
+    bar
 }
 
 fn build_window_controls(
@@ -869,17 +921,6 @@ fn build_window_controls(
     export_cancellation: Arc<AtomicBool>,
     export_flow_active: export_flow::FlowActive,
 ) -> (GtkBox, Label, Button, Button) {
-    const TRAFFIC_LIGHTS_WIDTH: i32 = 100;
-    let bar = GtkBox::new(Orientation::Horizontal, 8);
-    bar.add_css_class("recording-editor-window-controls");
-    bar.set_hexpand(true);
-    bar.set_vexpand(false);
-    bar.set_valign(Align::Start);
-
-    let left_balance = GtkBox::new(Orientation::Horizontal, 0);
-    left_balance.set_size_request(TRAFFIC_LIGHTS_WIDTH, -1);
-    bar.append(&left_balance);
-
     let title_text = state.lock().unwrap().title.clone();
     let title = Label::new(Some(&title_text));
     title.add_css_class("recording-editor-title");
@@ -889,7 +930,6 @@ fn build_window_controls(
     title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     title.set_max_width_chars(64);
     title.set_can_target(false);
-    bar.append(&title);
 
     let (export, export_spinner) = footer::build_export_action(
         window,
@@ -898,9 +938,6 @@ fn build_window_controls(
         export_cancellation,
         export_flow_active,
     );
-    // The presets button takes the spot the cloud button used to hold. Upload
-    // stays reachable from the export page, so the title bar keeps one action
-    // beside Export rather than two.
     let presets = presets_popover::title_button();
     // Export goes insensitive while it encodes, and a preset cannot land on a
     // recording that is being written, so the bookmark follows it. The edit
@@ -912,29 +949,13 @@ fn build_window_controls(
             presets.set_sensitive(export.is_sensitive());
         });
     }
-    let actions = GtkBox::new(Orientation::Horizontal, 8);
-    actions.add_css_class("recording-editor-title-actions");
-    actions.set_valign(Align::Center);
-    actions.append(&presets);
-    actions.append(&export_spinner);
-    actions.append(&export);
+    let bar = column_header(window);
+    bar.append(&export);
+    bar.append(&export_spinner);
     let lights = toolbar::build_traffic_lights(window);
-    lights.set_size_request(TRAFFIC_LIGHTS_WIDTH, -1);
-    lights.set_halign(Align::End);
+    lights.set_hexpand(true);
     lights.set_valign(Align::Center);
-    // The tools column is as wide as the actions and traffic lights beside
-    // it, so the title stays optically centred across the window.
-    let right_balance = GtkBox::new(Orientation::Horizontal, 16);
-    right_balance.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH + TRAFFIC_LIGHTS_WIDTH, -1);
-    right_balance.set_hexpand(false);
-    let right_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    right_spacer.set_hexpand(true);
-    right_balance.append(&right_spacer);
-    right_balance.append(&actions);
-    right_balance.append(&lights);
-    bar.append(&right_balance);
-
-    crate::capture::editor::ui_support::install_window_drag(&bar, window);
+    bar.append(&lights);
     (bar, title, presets, export)
 }
 
@@ -1087,7 +1108,11 @@ mod tests {
             })));
             let window = gtk4::Window::new();
             window.set_default_size(1200, 800);
+            // Match the left rail: the popup anchors just beyond its right
+            // edge. A full-window rail puts that anchor off the test display.
             let sidebar = GtkBox::new(Orientation::Vertical, 0);
+            sidebar.set_halign(gtk4::Align::Start);
+            sidebar.set_width_request(super::tool_sidebar::TOOL_SIDEBAR_WIDTH);
             window.set_child(Some(&sidebar));
             let edit = Button::with_label("Edit");
             sidebar.append(&edit);
@@ -1271,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_refresh_recalculates_export_size() {
+    fn editor_refresh_updates_window_controls_and_reloads_in_order() {
         let source = include_str!("mod.rs");
         let production = &source[..source.find("\n#[cfg(test)]").expect("tests module")];
         let start = production
@@ -1285,19 +1310,12 @@ mod tests {
             &production[start..start + 1 + end]
         };
         assert!(
-            ping.contains("let estimate_label = estimate_label.clone();"),
-            "the refresh must capture the estimate label, not borrow the row's"
+            ping.contains("presets_btn.set_sensitive(enabled);"),
+            "the refresh must update the presets button alongside Export"
         );
         assert!(
-            ping.contains("footer::update_estimate(&estimate_label, &state, false);"),
-            "the refresh must recompute the estimated export size"
-        );
-        assert!(
-            production
-                .find("let estimate_label = Label::new(None);")
-                .expect("the estimate label")
-                < start,
-            "the label must exist before the refresh captures it"
+            !production.contains("let estimate_label = Label::new(None);"),
+            "the stage no longer shows an export size estimate"
         );
 
         let start = production

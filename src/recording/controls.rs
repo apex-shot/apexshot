@@ -340,20 +340,23 @@ fn window_presses_from_shell_track(
 }
 
 fn shell_fullscreen_pointer_region(params: &RecordingControlsParams) -> Option<CaptureRegion> {
-    if !params.is_fullscreen || params.capture_w <= 0 || params.capture_h <= 0 {
+    if !params.is_fullscreen {
         return None;
     }
     let center_x = params.capture_x.saturating_add(params.capture_w / 2);
     let center_y = params.capture_y.saturating_add(params.capture_h / 2);
-    crate::gnome_shell::get_monitor_geometry_at(center_x, center_y)
-        .map(|(x, y, w, h)| CaptureRegion { x, y, w, h })
-        .map_err(|err| {
-            eprintln!(
-                "[recording] GNOME monitor geometry unavailable; using legacy fullscreen pointer coordinates ({err})"
-            );
-            err
-        })
-        .ok()
+    if params.capture_w > 0 && params.capture_h > 0 {
+        if let Ok((x, y, w, h)) = crate::gnome_shell::get_monitor_geometry_at(center_x, center_y) {
+            return Some(CaptureRegion { x, y, w, h });
+        }
+    }
+    // A fullscreen shortcut can omit the selection rectangle entirely.
+    // A single output is unambiguous even without a selection center.
+    let monitors = crate::gnome_shell::query_mutter_monitor_configs().ok()?;
+    let [monitor] = monitors.as_slice() else {
+        return None;
+    };
+    monitor.logical_region()
 }
 
 impl PointerTrackSession {

@@ -208,6 +208,41 @@ mod tests {
     }
 
     #[test]
+    fn outside_titles_ease_the_card_across_gaps_and_shared_cuts() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1280.0, 720.0);
+        let mut motion = MotionState::default();
+        motion.duration = 6.0;
+        let index = motion.add_text_at(1.0).unwrap();
+        motion.set_text_range(index, 1.0, 3.0);
+        let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
+        let center = |motion: &MotionState, time| {
+            let group = super::outside_text_layout_at(&context, stage, motion, time, composition);
+            super::outside_card_stage(&context, stage, motion, time, composition, group.as_ref())
+                .center_x
+        };
+        let settled = center(&motion, 2.0);
+        assert!((settled - stage.center_x).abs() > 1.0);
+        for time in [0.8, 3.2] {
+            assert!((center(&motion, time) - (stage.center_x + settled) * 0.5).abs() < 1e-6);
+            assert_eq!(super::outside_lines_at(&motion, time).count(), 0);
+        }
+        assert_eq!(center(&motion, 0.0), stage.center_x);
+        assert_eq!(center(&motion, 4.0), stage.center_x);
+
+        let mut next = motion.text_segments[index].clone();
+        next.start = 3.0;
+        next.end = 5.0;
+        next.format.outside_anchor = 2;
+        motion.text_segments.push(next);
+        assert_eq!(super::outside_lines_at(&motion, 3.0).count(), 1);
+        let middle = (settled + center(&motion, 4.0)) * 0.5;
+        assert!((center(&motion, 3.0) - middle).abs() < 1e-6);
+        assert!((center(&motion, 3.000001) - center(&motion, 2.999999)).abs() < 0.01);
+    }
+
+    #[test]
     fn outside_title_without_animation_stays_settled_and_animates_on_its_own() {
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();

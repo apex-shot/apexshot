@@ -271,8 +271,77 @@ fn hits_near(hits: &[ScanHit], time: f64, motion: Option<&ScrollMotion>) -> Vec<
         .collect()
 }
 
-/// Cores the scan may use, respecting the process's CPU affinity so a pinned
-/// run sees the same count as the hardware it is allowed to touch.
+/// Drop only frames the scanner already skips, before RGB conversion and
+/// the pipe. Keep the original frame numbers for mask and progress timing.
+/// Dense runs include the first still frame after motion: the face tracker
+/// can start a new still slot there even when it is off the regular grid.
+pub(super) struct DecodeGrid {
+    stride: usize,
+    dense: Vec<(usize, usize)>,
+}
+
+impl DecodeGrid {
+    pub(super) fn new(
+        duration: f64,
+        fps: f64,
+        stride: f64,
+        moving: impl Fn(usize) -> bool,
+    ) -> Self {
+        let all = Self {
+            stride: 1,
+            dense: Vec::new(),
+        };
+        let frames = (duration * fps).ceil() as usize;
+        // Fractional grids need the original floating-point slot logic.
+        // Bound both planning work and the decoder command line.
+        if stride <= 1.0 || stride.fract() != 0.0 || frames > 1_000_000 {
+            return all;
+        }
+        let mut dense: Vec<(usize, usize)> = Vec::new();
+        for n in 0..frames {
+            if !moving(n) {
+                continue;
+            }
+            if let Some((_, end)) = dense.last_mut().filter(|(_, end)| n <= *end + 1) {
+                *end = n + 1;
+            } else {
+                if dense.len() >= 64 {
+                    return all;
+                }
+                dense.push((n, n + 1));
+            }
+        }
+        Self {
+            stride: stride as usize,
+            dense,
+        }
+    }
+
+    pub(super) fn filter(&self) -> String {
+        if self.stride == 1 {
+            return String::new();
+        }
+        let mut expr = format!("select='not(mod(n,{}))", self.stride);
+        for (start, end) in &self.dense {
+            expr.push_str(&format!("+between(n,{start},{end})"));
+        }
+        // The pipe has no timestamps. Pack frames contiguously so ffmpeg
+        // never fills the gaps by duplicating selected frames.
+        expr.push_str("',setpts=N,");
+        expr
+    }
+
+    pub(super) fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut runs = self.dense.as_slice();
+        (0..).filter(move |&n| {
+            while runs.first().is_some_and(|&(_, end)| n > end) {
+                runs = &runs[1..];
+            }
+            n % self.stride == 0 || runs.first().is_some_and(|&(start, _)| n >= start)
+        })
+    }
+}
+
 /// Cores a scan may fill with inference. One logical core is left over on
 /// any machine with more than two, so the desktop and the editor's own window
 /// always have somewhere to run even while every pool is busy.
@@ -645,8 +714,15 @@ fn scan_faces_with_hits(
         detector.input_width(),
         detector.input_height()
     );
-    let scale =
-        format!("fps={decode_fps}:start_time=0,scale={frame_width}:{frame_height}:flags=bilinear");
+    let grid = DecodeGrid::new(duration, decode_fps, decode_fps * STEP, |n| {
+        motion.is_some_and(|m| {
+            m.is_moving(n as f64 / decode_fps, MOVING_RANGE_PAD_FRAMES / decode_fps)
+        })
+    });
+    let select = grid.filter();
+    let scale = format!(
+        "fps={decode_fps}:start_time=0,{select}scale={frame_width}:{frame_height}:flags=bilinear"
+    );
 
     let started = Instant::now();
     let mut child =
@@ -684,6 +760,7 @@ fn scan_faces_with_hits(
     let scan = scan_frames(
         &mut detector,
         &mut stdout,
+        &grid,
         duration,
         decode_fps,
         cancel,
@@ -739,6 +816,7 @@ fn scan_faces_with_hits(
 fn scan_frames(
     detector: &mut FaceDetector,
     stdout: &mut ChildStdout,
+    grid: &DecodeGrid,
     duration: f64,
     decode_fps: f64,
     cancel: &AtomicBool,
@@ -756,7 +834,9 @@ fn scan_frames(
     let mut masks: Vec<RedactionMask> = Vec::new();
     let mut span_count = 0usize;
     let mut frames = 0usize;
-    let mut frame_index = 0usize;
+    let mut indices = grid.indices();
+    let mut previous_rgb = Vec::new();
+    let mut previous_detections = Vec::new();
     let mut last_frame_time = f64::NEG_INFINITY;
     let mut timings = ScanTimings::default();
     let mut retired_confirmed = 0usize;
@@ -798,8 +878,7 @@ fn scan_frames(
                 anyhow::bail!("face scan cancelled");
             }
             frames += 1;
-            let t = frame_index as f64 / decode_fps;
-            frame_index += 1;
+            let t = indices.next().expect("infinite decode grid") as f64 / decode_fps;
             if t >= duration {
                 // Decode to the end so ffmpeg finishes normally, but never
                 // infer or create a span outside the recording's duration.
@@ -846,7 +925,14 @@ fn scan_frames(
             // The text pass running out means its half of the cores is free;
             // the rest of the face work takes the whole CPU.
             detector.set_whole_cpu(gate.is_some_and(ScanGate::text_finished));
-            let detections = detector.detect(rgb)?;
+            // Only reuse identical model inputs, including for negative
+            // results. Tracking and publication still see every sample.
+            if previous_rgb.as_slice() != rgb {
+                previous_detections = detector.detect(rgb)?;
+                previous_rgb.clear();
+                previous_rgb.extend_from_slice(rgb);
+            }
+            let detections = previous_detections.clone();
             if let Some(capture) = capture.as_deref_mut() {
                 capture.push((
                     t,
@@ -1298,11 +1384,15 @@ fn collect_yunet_candidates(
     let frame_width = f64::from(frame_width.max(1));
     let frame_height = f64::from(frame_height.max(1));
     let stride = stride as f64;
+    let classes = cls.to_contiguous();
+    let objects = obj.to_contiguous();
+    let classes = classes.data();
+    let objects = objects.data();
     for row in 0..rows {
         for column in 0..columns {
             let cell = row * columns + column;
-            let class = cls[[0, cell, 0]].clamp(0.0, 1.0);
-            let objectness = obj[[0, cell, 0]].clamp(0.0, 1.0);
+            let class = classes[cell].clamp(0.0, 1.0);
+            let objectness = objects[cell].clamp(0.0, 1.0);
             let score = (class * objectness).sqrt();
             if !score.is_finite() || score < SCORE_KEEP {
                 continue;
@@ -2632,6 +2722,17 @@ fn iou(a: RedactionRect, b: RedactionRect) -> f64 {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn decode_grid_preserves_motion_and_the_first_still_sample() {
+        let grid = DecodeGrid::new(1.0, 60.0, 6.0, |n| (8..=13).contains(&n));
+        assert_eq!(
+            grid.indices().take(11).collect::<Vec<_>>(),
+            [0, 6, 8, 9, 10, 11, 12, 13, 14, 18, 24]
+        );
+        let fractional = DecodeGrid::new(1.0, 29.97, 2.997, |_| false);
+        assert!(fractional.filter().is_empty());
+    }
 
     /// The validation clip, provided by `APEXSHOT_REDACT_CLIP`. The ignored
     /// validators return early when it is unset.

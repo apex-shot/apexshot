@@ -1,15 +1,15 @@
 use crate::recording::editor::cursor_sprite;
 use crate::recording::editor::model::{
-    nearest_zoom_preset, ClickEffect, CursorMotionStyle, CursorRotationMode, CursorTheme,
-    EditorTool, VideoBackground, VideoEditState, ZoomMode, MAX_CLIP_SPEED, MAX_CURSOR_SIZE,
-    MAX_CURSOR_SPEED, MIN_CLIP_SPEED, MIN_CURSOR_SIZE, MIN_CURSOR_SPEED, ZOOM_SCALE_PRESETS,
+    ClickEffect, CursorMotionStyle, CursorRotationMode, CursorTheme, EditorTool, VideoBackground,
+    VideoEditState, ZoomEasing, ZoomMode, MAX_CLIP_SPEED, MAX_CURSOR_SIZE, MAX_CURSOR_SPEED,
+    MAX_ZOOM_SCALE, MIN_CLIP_SPEED, MIN_CURSOR_SIZE, MIN_CURSOR_SPEED, MIN_ZOOM_SCALE,
 };
 use crate::recording::editor::sound::MicPreset;
 use gtk4::{
-    gdk, glib, prelude::*, Align, Box as GtkBox, Button, DrawingArea, EventControllerMotion,
-    FileChooserAction, FileChooserNative, FileFilter, GestureClick, GestureDrag, Grid, Image,
-    Justification, Label, MediaStream, Orientation, Overlay, PolicyType, ResponseType, Revealer,
-    RevealerTransitionType, ScrolledWindow, Switch, ToggleButton, Widget, Window,
+    gdk, glib, prelude::*, Align, Box as GtkBox, Button, CheckButton, DrawingArea,
+    EventControllerMotion, FileChooserAction, FileChooserNative, FileFilter, GestureClick,
+    GestureDrag, Grid, Image, Justification, Label, MediaStream, Orientation, Overlay, PolicyType,
+    ResponseType, ScrolledWindow, ToggleButton, Widget, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,26 +17,33 @@ use std::sync::{Arc, Mutex};
 
 use crate::i18n::{t, tfmt};
 
-pub(super) const TOOL_SIDEBAR_WIDTH: i32 = 288;
+pub(super) const TOOL_SIDEBAR_WIDTH: i32 = 242;
 
 pub(super) type PausePlayback = Rc<dyn Fn()>;
 
-/// Bind a sidebar switch. The model takes the new value straight away; the
-/// pause and the editor-wide refresh wait for the next idle. Both used to run
-/// inside the switch's own `state-set`, before GTK had committed the new
-/// state, and the refresh re-enters the switch it was called from: it writes
-/// the value back under `syncing` while the toggle is still in flight, and the
-/// sound player is torn down inside the signal.
+/// The sidebar's boolean control: the image editor's compact check toggle
+/// instead of GTK's pill switch.
+pub(super) fn sidebar_toggle(accessible_label: &str) -> CheckButton {
+    let toggle = CheckButton::new();
+    toggle.add_css_class("recording-editor-toggle");
+    toggle.set_valign(Align::Center);
+    toggle.set_halign(Align::End);
+    toggle.update_property(&[gtk4::accessible::Property::Label(accessible_label)]);
+    toggle
+}
+
+/// Bind a sidebar toggle. The model takes the new value straight away; the
+/// pause and the editor-wide refresh wait for the next idle.
 fn bind_switch(
-    switch: &Switch,
+    toggle: &CheckButton,
     syncing: Rc<Cell<bool>>,
     pause_playback: PausePlayback,
     on_change: Rc<dyn Fn()>,
     apply: impl Fn(bool) + 'static,
 ) {
-    switch.connect_state_set(move |_, active| {
+    toggle.connect_toggled(move |toggle| {
         if !syncing.get() {
-            apply(active);
+            apply(toggle.is_active());
             let pause_playback = pause_playback.clone();
             let on_change = on_change.clone();
             glib::idle_add_local_once(move || {
@@ -44,17 +51,13 @@ fn bind_switch(
                 on_change();
             });
         }
-        glib::Propagation::Proceed
     });
 }
 
-/// Show `active` on a switch from a refresh. Only a real change is written:
-/// `set_active` ends the switch's toggle animation even when the value is
-/// unchanged, and a click only commits when that animation finishes, so the
-/// refresh that runs on every playback tick would cancel the user's click.
-fn sync_switch(switch: &Switch, active: bool) {
-    if switch.is_active() != active {
-        switch.set_active(active);
+/// Show `active` on a toggle from a refresh without re-entering its handler.
+fn sync_switch(toggle: &CheckButton, active: bool) {
+    if toggle.is_active() != active {
+        toggle.set_active(active);
     }
 }
 
@@ -68,7 +71,7 @@ pub(super) fn build_tool_sidebar(
     media: Rc<RefCell<Option<MediaStream>>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
-) -> ToolSidebar {
+) -> (ToolSidebar, GtkBox) {
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("recording-editor-tool-sidebar");
     root.set_hexpand(false);
@@ -78,139 +81,100 @@ pub(super) fn build_tool_sidebar(
     let cursor_panel = build_cursor_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let background_panel = build_background_panel(state.clone(), on_change.clone());
     let zoom_panel = build_zoom_panel(state.clone(), on_change.clone(), pause_playback.clone());
-    let clip_panel = build_clip_panel(state.clone(), on_change.clone(), pause_playback.clone());
-    let redaction_panel = super::redaction_panel::build_redaction_panel(
+    let redact = super::redaction_panel::build_redaction_panel(
+        state.clone(),
+        on_change.clone(),
+        pause_playback.clone(),
+    );
+    let pages = gtk4::Stack::new();
+    pages.set_hhomogeneous(false);
+    pages.set_vhomogeneous(false);
+    pages.add_named(&background_panel.widget, Some("canvas"));
+    pages.add_named(&cursor_panel.widget, Some("cursor"));
+    pages.add_named(&redact.widget, Some("redact"));
+    let (tabs, redact_tab) = super::tool_section::build_tool_section(&pages);
+    root.append(&tabs);
+    pages.connect_visible_child_name_notify({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        move |pages| {
+            let mut guard = state.lock().unwrap();
+            if pages.visible_child_name().as_deref() == Some("redact") {
+                if guard.selected_tool == EditorTool::Redact {
+                    return;
+                }
+                clear_layer(&mut guard);
+                guard.selected_tool = EditorTool::Redact;
+                guard.set_add_zoom_tool(false);
+            } else if guard.selected_tool == EditorTool::Redact {
+                clear_layer(&mut guard);
+            } else {
+                return;
+            }
+            drop(guard);
+            on_change();
+        }
+    });
+    root.append(&pages);
+
+    let layers = build_layers(
         state.clone(),
         media,
         on_change,
         pause_playback,
+        zoom_panel.selection,
     );
-    root.append(&cursor_panel.widget);
-    root.append(&background_panel.widget);
-    root.append(&zoom_panel.widget);
-    root.append(&clip_panel.widget);
-    root.append(&redaction_panel.widget);
-    root.set_visible(true);
-    let last_zoom = Rc::new(Cell::new(false));
-
-    let refresh = {
-        let state = state.clone();
-        let refresh_cursor = cursor_panel.refresh;
-        let refresh_background = background_panel.refresh;
-        let refresh_zoom = zoom_panel.refresh;
-        let refresh_clip = clip_panel.refresh;
-        let refresh_redaction = redaction_panel.refresh;
-        let last_zoom = last_zoom.clone();
-        Rc::new(move || {
-            let (tool, zoom, clip, pointer_data) = {
-                let mut guard = state.lock().unwrap();
-                if guard.selected_tool != EditorTool::Redact && guard.redact.drawing {
-                    guard.redact.drawing = false;
-                }
-                (
-                    guard.selected_tool,
-                    guard.selected_zoom.is_some(),
-                    guard.selected_segment.is_some(),
-                    guard.supports_auto_zoom(),
-                )
-            };
-            if zoom {
-                last_zoom.set(true);
-            } else if clip {
-                last_zoom.set(false);
-            }
-            let show_cursor = tool == EditorTool::Cursor;
-            let show_background = tool == EditorTool::Background;
-            let show_redaction = tool == EditorTool::Redact;
-            let show_zoom = !show_cursor
-                && !show_background
-                && !show_redaction
-                && (zoom || (!clip && (last_zoom.get() || pointer_data)));
-            cursor_panel.widget.set_visible(show_cursor);
-            background_panel.widget.set_visible(show_background);
-            zoom_panel.widget.set_visible(show_zoom);
-            clip_panel
-                .widget
-                .set_visible(!show_cursor && !show_background && !show_redaction && !show_zoom);
-            redaction_panel.widget.set_visible(show_redaction);
-            if show_cursor {
-                refresh_cursor();
-            } else if show_background {
-                refresh_background();
-            } else if show_redaction {
-                refresh_redaction();
-            } else if show_zoom {
-                refresh_zoom();
-            } else {
-                refresh_clip();
-            }
-        }) as Rc<dyn Fn()>
-    };
-
-    ToolSidebar {
-        widget: root,
-        refresh,
-    }
+    let refresh = Rc::new(move || {
+        let redacting = state.lock().unwrap().selected_tool == EditorTool::Redact;
+        if redacting && !redact_tab.is_active() {
+            redact_tab.set_active(true);
+        }
+        if redact_tab.is_active() {
+            (redact.refresh)();
+        }
+        (background_panel.refresh)();
+        (cursor_panel.refresh)();
+        (zoom_panel.refresh)();
+        (layers.refresh)();
+    });
+    (
+        ToolSidebar {
+            widget: root,
+            refresh,
+        },
+        layers.widget,
+    )
 }
 
+include!("layers.rs");
 include!("tool_sidebar_cursor.rs");
 include!("tool_sidebar_background.rs");
 
-/// A titled group of controls whose body folds under its header: the raised
-/// card, uppercase title and chevron the image editor's inspector uses, so
-/// both editors' side panels read as the same stack of cards.
 pub(super) struct SidebarSection {
     pub(super) root: GtkBox,
     pub(super) body: GtkBox,
 }
 
-pub(super) fn sidebar_section(title: &str, open: bool, studio: bool) -> SidebarSection {
+pub(super) fn sidebar_section(title: &str, studio: bool) -> SidebarSection {
     let root = GtkBox::new(Orientation::Vertical, 8);
     root.add_css_class("video-editor-section");
     root.set_hexpand(true);
 
     let header = GtkBox::new(Orientation::Horizontal, 8);
     header.add_css_class("video-editor-disclosure-header");
-    let heading = Label::new(Some(&title.to_uppercase()));
+    let heading = Label::new(Some(title));
     heading.add_css_class("video-editor-section-title");
     heading.set_xalign(0.0);
     heading.set_hexpand(true);
-    let chevron_name = |open: bool| {
-        if open {
-            icon_names::CHEVRON_DOWN_REGULAR
-        } else {
-            icon_names::CHEVRON_RIGHT_REGULAR
-        }
-    };
-    let chevron = Image::from_icon_name(chevron_name(open));
-    chevron.set_pixel_size(12);
-    chevron.set_valign(Align::Center);
-    chevron.add_css_class("video-editor-disclosure-chevron");
     header.append(&heading);
     if studio {
         append_studio_badge(&header);
     }
-    header.append(&chevron);
     root.append(&header);
 
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.set_hexpand(true);
-    let revealer = Revealer::builder()
-        .transition_type(RevealerTransitionType::SlideDown)
-        .transition_duration(120)
-        .child(&body)
-        .build();
-    revealer.set_halign(Align::Fill);
-    revealer.set_reveal_child(open);
-    root.append(&revealer);
-
-    let click = GestureClick::new();
-    click.connect_pressed(move |_, _, _, _| {
-        let open = !revealer.reveals_child();
-        revealer.set_reveal_child(open);
-        chevron.set_icon_name(Some(chevron_name(open)));
-    });
-    header.add_controller(click);
+    root.append(&body);
     SidebarSection { root, body }
 }
 
@@ -235,8 +199,85 @@ fn append_studio_badge(header: &GtkBox) {
     header.append(&badge);
 }
 
+fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
+    let row = GtkBox::new(Orientation::Horizontal, 6);
+    row.add_css_class("video-clip-summary");
+    let name = Label::new(Some(caption));
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    row.append(&name);
+    let clock = super::tool_section::Glyph::Clock.widget();
+    clock.set_content_width(14);
+    clock.set_content_height(14);
+    clock.set_valign(Align::Center);
+    clock.set_opacity(0.62);
+    row.append(&clock);
+    let duration = Label::new(None);
+    duration.add_css_class("video-clip-duration");
+    row.append(&duration);
+    (row, name, duration)
+}
+
+/// A curve preview for the zoom transition choices: the smooth easing as an
+/// S-curve, or the instant snap as a step against the same dashed target line.
+fn transition_curve_icon(instant: bool) -> DrawingArea {
+    let area = DrawingArea::new();
+    area.set_content_width(34);
+    area.set_content_height(20);
+    area.set_halign(Align::Center);
+    area.set_valign(Align::Center);
+    area.set_can_target(false);
+    area.set_draw_func(move |area, cr, width, height| {
+        use gtk4::cairo::{LineCap, LineJoin};
+        let color = area.color();
+        let (r, g, b, a) = (
+            color.red() as f64,
+            color.green() as f64,
+            color.blue() as f64,
+            color.alpha() as f64,
+        );
+        let pad = 3.5;
+        let usable_w = (width as f64 - pad * 2.0).max(1.0);
+        let usable_h = (height as f64 - pad * 2.0).max(1.0);
+        cr.set_source_rgba(r, g, b, a * 0.30);
+        cr.set_line_width(1.0);
+        cr.set_dash(&[2.0, 2.0], 0.0);
+        cr.move_to(pad, pad);
+        cr.line_to(pad + usable_w, pad);
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+        cr.set_source_rgba(r, g, b, a * 0.92);
+        cr.set_line_width(1.7);
+        cr.set_line_cap(LineCap::Round);
+        cr.set_line_join(LineJoin::Round);
+        const SAMPLES: usize = 32;
+        for index in 0..=SAMPLES {
+            let t = index as f64 / SAMPLES as f64;
+            let value = if instant {
+                if t < 0.5 {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                ZoomEasing::Smooth.apply(t)
+            };
+            let x = pad + t * usable_w;
+            let y = pad + (1.0 - value) * usable_h;
+            if index == 0 {
+                cr.move_to(x, y);
+            } else {
+                cr.line_to(x, y);
+            }
+        }
+        let _ = cr.stroke();
+    });
+    area
+}
+
 struct ZoomPanel {
-    widget: GtkBox,
+    selection: ScrolledWindow,
     refresh: Rc<dyn Fn()>,
 }
 
@@ -245,116 +286,79 @@ fn build_zoom_panel(
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) -> ZoomPanel {
-    let panel = GtkBox::new(Orientation::Vertical, 0);
-    panel.add_css_class("recording-editor-zoom-panel");
-    panel.set_hexpand(true);
-    panel.set_vexpand(true);
-
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.add_css_class("recording-editor-zoom-header");
-    header.set_hexpand(true);
-    let title = Label::new(Some(&t("Zoom")));
-    title.add_css_class("recording-editor-zoom-title");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    header.append(&title);
     let reset = Button::with_label(&t("Reset"));
-    reset.add_css_class("recording-editor-zoom-reset");
+    reset.add_css_class("recording-editor-bg-none-row");
+    reset.add_css_class("recording-editor-zoom-reset-button");
     reset.set_has_frame(false);
-    reset.set_halign(Align::End);
+    reset.set_hexpand(true);
     reset.set_valign(Align::Center);
     reset.set_tooltip_text(Some(&t(
         "Put every zoom animation setting back to its default.",
     )));
-    header.append(&reset);
 
-    let body = GtkBox::new(Orientation::Vertical, 8);
-    body.add_css_class("recording-editor-zoom-body");
-    body.add_css_class("recording-editor-zoom-slider-spacing");
-    body.set_hexpand(true);
-
-    let mode_row = GtkBox::new(Orientation::Horizontal, 0);
-    mode_row.add_css_class("recording-editor-zoom-mode");
-    mode_row.set_hexpand(true);
-    mode_row.set_homogeneous(true);
-    let auto_available = state.lock().unwrap().supports_auto_zoom();
-    let auto_btn = ToggleButton::with_label(&t("Auto"));
-    auto_btn.add_css_class("recording-editor-zoom-mode-btn");
-    auto_btn.set_has_frame(false);
-    auto_btn.set_hexpand(true);
-    auto_btn.set_sensitive(auto_available);
-    auto_btn.set_active(auto_available);
-    let manual_btn = ToggleButton::with_label(&t("Manual"));
-    manual_btn.add_css_class("recording-editor-zoom-mode-btn");
-    manual_btn.set_has_frame(false);
-    manual_btn.set_hexpand(true);
-    manual_btn.set_group(Some(&auto_btn));
-    if !auto_available {
-        manual_btn.set_active(true);
-    }
-    mode_row.append(&auto_btn);
-    mode_row.append(&manual_btn);
-
-    let mode_hint = Label::new(Some(&if auto_available {
-        t("Camera follows the recorded pointer")
-    } else {
-        t("Set a fixed focus point for this zoom")
-    }));
-    mode_hint.add_css_class("recording-editor-zoom-hint");
-    mode_hint.set_wrap(true);
-    mode_hint.set_xalign(0.0);
-    mode_hint.set_max_width_chars(34);
-
-    let chips = Grid::new();
-    chips.add_css_class("recording-editor-zoom-chips");
-    chips.set_column_spacing(4);
-    chips.set_row_spacing(4);
-    chips.set_column_homogeneous(true);
-    chips.set_hexpand(true);
+    let (summary, _, duration) = clip_summary(&t("Duration"));
+    let scale_slider =
+        FillSlider::new_with_value_text(&t("Zoom"), |value, _, _| format_clip_speed(value));
+    scale_slider.set_range(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
+    scale_slider.set_increments(0.05, 0.25);
     let syncing = Rc::new(Cell::new(false));
-    let chip_buttons: Vec<Button> = ZOOM_SCALE_PRESETS
-        .iter()
-        .enumerate()
-        .map(|(i, &(label, scale))| {
-            let chip = Button::with_label(label);
-            chip.add_css_class("recording-editor-zoom-chip");
-            chip.set_hexpand(true);
-            chip.set_has_frame(false);
-            chip.connect_clicked({
-                let state = state.clone();
-                let on_change = on_change.clone();
-                let pause_playback = pause_playback.clone();
-                let syncing = syncing.clone();
-                move |_| {
-                    if syncing.get() {
-                        return;
-                    }
-                    pause_playback();
-                    state.lock().unwrap().set_selected_zoom_scale(scale);
-                    on_change();
-                }
-            });
-            chips.attach(&chip, (i % 3) as i32, (i / 3) as i32, 1, 1);
-            chip
-        })
-        .collect();
+    scale_slider.connect_value_changed({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        let syncing = syncing.clone();
+        move |slider| {
+            if syncing.get() {
+                return;
+            }
+            state
+                .lock()
+                .unwrap()
+                .set_selected_zoom_scale(slider.value());
+            on_change();
+        }
+    });
+    scale_slider.connect_drag_started({
+        let pause = pause_playback.clone();
+        move || pause()
+    });
 
-    let instant_row = GtkBox::new(Orientation::Horizontal, 8);
-    instant_row.add_css_class("recording-editor-zoom-classic");
-    instant_row.set_hexpand(true);
-    let instant_label = Label::new(Some(&t("Instant animation")));
-    instant_label.add_css_class("recording-editor-zoom-classic-label");
-    instant_label.set_xalign(0.0);
-    instant_label.set_hexpand(true);
-    let instant = Switch::new();
-    instant.add_css_class("recording-editor-zoom-switch");
-    instant.set_valign(Align::Center);
-    instant.set_halign(Align::End);
-    instant.set_tooltip_text(Some(&t(
-        "If enabled, the zoom will be applied instantly without any animation.",
-    )));
-    instant_row.append(&instant_label);
-    instant_row.append(&instant);
+    let transition = GtkBox::new(Orientation::Horizontal, 2);
+    transition.add_css_class("recording-editor-zoom-transition");
+    transition.set_homogeneous(true);
+    let smooth = ToggleButton::new();
+    let instant = ToggleButton::new();
+    instant.set_group(Some(&smooth));
+    for (button, snap, label) in [
+        (&smooth, false, t("Smooth")),
+        (&instant, true, t("Instant")),
+    ] {
+        button.set_has_frame(false);
+        button.add_css_class("recording-editor-zoom-transition-btn");
+        button.set_tooltip_text(Some(&label));
+        let content = GtkBox::new(Orientation::Vertical, 3);
+        content.set_halign(Align::Center);
+        content.set_valign(Align::Center);
+        content.append(&transition_curve_icon(snap));
+        let caption = Label::new(Some(&label));
+        caption.set_halign(Align::Center);
+        content.append(&caption);
+        button.set_child(Some(&content));
+        button.connect_toggled({
+            let state = state.clone();
+            let on_change = on_change.clone();
+            let pause = pause_playback.clone();
+            let syncing = syncing.clone();
+            move |button| {
+                if syncing.get() || !button.is_active() {
+                    return;
+                }
+                pause();
+                state.lock().unwrap().set_selected_zoom_instant(snap);
+                on_change();
+            }
+        });
+        transition.append(button);
+    }
 
     let speed_slider =
         FillSlider::new_with_value_text(&t("Camera speed"), |value, _, _| format_clip_speed(value));
@@ -398,82 +402,24 @@ fn build_zoom_panel(
         });
     }
 
-    let early_row = GtkBox::new(Orientation::Horizontal, 8);
-    early_row.add_css_class("recording-editor-zoom-classic");
-    early_row.set_hexpand(true);
-    let early_label = Label::new(Some(&t("Start animation early")));
-    early_label.add_css_class("recording-editor-zoom-classic-label");
-    early_label.set_xalign(0.0);
-    early_label.set_hexpand(true);
-    let start_early = Switch::new();
-    start_early.add_css_class("recording-editor-zoom-switch");
-    start_early.set_valign(Align::Center);
-    start_early.set_halign(Align::End);
-    start_early.set_tooltip_text(Some(&t(
-        "Begin the camera move 0.35 seconds before each zoom.",
-    )));
-    early_row.append(&early_label);
-    early_row.append(&start_early);
-
-    let selected = sidebar_section(&t("This zoom"), true, false);
-    selected.body.append(&mode_row);
-    selected.body.append(&mode_hint);
-    selected.body.append(&chips);
-
-    let animation = sidebar_section(&t("Animation"), true, true);
+    let animation = sidebar_section(&t("Animation"), true);
     animation
         .root
         .set_tooltip_text(Some(&t("These settings apply to every zoom.")));
-    animation.body.append(&instant_row);
+    animation.body.append(&transition);
     animation.body.append(&speed_slider.widget());
     animation.body.append(&smoothness_slider.widget());
     animation.body.append(&motion_blur_slider.widget());
-    animation.body.append(&early_row);
+    animation.body.append(&reset);
 
-    body.append(&selected.root);
-    body.append(&animation.root);
+    let selection = GtkBox::new(Orientation::Vertical, 8);
+    selection.add_css_class("recording-editor-zoom-body");
+    selection.add_css_class("video-clip-controls");
+    selection.add_css_class("recording-editor-zoom-slider-spacing");
+    selection.append(&summary);
+    selection.append(&scale_slider.widget());
+    selection.append(&animation.root);
 
-    let scroll = ScrolledWindow::new();
-    scroll.add_css_class("recording-editor-zoom-scroll");
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_vexpand(true);
-    scroll.set_hexpand(true);
-    scroll.set_child(Some(&body));
-
-    panel.append(&header);
-    panel.append(&scroll);
-
-    auto_btn.connect_toggled({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        let pause_playback = pause_playback.clone();
-        let syncing = syncing.clone();
-        move |button| {
-            if syncing.get() || !button.is_active() {
-                return;
-            }
-            pause_playback();
-            state.lock().unwrap().set_selected_zoom_mode(ZoomMode::Auto);
-            on_change();
-        }
-    });
-    manual_btn.connect_toggled({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        let pause_playback = pause_playback.clone();
-        let syncing = syncing.clone();
-        move |button| {
-            if syncing.get() || !button.is_active() {
-                return;
-            }
-            pause_playback();
-            state
-                .lock()
-                .unwrap()
-                .set_selected_zoom_mode(ZoomMode::Manual);
-            on_change();
-        }
-    });
     reset.connect_clicked({
         let state = state.clone();
         let on_change = on_change.clone();
@@ -484,91 +430,38 @@ fn build_zoom_panel(
             on_change();
         }
     });
-    bind_switch(
-        &instant,
-        syncing.clone(),
-        pause_playback.clone(),
-        on_change.clone(),
-        {
-            let state = state.clone();
-            move |active| state.lock().unwrap().set_selected_zoom_instant(active)
-        },
-    );
-    bind_switch(
-        &start_early,
-        syncing.clone(),
-        pause_playback.clone(),
-        on_change.clone(),
-        {
-            let state = state.clone();
-            move |active| state.lock().unwrap().set_zoom_camera_start_early(active)
-        },
-    );
     let refresh = {
-        let panel = panel.clone();
-        let auto_btn = auto_btn.clone();
-        let manual_btn = manual_btn.clone();
-        let mode_hint = mode_hint.clone();
         let instant = instant.clone();
-        let chip_buttons = chip_buttons.clone();
         let speed_slider = speed_slider.clone();
         let smoothness_slider = smoothness_slider.clone();
-        let start_early = start_early.clone();
         let motion_blur_slider = motion_blur_slider.clone();
         let reset = reset.clone();
         let syncing = syncing.clone();
         Rc::new(move || {
             let guard = state.lock().unwrap();
-            panel.set_visible(true);
-            let auto_available = guard.supports_auto_zoom();
             let selected = guard.selected_zoom_clip().cloned();
             let has_clip = selected.is_some();
             let can_edit = has_clip && !guard.zoom_locked;
             syncing.set(true);
-            auto_btn.set_sensitive(auto_available && can_edit);
-            manual_btn.set_sensitive(can_edit);
-            instant.set_sensitive(can_edit);
-            reset.set_sensitive(!guard.zoom_locked);
+            transition.set_sensitive(can_edit);
+            scale_slider.set_sensitive(can_edit);
+            reset.set_sensitive(
+                has_clip && !guard.zoom_locked && !guard.zoom_animation_is_default(),
+            );
             speed_slider.set_sensitive(!guard.zoom_locked);
             smoothness_slider.set_sensitive(!guard.zoom_locked);
-            start_early.set_sensitive(!guard.zoom_locked);
             motion_blur_slider.set_sensitive(!guard.zoom_locked);
             let camera = guard.zoom_camera.clamped();
             speed_slider.set_value(camera.speed);
             smoothness_slider.set_value(camera.smoothness);
-            sync_switch(&start_early, camera.start_early);
             motion_blur_slider.set_value(camera.motion_blur);
             if let Some(clip) = &selected {
-                let mode = if clip.mode == ZoomMode::Auto && auto_available {
-                    ZoomMode::Auto
+                duration.set_text(&format_clip_length(clip.duration()));
+                scale_slider.set_value(clip.scale);
+                if clip.instant {
+                    instant.set_active(true);
                 } else {
-                    ZoomMode::Manual
-                };
-                mode_hint.set_text(&match mode {
-                    ZoomMode::Manual => t("Set a fixed focus point for this zoom"),
-                    ZoomMode::Auto => t("Camera follows the recorded pointer"),
-                });
-                match mode {
-                    ZoomMode::Auto => auto_btn.set_active(true),
-                    ZoomMode::Manual => manual_btn.set_active(true),
-                }
-            } else {
-                mode_hint.set_text(&t("Select a zoom clip on the timeline"));
-                if !auto_available {
-                    manual_btn.set_active(true);
-                }
-            }
-            sync_switch(&instant, selected.as_ref().is_some_and(|clip| clip.instant));
-            let selected_preset = selected
-                .as_ref()
-                .map(|clip| nearest_zoom_preset(clip.scale));
-            for (chip, &(_, scale)) in chip_buttons.iter().zip(ZOOM_SCALE_PRESETS.iter()) {
-                chip.set_sensitive(can_edit);
-                let active = selected_preset.is_some_and(|preset| (scale - preset).abs() < 1e-6);
-                if active {
-                    chip.add_css_class("recording-editor-zoom-chip-active");
-                } else {
-                    chip.remove_css_class("recording-editor-zoom-chip-active");
+                    smooth.set_active(true);
                 }
             }
             syncing.set(false);
@@ -576,130 +469,25 @@ fn build_zoom_panel(
     };
 
     ZoomPanel {
-        widget: panel,
+        selection: sidebar_scroll(&selection),
         refresh,
     }
 }
 
-struct ClipPanel {
-    widget: GtkBox,
-    refresh: Rc<dyn Fn()>,
-}
-
-/// One scope of the Clips panel: the widgets plus the refresh that reads the
-/// model back into them.
 struct ClipsPage {
     widget: GtkBox,
     refresh: Rc<dyn Fn()>,
 }
 
-fn build_clip_panel(
-    state: Arc<Mutex<VideoEditState>>,
-    on_change: Rc<dyn Fn()>,
-    pause_playback: PausePlayback,
-) -> ClipPanel {
-    let panel = GtkBox::new(Orientation::Vertical, 0);
-    panel.add_css_class("recording-editor-zoom-panel");
-    panel.set_hexpand(true);
-    panel.set_vexpand(true);
-
-    let header = GtkBox::new(Orientation::Horizontal, 8);
-    header.add_css_class("recording-editor-zoom-header");
-    header.set_hexpand(true);
-    let title = Label::new(Some(&t("Clips")));
-    title.add_css_class("recording-editor-zoom-title");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    header.append(&title);
-
-    // The scopes reuse the Cursor panel's sub-tab styling so the sidebar has
-    // one segmented control, not two that nearly match.
-    let tabs = GtkBox::new(Orientation::Horizontal, 0);
-    tabs.add_css_class("recording-editor-cursor-tabs");
-    tabs.set_hexpand(true);
-    tabs.set_homogeneous(true);
-    let clip_tab = cursor_tab_button(&t("Clip"));
-    let sound_tab = cursor_tab_button(&t("Sound"));
-    sound_tab.set_group(Some(&clip_tab));
-    clip_tab.set_active(true);
-    tabs.append(&clip_tab);
-    tabs.append(&sound_tab);
-
-    let clip_page = build_clip_scope_page(state.clone(), on_change.clone(), pause_playback.clone());
-    let sound_page = build_sound_scope_page(state.clone(), on_change, pause_playback);
-    clip_page.widget.set_visible(true);
-    sound_page.widget.set_visible(false);
-
-    let pages = GtkBox::new(Orientation::Vertical, 0);
-    pages.set_hexpand(true);
-    pages.append(&clip_page.widget);
-    pages.append(&sound_page.widget);
-
+fn sidebar_scroll(body: &GtkBox) -> ScrolledWindow {
     let scroll = ScrolledWindow::new();
     scroll.add_css_class("recording-editor-zoom-scroll");
     scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
-    scroll.set_child(Some(&pages));
-
-    panel.append(&header);
-    panel.append(&tabs);
-    panel.append(&scroll);
-
-    clip_tab.connect_toggled({
-        let clip_page = clip_page.widget.clone();
-        let sound_page = sound_page.widget.clone();
-        move |button| {
-            if button.is_active() {
-                clip_page.set_visible(true);
-                sound_page.set_visible(false);
-            }
-        }
-    });
-    sound_tab.connect_toggled({
-        let clip_page = clip_page.widget.clone();
-        let sound_page = sound_page.widget.clone();
-        move |button| {
-            if button.is_active() {
-                clip_page.set_visible(false);
-                sound_page.set_visible(true);
-            }
-        }
-    });
-
-    // A new selection opens the Clip scope; the choice otherwise stays where
-    // the user left it, so browsing the Sound settings does not get undone by
-    // a refresh that happens to run.
-    let last_selection = Rc::new(Cell::new(None::<usize>));
-    let refresh = {
-        let panel = panel.clone();
-        let refresh_clip = clip_page.refresh;
-        let refresh_sound = sound_page.refresh;
-        let clip_tab = clip_tab.clone();
-        let state = state.clone();
-        let last_selection = last_selection.clone();
-        Rc::new(move || {
-            panel.set_visible(true);
-            let selection = state.lock().unwrap().selected_segment;
-            if selection.is_some() && selection != last_selection.get() {
-                clip_tab.set_active(true);
-            }
-            last_selection.set(selection);
-            refresh_clip();
-            refresh_sound();
-        }) as Rc<dyn Fn()>
-    };
-
-    ClipPanel {
-        widget: panel,
-        refresh,
-    }
+    scroll.set_child(Some(body));
+    scroll
 }
-
-/// The speed presets the Clip scope offers, in the order the row lays them
-/// out. A preset outside the model's speed range is left off the row.
-const SPEED_PRESETS: [f64; 5] = [0.5, 1.0, 1.5, 2.0, 3.0];
-
 fn build_clip_scope_page(
     state: Arc<Mutex<VideoEditState>>,
     on_change: Rc<dyn Fn()>,
@@ -711,54 +499,8 @@ fn build_clip_scope_page(
 
     let syncing = Rc::new(Cell::new(false));
 
-    let count = Label::new(None);
-    count.add_css_class("recording-editor-zoom-hint");
-    count.set_xalign(0.0);
-
-    let hint = Label::new(Some(&t(
-        "Select a clip on the timeline to change its speed and sound.",
-    )));
-    hint.add_css_class("recording-editor-zoom-hint");
-    hint.set_wrap(true);
-    hint.set_xalign(0.0);
-    hint.set_max_width_chars(34);
-
-    let speed_section = sidebar_section(&t("Speed"), true, false);
-
-    let presets = GtkBox::new(Orientation::Horizontal, 0);
-    presets.add_css_class("recording-editor-clip-presets");
-    presets.set_hexpand(true);
-    presets.set_homogeneous(true);
-    let mut preset_buttons: Vec<(f64, ToggleButton)> = Vec::new();
-    for speed in SPEED_PRESETS {
-        if !(MIN_CLIP_SPEED..=MAX_CLIP_SPEED).contains(&speed) {
-            continue;
-        }
-        let button = ToggleButton::with_label(&format_clip_speed(speed));
-        button.add_css_class("recording-editor-clip-preset");
-        button.set_has_frame(false);
-        button.set_hexpand(true);
-        button.connect_toggled({
-            let state = state.clone();
-            let on_change = on_change.clone();
-            let syncing = syncing.clone();
-            move |button| {
-                if syncing.get() || !button.is_active() {
-                    return;
-                }
-                state.lock().unwrap().set_selected_clip_speed(speed);
-                on_change();
-            }
-        });
-        presets.append(&button);
-        preset_buttons.push((speed, button));
-    }
-    if let Some((_, first)) = preset_buttons.first() {
-        for (_, button) in preset_buttons.iter().skip(1) {
-            button.set_group(Some(first));
-        }
-    }
-
+    body.add_css_class("video-clip-controls");
+    let (summary, count, speed_length) = clip_summary("");
     let speed_slider =
         FillSlider::new_with_value_text(&t("Speed"), |value, _, _| format_clip_speed(value));
     speed_slider.set_range(MIN_CLIP_SPEED, MAX_CLIP_SPEED);
@@ -784,13 +526,6 @@ fn build_clip_scope_page(
         }
     });
 
-    let speed_length = Label::new(None);
-    speed_length.add_css_class("recording-editor-zoom-hint");
-    speed_length.set_xalign(0.0);
-    speed_length.set_wrap(true);
-
-    let sound_section = sidebar_section(&t("Sound"), true, false);
-
     let mute_row = GtkBox::new(Orientation::Horizontal, 8);
     mute_row.add_css_class("recording-editor-zoom-classic");
     mute_row.set_hexpand(true);
@@ -799,10 +534,7 @@ fn build_clip_scope_page(
     mute_label.set_xalign(0.0);
     mute_label.set_hexpand(true);
     mute_label.set_valign(Align::Center);
-    let mute = Switch::new();
-    mute.add_css_class("recording-editor-zoom-switch");
-    mute.set_valign(Align::Center);
-    mute.set_halign(Align::End);
+    let mute = sidebar_toggle(&t("Mute clip"));
     mute_row.append(&mute_label);
     mute_row.append(&mute);
     bind_switch(
@@ -818,30 +550,51 @@ fn build_clip_scope_page(
         },
     );
 
-    speed_section.body.append(&presets);
-    speed_section.body.append(&speed_slider.widget());
-    speed_section.body.append(&speed_length);
-    sound_section.body.append(&mute_row);
+    let hide_cursor_row = GtkBox::new(Orientation::Horizontal, 8);
+    hide_cursor_row.add_css_class("recording-editor-zoom-classic");
+    hide_cursor_row.set_hexpand(true);
+    let hide_cursor_label = Label::new(Some(&t("Hide Cursor")));
+    hide_cursor_label.add_css_class("recording-editor-zoom-classic-label");
+    hide_cursor_label.set_xalign(0.0);
+    hide_cursor_label.set_hexpand(true);
+    hide_cursor_label.set_valign(Align::Center);
+    let hide_cursor = sidebar_toggle(&t("Hide Cursor"));
+    hide_cursor.set_tooltip_text(Some(&t("Hide the cursor while this clip plays.")));
+    hide_cursor_row.append(&hide_cursor_label);
+    hide_cursor_row.append(&hide_cursor);
+    bind_switch(
+        &hide_cursor,
+        syncing.clone(),
+        pause_playback.clone(),
+        on_change.clone(),
+        {
+            let state = state.clone();
+            move |active| {
+                state
+                    .lock()
+                    .unwrap()
+                    .set_selected_clip_cursor_hidden(active);
+            }
+        },
+    );
 
-    body.append(&count);
-    body.append(&hint);
-    body.append(&speed_section.root);
-    body.append(&sound_section.root);
+    body.append(&summary);
+    body.append(&speed_slider.widget());
+    body.append(&mute_row);
+    body.append(&hide_cursor_row);
 
     let refresh = {
         let count = count.clone();
-        let hint = hint.clone();
-        let preset_buttons = preset_buttons.clone();
         let speed_slider = speed_slider.clone();
         let speed_length = speed_length.clone();
-        let speed_root = speed_section.root.clone();
-        let sound_root = sound_section.root.clone();
         let mute = mute.clone();
+        let hide_cursor = hide_cursor.clone();
         let syncing = syncing.clone();
         Rc::new(move || {
             let guard = state.lock().unwrap();
             let speed = guard.selected_clip_speed();
             let muted = guard.selected_clip_muted().unwrap_or(false);
+            let cursor_hidden = guard.selected_clip_cursor_hidden().unwrap_or(false);
             let slots = guard.placed_segment_slots();
             let total = slots.len();
             let selected_slot = guard.selected_segment.and_then(|selected| {
@@ -861,7 +614,8 @@ fn build_clip_scope_page(
                 .map(|selected| guard.segment_speed(selected))
                 .unwrap_or(1.0);
             let can_edit = selected_slot.is_some() && !guard.video_locked;
-            let can_mute = can_edit && guard.has_audio_track() && !guard.audio_locked;
+            let has_audio = guard.has_audio_track();
+            let can_mute = can_edit && has_audio && !guard.audio_locked;
             drop(guard);
             let current = selected_slot.map_or_else(String::new, |current| current.to_string());
             let total = total.to_string();
@@ -869,41 +623,24 @@ fn build_clip_scope_page(
                 "Clip {current} of {total}",
                 &[("current", current.as_str()), ("total", total.as_str())],
             ));
-            count.set_visible(selected_slot.is_some());
-            hint.set_visible(selected_slot.is_none());
-            // The Speed and Sound groups only apply to a selected piece, so
-            // they are hidden rather than left insensitive with no target.
-            speed_root.set_visible(selected_slot.is_some());
-            sound_root.set_visible(selected_slot.is_some());
+            mute_row.set_visible(has_audio);
+            speed_slider.set_sensitive(can_edit);
+            hide_cursor.set_sensitive(can_edit);
             if let Some(length) = source_length {
+                speed_length.set_text(&format_clip_length(length / source_speed));
                 let original = format_clip_length(length);
-                let length_text = if (source_speed - 1.0).abs() < 1e-6 {
-                    tfmt("Length {original}", &[("original", original.as_str())])
-                } else {
-                    let now = format_clip_length(length / source_speed.max(1e-6));
-                    let speed = format_clip_speed(source_speed);
-                    tfmt(
-                        "{original} at 1× · {now} at {speed}",
-                        &[
-                            ("original", original.as_str()),
-                            ("now", now.as_str()),
-                            ("speed", speed.as_str()),
-                        ],
-                    )
-                };
-                speed_length.set_text(&length_text);
-            } else {
-                speed_length.set_text("");
+                speed_length.set_tooltip_text(Some(&tfmt(
+                    "Original length: {original}",
+                    &[("original", &original)],
+                )));
             }
             syncing.set(true);
             if let Some(speed) = speed {
                 speed_slider.set_value(speed);
             }
-            for (preset, button) in &preset_buttons {
-                button.set_active(speed.is_some_and(|speed| (speed - preset).abs() < 1e-6));
-            }
             sync_switch(&mute, muted);
             mute.set_sensitive(can_mute);
+            sync_switch(&hide_cursor, cursor_hidden);
             syncing.set(false);
         }) as Rc<dyn Fn()>
     };
@@ -918,14 +655,14 @@ fn build_sound_scope_page(
     state: Arc<Mutex<VideoEditState>>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
-) -> ClipsPage {
+) -> (ClipsPage, Button) {
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.add_css_class("recording-editor-zoom-body");
     body.set_hexpand(true);
 
     let syncing = Rc::new(Cell::new(false));
 
-    let volume_section = sidebar_section(&t("Volume"), true, false);
+    let volume_section = sidebar_section(&t("Volume"), false);
     let volume_slider =
         FillSlider::new_with_value_text(&t("Volume"), |value, _, _| format!("{value:.0}%"));
     volume_slider.set_range(0.0, 100.0);
@@ -951,7 +688,7 @@ fn build_sound_scope_page(
     no_sound.set_xalign(0.0);
     no_sound.set_max_width_chars(34);
 
-    let mic_section = sidebar_section(&t("Microphone"), true, false);
+    let mic_section = sidebar_section(&t("Microphone"), false);
 
     let mic_grid = Grid::new();
     mic_grid.add_css_class("recording-editor-mic-grid");
@@ -1002,7 +739,7 @@ fn build_sound_scope_page(
         }
     }
 
-    let music_section = sidebar_section(&t("Background music"), true, false);
+    let music_section = sidebar_section(&t("Background music"), false);
 
     let music_row = GtkBox::new(Orientation::Horizontal, 6);
     music_row.add_css_class("recording-editor-clip-music-row");
@@ -1021,15 +758,7 @@ fn build_sound_scope_page(
     picker_inner.append(&music_name);
     picker_inner.append(&browse);
     music_picker.set_child(Some(&picker_inner));
-    let music_remove = Button::new();
-    music_remove.add_css_class("recording-editor-clip-music-remove");
-    music_remove.set_has_frame(false);
-    let remove_icon = Image::from_icon_name(icon_names::custom::USER_TRASH_SYMBOLIC);
-    remove_icon.set_pixel_size(13);
-    music_remove.set_child(Some(&remove_icon));
-    music_remove.set_tooltip_text(Some(&t("Remove music")));
     music_row.append(&music_picker);
-    music_row.append(&music_remove);
 
     let music_controls = GtkBox::new(Orientation::Vertical, 8);
     music_controls.set_hexpand(true);
@@ -1057,10 +786,7 @@ fn build_sound_scope_page(
     mute_music_label.set_xalign(0.0);
     mute_music_label.set_hexpand(true);
     mute_music_label.set_valign(Align::Center);
-    let mute_music = Switch::new();
-    mute_music.add_css_class("recording-editor-zoom-switch");
-    mute_music.set_valign(Align::Center);
-    mute_music.set_halign(Align::End);
+    let mute_music = sidebar_toggle(&t("Mute music"));
     mute_music_row.append(&mute_music_label);
     mute_music_row.append(&mute_music);
     music_controls.append(&music_volume.widget());
@@ -1117,18 +843,6 @@ fn build_sound_scope_page(
             chooser.show();
         }
     });
-    music_remove.connect_clicked({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        let syncing = syncing.clone();
-        move |_| {
-            if syncing.get() {
-                return;
-            }
-            state.lock().unwrap().sound.background_file = None;
-            on_change();
-        }
-    });
     bind_switch(
         &mute_music,
         syncing.clone(),
@@ -1156,7 +870,6 @@ fn build_sound_scope_page(
         let mic_grid = mic_grid.clone();
         let mic_tiles = mic_tiles.clone();
         let music_name = music_name.clone();
-        let music_remove = music_remove.clone();
         let music_controls = music_controls.clone();
         let music_volume = music_volume.clone();
         let mute_music = mute_music.clone();
@@ -1165,6 +878,7 @@ fn build_sound_scope_page(
             let guard = state.lock().unwrap();
             let volume = guard.sound.volume;
             let preset = guard.sound.microphone_preset;
+            let show_music = guard.selected_tool == EditorTool::Music;
             let music = guard.sound.background_file.clone();
             let music_level = guard.sound.background_volume;
             let music_muted = guard.sound.mute_background;
@@ -1186,7 +900,9 @@ fn build_sound_scope_page(
                     |name| name.to_string_lossy().into_owned(),
                 );
             music_name.set_text(&name);
-            music_remove.set_visible(music.is_some());
+            volume_section.root.set_visible(!show_music);
+            mic_section.root.set_visible(!show_music);
+            music_section.root.set_visible(show_music);
             music_controls.set_sensitive(music.is_some());
             music_volume.set_value(music_level * 100.0);
             sync_switch(&mute_music, music_muted);
@@ -1194,10 +910,13 @@ fn build_sound_scope_page(
         }) as Rc<dyn Fn()>
     };
 
-    ClipsPage {
-        widget: body,
-        refresh,
-    }
+    (
+        ClipsPage {
+            widget: body,
+            refresh,
+        },
+        music_picker,
+    )
 }
 
 /// Format a clip speed for the slider's value label the way the old presets
@@ -1214,7 +933,7 @@ pub(crate) fn format_clip_speed(value: f64) -> String {
     }
 }
 
-/// Format a clip length for the read-out under the Speed slider: `m:ss`, or
+/// Format the duration in a clip summary: `m:ss`, or
 /// one decimal under ten seconds so a short piece does not read as a flat
 /// zero.
 pub(crate) fn format_clip_length(seconds: f64) -> String {
@@ -1261,12 +980,12 @@ mod tests {
             "wallpaper tiles must reuse the image editor chrome"
         );
         assert!(
-            panel.contains("set_content_width(56)"),
-            "wallpaper tiles must be fixed-size so the grid never stretches the sidebar"
+            panel.contains("WALLPAPER_THUMB_HEIGHT"),
+            "wallpaper tiles must use the image editor's compact landscape height"
         );
         // The redesigned panel picks a fill source up front rather than
         // offering a separate mode row.
-        for tab in ["Wallpaper", "Custom", "Image"] {
+        for tab in ["Wallpapers", "Custom", "Image"] {
             assert!(
                 panel.contains(&format!("bg_tab_button(&t(\"{tab}\"))")),
                 "Background panel must offer a {tab} source tab"
@@ -1334,7 +1053,7 @@ mod tests {
             "Radius must be a shared control every tab shows"
         );
         assert!(
-            panel.contains("body.append(&options);"),
+            panel.contains("frame_section.body.append(&options);"),
             "the shared rows must follow the pages inside the scroll"
         );
         assert!(
@@ -1358,7 +1077,8 @@ mod tests {
             "body.append(&pages);",
             "options.append(&padding_row.widget);",
             "options.append(&radius_row.widget);",
-            "body.append(&options);",
+            "frame_section.body.append(&options);",
+            "body.append(&frame_section.root);",
             "scroll.set_child(Some(&body));",
             "panel.append(&scroll);",
         ];
@@ -1379,15 +1099,15 @@ mod tests {
         // have to be chased past every tile.
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains("grid_scroll.set_max_content_height("),
-            "the grid viewport must cap its content height"
+            panel.contains(".height_request(WALLPAPER_PAGE_HEIGHT)"),
+            "the grid viewport must keep the image editor's fixed four-row height"
         );
         assert!(
-            panel.contains("grid_scroll.set_propagate_natural_height(true)"),
-            "the viewport must size itself to the catalog up to the cap"
+            panel.contains(".propagate_natural_height(false)"),
+            "the viewport must not grow with the catalog"
         );
         assert!(
-            panel.contains("grid_scroll.set_child(Some(&grid));"),
+            panel.contains(".child(&grid)"),
             "the grid, not the page, is what scrolls"
         );
         assert!(
@@ -1793,13 +1513,13 @@ mod tests {
     #[test]
     fn the_custom_wallpaper_popover_opens_beside_the_sidebar() {
         // Placement is the point of this UI: the card is parented to the side
-        // panel and points at the panel's left edge, so it floats over the
+        // panel and points at the panel's right edge, so it floats over the
         // video stage instead of covering the panel it is editing or centering
         // on the window. The Edit pill only seats it level with the row.
         let source = include_str!("custom_wallpaper_popover.rs");
         assert!(
-            source.contains("popover.set_position(gtk4::PositionType::Left)"),
-            "the popover must open left of the sidebar, not centered on the window"
+            source.contains("popover.set_position(gtk4::PositionType::Right)"),
+            "the popover must open right of the sidebar, not centered on the window"
         );
         assert!(
             source.contains("popover.set_parent(sidebar)"),
@@ -1812,10 +1532,10 @@ mod tests {
         );
         assert!(
             source.contains("popover.set_pointing_to("),
-            "the card must point at the panel's left edge, not at the row inside the panel"
+            "the card must point at the panel's right edge, not at the row inside the panel"
         );
         assert!(
-            source.contains("-POPOVER_SIDEBAR_GAP"),
+            source.contains("sidebar.width() + POPOVER_SIDEBAR_GAP"),
             "the card must be anchored clear of the panel's edge so it does not butt against the controls"
         );
         assert!(
@@ -1963,16 +1683,22 @@ mod tests {
             "the rotation controls belong to Rotation"
         );
         assert!(
-            panel.contains("visibility_section.body.append(&hidden_row);")
-                && panel.contains("visibility_section.body.append(&idle_row);")
+            panel.contains("visibility_section.body.append(&idle_row);")
+                && panel.contains("visibility_section.body.append(&idle_delay_row.widget);")
                 && panel.contains("visibility_section.body.append(&loop_row);")
                 && panel.contains("visibility_section.body.append(&stop_row.widget());"),
             "the hide, idle and tail controls belong to Visibility"
         );
+        let clip = include_str!("tool_sidebar.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
         assert!(
-            panel.contains("state.lock().unwrap().cursor.hidden = active")
-                && panel.contains("sync_switch(&hidden_switch, cursor.hidden)"),
-            "the Hide cursor switch must write the setting and read it back"
+            clip.contains("set_selected_clip_cursor_hidden(active)")
+                && clip.contains("sync_switch(&hide_cursor, cursor_hidden)")
+                && clip.contains("guard.selected_clip_cursor_hidden()")
+                && clip.contains("hide_cursor.set_sensitive(can_edit)"),
+            "cursor visibility belongs to the selected clip and follows its edit lock"
         );
         assert!(
             !panel.contains("recording-editor-zoom-kicker")
@@ -2005,31 +1731,20 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_style_page_offers_the_default_cursor_switch() {
-        // A recording can carry the pointer's real shape; the switch forces
-        // the arrow instead. Windows puts it in the Style card after Shadow,
-        // and it is refreshed with the rest of that page.
+    fn cursor_style_selection_preserves_the_recorded_shape_preference() {
         let panel = include_str!("tool_sidebar_cursor.rs");
-        let start = panel
-            .find("fn build_cursor_style_tab(")
-            .expect("the Style page has a builder");
-        let end = panel
-            .find("fn build_cursor_motion_tab(")
-            .expect("the Follow page follows the Style page");
+        let start = panel.find("fn build_cursor_style_tab(").unwrap();
+        let end = panel.find("fn build_cursor_motion_tab(").unwrap();
         let style = &panel[start..end];
-        assert!(
-            style.contains("t(\"Always use the default cursor\")"),
-            "the Style card must offer the default-cursor switch"
-        );
-        assert!(
-            style.contains("style_section.body.append(&default_row);")
-                && style.contains("cursor.always_use_default = active"),
-            "the switch must sit in the Style card and write the cursor setting"
-        );
-        assert!(
-            style.contains("sync_switch(&always_default, cursor.always_use_default)"),
-            "the Style refresh must show the stored value"
-        );
+        for setting in ["theme", "size", "shadow"] {
+            assert!(style.contains(&format!("cursor.{setting} = ")));
+        }
+        assert!(style.contains("card.set_active(*item == cursor.theme)"));
+        assert!(style.contains("size_scale.set_value(cursor.size)"));
+        assert!(style.contains("shadow_scale.set_value(cursor.shadow)"));
+        // Preserve the recorded-shape override saved by an earlier editor.
+        assert!(!style.contains("always_use_default ="));
+        assert!(include_str!("../cursor_sprite.rs").contains("if settings.always_use_default"));
     }
 
     #[test]
@@ -2518,30 +2233,25 @@ mod tests {
     fn zoom_camera_controls_are_project_wide_and_sync_their_values() {
         let source = include_str!("tool_sidebar.rs");
         let start = source.find("fn build_zoom_panel(").unwrap();
-        let end = source.find("struct ClipPanel").unwrap();
+        let end = source.find("struct ClipsPage").unwrap();
         let zoom = &source[start..end];
         for control in [
             "FillSlider::new_with_value_text(&t(\"Camera speed\")",
             "FillSlider::new(&t(\"Smoothness\"))",
             "FillSlider::new(&t(\"Motion blur\"))",
-            "Label::new(Some(&t(\"Start animation early\")))",
+            "animation.body.append(&reset)",
             "VideoEditState::set_zoom_camera_speed",
             "VideoEditState::set_zoom_camera_smoothness",
             "VideoEditState::set_zoom_camera_motion_blur",
-            "set_zoom_camera_start_early(active)",
+            "reset_zoom_animation()",
             "speed_slider.set_value(camera.speed)",
             "smoothness_slider.set_value(camera.smoothness)",
-            "sync_switch(&start_early, camera.start_early)",
+            "!guard.zoom_animation_is_default()",
             "motion_blur_slider.set_value(camera.motion_blur)",
         ] {
             assert!(zoom.contains(control), "missing camera control: {control}");
         }
-        for control in [
-            "speed_slider",
-            "smoothness_slider",
-            "start_early",
-            "motion_blur_slider",
-        ] {
+        for control in ["speed_slider", "smoothness_slider", "motion_blur_slider"] {
             assert!(
                 zoom.contains(&format!("{control}.set_sensitive(!guard.zoom_locked)")),
                 "{control} must work without a selected clip and respect the zoom lock"
@@ -2553,39 +2263,33 @@ mod tests {
     fn zoom_instant_is_visible_in_both_modes_and_named_easing_is_removed() {
         let source = include_str!("tool_sidebar.rs");
         let start = source.find("fn build_zoom_panel(").unwrap();
-        let end = source.find("struct ClipPanel").unwrap();
+        let end = source.find("struct ClipsPage").unwrap();
         let zoom = &source[start..end];
-        assert!(zoom.contains("body.append(&instant_row)"));
-        assert!(zoom.contains("instant.set_sensitive(can_edit)"));
-        assert!(zoom.contains("set_selected_zoom_instant(active)"));
-        assert!(!zoom.contains("instant_row.set_visible("));
+        assert!(zoom.contains("animation.body.append(&transition)"));
+        assert!(zoom.contains("instant.set_group(Some(&smooth))"));
+        assert!(zoom.contains("transition.set_sensitive(can_edit)"));
+        assert!(zoom.contains("set_selected_zoom_instant(snap)"));
+        assert!(
+            zoom.contains("instant.set_active(true)") && zoom.contains("smooth.set_active(true)")
+        );
+        assert!(!zoom.contains("transition.set_visible("));
         assert!(!zoom.contains("easing_buttons"));
         assert!(!zoom.contains("set_selected_zoom_easing"));
         assert!(!zoom.contains("nears the edge"));
     }
 
     #[test]
-    fn zoom_panel_asks_for_a_zoom_clip_when_none_is_selected() {
-        // The old hints described the toolbar's Detect button and a timeline
-        // placement the Add-zoom tool replaced. The Auto button already says
-        // whether recorded pointer data exists.
-        let source = include_str!("tool_sidebar.rs");
-        let start = source.find("fn build_zoom_panel(").unwrap();
-        let end = source.find("struct ClipPanel").unwrap();
-        let zoom = &source[start..end];
-        assert!(
-            zoom.contains("t(\"Select a zoom clip on the timeline\")"),
-            "the empty Zoom page must point at the timeline"
-        );
-        assert!(
-            !zoom.contains("t(\"Detect uses recorded clicks\")")
-                && !zoom.contains("t(\"Add a Manual zoom from the timeline\")"),
-            "the pre-port empty-selection hints are gone"
-        );
-        assert!(
-            zoom.contains("auto_btn.set_sensitive(auto_available && can_edit)"),
-            "auto_available still gates the Auto button"
-        );
+    fn zoom_settings_follow_layer_selection_and_auto_requires_pointer_data() {
+        let layers = include_str!("layers.rs");
+        assert!(layers.contains("let selected_zoom = s.selected_zoom_clip().filter(|_| timeline)"));
+        assert!(layers.contains("let zooming = selected_zoom.is_some()"));
+        assert!(layers.contains("zoom.set_visible(zooming)"));
+        assert!(layers.contains("Layer::Zoom(i) => select_zoom(&mut s, Some(i))"));
+        assert!(layers.contains("list.set_visible(snapshot.is_some())"));
+        let preview = include_str!("preview.rs");
+        assert!(preview.contains("s.supports_auto_zoom()"));
+        assert!(preview.contains("add_zoom_auto_tick.set_visible(armed && automatic)"));
+        assert!(preview.contains("if state.supports_auto_zoom()"));
     }
 
     #[test]
@@ -2595,9 +2299,7 @@ mod tests {
         // its presets must be gone from this panel (the Zoom panel keeps its
         // own chips).
         let source = include_str!("tool_sidebar.rs");
-        let start = source
-            .find("fn build_clip_panel(")
-            .expect("the Clip panel is built by build_clip_panel");
+        let start = source.find("fn build_clip_scope_page(").unwrap();
         let end = source
             .find("\nfn build_sound_scope_page(")
             .expect("the Sound scope follows the Clip panel and its scope page");
@@ -2626,20 +2328,18 @@ mod tests {
             .find("fn build_sound_scope_page(")
             .expect("the Sound scope follows the Clip scope");
         let clip = &source[start..end];
+        let summary = clip.find("body.append(&summary)").unwrap();
+        assert!(summary < clip.find("body.append(&speed_slider.widget())").unwrap());
+        assert!(clip.contains("let (summary, count, speed_length) = clip_summary"));
+        assert!(clip.contains("speed_length.set_text(&format_clip_length(length / source_speed))"));
+        assert!(clip.contains("speed_length.set_tooltip_text"));
+        assert!(clip.contains("Original length: {original}"));
+        let layers = include_str!("layers.rs");
         assert!(
-            clip.contains("speed_section.body.append(&speed_length);"),
-            "the length read-out sits under the Speed slider"
+            layers.contains("let editing = timeline && !zooming && s.selected_segment.is_some()")
         );
-        assert!(
-            clip.contains("tfmt(\"Length {original}\"")
-                && clip.contains("\"{original} at 1× · {now} at {speed}\""),
-            "the read-out must use the shared length templates"
-        );
-        assert!(
-            clip.contains("speed_root.set_visible(selected_slot.is_some());")
-                && clip.contains("sound_root.set_visible(selected_slot.is_some());"),
-            "the Speed and Sound cards are hidden with nothing selected"
-        );
+        assert!(layers.contains("video.set_visible(editing)"));
+        assert!(layers.contains("sound.set_visible(listening || music)"));
         for (seconds, expected) in [
             (3.4, "3.4s"),
             (9.9, "9.9s"),
@@ -2709,9 +2409,7 @@ mod tests {
             .split("\n#[cfg(test)]")
             .next()
             .expect("the sidebar's production source");
-        let start = production
-            .find("fn build_clip_panel(")
-            .expect("the video clip panel");
+        let start = production.find("fn build_clip_scope_page(").unwrap();
         let rest = &production[start + 1..];
         let end = rest
             .find("\n/// Format a clip speed")
@@ -2781,7 +2479,7 @@ mod tests {
         let css = include_str!("../ui_support_css/07.css");
 
         assert_eq!(
-            zoom.matches("body.add_css_class(\"recording-editor-zoom-slider-spacing\");")
+            zoom.matches("selection.add_css_class(\"recording-editor-zoom-slider-spacing\");")
                 .count(),
             1,
             "only the zoom panel body opts in to the zoom slider spacing"
@@ -2808,25 +2506,19 @@ mod tests {
     #[test]
     fn the_clips_panel_covers_the_clip_and_sound_scopes() {
         let source = include_str!("tool_sidebar.rs");
-        let start = source
-            .find("fn build_clip_panel(")
-            .expect("the Clips panel is built by build_clip_panel");
-        let end = source
-            .find("\n/// Format a clip speed")
-            .expect("the Clips panel ends before the speed formatter");
+        let start = source.find("fn build_clip_scope_page(").unwrap();
+        let end = source.find("pub(crate) fn format_clip_speed(").unwrap();
         let clips = &source[start..end];
-        assert!(
-            clips.contains("cursor_tab_button(&t(\"Clip\"))")
-                && clips.contains("cursor_tab_button(&t(\"Sound\"))")
-                && clips.contains("sound_tab.set_group(Some(&clip_tab))"),
-            "the Clips panel must open with the Clip and Sound scopes"
-        );
-        assert!(
-            clips.contains("const SPEED_PRESETS: [f64; 5] = [0.5, 1.0, 1.5, 2.0, 3.0];")
-                && clips.contains("set_selected_clip_speed(speed);")
-                && clips.contains("button.add_css_class(\"recording-editor-clip-preset\");"),
-            "the Clip scope must offer the five speed presets"
-        );
+        let layers = include_str!("layers.rs");
+        assert!(layers.contains("build_clip_scope_page("));
+        assert!(layers.contains("build_sound_scope_page("));
+        assert!(layers.contains("Layer::Audio => s.selected_tool = EditorTool::Audio"));
+        assert!(layers.contains("Layer::Music => s.selected_tool = EditorTool::Music"));
+        assert!(clips.contains("volume_section.root.set_visible(!show_music)"));
+        assert!(clips.contains("mic_section.root.set_visible(!show_music)"));
+        assert!(clips.contains("music_section.root.set_visible(show_music)"));
+        assert!(clips.contains("set_selected_clip_speed(slider.value())"));
+        assert!(clips.contains("speed_slider.set_value(speed)"));
         assert!(
             clips.contains("for (index, preset) in MicPreset::ALL.iter().enumerate()")
                 && clips.contains("recording-editor-mic-tile-label")
@@ -2838,7 +2530,8 @@ mod tests {
             clips.contains("FileChooserNative::new(")
                 && clips.contains("t(\"Choose background music\")")
                 && clips.contains("\"*.mp3\"")
-                && clips.contains("t(\"Remove music\")")
+                && layers.contains("t(\"Remove music\")")
+                && layers.contains("Layer::Music => s.sound.background_file = None")
                 && clips.contains("sound.background_file = Some(path);"),
             "the Sound scope must let a music file be picked and removed"
         );
@@ -2869,7 +2562,7 @@ mod tests {
                 let Some(rest) = line.trim().strip_prefix("let ") else {
                     continue;
                 };
-                let Some(name) = rest.strip_suffix(" = Switch::new();") else {
+                let Some((name, _)) = rest.split_once(" = sidebar_toggle(") else {
                     continue;
                 };
                 switches += 1;
@@ -2888,7 +2581,7 @@ mod tests {
             }
             assert!(
                 switches > 0,
-                "the sidebar builds its switches with Switch::new()"
+                "the sidebar builds its switches with sidebar_toggle"
             );
         }
         let source = include_str!("tool_sidebar.rs");
@@ -2902,18 +2595,14 @@ mod tests {
         let rest = &production[start + 1..];
         let end = rest.find("\n}\n").expect("the binding closes");
         let binding = &production[start..start + 1 + end];
-        let bound = production.matches("connect_state_set").count();
-        assert_eq!(
-            bound,
-            binding.matches("connect_state_set").count(),
-            "bind_switch is the only place a sidebar switch binds its state-set"
-        );
+        let bound = production.matches("toggle.connect_toggled(").count();
+        assert_eq!(bound, binding.matches("toggle.connect_toggled(").count());
         assert_eq!(bound, 1, "the shared binding connects one handler");
-        assert!(
-            !include_str!("tool_sidebar_cursor.rs").contains("connect_state_set"),
-            "cursor switches go through bind_switch, not a raw state-set handler"
-        );
-        let apply_at = binding.find("apply(active)").expect("the model write");
+        assert!(!production.contains("connect_state_set"));
+        assert!(!include_str!("tool_sidebar_cursor.rs").contains("connect_state_set"));
+        let apply_at = binding
+            .find("apply(toggle.is_active())")
+            .expect("the model write");
         let idle_at = binding
             .find("idle_add_local_once")
             .expect("the deferred pause");

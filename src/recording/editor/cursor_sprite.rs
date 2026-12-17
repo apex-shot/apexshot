@@ -134,6 +134,13 @@ enum SpriteKind {
     ResizeDiag,
 }
 
+/// The slider controls a fraction of the unzoomed footage, not a fixed
+/// number of pixels on the current drawing surface. Scale around the hotspot
+/// after clamping the slider so even its endpoints match at every resolution.
+pub(super) fn video_overlay_scale(width: f64, height: f64) -> f64 {
+    width.min(height).max(1.0) / 720.0
+}
+
 pub fn overlay_scale(size: f64, zoom: f64) -> f64 {
     let _ = zoom;
     size.clamp(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE)
@@ -1324,6 +1331,20 @@ mod tests {
         .clamped();
         assert!((settings.size - 3.0).abs() < 1e-9);
         assert!((settings.shadow - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn overlay_size_tracks_the_footage_not_the_window_or_zoom() {
+        let preview = video_overlay_scale(960.0, 600.0);
+        let export = video_overlay_scale(1920.0, 1200.0);
+        assert_eq!(preview * 2.0, export);
+        assert_eq!(video_overlay_scale(1200.0, 1920.0), export);
+        for size in [MIN_CURSOR_SIZE, 0.75, MAX_CURSOR_SIZE] {
+            assert_eq!(
+                preview * overlay_scale(size, 1.0) * 2.0,
+                export * overlay_scale(size, 2.0)
+            );
+        }
     }
 
     #[test]

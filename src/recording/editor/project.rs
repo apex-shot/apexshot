@@ -42,6 +42,8 @@ pub struct VideoProjectFile {
     pub segment_starts: Vec<f64>,
     pub segment_speeds: Vec<f64>,
     pub segment_muted: Vec<bool>,
+    #[serde(default)]
+    pub segment_cursor_hidden: Vec<bool>,
     pub timeline_offset_seconds: f64,
     pub zoom_clips: Vec<ZoomClipFile>,
     #[serde(default)]
@@ -1033,6 +1035,7 @@ impl VideoEditState {
             segment_starts: self.segment_starts.clone(),
             segment_speeds: self.segment_speeds.clone(),
             segment_muted: self.segment_muted.clone(),
+            segment_cursor_hidden: self.segment_cursor_hidden.clone(),
             timeline_offset_seconds: self.timeline_offset_seconds,
             zoom_clips: self.zoom_clips.iter().map(zoom_to_file).collect(),
             zoom_camera: self.zoom_camera.clamped(),
@@ -1104,6 +1107,12 @@ impl VideoEditState {
         self.segment_starts = file.segment_starts;
         self.segment_speeds = file.segment_speeds;
         self.segment_muted = file.segment_muted;
+        self.segment_cursor_hidden = if file.segment_cursor_hidden.len() == self.segments_kept.len()
+        {
+            file.segment_cursor_hidden
+        } else {
+            vec![false; self.segments_kept.len()]
+        };
         self.timeline_offset_seconds = file.timeline_offset_seconds;
         self.zoom_clips = file.zoom_clips.iter().map(zoom_from_file).collect();
         self.zoom_camera = file.zoom_camera.clamped();

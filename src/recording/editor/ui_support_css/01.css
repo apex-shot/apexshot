@@ -1,11 +1,6 @@
-            /* ── Editor surfaces ──
-             * The editor paints exactly two backgrounds. Every chrome surface
-             * — title bar, workspace inset, stage frame, timeline, tool column
-             * and inspector — uses @recording-editor-surface; only the video
-             * play area uses @recording-editor-video-surface. Each has its
-             * light-theme value beside it, so re-skinning the window means
-             * editing the two values of the active theme, never the dozens of
-             * rules that consume them. */
+            /* The sidebars and timeline share one surface. The stage surrounds
+             * the aspect-fitted canvas and carries its controls. */
+            @define-color recording-editor-stage-surface #161616;
             @define-color recording-editor-surface #0f0f0f;
             @define-color recording-editor-video-surface #000000;
             @define-color recording-editor-surface-light #ffffff;
@@ -239,16 +234,14 @@
 
             /* ── Title bar ── */
             .recording-editor-window-controls {
-                min-height: 32px;
-                padding: 2px 8px 2px 10px;
+                min-height: 52px;
+                padding: 0 16px;
                 background: transparent;
-                border-bottom: none;
-                border-radius: 10px 10px 0 0;
-                overflow: hidden;
+                border-bottom: 1px solid alpha(white, 0.06);
             }
 
-            .recording-editor-window-controls.editor-toolbar {
-                min-height: 32px;
+            .recording-editor-stage .recording-editor-window-controls {
+                border-bottom: none;
             }
 
             .recording-editor-title {
@@ -292,21 +285,85 @@
             }
 
             button.recording-editor-title-export {
-                min-width: 92px;
-                min-height: 32px;
-                padding: 0 16px;
-                border-radius: 6px;
+                min-width: 72px;
+                min-height: 28px;
+                padding: 0 12px;
+                border: none;
+                border-radius: 8px;
+                background: #ff670d;
+                color: white;
+                font-size: 12px;
+                font-weight: 600;
+                transition: all 120ms ease;
             }
 
             button.recording-editor-title-export label {
+                color: white;
                 font-size: 12px;
+                font-weight: 600;
+            }
+
+            button.recording-editor-title-export:hover {
+                background: #ff7c2f;
+            }
+
+            button.recording-editor-title-export:hover label {
+                color: white;
+            }
+
+            button.recording-editor-title-export:active {
+                background: #8a4a2d;
+            }
+
+            button.recording-editor-title-export:disabled {
+                background: #ff670d;
+                color: white;
+                opacity: 0.7;
+            }
+
+            button.recording-editor-title-export:disabled label {
+                color: white;
+                opacity: 1;
+            }
+
+            /* A bright lower rim and a thin dark keyline separate the
+             * exhausted-trial Upgrade action from the toolbar without
+             * changing its height. */
+            .recording-editor-window-controls button.recording-editor-title-export.recording-editor-export-upgrade {
+                min-width: 0;
+                padding: 0 11px 0 8px;
+                border-radius: 8px;
+                color: white;
+                background: linear-gradient(165deg, transparent 50%, alpha(#ffbd52, 0.52)),
+                            linear-gradient(110deg, #ff830c, #ed4a0a 46%, #cd3026);
+                box-shadow: inset 0 0 0 1px alpha(white, 0.22),
+                            inset 0 1px 2px alpha(#fff3c6, 0.32),
+                            inset 0 -2px 4px alpha(#ffb73c, 0.42),
+                            0 0 0 1px alpha(black, 0.75),
+                            0 2px 10px alpha(#ff560a, 0.32);
+            }
+
+            .recording-editor-window-controls button.recording-editor-title-export.recording-editor-export-upgrade label {
+                color: white;
+                font-weight: 600;
+                text-shadow: 0 1px 2px alpha(#7d2100, 0.38);
+            }
+
+            .recording-editor-window-controls button.recording-editor-title-export.recording-editor-export-upgrade:hover {
+                background: linear-gradient(165deg, transparent 45%, alpha(#ffca65, 0.55)),
+                            linear-gradient(110deg, #ff9518, #fc5510 46%, #df3829);
+            }
+
+            .recording-editor-window-controls button.recording-editor-title-export.recording-editor-export-upgrade:active {
+                background: linear-gradient(110deg, #ea6507, #bd2e18);
+                box-shadow: inset 0 1px 3px alpha(#601100, 0.4),
+                            0 0 0 1px alpha(black, 0.6);
             }
 
             button.recording-editor-title-presets {
                 min-width: 32px;
                 min-height: 32px;
                 padding: 0;
-                margin-right: 6px;
                 border: none;
                 border-radius: 5px;
                 background: transparent;
@@ -408,7 +465,7 @@
             .recording-editor-preview-frame {
                 background: transparent;
                 min-height: 260px;
-                padding: 28px 28px 0 28px;
+                padding: 8px 28px 0 28px;
                 margin: 0;
             }
 
@@ -431,9 +488,15 @@
             }
 
             .recording-editor-preview-canvas {
-                background: transparent;
+                background: @recording-editor-video-surface;
                 border: none;
                 border-radius: 0;
+            }
+
+            .recording-editor-preview-canvas.recording-editor-preview-empty {
+                background: alpha(white, 0.025);
+                border: 1px solid alpha(white, 0.20);
+                border-radius: 24px;
             }
 
             .recording-editor-preview-clip {

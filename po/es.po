@@ -6383,3 +6383,150 @@ msgstr "Fin"
 
 msgid "Period"
 msgstr "Período"
+
+msgid "1 clip"
+msgstr "1 clip"
+
+msgid "Add music"
+msgstr "Añadir música"
+
+msgid "Audio Settings"
+msgstr "Ajustes de audio"
+
+msgid "Auto zoom"
+msgstr "Zoom automático"
+
+msgid "Back to layers"
+msgstr "Volver a las capas"
+
+msgid "Cancel scanning"
+msgstr "Cancelar análisis"
+
+msgid "Delete audio track?"
+msgstr "¿Eliminar la pista de audio?"
+
+msgid "Delete redaction"
+msgstr "Eliminar censura"
+
+msgid "Delete redaction?"
+msgstr "¿Eliminar la censura?"
+
+msgid "Delete video clip"
+msgstr "Eliminar clip de vídeo"
+
+msgid "Delete video clip?"
+msgstr "¿Eliminar el clip de vídeo?"
+
+msgid "Delete zoom?"
+msgstr "¿Eliminar el zoom?"
+
+msgid "Face"
+msgstr "Rostro"
+
+msgid "Hide Cursor"
+msgstr "Ocultar cursor"
+
+msgid "Hide the cursor while this clip plays."
+msgstr "Ocultar el cursor durante la reproducción de este clip."
+
+msgid "Hover to Add Zoom"
+msgstr "Pasa el cursor para añadir un zoom"
+
+msgid "Layers"
+msgstr "Capas"
+
+msgid "Manual zoom"
+msgstr "Zoom manual"
+
+msgid "Mask"
+msgstr "Máscara"
+
+msgid "Music"
+msgstr "Música"
+
+msgid "Music Settings"
+msgstr "Ajustes de música"
+
+msgid "Nothing private found"
+msgstr "No se encontró información privada"
+
+msgid "Open a video to see its layers"
+msgstr "Abre un vídeo para ver sus capas"
+
+msgid "Original length: {original}"
+msgstr "Duración original: {original}"
+
+msgid "Remove music?"
+msgstr "¿Quitar la música?"
+
+msgid "The content covered by this mask will be visible in the exported video."
+msgstr "El contenido oculto por esta máscara será visible en el vídeo exportado."
+
+msgid "The scan found no matching content. Use Manual to cover anything it missed."
+msgstr "El análisis no encontró coincidencias. Usa «Manual» para ocultar lo que se haya pasado por alto."
+
+msgid "This removes the background music from the project."
+msgstr "Se quitará la música de fondo del proyecto."
+
+msgid "This removes the clip from the timeline. Your original recording stays intact."
+msgstr "Se quitará el clip de la línea de tiempo. La grabación original se conservará intacta."
+
+msgid "This removes the recording’s audio from every clip."
+msgstr "Se quitará el audio de la grabación de todos los clips."
+
+msgid "This removes the selected zoom from the timeline."
+msgstr "Se quitará el zoom seleccionado de la línea de tiempo."
+
+msgid "Use Zoom to place a manual zoom on the recording."
+msgstr "Usa «Zoom» para añadir un zoom manual a la grabación."
+
+msgid "Video Settings"
+msgstr "Ajustes de vídeo"
+
+msgid "Video clips"
+msgstr "Clips de vídeo"
+
+msgid "{count} clips"
+msgstr "{count} clips"
+
+msgid "Post"
+msgstr "Publicación"
+
+msgid "Portrait"
+msgstr "Vertical"
+
+msgid "Story"
+msgstr "Historia"
+
+msgid "Tweet"
+msgstr "Tuit"
+
+msgid "Cover"
+msgstr "Portada"
+
+msgid "Banner"
+msgstr "Banner"
+
+msgid "Thumbnail"
+msgstr "Miniatura"
+
+msgid "Long"
+msgstr "Largo"
+
+msgid "Optimal"
+msgstr "Óptimo"
+
+msgid "W"
+msgstr "An"
+
+msgid "H"
+msgstr "Al"
+
+msgid "Delivery address confirmed"
+msgstr "Dirección de entrega confirmada"
+
+msgid "Please check the details."
+msgstr "Revisa los datos."
+
+msgid "Account details"
+msgstr "Datos de la cuenta"

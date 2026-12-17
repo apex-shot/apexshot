@@ -9,6 +9,25 @@
                 font-size: 14px;
             }
 
+            .video-layer-children button.video-finding-delete {
+                color: #ff666b;
+                min-height: 24px;
+                min-width: 24px;
+                padding: 0;
+                margin: 4px 0;
+                border: none;
+                border-radius: 6px;
+                background: transparent;
+                box-shadow: none;
+            }
+            .video-layer-children button.video-finding-delete:hover {
+                background: alpha(#f04449, 0.16);
+            }
+            .video-layer-children button.video-finding-delete image {
+                color: inherit;
+                -gtk-icon-size: 14px;
+            }
+
             .recording-editor-export-options-card .recording-editor-export-header {
                 margin-bottom: 20px;
             }
@@ -549,62 +568,233 @@
                 color: alpha(#1d2129, 0.96);
             }
 
-            /* ── Sidebar cards ───────────────────────────────────────────────
-             * Each tool group in the right column is a raised card with an
-             * uppercase title and a fold chevron, the same recipe the image
-             * editor's inspector uses. Scoped to the tools column so the class
-             * names stay free of the image editor's own sections. */
-            .recording-editor-tools-column .video-editor-section {
-                padding: 12px;
-                margin-bottom: 4px;
-                border-radius: 10px;
-                background: alpha(white, 0.045);
+            .recording-editor-tool-section,
+            .editor-theme-light .recording-editor-tool-section {
+                margin: 0 0 10px;
+                padding: 8px 10px;
+                background: transparent;
+                border-radius: 0;
+                border: none;
+                border-bottom: 1px solid alpha(white, 0.06);
             }
 
-            .editor-theme-light .recording-editor-tools-column .video-editor-section {
-                background: alpha(#111827, 0.05);
+            .editor-theme-light .recording-editor-tool-section {
+                border-bottom: none;
             }
 
-            .recording-editor-tools-column .video-editor-section-title {
-                color: rgba(255, 255, 255, 0.46);
+            .recording-editor-tool-section button.recording-editor-tool-section-btn {
+                min-width: 0;
+                min-height: 44px;
+                padding: 0;
+                border: none;
+                border-radius: 7px;
+                box-shadow: none;
+                background: transparent;
+                color: alpha(white, 0.6);
+            }
+            .recording-editor-tool-section button.recording-editor-tool-section-btn:hover {
+                background: alpha(white, 0.06);
+                color: alpha(white, 0.92);
+            }
+            .recording-editor-tool-section button.recording-editor-tool-section-btn:checked {
+                background: alpha(white, 0.10);
+                color: alpha(white, 0.96);
+            }
+            .editor-theme-light .recording-editor-tool-section button.recording-editor-tool-section-btn {
+                color: alpha(#1d2129, 0.6);
+            }
+            .editor-theme-light .recording-editor-tool-section button.recording-editor-tool-section-btn:hover,
+            .editor-theme-light .recording-editor-tool-section button.recording-editor-tool-section-btn:checked {
+                background: alpha(#111827, 0.09);
+                color: alpha(#1d2129, 0.96);
+            }
+            .recording-editor-tool-section button.recording-editor-tool-section-btn label {
                 font-size: 11px;
+                font-weight: 500;
+                color: inherit;
+            }
+            .video-clip-summary {
+                min-height: 28px;
+                font-weight: 500;
+                font-size: 12px;
+            }
+            .video-clip-duration {
+                font-feature-settings: "tnum";
                 font-weight: 600;
-                letter-spacing: 0.6px;
+            }
+            .video-quick-values button,
+            .video-quick-values button.recording-editor-clip-preset {
+                min-height: 26px;
+                min-width: 0;
+                padding: 0;
+                border-radius: 6px;
+                background: transparent;
+                border: none;
+                box-shadow: none;
+            }
+            .video-quick-values button label,
+            .video-quick-values button.recording-editor-clip-preset label {
+                font-size: 11px;
+                font-weight: 500;
+                color: inherit;
+            }
+            .video-quick-values button:hover {
+                background: alpha(currentColor, 0.07);
+            }
+            .video-quick-values button:checked,
+            .video-quick-values button.video-value-active {
+                background: alpha(#ff670d, 0.18);
+                color: #f0a07a;
+            }
+            .editor-theme-light .video-quick-values button:checked,
+            .editor-theme-light .video-quick-values button.video-value-active {
+                color: #b44708;
+            }
+            .recording-editor-right-sidebar .video-clip-controls .recording-editor-fill-slider {
+                margin: 0;
+            }
+            .video-clip-controls .recording-editor-zoom-classic {
+                margin: 10px 0 0;
+            }
+            button.recording-editor-zoom-reset-button {
+                margin: 0;
+            }
+            button.recording-editor-zoom-reset-button:disabled {
+                opacity: 0.35;
+            }
+
+            .video-layer-heading {
+                padding: 12px;
+                font-weight: 600;
+                border: none;
+            }
+
+            .video-layer-heading button {
+                border: none;
+                box-shadow: none;
+                background: alpha(currentColor, 0.055);
+                border-radius: 9px;
+                padding: 0;
+                min-height: 32px;
+                min-width: 32px;
+            }
+
+            .video-layer-heading button.video-layer-delete,
+            .video-layer-heading button.video-layer-delete image {
+                color: #ff666b;
+            }
+            .video-layer-heading button.video-layer-delete {
+                background: alpha(#f04449, 0.12);
+            }
+            .video-layer-heading button.video-layer-delete:hover {
+                background: alpha(#f04449, 0.24);
+            }
+            .video-layers {
+                min-width: 0;
+                padding: 4px 10px 12px;
+            }
+
+            .video-layers .video-layer-heading {
+                min-width: 0;
+                padding: 10px 6px 8px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            button.video-layer-row {
+                min-width: 0;
+                min-height: 38px;
+                padding: 0 6px;
+                border: none;
+                border-radius: 7px;
+                background: transparent;
+                box-shadow: none;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            .video-layer-row label {
+                min-width: 0;
+            }
+
+            .video-layer-row drawingarea {
+                opacity: 0.78;
+            }
+
+            .video-layer-children {
+                min-width: 0;
+                margin-bottom: 6px;
+            }
+
+            .video-layer-children button.video-layer-row {
+                min-width: 0;
+                min-height: 32px;
+                font-weight: 400;
+            }
+
+            .video-layer-children .video-layer-row drawingarea {
+                opacity: 0.58;
+            }
+
+            .video-layer-children .video-layer-row label {
+                opacity: 0.8;
+            }
+
+            .video-layer-children .video-layer-row:hover label {
+                opacity: 1;
+            }
+
+            button.video-layer-row.video-layer-import {
+                margin-top: 6px;
+                font-weight: 500;
+                color: #f0a07a;
+            }
+
+            .editor-theme-light button.video-layer-row.video-layer-import {
+                color: #b44708;
+            }
+
+            button.video-layer-row:hover,
+            .video-layer-heading button:hover {
+                background: alpha(currentColor, 0.055);
+            }
+
+            .video-layer-row .video-layer-detail, .video-layer-heading .dim-label {
+                font-weight: 400;
+                font-size: 11px;
+                font-feature-settings: "tnum";
+                color: alpha(currentColor, 0.64);
+            }
+
+            .recording-editor-right-sidebar .recording-editor-zoom-panel {
+                background: transparent;
+            }
+
+            .recording-editor-root .video-editor-section {
+                padding: 10px 0;
+                border: none;
+            }
+            .recording-editor-root .video-editor-section-title {
+                color: rgba(255, 255, 255, 0.78);
+                font-size: 13px;
+                font-weight: 600;
+                letter-spacing: 0;
                 margin-top: 4px;
             }
 
-            .editor-theme-light .recording-editor-tools-column .video-editor-section-title {
+            .editor-theme-light .recording-editor-root .video-editor-section-title {
                 color: rgba(17, 24, 39, 0.56);
             }
 
-            .recording-editor-tools-column .video-editor-disclosure-header {
+            .recording-editor-root .video-editor-disclosure-header {
                 min-height: 24px;
             }
 
-            .recording-editor-tools-column .video-editor-disclosure-header:hover .video-editor-section-title {
-                color: rgba(255, 255, 255, 0.72);
-            }
-
-            .editor-theme-light .recording-editor-tools-column .video-editor-disclosure-header:hover .video-editor-section-title {
-                color: rgba(17, 24, 39, 0.72);
-            }
-
-            .recording-editor-tools-column .video-editor-disclosure-chevron {
-                min-width: 12px;
-                color: rgba(255, 255, 255, 0.5);
-            }
-
-            .editor-theme-light .recording-editor-tools-column .video-editor-disclosure-chevron {
-                color: rgba(17, 24, 39, 0.5);
-            }
-
-            /* A card body already spaces its rows, so the controls drop the
-             * margins they carried as a flat list. */
-            .recording-editor-tools-column .video-editor-section .recording-editor-fill-slider,
-            .recording-editor-tools-column .video-editor-section .recording-editor-zoom-classic,
-            .recording-editor-tools-column .video-editor-section .recording-editor-zoom-chips,
-            .recording-editor-tools-column .video-editor-section .recording-editor-bg-options,
-            .recording-editor-tools-column .video-editor-section .recording-editor-click-effect-row {
+            .recording-editor-root .video-editor-section .recording-editor-fill-slider,
+            .recording-editor-root .video-editor-section .recording-editor-zoom-classic,
+            .recording-editor-root .video-editor-section .recording-editor-zoom-chips,
+            .recording-editor-root .video-editor-section .recording-editor-bg-options,
+            .recording-editor-root .video-editor-section .recording-editor-click-effect-row {
                 margin: 0;
             }
 

@@ -6,7 +6,7 @@ use crate::recording::editor::hardware_encode;
 use crate::recording::editor::model::{format_size, VideoEditState};
 use gtk4::{
     gdk, glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
-    Image, Label, Orientation, ScrolledWindow, Switch, ToggleButton,
+    Image, Label, Orientation, ScrolledWindow, ToggleButton,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -371,18 +371,13 @@ pub(super) fn show(
     hardware_note.set_wrap(true);
     hardware_text.append(&hardware_title);
     hardware_text.append(&hardware_note);
-    let hardware_switch = Switch::new();
+    let hardware_switch = super::tool_sidebar::sidebar_toggle(&t("Hardware acceleration"));
     hardware_switch.add_css_class("recording-editor-export-switch");
-    hardware_switch.set_valign(Align::Center);
     hardware_switch.set_active(false);
-    hardware_switch.update_property(&[gtk4::accessible::Property::Label(&t(
-        "Hardware acceleration",
-    ))]);
-    hardware_switch.connect_state_set({
+    hardware_switch.connect_toggled({
         let hardware_choice = hardware_choice.clone();
-        move |_, state| {
-            hardware_choice.set(state);
-            glib::Propagation::Proceed
+        move |toggle| {
+            hardware_choice.set(toggle.is_active());
         }
     });
     hardware_card.append(&hardware_text);
@@ -526,12 +521,9 @@ pub(super) fn show(
             move |_| update_summary()
         });
     }
-    hardware_switch.connect_state_set({
+    hardware_switch.connect_toggled({
         let update_summary = update_summary.clone();
-        move |_, _| {
-            update_summary();
-            glib::Propagation::Proceed
-        }
+        move |_| update_summary()
     });
 
     let (availability_sender, availability_receiver) =

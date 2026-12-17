@@ -181,7 +181,39 @@
                 margin: 0 0 12px 0;
             }
 
+            /* The video editor's Background panel uses the image editor's
+             * Appearance-pages shell: 16px gutter, flat disclosure section and
+             * compact landscape thumbnail viewport. */
+            .recording-editor-tools-column .recording-editor-background-panel .recording-editor-zoom-header {
+                padding: 8px 16px 8px 16px;
+            }
+
+            .recording-editor-background-panel .recording-editor-zoom-body {
+                padding: 0 16px 14px 16px;
+            }
+
+            .recording-editor-background-panel .recording-editor-bg-wallpaper-scroll,
+            .recording-editor-background-panel .recording-editor-bg-options {
+                margin: 0;
+            }
+
+            .recording-editor-background-panel .recording-editor-fill-slider {
+                margin: 0;
+            }
+
+            .recording-editor-background-panel .editor-appearance-row {
+                border-top: 1px solid alpha(white, 0.07);
+            }
+
+            .recording-editor-background-panel .editor-appearance-row > revealer > box {
+                padding-bottom: 14px;
+            }
+
             /* ── Light theme ── */
+            .editor-theme-light .recording-editor-background-panel .editor-appearance-row {
+                border-top-color: alpha(#111827, 0.08);
+            }
+
             .editor-theme-light .recording-editor-bg-tabs {
                 background: alpha(#111827, 0.06);
             }
@@ -245,19 +277,19 @@
                 color: alpha(#1d2129, 0.96);
             }
 
-            /* ── Right tool column: icon bar over the panel stack ──
+            /* ── Left tool column: icon bar over the panel stack ──
              * Sized here; its surface is the shared chrome, set with the
              * other chrome rules further down. */
 
             .recording-editor-tools-column {
-                min-width: 288px;
+                min-width: 242px;
             }
 
             /* The bar is a rounded container the selected tool sits inside —
              * a pill on a tray, rather than a pill floating on the page. */
             .recording-editor-tool-section {
                 min-width: 0;
-                margin: 10px 10px 2px 10px;
+                margin: 10px 16px 2px 16px;
                 padding: 3px;
                 border-radius: 12px;
                 background: alpha(white, 0.06);
@@ -289,8 +321,20 @@
                 opacity: 0.3;
             }
 
+            /* Both side columns share the main chrome surface so they and
+             * the timeline read as one zone around the video stage. */
+            .recording-editor-right-sidebar {
+                min-width: 242px;
+                background: @recording-editor-surface;
+                border-left: none;
+            }
+
+            .editor-theme-light .recording-editor-right-sidebar {
+                background: @recording-editor-surface-light;
+            }
+
             /* The stack paints the shared chrome surface (@recording-editor-surface, same as
-             * the settings sidebar) so the right column reads as one zone
+             * the settings sidebar) so the left column reads as one zone
              * with the timeline. */
             .recording-editor-tool-sidebar {
                 min-width: 0;
@@ -330,12 +374,8 @@
                 color: alpha(#1d2129, 0.92);
             }
 
-            /* Chrome, not a surface of its own: the inset around the video
-             * stage (and the 8px gap left of the tool column) is the same
-             * pane the title bar and timeline paint, so the editor reads as
-             * one window with a single lifted play area. */
             .recording-editor-workspace {
-                padding: 8px 10px;
+                padding: 0;
                 background: @recording-editor-surface;
             }
 
@@ -343,19 +383,8 @@
                 border-left: none;
             }
 
-            /* Space between the video and the tool column, matching the
-             * workspace's own inset rather than drawing a divider. */
-            .recording-editor-stage {
-                margin-right: 8px;
-            }
-
             .editor-theme-light .recording-editor-workspace {
-                padding: 8px 10px;
                 background: @recording-editor-surface-light;
-            }
-
-            .editor-theme-light .recording-editor-stage {
-                margin-right: 8px;
             }
 
             /* The "cursor unavailable" message is an overlay on top of the
@@ -382,7 +411,7 @@
             }
 
             /* ── Custom Wallpaper popover ──
-             * Opens beside the sidebar (PositionType::Left) so it floats over
+             * Opens beside the sidebar (PositionType::Right) so it floats over
              * the video stage and never covers the row it is editing. */
 
             /* Strip the desktop GTK theme's own popover surface first. The app
@@ -1473,6 +1502,242 @@
 
             .editor-theme-light .recording-editor-presets-card switch.recording-editor-export-switch:checked {
                 background: #ff670d;
+            }
+
+            /* ── Frame picker popover: W/H pills, ratio shape grid and social
+             * sizes, styled like the still editor's frame picker. ── */
+
+            popover.recording-editor-frame-popover {
+                padding: 0;
+                margin: 0;
+                background: transparent;
+                background-image: none;
+                border: none;
+                outline: none;
+                box-shadow: none;
+            }
+
+            popover.recording-editor-frame-popover > arrow {
+                background: transparent;
+                background-image: none;
+                border: none;
+                outline: none;
+                box-shadow: none;
+                min-width: 0;
+                min-height: 0;
+            }
+
+            popover.recording-editor-frame-popover > contents {
+                padding: 10px;
+                min-width: 0;
+                min-height: 0;
+                margin: 0;
+                background-color: @recording-editor-surface;
+                background-image: none;
+                border: 1px solid rgba(255, 255, 255, 0.08);
+                border-radius: 18px;
+                outline: none;
+                box-shadow: none;
+            }
+
+            .recording-editor-frame-popover-body,
+            .recording-editor-frame-popover-body:focus,
+            .recording-editor-frame-popover-body:focus-visible {
+                padding: 0;
+                outline: none;
+            }
+
+            .recording-editor-frame-popover-scroll scrollbar {
+                opacity: 0;
+                min-width: 0;
+                min-height: 0;
+            }
+
+            .recording-editor-frame-dim-row {
+                min-width: 0;
+            }
+
+            .recording-editor-frame-dim-pill {
+                min-width: 0;
+                min-height: 32px;
+                padding: 0 10px;
+                border-radius: 8px;
+                background: alpha(white, 0.08);
+                border: none;
+                box-shadow: none;
+                outline: none;
+            }
+
+            .recording-editor-frame-dim-pill:focus-within {
+                background: alpha(white, 0.11);
+                box-shadow: inset 0 0 0 1px #ff670d;
+            }
+
+            .recording-editor-frame-dim-unit {
+                min-width: 0;
+                color: rgba(255, 255, 255, 0.52);
+                font-size: 11px;
+                font-weight: 700;
+            }
+
+            entry.recording-editor-frame-dim-entry,
+            entry.recording-editor-frame-dim-entry:focus,
+            entry.recording-editor-frame-dim-entry:hover,
+            entry.recording-editor-frame-dim-entry:active,
+            entry.recording-editor-frame-dim-entry:focus-visible {
+                min-width: 0;
+                min-height: 0;
+                padding: 0;
+                background: transparent;
+                background-image: none;
+                border: none;
+                box-shadow: none;
+                outline: none;
+                outline-offset: 0;
+                color: rgba(255, 255, 255, 0.9);
+                font-size: 12px;
+            }
+
+            entry.recording-editor-frame-dim-entry:focus {
+                color: #ffffff;
+            }
+
+            entry.recording-editor-frame-dim-entry selection {
+                background: alpha(#ff670d, 0.55);
+                color: #ffffff;
+            }
+
+            .recording-editor-frame-error {
+                min-width: 0;
+                color: #f2555a;
+                font-size: 11px;
+            }
+
+            .recording-editor-frame-expanded {
+                min-width: 0;
+            }
+
+            .recording-editor-frame-grid {
+                min-width: 0;
+            }
+
+            button.recording-editor-frame-tile,
+            button.recording-editor-frame-tile:focus,
+            button.recording-editor-frame-tile:focus-visible,
+            button.recording-editor-frame-tile:hover,
+            button.recording-editor-frame-tile:active {
+                min-width: 0;
+                min-height: 0;
+                padding: 4px 2px;
+                background: transparent;
+                background-image: none;
+                border: none;
+                border-radius: 10px;
+                box-shadow: none;
+                outline: none;
+                outline-offset: 0;
+            }
+
+            button.recording-editor-frame-tile:hover {
+                background: transparent;
+            }
+
+            .recording-editor-frame-tile-cell {
+                min-width: 0;
+                outline: none;
+            }
+
+            .recording-editor-frame-tile-shape {
+                min-width: 0;
+                outline: none;
+            }
+
+            .recording-editor-frame-tile-label {
+                min-width: 0;
+                color: rgba(255, 255, 255, 0.72);
+                font-size: 11px;
+                font-weight: 500;
+            }
+
+            button.recording-editor-frame-tile:hover .recording-editor-frame-tile-label,
+            button.recording-editor-frame-tile:focus-visible .recording-editor-frame-tile-label {
+                color: #ffffff;
+            }
+
+            .recording-editor-frame-tile-sublabel {
+                min-width: 0;
+                color: rgba(255, 255, 255, 0.48);
+                font-size: 10px;
+            }
+
+            button.recording-editor-frame-tile:hover .recording-editor-frame-tile-sublabel,
+            button.recording-editor-frame-tile:focus-visible .recording-editor-frame-tile-sublabel {
+                color: rgba(255, 255, 255, 0.66);
+            }
+
+            .recording-editor-frame-subheader {
+                min-width: 0;
+                color: rgba(255, 255, 255, 0.86);
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            .recording-editor-frame-separator {
+                min-width: 0;
+                min-height: 1px;
+                background: alpha(white, 0.10);
+            }
+
+            /* Light theme frame picker. */
+
+            .editor-theme-light popover.recording-editor-frame-popover > contents {
+                background-color: #eef0f5;
+                border-color: rgba(17, 24, 39, 0.10);
+            }
+
+            .editor-theme-light .recording-editor-frame-dim-pill {
+                background: alpha(#111827, 0.06);
+            }
+
+            .editor-theme-light .recording-editor-frame-dim-pill:focus-within {
+                background: alpha(#111827, 0.09);
+            }
+
+            .editor-theme-light .recording-editor-frame-dim-unit {
+                color: alpha(#1d2129, 0.52);
+            }
+
+            .editor-theme-light entry.recording-editor-frame-dim-entry,
+            .editor-theme-light entry.recording-editor-frame-dim-entry:hover,
+            .editor-theme-light entry.recording-editor-frame-dim-entry:focus,
+            .editor-theme-light entry.recording-editor-frame-dim-entry:focus-visible {
+                color: alpha(#1d2129, 0.90);
+            }
+
+            .editor-theme-light .recording-editor-frame-tile-label {
+                color: alpha(#1d2129, 0.72);
+            }
+
+            .editor-theme-light button.recording-editor-frame-tile:hover .recording-editor-frame-tile-label,
+            .editor-theme-light button.recording-editor-frame-tile:focus-visible .recording-editor-frame-tile-label {
+                color: #1d2129;
+            }
+
+            .editor-theme-light .recording-editor-frame-tile-sublabel {
+                color: alpha(#1d2129, 0.48);
+            }
+
+            .editor-theme-light button.recording-editor-frame-tile:hover .recording-editor-frame-tile-sublabel,
+            .editor-theme-light button.recording-editor-frame-tile:focus-visible .recording-editor-frame-tile-sublabel {
+                color: alpha(#1d2129, 0.66);
+            }
+
+            .editor-theme-light .recording-editor-frame-subheader {
+                color: alpha(#1d2129, 0.86);
+            }
+
+            .editor-theme-light .recording-editor-frame-separator {
+                background: alpha(#111827, 0.10);
             }
 
 

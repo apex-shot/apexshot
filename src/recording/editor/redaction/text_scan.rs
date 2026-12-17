@@ -8,7 +8,7 @@
 //! recording fast.
 
 use super::motion::ScrollMotion;
-use super::scanner::{frame_align_spans_exact, scan_core_count, ScanGate};
+use super::scanner::{frame_align_spans_exact, scan_core_count, DecodeGrid, ScanGate};
 use super::sensitive::{find_sensitive_detailed, rule_is_weak};
 use super::{
     build_scan_frame, RedactionKind, RedactionMask, RedactionRect, RedactionSpan, ScanCounts,
@@ -470,8 +470,13 @@ pub(crate) fn scan_text(
     // the later frame and miss the frame the span claims to cover. The face
     // pass samples at the native rate, where the same convention already lands
     // on the labelled frame, so the two passes share this one exactly.
-    let scale =
-        format!("fps={SAMPLE_RATE}:start_time=0:round=up,scale={width}:{height}:flags=bilinear");
+    let grid = DecodeGrid::new(duration, SAMPLE_RATE, STILL_STRIDE as f64, |n| {
+        motion.is_some_and(|m| m.is_moving(n as f64 / SAMPLE_RATE, MOVING_PAD))
+    });
+    let select = grid.filter();
+    let scale = format!(
+        "fps={SAMPLE_RATE}:start_time=0:round=up,{select}scale={width}:{height}:flags=bilinear"
+    );
     let started = Instant::now();
     let mut timings = TextTimings::default();
 
@@ -512,6 +517,7 @@ pub(crate) fn scan_text(
         &engine,
         workers,
         &mut stdout,
+        &grid,
         width,
         height,
         duration,
@@ -984,6 +990,7 @@ fn scan_frames(
     engine: &Arc<PpOcrEngine>,
     workers: usize,
     stdout: &mut ChildStdout,
+    grid: &DecodeGrid,
     width: u32,
     height: u32,
     duration: f64,
@@ -1020,7 +1027,7 @@ fn scan_frames(
     let mut last_submitted: Option<f64> = None;
     let mut frames = 0usize;
 
-    for sample in 0usize.. {
+    for sample in grid.indices() {
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("text scan cancelled");
         }
@@ -1258,7 +1265,9 @@ impl PpOcrEngine {
     fn load(pools: Option<(Arc<rten::ThreadPool>, Arc<rten::ThreadPool>)>) -> anyhow::Result<Self> {
         let detection = rten::Model::load_static_slice(DETECTION_MODEL)
             .context("could not load the bundled text detection model")?;
-        let recognition = rten::Model::load_static_slice(RECOGNITION_MODEL)
+        let recognition = rten::ModelOptions::with_all_ops()
+            .prepack_weights(true)
+            .load_static_slice(RECOGNITION_MODEL)
             .context("could not load the bundled text recognition model")?;
         let mut chars = vec![String::new()];
         chars.extend(RECOGNITION_DICT.lines().map(str::to_string));
@@ -1434,7 +1443,7 @@ impl PpOcrEngine {
                         + u32::from(rgb[pixel + 1]) * 150
                         + u32::from(rgb[pixel + 2]) * 29)
                         >> 8;
-                    data[y * out_width + x] = luma as f32 / 255.0;
+                    data[y * out_width + x] = (luma as f32 / 255.0 - 0.5) / 0.5;
                 }
             }
             prepared.push(Crop {
@@ -1455,15 +1464,15 @@ impl PpOcrEngine {
             let max_width = padded_recognition_width(group[0].width);
             let mut input = vec![0f32; group.len() * 3 * REC_HEIGHT * max_width];
             for (batch, crop) in group.iter().enumerate() {
-                for channel in 0..3 {
-                    for y in 0..REC_HEIGHT {
-                        for x in 0..crop.width {
-                            input[(batch * 3 + channel) * REC_HEIGHT * max_width
-                                + y * max_width
-                                + x] = (crop.data[y * crop.width + x] - 0.5) / 0.5;
-                        }
-                    }
+                let plane = REC_HEIGHT * max_width;
+                let start = batch * 3 * plane;
+                for (y, row) in crop.data.chunks_exact(crop.width).enumerate() {
+                    let offset = start + y * max_width;
+                    input[offset..offset + crop.width].copy_from_slice(row);
                 }
+                // Recognition uses the same normalized luma on all three channels.
+                input.copy_within(start..start + plane, start + plane);
+                input.copy_within(start..start + plane, start + 2 * plane);
             }
             let tensor = Tensor::from_data(&[group.len(), 3, REC_HEIGHT, max_width], input);
             let output = self
@@ -1504,9 +1513,16 @@ fn detection_boxes(
     frame_width: u32,
     frame_height: u32,
 ) -> Vec<(i32, i32, i32, i32)> {
-    let mask = NdTensor::<bool, 2>::from_fn([output_height, output_width], |index| {
-        output[[0, 0, index[0], index[1]]] > DETECT_THRESHOLD
-    });
+    // Both accepted output ranks hold a single probability plane.
+    let mask = NdTensor::<bool, 2>::from_data(
+        [output_height, output_width],
+        output
+            .to_contiguous()
+            .data()
+            .iter()
+            .map(|&p| p > DETECT_THRESHOLD)
+            .collect::<Vec<_>>(),
+    );
     let contours = find_contours(mask.view(), RetrievalMode::External);
     let scale_x = frame_width as f32 / output_width as f32;
     let scale_y = frame_height as f32 / output_height as f32;
@@ -1602,6 +1618,11 @@ fn ctc_decode(
     // The line fills only `content_fraction` of the padded input, so only that
     // share of the timesteps maps onto the line's own pixels.
     let content_steps = (timesteps as f64 * content_fraction.clamp(1e-6, 1.0)).max(1e-6);
+    // Avoid a dynamic-rank tensor lookup for every character in the
+    // dictionary at every time step. Contiguous model output is borrowed.
+    let scores = output.to_contiguous();
+    let start = batch * timesteps * classes;
+    let scores = &scores.data()[start..start + timesteps * classes];
     let mut previous = usize::MAX;
     let mut run_start = 0usize;
     for step in 0..=timesteps {
@@ -1610,8 +1631,8 @@ fn ctc_decode(
         } else {
             let mut best = 0usize;
             let mut best_score = f32::NEG_INFINITY;
-            for candidate in 0..classes {
-                let score = output[[batch, step, candidate]];
+            let row = &scores[step * classes..(step + 1) * classes];
+            for (candidate, &score) in row.iter().enumerate() {
                 if score > best_score {
                     best_score = score;
                     best = candidate;

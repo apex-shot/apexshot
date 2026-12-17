@@ -490,11 +490,7 @@ fn build_fill_popover(
     if is_compact {
         popover.set_valign(Align::Start);
     }
-    popover.set_position(if is_compact {
-        gtk4::PositionType::Right
-    } else {
-        gtk4::PositionType::Left
-    });
+    popover.set_position(gtk4::PositionType::Right);
     popover.set_parent(sidebar);
 
     // A single "tell everyone to redraw" hook. Mutations call `notify`, which
@@ -797,7 +793,7 @@ fn build_fill_popover(
                         .unwrap_or(sidebar.width())
                         + POPOVER_SIDEBAR_GAP
                 } else {
-                    -POPOVER_SIDEBAR_GAP
+                    sidebar.width() + POPOVER_SIDEBAR_GAP
                 };
                 popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
                     x,

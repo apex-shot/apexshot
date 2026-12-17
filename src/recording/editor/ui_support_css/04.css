@@ -1,19 +1,37 @@
             }
 
+            popover.recording-editor-dialog .video-confirm .recording-editor-dialog-root button {
+                min-width: 104px;
+                min-height: 38px;
+                padding: 0 12px;
+                border-radius: 8px;
+            }
+            popover.recording-editor-dialog .video-confirm .recording-editor-dialog-root button label {
+                font-size: 13px;
+                font-weight: 600;
+            }
+            popover.recording-editor-dialog .video-confirm.destructive .recording-editor-notice-icon {
+                color: #ff6158;
+            }
+            popover.recording-editor-dialog .video-confirm.destructive .recording-editor-dialog-root button.recording-editor-primary-button {
+                background: #e64039;
+            }
+            popover.recording-editor-dialog .video-confirm.destructive .recording-editor-dialog-root button.recording-editor-primary-button:hover {
+                background: #f74c45;
+            }
+
             .recording-editor-dialog-root {
                 background: transparent;
             }
 
-            /* The notice dialogs follow the editor's export card: one
-               near-black surface, the same 14px radius with no rim, and the
-               same type ramp. No drop shadow: the popover
-               clips it into a hard dark box around the card. The crop
-               dialog brings its own surface below, so none of this reaches
-               it. */
+            /* The notice dialogs follow the image editor's confirm card: a
+               compact near-black card with the same 22px corner, rim and type
+               ramp. The crop dialog brings its own surface below, so none of
+               this reaches it. */
             popover.recording-editor-dialog:not(.recording-editor-crop-dialog) .recording-editor-dialog-bg {
-                background: #171717;
-                border: none;
-                border-radius: 14px;
+                background: linear-gradient(to bottom, #292625, #202020);
+                border: 1px solid alpha(white, 0.08);
+                border-radius: 22px;
                 box-shadow: none;
                 font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
             }

@@ -101,6 +101,39 @@ tesseract-ocr = ["dep:tesseract"]
 flatpak = []
 nix = []
 
+# Per-frame inference needs optimized tensor kernels even when the editor
+# itself is built for debugging.
+[profile.dev.package.rten]
+opt-level = 3
+
+# The scan also resizes OCR inputs and schedules small parallel kernels.
+[profile.dev.package."image@0.24.9"]
+opt-level = 3
+
+[profile.dev.package.rayon-core]
+opt-level = 3
+
+[profile.dev.package.rten-base]
+opt-level = 3
+
+[profile.dev.package.rten-gemm]
+opt-level = 3
+
+[profile.dev.package.rten-simd]
+opt-level = 3
+
+[profile.dev.package.rten-tensor]
+opt-level = 3
+
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+
+[profile.dev.package.ocrs]
+opt-level = 3
+
 [profile.release]
 strip = true
 panic = "abort"

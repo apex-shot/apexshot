@@ -14,9 +14,9 @@ use std::time::Duration;
 use gtk4::gdk_pixbuf::Pixbuf;
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, glib, Align, Box as GtkBox, Button, DrawingArea, Entry, EventControllerKey,
+    gdk, glib, Align, Box as GtkBox, Button, CheckButton, DrawingArea, Entry, EventControllerKey,
     EventControllerLegacy, Image, Label, Orientation, PickFlags, PolicyType, Popover, PositionType,
-    ScrolledWindow, Separator, Stack, StackTransitionType, Switch, Widget,
+    ScrolledWindow, Separator, Stack, StackTransitionType, Widget,
 };
 
 use super::super::model::VideoEditState;
@@ -54,7 +54,7 @@ struct Panel {
     form_status: Label,
     default_card: GtkBox,
     name: Entry,
-    default_switch: Switch,
+    default_switch: CheckButton,
     primary: Button,
     delete_page: GtkBox,
     mode: Rc<RefCell<FormMode>>,
@@ -71,7 +71,7 @@ struct Panel {
 /// The editor's accent, the orange the Export button is filled with.
 const ACCENT: (f64, f64, f64) = (1.0, 0.404, 0.051);
 
-/// The bookmark button before Export in the title bar. It stays insensitive
+/// The bookmark button in the left sidebar. It stays insensitive
 /// until a recording is open, as Export does, and fills with the accent while
 /// its popover is open.
 pub(super) fn title_button() -> Button {
@@ -266,8 +266,8 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     popover.set_has_arrow(false);
     popover.set_autohide(true);
     popover.set_position(PositionType::Bottom);
-    popover.set_halign(Align::End);
-    popover.set_offset(14, 6);
+    popover.set_halign(Align::Start);
+    popover.set_offset(0, 6);
     popover.set_parent(button);
 
     // The card is 320 wide; the CSS 18px padding and 1px rim sit inside it.
@@ -453,12 +453,8 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     default_sub.set_wrap(true);
     default_text.append(&default_title);
     default_text.append(&default_sub);
-    let default_switch = Switch::new();
+    let default_switch = super::tool_sidebar::sidebar_toggle(&t("Default for new recordings"));
     default_switch.add_css_class("recording-editor-export-switch");
-    default_switch.set_valign(Align::Center);
-    default_switch.update_property(&[gtk4::accessible::Property::Label(&t(
-        "Default for new recordings",
-    ))]);
     default_card.append(&default_text);
     default_card.append(&default_switch);
     form_page.append(&default_card);

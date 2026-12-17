@@ -359,15 +359,18 @@
 
             .recording-editor-modal-scrim {
                 border-radius: 10px;
-                background: alpha(black, 0.42);
+                background: alpha(black, 0.45);
             }
 
+            /* Match the image editor's modal: dim the editor with the scrim
+             * only. Blurring or tinting the whole root made the editor behind
+             * a notice unreadable and cost a full-surface filter each frame. */
             .recording-editor-root.recording-editor-modal-blur {
-                filter: blur(8px) brightness(0.7);
+                filter: none;
             }
 
             .editor-root.recording-editor-modal-blur {
-                filter: blur(8px) brightness(0.7);
+                filter: none;
             }
 
             /* ── Dialog ── */
@@ -376,11 +379,7 @@
             popover.recording-editor-dialog > contents {
                 padding: 0;
                 margin: 0;
-                /* The notice card inside carries the export card's 420px
-                   width, and is free to grow with its body text; the crop
-                   dialog is wider than this floor anyway. */
-                min-width: 420px;
-                max-width: 480px;
+                min-width: 0;
                 background: transparent;
                 border: none;
                 border-radius: 0;

@@ -31,6 +31,15 @@ impl super::model::VideoEditState {
     /// masks are replaced: manual masks and detectors the user did not run are
     /// left alone, and the whole change is one undo step.
     pub(crate) fn apply_scan_result(&mut self, targets: ScanTargets, masks: Vec<RedactionMask>) {
+        if masks.is_empty()
+            && !self.redactions.iter().any(|mask| match mask.kind {
+                RedactionKind::Face => targets.faces,
+                RedactionKind::Text => targets.text,
+                RedactionKind::Manual => false,
+            })
+        {
+            return;
+        }
         self.record_redaction_edit();
         self.redactions.retain(|mask| match mask.kind {
             RedactionKind::Face => !targets.faces,

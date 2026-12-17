@@ -339,7 +339,7 @@ pub(crate) fn build_scan_frame(
     })
 }
 
-/// A source time for the scan readout: `0:12.4`.
+/// A source time for a scan finding: `0:12.4`.
 pub(crate) fn scan_readout_time(seconds: f64) -> String {
     let tenths = (seconds.max(0.0) * 10.0).round() as u64;
     let minutes = tenths / 600;
@@ -347,8 +347,7 @@ pub(crate) fn scan_readout_time(seconds: f64) -> String {
     format!("{minutes}:{secs:02}.{}", tenths % 10)
 }
 
-/// The kinds being scanned and how many hits each has found, as the readout's
-/// second line: `14 faces · 2 texts`.
+/// The number of findings for each requested detector.
 pub(crate) fn scan_found_label(targets: ScanTargets, found: (usize, usize)) -> String {
     let mut parts = Vec::new();
     if targets.faces {
@@ -944,10 +943,7 @@ pub(crate) fn redaction_group_duration_label(duration: f64) -> String {
 
 /// A composition time as the group header shows it: `0:04.2`.
 pub(crate) fn redaction_group_timecode(seconds: f64) -> String {
-    let tenths = (seconds.max(0.0) * 10.0).round() as u64;
-    let minutes = tenths / 600;
-    let seconds = (tenths / 10) % 60;
-    format!("{minutes}:{seconds:02}.{}", tenths % 10)
+    scan_readout_time(seconds)
 }
 
 /// Runtime state for the redaction inspector. This is editing-session state

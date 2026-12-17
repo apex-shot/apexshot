@@ -1,18 +1,6 @@
 // Mode cards for the video editor's redaction panel.
 //
-// Each card is a real render rather than an illustration. The sample is
-// painted into a Cairo image surface at the tile's pixel size times the
-// display scale, using pango and the app's UI font for every word, then run
-// through the image editor's own pixelation (`apply_censor_rect`) and, for
-// the portrait, its blur. The finished surface is cached per
-// (theme, size, scale), so a repaint only blits it.
-//
-// The tile is the picture: the sample runs edge to edge and is clipped by
-// the tile's rounded corners. No border, plate or padding sits around it.
-// Subjects are zoomed in and cropped by the tile bounds, and the caption
-// lives below the tile, outside it. The only chrome drawn over a sample is
-// the hover wash, the selected card's accent ring, the keyboard focus ring
-// and the busy line.
+// Samples are cached at device scale; only focus, selection and progress repaint.
 
 use crate::capture::editor::render::{
     apply_censor_rect, apply_hybrid_blur, cairo_argb_to_rgba_image, rgba_image_to_surface,
@@ -26,17 +14,13 @@ use gtk4::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// The tile's logical height. The width comes from the grid, which gives the
-/// tile its ~1.25:1 proportion at the sidebar's fixed width.
-const SAMPLE_HEIGHT: i32 = 101;
+const SAMPLE_HEIGHT: i32 = 94;
 
 const TAU: f64 = std::f64::consts::TAU;
 
 const CARD_ACTIVE_CLASS: &str = "recording-editor-redaction-card-active";
 
-/// #ff670d, the editor's single accent. The selected ring, the mask outline
-/// and the busy line all use it.
-const ACCENT: [f64; 4] = [1.0, 0.404, 0.051, 0.95];
+const ACCENT: [f64; 4] = [1.0, 0.404, 0.051, 1.0];
 
 /// The tile corner radius, shared with the editor's other tiles.
 const TILE_RADIUS: f64 = 10.0;
@@ -65,17 +49,17 @@ pub(super) enum RedactionMode {
 impl RedactionMode {
     const ALL: [RedactionMode; 4] = [
         RedactionMode::Everything,
-        RedactionMode::Faces,
-        RedactionMode::PrivateText,
         RedactionMode::Draw,
+        RedactionMode::PrivateText,
+        RedactionMode::Faces,
     ];
 
     fn caption(self) -> &'static str {
         match self {
-            RedactionMode::Everything => "Everything",
+            RedactionMode::Everything => "Auto",
             RedactionMode::Faces => "Faces",
-            RedactionMode::PrivateText => "Private text",
-            RedactionMode::Draw => "Draw a mask",
+            RedactionMode::PrivateText => "Text",
+            RedactionMode::Draw => "Manual",
         }
     }
 
@@ -472,10 +456,10 @@ fn portrait_face_rect(area: LayoutRect) -> LayoutRect {
 /// The manual selection, over the middle of the paragraph.
 fn mask_rect(width: f64, height: f64) -> LayoutRect {
     LayoutRect {
-        x: width * 0.33,
-        y: height * 0.38,
-        width: width * 0.44,
-        height: height * 0.30,
+        x: width * 0.14,
+        y: height * 0.16,
+        width: width * 0.66,
+        height: height * 0.65,
     }
 }
 
@@ -484,7 +468,7 @@ fn mask_rect(width: f64, height: f64) -> LayoutRect {
 fn avatar_rect(width: f64, height: f64) -> LayoutRect {
     let size = (height * 0.82).min(width * 0.80).max(24.0);
     LayoutRect {
-        x: -(size * 0.18),
+        x: -(size * 0.50),
         y: (height - size) * 0.5,
         width: size,
         height: size,
@@ -494,19 +478,19 @@ fn avatar_rect(width: f64, height: f64) -> LayoutRect {
 /// The two floating chips on the right of the "Everything" tile. Both run
 /// past the right edge and overlap only the avatar's outer edge.
 fn chip_rects(width: f64, height: f64) -> [LayoutRect; 2] {
-    let x = width * 0.34;
+    let x = (width * 0.38).min(avatar_rect(width, height).right() - 2.0);
     let chip_width = width * 0.84;
-    let chip_height = (height * 0.26).max(20.0);
+    let chip_height = (height * 0.32).max(20.0);
     [
         LayoutRect {
             x,
-            y: height * 0.20,
+            y: height * 0.12,
             width: chip_width,
             height: chip_height,
         },
         LayoutRect {
             x,
-            y: height * 0.56,
+            y: height * 0.53,
             width: chip_width,
             height: chip_height,
         },
@@ -668,22 +652,25 @@ fn draw_sample_base(
     match mode {
         RedactionMode::Everything => {
             for rect in draw_everything_sample(cr, pango_context, &ink, width, height, scale) {
-                ops.censor(rect, MOSAIC_BLOCK);
+                ops.censor(rect, 3.0);
             }
         }
         RedactionMode::Faces => {
             draw_face_sample(cr, width, height);
             // The whole frame gets a photographic softness; the hair above
             // the mosaic stays blurred while the face is pixelated after it.
-            ops.blur(tile_rect(width, height), 3.0);
-            ops.censor(portrait_face_rect(tile_rect(width, height)), MOSAIC_BLOCK);
+            ops.blur(tile_rect(width, height), 0.5);
+            ops.censor(
+                portrait_face_rect(tile_rect(width, height)),
+                MOSAIC_BLOCK * 0.75,
+            );
         }
         RedactionMode::PrivateText => {
             fill_rect(cr, tile_rect(width, height), ink.surface);
         }
         RedactionMode::Draw => {
             let rect = draw_mask_sample(cr, pango_context, &ink, width, height);
-            ops.censor(rect, MOSAIC_BLOCK);
+            ops.censor(rect, 3.0);
         }
     }
     ops
@@ -695,293 +682,27 @@ fn draw_face_sample(cr: &cairo::Context, width: f64, height: f64) {
     draw_portrait(cr, tile_rect(width, height));
 }
 
-/// A head-and-shoulders portrait composed for a tight crop: the head fills
-/// most of the frame and the shoulders run off the bottom edge. Features are
-/// painted with real light and shadow so the mosaic laid over them keeps a
-/// face's structure instead of turning into a flat tan rectangle.
 fn draw_portrait(cr: &cairo::Context, area: LayoutRect) {
-    let (x, y, w, h) = (area.x, area.y, area.width, area.height);
-    if w <= 1.0 || h <= 1.0 {
+    let Ok(image) =
+        image::load_from_memory(include_bytes!("../../../../assets/redaction/portrait.png"))
+    else {
         return;
-    }
+    };
+    let Some(surface) = rgba_image_to_surface(&image.to_rgba8()) else {
+        return;
+    };
     let _ = cr.save();
-    cr.rectangle(x, y, w, h);
-    cr.clip();
-    cr.new_path();
-
-    // A warm grey room behind the subject: a shaded wall, a pool of window
-    // light at the upper left and a cooler corner on the right.
-    let room = cairo::LinearGradient::new(x, y, x + w * 0.30, y + h);
-    room.add_color_stop_rgba(0.0, 0.345, 0.310, 0.275, 1.0);
-    room.add_color_stop_rgba(0.55, 0.245, 0.220, 0.196, 1.0);
-    room.add_color_stop_rgba(1.0, 0.165, 0.150, 0.136, 1.0);
-    cr.set_source(&room).ok();
-    cr.paint().ok();
-
-    let warm = cairo::RadialGradient::new(
-        x + w * 0.20,
-        y + h * 0.10,
-        0.0,
-        x + w * 0.20,
-        y + h * 0.10,
-        w * 0.85,
+    let scale =
+        (area.width / f64::from(surface.width())).max(area.height / f64::from(surface.height()));
+    cr.translate(
+        area.x + (area.width - f64::from(surface.width()) * scale) / 2.,
+        area.y + (area.height - f64::from(surface.height()) * scale) / 2.,
     );
-    warm.add_color_stop_rgba(0.0, 0.78, 0.60, 0.44, 0.55);
-    warm.add_color_stop_rgba(0.50, 0.50, 0.38, 0.28, 0.22);
-    warm.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-    cr.set_source(&warm).ok();
-    cr.paint().ok();
-
-    let cool = cairo::RadialGradient::new(
-        x + w * 0.96,
-        y + h * 0.16,
-        0.0,
-        x + w * 0.96,
-        y + h * 0.16,
-        w * 0.72,
-    );
-    cool.add_color_stop_rgba(0.0, 0.30, 0.36, 0.42, 0.42);
-    cool.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-    cr.set_source(&cool).ok();
-    cr.paint().ok();
-
-    // Shoulders: a broad ellipse whose crown crosses the frame low, so the
-    // chin and collar are both near the bottom edge.
-    let shoulder = cairo::LinearGradient::new(0.0, y + h * 0.64, 0.0, y + h * 1.02);
-    shoulder.add_color_stop_rgba(0.0, 0.315, 0.345, 0.395, 1.0);
-    shoulder.add_color_stop_rgba(1.0, 0.115, 0.130, 0.160, 1.0);
-    ellipse_path(cr, x + w * 0.50, y + h * 1.14, w * 0.64, h * 0.48);
-    cr.set_source(&shoulder).ok();
-    cr.fill().ok();
-
-    // Neck and jaw shadow.
-    fill_round(
-        cr,
-        LayoutRect {
-            x: x + w * 0.425,
-            y: y + h * 0.63,
-            width: w * 0.15,
-            height: h * 0.25,
-        },
-        w * 0.04,
-        [0.60, 0.43, 0.325, 1.0],
-    );
-    fill_ellipse(
-        cr,
-        x + w * 0.50,
-        y + h * 0.705,
-        w * 0.078,
-        h * 0.032,
-        [0.43, 0.29, 0.225, 0.55],
-    );
-
-    // Ears sit under the hair mass so only their outer curve shows.
-    for side in [-1.0_f64, 1.0] {
-        fill_ellipse(
-            cr,
-            x + w * 0.50 + side * w * 0.252,
-            y + h * 0.45,
-            w * 0.032,
-            h * 0.058,
-            [0.66, 0.47, 0.36, 1.0],
-        );
+    cr.scale(scale, scale);
+    if cr.set_source_surface(&surface, 0., 0.).is_ok() {
+        cr.source().set_filter(cairo::Filter::Best);
+        let _ = cr.paint();
     }
-
-    // Hair mass behind the face.
-    fill_ellipse(
-        cr,
-        x + w * 0.50,
-        y + h * 0.405,
-        w * 0.305,
-        h * 0.335,
-        [0.082, 0.062, 0.050, 1.0],
-    );
-
-    // The face is a radial skin gradient, not a flat fill.
-    let cx = x + w * 0.50;
-    let cy = y + h * 0.435;
-    let rx = w * 0.25;
-    let ry = h * 0.28;
-    let skin = cairo::RadialGradient::new(
-        cx - rx * 0.35,
-        cy - ry * 0.45,
-        rx * 0.10,
-        cx + rx * 0.15,
-        cy + ry * 0.20,
-        rx * 1.50,
-    );
-    skin.add_color_stop_rgba(0.0, 0.955, 0.795, 0.650, 1.0);
-    skin.add_color_stop_rgba(0.55, 0.845, 0.655, 0.510, 1.0);
-    skin.add_color_stop_rgba(1.0, 0.665, 0.475, 0.355, 1.0);
-    ellipse_path(cr, cx, cy, rx, ry);
-    cr.set_source(&skin).ok();
-    cr.fill().ok();
-
-    // Fringe and side locks are clipped to the face so they follow its edge.
-    let _ = cr.save();
-    ellipse_path(cr, cx, cy, rx, ry);
-    cr.clip();
-    cr.new_path();
-    fill_ellipse(
-        cr,
-        cx,
-        cy - ry * 0.78,
-        rx * 1.02,
-        ry * 0.42,
-        [0.100, 0.075, 0.060, 1.0],
-    );
-    fill_ellipse(
-        cr,
-        cx - rx * 0.94,
-        cy - ry * 0.14,
-        rx * 0.18,
-        ry * 0.55,
-        [0.105, 0.080, 0.062, 1.0],
-    );
-    fill_ellipse(
-        cr,
-        cx + rx * 0.94,
-        cy - ry * 0.14,
-        rx * 0.18,
-        ry * 0.55,
-        [0.105, 0.080, 0.062, 1.0],
-    );
-    // Temple shading where the light falls away.
-    fill_ellipse(
-        cr,
-        cx - rx * 0.80,
-        cy - ry * 0.04,
-        rx * 0.14,
-        ry * 0.26,
-        [0.55, 0.39, 0.30, 0.30],
-    );
-    fill_ellipse(
-        cr,
-        cx + rx * 0.80,
-        cy - ry * 0.04,
-        rx * 0.14,
-        ry * 0.26,
-        [0.55, 0.39, 0.30, 0.30],
-    );
-    let _ = cr.restore();
-
-    // Features under the mosaic: their contrast is what makes the patch read
-    // as a face rather than a tinted rectangle.
-    let eye_y = cy - ry * 0.10;
-    for side in [-1.0_f64, 1.0] {
-        fill_ellipse(
-            cr,
-            cx + side * rx * 0.35,
-            eye_y,
-            rx * 0.155,
-            ry * 0.055,
-            [0.27, 0.19, 0.15, 0.55],
-        );
-        fill_ellipse(
-            cr,
-            cx + side * rx * 0.35,
-            eye_y,
-            rx * 0.055,
-            ry * 0.028,
-            [0.115, 0.085, 0.070, 0.85],
-        );
-    }
-    line(
-        cr,
-        cx - rx * 0.56,
-        eye_y - ry * 0.17,
-        cx - rx * 0.18,
-        eye_y - ry * 0.20,
-        [0.15, 0.11, 0.085, 0.80],
-        ry * 0.045,
-    );
-    line(
-        cr,
-        cx + rx * 0.18,
-        eye_y - ry * 0.20,
-        cx + rx * 0.56,
-        eye_y - ry * 0.17,
-        [0.15, 0.11, 0.085, 0.80],
-        ry * 0.045,
-    );
-
-    // Nose bridge catches the light; the tip casts a small shadow.
-    fill_ellipse(
-        cr,
-        cx,
-        cy + ry * 0.07,
-        rx * 0.075,
-        ry * 0.20,
-        [0.90, 0.72, 0.57, 0.35],
-    );
-    fill_ellipse(
-        cr,
-        cx,
-        cy + ry * 0.30,
-        rx * 0.105,
-        ry * 0.045,
-        [0.60, 0.42, 0.32, 0.45],
-    );
-
-    // Cheek light and the mouth's shadow.
-    fill_ellipse(
-        cr,
-        cx - rx * 0.48,
-        cy + ry * 0.12,
-        rx * 0.15,
-        ry * 0.13,
-        [0.94, 0.72, 0.56, 0.20],
-    );
-    fill_ellipse(
-        cr,
-        cx + rx * 0.48,
-        cy + ry * 0.12,
-        rx * 0.15,
-        ry * 0.13,
-        [0.94, 0.72, 0.56, 0.16],
-    );
-    fill_ellipse(
-        cr,
-        cx,
-        cy + ry * 0.55,
-        rx * 0.27,
-        ry * 0.052,
-        [0.545, 0.300, 0.270, 0.90],
-    );
-    fill_ellipse(
-        cr,
-        cx,
-        cy + ry * 0.588,
-        rx * 0.20,
-        ry * 0.022,
-        [0.410, 0.225, 0.210, 0.55],
-    );
-    fill_ellipse(
-        cr,
-        cx,
-        cy + ry * 0.79,
-        rx * 0.22,
-        ry * 0.050,
-        [0.56, 0.40, 0.31, 0.18],
-    );
-
-    // A photo-like falloff at the edges; the blur pass softens it into the
-    // rest of the frame so nothing keeps a hard vector edge.
-    let outer = ((w * w + h * h).sqrt() * 0.5 * 1.08).max(1.0);
-    let vignette = cairo::RadialGradient::new(
-        x + w * 0.48,
-        y + h * 0.40,
-        outer * 0.58,
-        x + w * 0.48,
-        y + h * 0.40,
-        outer,
-    );
-    vignette.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-    vignette.add_color_stop_rgba(0.62, 0.0, 0.0, 0.0, 0.0);
-    vignette.add_color_stop_rgba(1.0, 0.02, 0.015, 0.01, 0.34);
-    cr.set_source(&vignette).ok();
-    cr.paint().ok();
-
     let _ = cr.restore();
 }
 
@@ -1158,14 +879,16 @@ fn draw_phone_glyph(cr: &cairo::Context, x: f64, center_y: f64, color: [f64; 4])
 // ── Private card ───────────────────────────────────────────────────────────
 
 fn composite_private_card(cr: &cairo::Context, light: bool, width: f64, height: f64, scale: f64) {
-    let geometry = private_card_geometry(width, height);
+    let mut geometry = private_card_geometry(width, height);
+    geometry.anchor_x = width * 0.12;
+    geometry.anchor_y = height * 0.10;
     let Some(surface) = render_private_card_surface(&geometry, scale, light) else {
         return;
     };
 
     let _ = cr.save();
     cr.translate(geometry.anchor_x, geometry.anchor_y);
-    cr.rotate(CARD_ANGLE);
+    cr.rotate(CARD_ANGLE * 0.18);
     cr.scale(1.0 / scale, 1.0 / scale);
     if cr
         .set_source_surface(&surface, -geometry.margin, -geometry.margin)
@@ -1208,7 +931,7 @@ fn render_private_card_surface(
         apply_censor_rect(
             &mut image,
             device_rect(rect, scale),
-            (MOSAIC_BLOCK * scale).round().max(2.0),
+            (3.0 * scale).round().max(2.0),
         );
     }
 
@@ -1282,7 +1005,7 @@ fn draw_private_card(
     cr.set_source(&sheen).ok();
     cr.paint().ok();
 
-    // Gold chip with its contact grid.
+    // Silver chip with its contact grid.
     let chip = LayoutRect {
         x: card.x + card.width * 0.085,
         y: card.y + card.height * 0.115,
@@ -1290,15 +1013,15 @@ fn draw_private_card(
         height: card.height * 0.17,
     };
     let gold = cairo::LinearGradient::new(chip.x, chip.y, chip.x, chip.bottom());
-    gold.add_color_stop_rgba(0.0, 0.965, 0.835, 0.535, 1.0);
-    gold.add_color_stop_rgba(0.50, 0.860, 0.690, 0.360, 1.0);
-    gold.add_color_stop_rgba(1.0, 0.680, 0.510, 0.230, 1.0);
+    gold.add_color_stop_rgba(0.0, 0.965, 0.965, 0.985, 1.0);
+    gold.add_color_stop_rgba(0.50, 0.81, 0.84, 0.88, 1.0);
+    gold.add_color_stop_rgba(1.0, 0.56, 0.60, 0.67, 1.0);
     clr_path(cr);
     rounded_rect(cr, chip, chip.height * 0.16);
     cr.set_source(&gold).ok();
     cr.fill().ok();
 
-    let contact = [0.520, 0.380, 0.160, 0.75];
+    let contact = [0.34, 0.36, 0.41, 0.75];
     line(
         cr,
         chip.x + chip.width * 0.12,
@@ -1418,26 +1141,46 @@ fn draw_mask_sample(
 ) -> LayoutRect {
     fill_rect(cr, tile_rect(width, height), ink.surface);
 
-    // A close-up of a paragraph: the layout is wider than the tile and starts
-    // outside its left edge, so both sides of every line are cropped.
-    let paragraph = pango::Layout::new(context);
-    let mut description = pango::FontDescription::new();
-    description.set_family(crate::typography::UI_FONT_FAMILY);
-    description.set_absolute_size(15.0 * f64::from(pango::SCALE));
-    description.set_weight(pango::Weight::Normal);
-    paragraph.set_font_description(Some(&description));
-    paragraph
-        .set_text("Invoice approved. Confirm the account and routing details before Thursday.");
-    paragraph.set_width((width * 1.6 * f64::from(pango::SCALE)).round().max(1.0) as i32);
-    paragraph.set_wrap(pango::WrapMode::WordChar);
-    draw_layout(
+    fill_round(
         cr,
-        &paragraph,
-        -width * 0.28,
-        height * 0.10,
-        [ink.text[0], ink.text[1], ink.text[2], 0.92],
+        LayoutRect {
+            x: -6.,
+            y: height * 0.06,
+            width: width + 12.,
+            height: height * 0.34,
+        },
+        6.,
+        [0.11, 0.12, 0.14, 1.],
     );
-
+    fill_round(
+        cr,
+        LayoutRect {
+            x: width * 0.16,
+            y: height * 0.49,
+            width,
+            height: height * 0.42,
+        },
+        8.,
+        [0.34, 0.29, 0.27, 1.],
+    );
+    for (text, x, y) in [
+        (t("Delivery address confirmed"), -2., 0.09),
+        (t("Please check the details."), 0., 0.23),
+        (t("Account details"), width * 0.23, 0.53),
+        ("ID 483 729 156".to_string(), width * 0.23, 0.67),
+    ] {
+        draw_text_line(
+            cr,
+            context,
+            &text,
+            x,
+            height * y,
+            9.,
+            pango::Weight::Normal,
+            [0.92, 0.94, 1., 0.9],
+            None,
+        );
+    }
     mask_rect(width, height)
 }
 
@@ -1449,12 +1192,14 @@ fn draw_mask_overlay(cr: &cairo::Context, width: f64, height: f64) {
     let _ = cr.save();
     clr_path(cr);
     cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+    paint(cr, [ACCENT[0], ACCENT[1], ACCENT[2], 0.15]);
+    let _ = cr.fill_preserve();
     paint(cr, accent);
-    cr.set_line_width(1.5);
+    cr.set_line_width(2.5);
     cr.stroke().ok();
 
-    // Four square handles: white fill, accent stroke.
-    let handle = 7.0;
+    // Four square handles: accent fill, white stroke.
+    let handle = 9.0;
     for (cx, cy) in [
         (rect.x, rect.y),
         (rect.right(), rect.y),
@@ -1469,23 +1214,25 @@ fn draw_mask_overlay(cr: &cairo::Context, width: f64, height: f64) {
                 width: handle,
                 height: handle,
             },
-            [1.0, 1.0, 1.0, 1.0],
+            accent,
         );
         clr_path(cr);
         cr.rectangle(cx - handle * 0.5, cy - handle * 0.5, handle, handle);
-        paint(cr, accent);
+        paint(cr, [1., 1., 1., 1.]);
         cr.set_line_width(1.5);
         cr.stroke().ok();
     }
     let _ = cr.restore();
 
     // The pointer rests on the bottom-right handle.
-    draw_pointer(cr, rect.right(), rect.bottom());
+    draw_pointer(cr, rect.right() - 8., rect.bottom() - 9.);
 }
 
 fn draw_pointer(cr: &cairo::Context, tip_x: f64, tip_y: f64) {
     let _ = cr.save();
     cr.translate(tip_x, tip_y);
+    cr.rotate(-0.28);
+    cr.scale(1.18, 1.18);
 
     // A faint shadow, then the black body with its white outline.
     pointer_path(cr, 1.2, 1.6);
@@ -1638,10 +1385,10 @@ fn ink(light: bool) -> Ink {
         }
     } else {
         Ink {
-            surface: [0.149, 0.153, 0.169, 1.0],
+            surface: [0.25, 0.255, 0.27, 1.0],
             text: [0.90, 0.91, 0.93, 1.0],
             dim: [0.58, 0.60, 0.65, 1.0],
-            chip: [0.196, 0.203, 0.227, 1.0],
+            chip: [0.325, 0.33, 0.36, 1.0],
             chip_edge: [1.0, 1.0, 1.0, 0.06],
         }
     }
@@ -1803,28 +1550,6 @@ fn line(cr: &cairo::Context, x0: f64, y0: f64, x1: f64, y1: f64, color: [f64; 4]
     cr.stroke().ok();
 }
 
-fn ellipse_path(cr: &cairo::Context, center_x: f64, center_y: f64, radius_x: f64, radius_y: f64) {
-    clr_path(cr);
-    let _ = cr.save();
-    cr.translate(center_x, center_y);
-    cr.scale(radius_x, radius_y);
-    cr.arc(0.0, 0.0, 1.0, 0.0, TAU);
-    let _ = cr.restore();
-}
-
-fn fill_ellipse(
-    cr: &cairo::Context,
-    center_x: f64,
-    center_y: f64,
-    radius_x: f64,
-    radius_y: f64,
-    color: [f64; 4],
-) {
-    ellipse_path(cr, center_x, center_y, radius_x, radius_y);
-    paint(cr, color);
-    cr.fill().ok();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1890,8 +1615,10 @@ mod tests {
         assert!(rect.width > 30.0 && rect.height > 20.0);
         // Big enough for the mosaic to read, small enough to leave the
         // paragraph visible around it.
-        assert!(rect.width < width * 0.6);
-        assert!(rect.height < height * 0.5);
+        assert_eq!(rect.width, width * 0.66);
+        assert_eq!(rect.height, height * 0.65);
+        assert!(rect.x >= width * 0.1 && rect.right() <= width * 0.9);
+        assert!(rect.y >= height * 0.1 && rect.bottom() <= height * 0.9);
     }
 
     #[test]
