@@ -56,6 +56,7 @@ pub(super) fn install_async_effects_pipeline(
                         if should {
                             st.select_effect_rebuild_dirty = false;
                             st.select_effect_rebuild_pending = true;
+                            st.last_effect_request_time_us = glib::monotonic_time();
                             st.pending_effect_revision += 1;
                             (
                                 true,

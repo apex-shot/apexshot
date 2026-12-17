@@ -6418,3 +6418,36 @@ msgstr "请核对详细信息。"
 
 msgid "Account details"
 msgstr "账户信息"
+
+msgid "0 clips"
+msgstr "0 个片段"
+
+msgid "Back to motions"
+msgstr "返回运镜"
+
+msgid "Clear word styling"
+msgstr "清除单词样式"
+
+msgid "Clear word styling?"
+msgstr "清除单词样式？"
+
+msgid "Delete motion clip"
+msgstr "删除运镜片段"
+
+msgid "Delete motion clip?"
+msgstr "删除运镜片段？"
+
+msgid "Enter"
+msgstr "入场"
+
+msgid "Motion Settings"
+msgstr "运镜设置"
+
+msgid "Motions"
+msgstr "运镜"
+
+msgid "This removes the custom styling from the selected words."
+msgstr "这将移除所选单词的自定义样式。"
+
+msgid "This removes the selected motion clip from the timeline."
+msgstr "这将从时间线中移除所选运镜片段。"

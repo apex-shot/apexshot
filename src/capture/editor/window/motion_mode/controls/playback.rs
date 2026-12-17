@@ -108,7 +108,7 @@ pub(super) fn install_timer(
             parts.timeline.motion_track.clone(),
             parts.timeline.text_track.clone(),
         ];
-        let last_clock = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let last_second = std::cell::Cell::new(None);
         let in_motion = in_motion.clone();
         let prefers_dark = session.prefers_dark;
         move |preview, _| {
@@ -196,18 +196,33 @@ pub(super) fn install_timer(
                 }
                 let playhead = runtime.motion.playhead;
                 let stopped = !runtime.playing;
+                let held = runtime.preview_frame.as_ref().is_some_and(|frame| {
+                    frame.live_preview
+                        && frame.content_gen == runtime.preview_content_gen
+                        && super::super::super::motion_render::same_held_pose(
+                            &runtime.motion,
+                            frame.time,
+                            playhead,
+                        )
+                });
                 drop(runtime);
                 if stopped {
+                    last_second.set(None);
                     redraw();
                 } else {
-                    let clock = super::super::super::motion_timeline::format_clock(playhead);
-                    if *last_clock.borrow() != clock {
-                        *last_clock.borrow_mut() = clock.clone();
-                        playhead_clock.set_text(&clock);
+                    let second = Some(playhead.round() as i64);
+                    if last_second.replace(second) != second {
+                        playhead_clock.set_text(
+                            &super::super::super::motion_timeline::format_clock(playhead),
+                        );
                     }
-                    preview.queue_draw();
+                    if !held {
+                        preview.queue_draw();
+                    }
                     playhead_overlay.queue_draw();
                 }
+            } else {
+                last_second.set(None);
             }
             glib::ControlFlow::Continue
         }

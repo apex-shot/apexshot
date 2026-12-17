@@ -130,6 +130,26 @@ pub(super) fn draw_motion_backdrop(
     );
 }
 
+/// During a hold the overlay clock still advances, but the scene pixels
+/// don't. Be conservative about any layer that samples more than the pose.
+pub(super) fn same_held_pose(motion: &MotionState, from: f64, to: f64) -> bool {
+    // Outside titles start reframing the card before their first glyph and
+    // keep it moving after their last, including bridges between titles.
+    let visible_text = |time: f64| {
+        motion.text_segments.iter().any(|line| {
+            let margin = if line.format.free_position { 0.0 } else { OUTSIDE_CARD_EASE };
+            time >= line.start - margin && time <= line.end + margin
+        })
+    };
+    motion.motion_blur_settings.exposure_seconds(f64::from(MOTION_EXPORT_FPS)) == 0.0
+        && edge_animation_at(motion, from).is_none()
+        && edge_animation_at(motion, to).is_none()
+        && !visible_text(from)
+        && !visible_text(to)
+        && motion.sample(from) == motion.sample(to)
+        && motion.zoom_anchor_at(from) == motion.zoom_anchor_at(to)
+}
+
 /// Paint the animated layers over an already-prepared Motion backdrop.
 /// Keeping this separate lets the interactive editor avoid regenerating an
 /// unchanged wallpaper, blur, checkerboard, or noise field on every frame.
@@ -314,13 +334,13 @@ pub(super) fn paint_motion_foreground(
     // replay the segment, and a changing grid makes an otherwise smooth
     // timing curve look like a wave. Use the same stable density as export.
     let mesh_div = CARD_MESH_DIVISIONS;
-    // Rounding is independent of the pose; do it once per frame instead of
-    // once per accumulated subframe.
     let surface_long = f64::from(surface.width().max(surface.height()).max(1));
-    let rounded = rounded_motion_surface(
-        surface,
-        motion.appearance.border_radius * surface_long / 400.0,
-    );
+    let radius = motion.appearance.border_radius * surface_long / 400.0;
+    let rounded = if live_preview {
+        rounded_preview_texture(surface, radius)
+    } else {
+        rounded_motion_surface(surface, radius)
+    };
     let card_surface = rounded.as_ref().unwrap_or(surface);
     let text_group = if drag_offset.is_none() {
         outside_text_layout_at(context, stage, motion, time, composition)
@@ -414,16 +434,9 @@ pub(super) fn paint_motion_foreground(
             }
         }
     }
-    // Canvas marks are stage layers: they stay put while the card zooms or
-    // fades, and survive an invisible card. Legacy files keep the card-space
-    // image projection they were authored with.
-    if motion.watermark.enabled {
-        if motion.watermark.canvas {
-            paint_canvas_watermark(context, stage, &motion.watermark, watermark_surface);
-        } else if let Some(watermark_surface) = watermark_surface {
-            paint_motion_watermark(context, card_layout, motion, watermark_surface);
-        }
-    }
+    // The watermark is a final canvas layer, including for older projects.
+    // Never project it through the animated card or its entrance/exit pose.
+    paint_canvas_watermark(context, stage, &motion.watermark, watermark_surface);
     context.restore().ok();
 }
 

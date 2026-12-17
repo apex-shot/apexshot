@@ -1,4 +1,4 @@
-use gtk4::prelude::*;
+use gtk4::{glib, prelude::*};
 use std::rc::Rc;
 
 use crate::i18n::t;
@@ -16,7 +16,7 @@ pub(super) fn make_redraw(
     parts: &MotionModeParts,
     session: &MotionSession,
     chrome: Rc<MotionModeChrome>,
-    camera: super::camera::Camera,
+    camera: Rc<super::camera::Camera>,
 ) -> Redraw {
     let preview = parts.shell.preview.clone();
     let ruler = parts.timeline.ruler.clone();
@@ -54,7 +54,19 @@ pub(super) fn make_redraw(
     let text_opacity_slider = parts.text.text_opacity_slider.clone();
     let text_alignment_buttons = parts.text.text_alignment_buttons.clone();
     let text_width_slider = parts.text.text_width_slider.clone();
-    let text_width_auto_btn = parts.text.text_width_auto_btn.clone();
+    // Live slider edits repaint the preview without a full inspector sync.
+    text_width_slider.connect_value_changed({
+        let auto = parts.text.text_width_auto_btn.downgrade();
+        move |slider| {
+            if let Some(auto) = auto.upgrade() {
+                if slider.value() <= 0.0 {
+                    auto.add_css_class("editor-auto-active");
+                } else {
+                    auto.remove_css_class("editor-auto-active");
+                }
+            }
+        }
+    });
     let gallery = parts.text.gallery.clone();
     let text_phase = parts.text.text_phase.clone();
     let text_mirror_row = parts.text.text_mirror_row.clone();
@@ -78,8 +90,7 @@ pub(super) fn make_redraw(
     let text_typewriter_box = parts.text.text_typewriter_box.clone();
     let text_typewriter_slider = parts.text.text_typewriter_slider.clone();
     let clip_hint = parts.shared.clip_hint.clone();
-    let composition_section = parts.transform.composition_section.clone();
-    let motion_empty_box = parts.transform.motion_empty_box.clone();
+    let hierarchy = parts.transform.hierarchy.clone();
     let scale_slider = parts.transform.scale_slider.clone();
     let intensity_slider = parts.transform.intensity_slider.clone();
     let intensity_value = parts.transform.intensity_value.clone();
@@ -102,6 +113,7 @@ pub(super) fn make_redraw(
     let fit_duration = parts.transform.fit_duration.clone();
     let timing_kind_buttons = parts.transform.timing_kind_buttons.clone();
     let syncing = parts.shared.inspector_syncing.clone();
+    let last_source = std::cell::Cell::new(None);
     let last_had_text = Rc::new(std::cell::Cell::new(false));
     let last_had_clip = Rc::new(std::cell::Cell::new(false));
     Rc::new(move || {
@@ -127,6 +139,12 @@ pub(super) fn make_redraw(
                 "media-playback-start-symbolic"
             }));
         }
+        let source_key = (
+            runtime.card_revision,
+            runtime.card.is_some(),
+            runtime.source_selected,
+            runtime.motion.duration,
+        );
         let selected = runtime.motion.selected_segment().cloned();
         let selected_text = runtime.motion.selected_text_segment().cloned();
         // With text anywhere in the timeline the Text page shows its editor
@@ -160,12 +178,18 @@ pub(super) fn make_redraw(
             runtime.motion.edge_seconds(true),
         );
         let transform_timing = runtime.motion.selected_transform_timing().clamped();
+        let hierarchy_summary = super::hierarchy::summarize(&runtime.motion);
         let segments: Vec<_> = runtime
             .motion
             .text_group_indices()
             .map(|i| runtime.motion.text_segments[i].clone())
             .collect();
-        gallery.refresh(&segments, 0);
+        let active_field = runtime
+            .motion
+            .text_group_indices()
+            .position(|i| Some(i) == display_text_index);
+        let inline = runtime.inline_text_edit;
+        gallery.refresh(&segments, active_field.unwrap_or(0));
         drop(runtime);
         syncing.set(true);
         if let Some((index, segment)) = display_text_index.zip(display_text.as_ref()) {
@@ -241,6 +265,10 @@ pub(super) fn make_redraw(
         } else if has_clip && !was_clip {
             super::super::show_motion_tool_page(&chrome, super::super::MOTION_PAGE);
         }
+        if !has_clip {
+            hierarchy.close_detail();
+        }
+        hierarchy.sync(&hierarchy_summary);
         // Text is its own page now, so it shows its empty state instead of
         // hiding: the panel is reachable with nothing selected, and a text
         // clip selects it.
@@ -248,20 +276,47 @@ pub(super) fn make_redraw(
         text_empty_box.set_visible(!has_any_text);
         text_editor_box.set_visible(has_any_text);
         clip_hint.set_visible(false);
-        let empty_layout = camera.showing_layouts() && !has_clip;
-        motion_empty_box.set_visible(empty_layout);
-        composition_section.set_visible(!empty_layout);
         // Only show fields for the lines sharing this clip’s timing.
         for (index, view) in text_views.iter().enumerate() {
             let field_visible = index < segments.len();
-            if let Some(parent) = view.parent() {
+            let field = view.parent();
+            if let Some(parent) = &field {
                 parent.set_visible(field_visible);
+                if active_field == Some(index) && selected_text.is_some() {
+                    parent.add_css_class("editing");
+                } else {
+                    parent.remove_css_class("editing");
+                }
             }
             if let Some(segment) = segments.get(index) {
                 let buffer = view.buffer();
                 if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) != segment.text {
                     buffer.set_text(&segment.text);
                 }
+                if !view.has_focus() && active_field == Some(index) {
+                    if let Some(edit) = inline.filter(|edit| Some(edit.index) == display_text_index)
+                    {
+                        if let Some(prefix) = segment.text.get(..edit.cursor) {
+                            let offset = prefix.chars().count() as i32;
+                            if buffer.cursor_position() != offset || buffer.has_selection() {
+                                buffer.place_cursor(&buffer.iter_at_offset(offset));
+                            }
+                        }
+                    }
+                }
+            }
+            if field_visible {
+                view.queue_resize();
+                if let Some(parent) = &field {
+                    parent.queue_resize();
+                }
+                let view = view.clone();
+                glib::idle_add_local_once(move || {
+                    view.queue_resize();
+                    if let Some(parent) = view.parent() {
+                        parent.queue_resize();
+                    }
+                });
             }
         }
         text_new_btn.set_visible(segments.len() < 3);
@@ -314,21 +369,17 @@ pub(super) fn make_redraw(
                 color,
             );
             text_opacity_slider.set_value(segment.format.color[3] * 100.0);
+            let placement = &segments.first().unwrap_or(&segment).format;
             for (alignment, button) in &text_alignment_buttons {
-                button.set_active(*alignment == segment.format.alignment);
+                button.set_active(*alignment == placement.alignment);
             }
-            text_width_slider.set_value(segment.format.wrap_width);
-            if segment.format.wrap_width <= 0.0 {
-                text_width_auto_btn.add_css_class("editor-auto-active");
-            } else {
-                text_width_auto_btn.remove_css_class("editor-auto-active");
-            }
-            text_gap_slider.set_value(segment.format.outside_gap);
+            text_width_slider.set_value(placement.wrap_width);
+            text_gap_slider.set_value(placement.outside_gap);
             for (index, button) in text_anchor_buttons.iter().enumerate() {
-                button.set_active(index == usize::from(segment.format.outside_anchor));
+                button.set_active(index == usize::from(placement.outside_anchor));
             }
             for (index, button) in text_direction_buttons.iter().enumerate() {
-                button.set_active(index == usize::from(segment.format.outside_alignment));
+                button.set_active(index == usize::from(placement.outside_alignment));
             }
             text_size_slider.set_value(size);
             text_size_all_slider.set_value(segment.size);
@@ -483,7 +534,9 @@ pub(super) fn make_redraw(
         syncing.set(false);
         preview.queue_draw();
         ruler.queue_draw();
-        source_track.queue_draw();
+        if last_source.replace(Some(source_key)) != Some(source_key) {
+            source_track.queue_draw();
+        }
         motion_track.queue_draw();
         text_track.queue_draw();
         playhead_overlay.queue_draw();

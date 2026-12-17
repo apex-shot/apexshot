@@ -1060,6 +1060,19 @@
                 color: #ff670d;
             }
 
+            .editor-motion-inspector .editor-motion-stages .editor-secondary-tab {
+                padding: 5px 0 8px;
+                border-bottom-color: alpha(white, 0.09);
+            }
+
+            .editor-root.editor-theme-light .editor-motion-stages .editor-secondary-tab {
+                border-bottom-color: alpha(#111827, 0.10);
+            }
+
+            .editor-root .editor-motion-inspector .editor-motion-stages .editor-secondary-tab:checked {
+                border-bottom-color: #ff670d;
+            }
+
             /* The animation galleries' None rows use the same chrome as the
              * left sidebar's Background None row, including its orange
              * selected state. */
@@ -1397,16 +1410,6 @@
                 background-color: alpha(currentColor, 0.05);
                 font-size: 12px;
             }
-            .editor-motion-inspector .editor-text-mirror-row switch {
-                min-width: 32px;
-                min-height: 18px;
-                padding: 2px;
-            }
-            .editor-motion-inspector .editor-text-mirror-row switch slider {
-                min-width: 16px;
-                min-height: 16px;
-                margin: 0;
-            }
 
             .editor-motion-inspector .editor-text-animation-caption {
                 font-size: 11px;
@@ -1446,21 +1449,25 @@
             }
 
             .editor-motion-inspector button.editor-text-word-clear {
-                min-height: 28px;
-                padding: 0 6px;
+                min-height: 32px;
+                min-width: 32px;
+                padding: 0;
                 border: none;
-                border-radius: 8px;
-                background: transparent;
+                border-radius: 9px;
+                background: alpha(#f04449, 0.12);
                 background-image: none;
                 box-shadow: none;
-                color: #f87171;
-                font-size: 12px;
-                font-weight: 500;
+                color: #ff666b;
             }
 
             .editor-motion-inspector button.editor-text-word-clear:hover {
-                background: alpha(#f87171, 0.12);
-                color: #fca5a5;
+                background: alpha(#f04449, 0.24);
+                color: #ff666b;
+            }
+
+            .editor-motion-inspector button.editor-text-word-clear image {
+                color: inherit;
+                -gtk-icon-size: 15px;
             }
 
             .editor-motion-inspector flowbox.editor-text-word-flow {
@@ -1785,12 +1792,12 @@
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-word-clear {
-                background: transparent;
-                color: #dc2626;
+                background: alpha(#f04449, 0.12);
+                color: #d93036;
             }
 
             .editor-root.editor-theme-light .editor-motion-inspector button.editor-text-word-clear:hover {
-                background: rgba(220, 38, 38, 0.08);
+                background: alpha(#f04449, 0.22);
                 color: #b91c1c;
             }
 
@@ -1915,4 +1922,129 @@
 
             .editor-root.editor-theme-light popover.editor-motion-font-popover button.editor-motion-font-option.editor-text-inspector-option-active .editor-text-inspector-check {
                 color: #ff670d;
+            }
+
+            /* Motion's left sidebar reuses the video editor's right-sidebar
+             * layer hierarchy: group rows for Enter/Motions/Exit and indented
+             * clip rows beneath them. */
+            .editor-root .editor-motion-hierarchy,
+            .editor-root .editor-motion-layer-list {
+                min-width: 0;
+            }
+
+            .editor-root .editor-motion-layer-heading {
+                padding: 6px 0 8px;
+                font-size: 12px;
+                font-weight: 600;
+                border: none;
+            }
+
+            .editor-root .editor-motion-layer-heading label {
+                min-width: 0;
+            }
+
+            .editor-root .editor-motion-layer-heading button {
+                border: none;
+                box-shadow: none;
+                background: alpha(currentColor, 0.055);
+                border-radius: 9px;
+                padding: 0;
+                min-height: 32px;
+                min-width: 32px;
+            }
+
+            .editor-root .editor-motion-layer-heading button.editor-motion-layer-delete,
+            .editor-root .editor-motion-layer-heading button.editor-motion-layer-delete image {
+                color: #ff666b;
+            }
+
+            .editor-root .editor-motion-layer-heading button.editor-motion-layer-delete {
+                background: alpha(#f04449, 0.12);
+            }
+
+            .editor-root .editor-motion-layer-heading button.editor-motion-layer-delete:hover {
+                background: alpha(#f04449, 0.24);
+            }
+
+            .editor-root button.editor-motion-layer-row {
+                min-width: 0;
+                min-height: 38px;
+                padding: 0 6px;
+                border: none;
+                border-radius: 7px;
+                background: transparent;
+                box-shadow: none;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            .editor-root .editor-motion-layer-row label {
+                min-width: 0;
+            }
+
+            .editor-root .editor-motion-layer-row drawingarea {
+                opacity: 0.78;
+            }
+
+            .editor-root .editor-motion-layer-children {
+                min-width: 0;
+                margin-left: 26px;
+                margin-bottom: 6px;
+            }
+
+            .editor-root .editor-motion-layer-children button.editor-motion-layer-row {
+                min-width: 0;
+                min-height: 32px;
+                font-weight: 400;
+            }
+
+            .editor-root .editor-motion-layer-children .editor-motion-layer-row drawingarea {
+                opacity: 0.58;
+            }
+
+            .editor-root .editor-motion-layer-children .editor-motion-layer-row label {
+                opacity: 0.8;
+            }
+
+            .editor-root .editor-motion-layer-children .editor-motion-layer-row:hover label {
+                opacity: 1;
+            }
+
+            .editor-root button.editor-motion-layer-row:hover,
+            .editor-root .editor-motion-layer-heading button:hover {
+                background: alpha(currentColor, 0.055);
+            }
+
+            .editor-root button.editor-motion-layer-row-selected,
+            .editor-root button.editor-motion-layer-row-selected:hover {
+                background: alpha(#0a84ff, 0.16);
+            }
+
+            .editor-root button.editor-motion-layer-row-disabled {
+                opacity: 0.5;
+            }
+
+            .editor-root .editor-motion-layer-detail {
+                font-weight: 400;
+                font-size: 11px;
+                font-feature-settings: "tnum";
+                color: alpha(currentColor, 0.64);
+            }
+
+            .editor-root .editor-motion-hierarchy button.editor-motion-add-button {
+                margin-top: 8px;
+            }
+
+            .editor-root .editor-motion-hierarchy .editor-motion-composition-section {
+                margin-top: 8px;
+                margin-left: -16px;
+                margin-right: -16px;
+                padding-left: 16px;
+                padding-right: 16px;
+                border-radius: 0;
+            }
+            /* The Width slider and its Auto toggle share one 32px row. The
+             * shared slider rule leaves a bottom margin that pushed Auto lower. */
+            .editor-root .editor-motion-tool-page .editor-text-width-row .recording-editor-fill-slider {
+                margin: 0;
             }

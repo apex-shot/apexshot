@@ -37,8 +37,8 @@ pub(super) use session::{
     InlineTextEdit, LookPanels, MotionHoverTrack, MotionRuntime, MotionSession,
 };
 pub(super) use transition::{
-    apply_editor_mode, install_confirm_overlay, request_enter_motion, request_leave_motion,
-    show_motion_tool_page, MotionModeChrome,
+    apply_editor_mode, confirm_clear_word_styles, confirm_delete_motion, install_confirm_overlay,
+    request_enter_motion, request_leave_motion, show_motion_tool_page, MotionModeChrome,
 };
 pub(in crate::capture::editor::window) use widgets::position_slider_row;
 pub(super) const MOTION_PAGE: &str = "motion";

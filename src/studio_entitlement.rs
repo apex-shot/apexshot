@@ -50,7 +50,7 @@ pub struct StudioCapabilities {
     pub static_presentation: bool,
     pub advanced_zoom: bool,
     pub image_upscale: bool,
-    /// Decorative still-image presentation: frame styles and scene shadows.
+    /// Still-image frame styles, borders, scene shadows and custom watermarks.
     pub studio_style: bool,
     /// On-screen keystroke captions baked into a recording.
     pub keystroke_captions: bool,

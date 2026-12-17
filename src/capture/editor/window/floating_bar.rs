@@ -26,6 +26,31 @@ const DOCK_EDGE: f64 = 12.0;
 /// A rectangle as `(x, y, width, height)`.
 pub(super) type Rect4 = (f64, f64, f64, f64);
 
+/// Horizontal centre and vertical extent of an effect's projected selection.
+/// Pitch and yaw can put the lowest point on either side of the card.
+pub(super) fn effect_slider_anchor(
+    view: crate::capture::editor::types::ViewTransform,
+    rect: crate::capture::editor::types::Rect,
+) -> (f64, f64, f64) {
+    use crate::capture::editor::types::Point;
+
+    let x = f64::from(rect.x);
+    let y = f64::from(rect.y);
+    let right = x + f64::from(rect.width);
+    let bottom = y + f64::from(rect.height);
+    let corners = [(x, y), (right, y), (right, bottom), (x, bottom)]
+        .map(|(x, y)| view.image_to_view(Point { x, y }));
+    let (mut left, mut top) = (corners[0].x, corners[0].y);
+    let (mut right, mut bottom) = (left, top);
+    for point in &corners[1..] {
+        left = left.min(point.x);
+        top = top.min(point.y);
+        right = right.max(point.x);
+        bottom = bottom.max(point.y);
+    }
+    ((left + right) * 0.5, top, bottom - top)
+}
+
 /// Widgets a docked bar measures against: the canvas scroller, so it stays centered in
 /// the viewport it was docked into.
 pub(super) struct DockRefs {

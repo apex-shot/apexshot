@@ -492,9 +492,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
             carousel_icon.set_visible(mode.uses_image() && !has_surface);
             clear.set_visible(has_image);
             clear.set_sensitive(has_image);
-            // New content moves the mark to the bottom-centre defaults; the
-            // numeric fields and the pad have to follow that model change
-            // without a panel rebuild.
+            // The controls follow the shared mark without rebuilding the panel.
             set_size_display(size * 100.0);
             set_inset_display(inset * 100.0);
             pad_area.queue_draw();
@@ -680,7 +678,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
         move || end_live_preview(&runtime, &preview)
     });
 
-    text_entry.connect_changed({
+    let text_changed = text_entry.connect_changed({
         let runtime = session.runtime.clone();
         let preview = preview.clone();
         let page = page.clone();
@@ -798,10 +796,44 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
         }
     });
 
-    // The panel is built with the current mark, but the carousel arrows and
-    // the Remove action derive their state from the runtime, so settle them
-    // before the first frame.
+    // Static and Motion build separate inspectors around one mark. Refresh
+    // on restore, undo and mode changes without writing stale fields back.
     refresh_page();
+    panel.add_tick_callback({
+        let runtime = session.runtime.clone();
+        let previous = RefCell::new(None::<MotionWatermark>);
+        move |_, _| {
+            let mark = {
+                let Ok(runtime) = runtime.try_borrow() else {
+                    return glib::ControlFlow::Continue;
+                };
+                let current = &runtime.motion.watermark;
+                if previous.borrow().as_ref() == Some(current) {
+                    return glib::ControlFlow::Continue;
+                }
+                previous.replace(Some(current.clone()));
+                canvas_settings(current)
+            };
+            page.set(mark.mode);
+            if text_entry.text() != mark.text {
+                text_entry.block_signal(&text_changed);
+                text_entry.set_text(&mark.text);
+                text_entry.unblock_signal(&text_changed);
+            }
+            for (style, button) in style_buttons.borrow().iter() {
+                if *style == mark.style {
+                    button.set_active(true);
+                }
+            }
+            if mark.dark {
+                dark_button.set_active(true);
+            } else {
+                light_button.set_active(true);
+            }
+            refresh_content();
+            glib::ControlFlow::Continue
+        }
+    });
 
     panel
 }
@@ -1090,9 +1122,10 @@ fn compact_percent_cell(
         let commit_typed = commit_typed.clone();
         move |_| commit_typed()
     });
-    entry.add_controller(focus);
+    entry.add_controller(focus.clone());
 
     let drag = GestureDrag::new();
+    drag.set_propagation_phase(gtk4::PropagationPhase::Capture);
     drag.set_button(1);
     let drag_start = Rc::new(Cell::new(0.0));
     drag.connect_drag_begin({
@@ -1103,8 +1136,13 @@ fn compact_percent_cell(
     drag.connect_drag_update({
         let drag_start = drag_start.clone();
         let commit = commit.clone();
-        let step = (max_percent - min_percent) / 200.0;
-        move |_, _dx, dy| commit(drag_start.get() - dy * step, true)
+        move |gesture, dx, dy| {
+            if dy.abs() < 3.0 || dy.abs() < dx.abs() {
+                return;
+            }
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            commit(drag_start.get() - (dy / 3.0).round(), true);
+        }
     });
     drag.connect_drag_end({
         let on_end = on_end.clone();
@@ -1117,7 +1155,7 @@ fn compact_percent_cell(
         let value = value.clone();
         let commit = commit.clone();
         let on_end = on_end.clone();
-        let step = (max_percent - min_percent) / 100.0;
+        let step = 1.0;
         move |_, _dx, dy| {
             if dy.abs() < f64::EPSILON {
                 return glib::Propagation::Proceed;
@@ -1136,8 +1174,11 @@ fn compact_percent_cell(
             let percent = percent.clamp(min_percent, max_percent);
             value.set(percent);
             if let Some(entry) = entry.upgrade() {
-                if !entry.has_focus() {
-                    entry.set_text(&format!("{:.0}", percent));
+                if !focus.contains_focus() {
+                    let display = format!("{percent:.0}");
+                    if entry.text() != display {
+                        entry.set_text(&display);
+                    }
                 }
             }
         }

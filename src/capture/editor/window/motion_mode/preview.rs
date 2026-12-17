@@ -118,20 +118,16 @@ fn composite_preview_frame_without_outside_text(
         cached_backdrop(&mut runtime, width, height, prefers_dark)?
     };
     let runtime = runtime.borrow();
-    let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
-        (Some(preview), _) => (preview.clone(), runtime.card_scale),
-        (_, Some(card)) => (card.clone(), 1.0),
-        _ => return None,
-    };
+    let card = runtime.card.as_ref()?;
     let inputs = PreviewInputs {
         width,
         height,
         time: preview_time(&runtime),
         live_preview: true,
-        card_scale,
+        card_scale: 1.0,
         density: runtime.preview_density,
         backdrop: &backdrop,
-        card: &card,
+        card,
         motion: &runtime.motion,
         watermark: runtime.watermark_surface.as_ref(),
         drag_offset: Some(offset),
@@ -215,78 +211,41 @@ fn draw_preview_frame(
     runtime: &Rc<RefCell<MotionRuntime>>,
     prefers_dark: bool,
 ) {
-    let has_card = runtime.borrow().card.is_some();
-    if !has_card {
-        return;
-    }
-    // Paused scrub/hover stays off the UI thread (blit the last finished
-    // frame while a worker renders): pointer motion paints stay cheap no
-    // matter how heavy a frame is. Playback instead composites inline on
-    // every miss — blitting the previous frame while the playhead advances
-    // is what reads as a frozen preview with only the clock moving.
-    let backdrop = {
-        let mut guard = runtime.borrow_mut();
-        cached_backdrop(&mut guard, width, height, prefers_dark)
-    };
-    let (hit, surface, live) = {
-        let mut runtime = runtime.borrow_mut();
-        let time = preview_time(&runtime);
-        // A gradient stop drag must composite inline: the gradient raster is
-        // capped for the drag, and a worker round-trip would trail the pointer.
-        let live = runtime.live_preview || runtime.playing || runtime.gradient_drag_active;
-        let gen = runtime.preview_content_gen;
-        if preview_cache_hit(
-            runtime.preview_frame.as_ref(),
-            width,
-            height,
-            time,
-            live,
-            gen,
-        ) {
-            (
-                true,
-                runtime
-                    .preview_frame
-                    .as_ref()
-                    .map(|frame| frame.surface.clone()),
-                live,
-            )
-        } else {
-            if !live {
-                schedule_preview_job_locked(
-                    &mut runtime,
-                    width,
-                    height,
-                    time,
-                    live,
-                    gen,
-                    backdrop.clone(),
-                );
-            }
-            (
-                false,
-                runtime
-                    .preview_frame
-                    .as_ref()
-                    .map(|frame| frame.surface.clone()),
-                live,
-            )
-        }
-    };
-    if hit {
-        if let Some(surface) = surface {
-            blit_preview_frame(context, width, height, &surface);
+    let (time, live, gen, stale) = {
+        let runtime = runtime.borrow();
+        if runtime.card.is_none() {
             return;
         }
-    } else if let Some(surface) = surface.as_ref() {
-        // Same-size frame still rendering: keep showing the previous one —
-        // but only while paused. While playing the stale frame is the
-        // frozen preview; fall through and composite the current time.
-        // A resized frame must NOT be stretched to cover — entering Motion
-        // shrinks the preview (timeline dock takes space), so the old tall
-        // frame would keep the card at its old size, touching scene edges.
-        // Fall through and composite inline at the current size instead.
+        let time = preview_time(&runtime);
+        let live = runtime.live_preview || runtime.playing || runtime.gradient_drag_active;
+        let gen = runtime.preview_content_gen;
+        let cached = runtime.preview_frame.as_ref();
+        if let Some(frame) = cached {
+            if preview_cache_hit(cached, width, height, time, live, gen) {
+                blit_preview_frame(context, width, height, &frame.surface);
+                return;
+            }
+        }
+        (time, live, gen, cached.map(|frame| frame.surface.clone()))
+    };
+    let mut runtime = runtime.borrow_mut();
+    let Some(backdrop) = cached_backdrop(&mut runtime, width, height, prefers_dark) else {
+        return;
+    };
+    // A paused scrub can show the previous frame while the worker renders.
+    // First paint and resizes need an inline frame; don't also send the same
+    // full-resolution job to the worker.
+    if let Some(surface) = stale.as_ref() {
         if !live && surface.width() == width.max(1) && surface.height() == height.max(1) {
+            schedule_preview_job_locked(
+                &mut runtime,
+                width,
+                height,
+                time,
+                live,
+                gen,
+                Some(backdrop),
+            );
             blit_preview_frame(context, width, height, surface);
             return;
         }
@@ -294,11 +253,6 @@ fn draw_preview_frame(
     // First frame with nothing cached yet (or any playing frame): composite
     // inline so the widget never paints empty — or stale — then keep the
     // result as the cache.
-    let stale = surface;
-    let mut runtime = runtime.borrow_mut();
-    let Some(backdrop) = backdrop else {
-        return;
-    };
     // The live drag never waits for the full-size texture: the reduced card
     // preview composites with its scale, and a card without one is drawn at
     // its natural size.
@@ -311,8 +265,8 @@ fn draw_preview_frame(
     let inputs = PreviewInputs {
         width,
         height,
-        time: preview_time(&runtime),
-        live_preview: runtime.live_preview || runtime.playing || gradient_drag_active,
+        time,
+        live_preview: live,
         card_scale,
         density: runtime.preview_density,
         backdrop: &backdrop,
@@ -323,9 +277,6 @@ fn draw_preview_frame(
     };
     if let Some(surface) = composite_preview_frame(&inputs) {
         blit_preview_frame(context, width, height, &surface);
-        let time = preview_time(&runtime);
-        let live = runtime.live_preview || runtime.playing || gradient_drag_active;
-        let gen = runtime.preview_content_gen;
         runtime.preview_frame = Some(super::session::PreviewFrame {
             width,
             height,
@@ -375,7 +326,7 @@ fn preview_cache_hit(
 
 /// Everything a background composite needs. Plain data plus raw pixel
 /// copies — the only shapes allowed across the thread boundary.
-struct PreviewJob {
+pub(super) struct PreviewJob {
     width: i32,
     height: i32,
     time: f64,
@@ -384,7 +335,7 @@ struct PreviewJob {
     density: f64,
     content_gen: u64,
     backdrop: super::session::PreviewPixels,
-    card: super::session::PreviewPixels,
+    card: Option<super::session::PreviewPixels>,
     motion: MotionState,
     watermark: Option<super::session::PreviewPixels>,
 }
@@ -420,15 +371,22 @@ fn surface_to_pixels(surface: &ImageSurface) -> Option<super::session::PreviewPi
     })
 }
 
-fn surface_from_pixels(pixels: &super::session::PreviewPixels) -> Option<ImageSurface> {
-    let mut surface =
-        ImageSurface::create(Format::ARgb32, pixels.width.max(1), pixels.height.max(1)).ok()?;
-    if surface.stride() != pixels.stride || surface.data().ok()?.len() != pixels.bytes.len() {
+fn surface_from_pixels(pixels: super::session::PreviewPixels) -> Option<ImageSurface> {
+    if pixels.width <= 0
+        || pixels.height <= 0
+        || pixels.stride <= 0
+        || pixels.height.checked_mul(pixels.stride)? as usize != pixels.bytes.len()
+    {
         return None;
     }
-    surface.data().ok()?.copy_from_slice(&pixels.bytes);
-    surface.flush();
-    Some(surface)
+    ImageSurface::create_for_data(
+        pixels.bytes,
+        Format::ARgb32,
+        pixels.width,
+        pixels.height,
+        pixels.stride,
+    )
+    .ok()
 }
 
 /// Queue one background composite unless one is already in flight (later
@@ -447,18 +405,17 @@ fn schedule_preview_job_locked(
         runtime.preview_dirty = true;
         return;
     }
-    let (card, card_scale) = match runtime.card.as_ref() {
-        Some(card) => (card.clone(), 1.0),
-        None => return,
-    };
-    let Some(backdrop) = backdrop else {
+    let Some(backdrop) = backdrop.as_ref().and_then(surface_to_pixels) else {
         return;
     };
-    // Pixels are the only thing allowed across the boundary: one quick copy
-    // here (~1ms) instead of a 12ms composite blocking pointer motion.
-    let (Some(backdrop), Some(card)) = (surface_to_pixels(&backdrop), surface_to_pixels(&card))
-    else {
-        return;
+    // The worker retains its own Cairo surface until the snapshot changes.
+    let card = if runtime.worker_card_revision == Some(runtime.card_revision) {
+        None
+    } else {
+        let Some(pixels) = runtime.card.as_ref().and_then(surface_to_pixels) else {
+            return;
+        };
+        Some(pixels)
     };
     let mark = &runtime.motion.watermark;
     let watermark = match runtime
@@ -475,11 +432,20 @@ fn schedule_preview_job_locked(
         None => None,
     };
     if runtime.preview_tx.is_none() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, jobs) = mpsc::channel();
+        let (results, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut card = None;
+            while let Ok(job) = jobs.recv() {
+                if results.send(render_preview_job(job, &mut card)).is_err() {
+                    break;
+                }
+            }
+        });
         runtime.preview_tx = Some(tx);
         runtime.preview_rx = Some(rx);
     }
-    let Some(tx) = runtime.preview_tx.clone() else {
+    let Some(tx) = runtime.preview_tx.as_ref() else {
         return;
     };
     let job = PreviewJob {
@@ -487,7 +453,7 @@ fn schedule_preview_job_locked(
         height,
         time,
         live_preview: live,
-        card_scale,
+        card_scale: 1.0,
         density: runtime.preview_density,
         content_gen: gen,
         backdrop,
@@ -495,22 +461,14 @@ fn schedule_preview_job_locked(
         motion: runtime.motion.clone(),
         watermark,
     };
-    runtime.preview_busy = true;
+    if tx.send(job).is_ok() {
+        runtime.worker_card_revision = Some(runtime.card_revision);
+        runtime.preview_busy = true;
+    } else {
+        runtime.preview_tx = None;
+        runtime.worker_card_revision = None;
+    }
     runtime.preview_dirty = false;
-    // ponytail: one thread per composite; a small pool if scrubbing ever
-    // overlaps renders faster than single frames complete.
-    std::thread::spawn(move || {
-        let frame = render_preview_job(&job).map(|result| super::session::PreviewResult {
-            width: result.width,
-            height: result.height,
-            time: result.time,
-            live_preview: result.live_preview,
-            content_gen: result.content_gen,
-            stride: result.stride,
-            bytes: result.bytes,
-        });
-        let _ = tx.send(frame);
-    });
 }
 
 /// Schedule a composite from outside a draw (the timer poll uses this after
@@ -563,15 +521,25 @@ pub(super) fn poll_preview_results(
         let mut runtime = runtime.borrow_mut();
         let mut last = None;
         if let Some(rx) = runtime.preview_rx.as_ref() {
-            while let Ok(frame) = rx.try_recv() {
-                last = Some(frame);
+            loop {
+                match rx.try_recv() {
+                    Ok(frame) => last = Some(frame),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        runtime.preview_tx = None;
+                        runtime.preview_rx = None;
+                        runtime.worker_card_revision = None;
+                        runtime.preview_busy = false;
+                        break;
+                    }
+                }
             }
         }
         if let Some(last) = last {
             match last {
                 Some(result) => {
                     if preview_result_is_current(&runtime, &result) {
-                        if let Some(surface) = surface_from_pixels(&super::session::PreviewPixels {
+                        if let Some(surface) = surface_from_pixels(super::session::PreviewPixels {
                             width: result.width,
                             height: result.height,
                             stride: result.stride,
@@ -590,7 +558,10 @@ pub(super) fn poll_preview_results(
                     }
                 }
                 // Render failure unblocks the slot; the next draw retries.
-                None => runtime.preview_dirty = false,
+                None => {
+                    runtime.worker_card_revision = None;
+                    runtime.preview_dirty = false;
+                }
             }
             runtime.preview_busy = false;
         }
@@ -641,10 +612,16 @@ fn preview_result_is_current(
 /// The worker body: rebuild surfaces from the transferred pixels, composite,
 /// and hand pixel bytes back. Pure: same inputs always produce the same
 /// pixels, which is what the test pins.
-fn render_preview_job(job: &PreviewJob) -> Option<super::session::PreviewResult> {
-    let backdrop = surface_from_pixels(&job.backdrop)?;
-    let card = surface_from_pixels(&job.card)?;
-    let watermark = match job.watermark.as_ref() {
+fn render_preview_job(
+    job: PreviewJob,
+    cached_card: &mut Option<ImageSurface>,
+) -> Option<super::session::PreviewResult> {
+    if let Some(pixels) = job.card {
+        *cached_card = surface_from_pixels(pixels);
+    }
+    let card = cached_card.as_ref()?;
+    let backdrop = surface_from_pixels(job.backdrop)?;
+    let watermark = match job.watermark {
         Some(pixels) => Some(surface_from_pixels(pixels)?),
         None => None,
     };
@@ -656,7 +633,7 @@ fn render_preview_job(job: &PreviewJob) -> Option<super::session::PreviewResult>
         card_scale: job.card_scale,
         density: job.density,
         backdrop: &backdrop,
-        card: &card,
+        card,
         motion: &job.motion,
         watermark: watermark.as_ref(),
         drag_offset: None,
@@ -830,12 +807,13 @@ mod tests {
         context.paint().unwrap();
         let shared = surface.clone();
         let pixels = surface_to_pixels(&shared).expect("copy a cached shared surface");
-        let restored = surface_from_pixels(&pixels).unwrap();
+        let original_bytes = pixels.bytes.clone();
+        let restored = surface_from_pixels(pixels).unwrap();
         surface
-            .with_data(|original| assert_eq!(original, pixels.bytes))
+            .with_data(|original| assert_eq!(original, original_bytes))
             .unwrap();
         restored
-            .with_data(|copy| assert_eq!(copy, pixels.bytes))
+            .with_data(|copy| assert_eq!(copy, original_bytes))
             .unwrap();
     }
 
@@ -861,6 +839,40 @@ mod tests {
             .expect("worker renders a frame");
         assert_eq!(result.time, 0.4);
         assert_eq!((result.width, result.height), (32, 24));
+
+        // Subsequent requests carry no card bytes. The persistent worker
+        // must still be able to render the next playhead position.
+        runtime.preview_busy = false;
+        schedule_preview_job_locked(&mut runtime, 32, 24, 0.6, false, 0, Some(backdrop));
+        let next = runtime
+            .preview_rx
+            .as_ref()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .expect("worker retains the source card");
+        assert_eq!(next.time, 0.6);
+    }
+
+    #[test]
+    fn playback_reuses_only_identical_unanimated_frames() {
+        use crate::capture::editor::window::motion_render::same_held_pose;
+        use crate::recording::editor::model::MotionEdgeAnimation;
+
+        let mut motion = MotionState::default();
+        motion.motion_blur_settings.enabled = false;
+        motion.enter_animation = MotionEdgeAnimation::None;
+        motion.exit_animation = MotionEdgeAnimation::None;
+        assert!(same_held_pose(&motion, 0.0, 0.1));
+        motion.enter_animation = MotionEdgeAnimation::Fade;
+        assert!(!same_held_pose(&motion, 0.0, 0.1));
+        motion.enter_animation = MotionEdgeAnimation::None;
+        let index = motion.add_text_at(0.0).unwrap();
+        motion.text_segments[index].text = "Title".into();
+        assert!(!same_held_pose(&motion, 0.0, 0.1));
+        motion.text_segments[index].format.free_position = false;
+        motion.text_segments[index].start = 0.4;
+        assert!(!same_held_pose(&motion, 0.1, 0.2));
     }
 
     #[test]
@@ -1083,7 +1095,7 @@ mod tests {
 
         // Pixel round-trip across the thread boundary must be lossless.
         let mut card = card;
-        let round_tripped = surface_from_pixels(&surface_to_pixels(&card).unwrap()).unwrap();
+        let round_tripped = surface_from_pixels(surface_to_pixels(&card).unwrap()).unwrap();
         let mut round_tripped = round_tripped;
         round_tripped.flush();
         assert_eq!(

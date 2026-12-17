@@ -383,6 +383,18 @@ pub(crate) fn draw_frozen_card(
     transform: MotionTransform,
     appearance: &MotionAppearance,
 ) {
+    draw_frozen_card_filtered(context, surface, composition, stage, transform, appearance, Filter::Good);
+}
+
+pub(super) fn draw_frozen_card_filtered(
+    context: &Context,
+    surface: &ImageSurface,
+    composition: CompositionLayout,
+    stage: MotionStage,
+    transform: MotionTransform,
+    appearance: &MotionAppearance,
+    filter: Filter,
+) {
     let surface_long = f64::from(surface.width().max(surface.height()).max(1));
     let rounded = rounded_motion_surface(
         surface,
@@ -405,7 +417,7 @@ pub(crate) fn draw_frozen_card(
         appearance,
         1.0,
         CARD_MESH_DIVISIONS,
-        Filter::Good,
+        filter,
     );
     context.restore().ok();
 }
@@ -420,6 +432,24 @@ fn card_corner_radius(appearance: &MotionAppearance, ref_scale: f64, fit: f64, s
 
 /// Render the card into a scratch surface clipped to a rounded rectangle so
 /// the captured image's corners appear rounded wherever the card is drawn.
+// Preview cards are immutable snapshots. Keep one mask result on the source
+// itself so replacing the card releases its full-resolution texture too.
+fn rounded_preview_texture(surface: &ImageSurface, radius: f64) -> Option<ImageSurface> {
+    static ROUNDED: gtk4::cairo::UserDataKey<(f64, ImageSurface)> =
+        gtk4::cairo::UserDataKey::new();
+    if radius < 0.5 {
+        return None;
+    }
+    if let Some(cached) = surface.user_data(&ROUNDED) {
+        if cached.0 == radius {
+            return Some(cached.1.clone());
+        }
+    }
+    let rounded = rounded_motion_surface(surface, radius)?;
+    let _ = surface.set_user_data(&ROUNDED, std::rc::Rc::new((radius, rounded.clone())));
+    Some(rounded)
+}
+
 fn rounded_motion_surface(surface: &ImageSurface, radius: f64) -> Option<ImageSurface> {
     let radius = radius.max(0.0);
     if radius < 0.5 {
@@ -550,6 +580,10 @@ pub(super) fn paint_perspective_card(
     context.push_group();
     context.reset_clip();
     context.set_operator(Operator::Source);
+    // The source is identical across the mesh. Cairo locks each triangle's
+    // transform when setting the source, not when creating the pattern.
+    let texture = gtk4::cairo::SurfacePattern::create(surface);
+    texture.set_filter(filter);
     for j in 0..div {
         for i in 0..div {
             let u0 = i as f64 / div as f64;
@@ -566,17 +600,15 @@ pub(super) fn paint_perspective_card(
             let d11 = grid[(j + 1) * cols + i + 1];
             paint_textured_triangle(
                 context,
-                surface,
+                &texture,
                 [s00, s10, s01],
                 [d00, d10, d01],
-                filter,
             );
             paint_textured_triangle(
                 context,
-                surface,
+                &texture,
                 [s10, s11, s01],
                 [d10, d11, d01],
-                filter,
             );
         }
     }
@@ -599,10 +631,9 @@ pub(super) fn paint_perspective_card(
 
 fn paint_textured_triangle(
     context: &Context,
-    surface: &ImageSurface,
+    texture: &gtk4::cairo::SurfacePattern,
     src: [(f64, f64); 3],
     dest: [(f64, f64); 3],
-    filter: Filter,
 ) {
     let Some(matrix) = affine_from_three_points(src, dest) else {
         return;
@@ -616,8 +647,7 @@ fn paint_textured_triangle(
     context.close_path();
     context.clip();
     context.transform(matrix);
-    context.set_source_surface(surface, 0.0, 0.0).ok();
-    context.source().set_filter(filter);
+    context.set_source(texture).ok();
     let _ = context.paint();
     let _ = context.restore();
 }

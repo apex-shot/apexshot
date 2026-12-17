@@ -6452,3 +6452,36 @@ msgstr "يرجى التحقق من التفاصيل."
 
 msgid "Account details"
 msgstr "تفاصيل الحساب"
+
+msgid "0 clips"
+msgstr "0 مقاطع"
+
+msgid "Back to motions"
+msgstr "العودة إلى الحركات"
+
+msgid "Clear word styling"
+msgstr "مسح نمط الكلمة"
+
+msgid "Clear word styling?"
+msgstr "مسح نمط الكلمة؟"
+
+msgid "Delete motion clip"
+msgstr "حذف مقطع الحركة"
+
+msgid "Delete motion clip?"
+msgstr "حذف مقطع الحركة؟"
+
+msgid "Enter"
+msgstr "دخول"
+
+msgid "Motion Settings"
+msgstr "إعدادات الحركة"
+
+msgid "Motions"
+msgstr "الحركات"
+
+msgid "This removes the custom styling from the selected words."
+msgstr "يؤدي هذا إلى إزالة النمط المخصص من الكلمات المحددة."
+
+msgid "This removes the selected motion clip from the timeline."
+msgstr "يؤدي هذا إلى إزالة مقطع الحركة المحدد من المخطط الزمني."

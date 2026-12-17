@@ -31,6 +31,27 @@ pub(in crate::capture::editor::window) struct MotionFontPicker {
 }
 
 impl MotionFontPicker {
+    pub(in crate::capture::editor::window) fn contrasting_family(&self, used: &[&str]) -> String {
+        let available = |name: &str| !used.iter().any(|family| family.eq_ignore_ascii_case(name));
+        for name in [
+            "Inter",
+            "Noto Serif",
+            "DejaVu Serif",
+            "Georgia",
+            "Noto Sans Mono",
+            "Consolas",
+        ] {
+            if available(name) && self.entries.iter().any(|entry| entry.name == name) {
+                return name.to_owned();
+            }
+        }
+        self.entries
+            .iter()
+            .find(|entry| available(&entry.name))
+            .map(|entry| entry.name.clone())
+            .unwrap_or_else(|| "Serif".to_owned())
+    }
+
     pub(super) fn new() -> Self {
         use pango::prelude::FontMapExt;
         let mut entries = Vec::new();

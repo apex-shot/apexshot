@@ -5,14 +5,13 @@
 //! effect routine the compositor uses, so a hover shows the real motion
 //! without touching the project.
 
-use gtk4::cairo::{Context, Format, ImageSurface, LineCap, LineJoin};
+use gtk4::cairo::{Context, Format, ImageSurface};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     gdk, Box as GtkBox, DrawingArea, EventControllerMotion, Label, Orientation, ToggleButton,
 };
 use std::cell::{Cell, RefCell};
-use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +20,8 @@ use crate::capture::editor::window::motion_render::{
 };
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionAppearance, MotionEdgeAnimation, MotionFrame, MotionTransform,
+    MotionAppearance, MotionEdgeAnimation, MotionFrame, MotionTextAnimation as Glyph,
+    MotionTransform,
 };
 
 use super::super::{MotionRuntime, MotionSession, Redraw};
@@ -181,6 +181,7 @@ pub(super) struct EdgeGallery {
     runtime: Rc<RefCell<MotionRuntime>>,
     exit: Rc<Cell<bool>>,
     selected: Rc<Cell<MotionEdgeAnimation>>,
+    last_sync: Rc<Cell<Option<(bool, MotionEdgeAnimation, u64)>>>,
 }
 
 impl EdgeGallery {
@@ -244,6 +245,7 @@ impl EdgeGallery {
             runtime,
             exit,
             selected,
+            last_sync: Rc::new(Cell::new(None)),
         }
     }
 
@@ -298,6 +300,10 @@ impl EdgeGallery {
     }
 
     pub(super) fn sync(&self, exit: bool, active: MotionEdgeAnimation) {
+        let key = Some((exit, active, self.runtime.borrow().preview_content_gen));
+        if self.last_sync.replace(key) == key {
+            return;
+        }
         self.exit.set(exit);
         self.selected.set(active);
         self.heading.set_label(&t(if exit {
@@ -428,6 +434,27 @@ fn paint_snapshot(cr: &Context, surface: &ImageSurface, width: f64, height: f64,
     let _ = cr.restore();
 }
 
+fn effect_glyph(effect: MotionEdgeAnimation) -> Glyph {
+    // Use the same visual vocabulary in both animation pickers, without
+    // coupling the camera's playback or persisted effects to text.
+    match effect {
+        MotionEdgeAnimation::None => Glyph::None,
+        MotionEdgeAnimation::Fade => Glyph::Fade,
+        MotionEdgeAnimation::Focus => Glyph::Focus,
+        MotionEdgeAnimation::ZoomIn => Glyph::ZoomIn,
+        MotionEdgeAnimation::ZoomOut => Glyph::ZoomOut,
+        MotionEdgeAnimation::Left => Glyph::SlideFromRight,
+        MotionEdgeAnimation::Right => Glyph::SlideFromLeft,
+        MotionEdgeAnimation::Top => Glyph::FadeUp,
+        MotionEdgeAnimation::Bottom => Glyph::FadeDown,
+        MotionEdgeAnimation::Rise => Glyph::Lift,
+        MotionEdgeAnimation::Drop => Glyph::Sink,
+        MotionEdgeAnimation::Pop => Glyph::Pop,
+        MotionEdgeAnimation::Emerge => Glyph::Twinkle,
+        MotionEdgeAnimation::Reveal => Glyph::Reveal,
+    }
+}
+
 fn paint_glyph(
     cr: &Context,
     effect: MotionEdgeAnimation,
@@ -436,9 +463,9 @@ fn paint_glyph(
     color: gdk::RGBA,
 ) {
     let size = (height * 0.22).clamp(18.0, 26.0);
-    paint_glyph_centered(
+    crate::capture::editor::window::font_previews::paint_text_effect_glyph(
         cr,
-        effect,
+        effect_glyph(effect),
         width / 2.0,
         height / 2.0 + GLYPH_Y_OFFSET,
         size,
@@ -446,151 +473,20 @@ fn paint_glyph(
     );
 }
 
-pub(super) fn paint_glyph_centered(
+/// Paint one effect's glyph at any small icon size (the sidebar rows).
+pub(super) fn paint_effect_glyph(
     cr: &Context,
     effect: MotionEdgeAnimation,
-    cx: f64,
-    cy: f64,
-    size: f64,
+    width: f64,
+    height: f64,
     color: gdk::RGBA,
 ) {
-    set_source(cr, color, 1.0);
-    let _ = cr.save();
-    cr.translate(cx, cy);
-    cr.scale(size / 24.0, size / 24.0);
-    cr.translate(-12.0, -12.0);
-    cr.set_line_width(1.6);
-    cr.set_line_cap(LineCap::Round);
-    cr.set_line_join(LineJoin::Round);
-    match effect {
-        MotionEdgeAnimation::None => {
-            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
-            cr.move_to(6.0, 6.0);
-            cr.line_to(18.0, 18.0);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Fade => {
-            cr.rectangle(4.5, 5.5, 15.0, 13.0);
-            let _ = cr.stroke();
-            set_source(cr, color, 0.45);
-            cr.rectangle(8.0, 8.0, 8.0, 8.0);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Focus => {
-            cr.move_to(3.5, 9.0);
-            cr.line_to(3.5, 3.5);
-            cr.line_to(9.0, 3.5);
-            cr.move_to(15.0, 3.5);
-            cr.line_to(20.5, 3.5);
-            cr.line_to(20.5, 9.0);
-            cr.move_to(20.5, 15.0);
-            cr.line_to(20.5, 20.5);
-            cr.line_to(15.0, 20.5);
-            cr.move_to(9.0, 20.5);
-            cr.line_to(3.5, 20.5);
-            cr.line_to(3.5, 15.0);
-            cr.new_sub_path();
-            cr.arc(12.0, 12.0, 2.2, 0.0, TAU);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::ZoomIn | MotionEdgeAnimation::ZoomOut => {
-            cr.arc(10.5, 10.5, 6.2, 0.0, TAU);
-            cr.move_to(15.0, 15.0);
-            cr.line_to(20.2, 20.2);
-            cr.move_to(7.5, 10.5);
-            cr.line_to(13.5, 10.5);
-            if effect == MotionEdgeAnimation::ZoomIn {
-                cr.move_to(10.5, 7.5);
-                cr.line_to(10.5, 13.5);
-            }
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Left => {
-            arrow(cr, 20.0, 12.0, 4.0, 12.0);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Right => {
-            arrow(cr, 4.0, 12.0, 20.0, 12.0);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Top => {
-            arrow(cr, 12.0, 20.0, 12.0, 4.0);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Bottom => {
-            arrow(cr, 12.0, 4.0, 12.0, 20.0);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Rise => {
-            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
-            arrow(cr, 12.0, 17.0, 12.0, 7.5);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Drop => {
-            cr.arc(12.0, 12.0, 8.5, 0.0, TAU);
-            arrow(cr, 12.0, 7.0, 12.0, 16.5);
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Pop => {
-            cr.arc(12.0, 12.0, 3.4, 0.0, TAU);
-            for ray in 0..8 {
-                let angle = f64::from(ray) * TAU / 8.0;
-                cr.move_to(12.0 + angle.cos() * 6.2, 12.0 + angle.sin() * 6.2);
-                cr.line_to(12.0 + angle.cos() * 9.2, 12.0 + angle.sin() * 9.2);
-            }
-            let _ = cr.stroke();
-        }
-        MotionEdgeAnimation::Emerge => {
-            let star = [
-                (12.0, 2.5),
-                (14.0, 10.0),
-                (21.5, 12.0),
-                (14.0, 14.0),
-                (12.0, 21.5),
-                (10.0, 14.0),
-                (2.5, 12.0),
-                (10.0, 10.0),
-            ];
-            cr.move_to(star[0].0, star[0].1);
-            for point in &star[1..] {
-                cr.line_to(point.0, point.1);
-            }
-            cr.close_path();
-            let _ = cr.fill();
-        }
-        MotionEdgeAnimation::Reveal => {
-            cr.move_to(3.0, 12.0);
-            cr.curve_to(7.0, 5.5, 17.0, 5.5, 21.0, 12.0);
-            cr.curve_to(17.0, 18.5, 7.0, 18.5, 3.0, 12.0);
-            cr.close_path();
-            cr.new_sub_path();
-            cr.arc(12.0, 12.0, 2.6, 0.0, TAU);
-            let _ = cr.stroke();
-            cr.arc(12.0, 12.0, 1.0, 0.0, TAU);
-            let _ = cr.fill();
-        }
-    }
-    let _ = cr.restore();
-}
-
-fn set_source(cr: &Context, color: gdk::RGBA, alpha: f64) {
-    cr.set_source_rgba(
-        f64::from(color.red()),
-        f64::from(color.green()),
-        f64::from(color.blue()),
-        f64::from(color.alpha()) * alpha,
+    crate::capture::editor::window::font_previews::paint_text_effect_glyph(
+        cr,
+        effect_glyph(effect),
+        width / 2.0,
+        height / 2.0,
+        16.0,
+        color,
     );
-}
-
-fn arrow(cr: &Context, x1: f64, y1: f64, x2: f64, y2: f64) {
-    let dx = x2 - x1;
-    let dy = y2 - y1;
-    let length = dx.hypot(dy).max(f64::EPSILON);
-    let (ux, uy) = (dx / length, dy / length);
-    let (px, py) = (-uy, ux);
-    cr.move_to(x1, y1);
-    cr.line_to(x2, y2);
-    cr.move_to(x2 - ux * 4.2 + px * 3.2, y2 - uy * 4.2 + py * 3.2);
-    cr.line_to(x2, y2);
-    cr.line_to(x2 - ux * 4.2 - px * 3.2, y2 - uy * 4.2 - py * 3.2);
 }

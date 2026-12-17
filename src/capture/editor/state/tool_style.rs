@@ -291,6 +291,12 @@ impl EditorState {
 
     pub fn set_selected_focus_action_intensity_without_rebuild(&mut self, intensity: f64) -> bool {
         let next = clamp_focus_intensity(intensity);
+        if self
+            .selected_focus_action_intensity()
+            .is_none_or(|value| (value - next).abs() <= f64::EPSILON)
+        {
+            return false;
+        }
         let Some(index) = self.selected_action_index else {
             return false;
         };
@@ -306,9 +312,6 @@ impl EditorState {
         else {
             return false;
         };
-        if (*act_intensity - next).abs() <= f64::EPSILON {
-            return false;
-        }
         *act_intensity = next;
         self.clear_redo_history();
         self.commit_property_edit(before);
@@ -489,6 +492,12 @@ impl EditorState {
 
     pub fn set_selected_obfuscate_action_amount_without_rebuild(&mut self, amount: f64) -> bool {
         let next = clamp_obfuscate_amount(amount);
+        if self
+            .selected_obfuscate_action_amount()
+            .is_none_or(|value| (value - next).abs() <= f64::EPSILON)
+        {
+            return false;
+        }
         let Some(index) = self.selected_action_index else {
             return false;
         };
@@ -503,9 +512,6 @@ impl EditorState {
         else {
             return false;
         };
-        if (*act_amount - next).abs() <= f64::EPSILON {
-            return false;
-        }
         *act_amount = next;
         self.clear_redo_history();
         self.commit_property_edit(before);
@@ -573,17 +579,13 @@ impl EditorState {
             }
             Some(SizeControlMode::Obfuscate) => {
                 let changed = self.set_current_obfuscate_amount_and_check(size);
-                let _ = self.set_selected_obfuscate_action_amount_without_rebuild(
-                    self.current_obfuscate_amount(),
-                );
-                changed
+                let edited = self.set_selected_obfuscate_action_amount_without_rebuild(size);
+                changed || edited
             }
             Some(SizeControlMode::Focus) => {
                 let changed = self.set_current_focus_intensity_and_check(size);
-                let _ = self.set_selected_focus_action_intensity_without_rebuild(
-                    self.current_focus_intensity(),
-                );
-                changed
+                let edited = self.set_selected_focus_action_intensity_without_rebuild(size);
+                changed || edited
             }
             None => false,
         }

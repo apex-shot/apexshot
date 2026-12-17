@@ -147,7 +147,7 @@ impl CardTexture {
             let runtime = texture.runtime.borrow();
             // A live fill drag only repaints the preview, so the card and the
             // eight preset tiles keep the frame they show until it ends.
-            if runtime.gradient_drag_active {
+            if runtime.gradient_drag_active || (texture.motion && runtime.live_preview) {
                 return gtk4::glib::ControlFlow::Continue;
             }
             let time = if texture.motion && !runtime.playing && !runtime.live_preview {
@@ -164,7 +164,10 @@ impl CardTexture {
                     let state = state.lock().unwrap();
                     // Leave thumbnails alone during a gesture. The first
                     // idle tick picks up the final geometry and any effects.
-                    state.drag_start.is_none()
+                    !state.select_effect_rebuild_pending
+                        && gtk4::glib::monotonic_time() - state.last_effect_request_time_us
+                            > 150_000
+                        && state.drag_start.is_none()
                         && state.select_drag_anchor.is_none()
                         && state.arrow_control_dragging.is_none()
                         && !state.active_text_is_dragging
@@ -209,7 +212,7 @@ impl CardTexture {
                     state.working_image.clone(),
                 )
             };
-            let base = static_card_base_surface(&self.base, &image, revision, 640)?;
+            let base = static_card_base_surface(&self.base, &image, revision, 640, false)?;
             let surface =
                 ImageSurface::create(Format::ARgb32, base.surface.width(), base.surface.height())
                     .ok()?;
@@ -322,6 +325,12 @@ impl CardTexture {
                 pose.motion_transform(),
                 &motion.appearance,
             );
+            motion_render::paint_canvas_watermark(
+                cr,
+                stage,
+                &motion.watermark,
+                runtime.watermark_surface.as_ref(),
+            );
         }
         let _ = cr.restore();
     }
@@ -386,6 +395,9 @@ fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMod
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.51);
         let _ = cr.fill();
     }
+    // Paths are not part of the Cairo clip/gstate. Start the knob cleanly
+    // so a watermark or well outline cannot leave a stray diagonal line.
+    cr.new_path();
     cr.arc(cx, cy, KNOB, 0.0, TAU);
     cr.set_source_rgba(0.85, 0.85, 0.85, 0.86);
     let _ = cr.fill_preserve();
@@ -519,8 +531,9 @@ impl TransformPreview {
     /// Seats the card on a pose without notifying listeners, so sliders, undo
     /// and layout picks can drive it without feeding back.
     pub(super) fn set_transform(&self, pose: StaticImageTransform) {
-        self.pose.set(pose);
-        self.area.queue_draw();
+        if self.pose.replace(pose) != pose {
+            self.area.queue_draw();
+        }
     }
 
     pub(super) fn connect_changed(&self, listener: impl Fn(StaticImageTransform) + 'static) {
