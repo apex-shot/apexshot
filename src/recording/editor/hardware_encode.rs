@@ -246,6 +246,47 @@ fn encoder_works_for(encoder: HardwareEncoder, codec: Codec) -> bool {
     run_probe(&probe_args_for(encoder, codec, device, 25))
 }
 
+/// A successful 4:2:0 probe does not guarantee High 4:4:4 support.
+pub(crate) fn recording_nvenc_444_works() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let args = [
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=256x256:r=60:d=0.2,format=yuv444p",
+            "-frames:v",
+            "3",
+            "-c:v",
+            "h264_nvenc",
+            "-profile:v",
+            "high444p",
+            "-rc",
+            "constqp",
+            "-qp",
+            "10",
+            "-preset",
+            "p5",
+            "-tune",
+            "hq",
+            "-multipass",
+            "qres",
+            "-rc-lookahead",
+            "8",
+            "-spatial-aq",
+            "1",
+            "-temporal-aq",
+            "1",
+            "-bf",
+            "2",
+            "-f",
+            "null",
+            "-",
+        ];
+        run_probe(&args.map(str::to_owned))
+    })
+}
+
 fn run_probe(args: &[String]) -> bool {
     let Ok(mut child) = Command::new("ffmpeg")
         .args(args)

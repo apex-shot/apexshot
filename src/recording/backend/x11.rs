@@ -515,7 +515,7 @@ async fn set_state_null_bounded(
 /// 854x480 box, with `pixel-aspect-ratio=1/1` and never upscaling; an even
 /// source already inside the box records untouched (no scale segment). When
 /// the source size is unknown the historical caps range still applies the
-/// ceiling. The raw caps pin `format=I420,colorimetry=bt709` so the encoder
+/// ceiling. Outside Ultra x264, the caps pin I420 and bt709 so the encoder
 /// input matches the Wayland backend's yuv420p + bt709 output (I420 alone
 /// negotiates smpte170m), and a `h264parse` sits before the mp4mux because it
 /// only accepts avc/avc3 while openh264enc (and byte-stream x264enc) emit
@@ -535,8 +535,13 @@ fn build_x11_gstreamer_pipeline(
 ) -> RecordResult<String> {
     let output_str = output_path.to_string_lossy();
     let video_source = get_x11_source(config)?;
+    let format = if config.is_ultra() && profile.encoder == "x264enc" {
+        "Y444"
+    } else {
+        "I420"
+    };
     let video_raw_caps = format!(
-        "video/x-raw,framerate={}/1,format=I420,colorimetry=bt709",
+        "video/x-raw,framerate={}/1,format={format},colorimetry=bt709",
         config.fps
     );
     let (scale_segment, output_size) = match (config.max_resolution, source_size) {
@@ -729,6 +734,19 @@ mod tests {
     ) -> String {
         build_x11_gstreamer_pipeline(config, profile, &config.output_path, false, source_size)
             .expect("expected pipeline string")
+    }
+
+    #[test]
+    fn only_ultra_x264_uses_full_chroma() {
+        let mut config = x11_config(None);
+        for (tier, format, qp) in [(0, "I420", 23), (1, "I420", 20), (2, "Y444", 10)] {
+            config.crf = crate::recording::crf_for_quality(tier);
+            let pipeline = build(&config, h264_profile(), Some((1920, 1200)));
+            assert!(pipeline.contains(&format!("format={format},")));
+            assert!(pipeline.contains(&format!("quantizer={qp} ")));
+        }
+        let vp9 = build(&config, profile_by_encoder("vp9enc"), Some((1920, 1200)));
+        assert!(vp9.contains("format=I420,"));
     }
 
     #[test]

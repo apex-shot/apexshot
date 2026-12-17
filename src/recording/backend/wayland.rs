@@ -296,6 +296,21 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         && encoder_name != "libvpx"
         && encoder_name != "libtheora";
     let use_vaapi = !use_nvenc && super::wf_recorder::should_use_vaapi();
+    // The in-process and VA-API paths only accept subsampled input. Negotiate
+    // full chroma before choosing the path, never by upsampling an NV12 frame.
+    let full_chroma = config.is_ultra()
+        && if use_nvenc {
+            crate::recording::editor::hardware_encode::recording_nvenc_444_works()
+        } else {
+            !use_vaapi && encoder_name == "libx264"
+        };
+    let video_filter = || {
+        if full_chroma {
+            super::crop::wayland_filter_for_format(config.max_resolution, "yuv444p")
+        } else {
+            wayland_video_filter(config.max_resolution)
+        }
+    };
     // Encode 50/60fps window captures in-process and let ffmpeg copy the
     // compressed stream; any failure falls back to the raw pipe below.
     let inprocess_request = super::gst_video::NvencVideoRequest {
@@ -303,7 +318,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         height: input_height,
         fps,
         qp: config
-            .crf
+            .capture_quantizer()
             .saturating_sub(super::crf_resolution_reduction(input_width, input_height)),
     };
     let mut gst_video = if super::gst_video::nvenc_inprocess_eligible(
@@ -312,7 +327,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         final_path
             .extension()
             .is_some_and(|extension| extension == "mp4"),
-        use_nvenc,
+        use_nvenc && !full_chroma,
         config.max_resolution,
         encoder_props,
     ) {
@@ -417,12 +432,11 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             inprocess_request.qp
         );
     } else if use_nvenc {
-        // NVENC recording settings: RC=CQP, profile high.
-        let filter = wayland_video_filter(config.max_resolution);
+        let filter = video_filter();
         let (fit_w, fit_h) =
             super::fit_within_max_resolution(input_width, input_height, config.max_resolution);
         let cqp = config
-            .crf
+            .capture_quantizer()
             .saturating_sub(super::crf_resolution_reduction(fit_w, fit_h));
         let rate_control = nvenc_rate_control(window_target, fps);
         ffmpeg_cmd
@@ -435,7 +449,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             .arg("-qp")
             .arg(cqp.to_string())
             .arg("-profile:v")
-            .arg("high")
+            .arg(if full_chroma { "high444p" } else { "high" })
             .arg("-preset")
             .arg("p5")
             .arg("-tune")
@@ -476,7 +490,7 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             fit_within_max_resolution(input_width, input_height, config.max_resolution);
         // Tier-derived QP like the other encoders (was a fixed 20/24).
         let qp = config
-            .crf
+            .capture_quantizer()
             .saturating_sub(super::crf_resolution_reduction(vaapi_width, vaapi_height));
         let vaapi_args = super::wf_recorder::ffmpeg_vaapi_args(vaapi_width, vaapi_height, qp);
         video_desc = format!("h264_vaapi CQP qp{qp} {vaapi_width}x{vaapi_height} profile=high");
@@ -501,11 +515,8 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             .arg("-bsf:v")
             .arg("h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1");
     } else {
-        // Convert desktop RGBA (full-range RGB) to standard limited-range
-        // YUV420P for broad MP4/player compatibility. Tagging H.264 as full
-        // range can make some Linux players display lifted blacks / a washed
-        // layer, so use normal video range while preserving correct RGB input.
-        let filter = wayland_video_filter(config.max_resolution);
+        // Convert full-range desktop RGB to limited range for both chroma formats.
+        let filter = video_filter();
         ffmpeg_cmd
             .arg("-vf")
             .arg(super::timestamped_video::cfr_filter(fps, &filter))
@@ -521,7 +532,8 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
         // Sane defaults for screen recording.
         if encoder_name == "libx264" {
             ffmpeg_cmd.arg("-preset").arg("veryfast");
-            ffmpeg_cmd.arg("-profile:v").arg("high");
+            let profile = if full_chroma { "high444" } else { "high" };
+            ffmpeg_cmd.arg("-profile:v").arg(profile);
             ffmpeg_cmd.arg("-g").arg((fps * 2).to_string());
             ffmpeg_cmd.arg("-bf").arg("2");
             // Resolution-compensated CRF: the tier base minus the output-size
@@ -529,10 +541,10 @@ pub(in crate::recording) fn record_wayland_with_ffmpeg_sync(
             let (fit_w, fit_h) =
                 super::fit_within_max_resolution(input_width, input_height, config.max_resolution);
             let crf = config
-                .crf
+                .capture_quantizer()
                 .saturating_sub(super::crf_resolution_reduction(fit_w, fit_h));
             ffmpeg_cmd.arg("-crf").arg(crf.to_string());
-            video_desc = format!("libx264 CRF{crf} preset=veryfast profile=high");
+            video_desc = format!("libx264 CRF{crf} preset=veryfast profile={profile}");
             // x264 sets VUI color metadata from its own params, ignoring
             // ffmpeg's -color_* output options — pass them explicitly so the
             // transfer/primaries tags actually land in the file. Strict

@@ -315,6 +315,20 @@ impl Default for RecordingConfig {
 }
 
 impl RecordingConfig {
+    // Test the base tier before resolution compensation. A small High recording
+    // can reach the same numeric quantizer without opting into 4:4:4.
+    fn is_ultra(&self) -> bool {
+        self.crf == crf_for_quality(2)
+    }
+
+    fn capture_quantizer(&self) -> u32 {
+        if self.is_ultra() {
+            10
+        } else {
+            self.crf
+        }
+    }
+
     /// Whether this target should record pointer motion and click metadata.
     pub(crate) fn pointer_track_enabled(&self) -> bool {
         self.pointer_track && self.target != RecordingTarget::Window
@@ -698,6 +712,8 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(config.crf, 16);
+        assert!(config.is_ultra());
+        assert_eq!(config.capture_quantizer(), 10);
     }
 
     #[test]
