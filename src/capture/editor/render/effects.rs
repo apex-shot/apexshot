@@ -467,31 +467,24 @@ pub fn apply_focus_rect(image: &mut RgbaImage, rect: Rect, intensity: f64) {
     let x1 = (rect.x + rect.width).max(0) as u32;
     let y1 = (rect.y + rect.height).max(0) as u32;
 
-    darken_region(image, 0, 0, image_width, y0, intensity);
-    darken_region(image, 0, y1, image_width, image_height, intensity);
-    darken_region(image, 0, y0, x0, y1, intensity);
-    darken_region(image, x1, y0, image_width, y1, intensity);
-}
-fn darken_region(
-    image: &mut RgbaImage,
-    x_start: u32,
-    y_start: u32,
-    x_end: u32,
-    y_end: u32,
-    intensity: f64,
-) {
-    if x_start >= x_end || y_start >= y_end {
-        return;
-    }
-
-    let keep_ratio = (1.0 - (intensity / 100.0).clamp(0.10, 0.90)).clamp(0.10, 0.90);
-
-    for y in y_start..y_end {
-        for x in x_start..x_end {
-            let pixel = image.get_pixel_mut(x, y);
-            pixel[0] = (pixel[0] as f64 * keep_ratio).round() as u8;
-            pixel[1] = (pixel[1] as f64 * keep_ratio).round() as u8;
-            pixel[2] = (pixel[2] as f64 * keep_ratio).round() as u8;
+    // The intensity is constant for the entire frame. Round once per
+    // possible channel value, not three times per pixel on every slider step.
+    let keep = (1.0 - (intensity / 100.0).clamp(0.10, 0.90)).clamp(0.10, 0.90);
+    let lut: [u8; 256] = std::array::from_fn(|i| (i as f64 * keep).round() as u8);
+    let darken = |bytes: &mut [u8]| {
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel[0] = lut[pixel[0] as usize];
+            pixel[1] = lut[pixel[1] as usize];
+            pixel[2] = lut[pixel[2] as usize];
+        }
+    };
+    let stride = image_width as usize * 4;
+    for (y, row) in image.chunks_exact_mut(stride).enumerate() {
+        if (y0..y1).contains(&(y as u32)) {
+            darken(&mut row[..x0 as usize * 4]);
+            darken(&mut row[x1 as usize * 4..]);
+        } else {
+            darken(row);
         }
     }
 }

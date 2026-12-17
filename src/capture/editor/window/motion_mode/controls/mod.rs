@@ -12,6 +12,7 @@ use super::{MotionModeChrome, MotionModeParts, MotionRuntime, MotionSession};
 
 mod camera;
 mod clip_menu;
+pub(in crate::capture::editor::window) mod hierarchy;
 mod playback;
 mod sync;
 mod text;
@@ -32,7 +33,7 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     in_motion: Rc<Cell<bool>>,
     refresh_history_inspectors: Rc<dyn Fn(&MotionState)>,
 ) -> Rc<dyn Fn(&str)> {
-    let camera = camera::Camera::new(parts, session);
+    let camera = Rc::new(camera::Camera::new(parts, session));
     let redraw = sync::make_redraw(parts, session, chrome.clone(), camera.clone());
     // Playhead changes do not alter the inspector or track geometry. Updating
     // only the moving pieces avoids running every slider sync and a full
@@ -105,31 +106,39 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     let request_live_preview = {
         let session = session.runtime.clone();
         let preview = parts.shell.preview.clone();
-        let gallery = parts.text.gallery.clone();
-        let gen = Rc::new(Cell::new(0u32));
+        let gallery = Rc::new(parts.text.gallery.clone());
+        // Pointer bursts share one frame-clock callback. Only the latest
+        // text state reaches a visible gallery, and one quiet deadline
+        // restores the settled preview regardless of input frequency.
+        let last_input = Rc::new(Cell::new(None::<Instant>));
         Rc::new(move || {
-            {
-                let runtime = session.borrow();
-                let segments: Vec<_> = runtime
-                    .motion
-                    .text_group_indices()
-                    .map(|index| runtime.motion.text_segments[index].clone())
-                    .collect();
-                gallery.refresh(&segments, 0);
-            }
             session.borrow_mut().live_preview = true;
             preview.queue_draw();
-            let token = gen.get().wrapping_add(1);
-            gen.set(token);
+            if last_input.replace(Some(Instant::now())).is_some() {
+                return;
+            }
             let session = session.clone();
-            let preview = preview.clone();
-            let gen = gen.clone();
-            glib::timeout_add_local(std::time::Duration::from_millis(90), move || {
-                if gen.get() != token {
+            let last_input = last_input.clone();
+            let gallery = gallery.clone();
+            let refreshed = Cell::new(None);
+            preview.add_tick_callback(move |widget, _| {
+                let Some(last) = last_input.get() else {
                     return glib::ControlFlow::Break;
+                };
+                if refreshed.get() != Some(last) && gallery.animations.is_mapped() {
+                    let runtime = session.borrow();
+                    gallery.refresh(
+                        &runtime.motion.text_segments,
+                        runtime.motion.selected_text.unwrap_or(0),
+                    );
+                    refreshed.set(Some(last));
                 }
+                if last.elapsed() < std::time::Duration::from_millis(90) {
+                    return glib::ControlFlow::Continue;
+                }
+                last_input.set(None);
                 session.borrow_mut().live_preview = false;
-                preview.queue_draw();
+                widget.queue_draw();
                 glib::ControlFlow::Break
             });
         })
@@ -217,10 +226,12 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
 
     camera.install(
         session,
+        &parts.timeline.motion_track,
         redraw.clone(),
         request_live_preview.clone(),
         request_transition_preview.clone(),
     );
+    hierarchy::install(parts, session, redraw.clone(), camera.clone());
     transform::install(
         parts,
         session,
@@ -330,7 +341,11 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     // Tab clicks need the same complete inspector sync as timeline clicks.
     // Only explicit navigation selects the first clip, never a background redraw.
     let runtime = session.runtime.clone();
+    let hierarchy = parts.transform.hierarchy.clone();
     Rc::new(move |page| {
+        if page == super::MOTION_PAGE {
+            hierarchy.close_detail();
+        }
         if matches!(page, super::MOTION_PAGE | super::TEXT_PAGE) {
             select_first_clip(&mut runtime.borrow_mut(), page == super::TEXT_PAGE);
             redraw();

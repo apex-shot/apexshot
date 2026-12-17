@@ -179,10 +179,7 @@ pub(super) fn install_focus_bar_tick(
 
         let area_w = widget.width() as f64;
         let area_h = widget.height() as f64;
-        let y = rect.y as f64 * view.scale + view.offset_y;
-        let rect_h = rect.height as f64 * view.scale;
-        let rect_cx =
-            rect.x as f64 * view.scale + view.offset_x + rect.width as f64 * view.scale / 2.0;
+        let (rect_cx, y, rect_h) = super::floating_bar::effect_slider_anchor(view, rect);
         let gap = 12.0;
         let (mut slider_w, mut slider_h) = known.get();
         let (sbw, sbh) = (slider_bar.width() as f64, slider_bar.height() as f64);
@@ -245,7 +242,7 @@ mod tests {
             source.contains("set_bar_shown(&label_bar, show_bar)")
                 && source.contains("dock_position(&dock_refs, label_bar.width() as f64)")
                 && source.contains("set_dock_reserve(&inset, \"focus\"")
-                && source.contains("rect.x as f64 * view.scale + view.offset_x")
+                && source.contains("effect_slider_anchor(view, rect)")
                 && source.contains("move_bar(&slider_bar,"),
             "The label docks in the chrome band while the intensity slider follows its rect"
         );

@@ -18,7 +18,6 @@ use crate::recording::editor::model::{
 };
 use crate::typography::UI_FONT_FAMILY;
 
-use super::icon_names::custom::{EDIT_UNDO_RTL_SYMBOLIC, EDIT_UNDO_SYMBOLIC};
 use super::motion_mode::{MotionHoverTrack, MotionRuntime};
 
 /// Row metrics of the compact dock, in logical pixels.
@@ -44,8 +43,6 @@ pub(super) struct MotionTimeline {
     pub play_btn: Button,
     pub skip_back: Button,
     pub skip_forward: Button,
-    pub undo_btn: Button,
-    pub redo_btn: Button,
     pub playhead_clock: Label,
     pub duration_clock: Label,
     pub ruler: DrawingArea,
@@ -88,11 +85,6 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
     let skip_back = icon_button("media-skip-backward-symbolic", &t("Skip back 1s"));
     let skip_forward = icon_button("media-skip-forward-symbolic", &t("Skip forward 1s"));
 
-    let undo_btn = icon_button(EDIT_UNDO_SYMBOLIC, &t("Undo"));
-    let redo_btn = icon_button(EDIT_UNDO_RTL_SYMBOLIC, &t("Redo"));
-    undo_btn.set_sensitive(false);
-    redo_btn.set_sensitive(false);
-
     let toolbar = gtk4::CenterBox::new();
     toolbar.add_css_class("recording-editor-timeline-toolbar");
     toolbar.set_hexpand(true);
@@ -107,14 +99,7 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
     center.append(&skip_forward);
     center.append(&duration_clock);
 
-    let right = GtkBox::new(Orientation::Horizontal, 6);
-    right.set_halign(Align::End);
-    right.set_hexpand(true);
-    right.append(&undo_btn);
-    right.append(&redo_btn);
-
     toolbar.set_center_widget(Some(&center));
-    toolbar.set_end_widget(Some(&right));
 
     // The ruler and playhead are painted by hand rather than styled, so they
     // need the same light/dark decision the themed surfaces get.
@@ -205,8 +190,6 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
         play_btn,
         skip_back,
         skip_forward,
-        undo_btn,
-        redo_btn,
         playhead_clock,
         duration_clock,
         ruler,
@@ -996,6 +979,35 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
             },
             disabled,
         );
+        if !text && index == 0 {
+            if let Some((width, destination_x)) = opening_thumbnails(&runtime.motion, w) {
+                let segment = &runtime.motion.segments[index];
+                rounded_rect(cr, x0, y, clip_w, clip_h, 9.0);
+                cr.set_source_rgba(tone.fill.0, tone.fill.1, tone.fill.2, tone.fill.3);
+                let _ = cr.fill();
+                for (pose, x) in [
+                    (segment.incoming_pose(), x0 + (clip_w - width) / 2.0),
+                    (segment.final_pose(), destination_x),
+                ] {
+                    let _ = cr.save();
+                    rounded_rect(cr, x, y + 1.0, width, clip_h - 2.0, 8.0);
+                    cr.clip();
+                    cr.push_group();
+                    paint_motion_thumbnail_backdrop(cr, x, y, width, clip_h, 1.0);
+                    paint_motion_thumbnail_texture(cr, runtime, pose, x, y, width, clip_h);
+                    let _ = cr.pop_group_to_source();
+                    let _ = cr.paint_with_alpha(tone.label);
+                    let _ = cr.restore();
+                }
+                if is_selected {
+                    rounded_rect(cr, x0 + 0.75, y + 0.75, clip_w - 1.5, clip_h - 1.5, 8.25);
+                    cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
+                    cr.set_line_width(1.5);
+                    let _ = cr.stroke();
+                }
+                continue;
+            }
+        }
         rounded_rect(cr, x0, y, clip_w, clip_h, 5.0);
         cr.set_source_rgba(tone.fill.0, tone.fill.1, tone.fill.2, tone.fill.3);
         let _ = cr.fill();
@@ -1038,6 +1050,41 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
     }
 }
 
+/// Both drawing and hit testing use the actual gap, never the hover ghost.
+/// The destination is a held pose, not a second editable clip.
+fn opening_thumbnails(motion: &MotionState, width: f64) -> Option<(f64, f64)> {
+    let first = motion.segments.first()?;
+    let clip_w = time_to_x(first.end, motion.duration, width);
+    if first.start != 0.0 || first.timing.transition_duration <= 0.0 || clip_w <= 20.0 {
+        return None;
+    }
+    let next = motion
+        .segments
+        .get(1)
+        .map_or(motion.duration, |clip| clip.start);
+    let thumb_w = ((MOTION_LANE_HEIGHT - 2.0 * CLIP_INSET) * 1.7).min(clip_w - 10.0);
+    let destination_x = clip_w + 8.0;
+    (destination_x + thumb_w <= time_to_x(next, motion.duration, width))
+        .then_some((thumb_w, destination_x))
+}
+
+pub(super) fn available_motion_span(
+    motion: &MotionState,
+    time: f64,
+    width: f64,
+) -> Option<(f64, f64)> {
+    let span = motion.motion_add_span(time)?;
+    if let Some((thumb_w, destination_x)) = opening_thumbnails(motion, width) {
+        // Check the fitted start too: a nearby clip can force the candidate
+        // back over the held pose even when the pointer is past it.
+        let reserved_end = (destination_x + thumb_w).max(time_to_x(2.0, motion.duration, width));
+        if time_to_x(time.min(span.0), motion.duration, width) < reserved_end {
+            return None;
+        }
+    }
+    Some(span)
+}
+
 /// The one-second Intro a free leading motion gap offers. `None` once a clip
 /// starts before the first second, because a default move could not fit.
 fn motion_intro_span(motion: &MotionState) -> Option<(f64, f64)> {
@@ -1059,15 +1106,14 @@ pub(super) fn insertion_span(
             .text_add_span(motion.snap_text_time(time, tolerance, None))
             .or(Some(span));
     }
-    let span = motion.motion_add_span(time)?;
+    let span = available_motion_span(motion, time, width)?;
     if let Some(intro) = motion_intro_span(motion) {
         if time <= intro.1 {
             return Some(intro);
         }
     }
-    motion
-        .motion_add_span(motion.snap_effect_time(time, tolerance, None))
-        .or(Some(span))
+    let snapped = motion.snap_effect_time(time, tolerance, None);
+    available_motion_span(motion, snapped, width).or(Some(span))
 }
 
 fn draw_motion_clip_details(
@@ -1751,9 +1797,13 @@ fn draw_playhead(
     let h = height.max(1) as f64;
     let x = time_to_x(runtime.motion.playhead, runtime.motion.duration, w).floor() + 0.5;
 
-    // Stem: thin line running from the handle to the bottom of the board. The
-    // recording editor paints the same mark black on its light timeline.
-    let (stem_r, stem_g, stem_b) = if light {
+    let opening = runtime
+        .motion
+        .selected_segment()
+        .is_some_and(|clip| clip.start == 0.0 && clip.timing.transition_duration > 0.0);
+    let (stem_r, stem_g, stem_b) = if opening {
+        (0.86, 0.22, 0.20)
+    } else if light {
         (0.07, 0.08, 0.09)
     } else {
         (0.86, 0.90, 0.98)
@@ -1988,6 +2038,21 @@ mod tests {
         let mut short_gap = MotionState::default();
         short_gap.add_segment_at(0.5).unwrap();
         assert_eq!(motion_intro_span(&short_gap), None);
+    }
+
+    #[test]
+    fn opening_destination_is_not_an_insertion_target() {
+        let mut motion = MotionState::default();
+        motion.add_segment_at(0.0).unwrap();
+        motion.segments[0].timing.transition_duration = 1.0;
+        let width = motion.duration * 100.0;
+        assert_eq!(super::insertion_span(&motion, false, 1.5, width), None);
+        assert_eq!(
+            super::insertion_span(&motion, false, 2.0, width),
+            Some((2.0, 3.0))
+        );
+        motion.add_segment_at(2.9).unwrap();
+        assert_eq!(super::insertion_span(&motion, false, 2.1, width), None);
     }
 
     #[test]

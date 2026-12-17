@@ -183,7 +183,8 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) preview_busy: bool,
     /// A newer frame was requested while a composite was in flight.
     pub(in crate::capture::editor::window) preview_dirty: bool,
-    pub(in crate::capture::editor::window) preview_tx: Option<mpsc::Sender<Option<PreviewResult>>>,
+    pub(super) worker_card_revision: Option<u64>,
+    pub(super) preview_tx: Option<mpsc::Sender<super::preview::PreviewJob>>,
     pub(in crate::capture::editor::window) preview_rx:
         Option<mpsc::Receiver<Option<PreviewResult>>>,
 }
@@ -222,6 +223,7 @@ impl MotionRuntime {
             preview_frame: None,
             preview_busy: false,
             preview_dirty: false,
+            worker_card_revision: None,
             preview_tx: None,
             preview_rx: None,
         }
@@ -711,6 +713,10 @@ impl MotionSession {
     pub(in crate::capture::editor::window) fn clear_snapshot(&self) {
         let mut runtime = self.runtime.borrow_mut();
         runtime.snapshot = None;
+        // Dropping the request channel releases the worker's full-size card.
+        runtime.preview_tx = None;
+        runtime.preview_rx = None;
+        runtime.worker_card_revision = None;
         runtime.card = None;
         runtime.card_preview = None;
         runtime.card_scale = 1.0;

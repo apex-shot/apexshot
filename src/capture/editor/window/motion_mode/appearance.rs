@@ -1578,6 +1578,7 @@ fn build_appearance_panel(
             let runtime = session.runtime.clone();
             let w_entry = w_entry.clone();
             let h_entry = h_entry.clone();
+            let previous = Cell::new(None);
             move |_, _| {
                 if !w_entry
                     .state_flags()
@@ -1587,12 +1588,18 @@ fn build_appearance_panel(
                         .contains(gtk4::StateFlags::FOCUS_WITHIN)
                 {
                     let (width, height) = appearance_frame_size(&runtime.borrow(), true);
+                    if previous.replace(Some((width, height))) == Some((width, height)) {
+                        return glib::ControlFlow::Continue;
+                    }
                     if w_entry.text().as_str() != width.to_string() {
                         w_entry.set_text(&width.to_string());
                     }
                     if h_entry.text().as_str() != height.to_string() {
                         h_entry.set_text(&height.to_string());
                     }
+                } else {
+                    // Reconcile typed dimensions once focus leaves the fields.
+                    previous.set(None);
                 }
                 glib::ControlFlow::Continue
             }
@@ -1602,10 +1609,15 @@ fn build_appearance_panel(
             let source_state = session.source_state.clone();
             let w_entry = w_entry.clone();
             let h_entry = h_entry.clone();
+            let previous = Cell::new(None);
             move |_, _| {
                 if let Some(source) = source_state.borrow().as_ref() {
                     let state = source.lock().unwrap();
                     let (width, height) = state.export_dimensions(state.source_upscale);
+                    drop(state);
+                    if previous.replace(Some((width, height))) == Some((width, height)) {
+                        return glib::ControlFlow::Continue;
+                    }
                     if w_entry.text().as_str() != width.to_string() {
                         w_entry.set_text(&width.to_string());
                     }
@@ -2034,7 +2046,12 @@ fn build_appearance_panel(
     }
 
     let watermark = super::watermark::build_motion_watermark_panel(window, session, preview);
-    root.append(&motion_disclosure_row("Watermark", &watermark));
+    root.append(&motion_disclosure_row_with_badge(
+        "Watermark",
+        &watermark,
+        true,
+        None,
+    ));
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
@@ -2185,7 +2202,7 @@ type RevealAction = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 /// stay usable; the badge only says which tier owns them, so it is hidden
 /// once Studio is unlocked. Activation can happen while the editor is open,
 /// so the check runs again whenever the header is shown.
-fn append_studio_badge(header: &GtkBox) {
+pub(in crate::capture::editor::window) fn append_studio_badge(header: &GtkBox) {
     let badge = Label::new(Some(&t("Studio")));
     badge.add_css_class("editor-studio-badge");
     badge.set_valign(Align::Center);
@@ -2930,7 +2947,10 @@ mod tests {
         let source = include_str!("appearance.rs");
         let production = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(production.contains("build_motion_watermark_panel(window, session, preview)"));
-        assert!(production.contains("motion_disclosure_row(\"Watermark\", &watermark)"));
+        let compact: String = production.split_whitespace().collect();
+        assert!(
+            compact.contains("motion_disclosure_row_with_badge(\"Watermark\",&watermark,true,None")
+        );
         assert!(!production.contains("motion_disclosure_row(\"Frame\", &frame_section)"));
         assert!(production.contains("session.set_frame_picker(body)"));
     }

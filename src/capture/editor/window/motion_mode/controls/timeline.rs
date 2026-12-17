@@ -4,7 +4,7 @@ use gtk4::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::super::super::motion_timeline::{insertion_span, CLIP_INSET};
+use super::super::super::motion_timeline::{available_motion_span, insertion_span, CLIP_INSET};
 use super::super::{MotionHoverTrack, MotionModeParts, MotionRuntime, MotionSession};
 use super::clip_menu::{show_clip_menu, ClipMenuTarget};
 use super::{Redraw, RequestTextTransitionPreview, RequestTransitionPreview};
@@ -293,11 +293,11 @@ pub(super) fn install(
                 let mut runtime = session.borrow_mut();
                 let duration = runtime.motion.duration.max(0.001);
                 let raw_time = ((x / width) * duration).clamp(0.0, duration);
-                runtime.source_selected = false;
                 // Selection tests the real pointer position: snapping it first
                 // could land on the next clip's edge and select it while the user
                 // clicked in the empty gap before it.
                 if let Some(index) = runtime.motion.segment_index_at(raw_time) {
+                    runtime.source_selected = false;
                     runtime.motion.selected = Some(index);
                     runtime.motion.selected_text = None;
                 } else {
@@ -305,6 +305,7 @@ pub(super) fn install(
                     else {
                         return;
                     };
+                    runtime.source_selected = false;
                     runtime.begin_motion_edit();
                     runtime.motion.add_segment_at(time);
                 }
@@ -886,12 +887,17 @@ pub(super) fn install(
     }
 
     parts.transform.motion_add_btn.connect_clicked({
+        let track = parts.timeline.motion_track.clone();
         let session = session.runtime.clone();
         let redraw = redraw.clone();
         move |_| {
             {
                 let mut runtime = session.borrow_mut();
                 let playhead = runtime.motion.playhead;
+                let width = track.allocated_width().max(1) as f64;
+                if available_motion_span(&runtime.motion, playhead, width).is_none() {
+                    return;
+                }
                 runtime.source_selected = false;
                 runtime.begin_motion_edit();
                 runtime.motion.add_segment_at(playhead);

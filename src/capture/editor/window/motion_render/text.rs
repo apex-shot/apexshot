@@ -248,11 +248,8 @@ impl MotionTextPlacement {
         ])
     }
 
-    fn visual_stage_bounds(&self) -> Option<[f64; 4]> {
-        let [x, y, w, h] = self.ink_stage_bounds()?;
-        let pad_x = (w * 0.21).max(13.0);
-        let pad_y = (h * 0.72).max(15.0);
-        Some([x - pad_x, y - pad_y, w + pad_x * 2.0, h + pad_y * 2.0])
+    fn visual_stage_bounds(&self, stage: MotionStage) -> Option<[f64; 4]> {
+        title_hover_bounds(stage, self.ink_stage_bounds()?)
     }
 
     fn caret_stage_line(&self, byte: usize, text: &str) -> ((f64, f64), (f64, f64)) {
@@ -918,6 +915,8 @@ fn motion_text_word_clip_rects(
 /// Text occupies a column outside the image. Only the card's center moves;
 /// its composition scale stays identical to the frame without text.
 struct OutsideTextLayout {
+    indices: Vec<usize>,
+    other_clips: Vec<OutsideTextLayout>,
     card_stage: MotionStage,
     text_width: f64,
     heights: Vec<f64>,
@@ -932,6 +931,8 @@ const GUIDE_PADDING: f64 = 0.032;
 
 /// Ease the image independently of the title's own animation. Work in timeline
 /// seconds so scrubbing, playback and export all land on the same framing.
+const OUTSIDE_CARD_EASE: f64 = 0.4;
+
 fn outside_card_stage(
     context: &Context,
     stage: MotionStage,
@@ -940,7 +941,7 @@ fn outside_card_stage(
     composition: CompositionLayout,
     active: Option<&OutsideTextLayout>,
 ) -> MotionStage {
-    const EASE: f64 = 0.4;
+    const EASE: f64 = OUTSIDE_CARD_EASE;
     let mut previous: Option<&MotionTextSegment> = None;
     let mut next = None;
     // Titles sharing a range are measured as one column. The two groups
@@ -1031,14 +1032,44 @@ fn outside_text_layout_for_target(
     motion: &MotionState,
     time: f64,
     composition: CompositionLayout,
-    target: Option<(u8, u8)>,
+    target: Option<(usize, (u8, u8))>,
 ) -> Option<OutsideTextLayout> {
-    let texts: Vec<_> = outside_lines_at(motion, time).map(|(_, s)| s).collect();
-    let first = texts.first()?;
-    let (anchor, direction) = target.unwrap_or((
-        first.format.outside_anchor.min(3),
-        first.format.outside_alignment,
-    ));
+    // One clip owns one column, regardless of which line was grabbed.
+    let mut clips: Vec<Vec<usize>> = Vec::new();
+    for (index, line) in outside_lines_at(motion, time) {
+        if let Some(indices) = clips.iter_mut().find(|ids| line.same_group(&motion.text_segments[ids[0]])) {
+            indices.push(index);
+        } else {
+            clips.push(vec![index]);
+        }
+    }
+    let mut groups = clips.into_iter().filter_map(|indices| {
+        let format = &motion.text_segments[indices[0]].format;
+        let edge = format.outside_anchor.min(3);
+        let dragged = target.filter(|(index, _)| indices.contains(index));
+        let stop = dragged.map_or(
+            (edge, supported_alignment(edge, format.outside_alignment)),
+            |(_, stop)| stop,
+        );
+        outside_stack_layout(
+            context, stage, motion, composition, indices, stop, dragged.is_none(),
+        )
+    });
+    let mut first = groups.next()?;
+    first.other_clips.extend(groups);
+    Some(first)
+}
+
+fn outside_stack_layout(
+    context: &Context,
+    stage: MotionStage,
+    motion: &MotionState,
+    composition: CompositionLayout,
+    indices: Vec<usize>,
+    (anchor, direction): (u8, u8),
+    animate: bool,
+) -> Option<OutsideTextLayout> {
+    let first = &motion.text_segments[*indices.first()?];
     let side = anchor == 0 || anchor == 2;
     // Reserve the outer strip for the eight stops, then inset the text
     // within its guide. Use stage units so a drop stays put at export scale.
@@ -1054,16 +1085,17 @@ fn outside_text_layout_for_target(
         let fraction = if auto {
             0.35
         } else {
-            first.format.wrap_width.clamp(0.2, 0.6)
+            first.format.wrap_width.clamp(MIN_MOTION_TEXT_WIDTH, 0.6)
         };
         (stage.bounds_w * fraction).min(available)
     } else {
         available
     };
     let mut natural_width: f64 = 0.0;
-    let mut heights: Vec<_> = texts
+    let mut heights: Vec<_> = indices
         .iter()
-        .map(|s| {
+        .map(|&index| {
+            let s = &motion.text_segments[index];
             let layout = motion_text_layout(
                 context,
                 &s.format,
@@ -1108,6 +1140,8 @@ fn outside_text_layout_for_target(
         _ => (0.0, y - gap - image_bottom),
     };
     let mut result = OutsideTextLayout {
+        indices,
+        other_clips: Vec::new(),
         card_stage: MotionStage {
             center_x: stage.center_x + dx,
             center_y: stage.center_y + dy,
@@ -1120,19 +1154,14 @@ fn outside_text_layout_for_target(
         y,
         alpha: 1.0,
     };
-    if target.is_some() {
+    if !animate {
         return Some(result);
     }
     if let Some(from) = first.format.outside_from_anchor {
-        let mut previous = motion.clone();
-        for text in &mut previous.text_segments {
-            text.format.outside_anchor = from;
-            if let Some(alignment) = first.format.outside_from_alignment {
-                text.format.outside_alignment = alignment;
-            }
-            text.format.outside_from_anchor = None;
-        }
-        if let Some(old) = outside_text_layout_at(context, stage, &previous, time, composition) {
+        let alignment = first.format.outside_from_alignment.unwrap_or(direction);
+        if let Some(old) = outside_stack_layout(
+            context, stage, motion, composition, result.indices.clone(), (from, alignment), false,
+        ) {
             let mix = first.format.outside_mix.clamp(0.0, 1.0);
             let lerp = |a: f64, b: f64| a + (b - a) * mix;
             let (start_x, start_y) = match first.format.outside_card_start {
@@ -1217,14 +1246,14 @@ fn visible_text_placement(
         return Some(placement);
     }
     let group = outside_text_layout_at(context, card.stage, motion, time, card.composition)?;
+    let group = group.stack_for(index)?;
     if group.alpha < 0.02 {
         return None;
     }
     let mut top = group.y;
-    for ((i, line), &height) in outside_lines_at(motion, time).zip(&group.heights)
-    {
+    for (&i, &height) in group.indices.iter().zip(&group.heights) {
         if i == index {
-            let (placement, _) = outside_line(context, card, line, time, &group, top, height)?;
+            let (placement, _) = outside_line(context, card, segment, time, group, top, height)?;
             if placement.effective_alpha() < 0.02 {
                 return None;
             }
@@ -1243,14 +1272,15 @@ pub(super) fn hovered_text(
     pointer: (f64, f64),
 ) -> Option<(usize, [f64; 4])> {
     let (x, y) = pointer;
-    if let Some(group) = outside_text_layout_at(context, card.stage, motion, time, card.composition) {
+    let layout = outside_text_layout_at(context, card.stage, motion, time, card.composition);
+    for group in layout.iter().flat_map(OutsideTextLayout::stacks) {
         if group.alpha >= 0.02 {
             let mut top = group.y;
-            for ((index, line), &height) in outside_lines_at(motion, time).zip(&group.heights)
-            {
+            for (&index, &height) in group.indices.iter().zip(&group.heights) {
+                let line = &motion.text_segments[index];
                 if y >= top - 16.0 && y <= top + height + 16.0 {
                     if let Some((placement, _)) =
-                        outside_line(context, card, line, time, &group, top, height)
+                        outside_line(context, card, line, time, group, top, height)
                     {
                         if placement.effective_alpha() >= 0.02 {
                             if let Some([bx, by, bw, bh]) = placement.ink_stage_bounds() {
@@ -1259,7 +1289,7 @@ pub(super) fn hovered_text(
                                     && y >= by - 5.0
                                     && y <= by + bh + 5.0
                                 {
-                                    if let Some(bounds) = placement.visual_stage_bounds() {
+                                    if let Some(bounds) = title_hover_bounds(card.stage, [bx, by, bw, bh]) {
                                         return Some((index, bounds));
                                     }
                                 }
@@ -1281,7 +1311,7 @@ pub(super) fn hovered_text(
             continue;
         };
         if placement.contains_stage_point(x, y, placement.local_slop(6.0)) {
-            if let Some(bounds) = placement.visual_stage_bounds() {
+            if let Some(bounds) = placement.visual_stage_bounds(card.stage) {
                 return Some((index, bounds));
             }
         }
@@ -1300,7 +1330,7 @@ pub(in crate::capture::editor::window) fn active_text_bounds(
 ) -> Option<[f64; 4]> {
     if let Some(index) = preferred {
         if let Some(bounds) =
-            visible_text_placement(context, card, motion, time, index).and_then(|p| p.visual_stage_bounds())
+            visible_text_placement(context, card, motion, time, index).and_then(|p| p.visual_stage_bounds(card.stage))
         {
             return Some(bounds);
         }
@@ -1310,7 +1340,7 @@ pub(in crate::capture::editor::window) fn active_text_bounds(
             continue;
         }
         if let Some(bounds) =
-            visible_text_placement(context, card, motion, time, index).and_then(|p| p.visual_stage_bounds())
+            visible_text_placement(context, card, motion, time, index).and_then(|p| p.visual_stage_bounds(card.stage))
         {
             return Some(bounds);
         }
@@ -1326,7 +1356,7 @@ pub(in crate::capture::editor::window) fn text_bounds_at(
     time: f64,
     index: usize,
 ) -> Option<[f64; 4]> {
-    visible_text_placement(context, card, motion, time, index)?.visual_stage_bounds()
+    visible_text_placement(context, card, motion, time, index)?.visual_stage_bounds(card.stage)
 }
 
 /// Caret byte offset nearest to a stage-space pointer on the given title.
@@ -1373,6 +1403,7 @@ pub(in crate::capture::editor::window) fn text_caret_line(
 
 #[derive(Clone, Copy)]
 pub(super) struct TextDrag {
+    pub index: usize,
     pub origin: (f64, f64),
     pub point: (f64, f64),
     pub card_offset: (f64, f64),
@@ -1431,6 +1462,7 @@ impl TextDrag {
         let offset = card_offset(card.stage, &group);
         let edge = format.outside_anchor.min(3);
         Some(Self {
+            index,
             origin,
             point: origin,
             card_offset: offset,
@@ -1459,7 +1491,7 @@ impl TextDrag {
             motion,
             time,
             card.composition,
-            Some(target),
+            Some((self.index, target)),
         ) {
             self.target = target;
             self.goal = card_offset(card.stage, &group);
@@ -1489,17 +1521,27 @@ impl TextDrag {
             motion,
             time,
             card.composition,
-            Some(self.target),
+            Some((self.index, self.target)),
         ) else {
             return;
         };
-        draw_text_hover(cr, group.drop_outline(card.stage, self.target));
+        if let Some(stack) = group.stack_for(self.index) {
+            draw_text_hover(cr, stack.drop_outline(card.stage, self.target));
+        }
         paint_outside_motion_text(cr, card, card.stage, motion, time, &group);
         draw_drop_targets(cr, card.stage, self.target);
     }
 }
 
 impl OutsideTextLayout {
+    fn stacks(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.other_clips)
+    }
+
+    fn stack_for(&self, index: usize) -> Option<&Self> {
+        self.stacks().find(|stack| stack.indices.contains(&index))
+    }
+
     fn drop_outline(&self, stage: MotionStage, (edge, direction): (u8, u8)) -> [f64; 4] {
         let unit = stage.bounds_w.min(stage.bounds_h);
         let pad = unit * GUIDE_PADDING;
@@ -1530,6 +1572,17 @@ impl OutsideTextLayout {
             ]
         }
     }
+}
+
+// Padding belongs to the editor, not to the paragraph. Keep it in logical
+// pixels even for large or wrapped titles. The preview inset outside the
+// stage leaves room for the handle when the last line reaches the bottom.
+fn title_hover_bounds(stage: MotionStage, [x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
+    let left = (x - 13.0).max(stage.center_x - stage.bounds_w * 0.5 + 2.0);
+    let right = (x + w + 13.0).min(stage.center_x + stage.bounds_w * 0.5 - 2.0);
+    let top = (y - 15.0).max(stage.center_y - stage.bounds_h * 0.5 + 2.0);
+    let bottom = (y + h + 15.0).min(stage.center_y + stage.bounds_h * 0.5 - 2.0);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
 pub(super) fn draw_text_hover(cr: &Context, [x, y, w, h]: [f64; 4]) {
@@ -1705,23 +1758,25 @@ fn paint_outside_motion_text(
     time: f64,
     group: &OutsideTextLayout,
 ) {
-    let mut y = group.y;
-    for ((_, segment), height) in outside_lines_at(motion, time).zip(&group.heights)
-    {
-        if let Some((mut placement, frame)) =
-            outside_line(context, card, segment, time, group, y, *height)
-        {
-            if let Some(frame) = frame {
-                let _ = context.save();
-                context.transform(placement.to_stage);
-                placement.to_stage = Matrix::identity();
-                paint_animated_title(context, &placement, segment, frame, time);
-                let _ = context.restore();
-            } else {
-                placement.paint(context);
+    for group in group.stacks() {
+        let mut y = group.y;
+        for (&index, height) in group.indices.iter().zip(&group.heights) {
+            let segment = &motion.text_segments[index];
+            if let Some((mut placement, frame)) =
+                outside_line(context, card, segment, time, group, y, *height)
+            {
+                if let Some(frame) = frame {
+                    let _ = context.save();
+                    context.transform(placement.to_stage);
+                    placement.to_stage = Matrix::identity();
+                    paint_animated_title(context, &placement, segment, frame, time);
+                    let _ = context.restore();
+                } else {
+                    placement.paint(context);
+                }
             }
+            y += height;
         }
-        y += height;
     }
 }
 

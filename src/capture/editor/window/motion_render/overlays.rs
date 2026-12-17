@@ -1,28 +1,5 @@
 use crate::recording::editor::model::{MotionWatermark, WatermarkStyle};
 
-/// Where a watermark lands inside a card rectangle, in that rectangle's own
-/// units. The compositor places it on the card and the Watermark pad on its
-/// thumbnail, so both show the same placement at their own scale.
-pub(in crate::capture::editor::window) fn motion_watermark_rect(
-    (left, top, card_w, card_h): (f64, f64, f64, f64),
-    position: (f64, f64),
-    size: f64,
-    inset: f64,
-    (source_w, source_h): (f64, f64),
-) -> (f64, f64, f64, f64) {
-    let width = (card_w * size.clamp(0.02, 0.8)).max(1.0);
-    let height = (width * source_h / source_w.max(1.0))
-        .min(card_h * 0.8)
-        .max(1.0);
-    let inset_x = (card_w * inset.clamp(0.0, 0.45)).min((card_w - width).max(0.0) * 0.5);
-    let inset_y = inset_x.min((card_h - height).max(0.0) * 0.5);
-    let x = (position.0.clamp(0.0, 1.0) * card_w - width * 0.5)
-        .clamp(inset_x, (card_w - inset_x - width).max(inset_x));
-    let y = (position.1.clamp(0.0, 1.0) * card_h - height * 0.5)
-        .clamp(inset_y, (card_h - inset_y - height).max(inset_y));
-    (left + x, top + y, width, height)
-}
-
 /// A painted wordmark with its measured natural size.
 struct CanvasWatermarkText {
     layout: pango::Layout,
@@ -89,6 +66,9 @@ fn canvas_watermark_layout(
     mark: &MotionWatermark,
     image: Option<&ImageSurface>,
 ) -> Option<CanvasWatermarkLayout> {
+    if !mark.enabled {
+        return None;
+    }
     let stage_w = stage.bounds_w.max(1.0);
     let stage_h = stage.bounds_h.max(1.0);
     let stage_x = stage.center_x - stage_w * 0.5;
@@ -171,14 +151,12 @@ fn canvas_watermark_layout(
 
     let outer_w = content_width + pad * 2.0;
     let outer_h = content_height + pad * 2.0;
-    let center_x = stage_x + mark.position.0.clamp(0.0, 1.0) * stage_w;
-    let center_y = stage_y + mark.position.1.clamp(0.0, 1.0) * stage_h;
-    let min_x = stage_x + margin;
-    let min_y = stage_y + margin;
-    let max_x = (stage_x + stage_w - margin - outer_w).max(min_x);
-    let max_y = (stage_y + stage_h - margin - outer_h).max(min_y);
-    let outer_x = (center_x - outer_w * 0.5).clamp(min_x, max_x);
-    let outer_y = (center_y - outer_h * 0.5).clamp(min_y, max_y);
+    // Map the entire pad to the usable travel, not the outer canvas.
+    // Even a large mark can reach every corner without dead zones.
+    let outer_x =
+        stage_x + margin + mark.position.0.clamp(0.0, 1.0) * (available_w - outer_w).max(0.0);
+    let outer_y =
+        stage_y + margin + mark.position.1.clamp(0.0, 1.0) * (available_h - outer_h).max(0.0);
     let content_x = outer_x + pad;
     let content_y = outer_y + pad;
 
@@ -234,6 +212,7 @@ pub(crate) fn paint_canvas_watermark(
     if mark.style == WatermarkStyle::Shadow {
         paint_canvas_watermark_shadow(context, &layout, image, mark);
     }
+    context.new_path();
     if matches!(mark.style, WatermarkStyle::Glass | WatermarkStyle::Badge) {
         paint_canvas_watermark_pill(context, &layout, mark);
     }
@@ -261,21 +240,75 @@ fn paint_canvas_watermark_pill(
     if width <= 0.0 || height <= 0.0 {
         return;
     }
+    context.new_path();
     rounded_rectangle(context, x, y, width, height, height * 0.5);
     match mark.style {
         WatermarkStyle::Glass => {
+            use gtk4::cairo::{Operator, RadialGradient};
+            let radius = height * 0.5;
+            rounded_rectangle(context, x, y, width, height, radius);
+            let base = gtk4::cairo::LinearGradient::new(0.0, y, 0.0, y + height);
             if mark.dark {
-                context.set_source_rgba(1.0, 1.0, 1.0, 0.72);
+                base.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.74);
+                base.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.46);
             } else {
-                context.set_source_rgba(0.02, 0.03, 0.05, 0.38);
+                base.add_color_stop_rgba(0.0, 0.12, 0.14, 0.19, 0.34);
+                base.add_color_stop_rgba(1.0, 0.03, 0.04, 0.07, 0.52);
             }
+            let _ = context.set_source(&base);
             let _ = context.fill_preserve();
-            context.set_line_width((height * 0.015).max(1.0));
+            // Soft reflected light across the top, like the Prism band: the
+            // backdrop stays visible through the mark instead of a flat fill.
+            let _ = context.save();
+            context.clip();
+            let sheen_cx = x + width * 0.28;
+            let sheen_cy = y + height * 0.08;
+            let sheen =
+                RadialGradient::new(sheen_cx, sheen_cy, 0.0, sheen_cx, sheen_cy, width * 0.65);
+            sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, if mark.dark { 0.28 } else { 0.22 });
+            sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
+            let _ = context.set_source(&sheen);
+            let _ = context.paint();
+            let _ = context.restore();
+            // Bright inner lip, stronger at the top.
+            context.new_path();
+            rounded_rectangle(
+                context,
+                x + 0.75,
+                y + 0.75,
+                width - 1.5,
+                height - 1.5,
+                (radius - 0.75).max(0.0),
+            );
+            let lip = gtk4::cairo::LinearGradient::new(0.0, y, 0.0, y + height);
             if mark.dark {
-                context.set_source_rgba(0.0, 0.0, 0.0, 0.16);
+                lip.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.88);
+                lip.add_color_stop_rgba(1.0, 0.45, 0.45, 0.5, 0.24);
             } else {
-                context.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+                lip.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.48);
+                lip.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.13);
             }
+            let _ = context.set_source(&lip);
+            context.set_line_width((height * 0.025).clamp(0.8, 2.0));
+            context.set_operator(Operator::Screen);
+            let _ = context.stroke();
+            context.set_operator(Operator::Over);
+            // Fine outer contact line separates the glass from light scenes.
+            context.new_path();
+            rounded_rectangle(
+                context,
+                x + 0.25,
+                y + 0.25,
+                width - 0.5,
+                height - 0.5,
+                radius,
+            );
+            if mark.dark {
+                context.set_source_rgba(0.0, 0.0, 0.0, 0.18);
+            } else {
+                context.set_source_rgba(0.0, 0.0, 0.0, 0.26);
+            }
+            context.set_line_width(1.0);
             let _ = context.stroke();
         }
         _ => {
@@ -376,38 +409,4 @@ fn paint_canvas_watermark_image(
     context.source().set_filter(Filter::Bilinear);
     let _ = context.paint();
     let _ = context.restore();
-}
-
-/// Paint a selected watermark in source-card coordinates.  The source image
-/// is never sampled from disk here: callers retain it for live preview and
-/// resolve it once for export, keeping the two compositor paths equivalent.
-fn paint_motion_watermark(
-    context: &Context,
-    layout: CardLayout,
-    motion: &MotionState,
-    watermark: &ImageSurface,
-) {
-    if !motion.watermark.enabled || motion.watermark.image_file_name.is_none() {
-        return;
-    }
-    let source_w = f64::from(watermark.width().max(1));
-    let source_h = f64::from(watermark.height().max(1));
-    let (x, y, width, height) = motion_watermark_rect(
-        (0.0, 0.0, layout.img_w(), layout.img_h()),
-        motion.watermark.position,
-        motion.watermark.size,
-        motion.watermark.inset,
-        (source_w, source_h),
-    );
-    let Some(matrix) = layout.local_matrix(x, y) else {
-        return;
-    };
-    let _ = context.save();
-    context.transform(matrix);
-    context.translate(x, y);
-    context.scale(width / source_w, height / source_h);
-    context.set_source_surface(watermark, 0.0, 0.0).ok();
-    context.source().set_filter(Filter::Bilinear);
-    context.paint().ok();
-    context.restore().ok();
 }

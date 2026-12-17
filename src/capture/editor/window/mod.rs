@@ -1983,6 +1983,17 @@ fn setup_editor_window_full(
         &close_popovers_in,
     );
 
+    // Each completed effect changes the source pixels. Keep the tilted
+    // preview interactive until the slider settles, then repaint at quality.
+    let rebuild_slider_effects: Rc<dyn Fn()> = Rc::new({
+        let rebuild = rebuild_effects_async.clone();
+        let preview = interactive_preview.clone();
+        move || {
+            preview.touch();
+            rebuild();
+        }
+    });
+
     // Obfuscate method picker in the second toolbar, intensity slider by the rect.
     let obfuscate_bar = obfuscate_bar::build_obfuscate_bar(
         &state,
@@ -1990,7 +2001,7 @@ fn setup_editor_window_full(
         &obfuscate_method_button,
         &obfuscate_method_list,
         &size_slider,
-        &rebuild_effects_async,
+        &rebuild_slider_effects,
         &option_menus,
     );
     canvas_overlay.add_overlay(&obfuscate_bar.method_bar);
@@ -2009,7 +2020,7 @@ fn setup_editor_window_full(
     // Floating focus bar: a docked "Focus" label like the other option bars,
     // plus the intensity slider anchored below the active rect.
     let focus_bar =
-        focus_bar::build_focus_bar(&state, &drawing_area, &size_slider, &rebuild_effects_async);
+        focus_bar::build_focus_bar(&state, &drawing_area, &size_slider, &rebuild_slider_effects);
     canvas_overlay.add_overlay(&focus_bar.label_bar);
     canvas_overlay.add_overlay(&focus_bar.slider_bar);
     focus_bar::install_focus_bar_tick(

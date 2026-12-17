@@ -6426,3 +6426,36 @@ msgstr "内容をご確認ください。"
 
 msgid "Account details"
 msgstr "アカウント情報"
+
+msgid "0 clips"
+msgstr "0 クリップ"
+
+msgid "Back to motions"
+msgstr "モーションに戻る"
+
+msgid "Clear word styling"
+msgstr "単語スタイルをクリア"
+
+msgid "Clear word styling?"
+msgstr "単語スタイルをクリアしますか？"
+
+msgid "Delete motion clip"
+msgstr "モーションクリップを削除"
+
+msgid "Delete motion clip?"
+msgstr "モーションクリップを削除しますか？"
+
+msgid "Enter"
+msgstr "入場"
+
+msgid "Motion Settings"
+msgstr "モーション設定"
+
+msgid "Motions"
+msgstr "モーション"
+
+msgid "This removes the custom styling from the selected words."
+msgstr "選択した単語のカスタムスタイルが削除されます。"
+
+msgid "This removes the selected motion clip from the timeline."
+msgstr "選択したモーションクリップがタイムラインから削除されます。"

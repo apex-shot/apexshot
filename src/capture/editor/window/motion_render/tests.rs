@@ -25,6 +25,19 @@ mod tests {
     }
 
     #[test]
+    fn large_title_hover_tracks_ink_and_stays_inside_the_scene() {
+        let stage = super::MotionStage::rect_at(24.0, 24.0, 800.0, 600.0);
+        assert_eq!(
+            super::title_hover_bounds(stage, [100.0, 310.0, 240.0, 200.0]),
+            Some([87.0, 295.0, 266.0, 230.0])
+        );
+        assert_eq!(
+            super::title_hover_bounds(stage, [30.0, 30.0, 790.0, 590.0]),
+            Some([26.0, 26.0, 796.0, 596.0])
+        );
+    }
+
+    #[test]
     fn outside_text_reserves_image_space_for_all_anchors_and_frame_shapes() {
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();
@@ -115,6 +128,38 @@ mod tests {
     }
 
     #[test]
+    fn dragging_either_line_moves_the_whole_clip_at_the_manual_width() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
+        let cr = gtk4::cairo::Context::new(&surface).unwrap();
+        let stage = super::MotionStage::output(1000.0, 600.0);
+        let mut motion = MotionState::default();
+        motion.add_text_at(0.0);
+        motion.text_segments[0].format.outside_anchor = 0;
+        motion.add_text_line().unwrap();
+        let composition = super::motion_canvas(1000.0, 600.0, &motion.appearance, &motion.frame);
+        for width in [0.1, 0.35, 0.6] {
+            for line in &mut motion.text_segments {
+                line.format.wrap_width = width;
+            }
+            for index in [0, 1] {
+                let preview = super::outside_text_layout_for_target(
+                    &cr, stage, &motion, 0.5, composition, Some((index, (2, 1))),
+                ).unwrap();
+                assert_eq!(preview.indices, [0, 1]);
+                assert_eq!(preview.text_width, width * 1000.0);
+                let mut dropped = motion.clone();
+                for line in &mut dropped.text_segments {
+                    line.format.outside_anchor = 2;
+                    line.format.outside_alignment = 1;
+                }
+                let settled = super::outside_text_layout_at(&cr, stage, &dropped, 0.5, composition)
+                    .unwrap();
+                assert_eq!((preview.x, preview.y), (settled.x, settled.y));
+            }
+        }
+    }
+
+    #[test]
     fn title_preview_uses_the_drop_layout_and_respects_sidebar_alignment() {
         use super::MotionTextAlignment::{Center, Left, Right};
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
@@ -144,7 +189,7 @@ mod tests {
                     &motion,
                     0.5,
                     composition,
-                    Some(target),
+                    Some((0, target)),
                 )
                 .unwrap();
                 let format = &mut motion.text_segments[0].format;
@@ -2336,6 +2381,50 @@ mod tests {
             sample(&mut flat, 64, 48),
             "the card composites above the grain and stays clean"
         );
+    }
+
+    #[test]
+    fn watermark_travels_inside_the_inset_and_ignores_the_camera() {
+        let card = ImageSurface::create(Format::ARgb32, 64, 64).unwrap();
+        let logo = ImageSurface::create(Format::ARgb32, 20, 10).unwrap();
+        let cr = Context::new(&logo).unwrap();
+        cr.set_source_rgb(1.0, 0.0, 0.0);
+        cr.paint().unwrap();
+        drop(cr);
+        let stage = super::MotionStage::output(200.0, 100.0);
+        let mut motion = MotionState::default();
+        motion.watermark.image_file_name = Some("mark.png".into());
+        motion.watermark.size = 0.2;
+        motion.watermark.inset = 0.1;
+        let mut frame = ImageSurface::create(Format::ARgb32, 200, 100).unwrap();
+        for (fraction, left, top) in [(0.0, 10.0, 10.0), (0.5, 80.0, 40.0), (1.0, 150.0, 70.0)] {
+            motion.watermark.position = (fraction, fraction);
+            let cr = Context::new(&frame).unwrap();
+            let layout = super::canvas_watermark_layout(&cr, stage, &motion.watermark, Some(&logo))
+                .unwrap();
+            assert_eq!(layout.image, Some((left, top, 40.0, 20.0)));
+        }
+        for canvas in [false, true] {
+            motion.watermark.canvas = canvas;
+            for scale in [1.0, 2.0] {
+                let cr = Context::new(&frame).unwrap();
+                cr.set_source_rgb(0.0, 0.0, 0.0);
+                cr.paint().unwrap();
+                let pose = MotionTransform {
+                    scale,
+                    rotation_y: 30.0,
+                    ..Default::default()
+                };
+                super::paint_motion_foreground(
+                    &cr, 200, 100, stage, &card, &motion, Some(&logo), 0.0, false, false,
+                    1.0, Some(pose), 1.0, None,
+                );
+                drop(cr);
+                let data = frame.data().unwrap();
+                let center = (80 * 200 + 170) * 4;
+                assert_eq!(&data[center..center + 4], &0xffff0000u32.to_ne_bytes());
+            }
+        }
     }
 
     #[test]

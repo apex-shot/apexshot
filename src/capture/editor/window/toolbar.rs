@@ -1186,6 +1186,18 @@ pub(super) fn build_toolbar_mode_controls(
     }
 }
 
+pub(super) fn build_history_group(undo_icon: &str, redo_icon: &str) -> (GtkBox, Button, Button) {
+    let undo = icon_tool_button(undo_icon, &t("Undo"));
+    let redo = icon_tool_button(redo_icon, &t("Redo"));
+    undo.set_sensitive(false);
+    redo.set_sensitive(false);
+    let group = GtkBox::new(Orientation::Horizontal, 2);
+    group.add_css_class("editor-tools-group");
+    group.append(&undo);
+    group.append(&redo);
+    (group, undo, redo)
+}
+
 pub(super) fn build_toolbar_right_controls(
     color_status: &GtkBox,
     undo_icon_name: &str,
@@ -1195,17 +1207,9 @@ pub(super) fn build_toolbar_right_controls(
     traffic_zoom: &Button,
     traffic_close: &Button,
 ) -> ToolbarRightParts {
-    let undo_btn = icon_tool_button(undo_icon_name, "Undo");
-    let redo_btn = icon_tool_button(redo_icon_name, "Redo");
+    let (history_group, undo_btn, redo_btn) = build_history_group(undo_icon_name, redo_icon_name);
     let delete_selected_btn = icon_tool_button(delete_icon_name, &t("Delete selected"));
-    undo_btn.set_sensitive(false);
-    redo_btn.set_sensitive(false);
     delete_selected_btn.set_sensitive(false);
-
-    let history_group = GtkBox::new(Orientation::Horizontal, 2);
-    history_group.add_css_class("editor-tools-group");
-    history_group.append(&undo_btn);
-    history_group.append(&redo_btn);
     history_group.append(&delete_selected_btn);
 
     let wm_controls = GtkBox::new(Orientation::Horizontal, 6);

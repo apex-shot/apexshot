@@ -92,6 +92,7 @@ pub(super) struct Gallery {
     heading: Label,
     options: GtkBox,
     phase_boxes: Vec<GtkBox>,
+    last_controls: Rc<Cell<Option<(u8, TextMovement)>>>,
     source: Rc<RefCell<Vec<MotionTextSegment>>>,
     previews: Vec<DrawingArea>,
 }
@@ -381,19 +382,28 @@ impl Gallery {
             heading,
             options,
             phase_boxes,
+            last_controls: Rc::new(Cell::new(None)),
             source,
             previews,
         }
     }
 
     pub(super) fn refresh(&self, segments: &[MotionTextSegment], selected: usize) {
-        *self.source.borrow_mut() = preview_lines(segments, selected);
+        let lines = preview_lines(segments, selected);
+        if *self.source.borrow() == lines {
+            return;
+        }
+        *self.source.borrow_mut() = lines;
         for area in &self.previews {
             area.queue_draw();
         }
     }
 
     pub(super) fn sync(&self, phase: u8, movement: TextMovement) {
+        let controls = Some((phase, movement));
+        if self.last_controls.replace(controls) == controls {
+            return;
+        }
         self.heading.set_label(&t([
             "Enter Animations",
             "Emphasis Animations",
@@ -443,7 +453,7 @@ fn arrow(cr: &Context, x1: f64, y1: f64, x2: f64, y2: f64) {
 
 /// A 24px line icon for each text animation, drawn in the same stroke
 /// language as the Motion Enter/Exit gallery's effect glyphs.
-fn paint_text_effect_glyph(
+pub(super) fn paint_text_effect_glyph(
     cr: &Context,
     effect: Effect,
     cx: f64,

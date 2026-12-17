@@ -9,6 +9,7 @@ use crate::recording::editor::model::{
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
 use super::anchor_pad::MotionAnchorPad;
+use super::controls::hierarchy::MotionHierarchy;
 use super::position_pad::MotionPositionPad;
 use super::text_pad::MotionTextPad;
 use super::typography::{MotionFontPicker, MotionTextColorPicker};
@@ -76,7 +77,7 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
     pub text_drag: Rc<Cell<Option<super::super::motion_render::TextDrag>>>,
     pub text_phase: Rc<Cell<u8>>,
     pub text_mirror_row: GtkBox,
-    pub text_mirror_switch: gtk4::Switch,
+    pub text_mirror_switch: gtk4::CheckButton,
     pub text_title: Label,
     pub text_empty_box: GtkBox,
     pub text_editor_box: GtkBox,
@@ -119,8 +120,7 @@ pub(in crate::capture::editor::window) struct MotionTextControlParts {
 pub(in crate::capture::editor::window) struct MotionTransformControlParts {
     pub camera_panel: GtkBox,
     pub clip_box: GtkBox,
-    pub composition_section: GtkBox,
-    pub motion_empty_box: GtkBox,
+    pub hierarchy: MotionHierarchy,
     pub motion_add_btn: Button,
     pub scale_slider: FillSlider,
     pub intensity_slider: FillSlider,

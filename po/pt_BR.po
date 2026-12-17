@@ -6523,3 +6523,36 @@ msgstr "Confira os dados."
 
 msgid "Account details"
 msgstr "Dados da conta"
+
+msgid "0 clips"
+msgstr "0 clipes"
+
+msgid "Back to motions"
+msgstr "Voltar aos movimentos"
+
+msgid "Clear word styling"
+msgstr "Limpar estilo da palavra"
+
+msgid "Clear word styling?"
+msgstr "Limpar estilo da palavra?"
+
+msgid "Delete motion clip"
+msgstr "Excluir clipe de movimento"
+
+msgid "Delete motion clip?"
+msgstr "Excluir clipe de movimento?"
+
+msgid "Enter"
+msgstr "Entrada"
+
+msgid "Motion Settings"
+msgstr "Configurações de movimento"
+
+msgid "Motions"
+msgstr "Movimentos"
+
+msgid "This removes the custom styling from the selected words."
+msgstr "Isso remove o estilo personalizado das palavras selecionadas."
+
+msgid "This removes the selected motion clip from the timeline."
+msgstr "Isso remove o clipe de movimento selecionado da linha do tempo."

@@ -86,6 +86,8 @@ pub(super) fn wire_output_lifecycle(
         if copying.get() {
             return;
         }
+        // Do not wait for the next canvas tick to gate a newly edited mark.
+        copy_session.sync_static_watermark(&state_copy);
         let capabilities = {
             let state = state_copy.lock().unwrap();
             state.studio_capabilities()
@@ -115,7 +117,6 @@ pub(super) fn wire_output_lifecycle(
         let mode = crate::utils::clipboard::ScreenshotClipboardMode::from_config_value(
             &config.adv_clipboard_mode,
         );
-        copy_session.sync_static_watermark(&state_copy);
         let snapshot = state_copy.lock().unwrap().export_snapshot();
         let directory = crate::capture::unsaved::UnsavedCaptureStore::app_owned()
             .dir()
@@ -295,6 +296,7 @@ pub(super) fn wire_output_lifecycle(
         let image_capabilities = if motion {
             crate::studio_entitlement::capabilities_for_motion_export()
         } else {
+            upload_session.sync_static_watermark(&state_upload);
             state_upload.lock().unwrap().studio_capabilities()
         };
         let Some(window) = window_upload_gate.upgrade() else {
@@ -343,7 +345,6 @@ pub(super) fn wire_output_lifecycle(
         let source = if motion {
             ShareSource::Motion(upload_session.mp4_renderer(SourceUpscale::Off))
         } else {
-            upload_session.sync_static_watermark(&state_upload);
             ShareSource::Static(state_upload.lock().unwrap().export_snapshot())
         };
 
@@ -467,6 +468,7 @@ pub(super) fn wire_output_lifecycle(
             let mut capabilities = if motion {
                 crate::studio_entitlement::capabilities_for_motion_export()
             } else {
+                export_session.sync_static_watermark(&state_save);
                 state_save.lock().unwrap().studio_capabilities()
             };
             // A blocked document goes straight to its existing gate. Otherwise

@@ -235,6 +235,162 @@ fn show_confirm(
     });
 }
 
+/// Ask before removing the motion clip whose settings page is open.
+pub(in crate::capture::editor::window) fn confirm_delete_motion(
+    overlay: &GtkBox,
+    on_confirm: Rc<dyn Fn()>,
+) {
+    while let Some(child) = overlay.first_child() {
+        overlay.remove(&child);
+    }
+
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.add_css_class("editor-motion-confirm-card");
+    card.add_css_class("destructive");
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.set_hexpand(true);
+    card.set_vexpand(true);
+
+    let icon = Image::from_icon_name("user-trash-symbolic");
+    icon.set_pixel_size(32);
+    icon.set_halign(Align::Center);
+    icon.add_css_class("editor-motion-confirm-icon");
+
+    let title_label = Label::new(Some(&t("Delete motion clip?")));
+    title_label.add_css_class("editor-inspector-title");
+    title_label.add_css_class("editor-motion-confirm-title");
+    title_label.set_xalign(0.5);
+    title_label.set_justify(Justification::Center);
+    title_label.set_wrap(true);
+    title_label.set_max_width_chars(28);
+
+    let body_label = Label::new(Some(&t(
+        "This removes the selected motion clip from the timeline.",
+    )));
+    body_label.add_css_class("editor-select-inspector-hint");
+    body_label.add_css_class("editor-motion-confirm-body");
+    body_label.set_xalign(0.5);
+    body_label.set_justify(Justification::Center);
+    body_label.set_wrap(true);
+    body_label.set_max_width_chars(36);
+
+    let buttons = GtkBox::new(Orientation::Horizontal, 10);
+    buttons.set_halign(Align::Fill);
+    buttons.set_homogeneous(true);
+    let cancel = Button::with_label(&t("Cancel"));
+    cancel.set_has_frame(true);
+    cancel.add_css_class("editor-sidebar-action-button");
+    cancel.add_css_class("editor-motion-confirm-button");
+    cancel.add_css_class("editor-motion-confirm-secondary");
+    cancel.set_hexpand(true);
+    let delete = Button::with_label(&t("Delete"));
+    delete.set_has_frame(true);
+    delete.add_css_class("editor-done-button");
+    delete.add_css_class("editor-motion-confirm-button");
+    delete.add_css_class("editor-motion-confirm-primary");
+    delete.set_hexpand(true);
+    buttons.append(&cancel);
+    buttons.append(&delete);
+
+    card.append(&icon);
+    card.append(&title_label);
+    card.append(&body_label);
+    card.append(&buttons);
+    overlay.append(&card);
+    overlay.set_visible(true);
+
+    cancel.connect_clicked({
+        let overlay = overlay.clone();
+        move |_| overlay.set_visible(false)
+    });
+    delete.connect_clicked({
+        let overlay = overlay.clone();
+        move |_| {
+            overlay.set_visible(false);
+            on_confirm();
+        }
+    });
+}
+
+/// Ask before removing the word-level style overrides from the selected words.
+pub(in crate::capture::editor::window) fn confirm_clear_word_styles(
+    overlay: &GtkBox,
+    on_confirm: Rc<dyn Fn()>,
+) {
+    while let Some(child) = overlay.first_child() {
+        overlay.remove(&child);
+    }
+
+    let card = GtkBox::new(Orientation::Vertical, 12);
+    card.add_css_class("editor-motion-confirm-card");
+    card.add_css_class("destructive");
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.set_hexpand(true);
+    card.set_vexpand(true);
+
+    let icon = Image::from_icon_name("user-trash-symbolic");
+    icon.set_pixel_size(32);
+    icon.set_halign(Align::Center);
+    icon.add_css_class("editor-motion-confirm-icon");
+
+    let title_label = Label::new(Some(&t("Clear word styling?")));
+    title_label.add_css_class("editor-inspector-title");
+    title_label.add_css_class("editor-motion-confirm-title");
+    title_label.set_xalign(0.5);
+    title_label.set_justify(Justification::Center);
+    title_label.set_wrap(true);
+    title_label.set_max_width_chars(28);
+
+    let body_label = Label::new(Some(&t(
+        "This removes the custom styling from the selected words.",
+    )));
+    body_label.add_css_class("editor-select-inspector-hint");
+    body_label.add_css_class("editor-motion-confirm-body");
+    body_label.set_xalign(0.5);
+    body_label.set_justify(Justification::Center);
+    body_label.set_wrap(true);
+    body_label.set_max_width_chars(36);
+
+    let buttons = GtkBox::new(Orientation::Horizontal, 10);
+    buttons.set_halign(Align::Fill);
+    buttons.set_homogeneous(true);
+    let cancel = Button::with_label(&t("Cancel"));
+    cancel.set_has_frame(true);
+    cancel.add_css_class("editor-sidebar-action-button");
+    cancel.add_css_class("editor-motion-confirm-button");
+    cancel.add_css_class("editor-motion-confirm-secondary");
+    cancel.set_hexpand(true);
+    let clear = Button::with_label(&t("Clear"));
+    clear.set_has_frame(true);
+    clear.add_css_class("editor-done-button");
+    clear.add_css_class("editor-motion-confirm-button");
+    clear.add_css_class("editor-motion-confirm-primary");
+    clear.set_hexpand(true);
+    buttons.append(&cancel);
+    buttons.append(&clear);
+
+    card.append(&icon);
+    card.append(&title_label);
+    card.append(&body_label);
+    card.append(&buttons);
+    overlay.append(&card);
+    overlay.set_visible(true);
+
+    cancel.connect_clicked({
+        let overlay = overlay.clone();
+        move |_| overlay.set_visible(false)
+    });
+    clear.connect_clicked({
+        let overlay = overlay.clone();
+        move |_| {
+            overlay.set_visible(false);
+            on_confirm();
+        }
+    });
+}
+
 pub(in crate::capture::editor::window) fn install_confirm_overlay(
     root_overlay: &Overlay,
     confirm: &GtkBox,

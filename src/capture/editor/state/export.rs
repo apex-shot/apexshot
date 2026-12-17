@@ -545,12 +545,27 @@ impl EditorState {
                 .static_presentation
     }
 
-    /// Whether the still uses a Studio presentation control: a frame style or
-    /// an outside border, or a scene shadow the background layout leaves
-    /// visible around the image. The Background panel (fill, padding, insert,
+    // A hidden field can retain its value across watermark mode switches.
+    // Check only the content that the selected mode would draw.
+    fn has_custom_watermark(&self) -> bool {
+        let mark = &self.watermark;
+        mark.enabled
+            && ((mark.mode.uses_text() && !mark.text.trim().is_empty())
+                || (mark.mode.uses_image()
+                    && mark
+                        .image_file_name
+                        .as_deref()
+                        .is_some_and(|path| !path.is_empty())))
+    }
+
+    /// Studio presentation includes custom watermarks, frame styles, outside
+    /// borders and visible shadows. The Background panel (fill, padding, insert,
     /// alignment, blur, radius, noise) and frame ratios are free.
     pub(crate) fn uses_studio_style(&self) -> bool {
-        if self.frame_style != FrameStyle::Default || self.border_thickness > 0.0 {
+        if self.has_custom_watermark()
+            || self.frame_style != FrameStyle::Default
+            || self.border_thickness > 0.0
+        {
             return true;
         }
         let layout = self.background_layout_for(&self.working_image);
@@ -599,9 +614,7 @@ impl EditorState {
             // working-image render for source callers such as the eyedropper.
             self.render_with_background_and_annotations(&self.working_image)
         }?;
-        if !self.watermark.enabled
-            || (self.watermark.image_file_name.is_none() && self.watermark.text.trim().is_empty())
-        {
+        if !self.has_custom_watermark() {
             return Ok(image);
         }
         let width = image.width();
@@ -1363,6 +1376,58 @@ mod tests {
             light: (0.0, 0.0),
         };
         state.sync_shadow_fields();
+    }
+
+    #[test]
+    fn only_enabled_watermark_content_in_the_active_mode_needs_studio() {
+        use crate::recording::editor::model::WatermarkMode;
+
+        let _trial = crate::studio_trial::test_trial_used_up();
+        let mut state = studio_document();
+        state.watermark.mode = WatermarkMode::Text;
+        state.watermark.text = "  ".into();
+        state.watermark.image_file_name = Some("logo.png".into());
+        assert!(!state.studio_capabilities().requires_studio());
+        state.watermark.mode = WatermarkMode::Image;
+        assert!(state.needs_studio_preview_mark());
+        assert!(state.to_final_image().is_err());
+        state.watermark.image_file_name = None;
+        state.watermark.text = "My brand".into();
+        assert!(!state.studio_capabilities().requires_studio());
+        state.watermark.mode = WatermarkMode::ImageText;
+        assert!(state.studio_capabilities().studio_style);
+        state.watermark.enabled = false;
+        assert!(!state.needs_studio_preview_mark());
+        assert!(state.to_final_image().is_ok());
+    }
+
+    #[test]
+    fn watermark_and_motion_share_three_finished_studio_exports() {
+        use crate::recording::editor::model::WatermarkMode;
+        use crate::studio_entitlement::{
+            capabilities_for_motion_export, ensure_export_allowed, finish_trial_export,
+            studio_access,
+        };
+
+        let _trial = crate::studio_trial::test_trial_path_scope();
+        let mut state = studio_document();
+        state.watermark.mode = WatermarkMode::Text;
+        state.watermark.text = "My brand".into();
+        let still = state.studio_capabilities();
+        let motion = capabilities_for_motion_export();
+        assert!(ensure_export_allowed(still).is_ok());
+        assert!(ensure_export_allowed(motion).is_ok());
+        assert_eq!(crate::studio_trial::trial_remaining(), 3);
+        assert_eq!(finish_trial_export(studio_access(still)), Some(2));
+        assert_eq!(finish_trial_export(studio_access(motion)), Some(1));
+        state.frame_style = FrameStyle::Card;
+        assert_eq!(
+            finish_trial_export(studio_access(state.studio_capabilities())),
+            Some(0)
+        );
+        assert!(ensure_export_allowed(still).is_err());
+        assert!(ensure_export_allowed(motion).is_err());
+        assert!(studio_document().to_final_image().is_ok());
     }
 
     #[test]

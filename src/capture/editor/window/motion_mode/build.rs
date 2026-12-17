@@ -1,7 +1,8 @@
 use gtk4::glib;
 use gtk4::{
-    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Grid, Justification,
-    Label, Orientation, Overlay, PolicyType, Popover, ScrolledWindow, TextView, ToggleButton,
+    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, DrawingArea, Grid,
+    Justification, Label, Orientation, Overlay, PolicyType, Popover, ScrolledWindow, TextView,
+    ToggleButton,
 };
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -20,14 +21,16 @@ use crate::recording::editor::model::{
     MAX_MOTION_TEXT_SIZE, MAX_MOTION_TEXT_TRANSITION_SECONDS, MAX_MOTION_ZOOM,
     MIN_MOTION_DURATION_SECONDS, MIN_MOTION_TEXT_LETTER_SPACING, MIN_MOTION_TEXT_LINE_SPACING,
     MIN_MOTION_TEXT_ROTATION, MIN_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_TRANSITION_SECONDS,
-    MIN_MOTION_TRANSITION_SECONDS, MIN_MOTION_ZOOM,
+    MIN_MOTION_TEXT_WIDTH, MIN_MOTION_TRANSITION_SECONDS, MIN_MOTION_ZOOM,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 
+use super::super::icon_names::custom::{EDIT_UNDO_RTL_SYMBOLIC, EDIT_UNDO_SYMBOLIC};
 use super::super::studio_mark::StudioMark;
 use super::anchor_pad::MotionAnchorPad;
 use super::appearance::build_motion_appearance_panel;
 use super::appearance_tabs::{panel_line_icon, panel_text_tab, panel_text_tabs};
+use super::controls::hierarchy::MotionHierarchy;
 use super::parts::{
     MotionModeParts, MotionModeShellParts, MotionPanelParts, MotionSharedControlParts,
     MotionTextControlParts, MotionTimelineParts, MotionTransformControlParts,
@@ -221,7 +224,11 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     static_btn.set_tooltip_text(Some(&t("Switch to Static")));
     static_toolbar.append(&static_btn);
 
-    let motion_btn = Button::with_label(&t("Motion"));
+    let motion_btn = Button::new();
+    let motion_label = GtkBox::new(Orientation::Horizontal, 6);
+    motion_label.append(&Label::new(Some(&t("Motion"))));
+    super::appearance::append_studio_badge(&motion_label);
+    motion_btn.set_child(Some(&motion_label));
     motion_btn.set_has_frame(false);
     motion_btn.set_focusable(false);
     motion_btn.add_css_class("editor-footer-zoom-button");
@@ -273,6 +280,9 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     preview_shell.set_child(Some(&preview_backdrop));
     preview_shell.add_overlay(&preview);
     preview_shell.set_clip_overlay(&preview, true);
+    let (history, undo_btn, redo_btn) =
+        super::super::toolbar::build_history_group(EDIT_UNDO_SYMBOLIC, EDIT_UNDO_RTL_SYMBOLIC);
+    preview_shell.add_overlay(&super::super::chrome::floating_history(&history));
 
     let page = GtkBox::new(Orientation::Vertical, 0);
     page.set_hexpand(true);
@@ -310,53 +320,21 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     clip_hint.set_visible(false);
     inspector.append(&clip_hint);
 
-    // Empty state for the Move page: nothing selected in the motion lane
-    // mirrors the Text page's empty state, tinted to the motion clip blue.
-    let motion_empty_box = GtkBox::new(Orientation::Vertical, 10);
-    motion_empty_box.set_vexpand(true);
-    motion_empty_box.set_valign(Align::Center);
-    motion_empty_box.set_margin_end(16);
-    let motion_empty_glyph = panel_line_icon(|cr| {
-        use std::f64::consts::TAU;
-        cr.arc(3.5, 14.5, 2.0, 0.0, TAU);
-        cr.new_sub_path();
-        cr.arc(14.5, 3.5, 2.0, 0.0, TAU);
-        cr.new_sub_path();
-        cr.move_to(4.5, 13.0);
-        cr.curve_to(7.0, 13.0, 11.0, 5.0, 13.5, 5.0);
-    });
-    motion_empty_glyph.set_content_width(28);
-    motion_empty_glyph.set_content_height(28);
-    motion_empty_glyph.add_css_class("editor-motion-empty-glyph");
-    motion_empty_glyph.set_halign(Align::Center);
-    motion_empty_box.append(&motion_empty_glyph);
-    let motion_empty_subtitle =
-        Label::new(Some(&t("Select a motion clip, or add one at the playhead")));
-    motion_empty_subtitle.add_css_class("editor-text-empty-subtitle");
-    motion_empty_subtitle.set_hexpand(true);
-    motion_empty_subtitle.set_xalign(0.5);
-    motion_empty_subtitle.set_justify(Justification::Center);
-    motion_empty_subtitle.set_wrap(true);
-    motion_empty_subtitle.set_max_width_chars(28);
-    motion_empty_box.append(&motion_empty_subtitle);
+    // Motion's left sidebar is the video editor's layer hierarchy: Enter and
+    // Exit bookend the list of motion clips, and choosing one swaps this page
+    // for that clip's settings.
+    let hierarchy = MotionHierarchy::new();
+    inspector.append(&hierarchy.root);
     let motion_add_btn = Button::with_label(&t("+ Add Motion"));
     motion_add_btn.set_has_frame(false);
     motion_add_btn.add_css_class("editor-motion-add-button");
     motion_add_btn.set_halign(Align::Center);
-    motion_empty_box.append(&motion_add_btn);
-    inspector.append(&motion_empty_box);
+    hierarchy.append_motion_action(&motion_add_btn);
 
     let clip_box = GtkBox::new(Orientation::Vertical, 10);
     clip_box.set_hexpand(true);
-    let move_title = Label::new(Some(&t("Move")));
-    move_title.add_css_class("editor-inspector-title");
-    move_title.set_xalign(0.0);
-    clip_box.append(&move_title);
-
-    // The shared left Transform tool owns zoom/tilt/position in both modes,
-    // so the Transform, Rotation & Perspective, and Position sections are
-    // built for sync but no longer shown on the right; only Composition,
-    // Motion Blur, and Timing remain here.
+    // The camera sidebar owns the visible layout controls and timing.
+    // Keep the backing transform controls for inspector synchronization.
     let transform_section = motion_settings_section("Transform");
     // Zoom preview first: it shows the live thumbnail and the anchor the
     // Scale/Intensity values below act around, so the three read as one zoom
@@ -466,8 +444,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     }
     timing_section.append(&row);
     clip_box.append(&timing_section);
-
-    inspector.append(&clip_box);
+    hierarchy.append_detail(&clip_box);
 
     let composition_section = motion_settings_section("Composition");
     composition_section.add_css_class("editor-motion-composition-section");
@@ -487,7 +464,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     blur_shutter_slider.set_increments(5.0, 15.0);
     blur_shutter_slider.set_value(180.0);
     composition_section.append(&blur_shutter_slider.widget());
-    inspector.append(&composition_section);
+    hierarchy.append_main(&composition_section);
 
     // Text is its own tool page rather than a section that appears inside
     // Move: the panel used to swap between Move and Text depending on what
@@ -548,26 +525,31 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         view.add_css_class("editor-motion-content-text");
         view.set_wrap_mode(gtk4::WrapMode::WordChar);
         view.set_accepts_tab(false);
+        view.set_hexpand(true);
         view.set_left_margin(12);
         view.set_right_margin(12);
         view.set_top_margin(10);
         view.set_bottom_margin(10);
         view.buffer().set_enable_undo(true);
         view.set_tooltip_text(Some(&t("Type your text; press Enter for a new line")));
-        let scroll = ScrolledWindow::new();
-        scroll.add_css_class("editor-motion-content-field");
-        scroll.add_css_class(&format!("editor-motion-text-field-{role}"));
-        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_size_request(
-            -1,
-            match role {
-                1 => 44,
-                _ => 40,
-            },
-        );
-        scroll.set_child(Some(&view));
+        // The field grows with the wrapped text instead of clipping it inside
+        // a fixed-height scroller; there must be no scrollbars or scroll
+        // effects on the text preview.
+        let field = GtkBox::new(Orientation::Vertical, 0);
+        field.add_css_class("editor-motion-content-field");
+        field.add_css_class(&format!("editor-motion-text-field-{role}"));
+        field.append(&view);
+        view.connect_map(|view| {
+            let view = view.clone();
+            glib::idle_add_local_once(move || {
+                view.queue_resize();
+                if let Some(field) = view.parent() {
+                    field.queue_resize();
+                }
+            });
+        });
         text_views.push(view);
-        text_content_section.append(&scroll);
+        text_content_section.append(&field);
     }
 
     let text_new_btn = Button::with_label(&t("+ New text"));
@@ -880,7 +862,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             if value <= 0.0 {
                 auto.clone()
             } else {
-                format!("{:.0}%", value * 100.0)
+                format!("{:.0}%", value.max(MIN_MOTION_TEXT_WIDTH) * 100.0)
             }
         }
     });
@@ -891,6 +873,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         "Paragraph width; Auto keeps the natural line width",
     )));
     let text_width_row = GtkBox::new(Orientation::Horizontal, 6);
+    text_width_row.add_css_class("editor-text-width-row");
     text_width_row.set_hexpand(true);
     text_width_row.append(&text_width_slider.widget());
     let text_width_auto_btn = Button::with_label(&t("Auto"));
@@ -993,8 +976,11 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let mirror_label = Label::new(Some(&t("Mirror Enter & Exit")));
     mirror_label.set_hexpand(true);
     mirror_label.set_xalign(0.0);
-    let text_mirror_switch = gtk4::Switch::new();
+    let text_mirror_switch = CheckButton::new();
+    text_mirror_switch.add_css_class("recording-editor-toggle");
     text_mirror_switch.set_valign(Align::Center);
+    text_mirror_switch
+        .update_property(&[gtk4::accessible::Property::Label(&t("Mirror Enter & Exit"))]);
     mirror_row.append(&mirror_label);
     mirror_row.append(&text_mirror_switch);
     text_animation_section.append(&mirror_row);
@@ -1175,10 +1161,15 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let pointer = Rc::new(Cell::new(None::<(f64, f64)>));
     let hover = gtk4::EventControllerMotion::new();
     hover.connect_motion({
+        let drag = text_drag.clone();
+        let runtime = session.runtime.clone();
         let pointer = pointer.clone();
         let preview = preview.downgrade();
         move |_, x, y| {
             pointer.set(Some((x, y)));
+            if drag.get().is_some() || runtime.borrow().motion.text_segments.is_empty() {
+                return;
+            }
             if let Some(preview) = preview.upgrade() {
                 preview.queue_draw();
             }
@@ -1233,6 +1224,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                     current.card_offset,
                 );
             } else {
+                drag_preview_cache.borrow_mut().take();
                 super::draw_motion_preview(
                     context,
                     width,
@@ -1248,6 +1240,11 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             let Ok(runtime) = session_runtime.try_borrow() else {
                 return;
             };
+            if runtime.motion.text_segments.is_empty()
+                || (point.is_none() && runtime.inline_text_edit.is_none())
+            {
+                return;
+            }
             let Some(card) = runtime.card.as_ref() else {
                 return;
             };
@@ -1322,8 +1319,8 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 play_btn: timeline.play_btn,
                 skip_back: timeline.skip_back,
                 skip_forward: timeline.skip_forward,
-                undo_btn: timeline.undo_btn,
-                redo_btn: timeline.redo_btn,
+                undo_btn,
+                redo_btn,
                 playhead_clock: timeline.playhead_clock,
                 duration_clock: timeline.duration_clock,
                 timeline_card: timeline.dock,
@@ -1399,8 +1396,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
             transform: MotionTransformControlParts {
                 camera_panel: GtkBox::new(Orientation::Vertical, 8),
                 clip_box,
-                composition_section,
-                motion_empty_box,
+                hierarchy,
                 motion_add_btn,
                 scale_slider,
                 intensity_slider,

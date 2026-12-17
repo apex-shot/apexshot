@@ -38,9 +38,7 @@ use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::window::custom_wallpaper_popover::bitmap_to_surface;
 
 use super::motion_mode::MotionRuntime;
-use super::motion_render::{
-    draw_frozen_card, paint_card_shadow, static_card_appearance, MotionStage,
-};
+use super::motion_render::{paint_card_shadow, static_card_appearance, MotionStage};
 use super::studio_mark::{self, StudioMark};
 
 /// Working width for the on-screen gradient fill. A gradient is smooth, so the
@@ -69,6 +67,7 @@ type BackgroundSignature = (
 pub(super) struct StaticCardBase {
     revision: u64,
     edge: i32,
+    quick: bool,
     pub(super) surface: ImageSurface,
     pub(super) scale: f64,
 }
@@ -136,6 +135,7 @@ pub(super) struct BaseKey {
     view: (f64, f64, f64, f64, f64, f64),
     /// Set while the frozen camera pose is painted instead of the flat image.
     static_transform: Option<StaticImageTransform>,
+    quick_effect: bool,
 }
 
 /// The wallpaper pixels a Wallpaper fill would be built from right now: the
@@ -371,16 +371,18 @@ pub(super) fn static_card_base_surface(
     working_image: &RgbaImage,
     working_revision: u64,
     target_edge: i32,
+    quick: bool,
 ) -> Option<StaticCardBase> {
     let (source_w, source_h) = working_image.dimensions();
     let source_long = source_w.max(source_h).max(1) as f64;
     let edge = (f64::from(target_edge.max(1)).min(source_long)).max(1.0);
     let edge = edge.round() as i32;
     if let Some(cached) = cache.borrow().as_ref() {
-        if cached.revision == working_revision && cached.edge == edge {
+        if cached.revision == working_revision && cached.edge == edge && cached.quick == quick {
             return Some(StaticCardBase {
                 revision: cached.revision,
                 edge: cached.edge,
+                quick,
                 surface: cached.surface.clone(),
                 scale: cached.scale,
             });
@@ -390,12 +392,22 @@ pub(super) fn static_card_base_surface(
     let surface = if scale < 0.999 {
         let scaled_w = ((f64::from(source_w) * scale).round() as u32).max(1);
         let scaled_h = ((f64::from(source_h) * scale).round() as u32).max(1);
-        let scaled = image::imageops::resize(
-            working_image,
-            scaled_w,
-            scaled_h,
-            image::imageops::FilterType::Triangle,
-        );
+        let scaled = if quick {
+            // Sample just the display-sized grid. A full triangle resize of a
+            // large capture would block the next slider event on the GTK thread.
+            RgbaImage::from_fn(scaled_w, scaled_h, |x, y| {
+                let sx = ((x as f64 + 0.5) * f64::from(source_w) / f64::from(scaled_w)) as u32;
+                let sy = ((y as f64 + 0.5) * f64::from(source_h) / f64::from(scaled_h)) as u32;
+                *working_image.get_pixel(sx, sy)
+            })
+        } else {
+            image::imageops::resize(
+                working_image,
+                scaled_w,
+                scaled_h,
+                image::imageops::FilterType::Triangle,
+            )
+        };
         rgba_image_to_surface(&scaled)?
     } else {
         rgba_image_to_surface(working_image)?
@@ -403,12 +415,14 @@ pub(super) fn static_card_base_surface(
     let base = StaticCardBase {
         revision: working_revision,
         edge,
+        quick,
         surface,
         scale,
     };
     *cache.borrow_mut() = Some(StaticCardBase {
         revision: base.revision,
         edge: base.edge,
+        quick,
         surface: base.surface.clone(),
         scale: base.scale,
     });
@@ -422,6 +436,7 @@ fn paint_static_motion_card(
     canvas: ViewTransform,
     transform: StaticImageTransform,
     appearance: &crate::recording::editor::model::MotionAppearance,
+    quick: bool,
 ) {
     let stage = MotionStage::rect_at(0.0, 0.0, layout.canvas_width, layout.canvas_height);
     let _ = context.save();
@@ -435,13 +450,18 @@ fn paint_static_motion_card(
     context.translate(canvas.offset_x, canvas.offset_y);
     context.scale(canvas.scale, canvas.scale);
     context.set_operator(gtk4::cairo::Operator::Over);
-    draw_frozen_card(
+    super::motion_render::draw_frozen_card_filtered(
         context,
         surface,
         layout,
         stage,
         transform.motion_transform(),
         appearance,
+        if quick {
+            gtk4::cairo::Filter::Bilinear
+        } else {
+            gtk4::cairo::Filter::Good
+        },
     );
     let _ = context.restore();
 }
@@ -2031,6 +2051,11 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             );
             let layout = preview_layout_for_tool(layout, preview_transform, selected_tool);
             apply_static_preview_transform(&mut t, canvas_t, layout, has_canvas, preview_transform);
+            let quick_effect = interactive_preview.active()
+                && matches!(
+                    selected_action.as_ref(),
+                    Some(AnnotationAction::Focus { .. } | AnnotationAction::Obfuscate { .. })
+                );
             let device_scale = context
                 .target()
                 .device_scale()
@@ -2038,8 +2063,9 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 .max(context.target().device_scale().1)
                 .max(f64::from(widget.scale_factor()))
                 .max(1.0);
+            let device_scale = if quick_effect { 1.0 } else { device_scale };
             let target_edge = (image_width.max(image_height) * canvas_t.scale * device_scale * 1.15)
-                .clamp(256.0, 2048.0)
+                .clamp(256.0, if quick_effect { 1200.0 } else { 2048.0 })
                 .round() as i32;
             let editing_action_index = active_text_input
                 .as_ref()
@@ -2086,6 +2112,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     t.scale,
                 ),
                 static_transform: Some(preview_transform),
+                quick_effect,
             };
             let scene_surface = {
                 let cached = static_scene_base
@@ -2096,12 +2123,13 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 cached.or_else(|| {
                     let surface = offscreen_surface(width, height, device_scale)?;
                     let scene_context = Context::new(&surface).ok()?;
-                    let _ = paint_base(&scene_context, false, true);
+                    let _ = paint_base(&scene_context, quick_effect, true);
                     let base = static_card_base_surface(
                         &static_card_base,
                         &working_image,
                         working_image_revision,
                         target_edge,
+                        quick_effect,
                     )?;
                     let appearance = static_card_appearance(
                         background_corner_radius,
@@ -2126,6 +2154,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         canvas_t,
                         preview_transform,
                         &appearance,
+                        quick_effect,
                     );
                     let _ = scene_context.restore();
                     surface.flush();
@@ -2194,6 +2223,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     &working_image,
                     working_image_revision,
                     target_edge,
+                    quick_effect,
                 ) {
                     let appearance = static_card_appearance(
                         background_corner_radius,
@@ -2216,6 +2246,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         canvas_t,
                         preview_transform,
                         &appearance,
+                        quick_effect,
                     );
                 }
                 let _ = context.restore();
@@ -2335,6 +2366,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     t.scale,
                 ),
                 static_transform: None,
+                quick_effect: false,
             };
             let base = {
                 let cached = base_layer
@@ -2732,6 +2764,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn effect_slider_clears_every_corner_of_a_tilted_selection() {
+        use crate::capture::editor::types::Point;
+        let canvas = ViewTransform::for_image(800.0, 600.0);
+        let mut view = canvas;
+        apply_static_preview_transform(
+            &mut view,
+            canvas,
+            BackgroundComposition::new(800.0, 600.0).compute(),
+            true,
+            StaticImageTransform {
+                yaw: 24.0,
+                pitch: -20.0,
+                roll: 12.0,
+                ..Default::default()
+            },
+        );
+        let rect = Rect {
+            x: 50,
+            y: 70,
+            width: 500,
+            height: 220,
+        };
+        let (cx, top, height) = super::super::floating_bar::effect_slider_anchor(view, rect);
+        let corners = [(50.0, 70.0), (550.0, 70.0), (550.0, 290.0), (50.0, 290.0)]
+            .map(|(x, y)| view.image_to_view(Point { x, y }));
+        for p in corners {
+            assert!(p.y >= top && p.y <= top + height + 1e-6);
+        }
+        let left = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let right = corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!((cx - (left + right) * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
     fn tilted_arrow_handle_round_trips_on_the_painted_curve() {
         use crate::capture::editor::{render::arrow_handle_centres, types::Point};
         let canvas = ViewTransform::for_image(800.0, 600.0);
@@ -2901,7 +2970,7 @@ mod tests {
                 context.paint().expect("static background fill");
                 let canvas = ViewTransform::for_image(48.0, 32.0);
                 let base_cache = Rc::new(RefCell::new(None));
-                let base = static_card_base_surface(&base_cache, &image, 1, i32::MAX)
+                let base = static_card_base_surface(&base_cache, &image, 1, i32::MAX, false)
                     .expect("static card base");
                 paint_static_motion_card(
                     &context,
@@ -2910,13 +2979,14 @@ mod tests {
                     canvas,
                     frozen,
                     &appearance,
+                    false,
                 );
             }
             {
                 let context = Context::new(&motion_surface).expect("Motion context");
                 context.set_source_rgb(0.08, 0.18, 0.7);
                 context.paint().expect("Motion background fill");
-                draw_frozen_card(
+                super::super::motion_render::draw_frozen_card(
                     &context,
                     &card_surface,
                     motion_layout,

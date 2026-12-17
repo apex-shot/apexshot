@@ -35,6 +35,17 @@ pub(super) struct WindowChrome {
     pub history_control: GtkBox,
 }
 
+pub(super) fn floating_history(group: &GtkBox) -> GtkBox {
+    let control = GtkBox::new(Orientation::Horizontal, 0);
+    control.add_css_class("editor-floating-history");
+    control.set_halign(Align::End);
+    control.set_valign(Align::End);
+    control.set_margin_end(16);
+    control.set_margin_bottom(16);
+    control.append(group);
+    control
+}
+
 /// Build top chrome + floating controls and install window drag/resize handlers.
 pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChrome {
     let WindowChromeInputs {
@@ -119,13 +130,7 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
     motion_control.append(motion_btn);
     canvas_with_toolbar.add_overlay(&motion_control);
 
-    let history_control = GtkBox::new(Orientation::Horizontal, 0);
-    history_control.add_css_class("editor-floating-history");
-    history_control.set_halign(Align::End);
-    history_control.set_valign(Align::End);
-    history_control.set_margin_end(16);
-    history_control.set_margin_bottom(16);
-    history_control.append(history_group);
+    let history_control = floating_history(history_group);
     canvas_with_toolbar.add_overlay(&history_control);
     canvas_with_toolbar.add_overlay(zoom_popup);
 

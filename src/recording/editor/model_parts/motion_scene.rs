@@ -152,10 +152,8 @@ pub enum WatermarkStyle {
 /// source is intentionally kept out of `MotionAppearance`: the model carries
 /// a dedicated watermark snapshot rather than treating it as card decoration.
 ///
-/// New marks are composed on the stage, so `size` is a fraction of the stage
-/// width and an inset is a fraction of its shorter side. Files written before
-/// the canvas mark existed keep `canvas = false` and project the image onto
-/// the card exactly as they always did.
+/// Watermarks are canvas overlays in both editors. Camera movement never
+/// changes their placement or size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionWatermark {
     /// User-owned image resource selected for this Motion scene.
@@ -168,16 +166,16 @@ pub struct MotionWatermark {
     pub style: WatermarkStyle,
     /// Draw the wordmark in dark ink instead of white.
     pub dark: bool,
-    /// Compose this mark on the stage rather than projecting it onto the
-    /// card. New UI edits set this; legacy files keep the card projection.
+    /// Retained for legacy crop history and the initial editor defaults.
+    /// Rendering always uses canvas coordinates.
     pub canvas: bool,
     /// Fraction of the stage width occupied by the combined mark.
     pub size: f64,
     /// Minimum distance from each stage edge, as a fraction of the shorter
     /// side.
     pub inset: f64,
-    /// Normalized stage-space center, from the top-left `(0, 0)` to the
-    /// bottom-right `(1, 1)`.
+    /// Normalized travel within the inset, from the top-left `(0, 0)`
+    /// to the bottom-right `(1, 1)`.
     pub position: (f64, f64),
 }
 

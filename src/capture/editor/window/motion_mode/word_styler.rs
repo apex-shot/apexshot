@@ -9,6 +9,7 @@ use gtk4::{prelude::*, Align, Box as GtkBox, Button, FlowBox, Label, Orientation
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::capture::editor::window::icon_names;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::motion_text_word_spans;
 
@@ -39,12 +40,15 @@ impl MotionWordStyler {
         heading.add_css_class("editor-text-word-heading");
         heading.set_xalign(0.0);
         heading.set_hexpand(true);
-        let clear = Button::with_label(&t("Clear"));
+        let clear = Button::new();
         clear.add_css_class("editor-text-word-clear");
         clear.set_has_frame(false);
         clear.set_valign(Align::Center);
-        clear.set_tooltip_text(Some(&t("Clear")));
-        clear.update_property(&[gtk4::accessible::Property::Label(&t("Clear"))]);
+        let clear_icon = gtk4::Image::from_icon_name(icon_names::custom::USER_TRASH_SYMBOLIC);
+        clear_icon.set_pixel_size(15);
+        clear.set_child(Some(&clear_icon));
+        clear.set_tooltip_text(Some(&t("Clear word styling")));
+        clear.update_property(&[gtk4::accessible::Property::Label(&t("Clear word styling"))]);
         clear.set_visible(false);
         header.append(&heading);
         header.append(&clear);
@@ -69,25 +73,6 @@ impl MotionWordStyler {
         let words = Rc::new(RefCell::new(Vec::new()));
         let changed: SelectionChanged = Rc::new(RefCell::new(None));
 
-        clear.connect_clicked({
-            let selection = selection.clone();
-            let chips = chips.clone();
-            let heading = heading.clone();
-            let clear = clear.clone();
-            let changed = changed.clone();
-            let segment = segment.clone();
-            move |_| {
-                if selection.borrow().is_empty() {
-                    return;
-                }
-                selection.borrow_mut().clear();
-                sync_word_panel_ui(&heading, &clear, &chips.borrow(), &[]);
-                if let Some(callback) = changed.borrow().as_ref() {
-                    callback(segment.get());
-                }
-            }
-        });
-
         Self {
             root,
             heading,
@@ -103,6 +88,21 @@ impl MotionWordStyler {
 
     pub(super) fn widget(&self) -> GtkBox {
         self.root.clone()
+    }
+
+    pub(super) fn clear_button(&self) -> Button {
+        self.clear.clone()
+    }
+
+    pub(super) fn clear_selection(&self) {
+        if self.selection.borrow().is_empty() {
+            return;
+        }
+        self.selection.borrow_mut().clear();
+        sync_word_panel_ui(&self.heading, &self.clear, &self.chips.borrow(), &[]);
+        if let Some(callback) = self.changed.borrow().as_ref() {
+            callback(self.segment.get());
+        }
     }
 
     pub(super) fn selection(&self) -> Rc<RefCell<Vec<usize>>> {

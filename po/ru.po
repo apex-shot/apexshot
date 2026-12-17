@@ -6512,3 +6512,36 @@ msgstr "Проверьте данные."
 
 msgid "Account details"
 msgstr "Данные аккаунта"
+
+msgid "0 clips"
+msgstr "0 клипов"
+
+msgid "Back to motions"
+msgstr "Назад к движениям"
+
+msgid "Clear word styling"
+msgstr "Очистить стиль слова"
+
+msgid "Clear word styling?"
+msgstr "Очистить стиль слова?"
+
+msgid "Delete motion clip"
+msgstr "Удалить клип движения"
+
+msgid "Delete motion clip?"
+msgstr "Удалить клип движения?"
+
+msgid "Enter"
+msgstr "Вход"
+
+msgid "Motion Settings"
+msgstr "Настройки движения"
+
+msgid "Motions"
+msgstr "Движения"
+
+msgid "This removes the custom styling from the selected words."
+msgstr "Это удалит пользовательский стиль у выбранных слов."
+
+msgid "This removes the selected motion clip from the timeline."
+msgstr "Это удалит выбранный клип движения с таймлайна."

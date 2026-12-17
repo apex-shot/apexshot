@@ -14,6 +14,7 @@ use gtk4::{
 
 use crate::capture::editor::{
     color::{MAX_OBFUSCATE_AMOUNT, MIN_OBFUSCATE_AMOUNT},
+    render::hybrid_blur_radius_passes,
     state::EditorState,
     types::{AnnotationAction, ObfuscateMethod, Tool, ViewTransform},
     ui_support::DockedBarInset,
@@ -106,10 +107,29 @@ pub(super) fn build_obfuscate_bar(
         let rebuild = rebuild.clone();
         slider.connect_value_changed(move |slider| {
             let value = slider.value();
-            if state.lock().unwrap().set_active_size_without_rebuild(value) {
-                if (toolbar_slider.value() - value).abs() > f64::EPSILON {
-                    toolbar_slider.set_value(value);
+            // Keep the exact slider value, but do not re-warp a tilted
+            // screenshot when the blur kernel or pixel block is unchanged.
+            let needs_render = {
+                let mut state = state.lock().unwrap();
+                let changed_pixels = match state.selected_action() {
+                    Some(AnnotationAction::Obfuscate { method, amount, .. }) => match method {
+                        ObfuscateMethod::Blur => {
+                            hybrid_blur_radius_passes(*amount) != hybrid_blur_radius_passes(value)
+                        }
+                        ObfuscateMethod::Pixelate => *amount as i32 != value as i32,
+                        ObfuscateMethod::Blackout => false,
+                    },
+                    _ => true,
+                };
+                if !state.set_active_size_without_rebuild(value) {
+                    return;
                 }
+                changed_pixels
+            };
+            if (toolbar_slider.value() - value).abs() > f64::EPSILON {
+                toolbar_slider.set_value(value);
+            }
+            if needs_render {
                 rebuild();
                 area.queue_draw();
             }
@@ -244,10 +264,7 @@ pub(super) fn install_obfuscate_bar_tick(
         }
         let area_w = widget.width() as f64;
         let area_h = widget.height() as f64;
-        let x = rect.x as f64 * view.scale + view.offset_x;
-        let y = rect.y as f64 * view.scale + view.offset_y;
-        let rect_h = rect.height as f64 * view.scale;
-        let rect_cx = x + rect.width as f64 * view.scale / 2.0;
+        let (rect_cx, y, rect_h) = super::floating_bar::effect_slider_anchor(view, rect);
         // Slider pill at the bottom; flip above only when there is no room.
         if slider_bar.is_visible() != has_slider {
             slider_bar.set_visible(has_slider);
@@ -320,7 +337,7 @@ mod tests {
         let source = production_source();
         assert!(source.contains("st.draft_action()"));
         assert!(source.contains("let Some(rect) = rect_opt else"));
-        assert!(source.contains("rect.x as f64 * view.scale + view.offset_x"));
+        assert!(source.contains("effect_slider_anchor(view, rect)"));
         assert!(source.contains("move_bar(&slider_bar, slider_left, slider_top)"));
         assert!(source.contains("let has_slider = method_value.has_slider()"));
         assert!(!source.contains("dock_reserve(slider_bar"));
