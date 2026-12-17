@@ -213,7 +213,7 @@ pub(super) fn video_encoder_props(
         // Quality tier, resolution-compensated exactly like the Wayland
         // backend's libx264 branch: smaller outputs get a lower CRF so capped
         // recordings stay sharp.
-        let mut crf = config.crf;
+        let mut crf = config.capture_quantizer();
         if let Some((width, height)) = output_size {
             crf = crf.saturating_sub(super::super::crf_resolution_reduction(width, height));
         }

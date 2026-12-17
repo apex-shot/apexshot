@@ -162,7 +162,18 @@ fn render(
     id: &str,
     ext: &str,
 ) -> anyhow::Result<()> {
-    let meta = ffmpeg::probe_metadata(video)?;
+    // Follow the actual capture, not the current settings: a hardware fallback
+    // may have produced 4:2:0, and the user can change tiers while saving.
+    #[cfg(target_os = "linux")]
+    let (meta, full_chroma) = {
+        let (meta, format) = ffmpeg::probe_metadata_with_format(video)?;
+        let full_chroma = ext == "mp4"
+            && format.as_deref() == Some("yuv444p")
+            && super::hardware_encode::software_h264_encoder() == Some("libx264");
+        (meta, full_chroma)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (meta, full_chroma) = (ffmpeg::probe_metadata(video)?, false);
     let (w, h) = (meta.width, meta.height);
     #[cfg(target_os = "linux")]
     track.recover_fullscreen_region(video, w, h);
@@ -192,7 +203,11 @@ fn render(
             "-i",
             "pipe:0",
             "-filter_complex",
-            "[0:v:0][1:v]overlay=alpha=premultiplied[v]",
+            if full_chroma {
+                "[0:v:0][1:v]overlay=alpha=premultiplied:format=yuv444[v]"
+            } else {
+                "[0:v:0][1:v]overlay=alpha=premultiplied[v]"
+            },
             "-map",
             "[v]",
             "-map",
@@ -226,10 +241,17 @@ fn render(
         }
         _ => {
             #[cfg(target_os = "linux")]
-            command.args(ffmpeg::software_h264_args(
-                super::hardware_encode::software_h264_encoder().context("no H.264 encoder")?,
-                16,
-            ));
+            if full_chroma {
+                // x264 CRF 0 preserves every decoded sample outside the cursor.
+                command.args([
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "0", "-pix_fmt", "yuv444p",
+                ]);
+            } else {
+                command.args(ffmpeg::software_h264_args(
+                    super::hardware_encode::software_h264_encoder().context("no H.264 encoder")?,
+                    16,
+                ));
+            }
             #[cfg(not(target_os = "linux"))]
             command.args([
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
@@ -292,4 +314,81 @@ fn render(
         "incomplete playable recording"
     );
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn full_chroma_cursor_pass_only_changes_the_cursor_region() {
+    use super::sidecar::{CaptureRegion, CursorKind, PointerSample};
+
+    if super::hardware_encode::software_h264_encoder() != Some("libx264") {
+        return;
+    }
+    let id = gtk4::glib::uuid_string_random();
+    let dir = std::env::temp_dir().join(format!("apexshot-cursor-{id}"));
+    fs::create_dir(&dir).unwrap();
+    let video = dir.join("source.mp4");
+    let output = dir.join("playable.mp4");
+    assert!(ffmpeg::ffmpeg_command()
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=640x360:r=30:d=0.2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv444p"
+        ])
+        .arg(&video)
+        .status()
+        .unwrap()
+        .success());
+    let mut track = PointerSidecar::new(
+        0,
+        CaptureRegion {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 360,
+        },
+    );
+    track.pointer.push(PointerSample {
+        t: 0.0,
+        x: 32.0,
+        y: 32.0,
+        kind: CursorKind::Default,
+        cursor_id: None,
+    });
+    render(&video, &mut track, &output, &id, "mp4").unwrap();
+    let (_, format) = ffmpeg::probe_metadata_with_format(&output).unwrap();
+    assert_eq!(format.as_deref(), Some("yuv444p"));
+    let decode = |path: &Path| {
+        let result = ffmpeg::ffmpeg_command()
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv444p",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout.len(), 640 * 360 * 3);
+        result.stdout
+    };
+    let before = decode(&video);
+    let after = decode(&output);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(before != after, "the pointer must be visible");
+    for (a, b) in before.chunks_exact(640).zip(after.chunks_exact(640)) {
+        assert_eq!(&a[320..], &b[320..], "the other half must be lossless");
+    }
 }

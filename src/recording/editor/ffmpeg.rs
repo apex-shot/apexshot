@@ -244,6 +244,7 @@ struct ProbeRoot {
 
 #[derive(Debug, Deserialize)]
 struct ProbeStream {
+    pix_fmt: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     avg_frame_rate: Option<String>,
@@ -256,6 +257,12 @@ struct ProbeFormat {
 }
 
 pub fn probe_metadata(path: &Path) -> anyhow::Result<VideoMetadata> {
+    probe_metadata_with_format(path).map(|(meta, _)| meta)
+}
+
+pub(super) fn probe_metadata_with_format(
+    path: &Path,
+) -> anyhow::Result<(VideoMetadata, Option<String>)> {
     ensure_tools_available()?;
 
     let output = Command::new("ffprobe")
@@ -265,7 +272,7 @@ pub fn probe_metadata(path: &Path) -> anyhow::Result<VideoMetadata> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height,avg_frame_rate,r_frame_rate",
+            "stream=width,height,avg_frame_rate,r_frame_rate,pix_fmt",
             "-show_entries",
             "format=duration",
             "-of",
@@ -316,7 +323,7 @@ pub fn probe_metadata(path: &Path) -> anyhow::Result<VideoMetadata> {
         .len();
     let has_audio = probe_has_audio(path)?;
 
-    Ok(VideoMetadata {
+    let metadata = VideoMetadata {
         path: path.to_path_buf(),
         duration_seconds,
         width,
@@ -324,7 +331,8 @@ pub fn probe_metadata(path: &Path) -> anyhow::Result<VideoMetadata> {
         file_size_bytes,
         has_audio,
         frame_rate,
-    })
+    };
+    Ok((metadata, stream.pix_fmt.clone()))
 }
 
 /// Parse ffprobe's `avg_frame_rate` / `r_frame_rate` value, usually a

@@ -140,6 +140,13 @@ pub(in crate::recording) fn window_max_resolution(
 }
 
 pub(in crate::recording) fn wayland_video_filter(max_resolution: Option<(u32, u32)>) -> String {
+    wayland_filter_for_format(max_resolution, "yuv420p")
+}
+
+pub(super) fn wayland_filter_for_format(
+    max_resolution: Option<(u32, u32)>,
+    format: &str,
+) -> String {
     // Lanczos keeps downscaled text sharper than the default scaler. swscale
     // defaults RGB->YUV to the BT.601 matrix; force BT.709 so the encoded
     // pixels match the bt709 tags written on the output.
@@ -151,7 +158,7 @@ pub(in crate::recording) fn wayland_video_filter(max_resolution: Option<(u32, u3
         // Keep original size, but make dimensions encoder-safe for yuv420p.
         "scale=w='trunc(iw/2)*2':h='trunc(ih/2)*2':flags=lanczos:in_range=pc:out_range=tv:out_color_matrix=bt709".to_string()
     };
-    format!("{scale},format=yuv420p")
+    format!("{scale},format={format}")
 }
 
 pub(super) fn scale_crop_to_frame(
