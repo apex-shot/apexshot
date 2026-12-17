@@ -1108,7 +1108,11 @@ mod tests {
             })));
             let window = gtk4::Window::new();
             window.set_default_size(1200, 800);
+            // Match the left rail: the popup anchors just beyond its right
+            // edge. A full-window rail puts that anchor off the test display.
             let sidebar = GtkBox::new(Orientation::Vertical, 0);
+            sidebar.set_halign(gtk4::Align::Start);
+            sidebar.set_width_request(super::tool_sidebar::TOOL_SIDEBAR_WIDTH);
             window.set_child(Some(&sidebar));
             let edit = Button::with_label("Edit");
             sidebar.append(&edit);
