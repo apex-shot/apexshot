@@ -7,7 +7,21 @@ fn main() {
     // <report>`: GTK must start, the bundled ffmpeg and ffprobe must run, and
     // the bundled ONNX Runtime must load.
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|flag| flag == "--self-check") {
+    let flag = args.next();
+    #[cfg(windows)]
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--finish-cursor")) {
+        let Some(path) = args.next() else {
+            std::process::exit(1)
+        };
+        if let Err(err) =
+            apexshot_settings::recording::editor::playable::publish(std::path::Path::new(&path))
+        {
+            eprintln!("Could not render recording cursor: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if flag.is_some_and(|flag| flag == "--self-check") {
         let report = args.next().map(std::path::PathBuf::from);
         let result = gtk4::init()
             .map_err(|error| format!("GTK failed to start: {error}"))

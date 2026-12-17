@@ -85,6 +85,14 @@ impl VideoEditState {
         self.video_end_seconds().max(0.001)
     }
 
+    /// Keep the public path for project identity, not for decoding frames.
+    pub fn footage_path(&self) -> PathBuf {
+        self.sidecar
+            .as_ref()
+            .and_then(|track| track.editable_video_path(&self.metadata.path))
+            .unwrap_or_else(|| self.metadata.path.clone())
+    }
+
     pub fn source_duration(&self) -> f64 {
         self.metadata.duration_seconds.max(0.001)
     }

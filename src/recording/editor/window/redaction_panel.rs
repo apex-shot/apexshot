@@ -720,7 +720,7 @@ pub(super) fn start_redaction_scan(
         guard.redact.drawing = false;
         guard.redact.notice = None;
         (
-            guard.metadata.path.clone(),
+            guard.footage_path(),
             guard.metadata.duration_seconds,
             cancel,
         )

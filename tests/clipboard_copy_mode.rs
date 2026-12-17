@@ -22,9 +22,10 @@ fn daemon_capture_copy_honors_configured_mode() {
 
 #[test]
 fn both_mode_fallback_leaves_the_image_on_the_clipboard() {
-    // xclip/wl-copy hold one MIME type each, so the later copy owns the
-    // selection. "File & Image" must end with the bitmap or pasting into an
-    // image target (OpenCode's TUI) finds no image at all.
+    // xclip/wl-copy own a single format and compete for the selection, so
+    // "File & Image" offers only the bitmap on that fallback. A URI copy must
+    // not run and race ownership; pasting into an image target must find the
+    // image, and "File Path Only" remains the explicit path-only mode.
     let source = include_str!("../src/utils/clipboard.rs");
     let start = source
         .find("pub fn copy_screenshot_with_mode")
@@ -38,15 +39,13 @@ fn both_mode_fallback_leaves_the_image_on_the_clipboard() {
         .find("ScreenshotClipboardMode::Both =>")
         .expect("Both arm");
     let both_arm = &body[both..];
-    let uri_at = both_arm
-        .find("copy_uri_to_clipboard(path)")
-        .expect("URI copy");
-    let image_at = both_arm
-        .find("copy_image_only_to_clipboard(path)")
-        .expect("image copy");
     assert!(
-        uri_at < image_at,
-        "the image copy must run last so it owns the single-format selection"
+        both_arm.contains("copy_image_only_to_clipboard(path)"),
+        "the fallback must publish the image"
+    );
+    assert!(
+        !both_arm.contains("copy_uri_to_clipboard(path)"),
+        "the URI helper must not compete for the single-format selection"
     );
 }
 

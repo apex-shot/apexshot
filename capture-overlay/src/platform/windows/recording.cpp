@@ -2146,6 +2146,33 @@ void RecordingSession::Private::cleanupAndEmit(bool kept,
     // the next launch can offer to recover it.
     if (keepWorkDir)
         workDir.clear();
+    // The editor owns cursor rendering. Wait asynchronously for publication
+    // so clipboard, history and preview all see the same finished file.
+    if (kept && !request.includeCursor && !path.isEmpty()) {
+        const QString editor = qEnvironmentVariable("APEXSHOT_VIDEO_EDITOR",
+            QDir(QCoreApplication::applicationDirPath())
+                .filePath(QStringLiteral("apexshot-video-editor.exe")));
+        auto* renderer = new QProcess(q);
+        QObject::connect(renderer, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                         q, [this, renderer, path, failure](int code, QProcess::ExitStatus status) {
+            if (code != 0 || status != QProcess::NormalExit)
+                qWarning() << "[recording] kept original recording:" << renderer->readAllStandardError();
+            renderer->deleteLater();
+            emit q->finished(true, path, failure);
+            emit q->stateChanged();
+        });
+        QObject::connect(renderer, &QProcess::errorOccurred, q,
+                         [this, renderer, path, failure](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart)
+                return;
+            qWarning() << "[recording] could not start cursor renderer:" << renderer->errorString();
+            renderer->deleteLater();
+            emit q->finished(true, path, failure);
+            emit q->stateChanged();
+        });
+        renderer->start(editor, {QStringLiteral("--finish-cursor"), path});
+        return;
+    }
     emit q->finished(kept, kept ? path : QString(), failure);
     emit q->stateChanged();
 }

@@ -218,8 +218,9 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let state = state.unwrap_or_else(|| Arc::new(Mutex::new(placeholder_edit_state())));
     let filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>> = Rc::new(RefCell::new(Vec::new()));
     let media = Rc::new(RefCell::new(match &initial_video {
-        InitialVideo::AsyncLoad(path) => {
-            Some(frame_stream::open_preview_stream(Some(path.as_path())))
+        InitialVideo::AsyncLoad(_) => {
+            let source = state.lock().unwrap().footage_path();
+            Some(frame_stream::open_preview_stream(Some(&source)))
         }
         InitialVideo::None => Some(frame_stream::open_preview_stream(None)),
     }));
@@ -591,6 +592,7 @@ fn build_zoom_history_keys(
 /// value instead: the blip is long over, while a real deactivation — the
 /// capture overlay taking focus — is not.
 pub(crate) fn sweep_popovers_on_deactivate(window: &(impl IsA<gtk4::Window> + IsA<Widget>)) {
+    release_grabs_for_capture(window);
     window.connect_is_active_notify(|window| {
         if window.is_active() {
             return;
@@ -622,6 +624,33 @@ pub(crate) fn sweep_popovers_on_deactivate(window: &(impl IsA<gtk4::Window> + Is
             }
         });
     }
+}
+
+/// On Wayland the popover's grab can itself prevent focus from changing.
+/// The selector tells us when its still is safe, before asking for focus.
+pub(crate) fn release_grabs_for_capture(window: &impl IsA<gtk4::Window>) {
+    let window: &gtk4::Window = window.as_ref();
+    let Some(bus) = window.application().and_then(|app| app.dbus_connection()) else {
+        return;
+    };
+    let owner = window.downgrade();
+    let subscription = bus.subscribe_to_signal(
+        None,
+        Some("org.apexshot.TrackedWindow"),
+        Some("SelectionReady"),
+        Some("/org/apexshot/TrackedWindow"),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |_| {
+            if let Some(window) = owner.upgrade().filter(|window| window.is_mapped()) {
+                popdown_popovers(&window);
+            }
+        },
+    );
+    let subscription = RefCell::new(Some(subscription));
+    window.connect_destroy(move |_| {
+        subscription.borrow_mut().take();
+    });
 }
 
 /// Pop down every popover in `root`'s tree that is still up.
@@ -758,7 +787,8 @@ fn load_preview_video(
     spawn_filmstrip_job(metadata, filmstrip.clone(), state.clone(), ping.clone());
     let has_mouse_data = state.lock().unwrap().supports_auto_zoom();
     if let Some(player) = media.borrow().as_ref() {
-        frame_stream::set_stream_path(player, Some(path.as_path()));
+        let source = state.lock().unwrap().footage_path();
+        frame_stream::set_stream_path(player, Some(&source));
     }
     ping();
     if !has_mouse_data {
@@ -777,12 +807,13 @@ fn load_preview_video(
 /// job's files are either still equivalent tiles or gone — `from_file` failure
 /// just drops that tile.
 fn spawn_filmstrip_job(
-    metadata: VideoMetadata,
+    mut metadata: VideoMetadata,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     state: Arc<Mutex<VideoEditState>>,
     ping: Rc<dyn Fn()>,
 ) {
     let source = metadata.path.clone();
+    metadata.path = state.lock().unwrap().footage_path();
     let (sender, receiver) = mpsc::channel::<Vec<PathBuf>>();
     std::thread::spawn(move || {
         let thumbnails = ffmpeg::generate_thumbnails(&metadata).unwrap_or_default();

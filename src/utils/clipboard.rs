@@ -563,7 +563,7 @@ impl ScreenshotClipboardMode {
 ///
 /// "File & Image" offers both formats when GDK owns the selection in-process
 /// (the image provider is unioned with the file list). `xclip`/`wl-copy` can
-/// only own one format each, so the image is copied last and owns the
+/// only own one format each, so only the image is offered on the
 /// selection: pasting the bitmap is the point of the mode, and "File Path
 /// Only" remains available when a file reference is wanted.
 pub fn copy_screenshot_with_mode(path: &Path, mode: ScreenshotClipboardMode) -> Result<(), String> {
@@ -575,11 +575,8 @@ pub fn copy_screenshot_with_mode(path: &Path, mode: ScreenshotClipboardMode) -> 
                 // GDK's image provider already unions in the file reference.
                 copy_image_to_clipboard(path)
             } else {
-                // Copy the URI first, the image last: the later helper owns
-                // the single-format selection.
-                let uri_result = copy_uri_to_clipboard(path);
-                let image_result = copy_image_only_to_clipboard(path);
-                image_result.and(uri_result)
+                // Single-format helpers must not compete for ownership.
+                copy_image_only_to_clipboard(path)
             }
         }
     }
@@ -662,17 +659,26 @@ fn uri_list_bytes(path: &Path) -> Result<Vec<u8>, String> {
     Ok(format!("{uri}\r\n").into_bytes())
 }
 
-/// Copy a capture from a Quick Access card on the GTK main thread.
-///
-/// Both MIME types are offered as explicit bytes: the image provider alone,
-/// and the file URI as `text/uri-list` when the file reference is wanted. A
-/// compositor that takes the selection over when the card exits saves one
-/// type, and a saved `text/uri-list` would lose the image.
+/// Read from the original handle even if the organizer has moved the file.
+fn read_card_png(file: Option<std::fs::File>, path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut file = match file {
+        Some(file) => file,
+        None => std::fs::File::open(path).map_err(|e| format!("Failed to open image: {e}"))?,
+    };
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read image: {e}"))?;
+    Ok(normalize_to_png_bytes(&bytes))
+}
+
 pub fn copy_card_capture_to_clipboard(path: &Path, kind: CardCopy) -> Result<(), String> {
-    let image_data = std::fs::read(path).map_err(|e| format!("Failed to read image file: {e}"))?;
-    let png_data = normalize_to_png_bytes(&image_data);
+    offer_card_png(path, kind, &read_card_png(None, path)?)
+}
+
+/// Offer the PNG first, then the current URI when both formats are wanted.
+fn offer_card_png(path: &Path, kind: CardCopy, png_data: &[u8]) -> Result<(), String> {
     let image =
-        gtk4::gdk::ContentProvider::for_bytes("image/png", &gtk4::glib::Bytes::from(&png_data));
+        gtk4::gdk::ContentProvider::for_bytes("image/png", &gtk4::glib::Bytes::from(png_data));
     let provider = match kind {
         CardCopy::ImageOnly => image,
         CardCopy::ImageAndFile => {
@@ -691,34 +697,18 @@ pub fn copy_card_capture_to_clipboard(path: &Path, kind: CardCopy) -> Result<(),
     }
 }
 
-/// The card's copy through external helpers, for a card the compositor never
-/// focused. This is the path the daemon used before the card took the copy
-/// over, so a capture still reaches the clipboard when focus never arrives.
-pub fn copy_card_capture_via_external(path: &Path, kind: CardCopy) -> Result<(), String> {
-    let copy_image = || {
-        let image_data =
-            std::fs::read(path).map_err(|e| format!("Failed to read image file: {e}"))?;
-        let png_data = normalize_to_png_bytes(&image_data);
-        copy_bytes_via_external(
-            "image/png",
-            &png_data,
-            &["-selection", "clipboard", "-t", "image/png", "-i"],
-        )
-    };
-    match kind {
-        CardCopy::ImageOnly => copy_image(),
-        CardCopy::ImageAndFile => {
-            let uri_result = uri_list_bytes(path).and_then(|uri_list| {
-                copy_bytes_via_external(
-                    "text/uri-list",
-                    &uri_list,
-                    &["-selection", "clipboard", "-t", "text/uri-list", "-i"],
-                )
-            });
-            let image_result = copy_image();
-            image_result.and(uri_result)
-        }
-    }
+/// A single-format helper cannot own both targets. Sending the URI first
+/// races the image and may publish a stale path when a rename wins.
+pub fn copy_card_capture_via_external(path: &Path, _kind: CardCopy) -> Result<(), String> {
+    offer_external_png(&read_card_png(None, path)?)
+}
+
+fn offer_external_png(png: &[u8]) -> Result<(), String> {
+    copy_bytes_via_external(
+        "image/png",
+        png,
+        &["-selection", "clipboard", "-t", "image/png", "-i"],
+    )
 }
 
 /// Copy a capture from the card once its window holds keyboard focus.
@@ -735,29 +725,44 @@ pub fn copy_card_capture_when_window_active(
     kind: CardCopy,
     done: Rc<Cell<bool>>,
 ) {
+    // Hold the actual file, not just its name. The daemon keeps the
+    // original name until the first frame, but focus can arrive later.
+    let source = RefCell::new(std::fs::File::open(&*path.borrow()).ok());
+    let copy = move |active| {
+        let current = path.borrow().clone();
+        let png = read_card_png(source.borrow_mut().take(), &current)?;
+        if active {
+            offer_card_png(&current, kind, &png)
+        } else {
+            offer_external_png(&png)
+        }
+    };
+    let copy = Rc::new(copy);
     let handler: Rc<RefCell<Option<gtk4::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
 
     let copy_now: Rc<dyn Fn(&gtk4::Window)> = {
-        let path = path.clone();
+        let copy = copy.clone();
         let done = done.clone();
         let handler = handler.clone();
         Rc::new(move |window| {
-            if done.replace(true) {
+            if done.get() {
                 return;
             }
             if let Some(id) = handler.borrow_mut().take() {
                 window.disconnect(id);
             }
-            let path = path.borrow().clone();
-            if let Err(err) = copy_card_capture_to_clipboard(&path, kind) {
-                eprintln!("Preview clipboard warning: {err}");
+            match copy(true) {
+                Ok(()) => done.set(true),
+                Err(err) => eprintln!("Preview clipboard warning: {err}"),
             }
         })
     };
 
     if window.is_active() {
         copy_now(window);
-        return;
+        if done.get() {
+            return;
+        }
     }
 
     let connection = {
@@ -773,7 +778,7 @@ pub fn copy_card_capture_when_window_active(
     let window_weak = window.downgrade();
     let fallback_done = done.clone();
     gtk4::glib::timeout_add_seconds_local(2, move || {
-        if fallback_done.replace(true) {
+        if fallback_done.get() {
             return gtk4::glib::ControlFlow::Break;
         }
         if let Some(window) = window_weak.upgrade() {
@@ -781,9 +786,9 @@ pub fn copy_card_capture_when_window_active(
                 window.disconnect(id);
             }
         }
-        let path = path.borrow().clone();
-        if let Err(err) = copy_card_capture_via_external(&path, kind) {
-            eprintln!("Preview clipboard warning: {err}");
+        match copy(false) {
+            Ok(()) => fallback_done.set(true),
+            Err(err) => eprintln!("Preview clipboard warning: {err}"),
         }
         gtk4::glib::ControlFlow::Break
     });
@@ -806,6 +811,20 @@ pub fn recopy_card_capture(path: &Path, kind: CardCopy, owned_by_gdk: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_card_copy_survives_the_organizer_renaming_its_file() {
+        let old = std::env::temp_dir().join(format!("apexshot-card-{}.png", std::process::id()));
+        let new = old.with_extension("renamed.png");
+        let original = b"\x89PNG\r\n\x1a\noriginal";
+        std::fs::write(&old, original).unwrap();
+        let file = std::fs::File::open(&old).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        std::fs::write(&old, b"\x89PNG\r\n\x1a\nnext").unwrap();
+        assert_eq!(read_card_png(Some(file), &old).unwrap(), original);
+        let _ = std::fs::remove_file(old);
+        let _ = std::fs::remove_file(new);
+    }
 
     #[test]
     fn a_uri_list_matches_only_its_one_file() {

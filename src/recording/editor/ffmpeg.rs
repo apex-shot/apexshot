@@ -1021,7 +1021,9 @@ fn ensure_export_destination_is_distinct(
         _ => None,
     };
 
+    let footage = state.footage_path();
     for input in std::iter::once(state.metadata.path.as_path())
+        .chain(std::iter::once(footage.as_path()))
         .chain(state.project_media.iter().map(|media| media.path.as_path()))
         .chain(background_input)
     {
@@ -1049,7 +1051,7 @@ fn build_single_trim_args(
         "-to".into(),
         format_seconds(end),
         "-i".into(),
-        state.metadata.path.to_string_lossy().into_owned(),
+        state.footage_path().to_string_lossy().into_owned(),
         "-c:v".into(),
         "copy".into(),
     ];
@@ -1101,7 +1103,7 @@ fn software_h264_bitrates(crf: u32) -> (&'static str, &'static str, &'static str
 /// libx264 keeps its CRF and preset. libopenh264 has neither, so it gets an
 /// average bitrate derived from the same quality tier plus the frame-skip
 /// control the live recorder uses.
-fn software_h264_args(encoder: &str, crf: u32) -> Vec<String> {
+pub(super) fn software_h264_args(encoder: &str, crf: u32) -> Vec<String> {
     if encoder == "libopenh264" {
         let (bitrate, maxrate, bufsize) = software_h264_bitrates(crf);
         return vec![
@@ -1369,7 +1371,7 @@ fn build_single_convert_args_with(
         "-to".into(),
         format_seconds(end),
         "-i".into(),
-        state.metadata.path.to_string_lossy().into_owned(),
+        state.footage_path().to_string_lossy().into_owned(),
     ];
     let speed = state.speed_for_source(start);
     // `-vaapi_device` is a global option and the `hwupload` in the filter graph
@@ -1632,7 +1634,7 @@ fn build_composite_convert_args(
         "-to".into(),
         format_seconds(end),
         "-i".into(),
-        state.metadata.path.to_string_lossy().into_owned(),
+        state.footage_path().to_string_lossy().into_owned(),
     ]);
     if draw_cursor {
         args.extend([

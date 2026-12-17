@@ -23,6 +23,7 @@
 #include <QTimer>
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusReply>
 #include <QTemporaryFile>
 #include <QFileInfo>
@@ -1439,6 +1440,16 @@ int runCaptureJob(QApplication& app, int argc, char* argv[])
             std::fprintf(stderr,
                          "apexshot-capture: failed to crop freeze for selected monitor\n");
         }
+    }
+
+    // Release popup grabs only after the desktop image includes the menu,
+    // but before the selector requests focus. Live selection has no still.
+    if ((areaInitMode || crosshairCaptureMode) && !openRecordingUiMode
+        && ScreenCapture::isWaylandSession()) {
+        QDBusConnection::sessionBus().send(QDBusMessage::createSignal(
+            QStringLiteral("/org/apexshot/TrackedWindow"),
+            QStringLiteral("org.apexshot.TrackedWindow"),
+            QStringLiteral("SelectionReady")));
     }
 
     std::vector<std::unique_ptr<CaptureOverlay>> overlayWindows;
