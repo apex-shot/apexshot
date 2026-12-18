@@ -209,7 +209,7 @@ pub(super) fn build(
         (NavIcon::Text, "Text", "Text", "motion-text"),
         (NavIcon::Canvas, "Canvas", "Appearance", "motion-appearance"),
     ] {
-        let button = motion_nav_button(kind, caption, full_name);
+        let button = motion_nav_button(scale, kind, caption, full_name);
         motion_tabs.append(&button);
         nav_items.push((button, page));
     }
@@ -336,7 +336,7 @@ fn action_export_button(scale: f64) -> gtk4::Button {
     export
 }
 
-fn motion_nav_button(kind: NavIcon, caption: &str, full_name: &str) -> Button {
+fn motion_nav_button(scale: f64, kind: NavIcon, caption: &str, full_name: &str) -> Button {
     let name = t(full_name);
     let button = Button::new();
     button.set_has_frame(false);

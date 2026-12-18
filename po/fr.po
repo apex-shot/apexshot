@@ -6576,3 +6576,27 @@ msgstr "Cela supprime le style personnalisé des mots sélectionnés."
 
 msgid "This removes the selected motion clip from the timeline."
 msgstr "Cela supprime le clip de mouvement sélectionné de la chronologie."
+
+msgid "Animations"
+msgstr "Animations"
+
+msgid "Choose a frame ratio"
+msgstr "Choisir un ratio de cadre"
+
+msgid "Fonts"
+msgstr "Polices"
+
+msgid "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size."
+msgstr "Les tailles de cadre nécessitent un arrière-plan en mode image. Ajoutez-en un dans Apparence pour modifier la taille de la zone de dessin."
+
+msgid "In-plane rotation of the image card"
+msgstr "Rotation dans le plan de la carte image"
+
+msgid "Rounds the image card"
+msgstr "Arrondit la carte image"
+
+msgid "Tilt the image with Zoom or Rotation first"
+msgstr "Inclinez d’abord l’image avec Zoom ou Rotation"
+
+msgid "Zoom the image inside the composition"
+msgstr "Zoomez l’image dans la composition"

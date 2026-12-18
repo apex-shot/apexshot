@@ -13,7 +13,7 @@ use crate::settings::windowing;
 use gtk4::gdk;
 use gtk4::glib::Propagation;
 use gtk4::prelude::*;
-use gtk4::{Align, Application, ApplicationWindow, Box as GtkBox};
+use gtk4::{Align, Application, ApplicationWindow, Box as GtkBox, Button, Label};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -966,7 +966,7 @@ fn show_export_result(window: &ApplicationWindow, path: &Path) {
         let folder = path.parent().map(Path::to_path_buf);
         move |_| {
             if let Some(folder) = &folder {
-                let _ = crate::utils::open::open_path(folder);
+                let _ = crate::utils::reveal_in_file_manager(folder);
             }
             close();
         }

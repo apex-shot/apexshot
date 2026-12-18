@@ -11,13 +11,14 @@ use gtk4::{
     Align, Box as GtkBox, Button, DrawingArea, GestureDrag, Grid, Label, Orientation, ToggleButton,
 };
 use std::cell::{Cell, RefCell};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::TAU;
 use std::rc::Rc;
 
 use super::annotate::EditorHost;
 use super::ui_support::px;
 use crate::capture::editor::render::rounded_rect_path;
 use crate::capture::editor::state::background::Layout;
+use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{AnnotationAction, Tool};
 use crate::i18n::t;
 use crate::recording::editor::model::{MAX_MOTION_ZOOM, MIN_MOTION_ZOOM};
@@ -804,7 +805,7 @@ fn transform_mode_tab(mode: TransformMode, scale: f64) -> ToggleButton {
     tab
 }
 
-fn panel_line_icon(draw: impl Fn(&Context) + 'static, scale: f64) -> DrawingArea {
+fn panel_line_icon(scale: f64, draw: impl Fn(&Context) + 'static) -> DrawingArea {
     let area = DrawingArea::new();
     area.set_content_width(px(18.0, scale));
     area.set_content_height(px(18.0, scale));
@@ -833,22 +834,19 @@ fn panel_line_icon(draw: impl Fn(&Context) + 'static, scale: f64) -> DrawingArea
 }
 
 fn transform_reset_icon(scale: f64) -> DrawingArea {
-    panel_line_icon(
-        |cr| {
-            cr.move_to(2.5, 7.5);
-            cr.arc(
-                9.5,
-                9.0,
-                6.0,
-                -135.0_f64.to_radians(),
-                160.0_f64.to_radians(),
-            );
-            cr.move_to(2.5, 3.0);
-            cr.line_to(2.5, 7.5);
-            cr.line_to(7.0, 7.5);
-        },
-        scale,
-    )
+    panel_line_icon(scale, |cr| {
+        cr.move_to(2.5, 7.5);
+        cr.arc(
+            9.5,
+            9.0,
+            6.0,
+            -135.0_f64.to_radians(),
+            160.0_f64.to_radians(),
+        );
+        cr.move_to(2.5, 3.0);
+        cr.line_to(2.5, 7.5);
+        cr.line_to(7.0, 7.5);
+    })
 }
 
 /// One layout tile: the image at the layout's pose with its name under it.
@@ -909,8 +907,8 @@ fn transform_layouts_section(
     heading.set_xalign(0.0);
     section.append(&heading);
     let grid = Grid::new();
-    grid.set_column_spacing(px(8.0, scale));
-    grid.set_row_spacing(px(10.0, scale));
+    grid.set_column_spacing(px(8.0, scale).max(0) as u32);
+    grid.set_row_spacing(px(10.0, scale).max(0) as u32);
     grid.set_column_homogeneous(true);
     grid.set_row_homogeneous(false);
     grid.set_hexpand(true);

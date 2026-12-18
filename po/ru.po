@@ -6545,3 +6545,27 @@ msgstr "Это удалит пользовательский стиль у вы�
 
 msgid "This removes the selected motion clip from the timeline."
 msgstr "Это удалит выбранный клип движения с таймлайна."
+
+msgid "Animations"
+msgstr "Анимации"
+
+msgid "Choose a frame ratio"
+msgstr "Выберите соотношение рамки"
+
+msgid "Fonts"
+msgstr "Шрифты"
+
+msgid "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size."
+msgstr "Размеры рамки требуют фона в режиме изображения. Добавьте фон в разделе «Внешний вид», чтобы изменить размер холста."
+
+msgid "In-plane rotation of the image card"
+msgstr "Вращение карточки изображения в плоскости"
+
+msgid "Rounds the image card"
+msgstr "Скругляет углы карточки изображения"
+
+msgid "Tilt the image with Zoom or Rotation first"
+msgstr "Сначала наклоните изображение с помощью масштаба или поворота"
+
+msgid "Zoom the image inside the composition"
+msgstr "Масштабируйте изображение внутри композиции"

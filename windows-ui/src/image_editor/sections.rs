@@ -711,7 +711,7 @@ pub(super) fn border_disclosure(
         glyph.set_content_width(px(28.0, scale));
         glyph.set_content_height(px(18.0, scale));
         glyph.set_can_target(false);
-        glyph.set_draw_func(move |widget, context, width, height| {
+        glyph.set_draw_func(move |widget, context, width, _height| {
             let color = widget.color();
             context.set_source_rgba(
                 f64::from(color.red()),

@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, Label, Orientation, ScrolledWindow, ToggleButton};
+use gtk4::{Align, Box as GtkBox, Orientation, ScrolledWindow, ToggleButton};
 
 use super::sections;
 use super::text_controls::font_families;
