@@ -963,11 +963,9 @@ fn show_export_result(window: &ApplicationWindow, path: &Path) {
     });
     open.connect_clicked({
         let close = close.clone();
-        let folder = path.parent().map(Path::to_path_buf);
+        let saved = path.to_path_buf();
         move |_| {
-            if let Some(folder) = &folder {
-                let _ = crate::utils::reveal_in_file_manager(folder);
-            }
+            let _ = crate::utils::open::reveal_in_file_manager(&saved);
             close();
         }
     });
