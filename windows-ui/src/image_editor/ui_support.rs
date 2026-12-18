@@ -11,9 +11,9 @@ pub(super) const MIN_WINDOW_WIDTH: f64 = 980.0;
 pub(super) const MIN_WINDOW_HEIGHT: f64 = 560.0;
 /// Strip above the canvas reserved for the floating tool bar and title drag.
 pub(super) const TOP_CHROME_HEIGHT: f64 = 56.0;
-/// Width of the right inspector column at 100% scale, the same 288px dock the
-/// Linux Motion inspector and the Windows video editor's tools column use.
-pub(super) const INSPECTOR_WIDTH: f64 = 288.0;
+/// Width of either inspector column at 100% scale, the Linux shell's 210px
+/// content column inside the 16px sidebar inset.
+pub(super) const INSPECTOR_WIDTH: f64 = 242.0;
 const DEFAULT_WINDOW_WIDTH: f64 = 1560.0;
 const DEFAULT_WINDOW_HEIGHT: f64 = 900.0;
 

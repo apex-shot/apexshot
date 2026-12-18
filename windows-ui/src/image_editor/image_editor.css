@@ -2734,3 +2734,438 @@ button.image-editor-upscale-seg-button:disabled {
     background: rgba(17, 24, 39, 0.06);
     color: rgba(17, 24, 39, 0.32);
 }
+
+/* ── Three-column editor shell ─────────────────────────────────────── */
+/*
+ * The Linux shell docks Appearance and Motion's tools in the left
+ * inspector, the stage in the center, and Transform or Motion's galleries
+ * in the right inspector. Both sidebars share the same 210px content
+ * column (242px with the 16px shell padding).
+ */
+
+.image-editor-left-inspector,
+.image-editor-right-inspector {
+    background: rgba(0, 0, 0, 0.25);
+    border: none;
+}
+
+.editor-theme-light .image-editor-left-inspector,
+.editor-theme-light .image-editor-right-inspector {
+    background: rgba(17, 24, 39, 0.04);
+}
+
+.image-editor-left-inspector .image-editor-transform-share-row {
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.editor-theme-light .image-editor-left-inspector .image-editor-transform-share-row {
+    border-bottom-color: rgba(17, 24, 39, 0.08);
+}
+
+.image-editor-utility-controls,
+.image-editor-sidebar-utility-controls {
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.editor-theme-light .image-editor-utility-controls,
+.editor-theme-light .image-editor-sidebar-utility-controls {
+    border-bottom-color: rgba(17, 24, 39, 0.08);
+}
+
+/* Left share/copy and right utility buttons. */
+button.image-editor-share-button {
+    min-width: 64px;
+    min-height: 30px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 8px;
+    background: #f5f5f5;
+    background-image: none;
+    box-shadow: none;
+    color: #191919;
+    font-size: 13px;
+}
+
+button.image-editor-share-button label {
+    color: inherit;
+    font-size: 13px;
+}
+
+button.image-editor-share-button:hover {
+    background: #dedede;
+    color: #111111;
+}
+
+button.image-editor-share-button:disabled {
+    color: rgba(25, 25, 25, 0.42);
+}
+
+button.image-editor-action-icon {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.10);
+    background-image: none;
+    box-shadow: none;
+    color: #ffffff;
+}
+
+button.image-editor-action-icon:hover {
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+}
+
+button.image-editor-action-icon:disabled {
+    color: rgba(255, 255, 255, 0.22);
+}
+
+.editor-theme-light button.image-editor-action-icon {
+    background: rgba(17, 24, 39, 0.08);
+    color: #1d2129;
+}
+
+.editor-theme-light button.image-editor-action-icon:hover {
+    background: rgba(17, 24, 39, 0.14);
+}
+
+.editor-theme-light button.image-editor-action-icon:disabled {
+    color: rgba(17, 24, 39, 0.26);
+}
+
+button.image-editor-export.image-editor-export-pill {
+    min-width: 72px;
+    min-height: 28px;
+    padding: 0 12px;
+    border-radius: 8px;
+    font-size: 12px;
+}
+
+/* Motion's own navigation row sits under the Static tabs: a flat strip on
+ * the inspector surface, above the page it opens. */
+.image-editor-motion-navigation {
+    padding: 8px 10px;
+    background: none;
+    border: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.editor-theme-light .image-editor-motion-navigation {
+    border-bottom-color: rgba(17, 24, 39, 0.08);
+}
+
+.image-editor-motion-navigation button.image-editor-motion-nav-item {
+    min-width: 0;
+    min-height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 7px;
+    background: none;
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.image-editor-motion-navigation button.image-editor-motion-nav-item:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.92);
+}
+
+.image-editor-motion-navigation button.image-editor-motion-nav-item.active-tool {
+    background-color: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.96);
+}
+
+.image-editor-motion-navigation .image-editor-motion-nav-caption {
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.editor-theme-light .image-editor-motion-navigation button.image-editor-motion-nav-item {
+    color: rgba(17, 24, 39, 0.6);
+}
+
+.editor-theme-light .image-editor-motion-navigation button.image-editor-motion-nav-item:hover {
+    background-color: rgba(17, 24, 39, 0.06);
+    color: rgba(17, 24, 39, 0.92);
+}
+
+.editor-theme-light
+    .image-editor-motion-navigation
+    button.image-editor-motion-nav-item.active-tool {
+    background-color: rgba(17, 24, 39, 0.1);
+    color: rgba(17, 24, 39, 0.96);
+}
+
+/* ── Transform page ────────────────────────────────────────────────── */
+
+.image-editor-transform-tabs {
+    padding: 3px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.editor-theme-light .image-editor-transform-tabs {
+    background: rgba(17, 24, 39, 0.06);
+}
+
+button.image-editor-transform-mode {
+    min-height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+button.image-editor-transform-mode:hover {
+    color: rgba(255, 255, 255, 0.85);
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+button.image-editor-transform-mode:checked {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.13);
+}
+
+button.image-editor-transform-mode:checked label {
+    color: #ffffff;
+}
+
+.editor-theme-light button.image-editor-transform-mode {
+    color: rgba(17, 24, 39, 0.55);
+}
+
+.editor-theme-light button.image-editor-transform-mode:hover {
+    color: rgba(17, 24, 39, 0.85);
+    background-color: rgba(17, 24, 39, 0.04);
+}
+
+.editor-theme-light button.image-editor-transform-mode:checked {
+    color: #1d2129;
+    background-color: rgba(17, 24, 39, 0.10);
+}
+
+.editor-theme-light button.image-editor-transform-mode:checked label {
+    color: #1d2129;
+}
+
+button.image-editor-transform-reset {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.55);
+}
+
+button.image-editor-transform-reset:hover {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+button.image-editor-transform-reset:disabled {
+    color: rgba(255, 255, 255, 0.22);
+}
+
+.editor-theme-light button.image-editor-transform-reset {
+    color: rgba(17, 24, 39, 0.55);
+}
+
+.editor-theme-light button.image-editor-transform-reset:hover {
+    color: #1d2129;
+    background-color: rgba(17, 24, 39, 0.06);
+}
+
+.editor-theme-light button.image-editor-transform-reset:disabled {
+    color: rgba(17, 24, 39, 0.22);
+}
+
+button.image-editor-transform-layout {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: none;
+    border-radius: 12px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    outline: 1px solid transparent;
+    outline-offset: -1px;
+}
+
+button.image-editor-transform-layout:hover {
+    outline-color: rgba(255, 255, 255, 0.16);
+}
+
+button.image-editor-transform-layout:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, 0.8);
+    outline-offset: 1px;
+}
+
+.editor-theme-light button.image-editor-transform-layout:hover {
+    outline-color: rgba(17, 24, 39, 0.16);
+}
+
+.image-editor-transform-layouts .image-editor-frame-style-label {
+    font-size: 10px;
+}
+
+/* ── Border corner picker ──────────────────────────────────────────── */
+
+.image-editor-border-corner-row {
+    padding: 3px;
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.editor-theme-light .image-editor-border-corner-row {
+    background-color: rgba(17, 24, 39, 0.05);
+}
+
+button.image-editor-border-corner-option {
+    min-height: 0;
+    padding: 6px 4px 4px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.55);
+}
+
+button.image-editor-border-corner-option:hover {
+    color: rgba(255, 255, 255, 0.85);
+}
+
+button.image-editor-border-corner-option.active-background-option {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #ffffff;
+}
+
+.image-editor-border-corner-label {
+    font-size: 10px;
+    font-weight: 500;
+}
+
+.editor-theme-light button.image-editor-border-corner-option {
+    color: rgba(17, 24, 39, 0.55);
+}
+
+.editor-theme-light button.image-editor-border-corner-option.active-background-option {
+    background-color: rgba(17, 24, 39, 0.10);
+    color: #1d2129;
+}
+
+/* ── Frame picker disclosure ──────────────────────────────────────── */
+
+button.image-editor-frame-chip {
+    min-height: 30px;
+    padding: 0 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.045);
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 11px;
+}
+
+button.image-editor-frame-chip:hover {
+    background: rgba(255, 255, 255, 0.09);
+}
+
+.image-editor-frame-popover-body {
+    padding: 12px;
+}
+
+.editor-theme-light button.image-editor-frame-chip {
+    border-color: rgba(17, 24, 39, 0.09);
+    background: rgba(17, 24, 39, 0.04);
+    color: rgba(28, 30, 34, 0.86);
+}
+
+.editor-theme-light button.image-editor-frame-chip:hover {
+    background: rgba(17, 24, 39, 0.08);
+}
+
+/* ── Motion right-sidebar galleries ───────────────────────────────── */
+
+button.image-editor-font-tile {
+    min-height: 0;
+    padding: 8px 10px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 13px;
+}
+
+button.image-editor-font-tile:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+}
+
+button.image-editor-font-tile:checked {
+    background: rgba(255, 255, 255, 0.11);
+    color: #ffffff;
+}
+
+button.image-editor-animation-tile {
+    min-height: 34px;
+    padding: 0 6px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    background-image: none;
+    box-shadow: none;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 11px;
+}
+
+button.image-editor-animation-tile:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: #ffffff;
+}
+
+button.image-editor-animation-tile:checked {
+    border-color: rgba(255, 124, 47, 0.7);
+    background: rgba(255, 124, 47, 0.16);
+    color: #ffffff;
+}
+
+.editor-theme-light button.image-editor-font-tile {
+    color: rgba(17, 24, 39, 0.78);
+}
+
+.editor-theme-light button.image-editor-font-tile:hover,
+.editor-theme-light button.image-editor-font-tile:checked {
+    background: rgba(17, 24, 39, 0.08);
+    color: #1d2129;
+}
+
+.editor-theme-light button.image-editor-animation-tile {
+    border-color: rgba(17, 24, 39, 0.08);
+    background: rgba(17, 24, 39, 0.03);
+    color: rgba(17, 24, 39, 0.72);
+}
+
+.editor-theme-light button.image-editor-animation-tile:hover,
+.editor-theme-light button.image-editor-animation-tile:checked {
+    background: rgba(17, 24, 39, 0.07);
+    color: #1d2129;
+}
