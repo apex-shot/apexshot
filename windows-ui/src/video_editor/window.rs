@@ -1,9 +1,7 @@
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
 use crate::recording::editor::redaction::{MaskHover, RedactionKind, RedactionRect};
-use crate::settings::ui_support::{
-    caption_button, CaptionGlyph, CAPTION_BUTTON_WIDTH, TITLE_BAR_HEIGHT,
-};
+use crate::settings::ui_support::{caption_button, CaptionGlyph, TITLE_BAR_HEIGHT};
 use crate::settings::windowing;
 use gtk4::gdk;
 use gtk4::gdk_pixbuf::Pixbuf;
@@ -73,9 +71,16 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         root.add_css_class("editor-reduced-transparency");
     }
 
-    let document_title = Rc::new(RefCell::new(document_title(initial)));
-    let (title_bar, export_button, presets_button) =
-        build_title_bar(&window, document_title.clone(), scale);
+    let initial_title = document_title(initial);
+    let (title_label, stage_header) = build_stage_header(&window, &initial_title);
+    let (right_header, export_button) = build_right_header(&window, scale);
+    let presets_button = super::presets_popover::title_button(scale);
+    presets_button.set_sensitive(false);
+    let left_header = column_header(&window);
+    let left_spacer = GtkBox::new(Orientation::Horizontal, 0);
+    left_spacer.set_hexpand(true);
+    left_header.append(&left_spacer);
+    left_header.append(&presets_button);
 
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
     workspace.add_css_class("recording-editor-workspace");
@@ -84,7 +89,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
 
     let background = super::background::Background::default();
     let stage = build_stage(scale, background.clone(), export_button, presets_button);
-    workspace.append(&stage.root);
+    stage.root.prepend(&stage_header);
 
     let cursor_layer = stage.cursor_layer.clone();
     let cursor_repaint: Rc<dyn Fn()> = Rc::new(move || cursor_layer.queue_draw());
@@ -126,7 +131,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         });
     }
 
-    let tools_column = super::side_panel::build_tools_column(
+    let columns = super::side_panel::build_tools_column(
         scale,
         &window,
         background,
@@ -134,7 +139,30 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         cursor_repaint,
         &timeline,
     );
-    workspace.append(&tools_column);
+    columns.tools.prepend(&left_header);
+    workspace.append(&columns.tools);
+    workspace.append(&stage.root);
+    let right_sidebar = GtkBox::new(Orientation::Vertical, 0);
+    right_sidebar.add_css_class("recording-editor-right-sidebar");
+    right_sidebar.set_hexpand(false);
+    right_sidebar.set_vexpand(true);
+    right_sidebar.set_size_request(
+        (super::side_panel::TOOL_COLUMN_WIDTH as f64 * scale).round() as i32,
+        -1,
+    );
+    right_sidebar.append(&right_header);
+    let inspector = Overlay::new();
+    inspector.set_vexpand(true);
+    inspector.set_hexpand(false);
+    inspector.set_size_request(
+        (super::side_panel::TOOL_COLUMN_WIDTH as f64 * scale).round() as i32,
+        -1,
+    );
+    inspector.add_overlay(&columns.layers);
+    inspector.set_measure_overlay(&columns.layers, false);
+    inspector.set_clip_overlay(&columns.layers, true);
+    right_sidebar.append(&inspector);
+    workspace.append(&right_sidebar);
     let editor_body = GtkBox::new(Orientation::Vertical, 0);
     editor_body.set_vexpand(true);
     editor_body.append(&workspace);
@@ -322,7 +350,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         },
     );
 
-    let shell = build_editor_shell(&root, &title_bar, &editor_body);
+    let shell = build_editor_shell(&root, &editor_body);
 
     wire_export(&window, &stage, &timeline, &shell);
     wire_history_keys(&window, &timeline, &shell);
@@ -330,8 +358,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     window.set_child(Some(&root));
 
     let update_document: UpdateDocument = {
-        let document_title = document_title.clone();
-        let title_bar = title_bar.clone();
+        let title_label = title_label.clone();
         let stage = stage.clone();
         let timeline = timeline.clone();
         let sound = sound.clone();
@@ -340,8 +367,8 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         Rc::new(move |path| {
             crate::update::open_windows::register_video_editor(path);
             let title = document_title_for_path(path);
-            *document_title.borrow_mut() = title.clone();
-            set_title_bar_text(&title_bar, &title);
+            title_label.set_text(&title);
+            title_label.set_tooltip_text(Some(&title));
             // The timeline probes the recording, so the stage takes its
             // lengths from there for the poster and the export estimate.
             timeline.set_document(path);
@@ -437,67 +464,71 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     crate::update_ui::present_if_needed(&shell);
 }
 
-fn build_editor_shell(root: &GtkBox, title_bar: &GtkBox, editor_body: &GtkBox) -> Overlay {
-    let editor = GtkBox::new(Orientation::Vertical, 0);
-    editor.append(title_bar);
-    editor.append(editor_body);
-
-    // Export replaces the title bar as well as the workspace, inside the
-    // existing window outline. Clip descendants to that outline's corners.
+fn build_editor_shell(root: &GtkBox, editor_body: &GtkBox) -> Overlay {
+    // Export replaces the editor body inside the existing window outline, so
+    // clip the shell and its child to the outline's rounded corners.
     root.set_overflow(gtk4::Overflow::Hidden);
     let shell = Overlay::new();
     shell.add_css_class("video-editor-shell");
     shell.set_hexpand(true);
     shell.set_vexpand(true);
     shell.set_overflow(gtk4::Overflow::Hidden);
-    shell.set_child(Some(&editor));
+    shell.set_child(Some(editor_body));
     root.append(&shell);
     shell
 }
 
-fn build_title_bar(
-    window: &ApplicationWindow,
-    document_title: Rc<RefCell<String>>,
-    scale: f64,
-) -> (GtkBox, Button, Button) {
-    let bar = GtkBox::new(Orientation::Horizontal, 0);
-    bar.add_css_class("settings-window-controls");
-    bar.add_css_class("video-editor-titlebar");
+fn build_stage_header(window: &ApplicationWindow, title: &str) -> (Label, GtkBox) {
+    let bar = column_header(window);
+    let label = Label::new(Some(title));
+    label.add_css_class("recording-editor-title");
+    label.add_css_class("video-editor-document-title");
+    label.set_hexpand(true);
+    label.set_halign(Align::Center);
+    label.set_valign(Align::Center);
+    label.set_max_width_chars(72);
+    label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    label.set_can_target(false);
+    label.set_tooltip_text(Some(title));
+    bar.append(&label);
+    (label, bar)
+}
+
+fn build_right_header(window: &ApplicationWindow, scale: f64) -> (GtkBox, Button) {
+    let bar = column_header(window);
+    bar.add_css_class("video-editor-right-header");
     bar.set_size_request(-1, (TITLE_BAR_HEIGHT * scale).round() as i32);
 
-    // Balance the bar like the source editor: reserve the caption controls on
-    // the left and the tool column plus controls on the right, so the title is
-    // centred over the stage rather than over the whole window. The title then
-    // lines up with the preview hint and the stage tools row beneath it.
-    let controls_width = ((CAPTION_BUTTON_WIDTH * scale).round() as i32) * 3;
-    let tools_width = (super::side_panel::TOOL_COLUMN_WIDTH as f64 * scale).round() as i32;
-    let left_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    left_spacer.set_halign(Align::Fill);
-    left_spacer.set_size_request(controls_width, -1);
-    bar.append(&left_spacer);
+    let export_button = Button::new();
+    export_button.set_has_frame(false);
+    export_button.add_css_class("recording-editor-primary-button");
+    export_button.add_css_class("recording-editor-title-export");
+    export_button.add_css_class("video-editor-title-export");
+    export_button.set_valign(Align::Center);
+    export_button.set_tooltip_text(Some(&t("Choose video export options")));
+    let export_label = Label::new(Some(&t("Export")));
+    export_label.set_halign(Align::Center);
+    export_label.set_valign(Align::Center);
+    export_button.set_child(Some(&export_label));
+    export_button.set_sensitive(false);
+    bar.append(&export_button);
 
-    let title = Label::new(Some(&document_title.borrow()));
-    title.add_css_class("recording-editor-title");
-    title.add_css_class("video-editor-document-title");
-    title.set_hexpand(true);
-    title.set_halign(Align::Center);
-    title.set_valign(Align::Center);
-    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    title.set_max_width_chars(72);
-    title.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-    title.set_can_target(false);
-    bar.append(&title);
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    bar.append(&spacer);
 
     let (minimize, _) = caption_button(
         Rc::new(Cell::new(CaptionGlyph::Minimize)),
         &t("Minimize"),
         scale,
     );
+    minimize.set_valign(Align::Center);
     let minimize_window = window.clone();
     minimize.connect_clicked(move |_| minimize_window.minimize());
 
     let maximize_state = Rc::new(Cell::new(CaptionGlyph::Maximize));
     let (maximize, maximize_glyph) = caption_button(maximize_state.clone(), &t("Maximize"), scale);
+    maximize.set_valign(Align::Center);
     let maximize_window = window.clone();
     maximize.connect_clicked(move |_| {
         if maximize_window.is_maximized() {
@@ -519,84 +550,14 @@ fn build_title_bar(
     });
 
     let (close, _) = caption_button(Rc::new(Cell::new(CaptionGlyph::Close)), &t("Close"), scale);
+    close.set_valign(Align::Center);
     let close_window = window.clone();
     close.connect_clicked(move |_| close_window.close());
 
-    let export_button = Button::new();
-    export_button.set_has_frame(false);
-    export_button.add_css_class("recording-editor-primary-button");
-    // The Linux title Export is a 92 by 32 pill with 16px side padding and a
-    // 6px radius. The Windows caption bar is only 32px at 100%, so the pill
-    // keeps the Linux width, side padding and radius but stands 28px tall,
-    // which leaves a 2px gap above and below it inside the bar.
-    let export_provider = CssProvider::new();
-    export_provider.load_from_data(&format!(
-        "button.video-editor-title-export {{ min-height: {}px; min-width: {}px; \
-         padding: 0 {}px; border-radius: {}px; }}",
-        (28.0 * scale).round() as i32,
-        (92.0 * scale).round() as i32,
-        (16.0 * scale).round() as i32,
-        (6.0 * scale).round() as i32
-    ));
-    if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &export_provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 6,
-        );
-    }
-    export_button.add_css_class("video-editor-title-export");
-    export_button.set_valign(Align::Center);
-    export_button.set_tooltip_text(Some(&t("Choose video export options")));
-    let export_label = Label::new(Some(&t("Export")));
-    export_label.set_halign(Align::Center);
-    export_label.set_valign(Align::Center);
-    export_button.set_child(Some(&export_label));
-    export_button.set_sensitive(false);
-    export_button.set_margin_end((8.0 * scale).round() as i32);
-
-    let presets_button = super::presets_popover::title_button(scale);
-    let actions = GtkBox::new(Orientation::Horizontal, 0);
-    actions.set_halign(Align::End);
-    actions.set_valign(Align::Fill);
-    actions.append(&presets_button);
-    actions.append(&export_button);
-    actions.append(&minimize);
-    actions.append(&maximize);
-    actions.append(&close);
-
-    // The tool column is as wide as the actions and the caption controls
-    // beside it, so the title stays centred over the stage column. The actions
-    // hug the window edge inside this block.
-    let right_balance = GtkBox::new(Orientation::Horizontal, 0);
-    right_balance.set_hexpand(false);
-    right_balance.set_size_request(tools_width + controls_width, -1);
-    let right_spacer = GtkBox::new(Orientation::Horizontal, 0);
-    right_spacer.set_hexpand(true);
-    right_spacer.set_halign(Align::Fill);
-    right_balance.append(&right_spacer);
-    right_balance.append(&actions);
-    bar.append(&right_balance);
-
-    // The whole bar moves the window: the title is click-through and the
-    // spacers have no handlers of their own, while every button claims its
-    // own press before the bar sees it.
-    windowing::install_window_drag(&bar, window);
-    (bar, export_button, presets_button)
-}
-
-fn set_title_bar_text(bar: &GtkBox, title: &str) {
-    let mut child = bar.first_child();
-    while let Some(widget) = child {
-        if widget.has_css_class("video-editor-document-title") {
-            if let Ok(label) = widget.downcast::<Label>() {
-                label.set_text(title);
-                label.set_tooltip_text(Some(title));
-            }
-            return;
-        }
-        child = widget.next_sibling();
-    }
+    bar.append(&minimize);
+    bar.append(&maximize);
+    bar.append(&close);
+    (bar, export_button)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3424,14 +3385,14 @@ fn fit_to_monitor(requested: (i32, i32), budget: Option<(i32, i32)>) -> (i32, i3
 }
 
 fn default_window_size(scale: f64) -> (i32, i32) {
-    fit_to_monitor(scaled_pair(1280.0, 860.0, scale), monitor_budget())
+    fit_to_monitor(scaled_pair(1400.0, 900.0, scale), monitor_budget())
 }
 
 /// The smallest the window may be. A high-DPI small screen scales the layout's
 /// minimum past what the monitor has, so it is clamped to the same budget as
 /// the default size instead of forcing the window off screen.
 fn minimum_window_size(scale: f64) -> (i32, i32) {
-    fit_to_monitor(scaled_pair(920.0, 620.0, scale), monitor_budget())
+    fit_to_monitor(scaled_pair(1000.0, 700.0, scale), monitor_budget())
 }
 
 fn scaled_pair(width: f64, height: f64, scale: f64) -> (i32, i32) {
@@ -3471,53 +3432,17 @@ fn install_css() {
         .video-editor-shell {{
             border-radius: 11px;
         }}
-        .video-editor-titlebar {{
-            min-height: {titlebar}px;
-            padding: 0;
-            border-radius: 12px 12px 0 0;
+        .video-editor-right-header {{
+            padding: 0 {right_pad}px;
         }}
-        .video-editor-document-title {{
-            font-size: {title}px;
-            font-weight: 500;
+        button.video-editor-title-export {{
+            min-width: {export_w}px;
+            min-height: {export_h}px;
+            padding: 0 {export_pad}px;
+            border-radius: {export_radius}px;
         }}
         .recording-editor-tools-column {{
             min-width: {tools_w}px;
-        }}
-        .video-editor-tool-panel {{
-            padding: {panel_pad}px {panel_side}px;
-        }}
-        .video-editor-panel-head {{
-            padding: {panel_head_y}px 0 {panel_head_bottom}px 0;
-        }}
-        .video-editor-panel-title {{
-            color: alpha(white,0.92);
-            font-size: {panel_title}px;
-            font-weight: 600;
-        }}
-        .editor-theme-light .video-editor-panel-title {{
-            color: alpha(#111827,0.92);
-        }}
-        .video-editor-panel-detail {{
-            color: alpha(white,0.48);
-            font-size: {panel_detail}px;
-        }}
-        .editor-theme-light .video-editor-panel-detail {{
-            color: alpha(#111827,0.54);
-        }}
-        .video-editor-panel-rule {{
-            min-height: 1px;
-            background: alpha(white,0.08);
-        }}
-        .editor-theme-light .video-editor-panel-rule {{
-            background: alpha(#111827,0.09);
-        }}
-        .video-editor-panel-placeholder {{
-            margin-top: {placeholder_top}px;
-            color: alpha(white,0.38);
-            font-size: {placeholder}px;
-        }}
-        .editor-theme-light .video-editor-panel-placeholder {{
-            color: alpha(#111827,0.46);
         }}
         .video-editor-add-zoom-bar {{
             padding: {add_zoom_y}px {add_zoom_x}px;
@@ -3546,17 +3471,12 @@ fn install_css() {
             background: alpha(#111827,0.09);
         }}
         "#,
-        titlebar = px(TITLE_BAR_HEIGHT),
-        title = px(15.0),
+        right_pad = px(8.0),
+        export_w = px(60.0),
+        export_h = px(28.0),
+        export_pad = px(8.0),
+        export_radius = px(8.0),
         tools_w = px(super::side_panel::TOOL_COLUMN_WIDTH as f64),
-        panel_pad = px(10.0),
-        panel_side = px(16.0),
-        panel_head_y = px(14.0),
-        panel_head_bottom = px(12.0),
-        panel_title = px(15.0),
-        panel_detail = px(13.0),
-        placeholder_top = px(16.0),
-        placeholder = px(13.0),
         add_zoom_y = px(6.0),
         add_zoom_x = px(8.0),
         add_zoom_text = px(13.0),
@@ -3626,18 +3546,16 @@ mod tests {
             use gtk4::{Box as GtkBox, Orientation, Overflow};
 
             let root = GtkBox::new(Orientation::Vertical, 0);
-            let title = GtkBox::new(Orientation::Horizontal, 0);
             let body = GtkBox::new(Orientation::Vertical, 0);
-            let shell = super::build_editor_shell(&root, &title, &body);
+            let shell = super::build_editor_shell(&root, &body);
             assert_eq!(root.first_child(), Some(shell.clone().upcast()));
             assert_eq!(root.last_child(), Some(shell.clone().upcast()));
             let editor = shell.child().unwrap();
-            assert_eq!(editor.first_child(), Some(title.clone().upcast()));
-            assert_eq!(editor.last_child(), Some(body.upcast()));
+            assert_eq!(editor, body.clone().upcast());
             assert_eq!(root.overflow(), Overflow::Hidden);
             assert_eq!(shell.overflow(), Overflow::Hidden);
             editor.set_sensitive(false);
-            assert!(!title.is_sensitive());
+            assert!(!body.is_sensitive());
         }) else {
             eprintln!("skipping: GTK unavailable");
             return;

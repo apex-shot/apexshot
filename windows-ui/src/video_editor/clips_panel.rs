@@ -7,7 +7,7 @@
 //! thing.
 
 use super::side_panel::{
-    panel_body, panel_header, switch_row, value_slider_control, webcam_scope_button, webcam_section,
+    panel_body, switch_row, value_slider_control, webcam_scope_button, webcam_section,
 };
 use super::sound::MicPreset;
 use super::timeline::{ClipPanelState, Timeline};
@@ -16,7 +16,7 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, ApplicationWindow, Box as GtkBox, Button, FileChooserAction, FileChooserNative,
     FileFilter, Grid, Image, Justification, Label, Orientation, PolicyType, ResponseType,
-    ScrolledWindow, Stack, StackTransitionType, ToggleButton,
+    ScrolledWindow, ToggleButton,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -67,57 +67,29 @@ fn coalesced(apply: impl Fn(f64) + 'static) -> impl Fn(f64) + 'static {
     }
 }
 
-/// Build the Clips panel: the selected piece's speed, mute and volumes under
-/// the Clip scope, and the project's master volume, microphone mode, system
-/// sound and background music under the Sound scope.
+/// The two scope pages the right inspector mounts: the selected piece's
+/// controls and the project's sound controls.
+pub(super) struct ClipsPanels {
+    pub(super) clip: ScrolledWindow,
+    pub(super) sound: ScrolledWindow,
+    pub(super) music_picker: Button,
+    pub(super) refresh: Rc<dyn Fn()>,
+}
+
+/// Build the Clip and Sound scope pages: the selected piece's speed, mute and
+/// volumes, and the project's master volume, microphone mode, system sound
+/// and background music.
 pub(super) fn build_clips_panel(
     scale: f64,
     window: &ApplicationWindow,
     timeline: Timeline,
-) -> (GtkBox, Rc<dyn Fn()>) {
+) -> ClipsPanels {
     let px = |value: f64| (value * scale).round() as i32;
-    let panel = GtkBox::new(Orientation::Vertical, 0);
-    panel.add_css_class("recording-editor-zoom-panel");
-    panel.set_hexpand(true);
-    panel.set_vexpand(true);
-    panel.append(&panel_header(&t("Clips")));
-
-    let tabs = GtkBox::new(Orientation::Horizontal, 0);
-    tabs.add_css_class("recording-editor-webcam-scope");
-    tabs.set_homogeneous(true);
-    tabs.set_hexpand(true);
-    tabs.set_margin_start(px(12.0));
-    tabs.set_margin_end(px(12.0));
-    tabs.set_margin_bottom(px(8.0));
-    let (clip_tab, _) = webcam_scope_button(&t("Clip"));
-    let (sound_tab, _) = webcam_scope_button(&t("Sound"));
-    for tab in [&clip_tab, &sound_tab] {
-        tab.set_hexpand(true);
-    }
-    sound_tab.set_group(Some(&clip_tab));
-    clip_tab.set_active(true);
-    tabs.append(&clip_tab);
-    tabs.append(&sound_tab);
-    panel.append(&tabs);
-
-    let pages = Stack::new();
-    pages.set_transition_type(StackTransitionType::Crossfade);
-    pages.set_transition_duration(120);
-    pages.set_vhomogeneous(false);
     let clip_page = panel_body();
+    clip_page.add_css_class("video-clip-controls");
     let sound_page = panel_body();
     for page in [&clip_page, &sound_page] {
         page.set_valign(Align::Start);
-    }
-    pages.add_named(&clip_page, Some("clip"));
-    pages.add_named(&sound_page, Some("sound"));
-    for (tab, name) in [(&clip_tab, "clip"), (&sound_tab, "sound")] {
-        let pages = pages.clone();
-        tab.connect_toggled(move |tab| {
-            if tab.is_active() {
-                pages.set_visible_child_name(name);
-            }
-        });
     }
 
     let syncing = Rc::new(Cell::new(false));
@@ -467,22 +439,23 @@ pub(super) fn build_clips_panel(
     music_section.body.append(&music_controls);
     sound_page.append(&music_section.root);
 
-    let scroll = ScrolledWindow::new();
-    scroll.add_css_class("recording-editor-zoom-scroll");
-    scroll.add_css_class("video-editor-side-scroll");
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_vexpand(true);
-    scroll.set_hexpand(true);
-    scroll.set_child(Some(&pages));
-    panel.append(&scroll);
+    let make_scroll = |body: &GtkBox| {
+        let scroll = ScrolledWindow::new();
+        scroll.add_css_class("recording-editor-zoom-scroll");
+        scroll.add_css_class("video-editor-side-scroll");
+        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_vexpand(true);
+        scroll.set_hexpand(true);
+        scroll.set_child(Some(body));
+        scroll
+    };
+    let clip_scroll = make_scroll(&clip_page);
+    let sound_scroll = make_scroll(&sound_page);
 
     let last: Rc<RefCell<Option<ClipPanelState>>> = Rc::new(RefCell::new(None));
-    let last_epoch: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
     let refresh: Rc<dyn Fn()> = {
         let timeline = timeline.clone();
         let syncing = syncing.clone();
-        let last_epoch = last_epoch.clone();
-        let clip_tab = clip_tab.clone();
         let clip_count = clip_count.clone();
         let clip_hint = clip_hint.clone();
         let speed_section = speed_section.root.clone();
@@ -513,10 +486,7 @@ pub(super) fn build_clips_panel(
             if last.borrow().as_ref() == Some(&state) {
                 return;
             }
-            let previous_epoch = last_epoch.replace(Some(state.selection_epoch));
             *last.borrow_mut() = Some(state.clone());
-            let epoch_unchanged = previous_epoch == Some(state.selection_epoch);
-            let newly_selected = state.segment.is_some() && !epoch_unchanged;
             syncing.set(true);
             let current = state.segment.map_or(0, |index| index + 1).to_string();
             let total = state.segment_count.to_string();
@@ -577,13 +547,15 @@ pub(super) fn build_clips_panel(
             music_volume.set_value(state.settings.background_volume * 100.0);
             mute_music_switch.set_active(state.settings.mute_background);
             syncing.set(false);
-            if newly_selected {
-                clip_tab.set_active(true);
-            }
         })
     };
 
-    (panel, refresh)
+    ClipsPanels {
+        clip: clip_scroll,
+        sound: sound_scroll,
+        music_picker,
+        refresh,
+    }
 }
 
 #[cfg(test)]

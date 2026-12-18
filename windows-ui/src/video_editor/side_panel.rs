@@ -30,7 +30,47 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub(super) const TOOL_COLUMN_WIDTH: i32 = 288;
+pub(super) const TOOL_COLUMN_WIDTH: i32 = 242;
+
+pub(super) struct ToolColumns {
+    pub(super) tools: GtkBox,
+    pub(super) layers: GtkBox,
+}
+
+fn rail_button(
+    name: &'static str,
+    label: &str,
+    icon: &impl IsA<gtk4::Widget>,
+    pages: &Stack,
+    group: Option<&ToggleButton>,
+) -> ToggleButton {
+    let button = ToggleButton::new();
+    button.add_css_class("recording-editor-tool-section-btn");
+    button.set_has_frame(false);
+    button.set_hexpand(true);
+    button.set_tooltip_text(Some(label));
+    let content = GtkBox::new(Orientation::Vertical, 3);
+    content.set_halign(Align::Center);
+    content.set_valign(Align::Center);
+    content.append(icon);
+    let caption = Label::new(Some(label));
+    caption.set_max_width_chars(9);
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    content.append(&caption);
+    button.set_child(Some(&content));
+    if let Some(group) = group {
+        button.set_group(Some(group));
+    } else {
+        button.set_active(true);
+    }
+    let pages = pages.clone();
+    button.connect_toggled(move |button| {
+        if button.is_active() {
+            pages.set_visible_child_name(name);
+        }
+    });
+    button
+}
 
 pub(super) fn build_tools_column(
     scale: f64,
@@ -39,7 +79,7 @@ pub(super) fn build_tools_column(
     cursor: super::cursor::CursorModel,
     cursor_repaint: Rc<dyn Fn()>,
     timeline: &super::timeline::Timeline,
-) -> GtkBox {
+) -> ToolColumns {
     let cursor_repaint: Rc<dyn Fn()> = {
         let timeline = timeline.clone();
         let paint = cursor_repaint;
@@ -51,11 +91,19 @@ pub(super) fn build_tools_column(
     let column = GtkBox::new(Orientation::Vertical, 0);
     column.add_css_class("recording-editor-tools-column");
     column.set_hexpand(false);
-    column.set_halign(Align::End);
+    column.set_halign(Align::Start);
+    column.set_vexpand(true);
     column.set_size_request((TOOL_COLUMN_WIDTH as f64 * scale).round() as i32, -1);
 
-    let rail = GtkBox::new(Orientation::Horizontal, 4);
+    let sidebar = GtkBox::new(Orientation::Vertical, 0);
+    sidebar.add_css_class("recording-editor-tool-sidebar");
+    sidebar.set_vexpand(true);
+    sidebar.set_hexpand(false);
+
+    let rail = GtkBox::new(Orientation::Horizontal, 2);
     rail.add_css_class("recording-editor-tool-section");
+    rail.set_homogeneous(true);
+    rail.set_hexpand(true);
 
     let pages = Stack::new();
     pages.set_transition_type(StackTransitionType::Crossfade);
@@ -63,9 +111,10 @@ pub(super) fn build_tools_column(
     pages.set_hexpand(false);
     pages.set_vexpand(true);
     pages.set_size_request((TOOL_COLUMN_WIDTH as f64 * scale).round() as i32, -1);
+
     let (background_panel, _, _, _) =
         build_background_panel(scale, window, background, &column, timeline);
-    pages.add_named(&background_panel, Some("background"));
+    pages.add_named(&background_panel, Some("canvas"));
     pages.add_named(
         &build_cursor_panel(scale, cursor, cursor_repaint, timeline.clone()),
         Some("cursor"),
@@ -75,92 +124,47 @@ pub(super) fn build_tools_column(
     let (redact_page, refresh_redact) =
         super::redact_panel::build_redact_panel(scale, timeline.clone());
     pages.add_named(&redact_page, Some("redact"));
-    let (clips_page, refresh_clips) =
-        super::clips_panel::build_clips_panel(scale, window, timeline.clone());
-    pages.add_named(&clips_page, Some("clips"));
+    pages.set_visible_child_name("canvas");
 
-    let buttons = Rc::new(RefCell::new(Vec::<ToggleButton>::new()));
-    let webcam_button = Rc::new(RefCell::new(None::<ToggleButton>));
-    let clips_button = Rc::new(RefCell::new(None::<ToggleButton>));
-    // Selecting a zoom pill reveals its own panel. There is no rail icon for
-    // it, because the panel belongs to the selection rather than to a mode:
-    // clicking a rail icon afterwards still wins, since only a change of
-    // selection reveals it again.
-    let reveal_zoom: Rc<dyn Fn()> = {
-        let pages = pages.clone();
-        let buttons = buttons.clone();
-        Rc::new(move || {
-            for button in buttons.borrow().iter() {
-                button.set_active(false);
-            }
-            pages.set_visible_child_name("zoom");
-        })
+    let glyph = |glyph: super::glyphs::Glyph| {
+        let widget = glyph.widget();
+        widget.set_content_width((16.0 * scale).round() as i32);
+        widget.set_content_height((16.0 * scale).round() as i32);
+        widget
     };
-    let (zoom_page, refresh_zoom) = build_zoom_panel(scale, timeline.clone(), reveal_zoom);
-    pages.add_named(&zoom_page, Some("zoom"));
-    pages.set_visible_child_name("background");
-    timeline.set_zoom_listener(refresh_zoom);
-
-    let tools = [
-        (
-            "background",
-            icon_names::custom::IMAGE_ALT_SYMBOLIC,
-            t("Background"),
-        ),
-        ("cursor", icon_names::POINTER_PRIMARY_CLICK, t("Cursor")),
-        ("webcam", icon_names::custom::WEBCAM_SYMBOLIC, t("Webcam")),
-        ("clips", icon_names::VIDEO_CLIP_REGULAR, t("Clips")),
-    ];
-
-    for (index, (page_name, icon_name, label)) in tools.into_iter().enumerate() {
-        let button = ToggleButton::new();
-        button.add_css_class("recording-editor-tool-section-btn");
-        button.set_has_frame(false);
-        button.set_hexpand(true);
-        button.set_tooltip_text(Some(&label));
-        button.set_active(index == 0);
-        let icon = Image::from_icon_name(icon_name);
-        icon.set_pixel_size((18.0 * scale).round() as i32);
-        icon.set_halign(Align::Center);
-        icon.set_valign(Align::Center);
-        button.set_child(Some(&icon));
-
-        let buttons_for_click = buttons.clone();
-        let pages_for_click = pages.clone();
-        button.connect_clicked(move |clicked| {
-            if !clicked.is_active() {
-                clicked.set_active(true);
-            }
-            for (other_index, other) in buttons_for_click.borrow().iter().enumerate() {
-                if other_index != index {
-                    other.set_active(false);
-                }
-            }
-            pages_for_click.set_visible_child_name(page_name);
-        });
-
-        buttons.borrow_mut().push(button.clone());
-        if page_name == "webcam" {
-            *webcam_button.borrow_mut() = Some(button.clone());
-        }
-        if page_name == "clips" {
-            *clips_button.borrow_mut() = Some(button.clone());
-        }
-        rail.append(&button);
-    }
+    let canvas_icon = glyph(super::glyphs::Glyph::Canvas);
+    let canvas_button = rail_button("canvas", &t("Canvas"), &canvas_icon, &pages, None);
+    let cursor_icon = glyph(super::glyphs::Glyph::Cursor);
+    let cursor_button = rail_button(
+        "cursor",
+        &t("Cursor"),
+        &cursor_icon,
+        &pages,
+        Some(&canvas_button),
+    );
+    let webcam_icon = Image::from_icon_name(icon_names::custom::WEBCAM_SYMBOLIC);
+    webcam_icon.set_pixel_size((16.0 * scale).round() as i32);
+    let webcam_button = rail_button(
+        "webcam",
+        &t("Webcam"),
+        &webcam_icon,
+        &pages,
+        Some(&canvas_button),
+    );
+    let redact_icon = glyph(super::glyphs::Glyph::Redact);
+    let redact_button = rail_button(
+        "redact",
+        &t("Redact"),
+        &redact_icon,
+        &pages,
+        Some(&canvas_button),
+    );
 
     let reveal_webcam: Rc<dyn Fn()> = {
         let pages = pages.clone();
-        let buttons = buttons.clone();
-        let webcam_button = webcam_button.clone();
+        let button = webcam_button.clone();
         Rc::new(move || {
-            let all: Vec<ToggleButton> = buttons.borrow().clone();
-            for button in all {
-                button.set_active(false);
-            }
-            if let Some(button) = webcam_button.borrow().as_ref() {
-                button.set_active(true);
-            }
+            button.set_active(true);
             pages.set_visible_child_name("webcam");
         })
     };
@@ -182,54 +186,12 @@ pub(super) fn build_tools_column(
             webcam_epoch.set(Some(state.selection_epoch));
         })
     };
-    timeline.set_webcam_listener(webcam_refresh);
 
-    let reveal_clips: Rc<dyn Fn()> = {
-        let pages = pages.clone();
-        let buttons = buttons.clone();
-        let clips_button = clips_button.clone();
-        Rc::new(move || {
-            let all: Vec<ToggleButton> = buttons.borrow().clone();
-            for button in all {
-                button.set_active(false);
-            }
-            if let Some(button) = clips_button.borrow().as_ref() {
-                button.set_active(true);
-            }
-            pages.set_visible_child_name("clips");
-        })
-    };
-    let clips_epoch = Rc::new(Cell::new(None::<u64>));
-    let clips_refresh: Rc<dyn Fn()> = {
-        let refresh = refresh_clips;
-        let timeline = timeline.clone();
-        let reveal_clips = reveal_clips;
-        Rc::new(move || {
-            refresh();
-            let state = timeline.clip_panel_state();
-            if state.segment.is_some()
-                && clips_epoch
-                    .get()
-                    .is_some_and(|previous| previous != state.selection_epoch)
-            {
-                reveal_clips();
-            }
-            clips_epoch.set(Some(state.selection_epoch));
-        })
-    };
-    timeline.set_clip_listener(clips_refresh);
-
-    // Like the Zoom panel, the Redact panel has no rail icon: it belongs to
-    // the masks, so a click on a Redact lane pill reveals it, and so do a
-    // scan starting or finishing and the draw tool being armed. A rail icon clicked afterwards still wins.
     let reveal_redact: Rc<dyn Fn()> = {
         let pages = pages.clone();
-        let buttons = buttons.clone();
+        let button = redact_button.clone();
         Rc::new(move || {
-            let all: Vec<ToggleButton> = buttons.borrow().clone();
-            for button in all {
-                button.set_active(false);
-            }
+            button.set_active(true);
             pages.set_visible_child_name("redact");
         })
     };
@@ -257,11 +219,28 @@ pub(super) fn build_tools_column(
             redact_drawing.set(state.drawing);
         })
     };
-    timeline.set_redaction_listener(redact_refresh);
 
-    column.append(&rail);
-    column.append(&pages);
-    column
+    rail.append(&canvas_button);
+    rail.append(&cursor_button);
+    rail.append(&webcam_button);
+    rail.append(&redact_button);
+    sidebar.append(&rail);
+    sidebar.append(&pages);
+    column.append(&sidebar);
+
+    let layers = super::layers_panel::build_layers_panel(scale, window, timeline.clone());
+    let layers_refresh = layers.refresh.clone();
+    let refresh_all: Rc<dyn Fn()> = Rc::new(move || {
+        webcam_refresh();
+        redact_refresh();
+        layers_refresh();
+    });
+    timeline.set_zoom_listener(refresh_all);
+
+    ToolColumns {
+        tools: column,
+        layers: layers.widget,
+    }
 }
 
 /// The Background page, with the Padding and Radius sliders it keeps in step
@@ -498,7 +477,22 @@ fn build_background_panel(
         }));
     }
 
-    let panel = panel_frame(&t("Background"), body.clone());
+    body.add_css_class("recording-editor-cursor-tab-body");
+    let panel = GtkBox::new(Orientation::Vertical, 0);
+    panel.add_css_class("recording-editor-zoom-panel");
+    panel.add_css_class("recording-editor-background-panel");
+    panel.add_css_class("editor-motion-inspector");
+    panel.add_css_class("editor-appearance-pages");
+    panel.set_hexpand(true);
+    panel.set_vexpand(true);
+    let scroll = ScrolledWindow::new();
+    scroll.add_css_class("recording-editor-zoom-scroll");
+    scroll.add_css_class("video-editor-side-scroll");
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_vexpand(true);
+    scroll.set_hexpand(true);
+    scroll.set_child(Some(&body));
+    panel.append(&scroll);
     (panel, body, padding_slider, radius_slider)
 }
 
@@ -517,7 +511,7 @@ fn build_wallpaper_page(
     grid.set_column_homogeneous(true);
     grid.set_hexpand(true);
 
-    let card_size = (56.0 * scale).round() as i32;
+    let card_size = (48.0 * scale).round() as i32;
     let mut first_button = None::<ToggleButton>;
     for (index, file_name) in background::WALLPAPERS.into_iter().enumerate() {
         let card = ToggleButton::new();
@@ -764,12 +758,12 @@ fn build_cursor_panel(
     panel.add_css_class("recording-editor-zoom-panel");
     panel.set_hexpand(true);
     panel.set_vexpand(true);
-    panel.append(&panel_header(&t("Cursor")));
 
     let tabs = GtkBox::new(Orientation::Horizontal, 0);
     tabs.add_css_class("recording-editor-webcam-scope");
     tabs.set_homogeneous(true);
     tabs.set_hexpand(true);
+    tabs.set_margin_top((12.0 * scale).round() as i32);
     tabs.set_margin_start((12.0 * scale).round() as i32);
     tabs.set_margin_end((12.0 * scale).round() as i32);
     tabs.set_margin_bottom((8.0 * scale).round() as i32);
@@ -1734,10 +1728,9 @@ fn build_typing_suggestions(
 /// The Zoom panel: how the selected clip frames, and the camera settings that
 /// apply to every zoom. Every control writes into the timeline, so the preview
 /// and the export read the change from the same place.
-fn build_zoom_panel(
+pub(super) fn build_zoom_panel(
     scale: f64,
     timeline: super::timeline::Timeline,
-    reveal: Rc<dyn Fn()>,
 ) -> (GtkBox, Rc<dyn Fn()>) {
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("recording-editor-zoom-panel");
@@ -1750,10 +1743,6 @@ fn build_zoom_panel(
     reset.set_tooltip_text(Some(&t(
         "Put every zoom animation setting back to its default.",
     )));
-    let header = panel_header(&t("Zoom"));
-    header.append(&reset);
-    panel.append(&header);
-
     let body = panel_body();
     body.add_css_class("recording-editor-zoom-slider-spacing");
     let syncing = Rc::new(Cell::new(false));
@@ -1782,7 +1771,7 @@ fn build_zoom_panel(
     hint.add_css_class("recording-editor-zoom-hint");
     hint.set_wrap(true);
     hint.set_xalign(0.0);
-    hint.set_max_width_chars(34);
+    hint.set_max_width_chars(26);
     selected.body.append(&hint);
 
     let chips = Grid::new();
@@ -1895,6 +1884,7 @@ fn build_zoom_panel(
     early_row.append(&early_label);
     early_row.append(&start_early);
     animation.body.append(&early_row);
+    animation.body.append(&reset);
 
     body.append(&selected.root);
     body.append(&animation.root);
@@ -1976,13 +1966,6 @@ fn build_zoom_panel(
                 return;
             }
             *last.borrow_mut() = Some(state);
-            // Only a new selection reveals the panel, so a rail icon clicked
-            // afterwards is not overridden by the next repaint.
-            if state.selected.is_some()
-                && previous.map(|state| state.selection_epoch) != Some(state.selection_epoch)
-            {
-                reveal();
-            }
             let has_clip = state.clip.is_some();
             syncing.set(true);
             auto_button.set_sensitive(state.auto_available && has_clip);
@@ -2718,7 +2701,7 @@ fn build_webcam_control_rows(scale: f64) -> WebcamControlRows {
     status.set_xalign(0.0);
     status.set_single_line_mode(true);
     status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    status.set_max_width_chars(34);
+    status.set_max_width_chars(24);
     status.set_hexpand(true);
     status.set_halign(Align::Fill);
     root.append(&status);
@@ -2743,7 +2726,7 @@ fn webcam_hint(text: &str) -> Label {
     hint.set_lines(2);
     hint.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     hint.set_xalign(0.0);
-    hint.set_max_width_chars(34);
+    hint.set_max_width_chars(24);
     hint.set_hexpand(true);
     hint
 }
@@ -2771,7 +2754,7 @@ pub(super) fn webcam_section(scale: f64, title: &str, open: bool) -> WebcamSecti
 
     let header = GtkBox::new(Orientation::Horizontal, px(8.0));
     header.add_css_class("video-editor-disclosure-header");
-    let heading = Label::new(Some(&title.to_uppercase()));
+    let heading = Label::new(Some(title));
     heading.add_css_class("video-editor-section-title");
     heading.set_xalign(0.0);
     heading.set_hexpand(true);
@@ -4616,24 +4599,6 @@ pub(super) fn panel_header(title: &str) -> GtkBox {
     header
 }
 
-fn panel_frame(title: &str, body: GtkBox) -> GtkBox {
-    let panel = GtkBox::new(Orientation::Vertical, 0);
-    panel.add_css_class("recording-editor-zoom-panel");
-    panel.set_hexpand(true);
-    panel.set_vexpand(true);
-    panel.append(&panel_header(title));
-
-    let scroll = ScrolledWindow::new();
-    scroll.add_css_class("recording-editor-zoom-scroll");
-    scroll.add_css_class("video-editor-side-scroll");
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    scroll.set_vexpand(true);
-    scroll.set_hexpand(true);
-    scroll.set_child(Some(&body));
-    panel.append(&scroll);
-    panel
-}
-
 pub(super) fn panel_body() -> GtkBox {
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.add_css_class("recording-editor-zoom-body");
@@ -5433,17 +5398,6 @@ pub(super) fn install_css() {
             border: 2px solid #ff670d;
             background: alpha(#ff670d, 0.12);
         }}
-        /* Section cards stand clear of the column behind them, so a closed
-           card still reads as a card. */
-        .recording-editor-tools-column .video-editor-section {{
-            padding: 12px;
-            margin-bottom: 4px;
-            border-radius: 10px;
-            background: alpha(white, 0.045);
-        }}
-        .editor-theme-light .recording-editor-tools-column .video-editor-section {{
-            background: alpha(#111827, 0.05);
-        }}
         .video-editor-value-row {{
             min-height: {value_h}px;
             margin: {value_gap}px 0 0 0;
@@ -5653,7 +5607,7 @@ pub(super) fn install_css() {
         custom_gradient_editor_min_w = px(182.0),
         custom_value_h = px(30.0),
         grid_bottom = px(14.0),
-        card_h = px(56.0),
+        card_h = px(48.0),
         card_radius = px(9.0),
         swatch_h = px(42.0),
         swatch_radius = px(9.0),
