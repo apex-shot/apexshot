@@ -2479,11 +2479,20 @@ fn webcam_preview_height(scale: f64) -> i32 {
     (WEBCAM_PREVIEW_HEIGHT * scale).round() as i32
 }
 
+fn webcam_layout_tile_width(scale: f64) -> i32 {
+    let gap = (6.0 * scale).round() as i32;
+    ((webcam_content_width(scale) - 2 * gap) / 3).max(1)
+}
+
 fn set_webcam_preview_geometry(preview: &DrawingArea, scale: f64, frame_aspect: f64) {
-    let height = webcam_preview_height(scale);
-    let width = (f64::from(height) * webcam_preview_aspect(frame_aspect)).round() as i32;
-    preview.set_content_height(height);
+    let aspect = webcam_preview_aspect(frame_aspect);
+    let width = (f64::from(webcam_preview_height(scale)) * aspect)
+        .round()
+        .min(f64::from(webcam_layout_tile_width(scale)))
+        .max(1.0) as i32;
+    let height = (f64::from(width) / aspect).round().max(1.0) as i32;
     preview.set_content_width(width);
+    preview.set_content_height(height);
 }
 
 fn webcam_card_preview(
@@ -2568,7 +2577,7 @@ impl WebcamLayoutGrid {
 
 fn build_webcam_layout_grid(scale: f64, frame_aspect: f64) -> WebcamLayoutGrid {
     let gap = (6.0 * scale).round() as i32;
-    let width = ((webcam_content_width(scale) - 2 * gap) / 3).max(1);
+    let width = webcam_layout_tile_width(scale);
     let height = (WEBCAM_CARD_HEIGHT * scale).round() as i32;
     let grid = Grid::new();
     grid.set_column_homogeneous(true);
