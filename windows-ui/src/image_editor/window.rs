@@ -21,8 +21,10 @@ use std::sync::Once;
 
 use super::inspector;
 use super::toolbar::{self, Tool};
-use super::ui_support::{self, px, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TOP_CHROME_HEIGHT};
-use super::{canvas, mode_confirm, motion};
+use super::ui_support::{
+    self, px, INSPECTOR_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TOP_CHROME_HEIGHT,
+};
+use super::{canvas, mode_confirm, motion, transform_panel};
 
 /// The running Motion encoder's cancel flag, shared with the Export button.
 type MotionCancel = Rc<RefCell<Option<Rc<Cell<bool>>>>>;
@@ -71,6 +73,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     ));
     canvas.root.add_overlay(&effect_control.root);
     let inspector = Rc::new(inspector::build(scale, &canvas.host, &window));
+    inspector::wire_navigation(&inspector);
     let motion = Rc::new(motion::build(scale, dark, inspector.clone(), &canvas));
     let mode_confirm = Rc::new(mode_confirm::build(scale, dark));
     let sub_bars = Rc::new(super::sub_bar::build(
@@ -155,12 +158,15 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     toolbar_stack.add_named(&motion.toolbar, Some("motion"));
     toolbar_stack.set_visible_child_name("static");
 
+    let transform_panel = transform_panel::build_transform_panel(scale, Some(&canvas.host));
+
     let editing_lock = Rc::new(EditingLock {
         holds: Cell::new(0),
         choosing: Cell::new(false),
         targets: vec![
             workspace_stack.clone().upcast(),
             toolbar_stack.clone().upcast(),
+            transform_panel.root.clone().upcast(),
         ],
         inspector: inspector.clone(),
     });
@@ -183,6 +189,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
         let effect_control = effect_control.clone();
         let inspector = inspector.clone();
         let editing_lock = editing_lock.clone();
+        let transform_panel = transform_panel.clone();
         Rc::new(move || {
             // View math follows the document so crop/undo re-fit and
             // hit-testing tracks the real pixels.
@@ -198,6 +205,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             });
             let has_doc = host.has_document();
             inspector.sync_background();
+            transform_panel.sync();
             copy.set_sensitive(has_doc && !host.background_loading());
             // One encoder at a time: a Motion render blocks the other action.
             // Export stays clickable during its own render so it can cancel.
@@ -415,14 +423,30 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
                     sync_all,
                     &editing_lock,
                 );
+            } else if editing_lock.locked()
+                || editing_lock.choosing()
+                || exporting.get()
+                || uploading.get()
+                || !host.has_document()
+                || host.background_loading()
+            {
+                return;
             } else {
-                save_as_dialog(
-                    &window,
-                    &host,
-                    canvas.source_path(),
-                    &editing_lock,
-                    sync_for_export.clone(),
-                );
+                let window_retry = window.clone();
+                let host_retry = host.clone();
+                let source_retry = canvas.source_path();
+                let lock_retry = editing_lock.clone();
+                let sync_retry = sync_for_export.clone();
+                let proceed: Rc<dyn Fn()> = Rc::new(move || {
+                    save_as_dialog(
+                        &window_retry,
+                        &host_retry,
+                        source_retry.clone(),
+                        &lock_retry,
+                        sync_retry.clone(),
+                    );
+                });
+                super::upscale_compare::prompt_export_scale(&window, &host, scale, proceed);
             }
         }
     });
@@ -586,15 +610,39 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             .set_trial_toast_anchor(canvas.root.clone(), toast_anchor);
     }
 
-    let utility = build_utility_strip(&window, scale);
-    inspector.root.prepend(&utility);
+    let right_inspector = GtkBox::new(gtk4::Orientation::Vertical, 0);
+    right_inspector.add_css_class("image-editor-right-inspector");
+    right_inspector.set_hexpand(false);
+    right_inspector.set_size_request(px(INSPECTOR_WIDTH, scale), -1);
+    let utility = build_utility_strip(&window, scale, &inspector.export_button);
+    right_inspector.append(&utility);
+    let right_stack = gtk4::Stack::new();
+    right_stack.set_transition_type(gtk4::StackTransitionType::None);
+    right_stack.set_vhomogeneous(false);
+    right_stack.set_hhomogeneous(false);
+    right_stack.add_named(&transform_panel.root, Some("transform"));
+    right_stack.add_named(&inspector.gallery.camera, Some("camera"));
+    right_stack.add_named(&inspector.gallery.fonts, Some("fonts"));
+    right_stack.set_visible_child_name("transform");
+    inspector.set_right_stack(right_stack.clone());
+    let right_scroll = gtk4::ScrolledWindow::new();
+    right_scroll.add_css_class("image-editor-inspector-scroll");
+    right_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    right_scroll.set_overlay_scrolling(true);
+    right_scroll.set_vexpand(true);
+    right_scroll.set_hexpand(false);
+    right_scroll.set_propagate_natural_width(false);
+    right_scroll.set_propagate_natural_height(false);
+    right_scroll.set_child(Some(&right_stack));
+    right_inspector.append(&right_scroll);
 
     let workspace = GtkBox::new(gtk4::Orientation::Horizontal, 0);
     workspace.add_css_class("image-editor-workspace");
     workspace.set_hexpand(true);
     workspace.set_vexpand(true);
-    workspace.append(&pages_overlay);
     workspace.append(&inspector.root);
+    workspace.append(&pages_overlay);
+    workspace.append(&right_inspector);
     root.append(&workspace);
 
     let overlay = gtk4::Overlay::new();
@@ -670,14 +718,20 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
     }
 }
 
-/// The caption controls at the top of the inspector: an empty drag area on the
-/// left, then minimize, maximize and close hugging the window's top-right
-/// corner, where the Linux utility strip keeps its window buttons.
-fn build_utility_strip(window: &ApplicationWindow, scale: f64) -> GtkBox {
-    let strip = GtkBox::new(gtk4::Orientation::Horizontal, 0);
+/// The right sidebar's pinned utility row: the Export pill on the left, then
+/// the caption window controls tucked into the top-right corner.
+fn build_utility_strip(
+    window: &ApplicationWindow,
+    scale: f64,
+    export_button: &gtk4::Button,
+) -> GtkBox {
+    let strip = GtkBox::new(gtk4::Orientation::Horizontal, px(4.0, scale));
     strip.add_css_class("image-editor-utility-controls");
+    strip.add_css_class("image-editor-sidebar-utility-controls");
     strip.set_halign(Align::Fill);
+    strip.set_valign(Align::Center);
 
+    strip.append(export_button);
     let drag_area = GtkBox::new(gtk4::Orientation::Horizontal, 0);
     drag_area.set_hexpand(true);
     strip.append(&drag_area);
@@ -780,7 +834,19 @@ fn save_as_dialog(
     let kept_source = source.filter(|path| path.is_file() && !is_temporary_capture(path));
     if config.annotate_overwrite_original_image {
         if let Some(path) = kept_source.as_deref() {
-            host.save_as(window, path, on_done());
+            let finish = on_done();
+            let card_window = window.clone();
+            let card_path = path.to_path_buf();
+            host.save_as(
+                window,
+                path,
+                Box::new(move |saved| {
+                    if saved {
+                        show_export_result(&card_window, &card_path);
+                    }
+                    finish(saved);
+                }),
+            );
             return;
         }
     }
@@ -814,8 +880,95 @@ fn save_as_dialog(
         chooser_lock.set_choosing(false);
         if let Ok(file) = result {
             if let Some(path) = file.path() {
-                host.save_as(&parent, &path, on_done());
+                let finish = on_done();
+                let card_window = parent.clone();
+                let card_path = path.clone();
+                host.save_as(
+                    &parent,
+                    &path,
+                    Box::new(move |saved| {
+                        if saved {
+                            show_export_result(&card_window, &card_path);
+                        }
+                        finish(saved);
+                    }),
+                );
             }
+        }
+    });
+}
+
+thread_local! {
+    static EXPORT_RESULT_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The finished-export card: the saved path, a shortcut to its folder and a
+/// dismiss action, matching the Linux export completion sheet.
+fn show_export_result(window: &ApplicationWindow, path: &Path) {
+    if EXPORT_RESULT_OPEN.with(Cell::get) {
+        return;
+    }
+    let Some(overlay) = window.child().and_downcast::<gtk4::Overlay>() else {
+        return;
+    };
+    let scale = crate::platform::ui_scale();
+    EXPORT_RESULT_OPEN.with(|open| open.set(true));
+    let scrim = GtkBox::new(gtk4::Orientation::Vertical, 0);
+    scrim.add_css_class("image-editor-confirm-scrim");
+    scrim.set_hexpand(true);
+    scrim.set_vexpand(true);
+    scrim.set_can_target(true);
+    let card = GtkBox::new(gtk4::Orientation::Vertical, px(12.0, scale));
+    card.add_css_class("image-editor-confirm-card");
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.set_can_target(true);
+    let title = Label::new(Some(&t("Export complete")));
+    title.add_css_class("image-editor-confirm-title");
+    title.set_wrap(true);
+    let detail = Label::new(Some(&path.display().to_string()));
+    detail.add_css_class("image-editor-confirm-body");
+    detail.set_selectable(true);
+    detail.set_wrap(true);
+    detail.set_max_width_chars(44);
+    detail.set_justify(gtk4::Justification::Center);
+    let actions = GtkBox::new(gtk4::Orientation::Horizontal, px(10.0, scale));
+    actions.set_homogeneous(true);
+    actions.set_halign(Align::Center);
+    let open = Button::with_label(&t("Open folder"));
+    open.add_css_class("image-editor-confirm-cancel");
+    let done = Button::with_label(&t("Done"));
+    done.add_css_class("image-editor-confirm-continue");
+    actions.append(&open);
+    actions.append(&done);
+    card.append(&title);
+    card.append(&detail);
+    card.append(&actions);
+    scrim.append(&card);
+    overlay.add_overlay(&scrim);
+
+    let close: Rc<dyn Fn()> = {
+        let scrim = scrim.downgrade();
+        let overlay = overlay.downgrade();
+        Rc::new(move || {
+            EXPORT_RESULT_OPEN.with(|open| open.set(false));
+            if let (Some(scrim), Some(overlay)) = (scrim.upgrade(), overlay.upgrade()) {
+                overlay.remove_overlay(&scrim);
+            }
+        })
+    };
+    done.connect_clicked({
+        let close = close.clone();
+        move |_| close()
+    });
+    open.connect_clicked({
+        let close = close.clone();
+        let folder = path.parent().map(Path::to_path_buf);
+        move |_| {
+            if let Some(folder) = &folder {
+                let _ = crate::utils::open::open_path(folder);
+            }
+            close();
         }
     });
 }

@@ -797,7 +797,7 @@ fn position_readout(x: f64, y: f64) -> String {
     format!("{:.0}% · {:.0}%", x * 100.0, y * 100.0)
 }
 
-fn font_families() -> Vec<String> {
+pub(super) fn font_families() -> Vec<String> {
     use pango::prelude::FontMapExt;
     let mut families = pangocairo::FontMap::default()
         .list_families()

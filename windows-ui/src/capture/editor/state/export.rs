@@ -22,7 +22,68 @@ impl EditorState {
     /// unredacted frame. Neural upscaling enlarges the flattened pixels and
     /// draws the vectors at the same factor.
     pub fn to_export_image(&self) -> Result<RgbaImage, EditorError> {
-        self.render_export()
+        let image = self.render_export()?;
+        self.composite_export_watermark(image)
+    }
+
+    /// Draw the chosen watermark over the flattened still in canvas pixels.
+    /// Camera and card transforms do not move it, matching the shared model.
+    fn composite_export_watermark(&self, image: RgbaImage) -> Result<RgbaImage, EditorError> {
+        let mark = &self.watermark;
+        if !mark.enabled {
+            return Ok(image);
+        }
+        let Some(path) = mark.image_file_name.as_deref() else {
+            return Ok(image);
+        };
+        let Ok(source) = image::open(path) else {
+            return Ok(image);
+        };
+        let mark_rgba = source.to_rgba8();
+        let Some(mark_surface) = super::super::render::rgba_image_to_surface(&mark_rgba) else {
+            return Ok(image);
+        };
+        let (width, height) = image.dimensions();
+        let Some(mut surface) = super::super::render::rgba_image_to_surface(&image) else {
+            return Err(EditorError::ImageSave(
+                "could not create watermark surface".into(),
+            ));
+        };
+        {
+            let context = gtk4::cairo::Context::new(&surface)
+                .map_err(|error| EditorError::ImageSave(error.to_string()))?;
+            let source_w = f64::from(mark_surface.width().max(1));
+            let source_h = f64::from(mark_surface.height().max(1));
+            let width_f = f64::from(width);
+            let height_f = f64::from(height);
+            let mark_w = (width_f * mark.size.clamp(0.02, 0.8)).max(1.0);
+            let mark_h = (mark_w * source_h / source_w).min(height_f * 0.8).max(1.0);
+            let inset_x =
+                (width_f * mark.inset.clamp(0.0, 0.45)).min((width_f - mark_w).max(0.0) * 0.5);
+            let inset_y = inset_x.min((height_f - mark_h).max(0.0) * 0.5);
+            let x = (mark.position.0.clamp(0.0, 1.0) * width_f - mark_w * 0.5)
+                .clamp(inset_x, (width_f - inset_x - mark_w).max(inset_x));
+            let y = (mark.position.1.clamp(0.0, 1.0) * height_f - mark_h * 0.5)
+                .clamp(inset_y, (height_f - inset_y - mark_h).max(inset_y));
+            let _ = context.save();
+            context.translate(x, y);
+            context.scale(mark_w / source_w, mark_h / source_h);
+            context.set_source_surface(&mark_surface, 0.0, 0.0).ok();
+            context.source().set_filter(gtk4::cairo::Filter::Bilinear);
+            context.paint().ok();
+            let _ = context.restore();
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface
+            .data()
+            .map_err(|error| EditorError::ImageSave(error.to_string()))?;
+        Ok(super::super::render::cairo_argb_to_rgba_image(
+            width,
+            height,
+            stride,
+            data.as_ref(),
+        ))
     }
 
     fn render_export(&self) -> Result<RgbaImage, EditorError> {
