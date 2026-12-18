@@ -3491,6 +3491,32 @@ pub(super) struct ScanView {
     pub revealed_at: Option<Instant>,
 }
 
+/// One redaction mask in the Layers inspector: its index, kind, localized
+/// title and first composition time.
+#[derive(Clone, PartialEq)]
+pub(super) struct LayerMaskState {
+    pub index: usize,
+    pub kind: RedactionKind,
+    pub title: String,
+    pub start: f64,
+}
+
+/// What the Layers inspector shows: the project's layer groups, their items,
+/// and which timeline layer is currently selected.
+#[derive(Clone, PartialEq)]
+pub(super) struct LayersState {
+    pub duration: f64,
+    pub videos: Vec<(usize, f64)>,
+    pub zooms: Vec<(usize, f64, ZoomMode)>,
+    pub masks: Vec<LayerMaskState>,
+    pub scanning: bool,
+    pub audio: bool,
+    pub music: bool,
+    pub has_media: bool,
+    pub selected_video: Option<usize>,
+    pub selected_zoom: Option<usize>,
+}
+
 /// Everything the Zoom panel shows: which clip is selected, how it frames,
 /// the camera-wide settings, and whether this recording can follow a pointer
 /// at all.
@@ -3848,6 +3874,255 @@ impl Timeline {
     pub fn set_clip_listener(&self, listener: Rc<dyn Fn()>) {
         *self.clip_listener.borrow_mut() = Some(listener.clone());
         listener();
+    }
+
+    /// The layer groups and selection the right inspector lists.
+    pub fn layers_state(&self) -> LayersState {
+        let data = self.data.borrow();
+        let videos = data
+            .segment_boundaries()
+            .iter()
+            .enumerate()
+            .map(|(index, _)| (index, data.segment_start(index)))
+            .collect();
+        let mut zooms: Vec<_> = data
+            .zoom_clips
+            .iter()
+            .enumerate()
+            .filter_map(|(index, clip)| {
+                data.effect_span(index)
+                    .map(|(start, _)| (index, start, clip.mode))
+            })
+            .collect();
+        zooms.sort_by(|left, right| left.1.total_cmp(&right.1));
+        let mut counts = [0usize; 3];
+        let mut masks = Vec::with_capacity(data.redactions.len());
+        for (index, mask) in data.redactions.iter().enumerate() {
+            let slot = match mask.kind {
+                RedactionKind::Face => 0,
+                RedactionKind::Text => 1,
+                RedactionKind::Manual => 2,
+            };
+            counts[slot] += 1;
+            let title = match mask.kind {
+                RedactionKind::Face => {
+                    tfmt("Face {number}", &[("number", &counts[slot].to_string())])
+                }
+                RedactionKind::Text => {
+                    tfmt("Text {number}", &[("number", &counts[slot].to_string())])
+                }
+                RedactionKind::Manual => {
+                    tfmt("Mask {number}", &[("number", &counts[slot].to_string())])
+                }
+            };
+            let start = data
+                .redaction_intervals(mask)
+                .first()
+                .map(|(start, _)| start.max(0.0))
+                .unwrap_or(0.0);
+            masks.push(LayerMaskState {
+                index,
+                kind: mask.kind,
+                title,
+                start,
+            });
+        }
+        masks.sort_by(|left, right| left.start.total_cmp(&right.start));
+        LayersState {
+            duration: data.total_duration(),
+            videos,
+            zooms,
+            masks,
+            scanning: redaction_scan_running(&data),
+            audio: data.has_microphone || data.has_system,
+            music: data.effects.sound.background_file.is_some(),
+            has_media: data.has_media(),
+            selected_video: if data.selected {
+                data.selected_segment
+            } else {
+                None
+            },
+            selected_zoom: data.selected_zoom,
+        }
+    }
+
+    /// Select one video piece from the Layers inspector, clearing any other
+    /// timeline layer selection.
+    pub fn select_layer_video(&self, index: Option<usize>) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.playing = false;
+            data.selected = index.is_some();
+            data.selected_segment = index;
+            data.selected_zoom = None;
+            data.redact.selected = None;
+            data.redact.selected_group = None;
+            data.redact.drawing = false;
+            data.set_add_zoom_tool(false);
+            if index.is_some() {
+                data.segment_selection_epoch = data.segment_selection_epoch.wrapping_add(1);
+            }
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Select one zoom clip from the Layers inspector.
+    pub fn select_layer_zoom(&self, index: Option<usize>) {
+        {
+            let mut data = self.data.borrow_mut();
+            let selected = index.filter(|index| *index < data.zoom_clips.len());
+            data.playing = false;
+            data.selected = false;
+            data.selected_segment = None;
+            data.selected_zoom = selected;
+            data.redact.selected = None;
+            data.redact.selected_group = None;
+            data.redact.drawing = false;
+            data.set_add_zoom_tool(false);
+            if selected.is_some() {
+                data.zoom_selection_epoch = data.zoom_selection_epoch.wrapping_add(1);
+                data.expanded_lane = TimelineLane::Zoom;
+            }
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Select one redaction mask from the Layers inspector, seek to its first
+    /// span and open the Redact lane.
+    pub fn select_layer_redaction(&self, index: usize) {
+        let start = {
+            let data = self.data.borrow();
+            let Some(mask) = data.redactions.get(index) else {
+                return;
+            };
+            data.redaction_intervals(mask)
+                .first()
+                .map(|(start, _)| start.max(0.0))
+        };
+        {
+            let mut data = self.data.borrow_mut();
+            data.playing = false;
+            data.selected = false;
+            data.selected_segment = None;
+            data.selected_zoom = None;
+            data.redact.selected_group = None;
+            data.redact.selected = Some(index);
+            data.redaction_selection_epoch = data.redaction_selection_epoch.wrapping_add(1);
+            data.expanded_lane = TimelineLane::Redact;
+            if let Some(start) = start {
+                data.playhead = start;
+                data.clamp_playhead();
+            }
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Clear the timeline video/zoom selection, leaving other session state
+    /// alone.
+    pub fn clear_inspector_selection(&self) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.selected = false;
+            data.selected_segment = None;
+            data.selected_zoom = None;
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Return the inspector and timeline to the layer list.
+    pub fn clear_layer_selection(&self) {
+        {
+            let mut data = self.data.borrow_mut();
+            data.selected = false;
+            data.selected_segment = None;
+            data.selected_zoom = None;
+            data.redact.selected = None;
+            data.redact.selected_group = None;
+            data.redact.drawing = false;
+            data.set_add_zoom_tool(false);
+        }
+        (self.repaint)();
+        self.publish_frame();
+    }
+
+    /// Delete one video piece as one undo step; removing the only piece clears
+    /// the composition while keeping the recording reloadable and undoable.
+    pub fn delete_layer_video(&self, index: usize) {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            if !data.has_media() || index >= data.segment_count() {
+                false
+            } else {
+                data.selected = true;
+                data.selected_segment = Some(index);
+                if data.segment_count() > 1 {
+                    data.remove_selected_piece();
+                } else {
+                    data.remove_video_clip();
+                }
+                data.selected = false;
+                data.selected_segment = None;
+                data.selected_zoom = None;
+                true
+            }
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+    }
+
+    /// Delete one zoom clip as one undo step.
+    pub fn delete_layer_zoom(&self, index: usize) {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            if data.effect_span(index).is_none() {
+                false
+            } else {
+                data.remove_effect(index);
+                data.selected_zoom = None;
+                true
+            }
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+    }
+
+    /// Silence the recording's microphone and system audio as one undo step.
+    pub fn remove_audio_layer(&self) {
+        let changed = {
+            let mut data = self.data.borrow_mut();
+            let already = data.effects.sound.mute_microphone
+                && data.effects.sound.mute_system
+                && data.effects.clip_sounds.iter().all(|clip| clip.muted);
+            if already {
+                false
+            } else {
+                let before = data.snapshot();
+                data.effects.sound.mute_microphone = true;
+                data.effects.sound.mute_system = true;
+                for clip in data.effects.clip_sounds.iter_mut() {
+                    clip.muted = true;
+                }
+                data.record_edit(before);
+                true
+            }
+        };
+        if changed {
+            (self.repaint)();
+            self.publish_frame();
+        }
+    }
+
+    /// Remove the background music as one undo step.
+    pub fn remove_music_layer(&self) {
+        self.update_sound(|sound| sound.background_file = None);
     }
 
     /// Ask to be told whenever the redaction masks, their selection, or the scan
