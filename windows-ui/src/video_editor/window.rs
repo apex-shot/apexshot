@@ -478,6 +478,15 @@ fn build_editor_shell(root: &GtkBox, editor_body: &GtkBox) -> Overlay {
     shell
 }
 
+// Each column paints its own header so the canvas extends to the top edge.
+fn column_header(window: &ApplicationWindow) -> GtkBox {
+    let bar = GtkBox::new(Orientation::Horizontal, 6);
+    bar.add_css_class("recording-editor-window-controls");
+    bar.set_valign(Align::Start);
+    windowing::install_window_drag(&bar, window);
+    bar
+}
+
 fn build_stage_header(window: &ApplicationWindow, title: &str) -> (Label, GtkBox) {
     let bar = column_header(window);
     let label = Label::new(Some(title));
@@ -3551,7 +3560,7 @@ mod tests {
             assert_eq!(root.first_child(), Some(shell.clone().upcast()));
             assert_eq!(root.last_child(), Some(shell.clone().upcast()));
             let editor = shell.child().unwrap();
-            assert_eq!(editor, body.clone().upcast());
+            assert_eq!(editor, body.clone().upcast::<gtk4::Widget>());
             assert_eq!(root.overflow(), Overflow::Hidden);
             assert_eq!(shell.overflow(), Overflow::Hidden);
             editor.set_sensitive(false);
