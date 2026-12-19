@@ -7,7 +7,7 @@
 //! pixels.
 
 use super::redaction_modes::RedactionMode;
-use super::side_panel::{panel_body, panel_header, webcam_section};
+use super::side_panel::{panel_body, webcam_section};
 use super::timeline::Timeline;
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
@@ -321,7 +321,6 @@ pub(super) fn build_redact_panel(scale: f64, timeline: Timeline) -> (GtkBox, Rc<
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.set_child(Some(&body));
-    panel.append(&panel_header(&t("Redact")));
     panel.append(&scroll);
 
     let buttons: Rc<RefCell<Vec<Button>>> = Rc::new(RefCell::new(Vec::new()));
@@ -771,7 +770,7 @@ fn hint(text: &str) -> Label {
     label.set_wrap(true);
     label.set_wrap_mode(gtk4::pango::WrapMode::Word);
     label.set_xalign(0.0);
-    label.set_max_width_chars(34);
+    label.set_max_width_chars(26);
     label.set_hexpand(true);
     label
 }
