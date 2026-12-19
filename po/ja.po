@@ -6459,3 +6459,27 @@ msgstr "選択した単語のカスタムスタイルが削除されます。"
 
 msgid "This removes the selected motion clip from the timeline."
 msgstr "選択したモーションクリップがタイムラインから削除されます。"
+
+msgid "Animations"
+msgstr "アニメーション"
+
+msgid "Choose a frame ratio"
+msgstr "フレーム比率を選択"
+
+msgid "Fonts"
+msgstr "フォント"
+
+msgid "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size."
+msgstr "画像モードではフレームサイズに背景が必要です。キャンバスサイズを変更するには外観で背景を追加してください。"
+
+msgid "In-plane rotation of the image card"
+msgstr "画像カードの面内回転"
+
+msgid "Rounds the image card"
+msgstr "画像カードの角を丸くします"
+
+msgid "Tilt the image with Zoom or Rotation first"
+msgstr "先にズームまたは回転で画像を傾けます"
+
+msgid "Zoom the image inside the composition"
+msgstr "構図内で画像をズームします"

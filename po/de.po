@@ -6565,3 +6565,27 @@ msgstr "Dadurch wird der benutzerdefinierte Stil der ausgewählten Wörter entfe
 
 msgid "This removes the selected motion clip from the timeline."
 msgstr "Dadurch wird der ausgewählte Bewegungsclip aus der Zeitleiste entfernt."
+
+msgid "Animations"
+msgstr "Animationen"
+
+msgid "Choose a frame ratio"
+msgstr "Rahmenverhältnis wählen"
+
+msgid "Fonts"
+msgstr "Schriften"
+
+msgid "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size."
+msgstr "Rahmengrößen benötigen im Bildmodus einen Hintergrund. Füge in „Darstellung“ einen Hintergrund hinzu, um die Canvas-Größe zu ändern."
+
+msgid "In-plane rotation of the image card"
+msgstr "Drehung der Bildkarte in der Ebene"
+
+msgid "Rounds the image card"
+msgstr "Rundet die Bildkarte ab"
+
+msgid "Tilt the image with Zoom or Rotation first"
+msgstr "Neige das Bild zuerst mit Zoom oder Drehung"
+
+msgid "Zoom the image inside the composition"
+msgstr "Zoome das Bild innerhalb der Komposition"

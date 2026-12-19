@@ -6485,3 +6485,27 @@ msgstr "يؤدي هذا إلى إزالة النمط المخصص من الكل�
 
 msgid "This removes the selected motion clip from the timeline."
 msgstr "يؤدي هذا إلى إزالة مقطع الحركة المحدد من المخطط الزمني."
+
+msgid "Animations"
+msgstr "الرسوم المتحركة"
+
+msgid "Choose a frame ratio"
+msgstr "اختر نسبة الإطار"
+
+msgid "Fonts"
+msgstr "الخطوط"
+
+msgid "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size."
+msgstr "تحتاج أحجام الإطار إلى خلفية في وضع الصورة. أضف خلفية في المظهر لتغيير حجم اللوحة."
+
+msgid "In-plane rotation of the image card"
+msgstr "تدوير بطاقة الصورة داخل المستوى"
+
+msgid "Rounds the image card"
+msgstr "يُدوّر زوايا بطاقة الصورة"
+
+msgid "Tilt the image with Zoom or Rotation first"
+msgstr "أَمِل الصورة باستخدام التكبير أو التدوير أولًا"
+
+msgid "Zoom the image inside the composition"
+msgstr "قرّب الصورة داخل التكوين"

@@ -6556,3 +6556,27 @@ msgstr "Isso remove o estilo personalizado das palavras selecionadas."
 
 msgid "This removes the selected motion clip from the timeline."
 msgstr "Isso remove o clipe de movimento selecionado da linha do tempo."
+
+msgid "Animations"
+msgstr "Animações"
+
+msgid "Choose a frame ratio"
+msgstr "Escolha uma proporção de moldura"
+
+msgid "Fonts"
+msgstr "Fontes"
+
+msgid "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size."
+msgstr "Tamanhos de moldura precisam de um fundo no modo imagem. Adicione um em Aparência para alterar o tamanho da tela."
+
+msgid "In-plane rotation of the image card"
+msgstr "Rotação no plano do cartão de imagem"
+
+msgid "Rounds the image card"
+msgstr "Arredonda o cartão de imagem"
+
+msgid "Tilt the image with Zoom or Rotation first"
+msgstr "Incline a imagem primeiro com Zoom ou Rotação"
+
+msgid "Zoom the image inside the composition"
+msgstr "Aumente o zoom da imagem dentro da composição"

@@ -22,7 +22,7 @@ use crate::capture::editor::render;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::studio_watermark as mark;
 use crate::capture::editor::upscale::{self, SourceUpscale};
-use crate::i18n::t;
+use crate::i18n::{t, tfmt};
 
 use super::annotate::EditorHost;
 use super::ui_support::px;
@@ -1022,6 +1022,134 @@ fn resize_canvas(area: &DrawingArea, stage: &Stage) {
     area.set_content_width(width);
     area.set_content_height(height);
     area.queue_draw();
+}
+
+thread_local! {
+    static PROMPT_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ask whether a small export should be enhanced before the save dialog
+/// opens, matching the Linux export-time choice. The callback runs once the
+/// choice is made (or immediately when no choice is offered).
+pub(super) fn prompt_export_scale(
+    window: &gtk4::ApplicationWindow,
+    host: &Rc<EditorHost>,
+    scale: f64,
+    proceed: Rc<dyn Fn()>,
+) {
+    let Some((source_width, source_height)) = host.read(|st| st.working_image.dimensions()) else {
+        proceed();
+        return;
+    };
+    let worth = source_width.max(source_height) <= 1280
+        && host
+            .read(|st| {
+                st.upscale_unavailable_reason(SourceUpscale::Neural2x)
+                    .is_none()
+                    && st.upscale_output_dimensions(SourceUpscale::Neural2x)
+                        != st.upscale_output_dimensions(SourceUpscale::Off)
+            })
+            .unwrap_or(false);
+    let allowed = host
+        .read(|st| {
+            crate::studio_entitlement::ensure_export_allowed(st.studio_capabilities()).is_ok()
+        })
+        .unwrap_or(false);
+    if !worth || !allowed || PROMPT_OPEN.with(Cell::get) {
+        proceed();
+        return;
+    }
+    let Some(overlay) = window.child().and_downcast::<Overlay>() else {
+        proceed();
+        return;
+    };
+    PROMPT_OPEN.with(|open| open.set(true));
+
+    let before = host
+        .read(|st| st.export_dimensions(SourceUpscale::Off))
+        .unwrap_or((source_width, source_height));
+    let after = host
+        .read(|st| st.export_dimensions(SourceUpscale::Neural2x))
+        .unwrap_or((source_width * 2, source_height * 2));
+
+    let scrim = GtkBox::new(Orientation::Vertical, 0);
+    scrim.add_css_class("image-editor-confirm-scrim");
+    scrim.set_hexpand(true);
+    scrim.set_vexpand(true);
+    scrim.set_can_target(true);
+    let card = GtkBox::new(Orientation::Vertical, px(12.0, scale));
+    card.add_css_class("image-editor-confirm-card");
+    card.set_halign(Align::Center);
+    card.set_valign(Align::Center);
+    card.set_can_target(true);
+    let title = Label::new(Some(&t("Upscale this export?")));
+    title.add_css_class("image-editor-confirm-title");
+    title.set_wrap(true);
+    let body = Label::new(Some(&tfmt(
+        "Studio can enlarge your edited image from {before} to {after} at 2×.",
+        &[
+            ("before", &format!("{} × {} px", before.0, before.1)),
+            ("after", &format!("{} × {} px", after.0, after.1)),
+        ],
+    )));
+    body.add_css_class("image-editor-confirm-body");
+    body.set_wrap(true);
+    body.set_max_width_chars(36);
+    body.set_justify(gtk4::Justification::Center);
+    let actions = GtkBox::new(Orientation::Horizontal, px(10.0, scale));
+    actions.set_homogeneous(true);
+    actions.set_halign(Align::Center);
+    let compare_button = Button::with_label(&t("Preview upscale"));
+    compare_button.add_css_class("image-editor-confirm-cancel");
+    let original_button = Button::with_label(&t("Export as is"));
+    original_button.add_css_class("image-editor-confirm-continue");
+    actions.append(&compare_button);
+    actions.append(&original_button);
+    card.append(&title);
+    card.append(&body);
+    card.append(&actions);
+    scrim.append(&card);
+    overlay.add_overlay(&scrim);
+
+    let host_owned = Rc::clone(host);
+    let close: Rc<dyn Fn()> = {
+        let scrim = scrim.downgrade();
+        let overlay = overlay.downgrade();
+        Rc::new(move || {
+            PROMPT_OPEN.with(|open| open.set(false));
+            if let (Some(scrim), Some(overlay)) = (scrim.upgrade(), overlay.upgrade()) {
+                overlay.remove_overlay(&scrim);
+            }
+        })
+    };
+
+    original_button.connect_clicked({
+        let close = close.clone();
+        let host = host_owned.clone();
+        let proceed = proceed.clone();
+        move |_| {
+            host.mutate(|st| st.source_upscale = SourceUpscale::Off);
+            close();
+            proceed();
+        }
+    });
+    compare_button.connect_clicked({
+        let close = close.clone();
+        let host = host_owned.clone();
+        let window = window.clone();
+        move |_| {
+            close();
+            let proceed = proceed.clone();
+            let on_apply: Rc<dyn Fn(SourceUpscale)> = {
+                let host = host.clone();
+                Rc::new(move |mode| {
+                    host.mutate(|st| st.source_upscale = mode);
+                    proceed();
+                })
+            };
+            show(&window, &host, scale, SourceUpscale::Neural2x, on_apply);
+        }
+    });
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
-//! The Motion mode page: the checkerboard preview, the timeline dock, and
-//! the tool notch. Entering Motion swaps the workspace and top toolbar the
-//! way the Linux editor swaps its stacks; the notch tabs switch the dock's
-//! pages.
+//! The Motion mode page: the checkerboard preview, the timeline dock and the
+//! mode toolbar. Entering Motion swaps the workspace and top toolbar the way
+//! the Linux editor swaps its stacks; the left inspector's Motion navigation
+//! row switches the pages.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -13,7 +13,7 @@ use std::time::Duration;
 use gtk4::cairo::{Context as CairoContext, Format, ImageSurface, Operator};
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, DrawingArea, GestureDrag, Image, Orientation, Overlay};
+use gtk4::{Align, Box as GtkBox, Button, DrawingArea, GestureDrag, Orientation, Overlay};
 
 use super::canvas::{draw_canvas_checkerboard, Canvas};
 use super::inspector::Inspector;
@@ -24,7 +24,6 @@ use super::watermark;
 use crate::capture::editor::state::background::Layout;
 use crate::capture::editor::studio_watermark::ScreenRect;
 use crate::capture::editor::types::ViewTransform;
-use crate::capture::editor::window::icon_names::{custom, shipped};
 use crate::i18n::t;
 use crate::recording::editor::model::{MotionBlurBudgetMode, MotionState, MOTION_EXPORT_FPS};
 
@@ -61,7 +60,6 @@ pub(super) struct MotionMode {
     pub static_button: Button,
     pub timeline: Rc<timeline::Timeline>,
     inspector: Rc<Inspector>,
-    tabs: Rc<std::cell::RefCell<Vec<(Button, &'static str)>>>,
     host: Rc<super::annotate::EditorHost>,
 }
 
@@ -323,16 +321,9 @@ impl MotionMode {
         Ok((job, self.inspector.watermark.surface()))
     }
 
-    /// Select one notch tab: highlight it and show its dock page. Entry
+    /// Open a Motion page through the left sidebar's navigation row. Entry
     /// always lands on Composition, like the Linux editor applies its mode.
     pub(super) fn set_active_tab(&self, page: &'static str) {
-        for (button, button_page) in self.tabs.borrow().iter() {
-            if *button_page == page {
-                button.add_css_class("active-tool");
-            } else {
-                button.remove_css_class("active-tool");
-            }
-        }
         self.inspector.show_motion_page(page);
     }
 }
@@ -579,65 +570,25 @@ pub(super) fn build(
     static_button.set_tooltip_text(Some(&t("Switch to Static")));
     toolbar.append(&static_button);
 
-    // The tool notch hugs the preview's right edge, midway to the timeline,
-    // exactly the Linux placement. One Motion tool per notch button.
-    let notch = GtkBox::new(Orientation::Vertical, px(8.0, scale));
-    notch.add_css_class("editor-motion-tool-notch");
-    notch.set_halign(Align::End);
-    notch.set_valign(Align::Center);
-    let tabs: Rc<std::cell::RefCell<Vec<(Button, &'static str)>>> =
-        Rc::new(std::cell::RefCell::new(Vec::new()));
-    let tab_specs: [(&'static str, &str, &str); 4] = [
-        ("motion", custom::SPLINE_SYMBOLIC, "Motion"),
-        ("motion-text", custom::TYPE_SYMBOLIC, "Text"),
-        (
-            "motion-appearance",
-            custom::IMAGE_ALT_SYMBOLIC,
-            "Appearance",
-        ),
-        ("motion-watermark", shipped::IMAGE_REGULAR, "Watermark"),
-    ];
-    for (name, icon_name, tooltip) in tab_specs {
-        let button = Button::new();
-        button.set_has_frame(false);
-        button.set_tooltip_text(Some(&t(tooltip)));
-        let icon = Image::from_icon_name(icon_name);
-        icon.set_pixel_size(px(20.0, scale));
-        button.set_child(Some(&icon));
-        button.add_css_class("image-editor-notch-button");
-        button.set_focusable(false);
-        notch.append(&button);
-        tabs.borrow_mut().push((button.clone(), name));
-        let inspector_for_tab = inspector.clone();
-        let tabs_for_click = tabs.clone();
-        let page_name = name;
-        button.connect_clicked(move |_| {
-            inspector_for_tab.show_motion_page(page_name);
-            for (tab_button, tab_page) in tabs_for_click.borrow().iter() {
-                if *tab_page == page_name {
-                    tab_button.add_css_class("active-tool");
-                } else {
-                    tab_button.remove_css_class("active-tool");
-                }
-            }
-        });
-    }
-    preview_shell.add_overlay(&notch);
-
     inspector.bind_motion(&timeline);
     timeline.set_state_listener({
         let inspector = Rc::downgrade(&inspector);
         let timeline = Rc::downgrade(&timeline);
-        let tabs = Rc::downgrade(&tabs);
+        let host = Rc::downgrade(&canvas.host);
         let previous = std::cell::Cell::new((false, false));
         Rc::new(move || {
-            let (Some(inspector), Some(timeline), Some(tabs)) =
-                (inspector.upgrade(), timeline.upgrade(), tabs.upgrade())
+            let (Some(inspector), Some(timeline)) = (inspector.upgrade(), timeline.upgrade())
             else {
                 return;
             };
             let state = timeline.motion_state();
             inspector.sync_motion(&state);
+            if let Some(host) = host.upgrade() {
+                let watermark = state.watermark.clone();
+                if host.read(|st| st.watermark != watermark) == Some(true) {
+                    host.mutate(|st| st.watermark = watermark);
+                }
+            }
             let selection = (state.selected.is_some(), state.selected_text.is_some());
             let old = previous.replace(selection);
             let page = if selection.1 && !old.1 {
@@ -649,13 +600,6 @@ pub(super) fn build(
             };
             if let Some(page) = page {
                 inspector.show_motion_page(page);
-                for (button, name) in tabs.borrow().iter() {
-                    if *name == page {
-                        button.add_css_class("active-tool");
-                    } else {
-                        button.remove_css_class("active-tool");
-                    }
-                }
             }
         })
     });
@@ -666,7 +610,6 @@ pub(super) fn build(
         static_button,
         timeline,
         inspector,
-        tabs,
         host: canvas.host.clone(),
     }
 }

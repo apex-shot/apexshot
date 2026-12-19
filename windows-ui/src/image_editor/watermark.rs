@@ -18,7 +18,7 @@ use gtk4::{
 use super::annotate::EditorHost;
 use super::motion_controls::{MotionPad, PadLayer};
 use super::motion_text::CardLayout;
-use super::sections::section_card;
+use super::sections;
 use super::timeline::Timeline;
 use super::ui_support::px;
 use crate::capture::editor::window::icon_names;
@@ -56,7 +56,7 @@ impl Controls {
         window: &gtk4::ApplicationWindow,
         host: &Rc<EditorHost>,
     ) -> Self {
-        let page = section_card("Watermark", scale);
+        let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
         let surface: Rc<RefCell<Option<ImageSurface>>> = Rc::new(RefCell::new(None));
 
         // The picker row: preview chip, chosen name and the folder affordance.
@@ -113,7 +113,7 @@ impl Controls {
         inner.append(&name);
         inner.append(&icon);
         picker.set_child(Some(&inner));
-        page.append(&picker);
+        body.append(&picker);
 
         // Remove is the panel's quiet secondary action: the flat sidebar row
         // the Linux inspector uses, not a filled slab competing with the
@@ -125,7 +125,7 @@ impl Controls {
         remove.set_hexpand(true);
         remove.set_sensitive(false);
         remove.set_tooltip_text(Some(&t("Remove the watermark")));
-        page.append(&remove);
+        body.append(&remove);
 
         // Size and inset are dials; the placement is a pad over the card, the
         // same box the Motion inspector uses for positions, so the mark can be
@@ -134,15 +134,16 @@ impl Controls {
             .with_suffix("%");
         let inset = FilledSlider::new(&t("Watermark inset"), 0.0, 45.0, 4.0, 1.0, 0, scale)
             .with_suffix("%");
-        page.append(&size.widget());
-        page.append(&inset.widget());
+        body.append(&size.widget());
+        body.append(&inset.widget());
 
         let pad = MotionPad::new(
             scale,
             Some(host.clone()),
             &t("Click or drag to place the watermark; double-click to center it"),
         );
-        page.append(&pad.area);
+        body.append(&pad.area);
+        let page = sections::disclosure_row_with_badge("Watermark", &body, scale, false, None);
         let mark_size = Rc::new(Cell::new(0.18));
         let mark_inset = Rc::new(Cell::new(0.04));
         let layer: PadLayer = {

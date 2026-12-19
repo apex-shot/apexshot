@@ -1,8 +1,7 @@
 //! The Linux Appearance panel's tool groups below its Background card.
 //!
-//! After the fill-source card, the Linux static builder stacks five more
-//! groups in a fixed order: Export quality, then Transform, Shadow, Style
-//! and Frame. These groups drive the static document.
+//! After the fill-source card, the builder stacks Border, Shadow, Style and
+//! Frame in a fixed order. These groups drive the static document.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -13,8 +12,8 @@ use gtk4::gdk_pixbuf::Pixbuf;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, DrawingArea, Entry, GestureClick, GestureDrag, Grid, Image,
-    Label, Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, Stack,
-    ToggleButton,
+    Label, Orientation, PolicyType, Popover, Revealer, RevealerTransitionType, ScrolledWindow,
+    Stack, ToggleButton,
 };
 
 use super::annotate::EditorHost;
@@ -91,7 +90,7 @@ fn disclosure_row(title: &str, body: &GtkBox, scale: f64, reveal: Option<&Reveal
 /// chevron) over a revealer, collapsed by default. The fill tabs own the top
 /// of the panel; everything else opens on demand, so the sidebar never
 /// becomes one long scroll.
-fn disclosure_row_with_badge(
+pub(super) fn disclosure_row_with_badge(
     title: &str,
     body: &GtkBox,
     scale: f64,
@@ -681,6 +680,148 @@ fn transform_interaction(
         }
     });
     (begin, end)
+}
+
+/// The Border disclosure: a Sharp / Curved / Round tray that seats the radius
+/// slider in steps, and the slider itself for fine control. The radius rounds
+/// the image card and every frame style, on transparent canvases too.
+pub(super) fn border_disclosure(
+    scale: f64,
+    host: Option<&Rc<EditorHost>>,
+) -> (GtkBox, Rc<dyn Fn()>) {
+    let body = GtkBox::new(Orientation::Vertical, px(8.0, scale));
+    let corner_row = GtkBox::new(Orientation::Horizontal, 2);
+    corner_row.add_css_class("image-editor-border-corner-row");
+    corner_row.set_homogeneous(true);
+    corner_row.set_hexpand(true);
+
+    let radius = FilledSlider::new(&t("Radius"), 0.0, 40.0, 0.0, 1.0, 0, scale);
+    radius
+        .widget()
+        .set_tooltip_text(Some(&t("Rounds the image card")));
+    let (begin, end) = transform_interaction(host.cloned());
+    radius.on_interaction(begin.clone(), end.clone());
+    radius.enable_keyboard(5.0);
+
+    let mut corner_buttons: Vec<(f64, Button)> = Vec::new();
+    for (corner_label, corner_value) in [("Sharp", 0.0), ("Curved", 20.0), ("Round", 40.0)] {
+        let cell = GtkBox::new(Orientation::Vertical, px(2.0, scale));
+        cell.set_halign(Align::Center);
+        let glyph = DrawingArea::new();
+        glyph.set_content_width(px(28.0, scale));
+        glyph.set_content_height(px(18.0, scale));
+        glyph.set_can_target(false);
+        glyph.set_draw_func(move |widget, context, width, _height| {
+            let color = widget.color();
+            context.set_source_rgba(
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                f64::from(color.alpha()),
+            );
+            context.set_line_width(1.8);
+            context.set_line_cap(gtk4::cairo::LineCap::Round);
+            let k = f64::from(width.max(1)) / 28.0;
+            let cx = f64::from(width) - 6.0 * k;
+            let cy = 4.0 * k;
+            match corner_label {
+                "Sharp" => {
+                    context.move_to(cx - 16.0 * k, cy);
+                    context.line_to(cx, cy);
+                    context.line_to(cx, cy + 12.0 * k);
+                }
+                "Curved" => {
+                    context.move_to(cx - 16.0 * k, cy);
+                    context.curve_to(cx - 3.0 * k, cy, cx, cy + 3.0 * k, cx, cy + 12.0 * k);
+                }
+                _ => {
+                    context.move_to(cx - 16.0 * k, cy);
+                    context.line_to(cx - 8.0 * k, cy);
+                    context.arc(
+                        cx - 8.0 * k,
+                        cy + 8.0 * k,
+                        8.0 * k,
+                        -std::f64::consts::FRAC_PI_2,
+                        0.0,
+                    );
+                    context.line_to(cx, cy + 12.0 * k);
+                }
+            }
+            let _ = context.stroke();
+        });
+        cell.append(&glyph);
+        let corner_text = Label::new(Some(&t(corner_label)));
+        corner_text.set_xalign(0.5);
+        corner_text.add_css_class("image-editor-border-corner-label");
+        cell.append(&corner_text);
+        let button = Button::new();
+        button.set_has_frame(false);
+        button.set_hexpand(true);
+        button.add_css_class("image-editor-border-corner-option");
+        button.set_tooltip_text(Some(&t(corner_label)));
+        button.set_child(Some(&cell));
+        button.connect_clicked({
+            let host = host.cloned();
+            let radius = radius.clone();
+            let begin = begin.clone();
+            let end = end.clone();
+            move |_| {
+                radius.set_value(corner_value);
+                if let Some(host) = &host {
+                    begin();
+                    host.mutate(|st| {
+                        st.background.radius = corner_value;
+                        st.background.changed();
+                    });
+                    end();
+                }
+            }
+        });
+        corner_buttons.push((corner_value, button.clone()));
+        corner_row.append(&button);
+    }
+    body.append(&corner_row);
+    body.append(&radius.widget());
+
+    if let Some(host) = host {
+        let host = host.clone();
+        radius.on_change(Rc::new(move |value| {
+            host.mutate(|st| {
+                st.background.radius = value;
+                st.background.changed();
+            });
+        }));
+    }
+
+    let card = disclosure_row("Border", &body, scale, None);
+    let sync = {
+        let card = card.clone();
+        let host = host.cloned();
+        let radius = radius.clone();
+        Rc::new(move || {
+            let radius_value = host
+                .as_ref()
+                .and_then(|host| host.read(|st| st.background.radius));
+            card.set_sensitive(radius_value.is_some());
+            let radius_value = radius_value.unwrap_or(0.0);
+            radius.set_value(radius_value);
+            let active_corner = if radius_value < 10.0 {
+                0.0
+            } else if radius_value < 30.0 {
+                20.0
+            } else {
+                40.0
+            };
+            for (value, button) in &corner_buttons {
+                if (*value - active_corner).abs() < 0.5 {
+                    button.add_css_class("active-background-option");
+                } else {
+                    button.remove_css_class("active-background-option");
+                }
+            }
+        }) as Rc<dyn Fn()>
+    };
+    (card, sync)
 }
 
 /// The inset that keeps the whole handle inside the pad at an extreme, shared
@@ -1724,6 +1865,230 @@ fn frame_disclosure(
     (section, sync)
 }
 
+/// The frame picker the bottom frame chip opens: W/H readouts above the
+/// always-visible ratio and platform grids. It shares the Frame disclosure's
+/// tiles and selection namespace, so picking here and in Motion's Appearance
+/// card stays one choice.
+pub(super) fn build_frame_picker(
+    scale: f64,
+    host: Option<&Rc<EditorHost>>,
+) -> (GtkBox, Rc<dyn Fn()>) {
+    let body = GtkBox::new(Orientation::Vertical, px(10.0, scale));
+    body.add_css_class("image-editor-frame-popover-body");
+    body.set_hexpand(false);
+
+    let notice = hint(
+        "Frame sizes need a background in image mode. Add one in Appearance to change the canvas size.",
+    );
+    notice.set_visible(false);
+    body.append(&notice);
+
+    let dim_row = GtkBox::new(Orientation::Horizontal, px(6.0, scale));
+    dim_row.add_css_class("image-editor-dim-row");
+    let mut dimensions = Vec::new();
+    for unit in ["W", "H"] {
+        let pill = GtkBox::new(Orientation::Horizontal, px(6.0, scale));
+        pill.add_css_class("image-editor-dim-pill");
+        pill.set_hexpand(true);
+        pill.set_halign(Align::Fill);
+        let unit_label = Label::new(Some(unit));
+        unit_label.add_css_class("image-editor-dim-unit");
+        pill.append(&unit_label);
+        let entry = Entry::new();
+        entry.add_css_class("image-editor-dim-entry");
+        entry.set_editable(false);
+        entry.set_focusable(false);
+        entry.set_width_chars(4);
+        entry.set_max_width_chars(4);
+        entry.set_hexpand(true);
+        pill.append(&entry);
+        dimensions.push(entry);
+        dim_row.append(&pill);
+    }
+    body.append(&dim_row);
+
+    let expanded = GtkBox::new(Orientation::Vertical, px(10.0, scale));
+    expanded.add_css_class("image-editor-frame-expanded");
+    let selection = TileSelection::new();
+    let tile_index: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+    let next_index = {
+        let tile_index = tile_index.clone();
+        move || {
+            let index = tile_index.get();
+            tile_index.set(index + 1);
+            index
+        }
+    };
+    let grid = Grid::new();
+    grid.add_css_class("image-editor-frame-grid");
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(px(6.0, scale).max(0) as u32);
+    grid.set_row_spacing(px(8.0, scale).max(0) as u32);
+    for (row, (ratio, aspect, _tooltip)) in FRAME_RATIOS.into_iter().enumerate() {
+        let tooltip = tfmt(
+            "{name}: {ratio} image aspect ratio",
+            &[("name", ratio), ("ratio", ratio)],
+        );
+        let tile = frame_tile(
+            aspect.aspect(),
+            ratio,
+            None,
+            &tooltip,
+            &selection,
+            next_index(),
+            scale,
+        );
+        wire_frame_tile(&tile, aspect, None, &selection, host);
+        grid.attach(&tile, (row % 3) as i32, (row / 3) as i32, 1, 1);
+    }
+    expanded.append(&grid);
+    for (platform, tiles) in SOCIAL_SECTIONS.into_iter() {
+        expanded.append(&frame_separator());
+        expanded.append(&subheader(platform));
+        let grid = Grid::new();
+        grid.add_css_class("image-editor-frame-grid");
+        grid.set_column_homogeneous(true);
+        grid.set_column_spacing(px(6.0, scale).max(0) as u32);
+        grid.set_row_spacing(px(8.0, scale).max(0) as u32);
+        for (column, (name, aspect, ratio, (width, height))) in tiles.iter().enumerate() {
+            let exports = tfmt(
+                "Exports at {width} × {height} px.",
+                &[
+                    ("width", &width.to_string()),
+                    ("height", &height.to_string()),
+                ],
+            );
+            let note = tfmt(
+                "{name}: {ratio} image aspect ratio",
+                &[("name", *name), ("ratio", *ratio)],
+            );
+            let tooltip = format!("{note} {exports}");
+            let tile = frame_tile(
+                aspect.aspect(),
+                name,
+                Some(ratio),
+                &tooltip,
+                &selection,
+                next_index(),
+                scale,
+            );
+            wire_frame_tile(&tile, *aspect, Some((*width, *height)), &selection, host);
+            grid.attach(&tile, column as i32, 0, 1, 1);
+        }
+        expanded.append(&grid);
+    }
+    body.append(&expanded);
+
+    let host = host.cloned();
+    let generation = Cell::new(u64::MAX);
+    let sync = {
+        let body = body.clone();
+        let notice = notice.clone();
+        let dimensions = dimensions.clone();
+        Rc::new(move || {
+            let Some(host) = &host else {
+                body.set_sensitive(false);
+                return;
+            };
+            body.set_sensitive(host.has_document());
+            let needs_background = host
+                .read(|st| !st.background.has_fill() && st.background.frame_aspect.is_some())
+                .unwrap_or(false);
+            notice.set_visible(needs_background);
+            if host.read(|st| st.background.frame_aspect.is_none()) == Some(true) {
+                selection.clear();
+            }
+            if generation.replace(host.session_generation.get()) != host.session_generation.get() {
+                selection.clear();
+            }
+            if let Some((width, height)) = host.read(|st| st.export_dimensions(SourceUpscale::Off))
+            {
+                dimensions[0].set_text(&width.to_string());
+                dimensions[1].set_text(&height.to_string());
+            } else {
+                dimensions[0].set_text("");
+                dimensions[1].set_text("");
+            }
+        }) as Rc<dyn Fn()>
+    };
+    (body, sync)
+}
+
+/// The Frame group: a summary chip that opens the shared frame picker in a
+/// popover, the way the Linux Appearance panel seats its picker.
+pub(super) fn frame_picker_disclosure(
+    scale: f64,
+    host: Option<&Rc<EditorHost>>,
+) -> (GtkBox, Rc<dyn Fn()>) {
+    let card = GtkBox::new(Orientation::Vertical, px(8.0, scale));
+    card.add_css_class("image-editor-section");
+    let header = GtkBox::new(Orientation::Horizontal, px(8.0, scale));
+    header.add_css_class("image-editor-disclosure-header");
+    let heading = Label::new(Some(&t("Frame")));
+    heading.add_css_class("image-editor-section-title");
+    heading.set_xalign(0.0);
+    heading.set_hexpand(true);
+    header.append(&heading);
+    card.append(&header);
+
+    let (picker_body, picker_sync) = build_frame_picker(scale, host);
+    let popover = Popover::new();
+    popover.set_has_arrow(true);
+    popover.add_css_class("image-editor-frame-popover");
+    popover.set_child(Some(&picker_body));
+
+    let chip = Button::new();
+    chip.add_css_class("image-editor-frame-chip");
+    chip.set_hexpand(true);
+    chip.set_halign(Align::Fill);
+    chip.set_tooltip_text(Some(&t("Choose a frame ratio")));
+    let chip_row = GtkBox::new(Orientation::Horizontal, px(6.0, scale));
+    let chip_label = Label::new(Some(&t("Original")));
+    chip_label.set_xalign(0.0);
+    chip_label.set_hexpand(true);
+    chip_row.append(&chip_label);
+    let chevron = Image::from_icon_name("chevron-right-regular");
+    chevron.set_pixel_size(px(12.0, scale));
+    chevron.add_css_class("image-editor-disclosure-chevron");
+    chip_row.append(&chevron);
+    chip.set_child(Some(&chip_row));
+    chip.connect_clicked({
+        let popover = popover.clone();
+        move |_| popover.popup()
+    });
+    popover.set_parent(&chip);
+    card.append(&chip);
+
+    let host = host.cloned();
+    let sync: Rc<dyn Fn()> = {
+        let chip = chip.clone();
+        Rc::new(move || {
+            picker_sync();
+            let Some(host) = &host else {
+                chip.set_sensitive(false);
+                return;
+            };
+            chip.set_sensitive(host.has_document());
+            let label = host
+                .read(|st| {
+                    st.background
+                        .frame_aspect
+                        .map(|ratio| {
+                            if ratio.width > 0 && ratio.height > 0 {
+                                format!("{}:{}", ratio.width, ratio.height)
+                            } else {
+                                t("Original")
+                            }
+                        })
+                        .unwrap_or_else(|| t("Original"))
+                })
+                .unwrap_or_else(|| t("Original"));
+            chip_label.set_text(&label);
+        }) as Rc<dyn Fn()>
+    };
+    (card, sync)
+}
+
 /// A tile sets the frame's aspect and, for a platform preset, the exact
 /// pixels it exports at. Clicking the selected tile clears both.
 fn wire_frame_tile(
@@ -2414,15 +2779,14 @@ fn build_source_pages(
     pages
 }
 
-/// The Appearance page, its Transform and Export quality cards, the sync
-/// that refreshes them, and the switch that tells them Motion is showing.
-type AppearancePanel = (GtkBox, GtkBox, GtkBox, Rc<dyn Fn()>, Rc<dyn Fn(bool)>);
+/// The Appearance page and the sync that refreshes it.
+type AppearancePanel = (GtkBox, Rc<dyn Fn()>, Rc<dyn Fn(bool)>);
 
 /// ── Shared Appearance panel ─────────────────────────────────────────
 ///
 /// The Linux builder is one function for both editors: the static editor
-/// attaches its Transform extension, Motion shows the same groups without
-/// it.
+/// docks its Transform preview on the right, Motion uses the same Appearance
+/// groups with its live frame tools.
 pub(super) fn appearance_panel(
     scale: f64,
     host: Option<&Rc<EditorHost>>,
@@ -2430,24 +2794,17 @@ pub(super) fn appearance_panel(
     window: &gtk4::ApplicationWindow,
 ) -> AppearancePanel {
     let motion = Rc::new(Cell::new(false));
-    let body = GtkBox::new(Orientation::Vertical, px(12.0, scale));
+    let body = GtkBox::new(Orientation::Vertical, px(10.0, scale));
     body.add_css_class("image-editor-inspector-body");
-
-    let title = Label::new(Some(&t("Appearance")));
-    title.add_css_class("image-editor-inspector-title");
-    title.set_xalign(0.0);
-    body.append(&title);
+    body.add_css_class("image-editor-appearance-pages");
 
     let (background, sync, apply_first_wallpaper) =
         background_card(scale, host, column, window, motion.clone());
     body.append(&background);
-    let (export_quality, export_sync) = export_quality(scale, host, window);
-    body.append(&export_quality);
-    let transform_reveal: RevealAction = Rc::new(RefCell::new(None));
     let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
     let style_reveal: RevealAction = Rc::new(RefCell::new(None));
-    let (transform, transform_sync) = transform_disclosure(scale, host, Some(&transform_reveal));
-    body.append(&transform);
+    let (border, border_sync) = border_disclosure(scale, host);
+    body.append(&border);
     let (shadow, shadow_sync) = shadow_disclosure(scale, host, Some(&shadow_reveal));
     body.append(&shadow);
     let (style, style_sync) = style_disclosure(
@@ -2457,36 +2814,23 @@ pub(super) fn appearance_panel(
         Some(&style_reveal),
     );
     body.append(&style);
-    let (frame, frame_sync) = frame_disclosure(
-        scale,
-        host,
-        Some(apply_first_wallpaper),
-        motion.clone(),
-        None,
-    );
+    let (frame, frame_sync) = frame_picker_disclosure(scale, host);
     body.append(&frame);
     let sync = Rc::new(move || {
         sync();
+        border_sync();
         shadow_sync();
         style_sync();
         frame_sync();
-        transform_sync();
-        export_sync();
     });
-    // A look opens the cards it changed and closes the ones it left alone, so
-    // the hand-off from the canvas to the panel is visible without hunting
-    // through collapsed rows. A chevron click still wins until the next look.
+    // A look opens the cards it changed, so the hand-off from the canvas to
+    // the panel is visible without hunting through collapsed rows.
     if let Some(host) = host {
-        let reveals = [
-            (transform_reveal, 0usize),
-            (style_reveal, 1),
-            (shadow_reveal, 2),
-        ];
+        let reveals = [(style_reveal, 0usize), (shadow_reveal, 1)];
         host.set_look_panel_listener(Rc::new(move |panels| {
             for (reveal, which) in &reveals {
                 let open = match which {
-                    0 => panels.transform,
-                    1 => panels.style,
+                    0 => panels.style,
                     _ => panels.shadow,
                 };
                 if let Some(set_open) = reveal.borrow().as_ref() {
@@ -2502,7 +2846,7 @@ pub(super) fn appearance_panel(
             sync();
         })
     };
-    (body, transform, export_quality, sync, set_motion)
+    (body, sync, set_motion)
 }
 
 /// The Background card: the fill-source tray and the shared sliders, the
@@ -2599,19 +2943,17 @@ fn background_card(
     section.append(&none_row);
     section.append(&pages);
 
-    // Padding, blur, radius and noise are shared by every source tab: they
-    // sit inside the card, right under the open page, in the Linux panel's
-    // row order.
+    // Padding, blur and noise are shared by every source tab: they sit inside
+    // the card, right under the open page, in the Linux panel's row order.
     let options = GtkBox::new(Orientation::Vertical, px(8.0, scale));
     options.add_css_class("image-editor-bg-options");
     let padding = FilledSlider::new(&t("Padding"), 0.0, 80.0, 0.0, 1.0, 0, scale);
     let blur =
         FilledSlider::new(&t("Background blur"), 0.0, 100.0, 0.0, 1.0, 0, scale).with_suffix("%");
-    let radius = FilledSlider::new(&t("Border Radius"), 0.0, 40.0, 0.0, 1.0, 0, scale);
     let noise =
         FilledSlider::new(&t("Background noise"), 0.0, 100.0, 0.0, 1.0, 0, scale).with_suffix("%");
     let (begin, end) = transform_interaction(host.cloned());
-    for (index, slider) in [&padding, &blur, &radius, &noise].into_iter().enumerate() {
+    for (index, slider) in [&padding, &blur, &noise].into_iter().enumerate() {
         options.append(&slider.widget());
         slider.on_interaction(begin.clone(), end.clone());
         slider.enable_keyboard(10.0);
@@ -2622,7 +2964,6 @@ fn background_card(
                     match index {
                         0 => st.background.set_padding(value),
                         1 => st.background.blur = value / 100.0,
-                        2 => st.background.radius = value,
                         _ => st.background.noise = value / 100.0,
                     }
                     st.background.changed();
@@ -2651,21 +2992,19 @@ fn background_card(
                     clear();
                 }
                 selection.clear();
-                for slider in [&padding, &blur, &radius, &noise] {
+                for slider in [&padding, &blur, &noise] {
                     slider.set_value(0.0);
                 }
             }
-            if let Some((padding_value, blur_value, radius_value, noise_value)) = host.read(|st| {
+            if let Some((padding_value, blur_value, noise_value)) = host.read(|st| {
                 (
                     st.background.padding,
                     st.background.blur,
-                    st.background.radius,
                     st.background.noise,
                 )
             }) {
                 padding.set_value(padding_value);
                 blur.set_value(blur_value * 100.0);
-                radius.set_value(radius_value);
                 noise.set_value(noise_value * 100.0);
             }
             // The fill source follows the document too, so a wallpaper, custom
