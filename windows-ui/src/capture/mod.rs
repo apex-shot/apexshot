@@ -1,153 +1,210 @@
-//! The slice of `crate::capture` the settings pages need.
+//! The slice of `crate::capture` the Windows editors need.
+//!
+//! The annotation document, state, render and window are the shared Linux
+//! source files, attached here through `#[path]`.
 
-pub mod editor {
-    //! The annotation model the Windows image editor shares with the Linux
-    //! editor. Platform-neutral pieces (types, palette, pen weights, the
-    //! Cairo renderer and hit testing) are the same source files the Linux
-    //! binary compiles, attached here through `#[path]`; the session state,
-    //! export and text detection are Windows ports of their Linux siblings.
+pub mod editor;
 
-    /// Annotation document types (actions, tools, colours, transforms).
-    #[path = "../../../../src/capture/editor/types.rs"]
-    #[rustfmt::skip]
-    pub mod types;
+#[path = "../../../src/capture/unsaved.rs"]
+pub mod unsaved;
 
-    /// The shared drawing palette and value clamps.
-    #[path = "../../../../src/capture/editor/color.rs"]
-    #[rustfmt::skip]
-    pub mod color;
+use image::codecs::jpeg::JpegEncoder;
+use image::RgbImage;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
 
-    /// Stroke thickness presets for the pen and highlighter.
-    #[path = "../../../../src/capture/editor/pen_weight.rs"]
-    #[rustfmt::skip]
-    pub mod pen_weight;
+/// Errors that can occur during image saving
+#[derive(Debug, Error)]
+pub enum SaveError {
+    #[error("Failed to generate filename: {0}")]
+    FilenameError(String),
 
-    /// Numbering marker styles and sizes.
-    #[path = "../../../../src/capture/editor/numbering_style.rs"]
-    #[rustfmt::skip]
-    pub mod numbering_style;
+    #[error("IO error: {0}")]
+    IoError(#[from] std::io::Error),
 
-    /// Annotation hit testing, bounds and geometry editing.
-    #[path = "../../../../src/capture/editor/selection.rs"]
-    #[rustfmt::skip]
-    pub mod selection;
+    #[error("Image encoding error: {0}")]
+    ImageError(#[from] image::ImageError),
+}
 
-    /// The Cairo annotation renderer every annotation goes through.
-    #[path = "../../../../src/capture/editor/render/mod.rs"]
-    #[rustfmt::skip]
-    pub mod render;
+pub type SaveResult<T> = Result<T, SaveError>;
 
-    /// Offline neural enlargement for still-image exports.
-    pub mod upscale;
+/// Output image format
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg { quality: u8 },
+    WebP,
+}
 
-    /// Composition layout types. Only the rectangle the renderer's frame
-    /// border helper needs is ported; Windows uses its own Appearance layout.
-    pub mod composition;
-
-    /// The still image camera pose, shared with the Linux editor.
-    #[path = "../../../../src/capture/editor/image_transform.rs"]
-    #[rustfmt::skip]
-    pub mod image_transform;
-
-    /// The Motion project file, shared with the Linux editor so both
-    /// platforms read and write the same JSON; the still-image sidecar
-    /// reuses its Cast light layer shape.
-    #[path = "../../../../src/capture/editor/motion_project.rs"]
-    #[rustfmt::skip]
-    pub mod motion_project;
-
-    pub(crate) mod shadow_render;
-    /// The "Made with ApexShot" mark painted over unlicensed Studio previews.
-    #[path = "../../../../src/capture/editor/studio_watermark.rs"]
-    #[rustfmt::skip]
-    pub(crate) mod studio_watermark;
-    pub(crate) mod style_render;
-    /// Perspective projection for the Windows still-image editor.
-    pub(crate) mod transform_render;
-
-    /// Windows Runtime OCR used by the highlighter's Detect text mode.
-    pub mod ocr;
-
-    /// Text region detection feeding the text-aware highlighter.
-    pub mod text_detect;
-
-    /// The annotation session: document, tools, undo history and effects.
-    pub mod state;
-
-    /// Save/copy paths for the flattened document.
-    pub mod io_ops;
-
-    pub mod ui_support {
-        #[cfg(target_os = "windows")]
-        const THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-
-        /// Resolve the configured theme. "System" follows the Windows app
-        /// theme, then the GTK preference.
-        pub fn prefers_dark_glass_theme() -> bool {
-            match crate::config::load_config().ui_theme.as_str() {
-                "dark" => true,
-                "light" => false,
-                _ => system_prefers_dark()
-                    .or_else(|| {
-                        gtk4::Settings::default()
-                            .map(|settings| settings.is_gtk_application_prefer_dark_theme())
-                    })
-                    .unwrap_or(true),
-            }
-        }
-
-        /// Read the app theme straight from the registry. A `reg query`
-        /// subprocess here cost about 30 ms per call, and the windows call it
-        /// two or three times while they are still building.
-        #[cfg(target_os = "windows")]
-        fn system_prefers_dark() -> Option<bool> {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-            use windows_sys::Win32::System::Registry::{
-                RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
-            };
-
-            let key: Vec<u16> = std::ffi::OsStr::new(THEME_KEY)
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let value: Vec<u16> = std::ffi::OsStr::new("AppsUseLightTheme")
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let mut light = 0u32;
-            let mut size = std::mem::size_of::<u32>() as u32;
-            let result = unsafe {
-                RegGetValueW(
-                    HKEY_CURRENT_USER,
-                    key.as_ptr(),
-                    value.as_ptr(),
-                    RRF_RT_REG_DWORD,
-                    std::ptr::null_mut(),
-                    &mut light as *mut u32 as *mut std::ffi::c_void,
-                    &mut size,
-                )
-            };
-            (result == ERROR_SUCCESS).then_some(light == 0)
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        fn system_prefers_dark() -> Option<bool> {
-            None
-        }
-
-        pub fn apply_theme_to_gtk() {
-            if let Some(settings) = gtk4::Settings::default() {
-                settings.set_gtk_application_prefer_dark_theme(prefers_dark_glass_theme());
-            }
+impl ImageFormat {
+    /// Get the file extension for this format
+    pub fn extension(&self) -> &str {
+        match self {
+            ImageFormat::Png => "png",
+            ImageFormat::Jpeg { .. } => "jpg",
+            ImageFormat::WebP => "webp",
         }
     }
 
-    pub mod window {
-        #[allow(dead_code)]
-        pub mod icon_names {
-            pub use shipped::*;
-            include!(concat!(env!("OUT_DIR"), "/icon_names.rs"));
+    /// Map Settings → Screenshots → "Image format" onto a format.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "JPEG" => ImageFormat::Jpeg { quality: 85 },
+            "WebP" => ImageFormat::WebP,
+            _ => ImageFormat::Png,
         }
+    }
+
+    /// Validate JPEG quality (1-100)
+    pub fn validate_jpeg_quality(quality: u8) -> SaveResult<()> {
+        if !(1..=100).contains(&quality) {
+            return Err(SaveError::FilenameError(
+                "JPEG quality must be between 1 and 100".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Configuration for saving captures
+#[derive(Debug, Clone)]
+pub struct SaveConfig {
+    /// Output directory (defaults to XDG Pictures directory)
+    pub output_dir: Option<PathBuf>,
+    /// Image format to use
+    pub format: ImageFormat,
+    /// Whether to include cursor overlay
+    pub include_cursor: bool,
+    /// Optional prefix for filenames
+    pub filename_prefix: Option<String>,
+    /// Optional timestamp format (strftime-style)
+    /// Default: "%Y-%m-%d_%H-%M-%S"
+    pub timestamp_format: Option<String>,
+}
+
+impl Default for SaveConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: None,
+            format: ImageFormat::Png,
+            include_cursor: true,
+            filename_prefix: None,
+            timestamp_format: None,
+        }
+    }
+}
+
+impl SaveConfig {
+    /// Create a new save config with the specified output directory
+    pub fn with_output_dir<P: AsRef<Path>>(mut self, dir: P) -> Self {
+        self.output_dir = Some(dir.as_ref().to_path_buf());
+        self
+    }
+
+    /// Create a new save config with the specified format
+    pub fn with_format(mut self, format: ImageFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Create a new save config with cursor inclusion
+    pub fn with_cursor(mut self, include: bool) -> Self {
+        self.include_cursor = include;
+        self
+    }
+
+    /// Create a new save config with a filename prefix
+    pub fn with_prefix<S: Into<String>>(mut self, prefix: S) -> Self {
+        self.filename_prefix = Some(prefix.into());
+        self
+    }
+
+    /// Get the output directory, defaulting to XDG Pictures
+    pub fn get_output_dir(&self) -> SaveResult<PathBuf> {
+        if let Some(dir) = &self.output_dir {
+            Ok(dir.clone())
+        } else {
+            dirs::picture_dir()
+                .or_else(|| {
+                    std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Pictures"))
+                })
+                .ok_or_else(|| {
+                    SaveError::FilenameError("Could not determine Pictures directory".into())
+                })
+        }
+    }
+}
+
+/// Generate a timestamped filename
+pub(crate) fn generate_filename(config: &SaveConfig) -> String {
+    let timestamp = if config.timestamp_format.is_some() {
+        "custom".to_string()
+    } else {
+        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()
+    };
+
+    let prefix = config.filename_prefix.as_deref().unwrap_or("ApexShot");
+    format!("{}-{}.{}", prefix, timestamp, config.format.extension())
+}
+
+/// Encode an RGB image as JPEG with an explicit quality (1–100).
+///
+/// `image::save_with_format` ignores quality; this uses `JpegEncoder` so the
+/// configured quality actually affects the output.
+fn encode_jpeg_rgb_to_path(rgb_image: &RgbImage, path: &Path, quality: u8) -> SaveResult<()> {
+    ImageFormat::validate_jpeg_quality(quality)?;
+    let file = std::fs::File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality);
+    encoder.encode(
+        rgb_image.as_raw(),
+        rgb_image.width(),
+        rgb_image.height(),
+        image::ColorType::Rgb8,
+    )?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Write an existing capture to a destination the user picked.
+///
+/// This keeps the destination path exactly as chosen and converts the source
+/// to `format`, so "Save as…" lands where the user pointed the file chooser.
+pub fn save_image_to_path(
+    source_path: &Path,
+    destination: &Path,
+    format: ImageFormat,
+) -> SaveResult<()> {
+    if let Some(parent) = destination.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let image = image::open(source_path)?;
+    match format {
+        ImageFormat::Png => crate::utils::png_io::save_image(destination, &image)?,
+        ImageFormat::Jpeg { quality } => {
+            let rgb_image: RgbImage = image.into_rgb8();
+            encode_jpeg_rgb_to_path(&rgb_image, destination, quality)?;
+        }
+        ImageFormat::WebP => image.save_with_format(destination, image::ImageFormat::WebP)?,
+    }
+
+    Ok(())
+}
+
+pub mod save_dialog {
+    use super::SaveConfig;
+    use std::path::PathBuf;
+
+    pub fn save_dialog_folder(config: &crate::config::AppConfig) -> Option<PathBuf> {
+        let configured = SaveConfig::default()
+            .with_output_dir(&config.screenshot_export_location)
+            .get_output_dir()
+            .ok()
+            .filter(|dir| dir.is_dir());
+        configured.or_else(|| dirs::picture_dir().filter(|dir| dir.is_dir()))
     }
 }

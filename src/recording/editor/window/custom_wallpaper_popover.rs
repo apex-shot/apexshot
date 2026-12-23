@@ -8,13 +8,14 @@
 //
 // Two sub-tabs. Color is the field / hue bar / hex row from the reference.
 // Gradient is the full multi-stop editor. Both write straight into
-// `VideoEditState.background` through `on_change` (the editor's `ping`),
+// the video background through `on_change` (the editor's `ping`),
 // which repaints the video preview and runs the panel refresh.
 
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
+#[cfg(not(target_os = "windows"))]
 use std::sync::{Arc, Mutex};
 
 use gtk4::{
@@ -25,11 +26,15 @@ use gtk4::{
 use crate::i18n::t;
 use crate::recording::editor::model::background_render::{render_gradient, sample_color_at};
 use crate::recording::editor::model::{
-    GradientKind, GradientStop, VideoBackground, VideoEditState, VideoGradient, MAX_GRADIENT_STOPS,
+    GradientKind, GradientStop, VideoGradient, MAX_GRADIENT_STOPS,
 };
+#[cfg(not(target_os = "windows"))]
+use crate::recording::editor::model::{VideoBackground, VideoEditState};
 use crate::settings::ui_support::align_popover_to_trigger;
 
+#[path = "custom_wallpaper_popover/point_gradient.rs"]
 mod point_gradient;
+#[path = "custom_wallpaper_popover/preview_picker.rs"]
 mod preview_picker;
 
 /// Corner radius shared by the color field, the hue bar, and the hex row, so
@@ -126,7 +131,7 @@ fn picker_card_pointing_rect(body: &gtk4::graphene::Rect) -> gtk4::gdk::Rectangl
 }
 
 /// The editable state behind the Custom fill popover, as four closures. Keeping
-/// it state-free is what lets the video editor (its `VideoBackground`) and the
+/// it state-free is what lets the video editor (its background state) and the
 /// image editor's Motion Appearance (its own fields) share one popover.
 #[derive(Clone)]
 pub(crate) struct FillOps {
@@ -136,6 +141,7 @@ pub(crate) struct FillOps {
     pub(crate) set_gradient: Rc<dyn Fn(VideoGradient)>,
 }
 
+#[cfg(not(target_os = "windows"))]
 impl FillOps {
     /// The video editor's background, as fill ops.
     pub(crate) fn for_video(state: Arc<Mutex<VideoEditState>>) -> Self {
@@ -3111,6 +3117,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn the_stop_picker_is_a_mini_card_not_a_second_column() {
         // The Gradient tab has to stay the Color tab's width. It used to grow

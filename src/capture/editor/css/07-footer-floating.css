@@ -186,9 +186,9 @@
 
             .editor-motion-confirm-card {
                 min-width: 268px;
-                padding: 22px 18px 16px;
+                padding: 18px 18px 16px;
                 background: linear-gradient(to bottom, #292625, #202020);
-                border-radius: 22px;
+                border-radius: 12px;
                 border: 1px solid alpha(white, 0.08);
                 box-shadow: 0 16px 44px alpha(black, 0.38);
             }

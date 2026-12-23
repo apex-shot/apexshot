@@ -319,9 +319,6 @@ fn motion_nav_button(kind: MotionNavIcon, caption: &str, full_name: &str) -> But
     label.set_xalign(0.5);
     label.set_max_width_chars(9);
     content.append(&label);
-    if matches!(kind, MotionNavIcon::Motion | MotionNavIcon::Text) {
-        super::motion_mode::appearance::append_studio_badge(&content);
-    }
     button.set_child(Some(&content));
     button
 }

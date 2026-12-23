@@ -144,6 +144,7 @@ fn show_confirm(
 
     let card = GtkBox::new(Orientation::Vertical, 12);
     card.add_css_class("editor-motion-confirm-card");
+    card.set_overflow(gtk4::Overflow::Hidden);
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
     // Expand into the scrim so the Center alignment can place the card: a
@@ -247,6 +248,7 @@ pub(in crate::capture::editor::window) fn confirm_delete_motion(
     let card = GtkBox::new(Orientation::Vertical, 12);
     card.add_css_class("editor-motion-confirm-card");
     card.add_css_class("destructive");
+    card.set_overflow(gtk4::Overflow::Hidden);
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
     card.set_hexpand(true);
@@ -325,6 +327,7 @@ pub(in crate::capture::editor::window) fn confirm_clear_word_styles(
     let card = GtkBox::new(Orientation::Vertical, 12);
     card.add_css_class("editor-motion-confirm-card");
     card.add_css_class("destructive");
+    card.set_overflow(gtk4::Overflow::Hidden);
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
     card.set_hexpand(true);

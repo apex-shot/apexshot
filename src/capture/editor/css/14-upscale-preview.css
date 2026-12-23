@@ -1,20 +1,4 @@
-            /* Image editor Studio badges and the export comparison sheet. */
-
-            /* Studio tier badge on the card header: a small warm pill. */
-            .editor-root .editor-studio-badge {
-                color: #ff9250;
-                background: rgba(255, 103, 13, 0.16);
-                border-radius: 999px;
-                padding: 1px 7px;
-                font-size: 9px;
-                font-weight: 700;
-                letter-spacing: 0.5px;
-            }
-
-            .editor-root.editor-theme-light .editor-studio-badge {
-                color: #c2410c;
-                background: rgba(255, 103, 13, 0.12);
-            }
+            /* The export comparison sheet. */
 
             /* ── Comparison sheet ── */
 
@@ -26,7 +10,7 @@
             .editor-root .editor-upscale-card {
                 background: #202020;
                 border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 22px;
+                border-radius: 12px;
                 box-shadow: 0 16px 44px alpha(black, 0.38);
             }
 
@@ -70,7 +54,7 @@
                 min-height: 28px;
                 padding: 0;
                 border: none;
-                border-radius: 6px;
+                border-radius: 999px;
                 background: transparent;
                 background-image: none;
                 box-shadow: none;

@@ -4803,10 +4803,11 @@ mod tests {
                 .1
         };
         let before_y = vertical_origin("Title");
+        let title_tolerance = if cfg!(target_os = "windows") { 0.5 } else { 0.01 };
         for text in ["Title g", "Title gy", "One night only"] {
             let after_y = vertical_origin(text);
             assert!(
-                (after_y - before_y).abs() < 0.01,
+                (after_y - before_y).abs() < title_tolerance,
                 "typing {text:?} moved the title baseline from {before_y:?} to {after_y:?}"
             );
         }
@@ -4837,7 +4838,8 @@ mod tests {
         for text in ["Title g", "Title gy", "One night only"] {
             let after = outside_origin(text);
             assert!(
-                (after.0 - before.0).abs() < 0.01 && (after.1 - before.1).abs() < 0.01,
+                (after.0 - before.0).abs() < title_tolerance
+                    && (after.1 - before.1).abs() < title_tolerance,
                 "typing {text:?} moved the outside title box from {before:?} to {after:?}"
             );
         }

@@ -10,6 +10,7 @@ use gtk4::{ApplicationWindow, Box as GtkBox, DrawingArea};
 use image::RgbaImage;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -105,30 +106,42 @@ pub fn background_gradient_asset_path(file_name: &str) -> PathBuf {
     if crate::app_identity::portal_only() {
         return PathBuf::from("/app/share/apexshot/background-images").join(file_name);
     }
-    let asset_paths = [
-        std::env::current_dir()
-            .unwrap_or_default()
+    let current_dir = std::env::current_dir().unwrap_or_default();
+    let mut asset_paths = vec![
+        current_dir
             .join("src/capture/editor/background-images")
             .join(file_name),
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| {
-                exe.parent()
-                    .map(|dir| dir.join("background-images").join(file_name))
-            })
-            .unwrap_or_default(),
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| {
-                exe.parent().map(|dir| {
-                    dir.join("../share/apexshot/background-images")
-                        .join(file_name)
-                })
-            })
-            .unwrap_or_default(),
-        PathBuf::from("/usr/share/apexshot/background-images").join(file_name),
-        PathBuf::from("/usr/local/share/apexshot/background-images").join(file_name),
+        current_dir
+            .join("../src/capture/editor/background-images")
+            .join(file_name),
     ];
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+    {
+        asset_paths.push(exe_dir.join("background-images").join(file_name));
+        asset_paths.push(
+            exe_dir
+                .join("../share/apexshot/background-images")
+                .join(file_name),
+        );
+        // Development builds run from `windows-ui/target/debug`; walk up to
+        // the checkout root so the bundled catalog is still found.
+        for ancestor in exe_dir.ancestors().skip(1).take(6) {
+            asset_paths.push(
+                ancestor
+                    .join("src/capture/editor/background-images")
+                    .join(file_name),
+            );
+            asset_paths.push(
+                ancestor
+                    .join("share/apexshot/background-images")
+                    .join(file_name),
+            );
+        }
+    }
+    asset_paths.push(PathBuf::from("/usr/share/apexshot/background-images").join(file_name));
+    asset_paths.push(PathBuf::from("/usr/local/share/apexshot/background-images").join(file_name));
 
     asset_paths
         .into_iter()
@@ -316,6 +329,7 @@ fn parse_wallpaper_setting(raw_value: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_os = "windows"))]
 pub(super) fn detect_system_wallpaper_path() -> Option<PathBuf> {
     let setting_queries = [
         ("org.gnome.desktop.background", "picture-uri-dark"),
@@ -342,6 +356,62 @@ pub(super) fn detect_system_wallpaper_path() -> Option<PathBuf> {
     }
 
     None
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn detect_system_wallpaper_path() -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let subkey: Vec<u16> = OsStr::new(r"Control Panel\Desktop")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let value_name: Vec<u16> = OsStr::new("WallPaper")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    let mut size = 0u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if result != ERROR_SUCCESS || size == 0 {
+        return None;
+    }
+
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
+            &mut size,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return None;
+    }
+
+    let len = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    let raw = String::from_utf16_lossy(&buffer[..len]);
+    parse_wallpaper_setting(raw.trim().trim_matches('"').trim_matches('\''))
 }
 
 /// Static Background now uses the same Appearance builder as Motion (same

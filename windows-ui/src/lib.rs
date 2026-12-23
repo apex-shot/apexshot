@@ -25,10 +25,18 @@ pub mod annotations {
     #[rustfmt::skip]
     mod storage;
 
-    pub use schema::{AnnotationFile, ShadowProfileSettings};
+    pub use schema::{
+        AnnotationFile, ArrowStyle, BackgroundAlignment, BackgroundSettings, BackgroundStyle,
+        CanvasSize, Color, CropAspectRatio, FontSettings, FontStyle, NumberSize, NumberingStyle,
+        ObfuscateMethod, Point, Rect, SerializableAnnotation, ShadowProfileSettings, TextAlignment,
+        TextDecoration,
+    };
     pub use storage::{
-        delete_annotations, load_annotations, load_original_image, save_annotations,
-        serializable_to_action, AnnotationError, ImageSessionSnapshot,
+        annotations_exist, background_alignment_from_serializable,
+        background_style_from_serializable, compute_image_hash,
+        crop_aspect_ratio_from_serializable, delete_annotations, load_annotations,
+        load_original_image, original_exists, save_annotations, serializable_to_action,
+        AnnotationError, ImageSessionSnapshot,
     };
 }
 pub mod capture;
@@ -40,6 +48,11 @@ pub mod css_scale;
 pub mod daemon;
 #[path = "../../src/dither_field.rs"]
 pub(crate) mod dither_field;
+pub(crate) mod fill_slider;
+pub mod gnome_integration;
+#[path = "../../src/graceful_close.rs"]
+#[rustfmt::skip]
+pub mod graceful_close;
 pub mod history;
 pub mod i18n;
 pub mod icons;
@@ -51,6 +64,9 @@ pub mod promo_slot;
 pub mod recording;
 pub mod settings;
 pub mod studio_entitlement;
+#[path = "../../src/studio_nudges.rs"]
+#[rustfmt::skip]
+pub mod studio_nudges;
 #[path = "../../src/studio_offer.rs"]
 pub(crate) mod studio_offer;
 #[path = "../../src/studio_trial.rs"]

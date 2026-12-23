@@ -551,17 +551,22 @@ pub(in crate::capture::editor::window) async fn choose_export_scale(
     card.set_vexpand(true);
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
+    card.set_overflow(gtk4::Overflow::Hidden);
     card.add_css_class("editor-motion-confirm-card");
     let icon = Image::from_icon_name("zoom-in-symbolic");
     icon.add_css_class("editor-motion-confirm-icon");
     icon.set_pixel_size(32);
     let header = Overlay::new();
     header.set_child(Some(&icon));
-    let dismiss = Button::from_icon_name("window-close-symbolic");
+    let dismiss = Button::new();
+    let dismiss_icon = Image::from_icon_name("window-close-symbolic");
+    dismiss_icon.set_pixel_size(14);
+    dismiss.set_child(Some(&dismiss_icon));
     dismiss.add_css_class("editor-upscale-close");
     dismiss.set_has_frame(false);
     dismiss.set_halign(Align::End);
     dismiss.set_valign(Align::Start);
+    dismiss.set_margin_top(2);
     dismiss.set_tooltip_text(Some(&t("Cancel export")));
     header.add_overlay(&dismiss);
     card.append(&header);
@@ -657,15 +662,22 @@ pub(in crate::capture::editor::window) async fn show_output_result(
     card.set_vexpand(true);
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
+    card.set_overflow(gtk4::Overflow::Hidden);
     card.add_css_class("editor-motion-confirm-card");
     let header = Overlay::new();
     let icon = Image::from_icon_name("emblem-ok-symbolic");
     icon.set_pixel_size(32);
     icon.add_css_class("editor-motion-confirm-icon");
     header.set_child(Some(&icon));
-    let close = Button::from_icon_name("window-close-symbolic");
+    let close = Button::new();
+    let close_icon = Image::from_icon_name("window-close-symbolic");
+    close_icon.set_pixel_size(14);
+    close.set_child(Some(&close_icon));
+    close.add_css_class("editor-upscale-close");
     close.set_has_frame(false);
     close.set_halign(Align::End);
+    close.set_valign(Align::Start);
+    close.set_margin_top(2);
     close.set_tooltip_text(Some(&t("Close")));
     header.add_overlay(&close);
     card.append(&header);
@@ -1702,6 +1714,24 @@ mod tests {
         assert!(checked_motion_comparison_size(0, 1080).is_err());
         assert!(checked_motion_comparison_size(1920, 0).is_err());
         assert!(checked_motion_comparison_size(-2, 1080).is_err());
+    }
+
+    #[test]
+    fn confirm_modals_share_the_rounded_card_and_close_chrome() {
+        let source = include_str!("upscale_preview.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            production.matches("editor-upscale-close").count() >= 3,
+            "every modal close button must use the shared rounded close chrome"
+        );
+        assert!(
+            production
+                .matches("card.set_overflow(gtk4::Overflow::Hidden)")
+                .count()
+                >= 2,
+            "modal cards must clip their contents to the rounded outline"
+        );
+        assert!(production.contains("close.set_valign(Align::Start)"));
     }
 
     #[test]

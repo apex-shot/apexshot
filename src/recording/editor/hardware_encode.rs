@@ -367,6 +367,7 @@ pub(crate) fn export_encoder(
 /// only libopenh264, so the export and its availability check have to follow
 /// that instead of reporting H.264 as unavailable. `None` means neither is
 /// compiled in.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn software_h264_encoder() -> Option<&'static str> {
     if crate::recording::backend::ffmpeg_encoder_available("libx264") {
         Some("libx264")
@@ -377,9 +378,24 @@ pub(crate) fn software_h264_encoder() -> Option<&'static str> {
     }
 }
 
+/// Windows ships an ffmpeg build with libx264.
+#[cfg(target_os = "windows")]
+pub(crate) fn software_h264_encoder() -> Option<&'static str> {
+    Some("libx264")
+}
+
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn software_encoder_available(codec: Codec) -> bool {
     match codec {
         Codec::Hevc => crate::recording::backend::ffmpeg_encoder_available("libx265"),
+        _ => software_h264_encoder().is_some(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn software_encoder_available(codec: Codec) -> bool {
+    match codec {
+        Codec::Hevc => false,
         _ => software_h264_encoder().is_some(),
     }
 }

@@ -6,3 +6,4 @@
 # where a CRLF checkout puts a  in every command.
 *.sh text eol=lf
 packaging/windows/msys2-versions.txt text eol=lf
+*.css text eol=lf

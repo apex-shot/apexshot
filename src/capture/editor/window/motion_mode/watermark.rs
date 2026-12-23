@@ -43,10 +43,7 @@ const STYLE_SAMPLE_STAGE_HEIGHT: f64 = 36.0;
 /// 10px instead of ellipsizing it.
 const STYLE_SAMPLE_SIZE: f64 = 0.50;
 const STYLE_LOGO_EDGE: u32 = 32;
-const STYLE_LOGO_PNG: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/media/apexshot-logo-400.png"
-));
+const STYLE_LOGO_PNG: &[u8] = include_bytes!("../../../../../media/apexshot-logo-400.png");
 
 /// Watermark coordinates are normalized to the canvas so placement remains
 /// stable between static and motion previews and exports.
