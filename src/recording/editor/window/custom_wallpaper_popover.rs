@@ -25,11 +25,11 @@ use gtk4::{
 
 use crate::i18n::t;
 use crate::recording::editor::model::background_render::{render_gradient, sample_color_at};
-#[cfg(not(target_os = "windows"))]
-use crate::recording::editor::model::{VideoBackground, VideoEditState};
 use crate::recording::editor::model::{
     GradientKind, GradientStop, VideoGradient, MAX_GRADIENT_STOPS,
 };
+#[cfg(not(target_os = "windows"))]
+use crate::recording::editor::model::{VideoBackground, VideoEditState};
 use crate::settings::ui_support::align_popover_to_trigger;
 
 #[path = "custom_wallpaper_popover/point_gradient.rs"]

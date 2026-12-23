@@ -5,6 +5,8 @@ mod io_ops;
 pub mod motion_project;
 #[allow(dead_code)]
 pub mod numbering_style;
+#[cfg(target_os = "windows")]
+mod ocr;
 #[allow(dead_code)]
 mod pen_weight;
 pub mod preferences;
@@ -22,8 +24,6 @@ mod text_detect;
 #[path = "editor/text_detect_windows.rs"]
 #[allow(dead_code)]
 mod text_detect;
-#[cfg(target_os = "windows")]
-mod ocr;
 pub mod types;
 pub(crate) mod ui_support;
 pub(crate) mod upscale;
