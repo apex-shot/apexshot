@@ -6,7 +6,9 @@
 //! windows through the normal close path and quit. A session logout sends
 //! SIGTERM too, so the same path saves work there.
 
+#[cfg(not(target_os = "windows"))]
 use gtk4::prelude::*;
+#[cfg(not(target_os = "windows"))]
 use gtk4::{glib, Application};
 
 /// Close every window through its normal close request when SIGTERM arrives,
@@ -15,6 +17,7 @@ use gtk4::{glib, Application};
 /// `may_close` runs before any window is touched. An editor that is busy (an
 /// export is encoding) returns `false`, and the process keeps running with the
 /// handler still installed for a later signal.
+#[cfg(not(target_os = "windows"))]
 pub fn close_windows_on_sigterm<F>(app: &Application, may_close: F)
 where
     F: Fn() -> bool + 'static,
@@ -32,6 +35,13 @@ where
         }
         glib::ControlFlow::Break
     });
+}
+
+#[cfg(target_os = "windows")]
+pub fn close_windows_on_sigterm<F>(_app: &gtk4::Application, _may_close: F)
+where
+    F: Fn() -> bool + 'static,
+{
 }
 
 #[cfg(test)]

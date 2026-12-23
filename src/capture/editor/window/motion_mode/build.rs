@@ -227,7 +227,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let motion_btn = Button::new();
     let motion_label = GtkBox::new(Orientation::Horizontal, 6);
     motion_label.append(&Label::new(Some(&t("Motion"))));
-    super::appearance::append_studio_badge(&motion_label);
     motion_btn.set_child(Some(&motion_label));
     motion_btn.set_has_frame(false);
     motion_btn.set_focusable(false);

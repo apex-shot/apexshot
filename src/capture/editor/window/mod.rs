@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "windows"))]
 use gdk4x11::X11Surface;
 use gtk4::gdk;
 use gtk4::{
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::i18n::t;
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(not(target_os = "windows"))]
 use x11rb::{connection::Connection, protocol::xproto, protocol::xproto::ConnectionExt};
 
 use self::background_panel::BACKGROUND_SIDEBAR_WIDTH;
@@ -393,12 +395,14 @@ pub fn open_image_editor_empty() -> Result<(), EditorError> {
 #[allow(unused_imports)]
 pub(super) use cursor::cursor_name_for_view_point;
 
+#[cfg(not(target_os = "windows"))]
 fn env_var_contains_case_insensitive(key: &str, needle: &str) -> bool {
     std::env::var(key)
         .map(|value| value.to_lowercase().contains(&needle.to_lowercase()))
         .unwrap_or(false)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn is_gnome_wayland_session() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
         && (env_var_contains_case_insensitive("XDG_CURRENT_DESKTOP", "gnome")
@@ -413,6 +417,7 @@ fn next_tracked_window_id(role: &str) -> String {
     format!("{role}-{stamp}")
 }
 
+#[cfg(not(target_os = "windows"))]
 fn intern_atom<C: Connection>(conn: &C, atom_name: &[u8]) -> Result<u32, String> {
     conn.intern_atom(false, atom_name)
         .map_err(|e| e.to_string())?
@@ -421,6 +426,7 @@ fn intern_atom<C: Connection>(conn: &C, atom_name: &[u8]) -> Result<u32, String>
         .map(|reply| reply.atom)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn send_net_wm_state_client_message<C: Connection>(
     conn: &C,
     root: xproto::Window,
@@ -448,6 +454,7 @@ fn send_net_wm_state_client_message<C: Connection>(
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn request_x11_state(
     window: &ApplicationWindow,
     state_atom_name: &[u8],
@@ -478,6 +485,7 @@ fn request_x11_state(
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn set_window_always_on_top(
     window: &ApplicationWindow,
     tracked_id: &str,
@@ -503,6 +511,86 @@ fn set_window_always_on_top(
     let _ = request_x11_state(window, b"_NET_WM_STATE_STICKY", enabled);
 }
 
+#[cfg(target_os = "windows")]
+fn set_window_always_on_top(
+    _window: &ApplicationWindow,
+    _tracked_id: &str,
+    enabled: bool,
+    title: &str,
+    _namespace: &str,
+) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+
+    struct WindowSearch<'a> {
+        process_id: u32,
+        title: &'a str,
+        matched: Option<HWND>,
+        fallback: Option<HWND>,
+    }
+
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: isize) -> i32 {
+        let search = &mut *(lparam as *mut WindowSearch<'_>);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut process_id = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut process_id);
+        if process_id != search.process_id {
+            return 1;
+        }
+        if search.fallback.is_none() {
+            search.fallback = Some(hwnd);
+        }
+        let mut buffer = [0u16; 512];
+        let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+        if len > 0 {
+            let text = String::from_utf16_lossy(&buffer[..len as usize]);
+            if text == search.title {
+                search.matched = Some(hwnd);
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut search = WindowSearch {
+        process_id: unsafe { GetCurrentProcessId() },
+        title,
+        matched: None,
+        fallback: None,
+    };
+    unsafe {
+        EnumWindows(
+            Some(callback),
+            &mut search as *mut WindowSearch<'_> as isize,
+        );
+    }
+    let Some(hwnd) = search.matched.or(search.fallback) else {
+        return;
+    };
+    let insert_after = if enabled {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 pub fn setup_editor_window(app: &Application, path: PathBuf) {
     setup_editor_window_full(app, path, false, None, None);
 }
@@ -514,6 +602,8 @@ pub fn setup_editor_window(app: &Application, path: PathBuf) {
 /// then the normal editor is built exactly once with the decoded pixels.
 fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathBuf>) {
     crate::capture::editor::ui_support::apply_theme_to_gtk();
+    #[cfg(target_os = "windows")]
+    crate::platform::sharpen_text();
     install_editor_css();
     crate::recording::editor::ui_support::install_recording_editor_css();
     // Match the normal editor's established default size. The loading shell
@@ -574,6 +664,10 @@ fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathB
         &root_overlay,
         initial_image_path,
     );
+    // The loading shell is undecorated too: let the empty backdrop move the
+    // window and the edges resize it until the full editor chrome takes over.
+    super::ui_support::install_empty_state_window_drag(&root_overlay, &window);
+    super::ui_support::install_edge_resize(&root_overlay, &window);
     window.set_child(Some(&root_overlay));
     window.present();
 }
@@ -607,6 +701,8 @@ fn setup_editor_window_full(
         relm4_icons::initialize_icons(icon_names::GRESOURCE_BYTES, icon_names::RESOURCE_PREFIX);
     });
 
+    #[cfg(target_os = "windows")]
+    crate::platform::sharpen_text();
     install_editor_css();
     crate::recording::editor::ui_support::install_recording_editor_css();
     let annotate_config =
@@ -3432,6 +3528,7 @@ fn setup_editor_window_full(
             let motion = motion_session_persist.runtime.borrow();
             super::motion_project::persist_motion_session(&motion.motion, &path_persist);
         }
+        #[cfg(not(target_os = "windows"))]
         crate::gnome_integration::emit_tracked_window_closed(&tracked_window_id);
         let prefs = {
             let st = state_prefs.lock().unwrap();
@@ -3792,6 +3889,18 @@ mod tests {
                 && production_source.contains("EDITOR_TOP_CHROME_HEIGHT")
                 && !production_source.contains("install_window_drag(&toolbar, &window);"),
             "toolbar drag strip should float over the checkerboard canvas, not replace it"
+        );
+    }
+
+    #[test]
+    fn empty_editor_shell_is_draggable_and_resizable() {
+        let production_source = production_editor_window_source();
+        assert!(
+            production_source.contains(
+                "super::ui_support::install_empty_state_window_drag(&root_overlay, &window);"
+            ) && production_source
+                .contains("super::ui_support::install_edge_resize(&root_overlay, &window);"),
+            "the empty loading shell must be movable and resizable like the full editor"
         );
     }
 

@@ -10,6 +10,10 @@ use crate::recording::editor::window::custom_wallpaper_popover::{
     build_compact_color_picker, ColorPicker,
 };
 
+#[cfg(target_os = "windows")]
+#[path = "typography_color_dialog.rs"]
+mod typography_color_dialog;
+
 type FontChanged = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
 type ColorChanged = Rc<RefCell<Option<Rc<dyn Fn((u8, u8, u8))>>>>;
 
@@ -488,6 +492,7 @@ impl MotionTextColorPicker {
                 }
             })
         };
+        #[cfg(not(target_os = "windows"))]
         let eyedrop: Rc<dyn Fn()> = {
             let set_color = set_color.clone();
             let notify = notify.clone();
@@ -535,6 +540,9 @@ impl MotionTextColorPicker {
                 });
             })
         };
+        #[cfg(target_os = "windows")]
+        let eyedrop: Rc<dyn Fn()> =
+            typography_color_dialog::pick_color_dialog(set_color.clone(), notify.clone());
         let picker = build_color_picker(get_color, set_color, notify, eyedrop);
         *repaint.borrow_mut() = Some(Rc::downgrade(&picker.repaint));
         let popover = build_color_popover(&picker);

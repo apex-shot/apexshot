@@ -4,6 +4,7 @@ use gtk4::{
     prelude::*, Box as GtkBox, Button, CssProvider, DrawingArea, Image, Orientation, Widget,
 };
 use std::cell::RefCell;
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use std::rc::Rc;
 
@@ -106,6 +107,7 @@ pub fn parse_env_bool(name: &str) -> Option<bool> {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 pub fn read_gsettings(schema: &str, key: &str) -> Option<String> {
     let output = Command::new("gsettings")
         .args(["get", schema, key])
@@ -125,6 +127,11 @@ pub fn read_gsettings(schema: &str, key: &str) -> Option<String> {
     )
 }
 
+#[cfg(target_os = "windows")]
+pub fn read_gsettings(_schema: &str, _key: &str) -> Option<String> {
+    None
+}
+
 pub fn read_gsettings_bool(schema: &str, key: &str) -> Option<bool> {
     match read_gsettings(schema, key)?.as_str() {
         "true" => Some(true),
@@ -133,6 +140,7 @@ pub fn read_gsettings_bool(schema: &str, key: &str) -> Option<bool> {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn portal_prefers_dark_theme() -> Option<bool> {
     crate::utils::run_off_tokio(|| {
         let connection = zbus::blocking::connection::Builder::session()
@@ -161,6 +169,12 @@ fn portal_prefers_dark_theme() -> Option<bool> {
     })
 }
 
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+fn portal_prefers_dark_theme() -> Option<bool> {
+    None
+}
+
 /// Align the platform widget theme with the theme the app resolved.
 ///
 /// The editors paint their own surfaces, but stock widgets — dropdowns,
@@ -187,6 +201,7 @@ pub fn apply_theme_to_gtk() {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 pub fn prefers_dark_glass_theme() -> bool {
     // Settings → General → Theme wins over the desktop preference. Only
     // `system` falls through to the GTK / gsettings probes below.
@@ -229,6 +244,51 @@ pub fn prefers_dark_glass_theme() -> bool {
     true
 }
 
+#[cfg(target_os = "windows")]
+pub fn prefers_dark_glass_theme() -> bool {
+    match crate::config::load_config().ui_theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => windows_system_prefers_dark()
+            .or_else(|| {
+                gtk4::Settings::default()
+                    .map(|settings| settings.is_gtk_application_prefer_dark_theme())
+            })
+            .unwrap_or(true),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_system_prefers_dark() -> Option<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    const THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let key: Vec<u16> = std::ffi::OsStr::new(THEME_KEY)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let value: Vec<u16> = std::ffi::OsStr::new("AppsUseLightTheme")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut light = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut light as *mut u32 as *mut std::ffi::c_void,
+            &mut size,
+        )
+    };
+    (result == ERROR_SUCCESS).then_some(light == 0)
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn prefers_reduced_transparency() -> bool {
     if let Some(value) = parse_env_bool("APEXSHOT_REDUCED_TRANSPARENCY") {
         return value;
@@ -258,6 +318,23 @@ pub fn prefers_reduced_transparency() -> bool {
         return !animations_enabled;
     }
 
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn prefers_reduced_transparency() -> bool {
+    if let Some(value) = parse_env_bool("APEXSHOT_REDUCED_TRANSPARENCY") {
+        return value;
+    }
+    if let Some(settings) = gtk4::Settings::default() {
+        let theme_name = settings
+            .property::<Option<String>>("gtk-theme-name")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if theme_name.contains("highcontrast") {
+            return true;
+        }
+    }
     false
 }
 
@@ -670,17 +747,18 @@ pub fn install_edge_resize(root: &impl IsA<gtk4::Widget>, window: &gtk4::Applica
     root.add_controller(resize_click);
 }
 
-fn is_interactive_widget(widget: &gtk4::Widget) -> bool {
+fn is_interactive_widget(widget: &gtk4::Widget, canvas_is_interactive: bool) -> bool {
     let mut current = Some(widget.clone());
     while let Some(widget) = current {
         // Canvas lives under the floating top bar after the redesign. Treat the
         // whole canvas subtree as interactive so the top-64px window-drag
         // handler does not call begin_move() over DrawingArea hits.
-        if widget.has_css_class("editor-canvas")
-            || widget.has_css_class("editor-canvas-frame")
-            || widget.has_css_class("editor-canvas-workspace")
-            || widget.has_css_class("editor-floating-zoom")
-            || widget.has_css_class("editor-floating-history")
+        if canvas_is_interactive
+            && (widget.has_css_class("editor-canvas")
+                || widget.has_css_class("editor-canvas-frame")
+                || widget.has_css_class("editor-canvas-workspace")
+                || widget.has_css_class("editor-floating-zoom")
+                || widget.has_css_class("editor-floating-history"))
         {
             return true;
         }
@@ -720,6 +798,7 @@ fn install_window_drag_in_region(
     widget: &impl IsA<gtk4::Widget>,
     window: &gtk4::ApplicationWindow,
     max_y: Option<f64>,
+    canvas_is_interactive: bool,
 ) {
     use gtk4::GestureClick;
 
@@ -736,7 +815,10 @@ fn install_window_drag_in_region(
             return;
         };
         let picked = widget.pick(x, y, gtk4::PickFlags::DEFAULT);
-        if picked.as_ref().is_some_and(is_interactive_widget) {
+        if picked
+            .as_ref()
+            .is_some_and(|picked| is_interactive_widget(picked, canvas_is_interactive))
+        {
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         }
@@ -768,14 +850,31 @@ fn install_window_drag_in_region(
 }
 
 pub fn install_window_drag(toolbar: &impl IsA<gtk4::Widget>, window: &gtk4::ApplicationWindow) {
-    install_window_drag_in_region(toolbar, window, None);
+    install_window_drag_in_region(toolbar, window, None, true);
 }
 
 pub fn install_top_bar_window_drag(
     root: &impl IsA<gtk4::Widget>,
     window: &gtk4::ApplicationWindow,
 ) {
-    install_window_drag_in_region(root, window, Some(f64::from(EDITOR_TOP_CHROME_HEIGHT)));
+    install_window_drag_in_region(
+        root,
+        window,
+        Some(f64::from(EDITOR_TOP_CHROME_HEIGHT)),
+        true,
+    );
+}
+
+/// Let the empty editor shell drag the window from its canvas backdrop too.
+///
+/// The loading shell has no interactive canvas or top chrome yet, only the
+/// empty-state card and its buttons, so the whole backdrop can move the window
+/// while controls still take their own clicks.
+pub fn install_empty_state_window_drag(
+    root: &impl IsA<gtk4::Widget>,
+    window: &gtk4::ApplicationWindow,
+) {
+    install_window_drag_in_region(root, window, None, false);
 }
 
 #[cfg(test)]
@@ -846,6 +945,18 @@ mod tests {
                 && production_source.contains("EDITOR_TOP_CHROME_HEIGHT")
                 && super::EDITOR_CSS.contains(".editor-top-chrome"),
             "top-bar window drag must not begin_move over the canvas subtree"
+        );
+    }
+
+    #[test]
+    fn empty_state_window_drag_allows_the_canvas_backdrop() {
+        let source = include_str!("ui_support.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            production_source.contains("pub fn install_empty_state_window_drag(")
+                && production_source
+                    .contains("install_window_drag_in_region(root, window, None, false);"),
+            "the empty loading shell must let its canvas backdrop move the window"
         );
     }
 

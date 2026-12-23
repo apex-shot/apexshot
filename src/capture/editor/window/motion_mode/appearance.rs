@@ -1232,16 +1232,14 @@ fn build_appearance_panel(
 
     let style_reveal: RevealAction = Rc::new(RefCell::new(None));
     let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
-    root.append(&motion_disclosure_row_with_badge(
+    root.append(&motion_disclosure_row_with_reveal(
         "Style",
         &style_section,
-        false,
         Some(&style_reveal),
     ));
-    root.append(&motion_disclosure_row_with_badge(
+    root.append(&motion_disclosure_row_with_reveal(
         "Shadow",
         &shadow_section,
-        false,
         Some(&shadow_reveal),
     ));
 
@@ -2046,12 +2044,7 @@ fn build_appearance_panel(
     }
 
     let watermark = super::watermark::build_motion_watermark_panel(window, session, preview);
-    root.append(&motion_disclosure_row_with_badge(
-        "Watermark",
-        &watermark,
-        true,
-        None,
-    ));
+    root.append(&motion_disclosure_row("Watermark", &watermark));
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
@@ -2191,39 +2184,18 @@ fn motion_appearance_body() -> GtkBox {
 
 /// Independent sections start closed and can be opened together.
 fn motion_disclosure_row(title: &str, body: &GtkBox) -> GtkBox {
-    motion_disclosure_row_with_badge(title, body, false, None)
+    motion_disclosure_row_with_reveal(title, body, None)
 }
 
 /// Opens or closes one disclosure card, so a look can show the cards it
 /// changed and leave the rest closed.
 type RevealAction = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 
-/// Append the quiet tier marker to a Studio group's header. The controls
-/// stay usable; the badge only says which tier owns them, so it is hidden
-/// once Studio is unlocked. Activation can happen while the editor is open,
-/// so the check runs again whenever the header is shown.
-pub(in crate::capture::editor::window) fn append_studio_badge(header: &GtkBox) {
-    let badge = Label::new(Some(&t("Studio")));
-    badge.add_css_class("editor-studio-badge");
-    badge.set_valign(Align::Center);
-    badge.set_tooltip_text(Some(&t("Included with Studio")));
-    badge.set_visible(!crate::studio_entitlement::studio_unlocked());
-    header.connect_map({
-        let badge = badge.downgrade();
-        move |_| {
-            if let Some(badge) = badge.upgrade() {
-                badge.set_visible(!crate::studio_entitlement::studio_unlocked());
-            }
-        }
-    });
-    header.append(&badge);
-}
-
-/// A disclosure row, with the Studio badge in its header when `studio`.
-fn motion_disclosure_row_with_badge(
+/// A disclosure row; `reveal` hands its open/close switch to a look that
+/// wants to show the card it changed.
+fn motion_disclosure_row_with_reveal(
     title: &str,
     body: &GtkBox,
-    studio: bool,
     reveal: Option<&RevealAction>,
 ) -> GtkBox {
     let row = GtkBox::new(Orientation::Vertical, 0);
@@ -2241,9 +2213,6 @@ fn motion_disclosure_row_with_badge(
     let indicator = Label::new(Some("+"));
     indicator.add_css_class("editor-disclosure-chevron");
     header_inner.append(&heading);
-    if studio {
-        append_studio_badge(&header_inner);
-    }
     header_inner.append(&indicator);
     header.set_child(Some(&header_inner));
     row.append(&header);
@@ -2948,9 +2917,7 @@ mod tests {
         let production = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(production.contains("build_motion_watermark_panel(window, session, preview)"));
         let compact: String = production.split_whitespace().collect();
-        assert!(
-            compact.contains("motion_disclosure_row_with_badge(\"Watermark\",&watermark,true,None")
-        );
+        assert!(compact.contains("motion_disclosure_row(\"Watermark\",&watermark)"));
         assert!(!production.contains("motion_disclosure_row(\"Frame\", &frame_section)"));
         assert!(production.contains("session.set_frame_picker(body)"));
     }
@@ -3247,8 +3214,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let body = super::motion_appearance_body();
             let reveal: super::RevealAction = Rc::new(RefCell::new(None));
-            let card =
-                super::motion_disclosure_row_with_badge("Frame", &body, false, Some(&reveal));
+            let card = super::motion_disclosure_row_with_reveal("Frame", &body, Some(&reveal));
             let revealer = find_revealer(card.upcast_ref()).expect("the card reveals its body");
             assert!(!revealer.reveals_child(), "cards start closed");
 

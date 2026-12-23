@@ -216,6 +216,15 @@
                 box-shadow: 0 16px 44px alpha(#111827, 0.18);
             }
 
+            .editor-root.editor-theme-light button.editor-upscale-close {
+                color: alpha(#1d2129, 0.58);
+            }
+
+            .editor-root.editor-theme-light button.editor-upscale-close:hover {
+                background: alpha(#111827, 0.08);
+                color: #1d2129;
+            }
+
             .editor-root.editor-theme-light .editor-motion-confirm-card.destructive .editor-motion-confirm-icon {
                 color: #d43831;
             }

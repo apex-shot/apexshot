@@ -14,8 +14,16 @@ mod selection;
 mod state;
 /// The "Made with ApexShot" mark painted over unlicensed Studio previews.
 pub(crate) mod studio_watermark;
+#[cfg(not(target_os = "windows"))]
 #[allow(dead_code)]
 mod text_detect;
+/// Windows Runtime OCR implementation of the same text-detection API.
+#[cfg(target_os = "windows")]
+#[path = "editor/text_detect_windows.rs"]
+#[allow(dead_code)]
+mod text_detect;
+#[cfg(target_os = "windows")]
+mod ocr;
 pub mod types;
 pub(crate) mod ui_support;
 pub(crate) mod upscale;

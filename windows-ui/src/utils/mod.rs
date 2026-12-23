@@ -1,7 +1,45 @@
 //! Shared helpers the settings pages import from `crate::utils`.
 
+/// Check whether two paths identify the same file, including hard links.
+pub(crate) fn paths_alias(left: &std::path::Path, right: &std::path::Path) -> bool {
+    if left == right {
+        return true;
+    }
+
+    if let (Some(left), Some(right)) = (resolved_path(left), resolved_path(right)) {
+        if left == right {
+            return true;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        if let (Ok(left), Ok(right)) = (std::fs::metadata(left), std::fs::metadata(right)) {
+            return left.dev() == right.dev() && left.ino() == right.ino();
+        }
+    }
+
+    false
+}
+
+fn resolved_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Ok(path) = path.canonicalize() {
+        return Some(path);
+    }
+
+    let file_name = path.file_name()?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    Some(parent.canonicalize().ok()?.join(file_name))
+}
+
 pub mod clipboard {
     use gtk4::prelude::*;
+    use std::path::Path;
 
     /// Copy text without a GTK display, for the short-lived upload helper.
     ///
@@ -67,6 +105,133 @@ pub mod clipboard {
     pub fn copy_text_to_gtk_clipboard(text: &str) -> Result<(), String> {
         copy_text_to_clipboard(text)
     }
+
+    /// Settings → Screenshots → "Clipboard copy behavior".
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ScreenshotClipboardMode {
+        ImageOnly,
+        FilePathOnly,
+        Both,
+    }
+
+    impl ScreenshotClipboardMode {
+        pub fn from_config_value(value: &str) -> Self {
+            match value {
+                "Image Only" => Self::ImageOnly,
+                "File Path Only" => Self::FilePathOnly,
+                _ => Self::Both,
+            }
+        }
+
+        /// True when the mode puts the bitmap on the clipboard.
+        pub fn includes_image(self) -> bool {
+            matches!(self, Self::ImageOnly | Self::Both)
+        }
+
+        /// Mode for a capture that only lives in app-owned temporary storage: the
+        /// bitmap alone, because a `file://` URI would point at a file the app
+        /// cleans up later.
+        pub fn for_unsaved_capture(self) -> Self {
+            match self {
+                Self::Both => Self::ImageOnly,
+                other => other,
+            }
+        }
+    }
+
+    /// BMP-encode a frame for the Windows clipboard. GTK's Win32 backend maps
+    /// `image/bmp` onto the native `CF_DIB` family, which most Windows apps paste
+    /// from; a texture alone only advertises PNG/JPEG/TIFF.
+    fn bmp_bytes(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+        const FILE_HEADER: usize = 14;
+        const INFO_HEADER: usize = 40;
+        let (width, height) = image.dimensions();
+        let row = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| "image is too wide to copy".to_string())?;
+        let pixels = row
+            .checked_mul(height as usize)
+            .ok_or_else(|| "image is too large to copy".to_string())?;
+        let file_size = FILE_HEADER + INFO_HEADER + pixels;
+        let file_size =
+            u32::try_from(file_size).map_err(|_| "image is too large to copy".to_string())?;
+        let pixels = u32::try_from(pixels).map_err(|_| "image is too large to copy".to_string())?;
+
+        let mut bytes = Vec::with_capacity(file_size as usize);
+        bytes.extend_from_slice(b"BM");
+        bytes.extend_from_slice(&file_size.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&((FILE_HEADER + INFO_HEADER) as u32).to_le_bytes());
+        bytes.extend_from_slice(&(INFO_HEADER as u32).to_le_bytes());
+        bytes.extend_from_slice(&(width as i32).to_le_bytes());
+        bytes.extend_from_slice(&(height as i32).to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&32u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&pixels.to_le_bytes());
+        bytes.extend_from_slice(&2835i32.to_le_bytes());
+        bytes.extend_from_slice(&2835i32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        for y in (0..height).rev() {
+            for x in 0..width {
+                let pixel = image.get_pixel(x, y);
+                bytes.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Copy an image file to the clipboard as BMP and PNG bytes.
+    pub fn copy_image_only_to_clipboard(path: &Path) -> Result<(), String> {
+        let image = image::open(path)
+            .map_err(|error| format!("Failed to read image file: {error}"))?
+            .to_rgba8();
+
+        let mut png = Vec::new();
+        crate::utils::png_io::encode(
+            &mut png,
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ColorType::Rgba8,
+        )
+        .map_err(|error| format!("Failed to encode image as PNG: {error}"))?;
+        let bmp = bmp_bytes(&image)?;
+
+        let bmp = gtk4::glib::Bytes::from_owned(bmp);
+        let png = gtk4::glib::Bytes::from_owned(png);
+        let provider = gtk4::gdk::ContentProvider::new_union(&[
+            gtk4::gdk::ContentProvider::for_bytes("image/bmp", &bmp),
+            gtk4::gdk::ContentProvider::for_bytes("image/png", &png),
+        ]);
+        let display = gtk4::gdk::Display::default()
+            .ok_or_else(|| "No GTK display is available for clipboard access".to_string())?;
+        display
+            .clipboard()
+            .set_content(Some(&provider))
+            .map_err(|_| "Failed to set clipboard content".to_string())?;
+        Ok(())
+    }
+
+    /// Copy a file path to the clipboard as its `file://` URI.
+    pub fn copy_uri_to_clipboard(path: &Path) -> Result<(), String> {
+        let uri = gtk4::gio::File::for_path(path).uri();
+        copy_text_to_clipboard(uri.as_str())
+    }
+
+    /// Copy a screenshot according to the configured clipboard mode.
+    pub fn copy_screenshot_with_mode(
+        path: &Path,
+        mode: ScreenshotClipboardMode,
+    ) -> Result<(), String> {
+        match mode {
+            ScreenshotClipboardMode::ImageOnly | ScreenshotClipboardMode::Both => {
+                copy_image_only_to_clipboard(path)
+            }
+            ScreenshotClipboardMode::FilePathOnly => copy_uri_to_clipboard(path),
+        }
+    }
 }
 
 pub mod notify;
@@ -95,6 +260,16 @@ pub mod open {
     pub fn open_url(url: &str) -> Result<(), String> {
         crate::utils::hidden_command("cmd")
             .args(["/C", "start", "", url])
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Open a local path with the default Windows handler.
+    pub fn open_path(path: &Path) -> Result<(), String> {
+        let target = path.to_string_lossy().into_owned();
+        crate::utils::hidden_command("cmd")
+            .args(["/C", "start", "", &target])
             .spawn()
             .map(|_| ())
             .map_err(|error| error.to_string())

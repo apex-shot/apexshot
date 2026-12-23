@@ -39,3 +39,23 @@ pub fn set_daemon_hotkey_suppressed(suppressed: bool) -> anyhow::Result<()> {
 pub fn set_daemon_hotkey_suppressed(_suppressed: bool) -> anyhow::Result<()> {
     Ok(())
 }
+
+/// Copy an exported capture to the clipboard per the configured behavior.
+pub fn copy_screenshot_to_clipboard(path: &std::path::Path, config: &crate::config::AppConfig) {
+    if !config.after_capture_copy_file_to_clipboard {
+        return;
+    }
+    let mode = crate::utils::clipboard::ScreenshotClipboardMode::from_config_value(
+        &config.adv_clipboard_mode,
+    );
+    if let Err(error) = crate::utils::clipboard::copy_screenshot_with_mode(path, mode) {
+        eprintln!("[daemon] Failed to copy screenshot to clipboard: {error}");
+    }
+}
+
+/// The Windows shell exposes no socket for showing an arbitrary saved image
+/// as its Quick Access card; report handled so the shared export path does not
+/// try to spawn a `preview` subcommand.
+pub fn show_preview_via_daemon(_path: &std::path::Path) -> bool {
+    true
+}

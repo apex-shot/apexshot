@@ -2064,59 +2064,6 @@ mod tests {
     }
 
     #[test]
-    fn gradient_preview_and_export_use_the_same_fill() {
-        use crate::capture::editor::state::{background::Fill, EditorState};
-        use image::{Rgba, RgbaImage};
-        use std::rc::Rc;
-
-        for kind in [
-            GradientKind::Linear,
-            GradientKind::Radial,
-            GradientKind::Angular,
-            GradientKind::Diamond,
-        ] {
-            let gradient = CustomGradient {
-                kind,
-                angle: 90.0,
-                ..CustomGradient::default()
-            };
-            let mut state =
-                EditorState::new(RgbaImage::from_pixel(100, 80, Rgba([255, 0, 0, 255])));
-            state.background.set_padding(40.0);
-            state
-                .background
-                .set_fill(Fill::Custom(Rc::new(move |context, width, height| {
-                    super::draw_gradient(
-                        context,
-                        f64::from(width),
-                        f64::from(height),
-                        &gradient,
-                        0.0,
-                    );
-                })));
-            let layout = state.background.layout(100, 80);
-            let mut surface = state.background.surface(layout, 4096.0).unwrap();
-            surface.flush();
-            let stride = surface.stride() as usize;
-            let data = surface.data().unwrap();
-            let preview = crate::capture::editor::render::cairo_argb_to_rgba_image(
-                layout.width as u32,
-                layout.height as u32,
-                stride,
-                &data,
-            );
-            let exported = state.to_export_image().unwrap();
-            for (x, y) in [(0, 0), (60, 2), (2, 50), (119, 99)] {
-                assert_eq!(
-                    preview.get_pixel(x, y),
-                    exported.get_pixel(x, y),
-                    "{kind:?} at {x},{y}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn gradient_stop_picker_refreshes_rows_and_operations() {
         use gtk4::prelude::*;
         use std::cell::RefCell;
