@@ -15,7 +15,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
-#[cfg(not(target_os = "windows"))]
 use std::sync::{Arc, Mutex};
 
 use gtk4::{
@@ -28,7 +27,6 @@ use crate::recording::editor::model::background_render::{render_gradient, sample
 use crate::recording::editor::model::{
     GradientKind, GradientStop, VideoGradient, MAX_GRADIENT_STOPS,
 };
-#[cfg(not(target_os = "windows"))]
 use crate::recording::editor::model::{VideoBackground, VideoEditState};
 use crate::settings::ui_support::align_popover_to_trigger;
 
@@ -141,7 +139,6 @@ pub(crate) struct FillOps {
     pub(crate) set_gradient: Rc<dyn Fn(VideoGradient)>,
 }
 
-#[cfg(not(target_os = "windows"))]
 impl FillOps {
     /// The video editor's background, as fill ops.
     pub(crate) fn for_video(state: Arc<Mutex<VideoEditState>>) -> Self {

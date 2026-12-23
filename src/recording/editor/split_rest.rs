@@ -9,9 +9,11 @@
 
 use crate::recording::editor::sidecar::PointerSidecar;
 
-use super::timeline::ZoomClip;
+use super::camera_time::{
+    studied_advance, studied_precision, TimeMapping, SCREEN_SPRING_PRECISION,
+};
+use super::model::{CameraSpring, ZoomCameraSettings, ZoomClip};
 use super::webcam::{CameraLayout, LayerSettings, LayoutSettings, Rect, StageShape};
-use super::zoom::{self, CameraSpring, TimeMapping, ZoomCameraSettings};
 
 /// The studied clearance, as a share of the screen's cover width along the
 /// split (`DgH:7947`).
@@ -158,12 +160,12 @@ impl SplitRestPlan {
             if let Some(next) = target(time) {
                 let next = next.clamp(0.0, 1.0);
                 if next != goal {
-                    precision = zoom::studied_precision(value, next, zoom::SCREEN_SPRING_PRECISION);
+                    precision = studied_precision(value, next, SCREEN_SPRING_PRECISION);
                     goal = next;
                 }
             }
             (value, velocity) =
-                zoom::studied_advance(value, velocity, goal, spring, precision, step * 1000.0);
+                studied_advance(value, velocity, goal, spring, precision, step * 1000.0);
             values.push(value);
         }
         Self { step, values }
@@ -203,6 +205,7 @@ pub(super) struct SplitRestKey {
     pub duration: f64,
     /// The screen's spring knobs and the composition frame rate.
     pub zoom: ZoomCameraSettings,
+    pub frame_rate: f64,
 }
 
 /// The cursor as `(t, x01, y01)` in fractions of a `frame`-sized recording,
@@ -274,12 +277,9 @@ pub(super) fn plan_for(key: &SplitRestKey, cursor: &[(f64, f64, f64)]) -> SplitR
     if cursor.is_empty() {
         return SplitRestPlan::default();
     }
-    SplitRestPlan::build(
-        key.duration,
-        key.zoom.frame_rate,
-        key.zoom.spring(),
-        |time| target_at(key, cursor, time),
-    )
+    SplitRestPlan::build(key.duration, key.frame_rate, key.zoom.spring(), |time| {
+        target_at(key, cursor, time)
+    })
 }
 
 #[cfg(test)]
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn the_plan_springs_between_edges_and_holds() {
-        let spring = zoom::CAMERA_FOLLOW_SPRING;
+        let spring = super::super::model::CAMERA_FOLLOW_SPRING;
         let plan = SplitRestPlan::build(4.0, 60.0, spring, |t| {
             if t < 1.0 {
                 Some(0.0)
@@ -427,11 +427,11 @@ mod tests {
 
     #[test]
     fn the_time_mapping_finds_the_source_time() {
-        let mapping = zoom::TimeMapping::new(vec![(0.0, 2.0, 5.0, 7.0), (2.0, 3.0, 10.0, 11.0)]);
+        let mapping = TimeMapping::new(vec![(0.0, 2.0, 5.0, 7.0), (2.0, 3.0, 10.0, 11.0)]);
         assert_eq!(mapping.source_at(1.0), Some(6.0));
         assert_eq!(mapping.source_at(2.5), Some(10.5));
         assert_eq!(mapping.source_at(3.5), None);
-        assert_eq!(zoom::TimeMapping::default().source_at(4.0), Some(4.0));
+        assert_eq!(TimeMapping::default().source_at(4.0), Some(4.0));
     }
 
     #[test]
@@ -459,10 +459,8 @@ mod tests {
             zooms: Vec::new(),
             mapping: TimeMapping::default(),
             duration: 4.0,
-            zoom: ZoomCameraSettings {
-                frame_rate: 60.0,
-                ..ZoomCameraSettings::default()
-            },
+            zoom: ZoomCameraSettings::default(),
+            frame_rate: 60.0,
         };
         let cursor = [
             (0.0, 0.1, 0.5),
@@ -497,10 +495,8 @@ mod tests {
             zooms: Vec::new(),
             mapping: TimeMapping::default(),
             duration: 2.0,
-            zoom: ZoomCameraSettings {
-                frame_rate: 60.0,
-                ..ZoomCameraSettings::default()
-            },
+            zoom: ZoomCameraSettings::default(),
+            frame_rate: 60.0,
         };
         let plan = plan_for(&key, &[(0.0, 0.9, 0.5), (2.0, 0.9, 0.5)]);
         assert_eq!(plan.value_at(1.0), 0.0);

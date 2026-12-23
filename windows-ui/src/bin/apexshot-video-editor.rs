@@ -23,10 +23,13 @@ fn main() {
     }
     if flag.is_some_and(|flag| flag == "--self-check") {
         let report = args.next().map(std::path::PathBuf::from);
-        let result = gtk4::init()
-            .map_err(|error| format!("GTK failed to start: {error}"))
+        let result: anyhow::Result<()> = gtk4::init()
+            .map_err(|error| anyhow::anyhow!("GTK failed to start: {error}"))
             .and_then(|()| apexshot_settings::recording::editor::ffmpeg::ensure_tools_available())
-            .and_then(|()| apexshot_settings::recording::editor::redaction::gpu::runtime_check());
+            .and_then(|()| {
+                apexshot_settings::recording::editor::redaction::gpu::runtime_check()
+                    .map_err(anyhow::Error::msg)
+            });
         let text = match &result {
             Ok(()) => "ok".to_string(),
             Err(error) => format!("failed: {error}"),

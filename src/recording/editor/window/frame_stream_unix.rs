@@ -1,20 +1,20 @@
-//! A video stream that hands every decoded frame to GTK with its own
-//! presentation timestamp.
-//!
-//! `gtk4::MediaFile` reports the timestamp of the frame on screen only a few
-//! times a second, so anything that follows the picture from that timestamp
-//! trails it between reports. This stream owns the GStreamer pipeline, pulls
-//! the decoded frames itself, and updates the stream's timestamp for every
-//! frame at the moment the picture is invalidated. The redaction masks are
-//! drawn by a widget of their own, so they need exactly that: one timestamp
-//! per frame, in the same main-loop iteration that changes the picture.
-//!
-//! The pipeline is video only. The editor plays the composition's sound from
-//! its own pipeline, and this stream is always muted, so decoding audio here
-//! would only duplicate work. The stream is a `gtk4::MediaStream` subclass so
-//! callers can hold the base class and fall back to `gtk4::MediaFile` when
-//! GStreamer or one of the elements is unavailable (Windows and minimal
-//! installs).
+// A video stream that hands every decoded frame to GTK with its own
+// presentation timestamp.
+//
+// `gtk4::MediaFile` reports the timestamp of the frame on screen only a few
+// times a second, so anything that follows the picture from that timestamp
+// trails it between reports. This stream owns the GStreamer pipeline, pulls
+// the decoded frames itself, and updates the stream's timestamp for every
+// frame at the moment the picture is invalidated. The redaction masks are
+// drawn by a widget of their own, so they need exactly that: one timestamp
+// per frame, in the same main-loop iteration that changes the picture.
+//
+// The pipeline is video only. The editor plays the composition's sound from
+// its own pipeline, and this stream is always muted, so decoding audio here
+// would only duplicate work. The stream is a `gtk4::MediaStream` subclass so
+// callers can hold the base class and fall back to `gtk4::MediaFile` when
+// GStreamer or one of the elements is unavailable (Windows and minimal
+// installs).
 
 use glib::translate::*;
 use gst::prelude::*;

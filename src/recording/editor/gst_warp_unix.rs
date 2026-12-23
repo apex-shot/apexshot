@@ -1,16 +1,16 @@
-//! GPU ripple warp for the export.
-//!
-//! The studied ripple's visible band is a footage displacement, not a drawn
-//! ring. The composite export runs that displacement as a fragment shader on
-//! the source frames and pipes the warped frames to ffmpeg, mirroring the
-//! GStreamer → inherited pipe fd → ffmpeg shape already used for recording
-//! audio (`gst_audio`). No per-frame displacement map is ever written, so the
-//! export does not materialise gigabytes of scratch.
-//!
-//! The shader is the same maths as [`super::click_effect`]: the per-frame
-//! click state (radius and decaying bounce) is uploaded as uniforms and the
-//! fragment shader evaluates the ring envelope, calm zone, and pull per pixel.
-//! When the GL stack is unavailable the caller falls back to the drawn ring.
+// GPU ripple warp for the export.
+//
+// The studied ripple's visible band is a footage displacement, not a drawn
+// ring. The composite export runs that displacement as a fragment shader on
+// the source frames and pipes the warped frames to ffmpeg, mirroring the
+// GStreamer → inherited pipe fd → ffmpeg shape already used for recording
+// audio (`gst_audio`). No per-frame displacement map is ever written, so the
+// export does not materialise gigabytes of scratch.
+//
+// The shader is the same maths as [`super::click_effect`]: the per-frame
+// click state (radius and decaying bounce) is uploaded as uniforms and the
+// fragment shader evaluates the ring envelope, calm zone, and pull per pixel.
+// When the GL stack is unavailable the caller falls back to the drawn ring.
 
 use super::click_effect::{ripple_bounce_at_ms, ripple_radius_px, RIPPLE_PULL_SIZE_01};
 use super::model::ClickEffect;

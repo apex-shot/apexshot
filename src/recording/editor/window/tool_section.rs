@@ -7,6 +7,7 @@ use gtk4::{
 pub(super) enum Glyph {
     Canvas,
     Cursor,
+    Webcam,
     Redact,
     Clips,
     Video,
@@ -64,6 +65,18 @@ impl Glyph {
                     let _ = cr.fill();
                     cr.set_operator(Operator::Over);
                     rect(7., 7., 11., 11., 2.5);
+                    let _ = cr.stroke();
+                }
+                Self::Webcam => {
+                    rect(2., 4., 12., 12., 2.5);
+                    let _ = cr.stroke();
+                    cr.move_to(14., 8.);
+                    cr.line_to(18., 5.5);
+                    cr.line_to(18., 14.5);
+                    cr.line_to(14., 12.);
+                    cr.close_path();
+                    let _ = cr.stroke();
+                    cr.arc(8., 10., 2.3, 0., TAU);
                     let _ = cr.stroke();
                 }
                 Self::Cursor => {
@@ -210,6 +223,7 @@ pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
     for (name, icon, label) in [
         ("canvas", Glyph::Canvas, t("Canvas")),
         ("cursor", Glyph::Cursor, t("Cursor")),
+        ("webcam", Glyph::Webcam, t("Webcam")),
         ("redact", Glyph::Redact, t("Redact")),
     ] {
         let button = if name == "redact" {

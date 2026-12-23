@@ -1,11 +1,11 @@
-//! The composition's sound while the preview plays.
-//!
-//! One [`SoundPlayer`] decodes the sound graph with ffmpeg and streams the
-//! samples into a GStreamer pipeline of its own, so the editor's sound is a
-//! separate audio-server stream from the video's — the video stream is kept
-//! muted and this one carries every clip's own mute, the microphone mode, the
-//! music and the clicks. [`SoundSync`] keeps a player going while the playhead
-//! moves and restarts it on a seek or an edit that changes the sound.
+// The composition's sound while the preview plays.
+//
+// One [`SoundPlayer`] decodes the sound graph with ffmpeg and streams the
+// samples into a GStreamer pipeline of its own, so the editor's sound is a
+// separate audio-server stream from the video's — the video stream is kept
+// muted and this one carries every clip's own mute, the microphone mode, the
+// music and the clicks. [`SoundSync`] keeps a player going while the playhead
+// moves and restarts it on a seek or an edit that changes the sound.
 
 use crate::recording::editor::sound::{SoundGraph, SoundPlan, CLICK_WAV};
 use gstreamer as gst;
@@ -13,7 +13,7 @@ use gstreamer_app as gst_app;
 use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -106,7 +106,7 @@ impl Drop for SoundPlayer {
 
 /// Whether the preview can play the composition's sound: ffmpeg on the path
 /// and the GStreamer pieces the pipeline is built from. Read once.
-fn playback_available() -> bool {
+pub(super) fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         if crate::recording::gst_audio::ensure_gst_initialized().is_err() {
@@ -122,7 +122,7 @@ fn playback_available() -> bool {
         {
             return false;
         }
-        Command::new("ffmpeg")
+        crate::recording::editor::ffmpeg::ffmpeg_command()
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -134,7 +134,7 @@ fn playback_available() -> bool {
 
 /// Start the decoder for a graph, streaming raw samples on stdout.
 fn spawn_decoder(graph: &SoundGraph) -> Option<Child> {
-    let mut command = Command::new("ffmpeg");
+    let mut command = crate::recording::editor::ffmpeg::ffmpeg_command();
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     for input in &graph.inputs {
         if input.looped {
@@ -246,172 +246,4 @@ fn feed(mut stdout: impl Read, appsrc: gst_app::AppSrc, stop: Arc<AtomicBool>) {
         }
     }
     let _ = appsrc.end_of_stream();
-}
-
-/// Whether the running player should be replaced: none is running, the sound
-/// changed, or the playhead has left the position the sound predicts.
-fn needs_restart(running: bool, same_key: bool, started: Option<(f64, f64)>, time: f64) -> bool {
-    if !running || !same_key {
-        return true;
-    }
-    let Some((elapsed, at)) = started else {
-        return true;
-    };
-    (time - (at + elapsed)).abs() > SYNC_TOLERANCE_SECONDS
-}
-
-/// Keeps one player running while the preview plays, restarting it on a seek or
-/// on an edit that changes the sound.
-pub(super) struct SoundSync {
-    player: RefCell<Option<SoundPlayer>>,
-    key: RefCell<Option<String>>,
-    started: Cell<Option<(Instant, f64)>>,
-    /// The key whose player could not be started, so a broken sink is not
-    /// retried on every frame.
-    failed: RefCell<Option<String>>,
-    click: RefCell<Option<PathBuf>>,
-}
-
-impl SoundSync {
-    pub fn new() -> Self {
-        Self {
-            player: RefCell::new(None),
-            key: RefCell::new(None),
-            started: Cell::new(None),
-            failed: RefCell::new(None),
-            click: RefCell::new(None),
-        }
-    }
-
-    /// Whether the preview plays the composition's sound at all. When it does
-    /// not, the video's own stream keeps its sound instead.
-    pub fn available(&self) -> bool {
-        playback_available()
-    }
-
-    /// Called on every preview frame. `key` describes everything the sound
-    /// depends on; the plan is built only when a (re)start is needed.
-    pub fn update(&self, playing: bool, time: f64, key: String, plan: impl FnOnce() -> SoundPlan) {
-        if !playing {
-            self.stop();
-            return;
-        }
-        if self.failed.borrow().as_deref() == Some(key.as_str()) {
-            return;
-        }
-        let running = self.player.borrow().is_some();
-        let same_key = self.key.borrow().as_deref() == Some(key.as_str());
-        let started = self
-            .started
-            .get()
-            .map(|(instant, at)| (instant.elapsed().as_secs_f64(), at));
-        if !needs_restart(running, same_key, started, time) {
-            return;
-        }
-        self.player.borrow_mut().take();
-        *self.key.borrow_mut() = Some(key.clone());
-        self.started.set(Some((Instant::now(), time)));
-        let plan = plan();
-        let click = self.click_path(&plan);
-        if let Some(graph) = plan.graph_from(time, click.as_deref(), 0) {
-            *self.player.borrow_mut() = SoundPlayer::start(graph);
-        }
-        if self.player.borrow().is_none() {
-            *self.failed.borrow_mut() = Some(key);
-        }
-    }
-
-    /// Stop any sound at once.
-    pub fn stop(&self) {
-        self.player.borrow_mut().take();
-        *self.key.borrow_mut() = None;
-        self.started.set(None);
-    }
-
-    /// The click-sound file, written once the first plan carries cues.
-    fn click_path(&self, plan: &SoundPlan) -> Option<PathBuf> {
-        if !plan.has_cues() {
-            return None;
-        }
-        if let Some(path) = self.click.borrow().as_ref() {
-            return Some(path.clone());
-        }
-        let path =
-            std::env::temp_dir().join(format!("apexshot-preview-click-{}.wav", std::process::id()));
-        std::fs::write(&path, CLICK_WAV).ok()?;
-        *self.click.borrow_mut() = Some(path.clone());
-        Some(path)
-    }
-}
-
-impl Default for SoundSync {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for SoundSync {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{needs_restart, SYNC_TOLERANCE_SECONDS};
-
-    #[test]
-    fn a_running_player_keeps_going_while_the_playhead_agrees() {
-        assert!(!needs_restart(true, true, Some((1.0, 2.0)), 3.0));
-    }
-
-    #[test]
-    fn a_playhead_off_the_sound_restarts_it() {
-        assert!(needs_restart(
-            true,
-            true,
-            Some((1.0, 2.0)),
-            3.0 + SYNC_TOLERANCE_SECONDS + 0.01
-        ));
-        assert!(needs_restart(true, true, Some((1.0, 2.0)), 2.0));
-    }
-
-    #[test]
-    fn a_changed_sound_or_a_stopped_player_restarts_it() {
-        assert!(needs_restart(false, true, Some((1.0, 2.0)), 3.0));
-        assert!(needs_restart(true, false, Some((1.0, 2.0)), 3.0));
-        assert!(needs_restart(true, true, None, 3.0));
-    }
-
-    #[test]
-    fn the_stream_name_differs_from_the_video_stream() {
-        let properties = super::stream_properties();
-        assert_eq!(
-            properties.get::<&str>("application.name").unwrap(),
-            super::STREAM_NAME
-        );
-        assert_ne!(super::STREAM_NAME, "apexshot");
-    }
-
-    #[test]
-    fn a_missing_click_plan_needs_no_file() {
-        let sync = super::SoundSync::new();
-        let plan = crate::recording::editor::sound::SoundPlan::from_state(
-            &crate::recording::editor::model::VideoEditState::new(
-                crate::recording::editor::model::VideoMetadata {
-                    path: std::env::temp_dir().join("apexshot-sound-sync.mp4"),
-                    duration_seconds: 2.0,
-                    width: 640,
-                    height: 480,
-                    file_size_bytes: 1,
-                    has_audio: false,
-                    frame_rate: 30.0,
-                },
-            ),
-        );
-        assert!(
-            sync.click_path(&plan).is_none(),
-            "a plan without cues writes nothing"
-        );
-    }
 }

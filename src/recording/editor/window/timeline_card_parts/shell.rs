@@ -382,6 +382,50 @@ pub fn build_timeline_card(
         })
     };
 
+    let webcam_track = DrawingArea::new();
+    webcam_track.add_css_class("recording-editor-card-webcam-track");
+    webcam_track.set_hexpand(true);
+    webcam_track.set_size_request(-1, 26);
+    webcam_track.set_draw_func({
+        let state = state.clone();
+        move |area, cr, width, height| {
+            let guard = state.lock().unwrap();
+            draw_webcam_lane(&guard, widget_is_light(area), cr, width, height);
+        }
+    });
+    let webcam_click = GestureClick::new();
+    webcam_click.set_button(1);
+    webcam_click.connect_released({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        let webcam_track = webcam_track.clone();
+        move |_, _, x, _| {
+            let mut guard = state.lock().unwrap();
+            let width = f64::from(webcam_track.allocated_width().max(1));
+            let at = guard.x_to_time(x, width).max(0.0);
+            let layouts = guard.webcam_layouts.clone().unwrap_or_default();
+            if layouts.cues.is_empty() {
+                return;
+            }
+            let index = layouts
+                .cues
+                .iter()
+                .enumerate()
+                .min_by(|(_, left), (_, right)| {
+                    (left.at - at).abs().total_cmp(&(right.at - at).abs())
+                })
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            if let Some(cue) = layouts.cues.get(index) {
+                guard.playhead_seconds = cue.at;
+                guard.webcam_selected_cue = Some(index);
+            }
+            drop(guard);
+            on_change();
+        }
+    });
+    webcam_track.add_controller(webcam_click);
+
     let lanes = GtkBox::new(Orientation::Vertical, LANE_GAP as i32);
     lanes.add_css_class("recording-editor-card-tracks");
     lanes.set_hexpand(true);
@@ -389,6 +433,7 @@ pub fn build_timeline_card(
     lanes.append(&zoom_track);
     lanes.append(&sound_track);
     lanes.append(&redaction_track);
+    lanes.append(&webcam_track);
 
     let lane_overlay = Overlay::new();
     lane_overlay.set_hexpand(true);
@@ -421,6 +466,7 @@ pub fn build_timeline_card(
         let zoom_track = zoom_track.clone();
         let sound_track = sound_track.clone();
         let redaction_track = redaction_track.clone();
+        let webcam_track = webcam_track.clone();
         let present = present.clone();
         let running = Rc::new(Cell::new(false));
         Rc::new(move || {
@@ -449,6 +495,23 @@ pub fn build_timeline_card(
                     track.set_visible(exists);
                 }
             }
+            let has_webcam = {
+                let guard = state.lock().unwrap();
+                guard.webcam_settings.is_some()
+                    || guard
+                        .webcam_layouts
+                        .as_ref()
+                        .is_some_and(|layouts| !layouts.cues.is_empty())
+                    || guard.webcam_clip.is_some()
+                    || guard
+                        .sidecar
+                        .as_ref()
+                        .is_some_and(|sidecar| sidecar.webcam.is_some())
+            };
+            if webcam_track.get_visible() != has_webcam {
+                webcam_track.set_visible(has_webcam);
+            }
+            webcam_track.queue_draw();
             let (heights, moving) = {
                 let mut lanes = lanes_state.borrow_mut();
                 lanes.follow_selection(selection);

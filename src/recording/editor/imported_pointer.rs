@@ -214,7 +214,7 @@ pub fn analyze(metadata: &VideoMetadata) -> anyhow::Result<PointerSidecar> {
         geometry.width, geometry.height
     );
 
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(&metadata.path)
         .args([
@@ -687,7 +687,11 @@ mod tests {
 
     #[test]
     fn analyzes_a_real_ffmpeg_video_stream() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if crate::recording::editor::ffmpeg::ffmpeg_command()
+            .arg("-version")
+            .output()
+            .is_err()
+        {
             return;
         }
         // The ffmpeg child must see the fixture too. Cargo's sandbox can
@@ -709,7 +713,7 @@ mod tests {
             frames.extend_from_slice(&frame(160, 120, Some((x, 50))));
         }
         std::fs::write(&raw_path, frames).unwrap();
-        let status = Command::new("ffmpeg")
+        let status = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",

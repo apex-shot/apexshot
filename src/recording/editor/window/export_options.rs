@@ -1,6 +1,7 @@
 use super::dialogs;
 use super::export_flow;
 use crate::i18n::t;
+use crate::recording::editor::export_rate;
 use crate::recording::editor::export_settings::{Codec, ExportSettings, HardwarePreference};
 use crate::recording::editor::hardware_encode;
 use crate::recording::editor::model::{format_size, VideoEditState};
@@ -128,22 +129,39 @@ fn summary_row(summary: &GtkBox, label: &str) -> Label {
 }
 
 fn estimate_bytes(state: &VideoEditState, settings: &ExportSettings) -> u64 {
-    let base = state.estimated_size_bytes(false) as f64;
     let (base_w, base_h) = state.output_dimensions();
-    let (w, h) = settings.dimensions((base_w, base_h));
-    let pixel_factor = (w as f64 * h as f64) / (base_w as f64 * base_h as f64).max(1.0);
-    let source_fps = state.metadata.export_frame_rate().max(1.0);
-    let fps_factor = settings
+    let size = settings.dimensions((base_w, base_h));
+    let fps = settings
         .fps
-        .map(|fps| (fps as f64 / source_fps).clamp(0.1, 4.0))
-        .unwrap_or(1.0);
-    let crf_factor = settings
-        .crf
-        .map(|crf| 2f64.powf((state.quality.crf() as f64 - crf as f64) / 6.0))
-        .unwrap_or(1.0);
-    (base * pixel_factor * fps_factor * crf_factor)
-        .round()
-        .max(0.0) as u64
+        .map(f64::from)
+        .unwrap_or_else(|| state.metadata.export_frame_rate().max(1.0));
+    let seconds = state.content_end_seconds().max(0.0);
+    let crf = settings.crf_or(state.quality.crf());
+    let audio = if state.metadata.has_audio {
+        export_rate::MP4_AUDIO_BPS
+    } else {
+        0.0
+    };
+    let (target, spread) = match (settings.effective_codec(), settings.hardware) {
+        (Codec::Hevc, HardwarePreference::Auto) => (
+            export_rate::hevc_estimate_bits_per_second(crf, size, fps),
+            export_rate::BITRATE_SPREAD,
+        ),
+        (Codec::Hevc, _) => (
+            export_rate::hevc_bits_per_second(crf, size, fps),
+            export_rate::BITRATE_SPREAD,
+        ),
+        (_, HardwarePreference::Auto) => (
+            export_rate::h264_bits_per_second(crf, size, fps),
+            export_rate::BITRATE_SPREAD,
+        ),
+        _ => (
+            export_rate::h264_bits_per_second(crf, size, fps),
+            export_rate::H264_SPREAD,
+        ),
+    };
+    let (_, typical, _) = export_rate::bytes(target, audio, seconds, spread);
+    typical.round().max(0.0) as u64
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -390,7 +408,6 @@ pub(super) fn show(
     let format_value = summary_row(&summary, &t("Format"));
     let size_value = summary_row(&summary, &t("Estimated size"));
     let time_value = summary_row(&summary, &t("Export time"));
-    time_value.set_text(&t("Depends on hardware"));
     content.append(&summary);
 
     let availability_note = Label::new(None);
@@ -455,6 +472,7 @@ pub(super) fn show(
         let output_value = output_value.clone();
         let format_value = format_value.clone();
         let size_value = size_value.clone();
+        let time_value = time_value.clone();
         let description = description.clone();
         let availability_note = availability_note.clone();
         let export_button = export.clone();
@@ -472,6 +490,11 @@ pub(super) fn show(
                 "≈ {}",
                 format_size(estimate_bytes(&snapshot, &settings))
             ));
+            let hardware = settings.hardware == HardwarePreference::Auto;
+            let seconds = snapshot.content_end_seconds().max(0.0);
+            let estimate = export_rate::export_seconds((w, h), fps, seconds)
+                * if hardware { 0.35 } else { 1.0 };
+            time_value.set_text(&format!("≈ {}", export_rate::format_duration(estimate)));
             let quality_index = quality_choice.get();
             let (_, _, quality_description) = QUALITY_CHOICES[quality_index];
             description.set_text(&t(quality_description));

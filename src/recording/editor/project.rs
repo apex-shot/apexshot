@@ -12,13 +12,14 @@ use std::time::UNIX_EPOCH;
 use super::model::{
     AudioMode, ClickEffect, CropSelection, CursorRotationMode, CursorSettings, CursorTheme,
     DimensionPreset, ExportQuality, GradientKind, GradientStop, ProjectMedia, ProjectMediaKind,
-    VideoBackground, VideoEditState, VideoGradient, ZoomAnchor, ZoomCameraSettings, ZoomClip,
-    ZoomEasing, ZoomMode, ZoomOrigin, ZoomStyle, DEFAULT_CLICK_COLOR, DEFAULT_CLICK_DURATION_MS,
-    DEFAULT_CLICK_INTENSITY, DEFAULT_CLICK_OPACITY, DEFAULT_CLICK_SCALE, DEFAULT_CURSOR_IDLE_MS,
-    DEFAULT_CURSOR_SHADOW, DEFAULT_CURSOR_SIZE, DEFAULT_CURSOR_SMOOTH, DEFAULT_CURSOR_SPEED,
-    DEFAULT_ROTATE_ON_X_MOVEMENT_RATIO,
+    VideoBackground, VideoEditState, VideoGradient, VideoMetadata, ZoomAnchor, ZoomCameraSettings,
+    ZoomClip, ZoomEasing, ZoomMode, ZoomOrigin, ZoomStyle, DEFAULT_CLICK_COLOR,
+    DEFAULT_CLICK_DURATION_MS, DEFAULT_CLICK_INTENSITY, DEFAULT_CLICK_OPACITY, DEFAULT_CLICK_SCALE,
+    DEFAULT_CURSOR_IDLE_MS, DEFAULT_CURSOR_SHADOW, DEFAULT_CURSOR_SIZE, DEFAULT_CURSOR_SMOOTH,
+    DEFAULT_CURSOR_SPEED, DEFAULT_ROTATE_ON_X_MOVEMENT_RATIO, DEFAULT_ZOOM_EASE_MS,
 };
 use super::sound::SoundSettings;
+use super::webcam::{CameraLayout, LayerSettings, LayoutSettings};
 
 pub const VIDEO_PROJECT_VERSION: u32 = 1;
 
@@ -137,6 +138,12 @@ pub struct VideoProjectFile {
     pub cursor_stop_movement_in_last_part_ms: f64,
     #[serde(default)]
     pub cursor_loop_position_before_end_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webcam_clip: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webcam_settings: Option<crate::recording::editor::webcam::LayerSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webcam_layouts: Option<crate::recording::editor::webcam::LayoutSettings>,
 }
 
 /// What a window's autosave tick has to do, decided from that window's own
@@ -492,10 +499,427 @@ fn source_fingerprint(path: &Path) -> Option<(u64, i64)> {
     Some((meta.len(), mtime))
 }
 
+fn legacy_windows_projects_directory() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("apexshot")
+        .join("video-projects-windows")
+}
+
+fn legacy_project_path_for_video(path: &Path) -> PathBuf {
+    let canonical = canonical_video_path(path);
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.to_string_lossy().as_bytes());
+    let hash = format!("{:x}", hasher.finalize());
+    legacy_windows_projects_directory().join(format!("{hash}.json"))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LegacyStageFile {
+    #[serde(default)]
+    selection: Option<String>,
+    #[serde(default)]
+    fill: Option<LegacyFillSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+enum LegacyFillSpec {
+    Color {
+        rgb: [u8; 3],
+    },
+    Gradient {
+        kind: LegacyGradientKind,
+        stops: Vec<LegacyGradientStop>,
+        #[serde(default)]
+        angle: f64,
+    },
+    Image {
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyGradientKind {
+    Linear,
+    Radial,
+    Angular,
+    Diamond,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyGradientStop {
+    #[serde(default)]
+    position: f64,
+    color: (u8, u8, u8),
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyWebcamLayerFile {
+    #[serde(default = "legacy_true")]
+    enabled: bool,
+    #[serde(default)]
+    fullscreen: bool,
+    #[serde(default = "legacy_default_x")]
+    x: f64,
+    #[serde(default = "legacy_default_y")]
+    y: f64,
+    #[serde(default = "legacy_default_w")]
+    w: f64,
+    #[serde(default = "legacy_default_h")]
+    h: f64,
+    #[serde(default = "legacy_default_radius")]
+    radius: f64,
+    #[serde(default)]
+    mirror: bool,
+    #[serde(default)]
+    delay_seconds: f64,
+    #[serde(default = "legacy_default_zoomed")]
+    zoomed_scale: f64,
+    #[serde(default)]
+    hide_during_silence: Option<f64>,
+    #[serde(default)]
+    layouts: Option<LayoutSettings>,
+}
+
+impl LegacyWebcamLayerFile {
+    fn resolved_settings(&self) -> LayerSettings {
+        LayerSettings {
+            enabled: self.enabled,
+            fullscreen: self.fullscreen,
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+            radius: self.radius,
+            mirror: self.mirror,
+            delay_seconds: self.delay_seconds,
+            zoomed_scale: self.zoomed_scale,
+            hide_during_silence: self.hide_during_silence,
+        }
+        .clamped()
+    }
+
+    fn resolved_layouts(&self) -> LayoutSettings {
+        if let Some(layouts) = &self.layouts {
+            return layouts.clone().clamped();
+        }
+        LayoutSettings {
+            default_layout: if !self.enabled {
+                CameraLayout::ScreenOnly
+            } else if self.fullscreen {
+                CameraLayout::FullscreenCamera
+            } else {
+                CameraLayout::CameraOverlay
+            },
+            ..LayoutSettings::default()
+        }
+    }
+}
+
+fn legacy_true() -> bool {
+    true
+}
+fn legacy_default_x() -> f64 {
+    LayerSettings::default().x
+}
+fn legacy_default_y() -> f64 {
+    LayerSettings::default().y
+}
+fn legacy_default_w() -> f64 {
+    LayerSettings::default().w
+}
+fn legacy_default_h() -> f64 {
+    LayerSettings::default().h
+}
+fn legacy_default_radius() -> f64 {
+    LayerSettings::default().radius
+}
+fn legacy_default_zoomed() -> f64 {
+    LayerSettings::default().zoomed_scale
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyZoomClipFile {
+    start: f64,
+    end: f64,
+    scale: f64,
+    center: (f64, f64),
+    #[serde(default)]
+    mode: LegacyZoomMode,
+    #[serde(default)]
+    instant: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    anchor: Option<ZoomAnchorFile>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyZoomMode {
+    Auto,
+    #[default]
+    Manual,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacyProjectFile {
+    #[serde(default)]
+    source_path: PathBuf,
+    #[serde(default)]
+    source_size: u64,
+    #[serde(default)]
+    source_mtime_secs: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    trim_start_seconds: f64,
+    #[serde(default)]
+    trim_end_seconds: f64,
+    #[serde(default)]
+    cuts: Vec<f64>,
+    #[serde(default)]
+    segment_starts: Vec<f64>,
+    #[serde(default)]
+    segment_speeds: Vec<f64>,
+    #[serde(default)]
+    freeze_tail: f64,
+    #[serde(default)]
+    zoom_clips: Vec<LegacyZoomClipFile>,
+    #[serde(default)]
+    zoom_camera: ZoomCameraSettings,
+    #[serde(default)]
+    cursor_hidden: bool,
+    #[serde(default)]
+    webcam: Option<LegacyWebcamLayerFile>,
+    #[serde(default)]
+    background: LegacyStageFile,
+    #[serde(default = "legacy_default_padding")]
+    background_padding: f64,
+    #[serde(default)]
+    background_radius: f64,
+    #[serde(default)]
+    playhead_seconds: f64,
+    #[serde(default)]
+    timeline_scale: f64,
+    #[serde(default)]
+    timeline_scroll_seconds: f64,
+    #[serde(default)]
+    cursor_click_sound: Option<String>,
+    #[serde(default = "legacy_default_click_volume")]
+    cursor_click_sound_volume: f64,
+    #[serde(default)]
+    sound: LegacySoundSettings,
+    #[serde(default)]
+    redactions: Vec<crate::recording::editor::redaction::RedactionMask>,
+    #[serde(default)]
+    redaction_look: crate::recording::editor::redaction::RedactionLook,
+    #[serde(default)]
+    quality: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LegacySoundSettings {
+    #[serde(default = "legacy_sound_volume")]
+    volume: f64,
+    #[serde(default)]
+    mute_microphone: bool,
+    #[serde(default)]
+    mute_system: bool,
+    #[serde(default)]
+    microphone_preset: super::sound::MicPreset,
+    #[serde(default)]
+    background_file: Option<PathBuf>,
+    #[serde(default = "legacy_background_volume")]
+    background_volume: f64,
+    #[serde(default)]
+    mute_background: bool,
+}
+
+impl Default for LegacySoundSettings {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            mute_microphone: false,
+            mute_system: false,
+            microphone_preset: super::sound::MicPreset::Standard,
+            background_file: None,
+            background_volume: 0.05,
+            mute_background: false,
+        }
+    }
+}
+
+fn legacy_sound_volume() -> f64 {
+    1.0
+}
+fn legacy_background_volume() -> f64 {
+    0.05
+}
+
+fn legacy_default_padding() -> f64 {
+    24.0
+}
+fn legacy_default_click_volume() -> f64 {
+    0.25
+}
+
+fn legacy_background(stage: &LegacyStageFile) -> BackgroundFile {
+    if let Some(fill) = &stage.fill {
+        return match fill {
+            LegacyFillSpec::Color { rgb } => BackgroundFile::Plain {
+                r: rgb[0],
+                g: rgb[1],
+                b: rgb[2],
+            },
+            LegacyFillSpec::Gradient { kind, stops, angle } => BackgroundFile::GradientSpec {
+                stops: stops
+                    .iter()
+                    .map(|stop| GradientStopFile {
+                        position: stop.position,
+                        r: stop.color.0,
+                        g: stop.color.1,
+                        b: stop.color.2,
+                        a: u8::MAX,
+                        y: 0.0,
+                    })
+                    .collect(),
+                angle_degrees: *angle,
+                reversed: false,
+                kind: match kind {
+                    LegacyGradientKind::Linear => GradientKindFile::Linear,
+                    LegacyGradientKind::Radial => GradientKindFile::Radial,
+                    LegacyGradientKind::Angular => GradientKindFile::Angular,
+                    LegacyGradientKind::Diamond => GradientKindFile::Diamond,
+                },
+            },
+            LegacyFillSpec::Image { path } => BackgroundFile::Wallpaper { path: path.clone() },
+        };
+    }
+    if let Some(selection) = &stage.selection {
+        let path = crate::capture::editor::window::background_panel::background_gradient_asset_path(
+            selection,
+        );
+        if path.is_file() {
+            return BackgroundFile::Wallpaper { path };
+        }
+    }
+    BackgroundFile::None
+}
+
+fn convert_legacy_project(legacy: LegacyProjectFile) -> VideoProjectFile {
+    let metadata = VideoMetadata {
+        path: legacy.source_path.clone(),
+        duration_seconds: 0.0,
+        width: 0,
+        height: 0,
+        file_size_bytes: legacy.source_size,
+        has_audio: false,
+        frame_rate: 30.0,
+    };
+    let mut out = VideoEditState::new(metadata).to_project();
+    out.title = legacy.title;
+    out.source_size = legacy.source_size;
+    out.source_mtime_secs = legacy.source_mtime_secs;
+    out.trim_start_seconds = legacy.trim_start_seconds;
+    out.trim_end_seconds = legacy.trim_end_seconds;
+    out.cuts = legacy.cuts;
+    let segments = out.cuts.len() + 1;
+    out.segments_kept = vec![true; segments];
+    out.segment_order = (0..segments).collect();
+    let mut starts = legacy.segment_starts;
+    starts.resize(segments, 0.0);
+    out.segment_starts = starts;
+    let mut speeds = legacy.segment_speeds;
+    speeds.resize(segments, 1.0);
+    out.segment_speeds = speeds;
+    out.segment_muted = vec![false; segments];
+    out.segment_cursor_hidden = vec![false; segments];
+    out.freeze_tail = legacy.freeze_tail;
+    out.zoom_clips = legacy
+        .zoom_clips
+        .into_iter()
+        .map(|clip| ZoomClipFile {
+            start: clip.start,
+            end: clip.end,
+            scale: clip.scale,
+            center: clip.center,
+            ease_ms: DEFAULT_ZOOM_EASE_MS,
+            easing: ZoomEasingFile::Glide,
+            mode: match clip.mode {
+                LegacyZoomMode::Auto => ZoomModeFile::Auto,
+                LegacyZoomMode::Manual => ZoomModeFile::Manual,
+            },
+            rotation_x: 0.0,
+            rotation_y: 0.0,
+            rotation_z: 0.0,
+            perspective: 0.0,
+            instant: clip.instant,
+            hidden: clip.hidden,
+            origin: ZoomOriginFile::Legacy,
+            anchor: clip.anchor,
+        })
+        .collect();
+    out.zoom_camera = legacy.zoom_camera;
+    out.cursor_hidden = legacy.cursor_hidden;
+    if let Some(webcam) = legacy.webcam {
+        out.webcam_settings = Some(webcam.resolved_settings());
+        out.webcam_layouts = Some(webcam.resolved_layouts());
+    }
+    out.background = legacy_background(&legacy.background);
+    out.background_padding = legacy.background_padding;
+    out.background_corner_radius = legacy.background_radius;
+    out.playhead_seconds = legacy.playhead_seconds;
+    out.timeline_scale = if legacy.timeline_scale > 0.0 {
+        legacy.timeline_scale
+    } else {
+        out.timeline_scale
+    };
+    out.timeline_scroll_seconds = legacy.timeline_scroll_seconds;
+    let legacy_sound = legacy.sound;
+    out.sound = SoundSettings {
+        volume: if legacy_sound.mute_microphone && legacy_sound.mute_system {
+            0.0
+        } else {
+            legacy_sound.volume
+        },
+        microphone_preset: legacy_sound.microphone_preset,
+        background_file: legacy_sound.background_file,
+        background_volume: legacy_sound.background_volume,
+        mute_background: legacy_sound.mute_background,
+        click_sound: legacy.cursor_click_sound.filter(|sound| sound == "soft"),
+        click_sound_volume: legacy.cursor_click_sound_volume,
+    }
+    .clamped();
+    out.redactions = legacy.redactions;
+    out.redaction_look = legacy.redaction_look;
+    out.quality = match legacy.quality.as_deref() {
+        Some("maximum") => 18,
+        Some("balanced") => 34,
+        Some("compact") => 40,
+        _ => 26,
+    };
+    out
+}
+
+fn load_legacy_project(video: &Path) -> Option<VideoProjectFile> {
+    let path = legacy_project_path_for_video(video);
+    let json = std::fs::read_to_string(path).ok()?;
+    let legacy: LegacyProjectFile = serde_json::from_str(&json).ok()?;
+    let file = convert_legacy_project(legacy);
+    let (size, mtime) = source_fingerprint(video)?;
+    if size == file.source_size && mtime == file.source_mtime_secs {
+        Some(file)
+    } else {
+        None
+    }
+}
+
 pub fn load_project(path: &Path) -> Option<VideoProjectFile> {
     let project_path = project_path_for_video(path);
     if !project_path.exists() {
-        return None;
+        return load_legacy_project(path);
     }
     let json = match std::fs::read_to_string(&project_path) {
         Ok(json) => json,
@@ -582,16 +1006,39 @@ impl VideoProjectFile {
 /// and entries whose source recording is gone or changed are dropped: those
 /// edits can no longer be applied to anything.
 pub fn list_projects() -> Vec<VideoProjectFile> {
-    let Ok(read_dir) = std::fs::read_dir(video_projects_directory()) else {
-        return Vec::new();
-    };
-    let mut projects: Vec<VideoProjectFile> = read_dir
+    let mut projects: Vec<VideoProjectFile> = std::fs::read_dir(video_projects_directory())
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
         .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
         .filter_map(|json| serde_json::from_str::<VideoProjectFile>(&json).ok())
         .filter(VideoProjectFile::source_is_current)
         .collect();
+    let shared_sources: std::collections::HashSet<PathBuf> = projects
+        .iter()
+        .map(|file| file.source_path.clone())
+        .collect();
+    if let Ok(read_dir) = std::fs::read_dir(legacy_windows_projects_directory()) {
+        for file in read_dir.flatten() {
+            if file.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(json) = std::fs::read_to_string(file.path()).ok() else {
+                continue;
+            };
+            let Some(legacy) = serde_json::from_str::<LegacyProjectFile>(&json).ok() else {
+                continue;
+            };
+            if shared_sources.contains(&legacy.source_path) {
+                continue;
+            }
+            let converted = convert_legacy_project(legacy);
+            if converted.source_is_current() {
+                projects.push(converted);
+            }
+        }
+    }
     projects.sort_by(|a, b| b.source_mtime_secs.cmp(&a.source_mtime_secs));
     projects
 }
@@ -1021,7 +1468,7 @@ impl VideoEditState {
             source_fingerprint(&self.metadata.path).unwrap_or((self.metadata.file_size_bytes, 0));
         VideoProjectFile {
             version: VIDEO_PROJECT_VERSION,
-            source_path: self.metadata.path.clone(),
+            source_path: canonical_video_path(&self.metadata.path),
             source_size,
             source_mtime_secs,
             title: self.title.clone(),
@@ -1086,6 +1533,9 @@ impl VideoEditState {
             cursor_remove_shake_threshold: self.cursor.remove_shake_threshold,
             cursor_stop_movement_in_last_part_ms: self.cursor.stop_movement_in_last_part_ms,
             cursor_loop_position_before_end_ms: self.cursor.loop_position_before_end_ms,
+            webcam_clip: self.webcam_clip.clone(),
+            webcam_settings: self.webcam_settings,
+            webcam_layouts: self.webcam_layouts.clone(),
         }
     }
 
@@ -1167,6 +1617,9 @@ impl VideoEditState {
             loop_position_before_end_ms: file.cursor_loop_position_before_end_ms,
         }
         .clamped();
+        self.webcam_clip = file.webcam_clip;
+        self.webcam_settings = file.webcam_settings;
+        self.webcam_layouts = file.webcam_layouts;
         self.project_media
             .retain(|item| item.path == self.metadata.path);
         for item in file.extra_media {
@@ -2440,5 +2893,107 @@ mod tests {
             path: moved.clone(),
         });
         assert_eq!(resolved, VideoBackground::Wallpaper(moved));
+    }
+
+    #[test]
+    fn webcam_fields_round_trip_through_the_project() {
+        let mut state = VideoEditState::new(metadata_for(Path::new("/tmp/clip.mp4"), 8));
+        state.webcam_clip = Some(PathBuf::from("/tmp/camera.mp4"));
+        state.webcam_settings = Some(LayerSettings {
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.4,
+            delay_seconds: 0.25,
+            hide_during_silence: Some(3.0),
+            ..LayerSettings::default()
+        });
+        state.webcam_layouts = Some(LayoutSettings {
+            default_layout: CameraLayout::SplitScreen,
+            cues: vec![crate::recording::editor::webcam::LayoutCue {
+                at: 1.0,
+                layout: CameraLayout::CameraCutout,
+                position: None,
+                cutout_x: Some(0.4),
+            }],
+            ..LayoutSettings::default()
+        });
+        let file = state.to_project();
+        let json = serde_json::to_string(&file).unwrap();
+        let loaded: VideoProjectFile = serde_json::from_str(&json).unwrap();
+        let mut restored = VideoEditState::new(metadata_for(Path::new("/tmp/clip.mp4"), 8));
+        restored.apply_project(loaded);
+        assert_eq!(restored.webcam_clip, state.webcam_clip);
+        assert_eq!(restored.webcam_settings, state.webcam_settings);
+        assert_eq!(restored.webcam_layouts, state.webcam_layouts);
+    }
+
+    #[test]
+    fn legacy_windows_projects_read_their_camera_sound_and_zoom() {
+        let legacy = r#"{
+            "version": 3,
+            "source_path": "/tmp/clip.mp4",
+            "source_size": 8,
+            "source_mtime_secs": 0,
+            "trim_start_seconds": 0.0,
+            "trim_end_seconds": 5.0,
+            "cuts": [2.0],
+            "segment_starts": [0.0, 2.0],
+            "zoom_clips": [
+                {"start": 0.5, "end": 2.0, "scale": 1.5, "center": [0.2, 0.3], "mode": "auto"}
+            ],
+            "zoom_camera": {"speed": 1.2, "smoothness": 0.4, "start_early": true},
+            "webcam": {
+                "enabled": true,
+                "fullscreen": false,
+                "x": 0.1,
+                "y": 0.2,
+                "w": 0.3,
+                "h": 0.4,
+                "radius": 0.5,
+                "mirror": true,
+                "delay_seconds": 0.15,
+                "zoomed_scale": 0.7,
+                "hide_during_silence": 3.0
+            },
+            "background": {"fill": {"Color": {"rgb": [10, 20, 30]}}},
+            "background_padding": 16.0,
+            "background_radius": 8.0,
+            "cursor_click_sound": "soft",
+            "cursor_click_sound_volume": 0.4,
+            "sound": {
+                "volume": 0.5,
+                "mute_microphone": false,
+                "microphone_preset": "standard",
+                "mute_system": false,
+                "background_volume": 0.05,
+                "mute_background": false
+            },
+            "quality": "balanced"
+        }"#;
+        let parsed: LegacyProjectFile = serde_json::from_str(legacy).unwrap();
+        let converted = convert_legacy_project(parsed);
+        let settings = converted.webcam_settings.expect("webcam layer survives");
+        assert!(settings.mirror);
+        assert_eq!(settings.delay_seconds, 0.15);
+        assert_eq!(settings.hide_during_silence, Some(3.0));
+        let layouts = converted.webcam_layouts.expect("layouts fall back");
+        assert_eq!(layouts.default_layout, CameraLayout::CameraOverlay);
+        assert_eq!(converted.zoom_clips.len(), 1);
+        assert_eq!(converted.zoom_clips[0].ease_ms, DEFAULT_ZOOM_EASE_MS);
+        assert_eq!(converted.zoom_clips[0].mode, ZoomModeFile::Auto);
+        assert_eq!(converted.sound.volume, 0.5);
+        assert_eq!(converted.sound.click_sound.as_deref(), Some("soft"));
+        assert_eq!(
+            converted.background,
+            BackgroundFile::Plain {
+                r: 10,
+                g: 20,
+                b: 30
+            }
+        );
+        assert_eq!(converted.background_padding, 16.0);
+        assert_eq!(converted.background_corner_radius, 8.0);
+        assert_eq!(converted.quality, 34);
     }
 }

@@ -11,7 +11,6 @@ use thiserror::Error;
 
 use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::i18n::{t, tfmt};
-#[cfg(not(target_os = "windows"))]
 use crate::recording::editor::model::{VideoEditState, ZoomCameraSettings, ZoomClip};
 
 const KEY_ID: &str = "studio-v1";
@@ -34,7 +33,6 @@ const RENEWAL_WINDOW_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// Automatic and manual attempts share this minimum spacing across processes.
 const RENEWAL_RETRY_SECONDS: i64 = 60 * 60;
 const RENEWAL_STATE_FILE: &str = "renewal-attempt.json";
-#[cfg(not(target_os = "windows"))]
 const IDENTITY_EPSILON: f64 = 1e-7;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
@@ -796,7 +794,6 @@ pub fn capabilities_for_image_style(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 pub fn capabilities_for_video(state: &VideoEditState) -> StudioCapabilities {
     let video_redaction = state.has_active_redactions();
     if state.zoom_hidden {
@@ -850,7 +847,6 @@ pub fn capabilities_for_motion_export() -> StudioCapabilities {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 fn clip_intersects_visible_video(state: &VideoEditState, clip: &ZoomClip) -> bool {
     if clip.hidden || !clip.start.is_finite() || !clip.end.is_finite() || clip.end <= clip.start {
         return false;
@@ -877,7 +873,6 @@ fn clip_intersects_visible_video(state: &VideoEditState, clip: &ZoomClip) -> boo
     })
 }
 
-#[cfg(not(target_os = "windows"))]
 fn has_early_window(state: &VideoEditState, clips: &[&ZoomClip], lead_in_seconds: f64) -> bool {
     let boundaries = state.segment_boundaries();
     clips.iter().any(|clip| {

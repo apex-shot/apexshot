@@ -57,7 +57,7 @@ impl Peaks {
 /// Blocking, so the caller runs it on a worker thread; `None` for a recording
 /// with no sound or a reader that could not be started.
 pub fn measure_peaks(video: &Path) -> Option<Peaks> {
-    let mut child = std::process::Command::new("ffmpeg")
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(video)
         .args([

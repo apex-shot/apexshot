@@ -13,9 +13,9 @@
 use tract_onnx::prelude::*;
 
 const PORTRAIT_MODEL_BYTES: &[u8] =
-    include_bytes!("../../assets/camera-cutout/portrait_segmentation.onnx");
+    include_bytes!("../../../assets/camera-cutout/portrait_segmentation.onnx");
 const GENERAL_MODEL_BYTES: &[u8] =
-    include_bytes!("../../assets/camera-cutout/selfie_segmentation.onnx");
+    include_bytes!("../../../assets/camera-cutout/selfie_segmentation.onnx");
 #[cfg(test)]
 const PORTRAIT_MODEL_SHA256: &str =
     "6913acd125be55fd08e76072ed464146925223392954c437f3aa700e4da84b17";

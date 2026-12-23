@@ -1,21 +1,21 @@
-//! The cursor overlay track, streamed to ffmpeg instead of written to disk.
-//!
-//! A composite export needs one full-canvas RGBA frame per output frame for the
-//! cursor layer: about 8.29 MB per frame at 1920x1080, or roughly 2.5 GB for
-//! 10 s at 30 fps. Materialising that as a file costs the export a
-//! multi-gigabyte write and, when the scratch root is a tmpfs, spends RAM
-//! rather than disk — on a 4 GB machine the difference between a slow export
-//! and an exhausted system.
-//!
-//! Instead the frames are rendered straight into a pipe that ffmpeg reads as
-//! `-f rawvideo -pix_fmt rgba -i pipe:4`. The renderer only produces a frame
-//! when ffmpeg has room for it, so the export holds one frame in flight
-//! instead of the whole track, and there is no intermediate file to leak or to
-//! sweep.
-//!
-//! This is the same shape as the GPU ripple warp, which streams `pipe:3`: a
-//! writer thread owns the write end and closes it at EOS, so ffmpeg finalizes
-//! deterministically.
+// The cursor overlay track, streamed to ffmpeg instead of written to disk.
+//
+// A composite export needs one full-canvas RGBA frame per output frame for the
+// cursor layer: about 8.29 MB per frame at 1920x1080, or roughly 2.5 GB for
+// 10 s at 30 fps. Materialising that as a file costs the export a
+// multi-gigabyte write and, when the scratch root is a tmpfs, spends RAM
+// rather than disk — on a 4 GB machine the difference between a slow export
+// and an exhausted system.
+//
+// Instead the frames are rendered straight into a pipe that ffmpeg reads as
+// `-f rawvideo -pix_fmt rgba -i pipe:4`. The renderer only produces a frame
+// when ffmpeg has room for it, so the export holds one frame in flight
+// instead of the whole track, and there is no intermediate file to leak or to
+// sweep.
+//
+// This is the same shape as the GPU ripple warp, which streams `pipe:3`: a
+// writer thread owns the write end and closes it at EOS, so ffmpeg finalizes
+// deterministically.
 
 use super::model::VideoEditState;
 use std::os::fd::OwnedFd;
@@ -89,6 +89,11 @@ impl ActiveCursorTrack {
     /// The pipe fd ffmpeg should inherit as fd 4.
     pub fn take_read_fd(&mut self) -> Option<OwnedFd> {
         self.read_fd.take()
+    }
+
+    /// The input name ffmpeg opens for the streamed track.
+    pub fn input_arg(&self) -> String {
+        "pipe:4".to_string()
     }
 
     /// Wait for the renderer to finish.

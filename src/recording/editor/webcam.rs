@@ -144,7 +144,7 @@ const CAMERA_SPRING_HISTORY_SECONDS: f64 = 2.0;
 /// A rectangle in whichever units its caller works in: fractions of the frame
 /// for layout math, pixels for drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Rect {
+pub struct Rect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -194,8 +194,8 @@ impl Rect {
 /// Fractions of the frame, so the layer renders the same at any output size.
 /// `radius` is a fraction of the shorter side: zero is a rectangle, one is an
 /// ellipse inscribed in the rect.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct LayerSettings {
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LayerSettings {
     pub enabled: bool,
     /// The camera fills the frame instead of sitting in a bubble.
     pub fullscreen: bool,
@@ -426,7 +426,7 @@ fn travel_offset(alignment: f64, travel: f64) -> f64 {
 /// One of the five ways a recording can frame its camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum CameraLayout {
+pub enum CameraLayout {
     /// The camera's bubble over the screen, placed by the layer settings.
     #[default]
     CameraOverlay,
@@ -442,7 +442,7 @@ pub(super) enum CameraLayout {
 
 /// A layout change at an instant of composition time.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub(super) struct LayoutCue {
+pub struct LayoutCue {
     /// Composition seconds, where the composition starts at zero.
     pub at: f64,
     pub layout: CameraLayout,
@@ -457,7 +457,7 @@ pub(super) struct LayoutCue {
 /// Every layout the composition uses, and how it moves between them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct LayoutSettings {
+pub struct LayoutSettings {
     pub default_layout: CameraLayout,
     pub cues: Vec<LayoutCue>,
     /// Any non-zero value moves the change on the studied layout spring; zero
@@ -1518,7 +1518,7 @@ fn overlay_padding_scale(geometry: Geometry) -> f64 {
 
 /// Whether the studied rule shrinks the camera at `time`: inside an enabled
 /// zoom clip, or inside the lead-in before a clip that is not instant.
-fn zoom_shrinks_camera_at(clips: &[super::timeline::ZoomClip], time: f64, lead_in: f64) -> bool {
+fn zoom_shrinks_camera_at(clips: &[super::model::ZoomClip], time: f64, lead_in: f64) -> bool {
     clips.iter().filter(|clip| !clip.hidden).any(|clip| {
         (time >= clip.start && time <= clip.end)
             || (lead_in > 0.0 && !clip.instant && time >= clip.start - lead_in && time < clip.start)
@@ -1529,7 +1529,7 @@ fn zoom_shrinks_camera_at(clips: &[super::timeline::ZoomClip], time: f64, lead_i
 /// normal size, 1 at [`ZOOMED_CAMERA_SCALE`]. The 0/1 target is followed by
 /// the studied camera spring in 1 ms semi-implicit Euler steps, replayed
 /// over the last two seconds so a seek lands where playback does.
-pub(super) fn zoom_shrink_at(clips: &[super::timeline::ZoomClip], time: f64, lead_in: f64) -> f64 {
+pub(super) fn zoom_shrink_at(clips: &[super::model::ZoomClip], time: f64, lead_in: f64) -> f64 {
     if !time.is_finite() || clips.iter().all(|clip| clip.hidden) {
         return 0.0;
     }
@@ -2097,7 +2097,7 @@ struct State {
     shadow_cache: RefCell<Vec<(Rc<super::camera_shadow::ShadowMask>, f64, ImageSurface)>>,
     /// The zoom clips the preview samples its layout trail from, and the
     /// settings that trail reads.
-    zoom_clips: RefCell<Vec<super::timeline::ZoomClip>>,
+    zoom_clips: RefCell<Vec<super::model::ZoomClip>>,
     zoom_lead_in: Cell<f64>,
     zoom_frame_rate: Cell<f64>,
     zoom_motion_blur: Cell<f64>,
@@ -2108,6 +2108,34 @@ struct State {
     /// Told when the stage aspect or the split gap changes, so the panel's
     /// automatic Width readout follows the stage.
     stage_listener: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+fn video_rect_for(
+    allocation_width: f64,
+    allocation_height: f64,
+    video_width: f64,
+    video_height: f64,
+) -> Option<Rect> {
+    if !allocation_width.is_finite()
+        || !allocation_height.is_finite()
+        || !video_width.is_finite()
+        || !video_height.is_finite()
+        || allocation_width <= 0.0
+        || allocation_height <= 0.0
+        || video_width <= 0.0
+        || video_height <= 0.0
+    {
+        return None;
+    }
+    let scale = (allocation_width / video_width).min(allocation_height / video_height);
+    let width = video_width * scale;
+    let height = video_height * scale;
+    Some(Rect {
+        x: (allocation_width - width) / 2.0,
+        y: (allocation_height - height) / 2.0,
+        width,
+        height,
+    })
 }
 
 /// The editor's camera layer: what to draw, from which track, and when.
@@ -2163,10 +2191,8 @@ impl WebcamModel {
         }
     }
 
-    /// Point the layer at a document. A recording without a camera, or whose
-    /// track has gone missing, has no layer at all; the layouts fall back to
-    /// the default with no cues.
-    pub fn load(&self, video: Option<&Path>, video_seconds: f64) {
+    /// Clear the current camera track and its caches.
+    fn reset_track(&self) {
         let mut generation = self.state.shared.generation.lock().unwrap();
         *generation += 1;
         *self.state.track.borrow_mut() = None;
@@ -2190,7 +2216,67 @@ impl WebcamModel {
         *self.state.shared.job.lock().unwrap() = None;
         *self.state.shared.error.lock().unwrap() = None;
         *self.state.shared.silence.lock().unwrap() = None;
-        drop(generation);
+    }
+
+    /// Start decoding `camera` as the camera track for `video`, which supplies
+    /// the audio silence analysis when available.
+    pub fn load_clip(&self, video: Option<&Path>, camera: &Path, video_seconds: f64) {
+        self.reset_track();
+        let metadata = match crate::recording::editor::ffmpeg::probe_metadata(camera) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                *self.state.shared.error.lock().unwrap() = Some(CameraError::Decode(format!(
+                    "could not read the camera clip: {error}"
+                )));
+                return;
+            }
+        };
+        let video_seconds = if video_seconds > 0.0 {
+            video_seconds
+        } else {
+            video
+                .and_then(|video| crate::recording::editor::ffmpeg::probe_duration(video).ok())
+                .unwrap_or(metadata.duration_seconds)
+        };
+        let seeded = LayerSettings::default();
+        let seeded_layouts = LayoutSettings {
+            default_layout: layout_from_legacy(&seeded),
+            ..LayoutSettings::default()
+        };
+        *self.state.seeded.borrow_mut() = Some(seeded);
+        *self.state.layer.borrow_mut() = Some(seeded);
+        *self.state.layouts.borrow_mut() = seeded_layouts.clone();
+        *self.state.seeded_layouts.borrow_mut() = seeded_layouts;
+        let last_frame = last_camera_seconds(
+            metadata.duration_seconds,
+            crate::recording::editor::ffmpeg::probe_frame_rate(camera),
+        );
+        *self.state.track.borrow_mut() = Some(Track {
+            path: camera.to_path_buf(),
+            duration: metadata.duration_seconds,
+            start: 0.0,
+            video_seconds,
+            last_frame,
+            camera_size: (metadata.width, metadata.height),
+        });
+        let source = video.unwrap_or(camera).to_path_buf();
+        *self.state.source_path.borrow_mut() = Some(source.clone());
+        *self.state.shared.silence.lock().unwrap() = None;
+        let shared = self.state.shared.clone();
+        let generation = *shared.generation.lock().unwrap();
+        thread::spawn(move || {
+            let ranges = super::silence::silent_ranges(&source);
+            if *shared.generation.lock().unwrap() == generation {
+                *shared.silence.lock().unwrap() = Some(ranges);
+            }
+        });
+    }
+
+    /// Point the layer at a document. A recording without a camera, or whose
+    /// track has gone missing, has no layer at all; the layouts fall back to
+    /// the default with no cues.
+    pub fn load(&self, video: Option<&Path>, video_seconds: f64) {
+        self.reset_track();
 
         let Some(video) = video else { return };
         let Some(sidecar) = PointerSidecar::load_next_to_video(video) else {
@@ -2404,10 +2490,12 @@ impl WebcamModel {
     pub(super) fn set_split_rest_at(
         &self,
         time: f64,
-        zooms: &[super::timeline::ZoomClip],
-        mapping: &super::zoom::TimeMapping,
+        zooms: &[super::model::ZoomClip],
+        mapping: &super::camera_time::TimeMapping,
         duration: f64,
-        zoom: super::zoom::ZoomCameraSettings,
+        zoom: super::model::ZoomCameraSettings,
+        frame_rate: f64,
+        stage_aspect: f64,
         source_size: Option<(u32, u32)>,
         sidecar: impl FnOnce() -> Option<crate::recording::editor::sidecar::PointerSidecar>,
     ) {
@@ -2415,11 +2503,14 @@ impl WebcamModel {
         // when the split has nothing to place.
         self.state
             .zoom_frame_rate
-            .set(if zoom.frame_rate.is_finite() && zoom.frame_rate > 0.0 {
-                zoom.frame_rate
+            .set(if frame_rate.is_finite() && frame_rate > 0.0 {
+                frame_rate
             } else {
                 30.0
             });
+        if stage_aspect.is_finite() && stage_aspect > 0.0 {
+            self.state.stage_aspect.set(stage_aspect);
+        }
         self.state
             .zoom_motion_blur
             .set(if zoom.motion_blur.is_finite() {
@@ -2450,9 +2541,10 @@ impl WebcamModel {
             return;
         };
         let video_aspect = f64::from(width) / f64::from(height);
-        let stage = match self.state.stage_aspect.get() {
-            aspect if aspect > 0.0 => aspect,
-            _ => video_aspect,
+        let stage = if stage_aspect.is_finite() && stage_aspect > 0.0 {
+            stage_aspect
+        } else {
+            video_aspect
         };
         let key = super::split_rest::SplitRestKey {
             layouts: self.state.layouts.borrow().clone(),
@@ -2470,6 +2562,11 @@ impl WebcamModel {
             mapping: mapping.clone(),
             duration,
             zoom,
+            frame_rate: if frame_rate.is_finite() && frame_rate > 0.0 {
+                frame_rate
+            } else {
+                30.0
+            },
         };
         let mut cached = self.state.split_rest_plan.borrow_mut();
         if cached.as_ref().map(|(cached_key, _)| cached_key) != Some(&key) {
@@ -2817,7 +2914,7 @@ impl WebcamModel {
         let video = match video {
             Some(video) => video,
             None => {
-                let Some(video) = super::cursor::video_rect_for(
+                let Some(video) = video_rect_for(
                     f64::from(allocation_width),
                     f64::from(allocation_height),
                     f64::from(width),
@@ -2825,12 +2922,7 @@ impl WebcamModel {
                 ) else {
                     return;
                 };
-                Rect {
-                    x: video.x,
-                    y: video.y,
-                    width: video.width,
-                    height: video.height,
-                }
+                video
             }
         };
         let canvas = Rect {
@@ -3108,6 +3200,73 @@ impl WebcamExport {
     }
 }
 
+/// Build the camera layer an export should bake from the editor state.
+/// Imported camera clips and the recorder's sidecar track both work; settings
+/// and layouts the user has not touched fall back to the recording's own.
+pub(super) fn export_for_state(state: &super::model::VideoEditState) -> Option<WebcamExport> {
+    let (path, start, track_seconds, video_seconds, source_size, seeded) =
+        if let Some(clip) = state.webcam_clip.as_ref() {
+            let metadata = crate::recording::editor::ffmpeg::probe_metadata(clip).ok()?;
+            (
+                clip.to_path_buf(),
+                0.0,
+                metadata.duration_seconds,
+                state.metadata.duration_seconds,
+                (metadata.width, metadata.height),
+                LayerSettings::default(),
+            )
+        } else {
+            let sidecar = crate::recording::editor::sidecar::PointerSidecar::load_next_to_video(
+                &state.footage_path(),
+            )?;
+            let track = sidecar.webcam.as_ref().filter(|track| track.is_valid())?;
+            let path = sidecar.webcam_path(&state.footage_path())?.to_path_buf();
+            (
+                path,
+                track.start,
+                track.duration,
+                state.metadata.duration_seconds,
+                (track.width, track.height),
+                LayerSettings::from_track(track),
+            )
+        };
+    let seeded_layouts = LayoutSettings {
+        default_layout: layout_from_legacy(&seeded),
+        ..LayoutSettings::default()
+    };
+    let settings = state.webcam_settings.unwrap_or(seeded).clamped();
+    let layouts = state
+        .webcam_layouts
+        .clone()
+        .unwrap_or(seeded_layouts)
+        .clamped();
+    if !layouts.uses_camera() || !settings.enabled {
+        return None;
+    }
+    let silence = if settings.hide_during_silence.is_some() {
+        super::silence::silent_ranges(&state.footage_path()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let last_frame = last_camera_seconds(
+        track_seconds,
+        crate::recording::editor::ffmpeg::probe_frame_rate(&path),
+    );
+    Some(WebcamExport {
+        path,
+        settings,
+        layouts,
+        split_gap: 0.0,
+        pane_radius: 0.0,
+        track_seconds,
+        start,
+        video_seconds,
+        last_frame,
+        source_size,
+        silence,
+    })
+}
+
 /// The layout a legacy layer starts from. Old project files only know the
 /// enabled and fullscreen switches; a new document opens on the bubble the
 /// recorder drew.
@@ -3323,19 +3482,18 @@ fn decode_loop(shared: Arc<Shared>) {
 fn decode_frame(path: &Path, seconds: f64, size: (u32, u32)) -> Option<(Vec<u8>, u32, u32)> {
     let (width, height) = size;
     let frame_len = width as usize * height as usize * 4;
-    let mut child =
-        crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-            .args(["-ss", &format!("{seconds:.6}")])
-            .arg("-i")
-            .arg(path)
-            .args(["-frames:v", "1"])
-            .args(["-vf", &format!("scale={width}:{height},setsar=1")])
-            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-ss", &format!("{seconds:.6}")])
+        .arg("-i")
+        .arg(path)
+        .args(["-frames:v", "1"])
+        .args(["-vf", &format!("scale={width}:{height},setsar=1")])
+        .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let mut stdout = child.stdout.take()?;
     let mut buffer = vec![0u8; frame_len];
     let read = stdout.read_exact(&mut buffer).is_ok();
@@ -3424,19 +3582,18 @@ impl TrackReader {
                 ",tpad=start_mode=clone:start_duration={lead_seconds:.6}"
             ));
         }
-        let mut child =
-            crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
-                .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-                .args(["-ss", &format!("{start_seconds:.6}")])
-                .arg("-i")
-                .arg(path)
-                .args(["-vf", &filter])
-                .args(["-frames:v", &frames.to_string()])
-                .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+            .args(["-ss", &format!("{start_seconds:.6}")])
+            .arg("-i")
+            .arg(path)
+            .args(["-vf", &filter])
+            .args(["-frames:v", &frames.to_string()])
+            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
         let stdout = child.stdout.take()?;
         Some(Self {
             child,
@@ -4319,8 +4476,8 @@ fn pixel_rect(rect: Rect, size: (u32, u32)) -> (u32, u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::video_editor::pixels::{Nv12Converter, YuvSpace};
-    use crate::video_editor::timeline::{ZoomClip, ZoomMode};
+    use crate::recording::editor::model::{ZoomClip, ZoomMode};
+    use crate::recording::editor::pixels::{Nv12Converter, YuvSpace};
 
     fn solid(width: u32, height: u32, bgra: [u8; 4]) -> Vec<u8> {
         bgra.iter()
@@ -5852,10 +6009,8 @@ mod tests {
             end,
             scale: 2.0,
             center: (0.0, 0.0),
-            hidden: false,
             mode: ZoomMode::Auto,
-            instant: false,
-            anchor: None,
+            ..ZoomClip::default()
         };
         let clips = vec![clip(3.0, 8.0)];
         assert_eq!(zoom_shrink_at(&[], 5.0, 0.0), 0.0);
@@ -6160,19 +6315,18 @@ mod tests {
             return;
         }
         let path = dir.join("camera.mp4");
-        let status =
-            crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
-                .args(["-y", "-hide_banner", "-loglevel", "error"])
-                .args([
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=c=red:s=32x32:r=30:d=0.4",
-                    "-pix_fmt",
-                    "yuv420p",
-                ])
-                .arg(&path)
-                .status();
+        let status = crate::recording::editor::ffmpeg::ffmpeg_command()
+            .args(["-y", "-hide_banner", "-loglevel", "error"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=32x32:r=30:d=0.4",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .status();
         if !matches!(status, Ok(status) if status.success()) {
             crate::test_support::skip_without_media(
                 "skipping the camera last-frame test: ffmpeg is unavailable",

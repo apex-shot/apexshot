@@ -37,6 +37,7 @@ use super::model::{EditorTool, VideoEditState, VideoMetadata, DEFAULT_FRAME_RATE
 use super::presets;
 use super::project::{self, persist_video_session};
 use super::ui_support::install_recording_editor_css;
+use super::webcam::WebcamModel;
 use gtk4::{
     gdk, gio, glib, prelude::*, Align, Application, ApplicationWindow, Box as GtkBox, Button,
     DropTarget, EventControllerKey, FileChooserAction, FileChooserNative, FileFilter, GestureClick,
@@ -296,6 +297,37 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
 
     presets_popover::attach(&presets_btn, state.clone(), ping.clone());
 
+    let webcam = Rc::new(WebcamModel::new({
+        let ping = ping.clone();
+        Rc::new(move || ping()) as Rc<dyn Fn()>
+    }));
+    webcam.set_stage_listener({
+        let ping = ping.clone();
+        Rc::new(move || ping())
+    });
+    {
+        let mut guard = state.lock().unwrap();
+        let footage = guard.footage_path();
+        let duration = guard.metadata.duration_seconds;
+        if let Some(clip) = guard.webcam_clip.clone() {
+            webcam.load_clip(Some(&footage), &clip, duration);
+            if guard.webcam_settings.is_none() {
+                guard.webcam_settings = webcam.settings();
+            }
+            if guard.webcam_layouts.is_none() {
+                guard.webcam_layouts = Some(webcam.layouts());
+            }
+        } else {
+            webcam.load(Some(&footage), duration);
+        }
+        if let Some(settings) = guard.webcam_settings {
+            webcam.set_settings(settings);
+        }
+        if let Some(layouts) = guard.webcam_layouts.clone() {
+            webcam.set_layouts(layouts);
+        }
+    }
+
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
     workspace.add_css_class("recording-editor-workspace");
     workspace.set_hexpand(true);
@@ -306,8 +338,12 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     stage.set_hexpand(true);
     stage.set_vexpand(true);
     let preview_media = media.borrow().clone();
-    let (preview_widget, _, _) =
-        preview::build_preview_with_media(state.clone(), preview_media, ping.clone());
+    let (preview_widget, _, _) = preview::build_preview_with_media(
+        state.clone(),
+        preview_media,
+        webcam.clone(),
+        ping.clone(),
+    );
     stage.append(&stage_header);
     stage.append(&preview_widget);
     stage.append(&preview::build_stage_tools(
@@ -327,6 +363,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let (sidebar, layers) = tool_sidebar::build_tool_sidebar(
         state.clone(),
         media.clone(),
+        webcam.clone(),
         ping.clone(),
         sidebar_pause_playback,
     );
@@ -381,6 +418,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     drop_target.connect_drop({
         let state = state.clone();
         let media = media.clone();
+        let webcam = webcam.clone();
         let filmstrip = filmstrip.clone();
         let window = window.clone();
         let ping = ping.clone();
@@ -397,7 +435,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
             let Some(path) = file.path() else {
                 return false;
             };
-            load_preview_video(path, &state, &media, &filmstrip, &window, &ping)
+            load_preview_video(path, &state, &media, &webcam, &filmstrip, &window, &ping)
         }
     });
     preview_widget.add_controller(drop_target);
@@ -408,6 +446,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     open_click.connect_released({
         let state = state.clone();
         let media = media.clone();
+        let webcam = webcam.clone();
         let filmstrip = filmstrip.clone();
         let window = window.clone();
         let ping = ping.clone();
@@ -426,6 +465,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
                 &window,
                 state.clone(),
                 media.clone(),
+                webcam.clone(),
                 filmstrip.clone(),
                 ping.clone(),
                 open_video_chooser.clone(),
@@ -759,6 +799,7 @@ fn load_preview_video(
     path: PathBuf,
     state: &Arc<Mutex<VideoEditState>>,
     media: &Rc<RefCell<Option<MediaStream>>>,
+    webcam: &Rc<WebcamModel>,
     filmstrip: &Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     window: &ApplicationWindow,
     ping: &Rc<dyn Fn()>,
@@ -784,6 +825,31 @@ fn load_preview_video(
         *guard = next;
     }
     filmstrip.borrow_mut().clear();
+    {
+        let mut guard = state.lock().unwrap();
+        let footage = guard.footage_path();
+        let duration = guard.metadata.duration_seconds;
+        if let Some(clip) = guard.webcam_clip.clone() {
+            webcam.load_clip(Some(&footage), &clip, duration);
+            if guard.webcam_settings.is_none() {
+                guard.webcam_settings = webcam.settings();
+            }
+            if guard.webcam_layouts.is_none() {
+                guard.webcam_layouts = Some(webcam.layouts());
+            }
+        } else {
+            webcam.load(Some(&footage), duration);
+        }
+        let settings = guard.webcam_settings;
+        let layouts = guard.webcam_layouts.clone();
+        drop(guard);
+        if let Some(settings) = settings {
+            webcam.set_settings(settings);
+        }
+        if let Some(layouts) = layouts {
+            webcam.set_layouts(layouts);
+        }
+    }
     spawn_filmstrip_job(metadata, filmstrip.clone(), state.clone(), ping.clone());
     let has_mouse_data = state.lock().unwrap().supports_auto_zoom();
     if let Some(player) = media.borrow().as_ref() {
@@ -881,6 +947,7 @@ fn show_open_preview_video(
     window: &ApplicationWindow,
     state: Arc<Mutex<VideoEditState>>,
     media: Rc<RefCell<Option<MediaStream>>>,
+    webcam: Rc<WebcamModel>,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     ping: Rc<dyn Fn()>,
     open_video_chooser: OpenVideoChooser,
@@ -912,7 +979,7 @@ fn show_open_preview_video(
         }
         if response == ResponseType::Accept {
             if let Some(path) = selected_file.and_then(|file| file.path()) {
-                load_preview_video(path, &state, &media, &filmstrip, &window, &ping);
+                load_preview_video(path, &state, &media, &webcam, &filmstrip, &window, &ping);
             }
         }
     });

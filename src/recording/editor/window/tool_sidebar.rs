@@ -69,6 +69,7 @@ pub(super) struct ToolSidebar {
 pub(super) fn build_tool_sidebar(
     state: Arc<Mutex<VideoEditState>>,
     media: Rc<RefCell<Option<MediaStream>>>,
+    webcam: Rc<crate::recording::editor::webcam::WebcamModel>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) -> (ToolSidebar, GtkBox) {
@@ -80,6 +81,12 @@ pub(super) fn build_tool_sidebar(
 
     let cursor_panel = build_cursor_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let background_panel = build_background_panel(state.clone(), on_change.clone());
+    let webcam_panel = build_webcam_panel(
+        state.clone(),
+        webcam,
+        on_change.clone(),
+        pause_playback.clone(),
+    );
     let zoom_panel = build_zoom_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let redact = super::redaction_panel::build_redaction_panel(
         state.clone(),
@@ -91,6 +98,7 @@ pub(super) fn build_tool_sidebar(
     pages.set_vhomogeneous(false);
     pages.add_named(&background_panel.widget, Some("canvas"));
     pages.add_named(&cursor_panel.widget, Some("cursor"));
+    pages.add_named(&webcam_panel.widget, Some("webcam"));
     pages.add_named(&redact.widget, Some("redact"));
     let (tabs, redact_tab) = super::tool_section::build_tool_section(&pages);
     root.append(&tabs);
@@ -134,6 +142,7 @@ pub(super) fn build_tool_sidebar(
         }
         (background_panel.refresh)();
         (cursor_panel.refresh)();
+        (webcam_panel.refresh)();
         (zoom_panel.refresh)();
         (layers.refresh)();
     });
@@ -149,6 +158,7 @@ pub(super) fn build_tool_sidebar(
 include!("layers.rs");
 include!("tool_sidebar_cursor.rs");
 include!("tool_sidebar_background.rs");
+include!("tool_sidebar_webcam.rs");
 
 pub(super) struct SidebarSection {
     pub(super) root: GtkBox,

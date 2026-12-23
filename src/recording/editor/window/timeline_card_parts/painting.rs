@@ -2058,3 +2058,30 @@ mod tests {
         assert_eq!(super::format_ruler_label(0.4, 0.5), "0:00.4");
     }
 }
+
+/// Draw the webcam layout-change lane: one orange bar per layout cue, with
+/// each cue owning the time until the next change.
+pub fn draw_webcam_lane(
+    state: &VideoEditState,
+    light: bool,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+) {
+    let layouts = state.webcam_layouts.clone().unwrap_or_default();
+    let end = state.content_end_seconds().max(0.0);
+    let mut bars = Vec::new();
+    for (index, cue) in layouts.cues.iter().enumerate() {
+        let until = layouts
+            .cues
+            .get(index + 1)
+            .map(|next| next.at)
+            .unwrap_or(end)
+            .max(cue.at + 0.05);
+        bars.push((cue.at, until, (1.0, 0.45, 0.12, 0.95)));
+    }
+    if bars.is_empty() {
+        bars.push((0.0, end.max(0.05), (1.0, 0.45, 0.12, 0.35)));
+    }
+    draw_thin_lane(state, &t("Webcam"), &bars, light, cr, width, height);
+}

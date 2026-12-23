@@ -199,6 +199,30 @@ pub fn preview_click(volume: f64) {
     std::thread::spawn(move || play_preview_click(volume));
 }
 
+#[cfg(windows)]
+fn play_preview_click(volume: f64) {
+    const SND_MEMORY: u32 = 0x0004;
+    const SND_NODEFAULT: u32 = 0x0002;
+    let Some(sound) = scaled(CLICK_WAV, volume) else {
+        return;
+    };
+    unsafe {
+        PlaySoundW(
+            sound.as_ptr().cast(),
+            std::ptr::null_mut(),
+            SND_MEMORY | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "winmm")]
+extern "system" {
+    fn PlaySoundW(sound: *const std::ffi::c_void, module: *mut std::ffi::c_void, flags: u32)
+        -> i32;
+}
+
+#[cfg(not(windows))]
 fn play_preview_click(volume: f64) {
     let Some(wav) = scaled(CLICK_WAV, volume) else {
         return;
@@ -227,6 +251,7 @@ fn play_preview_click(volume: f64) {
 
 /// One scaled copy of the click per volume, so a slider that settles on the
 /// same level does not rewrite the file on every tick.
+#[cfg(not(windows))]
 fn click_preview_path(volume: f64) -> PathBuf {
     let milli = (volume * 1000.0).round() as u32;
     std::env::temp_dir().join(format!(
