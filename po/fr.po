@@ -6600,3 +6600,60 @@ msgstr "Inclinez d’abord l’image avec Zoom ou Rotation"
 
 msgid "Zoom the image inside the composition"
 msgstr "Zoomez l’image dans la composition"
+
+msgid "Add change"
+msgstr "Ajouter un changement"
+
+msgid "Automatic split"
+msgstr "Séparation automatique"
+
+msgid "Change at"
+msgstr "Changement à"
+
+msgid "Choose camera clip"
+msgstr "Choisir un clip caméra"
+
+msgid "Cutout"
+msgstr "Détourage"
+
+msgid "Cutout position"
+msgstr "Position du détourage"
+
+msgid "Cutout size"
+msgstr "Taille du détourage"
+
+msgid "Height"
+msgstr "Hauteur"
+
+msgid "Horizontal position"
+msgstr "Position horizontale"
+
+msgid "Import camera clip…"
+msgstr "Importer un clip caméra…"
+
+msgid "Padded panes"
+msgstr "Volets avec marge"
+
+msgid "Remove camera clip"
+msgstr "Supprimer le clip caméra"
+
+msgid "Screen share"
+msgstr "Part de l'écran"
+
+msgid "Silence length"
+msgstr "Durée du silence"
+
+msgid "Size while zoomed"
+msgstr "Taille pendant le zoom"
+
+msgid "Swap sides"
+msgstr "Inverser les côtés"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "Cet enregistrement n'a pas de calque caméra. Importe un clip caméra pour en ajouter un."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "Utilise un fichier vidéo comme calque caméra par-dessus cet enregistrement."
+
+msgid "Vertical position"
+msgstr "Position verticale"

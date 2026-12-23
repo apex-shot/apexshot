@@ -6587,3 +6587,60 @@ msgstr "Inclina la imagen primero con Zoom o Rotación"
 
 msgid "Zoom the image inside the composition"
 msgstr "Amplía la imagen dentro de la composición"
+
+msgid "Add change"
+msgstr "Añadir cambio"
+
+msgid "Automatic split"
+msgstr "División automática"
+
+msgid "Change at"
+msgstr "Cambio en"
+
+msgid "Choose camera clip"
+msgstr "Elegir clip de cámara"
+
+msgid "Cutout"
+msgstr "Recorte"
+
+msgid "Cutout position"
+msgstr "Posición del recorte"
+
+msgid "Cutout size"
+msgstr "Tamaño del recorte"
+
+msgid "Height"
+msgstr "Altura"
+
+msgid "Horizontal position"
+msgstr "Posición horizontal"
+
+msgid "Import camera clip…"
+msgstr "Importar clip de cámara…"
+
+msgid "Padded panes"
+msgstr "Paneles con relleno"
+
+msgid "Remove camera clip"
+msgstr "Quitar clip de cámara"
+
+msgid "Screen share"
+msgstr "Parte de pantalla"
+
+msgid "Silence length"
+msgstr "Duración del silencio"
+
+msgid "Size while zoomed"
+msgstr "Tamaño al hacer zoom"
+
+msgid "Swap sides"
+msgstr "Intercambiar lados"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "Esta grabación no tiene capa de cámara. Importa un clip de cámara para añadir una."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "Usa un archivo de vídeo como capa de cámara sobre esta grabación."
+
+msgid "Vertical position"
+msgstr "Posición vertical"

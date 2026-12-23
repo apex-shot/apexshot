@@ -6509,3 +6509,60 @@ msgstr "أَمِل الصورة باستخدام التكبير أو التدو�
 
 msgid "Zoom the image inside the composition"
 msgstr "قرّب الصورة داخل التكوين"
+
+msgid "Add change"
+msgstr "إضافة تغيير"
+
+msgid "Automatic split"
+msgstr "تقسيم تلقائي"
+
+msgid "Change at"
+msgstr "التغيير عند"
+
+msgid "Choose camera clip"
+msgstr "اختيار مقطع الكاميرا"
+
+msgid "Cutout"
+msgstr "قص"
+
+msgid "Cutout position"
+msgstr "موضع القص"
+
+msgid "Cutout size"
+msgstr "حجم القص"
+
+msgid "Height"
+msgstr "الارتفاع"
+
+msgid "Horizontal position"
+msgstr "الموضع الأفقي"
+
+msgid "Import camera clip…"
+msgstr "استيراد مقطع الكاميرا…"
+
+msgid "Padded panes"
+msgstr "لوحات بحشو"
+
+msgid "Remove camera clip"
+msgstr "إزالة مقطع الكاميرا"
+
+msgid "Screen share"
+msgstr "حصة الشاشة"
+
+msgid "Silence length"
+msgstr "مدة الصمت"
+
+msgid "Size while zoomed"
+msgstr "الحجم أثناء التكبير"
+
+msgid "Swap sides"
+msgstr "تبديل الجانبين"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "لا يحتوي هذا التسجيل على طبقة كاميرا. استورد مقطع كاميرا لإضافته."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "استخدم ملف فيديو كطبقة كاميرا فوق هذا التسجيل."
+
+msgid "Vertical position"
+msgstr "الموضع العمودي"

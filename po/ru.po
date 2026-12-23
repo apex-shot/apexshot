@@ -6569,3 +6569,60 @@ msgstr "Сначала наклоните изображение с помощь
 
 msgid "Zoom the image inside the composition"
 msgstr "Масштабируйте изображение внутри композиции"
+
+msgid "Add change"
+msgstr "Добавить изменение"
+
+msgid "Automatic split"
+msgstr "Автоматическое разделение"
+
+msgid "Change at"
+msgstr "Изменение в"
+
+msgid "Choose camera clip"
+msgstr "Выбрать клип камеры"
+
+msgid "Cutout"
+msgstr "Вырезка"
+
+msgid "Cutout position"
+msgstr "Положение вырезки"
+
+msgid "Cutout size"
+msgstr "Размер вырезки"
+
+msgid "Height"
+msgstr "Высота"
+
+msgid "Horizontal position"
+msgstr "Горизонтальное положение"
+
+msgid "Import camera clip…"
+msgstr "Импортировать клип камеры…"
+
+msgid "Padded panes"
+msgstr "Панели с отступами"
+
+msgid "Remove camera clip"
+msgstr "Удалить клип камеры"
+
+msgid "Screen share"
+msgstr "Доля экрана"
+
+msgid "Silence length"
+msgstr "Длительность тишины"
+
+msgid "Size while zoomed"
+msgstr "Размер при зуме"
+
+msgid "Swap sides"
+msgstr "Поменять стороны"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "В этой записи нет слоя камеры. Импортируйте клип камеры, чтобы добавить его."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "Использовать видеофайл как слой камеры поверх этой записи."
+
+msgid "Vertical position"
+msgstr "Вертикальное положение"

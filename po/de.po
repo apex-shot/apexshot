@@ -6589,3 +6589,60 @@ msgstr "Neige das Bild zuerst mit Zoom oder Drehung"
 
 msgid "Zoom the image inside the composition"
 msgstr "Zoome das Bild innerhalb der Komposition"
+
+msgid "Add change"
+msgstr "Änderung hinzufügen"
+
+msgid "Automatic split"
+msgstr "Automatischer Split"
+
+msgid "Change at"
+msgstr "Änderung bei"
+
+msgid "Choose camera clip"
+msgstr "Kamera-Clip auswählen"
+
+msgid "Cutout"
+msgstr "Ausschnitt"
+
+msgid "Cutout position"
+msgstr "Ausschnittposition"
+
+msgid "Cutout size"
+msgstr "Ausschnittgröße"
+
+msgid "Height"
+msgstr "Höhe"
+
+msgid "Horizontal position"
+msgstr "Horizontale Position"
+
+msgid "Import camera clip…"
+msgstr "Kamera-Clip importieren…"
+
+msgid "Padded panes"
+msgstr "Gepolsterte Bereiche"
+
+msgid "Remove camera clip"
+msgstr "Kamera-Clip entfernen"
+
+msgid "Screen share"
+msgstr "Bildschirmanteil"
+
+msgid "Silence length"
+msgstr "Stillelänge"
+
+msgid "Size while zoomed"
+msgstr "Größe beim Zoomen"
+
+msgid "Swap sides"
+msgstr "Seiten tauschen"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "Diese Aufnahme hat keine Kameraebene. Importiere einen Kamera-Clip, um eine hinzuzufügen."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "Verwende eine Videodatei als Kameraebene über dieser Aufnahme."
+
+msgid "Vertical position"
+msgstr "Vertikale Position"

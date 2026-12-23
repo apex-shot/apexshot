@@ -6483,3 +6483,60 @@ msgstr "先にズームまたは回転で画像を傾けます"
 
 msgid "Zoom the image inside the composition"
 msgstr "構図内で画像をズームします"
+
+msgid "Add change"
+msgstr "変更を追加"
+
+msgid "Automatic split"
+msgstr "自動分割"
+
+msgid "Change at"
+msgstr "変更位置"
+
+msgid "Choose camera clip"
+msgstr "カメラクリップを選択"
+
+msgid "Cutout"
+msgstr "切り抜き"
+
+msgid "Cutout position"
+msgstr "切り抜き位置"
+
+msgid "Cutout size"
+msgstr "切り抜きサイズ"
+
+msgid "Height"
+msgstr "高さ"
+
+msgid "Horizontal position"
+msgstr "水平位置"
+
+msgid "Import camera clip…"
+msgstr "カメラクリップを読み込む…"
+
+msgid "Padded panes"
+msgstr "余白付きペイン"
+
+msgid "Remove camera clip"
+msgstr "カメラクリップを削除"
+
+msgid "Screen share"
+msgstr "画面の割合"
+
+msgid "Silence length"
+msgstr "無音の長さ"
+
+msgid "Size while zoomed"
+msgstr "ズーム時のサイズ"
+
+msgid "Swap sides"
+msgstr "左右を入れ替え"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "この録画にはカメラレイヤーがありません。カメラクリップを読み込んで追加してください。"
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "この録画の上にカメラレイヤーとして動画ファイルを使用します。"
+
+msgid "Vertical position"
+msgstr "垂直位置"

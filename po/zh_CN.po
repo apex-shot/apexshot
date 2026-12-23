@@ -6475,3 +6475,60 @@ msgstr "请先使用缩放或旋转倾斜图像"
 
 msgid "Zoom the image inside the composition"
 msgstr "在构图中缩放图像"
+
+msgid "Add change"
+msgstr "添加变化"
+
+msgid "Automatic split"
+msgstr "自动分割"
+
+msgid "Change at"
+msgstr "变化时间"
+
+msgid "Choose camera clip"
+msgstr "选择摄像头片段"
+
+msgid "Cutout"
+msgstr "抠像"
+
+msgid "Cutout position"
+msgstr "抠像位置"
+
+msgid "Cutout size"
+msgstr "抠像大小"
+
+msgid "Height"
+msgstr "高度"
+
+msgid "Horizontal position"
+msgstr "水平位置"
+
+msgid "Import camera clip…"
+msgstr "导入摄像头片段…"
+
+msgid "Padded panes"
+msgstr "留白分屏"
+
+msgid "Remove camera clip"
+msgstr "移除摄像头片段"
+
+msgid "Screen share"
+msgstr "屏幕占比"
+
+msgid "Silence length"
+msgstr "静音时长"
+
+msgid "Size while zoomed"
+msgstr "缩放时大小"
+
+msgid "Swap sides"
+msgstr "交换两侧"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "此录制没有摄像头图层。导入摄像头片段以添加图层。"
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "使用视频文件作为此录制上的摄像头图层。"
+
+msgid "Vertical position"
+msgstr "垂直位置"
