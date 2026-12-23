@@ -4,7 +4,7 @@ use super::sidecar::{
 };
 use anyhow::{anyhow, bail, Context};
 use std::io::{ErrorKind, Read};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const TARGET_SAMPLE_RATE: f64 = 12.0;
 const MIN_SAMPLE_RATE: f64 = 2.0;

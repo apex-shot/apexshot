@@ -30,9 +30,6 @@ const SAMPLE_BYTES: usize = 2;
 /// not wait on a long decode.
 const CHUNK_BYTES: usize = SAMPLE_BYTES * CHANNELS as usize * (SAMPLE_RATE as usize / 50);
 
-/// How far the playhead may drift from the sound before it is restarted.
-const SYNC_TOLERANCE_SECONDS: f64 = 0.3;
-
 /// The stream name the editor's sound runs under. It has to differ from the
 /// video's: the audio server remembers a mute per application name, and the
 /// editor's video stream is muted on purpose.

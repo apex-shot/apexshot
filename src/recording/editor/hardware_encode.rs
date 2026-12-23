@@ -21,7 +21,6 @@
 //! only that (`ffmpeg-free` on Fedora).
 
 use super::export_settings::{Codec, HardwarePreference};
-use std::process::Command;
 use std::sync::OnceLock;
 
 /// The environment variable that opts an export into hardware encoding. Unset
