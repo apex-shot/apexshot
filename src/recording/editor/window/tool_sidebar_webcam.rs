@@ -38,6 +38,10 @@ fn build_webcam_panel(
         MIN_SPLIT_RATIO, MAX_SPLIT_RATIO,
     };
 
+    let panel = GtkBox::new(Orientation::Vertical, 0);
+    panel.add_css_class("recording-editor-zoom-panel");
+    panel.set_hexpand(true);
+    panel.set_vexpand(true);
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.add_css_class("recording-editor-zoom-body");
     body.set_hexpand(true);
@@ -61,14 +65,14 @@ fn build_webcam_panel(
     clip_name.add_css_class("recording-editor-zoom-hint");
     clip_name.set_xalign(0.0);
     clip_name.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-    clip_name.set_max_width_chars(26);
+    clip_name.set_max_width_chars(22);
     let no_camera = Label::new(Some(&t(
         "This recording has no camera layer. Import a camera clip to add one.",
     )));
     no_camera.add_css_class("recording-editor-zoom-hint");
     no_camera.set_wrap(true);
     no_camera.set_xalign(0.0);
-    no_camera.set_max_width_chars(32);
+    no_camera.set_max_width_chars(26);
     let camera_error = Label::new(None);
     camera_error.add_css_class("recording-editor-zoom-hint");
     camera_error.set_wrap(true);
@@ -85,11 +89,11 @@ fn build_webcam_panel(
     enabled_row.append(&enabled_label);
     enabled_row.append(&enabled);
 
-    camera_section.body.append(&import);
-    camera_section.body.append(&remove_clip);
+    body.append(&import);
+    body.append(&no_camera);
+    body.append(&camera_error);
     camera_section.body.append(&clip_name);
-    camera_section.body.append(&no_camera);
-    camera_section.body.append(&camera_error);
+    camera_section.body.append(&remove_clip);
     camera_section.body.append(&enabled_row);
     body.append(&camera_section.root);
 
@@ -158,7 +162,9 @@ fn build_webcam_panel(
         button.set_has_frame(false);
         button.set_hexpand(true);
         button.set_tooltip_text(Some(&t(tooltip)));
-        button.set_child(Some(&Label::new(Some(&t(label)))));
+        let layout_label = Label::new(Some(&t(label)));
+        layout_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        button.set_child(Some(&layout_label));
         if let Some(first) = &first_layout {
             button.set_group(Some(first));
         } else {
@@ -184,7 +190,7 @@ fn build_webcam_panel(
                 });
             }
         });
-        layout_grid.attach(&button, (index % 3) as i32, (index / 3) as i32, 1, 1);
+        layout_grid.attach(&button, (index % 2) as i32, (index / 2) as i32, 1, 1);
         layout_buttons.push((layout, button));
     }
     layout_section.body.append(&layout_grid);
@@ -407,10 +413,10 @@ fn build_webcam_panel(
     placement_section.body.append(&size_h.widget());
     placement_section.body.append(&radius.widget());
     placement_section.body.append(&zoomed_scale.widget());
-    placement_section.body.append(&delay.widget());
-    placement_section.body.append(&mirror_row);
-    placement_section.body.append(&silence_row);
-    placement_section.body.append(&silence_seconds.widget());
+    camera_section.body.append(&delay.widget());
+    camera_section.body.append(&mirror_row);
+    camera_section.body.append(&silence_row);
+    camera_section.body.append(&silence_seconds.widget());
     body.append(&placement_section.root);
 
     let split_section = sidebar_section(&t("Split"), true);
@@ -639,12 +645,13 @@ fn build_webcam_panel(
             let error = webcam.error();
             camera_error.set_visible(error.is_some());
             camera_error.set_text(error.as_deref().unwrap_or(""));
+            camera_section.root.set_visible(has_track);
+            layout_section.root.set_visible(has_track);
+            placement_section.root.set_visible(has_track && editing == CameraLayout::CameraOverlay);
+            split_section.root.set_visible(has_track && editing == CameraLayout::SplitScreen);
+            cutout_section.root.set_visible(has_track && editing == CameraLayout::CameraCutout);
             enabled_row.set_sensitive(has_track);
             sync_switch(&enabled, settings.enabled);
-            layout_section.root.set_sensitive(has_track);
-            placement_section.root.set_sensitive(has_track);
-            split_section.root.set_sensitive(has_track);
-            cutout_section.root.set_sensitive(has_track);
             layout_status.set_text(&if selected_valid {
                 let at = layouts
                     .cues
@@ -672,19 +679,6 @@ fn build_webcam_panel(
             sync_switch(&silence, settings.hide_during_silence.is_some());
             silence_seconds.set_value(settings.hide_during_silence.unwrap_or(5.0));
             silence_seconds.set_sensitive(settings.hide_during_silence.is_some());
-            placement_section
-                .root
-                .set_visible(editing == CameraLayout::CameraOverlay
-                    || editing == CameraLayout::FullscreenCamera
-                    || editing == CameraLayout::SplitScreen
-                    || editing == CameraLayout::CameraCutout);
-            let overlay_controls = editing == CameraLayout::CameraOverlay;
-            position_x.widget().set_visible(overlay_controls);
-            position_y.widget().set_visible(overlay_controls);
-            size_w.widget().set_visible(overlay_controls);
-            size_h.widget().set_visible(overlay_controls);
-            radius.widget().set_visible(overlay_controls);
-            split_section.root.set_visible(editing == CameraLayout::SplitScreen);
             split_ratio.set_value(
                 if layouts.split_auto {
                     webcam.auto_split_share(frame_aspect)
@@ -696,7 +690,6 @@ fn build_webcam_panel(
             sync_switch(&split_auto, layouts.split_auto);
             sync_switch(&split_flip, layouts.split_flip);
             sync_switch(&split_padded, layouts.split_padded);
-            cutout_section.root.set_visible(editing == CameraLayout::CameraCutout);
             cutout_x.set_value(layouts.cutout_position_x);
             cutout_size.set_value(layouts.cutout_size);
             cutout_softness.set_value(layouts.cutout_softness);
@@ -706,8 +699,11 @@ fn build_webcam_panel(
     };
     refresh();
 
+    let scroll = sidebar_scroll(&body);
+    scroll.set_propagate_natural_width(false);
+    panel.append(&scroll);
     ClipsPage {
-        widget: body,
+        widget: panel,
         refresh,
     }
 }
@@ -731,6 +727,12 @@ mod webcam_panel_tests {
             "Cutout position",
             "set_layouts(layouts.clone())",
             "set_settings(settings)",
+            "panel.add_css_class(\"recording-editor-zoom-panel\")",
+            "scroll.set_propagate_natural_width(false)",
+            "camera_section.root.set_visible(has_track)",
+            "placement_section.root.set_visible(has_track && editing == CameraLayout::CameraOverlay)",
+            "split_section.root.set_visible(has_track && editing == CameraLayout::SplitScreen)",
+            "cutout_section.root.set_visible(has_track && editing == CameraLayout::CameraCutout)",
         ] {
             assert!(source.contains(control), "the Webcam panel needs {control}");
         }
