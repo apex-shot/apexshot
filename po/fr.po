@@ -6660,3 +6660,37 @@ msgstr "Utilise un fichier vidéo comme calque caméra par-dessus cet enregistre
 
 msgid "Vertical position"
 msgstr "Position verticale"
+
+msgid "Camera Settings"
+msgstr "Paramètres caméra"
+
+msgid "Change {current} of {total}"
+msgstr "Modification {current} sur {total}"
+
+msgid "Changes"
+msgstr "Modifications"
+
+msgid "Delete this change"
+msgstr "Supprimer cette modification"
+
+msgid "No placement settings for this style."
+msgstr "Aucun paramètre de placement pour ce style."
+
+msgid "Remove camera clip?"
+msgstr "Supprimer le clip caméra ?"
+
+msgid "Replace camera clip…"
+msgstr "Remplacer le clip caméra…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"Sélectionne une modification sur la timeline ou dans Calques pour la modifier dans la barre latérale droite."
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr ""
+"Le clip caméra est retiré de ce projet. Tes fichiers d’origine restent intacts."
+
+msgid "Webcam Settings"
+msgstr "Paramètres de la webcam"

@@ -6569,3 +6569,36 @@ msgstr "استخدم ملف فيديو كطبقة كاميرا فوق هذا ا�
 
 msgid "Vertical position"
 msgstr "الموضع العمودي"
+
+msgid "Camera Settings"
+msgstr "إعدادات الكاميرا"
+
+msgid "Change {current} of {total}"
+msgstr "التغيير {current} من {total}"
+
+msgid "Changes"
+msgstr "التغييرات"
+
+msgid "Delete this change"
+msgstr "حذف هذا التغيير"
+
+msgid "No placement settings for this style."
+msgstr "لا توجد إعدادات موضع لهذا النمط."
+
+msgid "Remove camera clip?"
+msgstr "إزالة مقطع الكاميرا؟"
+
+msgid "Replace camera clip…"
+msgstr "استبدال مقطع الكاميرا…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"اختر تغييرًا في المخطط الزمني أو في الطبقات لتحريره في الشريط الجانبي الأيمن."
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr "تتم إزالة مقطع الكاميرا من هذا المشروع. تبقى ملفاتك الأصلية سليمة."
+
+msgid "Webcam Settings"
+msgstr "إعدادات الكاميرا"

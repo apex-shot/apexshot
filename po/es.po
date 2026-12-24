@@ -6647,3 +6647,37 @@ msgstr "Usa un archivo de vídeo como capa de cámara sobre esta grabación."
 
 msgid "Vertical position"
 msgstr "Posición vertical"
+
+msgid "Camera Settings"
+msgstr "Ajustes de cámara"
+
+msgid "Change {current} of {total}"
+msgstr "Cambio {current} de {total}"
+
+msgid "Changes"
+msgstr "Cambios"
+
+msgid "Delete this change"
+msgstr "Eliminar este cambio"
+
+msgid "No placement settings for this style."
+msgstr "No hay ajustes de colocación para este estilo."
+
+msgid "Remove camera clip?"
+msgstr "¿Eliminar el clip de cámara?"
+
+msgid "Replace camera clip…"
+msgstr "Reemplazar clip de cámara…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"Selecciona un cambio en la línea de tiempo o en Capas para editarlo en la barra lateral derecha."
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr ""
+"El clip de cámara se elimina de este proyecto. Tus archivos originales permanecen intactos."
+
+msgid "Webcam Settings"
+msgstr "Ajustes de webcam"

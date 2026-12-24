@@ -6649,3 +6649,37 @@ msgstr "Verwende eine Videodatei als Kameraebene über dieser Aufnahme."
 
 msgid "Vertical position"
 msgstr "Vertikale Position"
+
+msgid "Camera Settings"
+msgstr "Kameraeinstellungen"
+
+msgid "Change {current} of {total}"
+msgstr "Änderung {current} von {total}"
+
+msgid "Changes"
+msgstr "Änderungen"
+
+msgid "Delete this change"
+msgstr "Diese Änderung löschen"
+
+msgid "No placement settings for this style."
+msgstr "Keine Platzierungseinstellungen für diesen Stil."
+
+msgid "Remove camera clip?"
+msgstr "Kamera-Clip entfernen?"
+
+msgid "Replace camera clip…"
+msgstr "Kamera-Clip ersetzen…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"Wähle eine Änderung in der Zeitleiste oder in Ebenen aus, um sie in der rechten Seitenleiste zu bearbeiten."
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr ""
+"Der Kamera-Clip wird aus diesem Projekt entfernt. Deine Originaldateien bleiben unverändert."
+
+msgid "Webcam Settings"
+msgstr "Webcam-Einstellungen"

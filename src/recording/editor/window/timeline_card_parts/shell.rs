@@ -417,6 +417,13 @@ pub fn build_timeline_card(
                 .map(|(index, _)| index)
                 .unwrap_or(0);
             if let Some(cue) = layouts.cues.get(index) {
+                guard.selected_tool = crate::recording::editor::model::EditorTool::Timeline;
+                guard.selected_segment = None;
+                guard.selected_zoom = None;
+                guard.redact.selected = None;
+                guard.redact.selected_group = None;
+                guard.redact.drawing = false;
+                guard.set_add_zoom_tool(false);
                 guard.playhead_seconds = cue.at;
                 guard.webcam_selected_cue = Some(index);
             }

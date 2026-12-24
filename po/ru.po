@@ -6629,3 +6629,37 @@ msgstr "Использовать видеофайл как слой камеры
 
 msgid "Vertical position"
 msgstr "Вертикальное положение"
+
+msgid "Camera Settings"
+msgstr "Настройки камеры"
+
+msgid "Change {current} of {total}"
+msgstr "Изменение {current} из {total}"
+
+msgid "Changes"
+msgstr "Изменения"
+
+msgid "Delete this change"
+msgstr "Удалить это изменение"
+
+msgid "No placement settings for this style."
+msgstr "Для этого стиля нет настроек размещения."
+
+msgid "Remove camera clip?"
+msgstr "Удалить клип камеры?"
+
+msgid "Replace camera clip…"
+msgstr "Заменить клип камеры…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"Выберите изменение на шкале времени или в разделе «Слои», чтобы редактировать его в правой боковой панели."
+
+msgid "Webcam Settings"
+msgstr "Настройки веб-камеры"
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr ""
+"Клип камеры удаляется из этого проекта. Ваши исходные файлы остаются без изменений."

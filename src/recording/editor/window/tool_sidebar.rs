@@ -101,7 +101,7 @@ pub(super) fn build_tool_sidebar(
     pages.add_named(&cursor_panel.widget, Some("cursor"));
     pages.add_named(&webcam_panel.widget, Some("webcam"));
     pages.add_named(&redact.widget, Some("redact"));
-    let (tabs, webcam_tab, redact_tab) = super::tool_section::build_tool_section(&pages);
+    let (tabs, _webcam_tab, redact_tab) = super::tool_section::build_tool_section(&pages);
     root.append(&tabs);
     pages.connect_visible_child_name_notify({
         let state = state.clone();
@@ -130,7 +130,6 @@ pub(super) fn build_tool_sidebar(
         state.clone(),
         media,
         webcam,
-        webcam_tab,
         on_change,
         pause_playback,
         zoom_panel.selection,

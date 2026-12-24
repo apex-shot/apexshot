@@ -6543,3 +6543,35 @@ msgstr "この録画の上にカメラレイヤーとして動画ファイルを
 
 msgid "Vertical position"
 msgstr "垂直位置"
+
+msgid "Camera Settings"
+msgstr "カメラ設定"
+
+msgid "Change {current} of {total}"
+msgstr "変更 {current}/{total}"
+
+msgid "Changes"
+msgstr "変更"
+
+msgid "Delete this change"
+msgstr "この変更を削除"
+
+msgid "No placement settings for this style."
+msgstr "このスタイルに配置設定はありません。"
+
+msgid "Remove camera clip?"
+msgstr "カメラクリップを削除しますか？"
+
+msgid "Replace camera clip…"
+msgstr "カメラクリップを置き換え…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr "タイムラインまたはレイヤーで変更を選択すると、右サイドバーで編集できます。"
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr "カメラクリップはこのプロジェクトから削除されます。元のファイルはそのまま残ります。"
+
+msgid "Webcam Settings"
+msgstr "Webcam設定"

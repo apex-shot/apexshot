@@ -6535,3 +6535,35 @@ msgstr "使用视频文件作为此录制上的摄像头图层。"
 
 msgid "Vertical position"
 msgstr "垂直位置"
+
+msgid "Camera Settings"
+msgstr "相机设置"
+
+msgid "Change {current} of {total}"
+msgstr "更改 {current}/{total}"
+
+msgid "Changes"
+msgstr "更改"
+
+msgid "Delete this change"
+msgstr "删除此更改"
+
+msgid "No placement settings for this style."
+msgstr "此样式没有位置设置。"
+
+msgid "Remove camera clip?"
+msgstr "移除相机片段？"
+
+msgid "Replace camera clip…"
+msgstr "替换相机片段…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr "在时间线或图层中选择更改，即可在右侧边栏中编辑。"
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr "相机片段将从此项目中移除。你的原始文件保持不变。"
+
+msgid "Webcam Settings"
+msgstr "摄像头设置"

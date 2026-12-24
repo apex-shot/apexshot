@@ -496,7 +496,7 @@ fn build_preview_inner(
                 )
             };
             webcam_tick.set_composition_time(playhead);
-            webcam_tick.request(playhead);
+            webcam_tick.request(playhead, playing);
             webcam_tick.set_zoom_shrink(zoom_shrink);
             webcam_tick.set_stage_aspect(canvas_ratio(dims.0, dims.1) as f64);
             cancel_scan_tick.set_visible(scanning);
