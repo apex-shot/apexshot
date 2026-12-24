@@ -979,11 +979,19 @@ mod tests {
     fn windows_editor_root_gets_the_hairline_border() {
         let css = include_str!("css/01-shell-toolbar.css");
         assert!(
-            css.contains(".editor-root.editor-window-border {")
-                && css.contains("border: 1px solid rgba(255, 255, 255, 0.12);")
+            css.contains(
+                ".editor-root.editor-window-border,
+            .editor-root.editor-window-border.editor-theme-dark {"
+            ) && css.contains("border: 1px solid rgba(255, 255, 255, 0.12);")
                 && css.contains(".editor-root.editor-window-border.editor-theme-light {")
-                && css.contains("border: 1px solid rgba(17, 24, 39, 0.12);"),
-            "Windows editors need a visible hairline in both themes"
+                && css.contains("border: 1px solid rgba(17, 24, 39, 0.12);")
+                && css.contains(
+                    "window.fullscreen .editor-root.editor-window-border.editor-theme-dark,"
+                )
+                && css.contains(
+                    "window.fullscreen .editor-root.editor-window-border.editor-theme-light {"
+                ),
+            "Windows editors need a visible hairline in both themes, including dark-theme specificity over 09-theme-overrides, with fullscreen clears"
         );
         let image = include_str!("window/mod.rs");
         assert_eq!(

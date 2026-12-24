@@ -16,7 +16,8 @@
                 font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
             }
 
-            .editor-root.editor-window-border {
+            .editor-root.editor-window-border,
+            .editor-root.editor-window-border.editor-theme-dark {
                 border: 1px solid rgba(255, 255, 255, 0.12);
             }
 
@@ -25,6 +26,7 @@
             }
 
             window.fullscreen .editor-root.editor-window-border,
+            window.fullscreen .editor-root.editor-window-border.editor-theme-dark,
             window.fullscreen .editor-root.editor-window-border.editor-theme-light {
                 border: none;
             }

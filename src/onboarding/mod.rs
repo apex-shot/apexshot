@@ -924,7 +924,10 @@ mod tests {
     #[test]
     fn pane_drag_hands_begin_move_surface_coordinates() {
         let source = include_str!("mod.rs");
-        let production = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        let production = source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or(source);
         let start = production
             .find("pub(crate) fn install_pane_drag(")
             .expect("the onboarding pane drag helper");
