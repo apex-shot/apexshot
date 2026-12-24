@@ -384,9 +384,16 @@ pub fn build_history_window(app: &Application) {
         .map(|page| (page.searchable, page.search_placeholder.clone()))
         .collect();
 
+    // Attach only the first page before the window is presented; the rest are
+    // attached after the first present so mapping styles and lays out one page.
+    let mut deferred_pages: Vec<(gtk4::Widget, String, String)> = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         let name = index.to_string();
-        stack.add_titled(&page.widget, Some(&name), &labels[index].0);
+        if index == 0 {
+            stack.add_titled(&page.widget, Some(&name), &labels[index].0);
+        } else {
+            deferred_pages.push((page.widget.clone(), name, labels[index].0.clone()));
+        }
     }
 
     {
@@ -465,6 +472,14 @@ pub fn build_history_window(app: &Application) {
     #[cfg(target_os = "windows")]
     crate::platform::center_on_pointer_screen(&window);
     window.present();
+    if !deferred_pages.is_empty() {
+        let stack = stack.clone();
+        gtk4::glib::idle_add_local_once(move || {
+            for (widget, name, title) in deferred_pages {
+                stack.add_titled(&widget, Some(&name), &title);
+            }
+        });
+    }
     crate::update_ui::present_if_needed(&window_overlay);
 }
 

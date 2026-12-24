@@ -417,7 +417,7 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
             timeline.notify_cursor_changed();
         })
     };
-    update_document(initial);
+    let initial_path = initial.map(Path::to_path_buf);
 
     stage.connect_open({
         let window = window.clone();
@@ -461,6 +461,10 @@ pub(super) fn build_window(app: &Application, initial: Option<&Path>) {
 
     crate::platform::center_on_pointer_screen(&window);
     window.present();
+    if let Some(path) = initial_path {
+        let update_document = update_document.clone();
+        gtk4::glib::idle_add_local_once(move || update_document(Some(&path)));
+    }
     crate::update_ui::present_if_needed(&shell);
 }
 

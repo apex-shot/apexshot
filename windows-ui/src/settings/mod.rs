@@ -455,6 +455,39 @@ fn build_settings_window(app: &Application, initial_page: InitialPage) {
     drag_handle.set_vexpand(false);
     toolbar.append(&drag_handle);
 
+    let capture_btn = Button::with_label(&t("Quick Capture"));
+    capture_btn.add_css_class("settings-capture-btn");
+    capture_btn.set_valign(Align::Center);
+    capture_btn.update_property(&[gtk4::accessible::Property::Label(&t("Quick Capture"))]);
+    toolbar.append(&capture_btn);
+    {
+        let window = window.clone();
+        let toast = toast.clone();
+        let toast_generation = Rc::clone(&toast_generation);
+        capture_btn.connect_clicked(move |_| {
+            window.minimize();
+            let window = window.downgrade();
+            let toast = toast.downgrade();
+            let toast_generation = Rc::clone(&toast_generation);
+            gtk4::glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                if let Err(error) = windowing::open_quick_capture() {
+                    eprintln!("[settings] Failed to start Quick Capture: {error}");
+                    if let (Some(window), Some(toast)) = (window.upgrade(), toast.upgrade()) {
+                        window.unminimize();
+                        window.present();
+                        show_settings_toast(
+                            &toast,
+                            &toast_generation,
+                            &t("Could not start Quick Capture. Run `apexshot capture menu` from a terminal."),
+                            SettingsToastKind::Error,
+                            Some(Duration::from_millis(4000)),
+                        );
+                    }
+                }
+            });
+        });
+    }
+
     let close_btn = window_control_button(WindowControl::Close, &t("Close"), ui_scale);
     let win_clone = window.clone();
     close_btn.connect_clicked(move |_| win_clone.close());
@@ -659,60 +692,104 @@ fn build_settings_window(app: &Application, initial_page: InitialPage) {
         stack.add_titled(&scroller, Some(name), title);
     }
 
-    add_section(&stack, &general_tab_section, "0", &t("General"), text_scale);
-    add_section(&stack, &shortcuts.section, "1", &t("Shortcuts"), text_scale);
-    add_section(
-        &stack,
-        &quick_access.section,
-        "2",
-        &t("Quick Access"),
-        ui_scale,
-    );
-    add_section(
-        &stack,
-        &recordings.section,
-        "3",
-        &t("Recording"),
-        text_scale,
-    );
-    add_section(
-        &stack,
-        &screenshots.section,
-        "4",
-        &t("Screenshots"),
-        ui_scale,
-    );
-    add_section(&stack, &annotate.section, "5", &t("Annotate"), text_scale);
-    add_section(&stack, &cloud_page, "6", &t("Cloud"), text_scale);
-    add_section(&stack, &usage, "7", &t("Usage"), text_scale);
-    add_section(&stack, &advanced.section, "8", &t("Advanced"), text_scale);
-    add_section(&stack, &studio, "9", &t("Studio"), text_scale);
-    add_section(&stack, &about.section, "10", &t("About"), text_scale);
-
-    stack.set_visible_child_name(match initial_page {
+    let mut initial_name: &'static str = match initial_page {
         InitialPage::Cloud => "6",
         InitialPage::Studio => "9",
         InitialPage::Default => "0",
-    });
-
+    };
     // Development aid: open a specific page without driving the sidebar.
     if let Ok(page) = std::env::var("APEXSHOT_SETTINGS_PAGE") {
-        let index = match page.trim().to_ascii_lowercase().as_str() {
-            "general" => 0,
-            "shortcuts" => 1,
-            "quick" | "quick-access" => 2,
-            "recording" => 3,
-            "screenshots" => 4,
-            "annotate" => 5,
-            "cloud" => 6,
-            "usage" => 7,
-            "advanced" => 8,
-            "studio" => 9,
-            "about" => 10,
-            other => other.parse().unwrap_or(0),
+        initial_name = match page.trim().to_ascii_lowercase().as_str() {
+            "general" => "0",
+            "shortcuts" => "1",
+            "quick" | "quick-access" => "2",
+            "recording" => "3",
+            "screenshots" => "4",
+            "annotate" => "5",
+            "cloud" => "6",
+            "usage" => "7",
+            "advanced" => "8",
+            "studio" => "9",
+            "about" => "10",
+            other => match other.parse::<u32>() {
+                Ok(0) => "0",
+                Ok(1) => "1",
+                Ok(2) => "2",
+                Ok(3) => "3",
+                Ok(4) => "4",
+                Ok(5) => "5",
+                Ok(6) => "6",
+                Ok(7) => "7",
+                Ok(8) => "8",
+                Ok(9) => "9",
+                Ok(10) => "10",
+                _ => "0",
+            },
         };
-        stack.set_visible_child_name(&index.to_string());
     }
+
+    // Attach only the page the window opens on; the rest are attached after
+    // the first present so mapping styles and lays out one page, not eleven.
+    let mut deferred_pages: Vec<(gtk4::Widget, &'static str, String, f64)> = Vec::new();
+    let mut attach_page = |widget: &gtk4::Widget, name: &'static str, title: String, scale: f64| {
+        if name == initial_name {
+            add_section(&stack, widget, name, &title, scale);
+        } else {
+            deferred_pages.push((widget.clone(), name, title, scale));
+        }
+    };
+    attach_page(
+        &general_tab_section.clone().upcast(),
+        "0",
+        t("General"),
+        text_scale,
+    );
+    attach_page(
+        &shortcuts.section.clone().upcast(),
+        "1",
+        t("Shortcuts"),
+        text_scale,
+    );
+    attach_page(
+        &quick_access.section.clone().upcast(),
+        "2",
+        t("Quick Access"),
+        ui_scale,
+    );
+    attach_page(
+        &recordings.section.clone().upcast(),
+        "3",
+        t("Recording"),
+        text_scale,
+    );
+    attach_page(
+        &screenshots.section.clone().upcast(),
+        "4",
+        t("Screenshots"),
+        ui_scale,
+    );
+    attach_page(
+        &annotate.section.clone().upcast(),
+        "5",
+        t("Annotate"),
+        text_scale,
+    );
+    attach_page(&cloud_page.clone().upcast(), "6", t("Cloud"), text_scale);
+    attach_page(&usage.clone().upcast(), "7", t("Usage"), text_scale);
+    attach_page(
+        &advanced.section.clone().upcast(),
+        "8",
+        t("Advanced"),
+        text_scale,
+    );
+    attach_page(&studio.clone().upcast(), "9", t("Studio"), text_scale);
+    attach_page(
+        &about.section.clone().upcast(),
+        "10",
+        t("About"),
+        text_scale,
+    );
+    stack.set_visible_child_name(initial_name);
 
     let page_titles: Vec<String> = pages.iter().map(|(title, _)| title.clone()).collect();
     let initial_title = stack
@@ -874,6 +951,14 @@ fn build_settings_window(app: &Application, initial_page: InitialPage) {
     crate::update::open_windows::register_settings();
     crate::platform::center_on_pointer_screen(&window);
     window.present();
+    if !deferred_pages.is_empty() {
+        let stack = stack.clone();
+        gtk4::glib::idle_add_local_once(move || {
+            for (widget, name, title, scale) in deferred_pages {
+                add_section(&stack, &widget, name, &title, scale);
+            }
+        });
+    }
     crate::update_ui::present_if_needed(&window_overlay);
 }
 
@@ -944,6 +1029,17 @@ pub(crate) fn install_window_css() {
         px(26.0),
         px(4.0),
     ));
+    css.push_str(
+        " .settings-window-controls button.settings-capture-btn { \
+             background-image:none; background-color:#ff670d; color:white; \
+             border:none; border-radius:8px; min-height:28px; padding:0 14px; \
+             margin-right:8px; font-size:13px; font-weight:600; box-shadow:none; } \
+         .settings-window-controls button.settings-capture-btn:hover, \
+         .settings-window-controls button.settings-capture-btn:focus { \
+             background-image:none; background-color:#ff7c2f; color:white; } \
+         .settings-window-controls button.settings-capture-btn:active { \
+             background-image:none; background-color:#e85d0b; color:white; }",
+    );
 
     let provider = CssProvider::new();
     provider.load_from_data(&css);

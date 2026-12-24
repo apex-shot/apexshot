@@ -784,23 +784,59 @@ fn build_settings_window_at(
         stack.add_titled(&scroller, Some(name), title);
     }
 
-    add_section(&stack, &general_tab_section, "0", &t("General"), None);
-    add_section(&stack, &shortcuts.section, "1", &t("Shortcuts"), None);
-    add_section(&stack, &quick_access.section, "2", &t("Quick Access"), None);
-    add_section(&stack, &recordings.section, "3", &t("Recording"), None);
-    add_section(&stack, &screenshots.section, "4", &t("Screenshots"), None);
-    add_section(&stack, &annotate.section, "5", &t("Annotate"), None);
-    add_section(&stack, &cloud.section, "6", &t("Cloud"), None);
-    add_section(
-        &stack,
-        &usage.section,
-        "7",
-        &t("Usage"),
-        Some(&usage.billing_button),
+    let initial_name = initial_page.unwrap_or("0");
+    // Attach only the page the window opens on; the rest are attached after
+    // the first present so mapping styles and lays out one page, not eleven.
+    let mut deferred_pages: Vec<(gtk4::Widget, &'static str, String, Option<Button>)> = Vec::new();
+    let mut attach_page =
+        |widget: &gtk4::Widget, name: &'static str, title: String, action: Option<Button>| {
+            if name == initial_name {
+                add_section(&stack, widget, name, &title, action.as_ref());
+            } else {
+                deferred_pages.push((widget.clone(), name, title, action));
+            }
+        };
+    attach_page(
+        &general_tab_section.clone().upcast(),
+        "0",
+        t("General"),
+        None,
     );
-    add_section(&stack, &advanced.section, "8", &t("Advanced"), None);
-    add_section(&stack, &studio, "9", &t("Studio"), None);
-    add_section(&stack, &about.section, "10", &t("About"), None);
+    attach_page(
+        &shortcuts.section.clone().upcast(),
+        "1",
+        t("Shortcuts"),
+        None,
+    );
+    attach_page(
+        &quick_access.section.clone().upcast(),
+        "2",
+        t("Quick Access"),
+        None,
+    );
+    attach_page(
+        &recordings.section.clone().upcast(),
+        "3",
+        t("Recording"),
+        None,
+    );
+    attach_page(
+        &screenshots.section.clone().upcast(),
+        "4",
+        t("Screenshots"),
+        None,
+    );
+    attach_page(&annotate.section.clone().upcast(), "5", t("Annotate"), None);
+    attach_page(&cloud.section.clone().upcast(), "6", t("Cloud"), None);
+    attach_page(
+        &usage.section.clone().upcast(),
+        "7",
+        t("Usage"),
+        Some(usage.billing_button.clone()),
+    );
+    attach_page(&advanced.section.clone().upcast(), "8", t("Advanced"), None);
+    attach_page(&studio.clone().upcast(), "9", t("Studio"), None);
+    attach_page(&about.section.clone().upcast(), "10", t("About"), None);
 
     body_frame.append(&stack);
 
@@ -983,6 +1019,14 @@ fn build_settings_window_at(
         crate::launch_telemetry::LaunchWindow::Settings,
     );
     window.present();
+    if !deferred_pages.is_empty() {
+        let stack = stack.clone();
+        gtk4::glib::idle_add_local_once(move || {
+            for (widget, name, title, action) in deferred_pages {
+                add_section(&stack, &widget, name, &title, action.as_ref());
+            }
+        });
+    }
     crate::update_ui::present_if_needed(&window_overlay);
 }
 

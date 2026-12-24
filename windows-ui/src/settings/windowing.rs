@@ -53,6 +53,14 @@ pub(crate) fn preview_quick_access_card() {
     }
 }
 
+/// Ask the running shell to open the Quick Capture toolbar.
+pub(crate) fn open_quick_capture() -> std::io::Result<()> {
+    let mut pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(r"\\.\pipe\apexshot-shell")?;
+    pipe.write_all(b"menu")
+}
+
 /// Launch target for "Start at login".
 ///
 /// The settings binary is not the tray shell, so prefer the sibling

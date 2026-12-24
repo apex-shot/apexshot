@@ -12,22 +12,7 @@ fn parse_env_bool(name: &str) -> Option<bool> {
 }
 
 fn read_gsettings(schema: &str, key: &str) -> Option<String> {
-    let output = std::process::Command::new("gsettings")
-        .args(["get", schema, key])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let raw = String::from_utf8(output.stdout).ok()?;
-    Some(
-        raw.trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .to_ascii_lowercase(),
-    )
+    crate::capture::editor::ui_support::read_gsettings(schema, key)
 }
 
 fn read_gsettings_bool(schema: &str, key: &str) -> Option<bool> {
