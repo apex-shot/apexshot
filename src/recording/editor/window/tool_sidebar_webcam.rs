@@ -670,79 +670,27 @@ fn build_webcam_panel(
     controls_box.set_hexpand(true);
     append_camera_controls(&controls_box, &controls, true);
 
-    let changes_section = sidebar_section(&t("Changes"));
-    let changes_hint = Label::new(Some(&t(
-        "Select a change on the timeline or in Layers to edit it in the right sidebar.",
-    )));
-    changes_hint.add_css_class("recording-editor-zoom-hint");
-    changes_hint.set_wrap(true);
-    changes_hint.set_xalign(0.0);
-    changes_hint.set_max_width_chars(26);
-    let changes_list = GtkBox::new(Orientation::Vertical, 4);
-    changes_list.set_hexpand(true);
-    changes_section.body.append(&changes_hint);
-    changes_section.body.append(&changes_list);
-
     body.append(&no_camera);
     body.append(&card.root);
     body.append(&camera_error);
     body.append(&controls_box);
-    body.append(&changes_section.root);
 
     let refresh = {
-        let state = state.clone();
         let webcam = webcam.clone();
-        let bindings = bindings.clone();
         let card = card.refresh.clone();
         let controls = controls.refresh.clone();
         let no_camera = no_camera.clone();
         let camera_error = camera_error.clone();
         let controls_box = controls_box.clone();
-        let changes_section = changes_section.root.clone();
-        let changes_list = changes_list.clone();
         Rc::new(move || {
             let has_track = webcam.has_track();
             no_camera.set_visible(!has_track);
             controls_box.set_visible(has_track);
-            changes_section.set_visible(has_track);
             let error = webcam.error();
             camera_error.set_visible(error.is_some());
             camera_error.set_text(error.as_deref().unwrap_or(""));
             (card)();
             (controls)(webcam.settings().unwrap_or_default());
-
-            while let Some(child) = changes_list.first_child() {
-                changes_list.remove(&child);
-            }
-            let layouts = webcam.layouts().clamped();
-            let selected = state.lock().unwrap().webcam_selected_cue;
-            for (index, cue) in layouts.cues.iter().enumerate() {
-                let row = Button::new();
-                row.set_has_frame(false);
-                row.add_css_class("recording-editor-webcam-change-row");
-                if selected == Some(index) {
-                    row.add_css_class("recording-editor-webcam-change-selected");
-                }
-                let content = GtkBox::new(Orientation::Horizontal, 8);
-                content.set_hexpand(true);
-                let icon = Glyph::Webcam.widget();
-                icon.set_opacity(0.68);
-                content.append(&icon);
-                let label = Label::new(Some(&webcam_layout_name(cue.layout)));
-                label.set_hexpand(true);
-                label.set_xalign(0.0);
-                label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                content.append(&label);
-                let when = Label::new(Some(&format_clip_length(cue.at)));
-                when.add_css_class("video-layer-detail");
-                content.append(&when);
-                row.set_child(Some(&content));
-                row.connect_clicked({
-                    let bindings = bindings.clone();
-                    move |_| bindings.select_cue(index)
-                });
-                changes_list.append(&row);
-            }
         }) as Rc<dyn Fn()>
     };
     refresh();
@@ -1186,7 +1134,7 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
 #[cfg(test)]
 mod webcam_panel_tests {
     #[test]
-    fn the_webcam_panel_keeps_the_clip_card_camera_controls_and_changes() {
+    fn the_webcam_panel_keeps_the_clip_card_and_camera_controls() {
         let source = include_str!("tool_sidebar_webcam.rs");
         for control in [
             "Import camera clip…",
@@ -1197,12 +1145,14 @@ mod webcam_panel_tests {
             "Hide during silence",
             "Camera delay",
             "Remove camera clip?",
-            "Select a change on the timeline or in Layers",
             "panel.add_css_class(\"recording-editor-zoom-panel\")",
             "scroll.set_propagate_natural_width(false)",
         ] {
             assert!(source.contains(control), "the Webcam panel needs {control}");
         }
+        let production = source.split("mod webcam_panel_tests").next().unwrap();
+        assert!(!production.contains("changes_section"));
+        assert!(!production.contains("Select a change on the timeline"));
     }
 
     #[test]

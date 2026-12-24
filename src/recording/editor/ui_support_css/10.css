@@ -836,25 +836,6 @@
                 opacity: 0.35;
             }
 
-            button.recording-editor-webcam-change-row {
-                min-height: 32px;
-                padding: 0 6px;
-                border: none;
-                border-radius: 7px;
-                background: transparent;
-                box-shadow: none;
-                font-size: 12px;
-            }
-
-            button.recording-editor-webcam-change-row:hover {
-                background: alpha(currentColor, 0.055);
-            }
-
-            button.recording-editor-webcam-change-row.recording-editor-webcam-change-selected,
-            button.recording-editor-webcam-change-row.recording-editor-webcam-change-selected:hover {
-                background: alpha(currentColor, 0.08);
-            }
-
             button.recording-editor-webcam-layout-option {
                 min-height: 38px;
                 padding: 0 8px;
