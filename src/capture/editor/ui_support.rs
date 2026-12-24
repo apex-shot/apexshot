@@ -753,6 +753,7 @@ pub fn install_edge_resize(root: &impl IsA<gtk4::Widget>, window: &gtk4::Applica
     let resize_click = GestureClick::new();
     resize_click.set_button(1);
     let window_resize = window.downgrade();
+    let resize_root = root.clone().upcast::<gtk4::Widget>();
     resize_click.connect_pressed(move |gesture, _, x, y| {
         let Some(window) = window_resize.upgrade() else {
             gesture.set_state(gtk4::EventSequenceState::Denied);
@@ -780,12 +781,18 @@ pub fn install_edge_resize(root: &impl IsA<gtk4::Widget>, window: &gtk4::Applica
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         };
+        let Some(point) =
+            resize_root.compute_point(&window, &gtk4::graphene::Point::new(x as f32, y as f32))
+        else {
+            gesture.set_state(gtk4::EventSequenceState::Denied);
+            return;
+        };
         toplevel.begin_resize(
             edge,
             Some(&device),
             gesture.current_button() as i32,
-            x,
-            y,
+            point.x() as f64,
+            point.y() as f64,
             event.time(),
         );
     });
@@ -883,6 +890,16 @@ fn install_window_drag_in_region(
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         };
+        // `begin_move` expects surface coordinates, while the gesture
+        // reports the press point in the handle widget's coordinates. A
+        // handle away from the window origin would otherwise grab the window
+        // at the wrong offset and make it jump on the first motion.
+        let Some(point) =
+            widget.compute_point(&window, &gtk4::graphene::Point::new(x as f32, y as f32))
+        else {
+            gesture.set_state(gtk4::EventSequenceState::Denied);
+            return;
+        };
         let Some(surface) = window.surface() else {
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
@@ -892,7 +909,13 @@ fn install_window_drag_in_region(
             return;
         };
         gesture.set_state(gtk4::EventSequenceState::Claimed);
-        toplevel.begin_move(&device, gesture.current_button() as i32, x, y, event.time());
+        toplevel.begin_move(
+            &device,
+            gesture.current_button() as i32,
+            point.x() as f64,
+            point.y() as f64,
+            event.time(),
+        );
     });
     widget.add_controller(drag_window_gesture);
 }
@@ -953,6 +976,34 @@ mod tests {
     use gtk4::prelude::StaticType;
 
     #[test]
+    fn windows_editor_root_gets_the_hairline_border() {
+        let css = include_str!("css/01-shell-toolbar.css");
+        assert!(
+            css.contains(".editor-root.editor-window-border {")
+                && css.contains("border: 1px solid rgba(255, 255, 255, 0.12);")
+                && css.contains(".editor-root.editor-window-border.editor-theme-light {")
+                && css.contains("border: 1px solid rgba(17, 24, 39, 0.12);"),
+            "Windows editors need a visible hairline in both themes"
+        );
+        let image = include_str!("window/mod.rs");
+        assert_eq!(
+            image.matches(
+                "#[cfg(target_os = \"windows\")]\n    root_overlay.add_css_class(\"editor-window-border\");"
+            )
+            .count(),
+            2,
+            "both image editor roots must carry the Windows border class"
+        );
+        let video = include_str!("../../recording/editor/window/mod.rs");
+        assert!(
+            video.contains(
+                "#[cfg(target_os = \"windows\")]\n    root.add_css_class(\"editor-window-border\");"
+            ),
+            "the video editor root must carry the Windows border class"
+        );
+    }
+
+    #[test]
     fn editor_css_uses_the_bundled_inter_family() {
         assert!(EDITOR_CSS.contains("font-family: 'Inter'"));
         assert_eq!(crate::typography::UI_FONT_FAMILY, "Inter");
@@ -973,6 +1024,38 @@ mod tests {
         assert!(EDITOR_CSS.contains(
             ".editor-root.editor-theme-light .editor-toolbar {\n                background-color: #eef0f5;"
         ));
+    }
+
+    #[test]
+    fn window_drag_hands_begin_move_surface_coordinates() {
+        let source = include_str!("ui_support.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let start = production
+            .find("fn install_window_drag_in_region(")
+            .expect("the shared drag helper");
+        let end = production[start..]
+            .find("\npub fn install_window_drag(")
+            .map(|at| start + at)
+            .unwrap_or(production.len());
+        let drag = &production[start..end];
+        assert!(
+            drag.contains("widget.compute_point(")
+                && drag.contains("&gtk4::graphene::Point::new(x as f32, y as f32)")
+                && !drag.contains("begin_move(&device, gesture.current_button() as i32, x, y"),
+            "begin_move takes surface coordinates; the handle-local press point would make the window jump"
+        );
+        let resize_start = production
+            .find("pub fn install_edge_resize(")
+            .expect("the shared edge resize helper");
+        let resize_end = production[resize_start..]
+            .find("\nfn is_interactive_widget(")
+            .map(|at| resize_start + at)
+            .unwrap_or(production.len());
+        let resize = &production[resize_start..resize_end];
+        assert!(
+            resize.contains("resize_root.compute_point("),
+            "begin_resize takes surface coordinates too"
+        );
     }
 
     #[test]

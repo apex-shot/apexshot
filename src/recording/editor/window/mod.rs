@@ -180,6 +180,8 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("editor-root");
     root.add_css_class("recording-editor-root");
+    #[cfg(target_os = "windows")]
+    root.add_css_class("editor-window-border");
     root.set_overflow(gtk4::Overflow::Hidden);
     let prefers_dark = crate::capture::editor::ui_support::prefers_dark_glass_theme();
     if prefers_dark {
@@ -313,27 +315,39 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         let ping = ping.clone();
         Rc::new(move || ping())
     });
-    {
+    let (footage, duration, clip, mut settings, mut layouts) = {
+        let guard = state.lock().unwrap();
+        (
+            guard.footage_path(),
+            guard.metadata.duration_seconds,
+            guard.webcam_clip.clone(),
+            guard.webcam_settings,
+            guard.webcam_layouts.clone(),
+        )
+    };
+    if let Some(clip) = clip {
+        webcam.load_clip(Some(&footage), &clip, duration);
+        if settings.is_none() {
+            settings = webcam.settings();
+        }
+        if layouts.is_none() {
+            layouts = Some(webcam.layouts());
+        }
         let mut guard = state.lock().unwrap();
-        let footage = guard.footage_path();
-        let duration = guard.metadata.duration_seconds;
-        if let Some(clip) = guard.webcam_clip.clone() {
-            webcam.load_clip(Some(&footage), &clip, duration);
-            if guard.webcam_settings.is_none() {
-                guard.webcam_settings = webcam.settings();
-            }
-            if guard.webcam_layouts.is_none() {
-                guard.webcam_layouts = Some(webcam.layouts());
-            }
-        } else {
-            webcam.load(Some(&footage), duration);
+        if guard.webcam_settings.is_none() {
+            guard.webcam_settings = settings;
         }
-        if let Some(settings) = guard.webcam_settings {
-            webcam.set_settings(settings);
+        if guard.webcam_layouts.is_none() {
+            guard.webcam_layouts = layouts.clone();
         }
-        if let Some(layouts) = guard.webcam_layouts.clone() {
-            webcam.set_layouts(layouts);
-        }
+    } else {
+        webcam.load(Some(&footage), duration);
+    }
+    if let Some(settings) = settings {
+        webcam.set_settings(settings);
+    }
+    if let Some(layouts) = layouts {
+        webcam.set_layouts(layouts);
     }
 
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
@@ -1330,6 +1344,25 @@ mod tests {
             production.contains("open_video_chooser.retain(&chooser)")
                 && production.contains("Rc::downgrade(&open_video_chooser.0)"),
             "the chooser must be retained without creating a response-closure cycle"
+        );
+    }
+    #[test]
+    fn webcam_restore_releases_the_state_lock_before_repainting() {
+        let source = include_str!("mod.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let startup = production
+            .find("let (footage, duration, clip, mut settings, mut layouts) = {")
+            .expect("the startup webcam restore block");
+        let end = production[startup..]
+            .find("\n    let workspace = GtkBox::new(")
+            .map(|at| startup + at)
+            .unwrap_or(production.len());
+        let block = &production[startup..end];
+        assert!(
+            !block.contains(
+                "let mut guard = state.lock().unwrap();\n        let footage = guard.footage_path();"
+            ),
+            "the webcam model must not repaint while the edit state lock is held"
         );
     }
 }

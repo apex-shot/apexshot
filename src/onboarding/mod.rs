@@ -490,6 +490,11 @@ pub(crate) fn install_pane_drag(pane: &GtkBox, window: &ApplicationWindow) {
         let Some(device) = event.device() else {
             return deny(gesture);
         };
+        let Some(point) =
+            pane.compute_point(&window, &gtk4::graphene::Point::new(x as f32, y as f32))
+        else {
+            return deny(gesture);
+        };
         let Some(toplevel) = window
             .surface()
             .and_then(|surface| surface.downcast::<gtk4::gdk::Toplevel>().ok())
@@ -497,7 +502,13 @@ pub(crate) fn install_pane_drag(pane: &GtkBox, window: &ApplicationWindow) {
             return deny(gesture);
         };
         gesture.set_state(gtk4::EventSequenceState::Claimed);
-        toplevel.begin_move(&device, gesture.current_button() as i32, x, y, event.time());
+        toplevel.begin_move(
+            &device,
+            gesture.current_button() as i32,
+            point.x() as f64,
+            point.y() as f64,
+            event.time(),
+        );
     });
     pane.add_controller(gesture);
 }
@@ -908,6 +919,26 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn pane_drag_hands_begin_move_surface_coordinates() {
+        let source = include_str!("mod.rs");
+        let production = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        let start = production
+            .find("pub(crate) fn install_pane_drag(")
+            .expect("the onboarding pane drag helper");
+        let end = production[start..]
+            .find("\nfn press_hits_control(")
+            .map(|at| start + at)
+            .unwrap_or(production.len());
+        let drag = &production[start..end];
+        assert!(
+            drag.contains("pane.compute_point(")
+                && drag.contains("&gtk4::graphene::Point::new(x as f32, y as f32)")
+                && !drag.contains("begin_move(&device, gesture.current_button() as i32, x, y"),
+            "begin_move takes surface coordinates; the pane-local press point would make the window jump"
+        );
     }
 
     #[test]

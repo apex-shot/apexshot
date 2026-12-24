@@ -16,6 +16,19 @@
                 font-family: 'Inter', 'Noto Sans', system-ui, sans-serif;
             }
 
+            .editor-root.editor-window-border {
+                border: 1px solid rgba(255, 255, 255, 0.12);
+            }
+
+            .editor-root.editor-window-border.editor-theme-light {
+                border: 1px solid rgba(17, 24, 39, 0.12);
+            }
+
+            window.fullscreen .editor-root.editor-window-border,
+            window.fullscreen .editor-root.editor-window-border.editor-theme-light {
+                border: none;
+            }
+
             /* The video editor's root also carries `.editor-root`, and its own
                sheet is installed below this one's provider priority, so its
                surface has to be restated here for the title bar to match. The
