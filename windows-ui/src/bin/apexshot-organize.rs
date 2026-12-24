@@ -11,7 +11,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use apexshot_organizer::organize::{
-    organize_capture_with_ai, parse_name_style, OrganizeOutcome, OrganizeRequest, OrganizeSettings,
+    ai_stem_for, may_rename, organize_capture_with_stem, parse_name_style, OrganizeOutcome,
+    OrganizeRequest, OrganizeSettings,
 };
 use apexshot_organizer::text_layout::{rebuild, TextKind};
 use apexshot_organizer::OcrPage;
@@ -66,15 +67,31 @@ fn main() {
         return;
     };
 
-    let outcome = organize_capture_with_ai(
-        &request,
-        &settings,
-        &index_path,
-        chrono::Local::now(),
-        namer
-            .as_ref()
-            .map(|n| n as &dyn apexshot_organizer::ai::AiNamer),
-    );
+    let captured_at = chrono::Local::now();
+    let ai_stem = namer.as_ref().and_then(|n| {
+        ai_stem_for(
+            &request,
+            &settings,
+            captured_at,
+            n as &dyn apexshot_organizer::ai::AiNamer,
+        )
+    });
+    if request.rename_delay_ms > 0 {
+        let deadline = started + std::time::Duration::from_millis(request.rename_delay_ms);
+        let now = std::time::Instant::now();
+        if deadline > now {
+            std::thread::sleep(deadline - now);
+        }
+    }
+    let settings = if may_rename(&request) {
+        settings
+    } else {
+        OrganizeSettings {
+            auto_name: false,
+            ..settings
+        }
+    };
+    let outcome = organize_capture_with_stem(&request, &settings, &index_path, captured_at, ai_stem);
     if outcome.ai_named && !apexshot_settings::studio_entitlement::studio_unlocked() {
         apexshot_settings::ai_names::consume_trial();
     }

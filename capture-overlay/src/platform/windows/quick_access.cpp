@@ -44,6 +44,7 @@
 #include <QFontInfo>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QHash>
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -70,6 +71,7 @@
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 #include <QWidget>
 
 #include <algorithm>
@@ -382,7 +384,7 @@ struct OrganizeResult {
 /// thread may wait for them.
 OrganizeResult runOrganizer(const QString& executable, const QImage& image,
                             const Platform::WindowIdentity& window, const QString& path,
-                            const QString& language)
+                            const QString& language, const QString& keepFlag, int renameDelayMs)
 {
     OrganizeResult result{path, {}};
     QElapsedTimer timer;
@@ -430,6 +432,9 @@ OrganizeResult runOrganizer(const QString& executable, const QImage& image,
                                                       : QJsonValue(window.title));
     object.insert(QStringLiteral("page"), page);
     object.insert(QStringLiteral("allow_ai"), true);
+    if (!keepFlag.isEmpty())
+        object.insert(QStringLiteral("keep_flag"), QDir::toNativeSeparators(keepFlag));
+    object.insert(QStringLiteral("rename_delay_ms"), renameDelayMs);
 
     QProcess process;
     process.start(executable, QStringList());
@@ -475,8 +480,8 @@ OrganizeResult runOrganizer(const QString& executable, const QImage& image,
 /// `done`, when there is nothing to name: the capture was not kept, or the
 /// helper is missing.
 bool organizeCaptureAsync(const QImage& image, const QRect& region, const QString& path,
-                          const Platform::ShellSettings& settings,
-                          std::function<void(const QString&)> done)
+                          const Platform::ShellSettings& settings, const QString& keepFlag,
+                          int renameDelayMs, std::function<void(const QString&)> done)
 {
     if (path.isEmpty() || !settings.screenshots.afterSave)
         return false;
@@ -488,8 +493,10 @@ bool organizeCaptureAsync(const QImage& image, const QRect& region, const QStrin
     // The window under the capture is read now, before focus moves on.
     const Platform::WindowIdentity window = windowUnderCapture(region);
     const QString language = settings.ocr.language;
-    std::thread([executable, image, window, path, language, done = std::move(done)] {
-        OrganizeResult result = runOrganizer(executable, image, window, path, language);
+    std::thread([executable, image, window, path, language, keepFlag, renameDelayMs,
+                 done = std::move(done)] {
+        OrganizeResult result =
+            runOrganizer(executable, image, window, path, language, keepFlag, renameDelayMs);
         QMetaObject::invokeMethod(
             qApp,
             [path, result = std::move(result), done] {
@@ -2075,6 +2082,9 @@ public:
     {
         m_editorOpener = std::move(opener);
     }
+    /// Called when the card hands its path out in a way that cannot follow a
+    /// rename, so the shell can keep the capture's saved name.
+    void setOnUsed(std::function<void()> callback) { m_onUsed = std::move(callback); }
     void setSequence(quint64 sequence) { m_sequence = sequence; }
     quint64 sequence() const { return m_sequence; }
     QScreen* targetScreen() const
@@ -2324,6 +2334,8 @@ private:
     {
         if (m_path.isEmpty())
             return;
+        if (m_onUsed)
+            m_onUsed();
         auto* mime = new QMimeData;
         mime->setUrls({QUrl::fromLocalFile(m_path)});
         auto* drag = new QDrag(this);
@@ -2344,6 +2356,8 @@ private:
 
     void copyToClipboard()
     {
+        if (m_onUsed)
+            m_onUsed();
         if (m_video) {
             if (m_path.isEmpty())
                 return;
@@ -2365,6 +2379,8 @@ private:
     {
         if (m_saveDialogOpen)
             return;
+        if (m_onUsed)
+            m_onUsed();
         m_saveDialogOpen = true;
         QPointer<ResultCard> self(this);
         if (m_video)
@@ -2382,6 +2398,8 @@ private:
     {
         if (m_uploadState != UploadState::Idle || m_path.isEmpty())
             return;
+        if (m_onUsed)
+            m_onUsed();
         // Without a destination the helper explains how to connect one.
         if (!Platform::loadShellSettings().cloud.configured) {
             QProcess::startDetached(settingsExecutable(),
@@ -2463,6 +2481,8 @@ private:
     {
         if (m_path.isEmpty())
             return;
+        if (m_onUsed)
+            m_onUsed();
         if (m_video) {
             openVideoEditorWindow(m_path);
         } else {
@@ -2541,6 +2561,7 @@ private:
     bool m_recordable = false;
     std::function<void()> m_onShelved;
     std::function<void(const QString&)> m_editorOpener;
+    std::function<void()> m_onUsed;
     QList<CardButton*> m_controls;
     CardButton* m_cancelUpload = nullptr;
     bool m_editorHintShown = false;
@@ -2553,6 +2574,10 @@ private:
 };
 
 // --------------------------------------------------------------- shell ------
+/// How long a capture keeps its saved name before the rename lands, so a
+/// quick paste or drag still finds the file where it was handed out.
+constexpr int kRenameGraceMs = 2000;
+
 struct CaptureOptions {
     int timerSeconds = 0;
     quintptr monitorId = 0;
@@ -2628,8 +2653,14 @@ public:
     void nameCapture(const QImage& image, const QRect& region, const QString& saved,
                      const Platform::ShellSettings& settings)
     {
-        auto finish = [this, saved, settings](const QString& path) {
+        const QString keepFlag = QDir(QDir::tempPath()).filePath(
+            QStringLiteral("apexshot-keep-%1.flag")
+                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        m_keepFlags.insert(saved, keepFlag);
+        auto finish = [this, saved, settings, keepFlag](const QString& path) {
             m_namingCapture.remove(saved);
+            m_keepFlags.remove(saved);
+            QFile::remove(keepFlag);
             // A card whose Edit was clicked before the name settled waits here,
             // so the editor gets the path the file ends up with.
             const bool editorWaiting = m_openEditorWhenNamed.remove(saved);
@@ -2649,7 +2680,8 @@ public:
             if (editorWaiting || settings.screenshots.afterOpenEditor)
                 openImageEditorWindow(path);
         };
-        if (!organizeCaptureAsync(image, region, saved, settings, finish)) {
+        if (!organizeCaptureAsync(image, region, saved, settings, keepFlag, kRenameGraceMs,
+                                  finish)) {
             finish(saved);
             return;
         }
@@ -2871,6 +2903,14 @@ public:
         card->setSequence(++m_cardSequence);
         card->setOnShelved([this] { scheduleCardLayout(); });
         card->setEditorOpener([this](const QString& path) { openEditorFor(path); });
+        card->setOnUsed([this, path] {
+            const QString flag = m_keepFlags.value(path);
+            if (flag.isEmpty())
+                return;
+            QFile file(flag);
+            if (file.open(QIODevice::WriteOnly))
+                file.close();
+        });
         connect(card, &QObject::destroyed, this, [this] { scheduleCardLayout(); });
         makeRoom(card->targetScreen(), card->height(), card);
         m_cards.append(card);
@@ -4753,6 +4793,7 @@ private:
     /// Captures whose background naming is still running, and the cards that
     /// asked for the editor before their name settled.
     QSet<QString> m_namingCapture;
+    QHash<QString, QString> m_keepFlags;
     QSet<QString> m_openEditorWhenNamed;
     QPointer<ResultCard> m_sampleCard;
     QTimer m_cardResumeTimer;
