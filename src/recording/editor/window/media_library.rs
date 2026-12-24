@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 use crate::history::scan::{CaptureEntry, MediaKind};
 use crate::history::thumbnails;
 use crate::recording::editor::model::{ProjectMedia, ProjectMediaKind, VideoEditState, ZoomClip};
@@ -39,7 +40,7 @@ pub(super) fn build_media_library(
 ) -> GtkBox {
     let root = GtkBox::new(Orientation::Vertical, 8);
     root.add_css_class("recording-editor-media-library");
-    root.set_width_request(LIBRARY_WIDTH);
+    root.set_width_request(ui_px_i(LIBRARY_WIDTH));
     root.set_hexpand(false);
     root.set_vexpand(true);
 
@@ -75,7 +76,7 @@ pub(super) fn build_media_library(
     empty.add_css_class("recording-editor-media-empty");
     empty.set_halign(Align::Start);
     empty.set_xalign(0.0);
-    empty.set_margin_top(8);
+    empty.set_margin_top(ui_px(8.0));
     empty.set_visible(false);
 
     let body = GtkBox::new(Orientation::Vertical, 0);
@@ -237,7 +238,7 @@ fn build_upload_dropzone() -> Button {
 
     let icon = Image::from_icon_name("go-up-symbolic");
     icon.add_css_class("recording-editor-media-upload-icon");
-    icon.set_pixel_size(18);
+    icon.set_pixel_size(ui_px(18.0));
 
     let title = Label::new(Some(&t("Drag here")));
     title.add_css_class("recording-editor-media-upload-title");
@@ -339,7 +340,7 @@ fn kind_tab(icon_name: &str, label: &str) -> Button {
     col.set_halign(Align::Center);
     col.set_valign(Align::Center);
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(16);
+    icon.set_pixel_size(ui_px(16.0));
     let text = Label::new(Some(label));
     col.append(&icon);
     col.append(&text);
@@ -388,12 +389,12 @@ fn build_zoom_row(index: usize, clip: &ZoomClip) -> GtkBox {
 
     let thumb = GtkBox::new(Orientation::Vertical, 0);
     thumb.add_css_class("recording-editor-media-thumb");
-    thumb.set_size_request(THUMB_WIDTH, THUMB_HEIGHT);
+    thumb.set_size_request(ui_px_i(THUMB_WIDTH), ui_px_i(THUMB_HEIGHT));
     thumb.set_halign(Align::Start);
     thumb.set_valign(Align::Center);
     let icon = Image::from_icon_name("zoom-in-symbolic");
     icon.add_css_class("recording-editor-media-kind-icon");
-    icon.set_pixel_size(14);
+    icon.set_pixel_size(ui_px(14.0));
     icon.set_halign(Align::Center);
     icon.set_valign(Align::Center);
     icon.set_hexpand(true);
@@ -432,7 +433,7 @@ fn build_row(item: &ProjectMedia) -> GtkBox {
 
     let thumb = GtkBox::new(Orientation::Vertical, 0);
     thumb.add_css_class("recording-editor-media-thumb");
-    thumb.set_size_request(THUMB_WIDTH, THUMB_HEIGHT);
+    thumb.set_size_request(ui_px_i(THUMB_WIDTH), ui_px_i(THUMB_HEIGHT));
     thumb.set_halign(Align::Start);
     thumb.set_valign(Align::Center);
     thumb.set_hexpand(false);
@@ -442,7 +443,7 @@ fn build_row(item: &ProjectMedia) -> GtkBox {
         ProjectMediaKind::Audio => {
             let icon = Image::from_icon_name("audio-x-generic-symbolic");
             icon.add_css_class("recording-editor-media-kind-icon");
-            icon.set_pixel_size(14);
+            icon.set_pixel_size(ui_px(14.0));
             icon.set_halign(Align::Center);
             icon.set_valign(Align::Center);
             icon.set_hexpand(true);
@@ -452,7 +453,7 @@ fn build_row(item: &ProjectMedia) -> GtkBox {
         ProjectMediaKind::Video | ProjectMediaKind::Image => {
             let picture = Picture::new();
             picture.set_can_shrink(true);
-            picture.set_size_request(THUMB_WIDTH, THUMB_HEIGHT);
+            picture.set_size_request(ui_px_i(THUMB_WIDTH), ui_px_i(THUMB_HEIGHT));
             picture.set_hexpand(true);
             picture.set_vexpand(true);
             thumb.append(&picture);

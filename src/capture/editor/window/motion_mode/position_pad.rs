@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::{gdk, prelude::*, DrawingArea, GestureClick, GestureDrag, Widget};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -23,7 +25,7 @@ pub(in crate::capture::editor::window) struct MotionPositionPad {
 impl MotionPositionPad {
     pub(in crate::capture::editor::window) fn new() -> Self {
         let area = DrawingArea::new();
-        area.set_size_request(-1, 152);
+        area.set_size_request(-1, ui_px(152.0));
         area.set_hexpand(true);
         area.add_css_class("editor-motion-position-pad");
 
@@ -168,7 +170,7 @@ impl MotionPositionPad {
         } else {
             context.set_source_rgba(1.0, 1.0, 1.0, 0.16);
         }
-        context.set_line_width(1.0);
+        context.set_line_width(ui_px_f(1.0));
         for (dx, dy) in [(1.0, 0.0), (0.0, 1.0)] {
             context.move_to(
                 width * 0.5 - dx * CENTRE_TICK,

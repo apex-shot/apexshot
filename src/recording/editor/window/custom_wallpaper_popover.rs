@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::{ui_px_f, ui_px_i};
 // The Custom Wallpaper popover.
 //
 // Reached from the Edit pill on the Background panel's Custom page. The card
@@ -223,7 +225,7 @@ fn stroke_rounded(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: 
     } else {
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.30);
     }
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 }
 
@@ -531,7 +533,7 @@ fn build_fill_popover(
         close.set_has_frame(false);
         close.set_tooltip_text(Some(&t("Close")));
         let close_icon = Image::from_icon_name("window-close-symbolic");
-        close_icon.set_pixel_size(13);
+        close_icon.set_pixel_size(ui_px(13.0));
         close.set_child(Some(&close_icon));
         {
             let popover = popover.clone();
@@ -864,7 +866,7 @@ pub(crate) fn build_color_popover(
     close.set_has_frame(false);
     close.set_tooltip_text(Some(&t("Close")));
     let icon = Image::from_icon_name("window-close-symbolic");
-    icon.set_pixel_size(13);
+    icon.set_pixel_size(ui_px(13.0));
     close.set_child(Some(&icon));
     close.connect_clicked({
         let popover = popover.downgrade();
@@ -924,7 +926,7 @@ fn build_color_picker_with_last_row(
     // The reference's plane is the tallest thing in the popover, roughly
     // square against the popover's width.
     let compact = eyedrop.is_some();
-    field.set_content_height(if compact { 150 } else { 190 });
+    field.set_content_height(if compact { ui_px(150.0) } else { ui_px(190.0) });
     field.set_hexpand(true);
     field.set_cursor(gtk4::gdk::Cursor::from_name("crosshair", None).as_ref());
     widget.append(&field);
@@ -934,7 +936,7 @@ fn build_color_picker_with_last_row(
     // its size and straddles the bar rather than shrinking into it.
     let spectrum = DrawingArea::new();
     spectrum.add_css_class("recording-editor-custom-spectrum");
-    spectrum.set_content_height(SPECTRUM_CONTENT_HEIGHT);
+    spectrum.set_content_height(ui_px_i(SPECTRUM_CONTENT_HEIGHT));
     widget.append(&spectrum);
 
     // The last row. The fill card is a hex pill beside the eyedropper; the
@@ -947,8 +949,8 @@ fn build_color_picker_with_last_row(
         None => {
             let swatch = DrawingArea::new();
             swatch.add_css_class("recording-editor-custom-swatch");
-            swatch.set_content_width(22);
-            swatch.set_content_height(22);
+            swatch.set_content_width(ui_px(22.0));
+            swatch.set_content_height(ui_px(22.0));
             swatch.set_valign(Align::Center);
             swatch.set_can_target(false);
             value_row.append(&swatch);
@@ -1156,7 +1158,7 @@ fn eyedropper_button(on_click: impl Fn() + 'static) -> Button {
     button.set_tooltip_text(Some(&t("Pick from screen")));
     button.update_property(&[gtk4::accessible::Property::Label(&t("Pick from screen"))]);
     let icon = Image::from_icon_name("data-icons-pipette-symbolic");
-    icon.set_pixel_size(16);
+    icon.set_pixel_size(ui_px(16.0));
     button.set_child(Some(&icon));
     button.connect_clicked(move |_| on_click());
     button
@@ -1687,7 +1689,7 @@ fn draw_gradient_icon(
     let _ = cr.save();
     cr.translate((width - size) / 2.0, (height - size) / 2.0);
     cr.scale(size / 24.0, size / 24.0);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.set_line_cap(gtk4::cairo::LineCap::Round);
     cr.set_line_join(gtk4::cairo::LineJoin::Round);
     cr.set_source_rgba(
@@ -1794,7 +1796,7 @@ fn build_gradient_page(
     type_row.append(&type_label);
     let type_arrow = Image::from_icon_name("pan-down-symbolic");
     type_arrow.add_css_class("recording-editor-dropdown-arrow");
-    type_arrow.set_pixel_size(10);
+    type_arrow.set_pixel_size(ui_px(10.0));
     type_row.append(&type_arrow);
     type_button.set_child(Some(&type_row));
 
@@ -1864,7 +1866,7 @@ fn build_gradient_page(
         let check = Image::from_icon_name(
             crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC,
         );
-        check.set_pixel_size(12);
+        check.set_pixel_size(ui_px(12.0));
         check.add_css_class("editor-menu-check");
         // Hidden with opacity rather than visibility so every label starts at
         // the same x, checked or not.
@@ -2048,7 +2050,7 @@ fn build_gradient_page(
     card_close.set_has_frame(false);
     card_close.set_tooltip_text(Some(&t("Close")));
     let card_close_icon = Image::from_icon_name("window-close-symbolic");
-    card_close_icon.set_pixel_size(13);
+    card_close_icon.set_pixel_size(ui_px(13.0));
     card_close.set_child(Some(&card_close_icon));
     card_header.append(&card_title);
     card_header.append(&card_close);
@@ -2378,7 +2380,7 @@ fn draw_stop_pin(cr: &gtk4::cairo::Context, cx: f64, stop: &GradientStop, select
             radius + GRADIENT_PIN_RING,
         );
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
-        cr.set_line_width(2.0);
+        cr.set_line_width(ui_px_f(2.0));
         let _ = cr.stroke();
     }
 
@@ -2391,7 +2393,7 @@ fn draw_stop_pin(cr: &gtk4::cairo::Context, cx: f64, stop: &GradientStop, select
     );
     let _ = cr.fill_preserve();
     cr.set_source_rgb(border_r, border_g, border_b);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     let _ = cr.stroke();
     let _ = cr.restore();
 }

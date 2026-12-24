@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px_f;
+use crate::capture::editor::ui_support::ui_px_i;
 use gtk4::cairo::{Antialias, FontSlant, FontWeight};
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Orientation, Overlay, ScrolledWindow};
 use image::RgbaImage;
@@ -303,7 +305,7 @@ pub(super) fn sample_rendered_color_at_point(
 }
 
 pub(super) fn eyedropper_loupe_position(cursor_x: f64, cursor_y: f64) -> (i32, i32) {
-    let half_size = EYEDROPPER_LOUPE_SIZE as f64 / 2.0;
+    let half_size = f64::from(ui_px_i(EYEDROPPER_LOUPE_SIZE)) / 2.0;
     (
         (cursor_x - half_size).round() as i32,
         (cursor_y - half_size).round() as i32,
@@ -388,7 +390,7 @@ pub(super) fn draw_eyedropper_loupe(
     }
 
     context.set_source_rgba(0.0, 0.0, 0.0, 0.28);
-    context.set_line_width(1.0);
+    context.set_line_width(ui_px_f(1.0));
     for line in 0..=grid_size {
         let x = grid_start_x + line as f64 * EYEDROPPER_LOUPE_PIXEL_SIZE;
         context.move_to(x, grid_start_y);
@@ -407,10 +409,10 @@ pub(super) fn draw_eyedropper_loupe(
 
     context.rectangle(target_x, target_y, target_size, target_size);
     context.set_source_rgba(0.0, 0.0, 0.0, 0.96);
-    context.set_line_width(2.0);
+    context.set_line_width(ui_px_f(2.0));
     let _ = context.stroke_preserve();
     context.set_source_rgba(1.0, 1.0, 1.0, 0.97);
-    context.set_line_width(1.0);
+    context.set_line_width(ui_px_f(1.0));
     let _ = context.stroke();
 
     let _ = context.restore();
@@ -418,10 +420,10 @@ pub(super) fn draw_eyedropper_loupe(
     // Draw outer ring with antialiasing for smoothness
     context.arc(center_x, center_y, radius - 0.5, 0.0, TAU);
     context.set_source_rgba(1.0, 1.0, 1.0, 0.98);
-    context.set_line_width(2.6);
+    context.set_line_width(ui_px_f(2.6));
     let _ = context.stroke_preserve();
     context.set_source_rgba(0.0, 0.0, 0.0, 0.74);
-    context.set_line_width(1.2);
+    context.set_line_width(ui_px_f(1.2));
     let _ = context.stroke();
 
     draw_eyedropper_loupe_readout(
@@ -450,7 +452,7 @@ fn draw_eyedropper_loupe_readout(
     let hex = format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2]);
 
     context.select_font_face("monospace", FontSlant::Normal, FontWeight::Bold);
-    context.set_font_size(12.0);
+    context.set_font_size(ui_px_f(12.0));
     let Ok(extents) = context.text_extents(&hex) else {
         return;
     };
@@ -470,7 +472,7 @@ fn draw_eyedropper_loupe_readout(
     context.set_source_rgba(0.06, 0.07, 0.09, 0.92);
     let _ = context.fill_preserve();
     context.set_source_rgba(1.0, 1.0, 1.0, 0.22);
-    context.set_line_width(1.0);
+    context.set_line_width(ui_px_f(1.0));
     let _ = context.stroke();
 
     context.set_source_rgba(1.0, 1.0, 1.0, 0.96);

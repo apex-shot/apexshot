@@ -269,8 +269,8 @@ fn build_cursor_style_tab(
             preview.add_css_class("recording-editor-cursor-preview");
             // Two columns share the 190px content box inside the section
             // card, so 64px previews keep the Cursor panel at 242px.
-            preview.set_content_width(64);
-            preview.set_content_height(56);
+            preview.set_content_width(ui_px(64.0));
+            preview.set_content_height(ui_px(56.0));
             preview.set_hexpand(true);
             let preview_state = state.clone();
             preview.set_draw_func(move |_, cr, width, height| {
@@ -746,8 +746,8 @@ fn build_cursor_effects_tab(
 
     let live = DrawingArea::new();
     live.add_css_class("recording-editor-click-live-preview");
-    live.set_content_width(200);
-    live.set_content_height(88);
+    live.set_content_width(ui_px(200.0));
+    live.set_content_height(ui_px(88.0));
     live.set_hexpand(true);
     let anim_t = Rc::new(Cell::new(0.0));
     live.set_draw_func({
@@ -981,7 +981,7 @@ fn draw_color_chip(
     );
     let _ = cr.fill_preserve();
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.28);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 }
 
@@ -1033,8 +1033,8 @@ fn click_effect_card(effect: ClickEffect) -> ToggleButton {
     column.set_halign(Align::Center);
     column.set_valign(Align::Center);
     let preview = DrawingArea::new();
-    preview.set_content_width(40);
-    preview.set_content_height(30);
+    preview.set_content_width(ui_px(40.0));
+    preview.set_content_height(ui_px(30.0));
     preview.set_can_target(false);
     preview.set_draw_func(move |widget, cr, width, height| {
         draw_click_effect_icon(widget, cr, width as f64, height as f64, effect);
@@ -1178,7 +1178,7 @@ impl FillSlider {
         let area = DrawingArea::new();
         area.add_css_class("recording-editor-fill-slider");
         area.set_hexpand(true);
-        area.set_size_request(-1, 32);
+        area.set_size_request(-1, ui_px(32.0));
         let slider = Self {
             area: area.clone(),
             value: Rc::new(Cell::new(0.0)),
@@ -1357,7 +1357,7 @@ impl FillSlider {
     ) {
         let w = width as f64;
         let h = height as f64;
-        if w < 8.0 || h < 8.0 {
+        if w < ui_px_f(8.0) || h < ui_px_f(8.0) {
             return;
         }
         let light = widget_is_light(widget);
@@ -1367,7 +1367,7 @@ impl FillSlider {
         let min = self.min.get();
         let max = self.max.get();
         let progress = fill_slider_progress(self.value.get(), min, max, self.logarithmic.get());
-        let radius = 8.0;
+        let radius = ui_px_f(8.0);
         let (track_a, fill_a, text_a, handle_a) = if light {
             if active {
                 (0.16, 0.28, 0.88, 0.95)
@@ -1418,18 +1418,18 @@ impl FillSlider {
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Normal,
         );
-        cr.set_font_size(12.0);
-        cr.move_to(14.0, h * 0.66);
+        cr.set_font_size(ui_px_f(12.0));
+        cr.move_to(ui_px_f(14.0), h * 0.66);
         let _ = cr.show_text(label);
         let text = (self.value_text)(self.value.get(), min, max);
         if let Ok(ext) = cr.text_extents(&text) {
-            cr.move_to(w - 14.0 - ext.width(), h * 0.66);
+            cr.move_to(w - ui_px_f(14.0) - ext.width(), h * 0.66);
             let _ = cr.show_text(&text);
         }
 
         // Draw the marker after text so it can travel over the label/value
         // instead of being trapped inside a reserved text gutter.
-        cr.set_line_width(if hot { 2.0 } else { 1.5 });
+        cr.set_line_width(if hot { ui_px_f(2.0) } else { ui_px_f(1.5) });
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
         if light {
             cr.set_source_rgba(0.15, 0.16, 0.18, handle_a * enabled);

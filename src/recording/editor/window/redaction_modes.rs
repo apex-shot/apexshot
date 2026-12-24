@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px_f;
 // Mode cards for the video editor's redaction panel.
 //
 // Samples are cached at device scale; only focus, selection and progress repaint.
@@ -1061,7 +1062,7 @@ fn draw_private_card(
         clr_path(cr);
         cr.arc(arcs_x, arcs_y, arc_radius, -0.95, 0.95);
         paint(cr, [0.88, 0.87, 0.845, alpha]);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         cr.set_line_cap(cairo::LineCap::Round);
         cr.stroke().ok();
     }
@@ -1195,7 +1196,7 @@ fn draw_mask_overlay(cr: &cairo::Context, width: f64, height: f64) {
     paint(cr, [ACCENT[0], ACCENT[1], ACCENT[2], 0.15]);
     let _ = cr.fill_preserve();
     paint(cr, accent);
-    cr.set_line_width(2.5);
+    cr.set_line_width(ui_px_f(2.5));
     cr.stroke().ok();
 
     // Four square handles: accent fill, white stroke.
@@ -1219,7 +1220,7 @@ fn draw_mask_overlay(cr: &cairo::Context, width: f64, height: f64) {
         clr_path(cr);
         cr.rectangle(cx - handle * 0.5, cy - handle * 0.5, handle, handle);
         paint(cr, [1., 1., 1., 1.]);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         cr.stroke().ok();
     }
     let _ = cr.restore();
@@ -1243,7 +1244,7 @@ fn draw_pointer(cr: &cairo::Context, tip_x: f64, tip_y: f64) {
     paint(cr, [0.05, 0.06, 0.08, 0.97]);
     cr.fill_preserve().ok();
     paint(cr, [1.0, 1.0, 1.0, 0.95]);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     cr.set_line_join(cairo::LineJoin::Round);
     cr.stroke().ok();
 
@@ -1355,7 +1356,7 @@ fn draw_busy_line(cr: &cairo::Context, width: f64, height: f64, phase: f64) {
     let _ = cr.save();
     clr_path(cr);
     cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     paint(cr, ACCENT);
     cr.move_to(start, height - 1.5);
     cr.line_to(end, height - 1.5);

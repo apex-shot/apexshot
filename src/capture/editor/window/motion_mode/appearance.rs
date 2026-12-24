@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px_f;
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 use gtk4::cairo::{Context, Format, ImageSurface};
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry,
@@ -88,7 +90,7 @@ fn build_light_pad(
     on_change: impl Fn((f64, f64)) + 'static,
 ) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_size_request(136, 136);
+    area.set_size_request(ui_px(136.0), ui_px(136.0));
     area.set_halign(Align::Center);
     area.add_css_class("editor-light-pad");
     let on_change = Rc::new(on_change);
@@ -257,7 +259,7 @@ fn swatch_area(
         }
         if is_selected() {
             cr.set_source_rgb(1.0, 0.404, 0.051);
-            cr.set_line_width(2.0);
+            cr.set_line_width(ui_px_f(2.0));
             motion_thumbnail_rounded_rectangle(
                 cr,
                 3.0,
@@ -519,8 +521,8 @@ fn build_appearance_panel(
     )));
     let summary_swatch = DrawingArea::new();
     summary_swatch.add_css_class("recording-editor-bg-custom-swatch");
-    summary_swatch.set_content_width(28);
-    summary_swatch.set_content_height(28);
+    summary_swatch.set_content_width(ui_px(28.0));
+    summary_swatch.set_content_height(ui_px(28.0));
     summary_swatch.set_valign(Align::Center);
     summary_swatch.set_can_target(false);
     // Redraw the summary chip from the stored fill: a ramp for a gradient, the
@@ -567,7 +569,7 @@ fn build_appearance_panel(
                 }
                 cr.fill_preserve().ok();
                 cr.set_source_rgba(0.0, 0.0, 0.0, 0.28);
-                cr.set_line_width(1.0);
+                cr.set_line_width(ui_px_f(1.0));
                 cr.stroke().ok();
             });
             swatch.queue_draw();
@@ -777,7 +779,7 @@ fn build_appearance_panel(
         .vscrollbar_policy(PolicyType::Automatic)
         .propagate_natural_width(false)
         .propagate_natural_height(false)
-        .height_request(WALLPAPER_PAGE_HEIGHT)
+        .height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))
         .child(&wallpaper_catalog)
         .build();
     // The grid reopens at its first row every time the page shows; a
@@ -904,7 +906,7 @@ fn build_appearance_panel(
     // Paint the Custom summary chip once so it is correct before any edit.
     redraw_summary();
     background_section.add_css_class("editor-appearance-row");
-    background_section.set_margin_bottom(14);
+    background_section.set_margin_bottom(ui_px(14.0));
     root.append(&background_section);
 
     let shadow_section = motion_appearance_body();
@@ -1157,8 +1159,8 @@ fn build_appearance_panel(
         let cell = GtkBox::new(Orientation::Vertical, 2);
         cell.set_halign(Align::Center);
         let glyph = DrawingArea::new();
-        glyph.set_content_width(28);
-        glyph.set_content_height(18);
+        glyph.set_content_width(ui_px(28.0));
+        glyph.set_content_height(ui_px(18.0));
         glyph.set_can_target(false);
         glyph.set_draw_func(move |widget, context, width, height| {
             let color = widget.color();
@@ -1168,7 +1170,7 @@ fn build_appearance_panel(
                 f64::from(color.blue()),
                 f64::from(color.alpha()),
             );
-            context.set_line_width(1.8);
+            context.set_line_width(ui_px_f(1.8));
             context.set_line_cap(gtk4::cairo::LineCap::Round);
             let cx = f64::from(width) - 6.0;
             let cy = 4.0;
@@ -1319,11 +1321,11 @@ fn build_appearance_panel(
             cr.set_source_rgba(tone, tone, tone, fill);
             cr.fill_preserve().ok();
             cr.set_source_rgba(tone, tone, tone, edge);
-            cr.set_line_width(1.0);
+            cr.set_line_width(ui_px_f(1.0));
             cr.stroke().ok();
             if is_selected {
                 cr.set_source_rgb(1.0, 0.404, 0.051);
-                cr.set_line_width(2.0);
+                cr.set_line_width(ui_px_f(2.0));
                 outline(
                     cr,
                     x + 0.5,
@@ -2369,7 +2371,7 @@ fn motion_wallpaper_thumbnail(
 ) -> Button {
     let button = Button::new();
     button.set_has_frame(false);
-    button.set_size_request(-1, WALLPAPER_THUMB_HEIGHT);
+    button.set_size_request(-1, ui_px_i(WALLPAPER_THUMB_HEIGHT));
     button.add_css_class("editor-background-gradient-button");
     button.add_css_class("editor-background-preview-size-regular");
     button.add_css_class("editor-motion-wallpaper-thumbnail");
@@ -2491,7 +2493,7 @@ fn motion_wallpaper_thumbnail_area(surface: Option<gtk4::cairo::ImageSurface>) -
     let thumbnail = DrawingArea::new();
     // The tile's 2px border sits outside the picture, so the picture is
     // 4px shorter than the tile row the grid budgets for.
-    thumbnail.set_content_height(WALLPAPER_THUMB_HEIGHT - 4);
+    thumbnail.set_content_height(ui_px_i(WALLPAPER_THUMB_HEIGHT - 4));
     thumbnail.set_hexpand(true);
     thumbnail.set_draw_func(move |_, context, width, height| {
         let Some(surface) = surface.as_ref() else {
@@ -2606,8 +2608,8 @@ fn motion_image_section(
     let inner = GtkBox::new(Orientation::Horizontal, 10);
     let thumb = DrawingArea::new();
     thumb.add_css_class("recording-editor-bg-custom-swatch");
-    thumb.set_content_width(28);
-    thumb.set_content_height(28);
+    thumb.set_content_width(ui_px(28.0));
+    thumb.set_content_height(ui_px(28.0));
     thumb.set_valign(Align::Center);
     thumb.set_can_target(false);
     // The chip reads the runtime at draw time instead of capturing a surface:
@@ -2635,7 +2637,7 @@ fn motion_image_section(
     label.set_xalign(0.0);
     label.set_valign(Align::Center);
     let icon = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    icon.set_pixel_size(13);
+    icon.set_pixel_size(ui_px(13.0));
     icon.set_valign(Align::Center);
     inner.append(&thumb);
     inner.append(&label);
@@ -3016,7 +3018,7 @@ mod tests {
         assert!(
             production_source.contains("frame_ratio_shape(aspect, selected")
                 && production_source.contains("selected: Rc<Cell<bool>>")
-                && production_source.contains("set_line_width(2.0)")
+                && production_source.contains("set_line_width(ui_px_f(2.0))")
                 && production_source.contains("should_reset"),
             "active ratio must stroke the diagram draw with toggle-back to Standard, not a button border",
         );
@@ -3067,7 +3069,7 @@ mod tests {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            production_source.contains(".height_request(WALLPAPER_PAGE_HEIGHT)")
+            production_source.contains(".height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))")
                 && production_source
                     .contains("source_stack.add_named(&wallpaper_page, Some(\"wallpapers\"))"),
             "the wallpaper catalog must live in a fixed-height page inside the source stack",

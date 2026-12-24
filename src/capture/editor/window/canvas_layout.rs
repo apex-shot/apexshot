@@ -5,6 +5,7 @@
 //! widgets and invoke the returned callback after state changes that affect
 //! layout.
 
+use crate::capture::editor::ui_support::ui_px_i;
 use gtk4::{glib, prelude::*, DrawingArea, Label, ScrolledWindow};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -85,8 +86,9 @@ pub(super) fn install_canvas_layout(
             let scroller_height = canvas_scroller.allocated_height().max(1) as f64;
             // Keep fit-to-view math below the floating toolbar strip.
             // Docked tool bars push the image down; see `DockedBarInset`.
-            let top_inset =
-                canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset);
+            let top_inset = canvas_padding
+                + ui_px_i(EDITOR_TOP_CHROME_HEIGHT)
+                + docked_bar_inset_px(&docked_inset);
             let available_width = (scroller_width - (canvas_padding * 2) as f64).max(1.0);
             let available_height = (scroller_height - (top_inset + canvas_padding) as f64).max(1.0);
 
@@ -147,8 +149,9 @@ pub(super) fn install_canvas_layout(
                 // same overflow values without duplicating the full layout calculation.
                 let virtual_w = img_w as f64;
                 let virtual_h = img_h as f64;
-                let top_inset =
-                    canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset);
+                let top_inset = canvas_padding
+                    + ui_px_i(EDITOR_TOP_CHROME_HEIGHT)
+                    + docked_bar_inset_px(&docked_inset);
                 let available_w = (width as f64 - (canvas_padding * 2) as f64).max(1.0);
                 let available_h = (height as f64 - (top_inset + canvas_padding) as f64).max(1.0);
 

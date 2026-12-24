@@ -1,5 +1,7 @@
 use super::dialogs;
 use super::export_flow;
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use crate::recording::editor::ffmpeg;
 use crate::recording::editor::model::VideoEditState;
 use gtk4::{
@@ -103,7 +105,7 @@ fn icon_action_button(icon_name: &str, tooltip: &str) -> Button {
     button.add_css_class("recording-editor-inspector-icon");
     button.set_tooltip_text(Some(tooltip));
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(16);
+    icon.set_pixel_size(ui_px(16.0));
     button.set_child(Some(&icon));
     button
 }
@@ -112,8 +114,8 @@ fn icon_action_button(icon_name: &str, tooltip: &str) -> Button {
 /// button uses.
 fn export_action_icon(upgrade: bool) -> DrawingArea {
     let icon = DrawingArea::new();
-    icon.set_content_width(16);
-    icon.set_content_height(16);
+    icon.set_content_width(ui_px(16.0));
+    icon.set_content_height(ui_px(16.0));
     icon.set_valign(Align::Center);
     icon.set_draw_func(move |area, cr, width, height| {
         cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
@@ -124,7 +126,7 @@ fn export_action_icon(upgrade: bool) -> DrawingArea {
             color.blue().into(),
             color.alpha().into(),
         );
-        cr.set_line_width(1.35);
+        cr.set_line_width(ui_px_f(1.35));
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
         cr.set_line_join(gtk4::cairo::LineJoin::Round);
         if upgrade {
@@ -242,7 +244,7 @@ pub(super) fn build_export_action(
     set_export_button_face(&button, &t("Export"));
 
     let spinner = Spinner::new();
-    spinner.set_size_request(12, 12);
+    spinner.set_size_request(ui_px(12.0), ui_px(12.0));
     spinner.set_visible(false);
     spinner.set_valign(Align::Center);
 

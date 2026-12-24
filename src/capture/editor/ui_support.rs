@@ -16,6 +16,39 @@ pub const EDITOR_TOP_CHROME_HEIGHT: i32 = 56;
 /// strip plus the same gap a docked tool bar keeps from it.
 pub const EDITOR_LOOK_CHIP_TOP: i32 = EDITOR_TOP_CHROME_HEIGHT + 8;
 
+/// The scale the editor UI is authored against. GDK already applies the
+/// monitor scale on Linux, so only Windows needs the explicit conversion.
+pub fn ui_scale() -> f64 {
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        crate::platform::ui_scale()
+    }
+    #[cfg(any(not(target_os = "windows"), test))]
+    {
+        1.0
+    }
+}
+
+/// Scale a logical length by an explicit scale factor.
+pub fn scaled_px(value: f64, scale: f64) -> i32 {
+    (value * scale).round() as i32
+}
+
+/// Logical length to device pixels.
+pub fn ui_px(value: f64) -> i32 {
+    scaled_px(value, ui_scale())
+}
+
+/// Logical floating-point length to device pixels.
+pub fn ui_px_f(value: f64) -> f64 {
+    value * ui_scale()
+}
+
+/// Logical integer length to device pixels.
+pub fn ui_px_i(value: i32) -> i32 {
+    scaled_px(f64::from(value), ui_scale())
+}
+
 fn is_text_input_type(widget_type: gtk4::glib::Type) -> bool {
     widget_type.is_a(gtk4::Editable::static_type())
         || widget_type.is_a(gtk4::TextView::static_type())
@@ -84,14 +117,14 @@ pub fn arrow_style_toolbar_icon(style: ArrowStyle) -> EditorToolIcon {
 
 pub fn toolbar_icon_size(icon: &EditorToolIcon) -> i32 {
     match icon {
-        EditorToolIcon::Named(_) => 14,
-        _ => 14,
+        EditorToolIcon::Named(_) => ui_px(14.0),
+        _ => ui_px(14.0),
     }
 }
 
 fn custom_toolbar_icon_inset(icon: &EditorToolIcon) -> f64 {
     match icon {
-        EditorToolIcon::ArrowStyle(_) => 2.1,
+        EditorToolIcon::ArrowStyle(_) => ui_px_f(2.1),
         EditorToolIcon::Named(_) => 0.0,
     }
 }
@@ -367,7 +400,13 @@ const EDITOR_CSS: &str = concat!(
 pub fn install_editor_css() {
     if let Some(display) = gdk::Display::default() {
         let provider = CssProvider::new();
-        provider.load_from_data(EDITOR_CSS);
+        #[cfg(target_os = "windows")]
+        let scaled = crate::css_scale::scale_px_lengths(EDITOR_CSS, ui_scale());
+        #[cfg(target_os = "windows")]
+        let css = scaled.as_str();
+        #[cfg(not(target_os = "windows"))]
+        let css = EDITOR_CSS;
+        provider.load_from_data(css);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
@@ -449,7 +488,7 @@ fn custom_tool_icon_widget(icon: EditorToolIcon, size: i32) -> Widget {
             color.blue() as f64,
             color.alpha() as f64,
         );
-        context.set_line_width(1.55);
+        context.set_line_width(ui_px_f(1.55));
         context.set_line_cap(gtk4::cairo::LineCap::Round);
         context.set_line_join(gtk4::cairo::LineJoin::Round);
 
@@ -487,7 +526,10 @@ pub fn set_button_tool_icon(button: &Button, icon: EditorToolIcon, size: i32) {
 }
 
 pub fn icon_tool_button(icon_name: &str, tooltip: &str) -> Button {
-    let image = tool_icon_widget(EditorToolIcon::Named(icon_name.to_owned()), 14);
+    let image = tool_icon_widget(
+        EditorToolIcon::Named(icon_name.to_owned()),
+        toolbar_icon_size(&EditorToolIcon::Named(icon_name.to_owned())),
+    );
 
     let button = Button::new();
     button.set_child(Some(&image));
@@ -597,10 +639,11 @@ pub fn recommended_window_size_with_extra_width(
     // Keep the editor window size stable. Do not auto-resize the window based on
     // the opened screenshot dimensions; users can manually resize the editor if
     // they want a larger or smaller workspace.
-    let default_width = 1280 + extra_width.max(0);
+    let scale = ui_scale();
+    let default_width = ((1280.0 + extra_width.max(0) as f64) * scale).round() as i32;
     // Kept identical to the recording editor's default height so switching
     // between the image and video editors doesn't resize the window.
-    let default_height = 900;
+    let default_height = (900.0 * scale).round() as i32;
 
     clamp_editor_window_size(default_width, default_height)
 }
@@ -865,7 +908,7 @@ pub fn install_top_bar_window_drag(
     install_window_drag_in_region(
         root,
         window,
-        Some(f64::from(EDITOR_TOP_CHROME_HEIGHT)),
+        Some(f64::from(ui_px_i(EDITOR_TOP_CHROME_HEIGHT))),
         true,
     );
 }
@@ -973,6 +1016,14 @@ mod tests {
                 EditorToolIcon::ArrowStyle(style)
             );
         }
+    }
+
+    #[test]
+    fn windows_scale_multiplies_layout_metrics() {
+        assert_eq!(super::scaled_px(242.0, 1.146), 277);
+        assert_eq!(super::scaled_px(1400.0, 1.146), 1604);
+        assert_eq!(super::scaled_px(900.0, 1.146), 1031);
+        assert_eq!(super::scaled_px(980.0, 1.146), 1123);
     }
 
     #[test]

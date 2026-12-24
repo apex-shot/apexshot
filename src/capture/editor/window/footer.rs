@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::{prelude::*, Box as GtkBox, Button, Label, Orientation, Spinner};
 
 use super::super::ui_support::footer_icon_button;
@@ -25,8 +27,8 @@ pub(super) fn set_action_face(button: &Button, label: &str) {
     let share = button.has_css_class("editor-transform-cloud-icon");
     let upgrade = button.has_css_class("editor-export-upgrade");
     let icon = gtk4::DrawingArea::new();
-    icon.set_content_width(16);
-    icon.set_content_height(16);
+    icon.set_content_width(ui_px(16.0));
+    icon.set_content_height(ui_px(16.0));
     icon.set_valign(gtk4::Align::Center);
     icon.set_draw_func(move |area, cr, width, height| {
         cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
@@ -37,7 +39,7 @@ pub(super) fn set_action_face(button: &Button, label: &str) {
             color.blue().into(),
             color.alpha().into(),
         );
-        cr.set_line_width(1.35);
+        cr.set_line_width(ui_px_f(1.35));
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
         cr.set_line_join(gtk4::cairo::LineJoin::Round);
         if upgrade {
@@ -167,8 +169,8 @@ pub(super) fn build_footer(copy_icon_name: &str, upload_icon_name: &str) -> Foot
     zoom_popup.add_css_class("editor-footer-zoom-popup");
     zoom_popup.set_halign(gtk4::Align::Start);
     zoom_popup.set_valign(gtk4::Align::End);
-    zoom_popup.set_margin_start(16);
-    zoom_popup.set_margin_bottom(16);
+    zoom_popup.set_margin_start(ui_px(16.0));
+    zoom_popup.set_margin_bottom(ui_px(16.0));
     zoom_popup.set_visible(false);
 
     // Header
@@ -214,7 +216,7 @@ pub(super) fn build_footer(copy_icon_name: &str, upload_icon_name: &str) -> Foot
     save_btn.set_valign(gtk4::Align::Center);
 
     let save_spinner = Spinner::new();
-    save_spinner.set_size_request(12, 12);
+    save_spinner.set_size_request(ui_px(12.0), ui_px(12.0));
     save_spinner.set_visible(false);
     save_spinner.set_valign(gtk4::Align::Center);
 

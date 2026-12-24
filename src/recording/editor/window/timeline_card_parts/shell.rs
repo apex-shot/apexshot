@@ -58,7 +58,7 @@ pub fn build_timeline_card(
         &t("Redact"),
     );
     let chevron = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-    chevron.set_pixel_size(12);
+    chevron.set_pixel_size(ui_px(12.0));
     chevron.add_css_class("recording-editor-timeline-tool-chevron");
     if let Some(row) = redact.child().and_downcast::<GtkBox>() {
         row.append(&chevron);
@@ -93,7 +93,7 @@ pub fn build_timeline_card(
     // glyph at the low end of the range. Laying the two side by side instead
     // would push the whole travel to the right of the icon.
     let zoom_glyph = Image::from_icon_name("zoom-in-symbolic");
-    zoom_glyph.set_pixel_size(14);
+    zoom_glyph.set_pixel_size(ui_px(14.0));
     zoom_glyph.set_can_target(false);
     let zoom_glyph_slot = GtkBox::new(Orientation::Horizontal, 0);
     zoom_glyph_slot.add_css_class("recording-editor-timeline-zoom-glyph");
@@ -153,7 +153,7 @@ pub fn build_timeline_card(
     let ruler = DrawingArea::new();
     ruler.add_css_class("recording-editor-card-ruler");
     ruler.set_hexpand(true);
-    ruler.set_size_request(-1, RULER_HEIGHT as i32);
+    ruler.set_size_request(-1, ui_px_i(RULER_HEIGHT as i32));
     ruler.set_draw_func({
         let state = state.clone();
         move |area, cr, width, height| draw_ruler(&state, widget_is_light(area), cr, width, height)
@@ -172,7 +172,7 @@ pub fn build_timeline_card(
     video_track.set_hexpand(true);
     // The compact rows: the video lane carries the picture, so it keeps the
     // full 42px and the effect lanes below trade one open row between them.
-    video_track.set_size_request(-1, VIDEO_LANE_HEIGHT as i32);
+    video_track.set_size_request(-1, ui_px_i(VIDEO_LANE_HEIGHT as i32));
     video_track.set_draw_func({
         let state = state.clone();
         let hovered_video = hovered_video.clone();
@@ -197,7 +197,7 @@ pub fn build_timeline_card(
     zoom_track.add_css_class("recording-editor-card-zoom-track");
     zoom_track.set_hexpand(true);
     zoom_track.set_tooltip_text(Some(&t("Zoom")));
-    zoom_track.set_size_request(-1, LANE_OPEN_HEIGHT as i32);
+    zoom_track.set_size_request(-1, ui_px_i(LANE_OPEN_HEIGHT as i32));
     zoom_track.set_draw_func({
         let state = state.clone();
         let hover_zoom_time = hover_zoom_time.clone();
@@ -251,7 +251,7 @@ pub fn build_timeline_card(
     sound_track.add_css_class("recording-editor-card-sound-track");
     sound_track.set_hexpand(true);
     sound_track.set_tooltip_text(Some(&t("Sound")));
-    sound_track.set_size_request(-1, LANE_THIN_HEIGHT as i32);
+    sound_track.set_size_request(-1, ui_px_i(LANE_THIN_HEIGHT as i32));
     sound_track.set_draw_func({
         let state = state.clone();
         let peaks = peaks.clone();
@@ -282,7 +282,7 @@ pub fn build_timeline_card(
     redaction_track.add_css_class("recording-editor-card-redaction-track");
     redaction_track.set_hexpand(true);
     redaction_track.set_tooltip_text(Some(&t("Redaction masks")));
-    redaction_track.set_size_request(-1, LANE_THIN_HEIGHT as i32);
+    redaction_track.set_size_request(-1, ui_px_i(LANE_THIN_HEIGHT as i32));
     redaction_track.set_visible(false);
     redaction_track.set_draw_func({
         let state = state.clone();
@@ -385,7 +385,7 @@ pub fn build_timeline_card(
     let webcam_track = DrawingArea::new();
     webcam_track.add_css_class("recording-editor-card-webcam-track");
     webcam_track.set_hexpand(true);
-    webcam_track.set_size_request(-1, 26);
+    webcam_track.set_size_request(-1,ui_px(26.0));
     webcam_track.set_draw_func({
         let state = state.clone();
         move |area, cr, width, height| {
@@ -1022,7 +1022,9 @@ const ZOOM_BAR_MIN_HEIGHT: i32 = 18;
 
 /// Height of the zoom thumb in a track `track_height` px tall.
 fn zoom_thumb_height(track_height: i32) -> i32 {
-    (track_height - ZOOM_BAR_INSET * 2).max(ZOOM_BAR_MIN_HEIGHT)
+    let inset = ui_px_i(ZOOM_BAR_INSET);
+    let minimum = ui_px_i(ZOOM_BAR_MIN_HEIGHT);
+    (track_height - inset * 2).max(minimum)
 }
 
 /// Put the zoom level thumb at `fraction` (0..1) along the track.
@@ -1048,10 +1050,11 @@ fn place_zoom_level_bar(track: &GtkBox, bar: &GtkBox, fraction: f64) -> bool {
         bar.set_size_request(-1, thumb_height);
         moved = true;
     }
-    if width <= ZOOM_BAR_WIDTH {
+    let thumb_width = ui_px_i(ZOOM_BAR_WIDTH);
+    if width <= thumb_width {
         return moved;
     }
-    let travel = (width - ZOOM_BAR_WIDTH) as f64 * fraction.clamp(0.0, 1.0);
+    let travel = (width - thumb_width) as f64 * fraction.clamp(0.0, 1.0);
     let offset = travel.round() as i32;
     if bar.margin_start() != offset {
         bar.set_margin_start(offset);
@@ -1108,7 +1111,7 @@ fn show_redact_menu(
 
     let card = GtkBox::new(Orientation::Vertical, 2);
     card.add_css_class("recording-editor-clip-menu");
-    card.set_size_request(236, -1);
+    card.set_size_request(ui_px(236.0), -1);
 
     card.append(&redact_menu_row(
         icon_names::custom::SEARCH,
@@ -1190,12 +1193,12 @@ fn redact_menu_row(icon: &str, label: &str, popover: &Popover, action: Rc<dyn Fn
     button.add_css_class("recording-editor-clip-menu-row");
     button.set_has_frame(false);
     button.set_focus_on_click(false);
-    button.set_size_request(-1, 32);
+    button.set_size_request(-1,ui_px(32.0));
 
     let row = GtkBox::new(Orientation::Horizontal, 10);
     row.add_css_class("recording-editor-clip-menu-row-inner");
     let icon = Image::from_icon_name(icon);
-    icon.set_pixel_size(15);
+    icon.set_pixel_size(ui_px(15.0));
     let label = Label::new(Some(label));
     label.set_xalign(0.0);
     label.set_hexpand(true);

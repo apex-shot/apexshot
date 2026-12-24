@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_f, ui_px_i};
 use crate::capture::editor::window::icon_names;
 use crate::recording::editor::model::{
     format_zoom_scale, freeze_hold_active, freeze_hold_lead, playhead_for_replay,

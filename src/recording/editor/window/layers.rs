@@ -125,7 +125,7 @@ fn group_rows(
     expanded: Rc<Cell<bool>>,
 ) -> (Button, GtkBox) {
     let clips = GtkBox::new(Orientation::Vertical, 0);
-    clips.set_margin_start(26);
+    clips.set_margin_start(ui_px(26.0));
     clips.add_css_class("video-layer-children");
     clips.set_visible(expanded.get());
     let detail = if matches!(glyph, Glyph::Mask | Glyph::Webcam) {
@@ -144,7 +144,7 @@ fn group_rows(
         }
     };
     let chevron = Image::from_icon_name(icon(expanded.get()));
-    chevron.set_pixel_size(12);
+    chevron.set_pixel_size(ui_px(12.0));
     row.append(&chevron);
     group.connect_clicked({
         let clips = clips.clone();
@@ -446,7 +446,10 @@ fn build_layers(
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.set_vexpand(true);
     root.set_hexpand(false);
-    root.set_size_request(TOOL_SIDEBAR_WIDTH, -1);
+    root.set_size_request(
+        ui_px_i(TOOL_SIDEBAR_WIDTH),
+        -1,
+    );
     let body = GtkBox::new(Orientation::Vertical, 0);
     body.add_css_class("video-layers");
     let list = sidebar_scroll(&body);
@@ -455,7 +458,7 @@ fn build_layers(
     empty.set_wrap(true);
     empty.set_max_width_chars(24);
     empty.add_css_class("dim-label");
-    empty.set_margin_top(24);
+    empty.set_margin_top(ui_px(24.0));
     root.append(&empty);
 
     let header = GtkBox::new(Orientation::Horizontal, 6);

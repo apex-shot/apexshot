@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::cairo::{Context, LinearGradient};
 use gtk4::prelude::*;
 use gtk4::{
@@ -76,7 +77,7 @@ impl CustomColor {
 
         let card = GtkBox::new(Orientation::Vertical, 0);
         card.add_css_class("editor-custom-color");
-        card.set_size_request(264, -1);
+        card.set_size_request(ui_px(264.0), -1);
         let header = GtkBox::new(Orientation::Horizontal, 0);
         header.add_css_class("editor-custom-color-header");
         let title = Label::new(Some(&t("Custom color")));
@@ -89,7 +90,7 @@ impl CustomColor {
         close.set_tooltip_text(Some(&t("Close custom color")));
         close.update_property(&[gtk4::accessible::Property::Label(&t("Close custom color"))]);
         let close_icon = gtk4::Image::from_icon_name("window-close-symbolic");
-        close_icon.set_pixel_size(14);
+        close_icon.set_pixel_size(ui_px(14.0));
         close.set_child(Some(&close_icon));
         close.connect_clicked({
             let panel = panel.downgrade();
@@ -105,10 +106,10 @@ impl CustomColor {
         let opacity_track = DrawingArea::new();
         opacity_track.set_hexpand(true);
         opacity_track.set_valign(Align::Center);
-        opacity_track.set_content_width(80);
-        opacity_track.set_content_height(10);
-        opacity_track.set_margin_start(8);
-        opacity_track.set_margin_end(8);
+        opacity_track.set_content_width(ui_px(80.0));
+        opacity_track.set_content_height(ui_px(10.0));
+        opacity_track.set_margin_start(ui_px(8.0));
+        opacity_track.set_margin_end(ui_px(8.0));
         opacity_track.set_can_target(false);
         opacity_track.set_draw_func({
             let draft = draft.clone();

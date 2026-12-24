@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{
     glib, prelude::*, Align, Box as GtkBox, Button, DrawingArea, Entry, Image, Label, Orientation,
     Popover, Scale, Stack,
@@ -157,7 +158,7 @@ pub(super) fn build_toolbar_base(icon_names: ToolbarBaseIconNames<'_>) -> Toolba
     traffic_zoom.add_css_class("recording-editor-traffic-btn");
 
     for button in [&traffic_close, &traffic_minimize, &traffic_zoom] {
-        button.set_size_request(28, 28);
+        button.set_size_request(ui_px(28.0), ui_px(28.0));
         button.set_valign(Align::Center);
     }
 
@@ -195,9 +196,9 @@ pub(super) fn build_toolbar_base(icon_names: ToolbarBaseIconNames<'_>) -> Toolba
         // Square tiles: the row is taller than the button, so pin each tile to
         // the middle and let the fixed min-size define the box.
         btn.set_valign(Align::Center);
-        btn.set_size_request(34, 34);
+        btn.set_size_request(ui_px(34.0), ui_px(34.0));
         if let Some(image) = btn.child().and_downcast::<Image>() {
-            image.set_pixel_size(16);
+            image.set_pixel_size(ui_px(16.0));
         }
     }
 
@@ -576,7 +577,7 @@ fn build_number_options_dropdown() -> (
     let btn_label = Label::new(Some("123"));
     btn_label.add_css_class("editor-number-options-label");
     let btn_arrow = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-    btn_arrow.set_pixel_size(10);
+    btn_arrow.set_pixel_size(ui_px(10.0));
     btn_box.append(&btn_label);
     btn_box.append(&btn_arrow);
     number_options_button.set_child(Some(&btn_box));
@@ -592,17 +593,17 @@ fn build_number_options_dropdown() -> (
     // Main list container
     let number_options_list = GtkBox::new(Orientation::Vertical, 4);
     number_options_list.add_css_class("editor-popover-list");
-    number_options_list.set_margin_start(4);
-    number_options_list.set_margin_end(4);
-    number_options_list.set_margin_top(4);
-    number_options_list.set_margin_bottom(4);
+    number_options_list.set_margin_start(ui_px(4.0));
+    number_options_list.set_margin_end(ui_px(4.0));
+    number_options_list.set_margin_top(ui_px(4.0));
+    number_options_list.set_margin_bottom(ui_px(4.0));
     number_options_popover.set_child(Some(&number_options_list));
 
     // Numbering style options
     for style in NumberingStyle::ALL {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
         let check_icon = Image::from_icon_name(icon_names::SELECT);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(style == NumberingStyle::default());
         check_icon.add_css_class("editor-number-style-check");
 
@@ -628,14 +629,14 @@ fn build_number_options_dropdown() -> (
     // Separator
     let sep = GtkBox::new(Orientation::Horizontal, 0);
     sep.add_css_class("editor-popover-separator");
-    sep.set_margin_top(4);
-    sep.set_margin_bottom(4);
+    sep.set_margin_top(ui_px(4.0));
+    sep.set_margin_bottom(ui_px(4.0));
     number_options_list.append(&sep);
 
     // Starting number control
     let start_box = GtkBox::new(Orientation::Horizontal, 8);
-    start_box.set_margin_start(4);
-    start_box.set_margin_end(4);
+    start_box.set_margin_start(ui_px(4.0));
+    start_box.set_margin_end(ui_px(4.0));
     start_box.add_css_class("editor-number-start-row");
 
     let start_label = Label::new(Some(&t("Start with:")));
@@ -660,8 +661,8 @@ fn build_number_options_dropdown() -> (
     // Separator
     let sep2 = GtkBox::new(Orientation::Horizontal, 0);
     sep2.add_css_class("editor-popover-separator");
-    sep2.set_margin_top(4);
-    sep2.set_margin_bottom(4);
+    sep2.set_margin_top(ui_px(4.0));
+    sep2.set_margin_bottom(ui_px(4.0));
     number_options_list.append(&sep2);
 
     // Size submenu button
@@ -672,13 +673,13 @@ fn build_number_options_dropdown() -> (
     number_size_button.add_css_class("flat");
 
     let size_btn_box = GtkBox::new(Orientation::Horizontal, 8);
-    size_btn_box.set_margin_start(4);
-    size_btn_box.set_margin_end(4);
+    size_btn_box.set_margin_start(ui_px(4.0));
+    size_btn_box.set_margin_end(ui_px(4.0));
     let size_label = Label::new(Some(&t("Size")));
     size_label.set_hexpand(true);
     size_label.set_halign(gtk4::Align::Start);
     let size_arrow = Image::from_icon_name(icon_names::CHEVRON_RIGHT_REGULAR);
-    size_arrow.set_pixel_size(10);
+    size_arrow.set_pixel_size(ui_px(10.0));
     size_arrow.set_halign(gtk4::Align::End);
     size_btn_box.append(&size_label);
     size_btn_box.append(&size_arrow);
@@ -767,7 +768,7 @@ pub(super) fn build_toolbar_mode_controls(
     let color_status_swatch = GtkBox::new(Orientation::Horizontal, 0);
     color_status_swatch.add_css_class("editor-toolbar-color-status-swatch");
     color_status_swatch.set_widget_name("editor-toolbar-color-status-swatch");
-    color_status_swatch.set_size_request(12, 12);
+    color_status_swatch.set_size_request(ui_px(12.0), ui_px(12.0));
     color_status_swatch.set_halign(gtk4::Align::Center);
     color_status_swatch.set_valign(gtk4::Align::Center);
     color_status_swatch.set_hexpand(false);
@@ -790,7 +791,7 @@ pub(super) fn build_toolbar_mode_controls(
     );
     size_slider.add_css_class("editor-toolbar-size-slider");
     size_slider.set_draw_value(false);
-    size_slider.set_size_request(100, -1);
+    size_slider.set_size_request(ui_px(100.0), -1);
     size_slider.set_halign(gtk4::Align::Center);
     size_slider.set_valign(gtk4::Align::Center);
     size_slider.set_tooltip_text(Some(&t("Stroke size")));
@@ -815,7 +816,7 @@ pub(super) fn build_toolbar_mode_controls(
     let text_size_label = Label::new(Some("24pt"));
     text_size_label.add_css_class("editor-text-size-label");
     let text_size_arrow = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-    text_size_arrow.set_pixel_size(10);
+    text_size_arrow.set_pixel_size(ui_px(10.0));
     text_size_arrow.add_css_class("editor-text-size-arrow");
     text_size_button_box.append(&text_size_label);
     text_size_button_box.append(&text_size_arrow);
@@ -843,7 +844,7 @@ pub(super) fn build_toolbar_mode_controls(
         label_widget.set_hexpand(true);
         label_widget.set_xalign(0.0);
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(false);
         check_icon.add_css_class("editor-text-inspector-check");
         check_icon.add_css_class("editor-menu-check");
@@ -858,7 +859,7 @@ pub(super) fn build_toolbar_mode_controls(
             ])
             .child(&btn_box)
             .build();
-        btn.set_size_request(-1, 32);
+        btn.set_size_request(-1, ui_px(32.0));
         text_size_list.append(&btn);
     }
 
@@ -876,7 +877,7 @@ pub(super) fn build_toolbar_mode_controls(
     let font_family_label = Label::new(Some("Sans"));
     font_family_label.add_css_class("editor-font-family-label");
     let font_family_arrow = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-    font_family_arrow.set_pixel_size(10);
+    font_family_arrow.set_pixel_size(ui_px(10.0));
     font_family_arrow.add_css_class("editor-font-family-arrow");
     font_family_button_box.append(&font_family_label);
     font_family_button_box.append(&font_family_arrow);
@@ -903,7 +904,7 @@ pub(super) fn build_toolbar_mode_controls(
         label_widget.set_hexpand(true);
         label_widget.set_xalign(0.0);
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(false);
         check_icon.add_css_class("editor-text-inspector-check");
         check_icon.add_css_class("editor-menu-check");
@@ -918,7 +919,7 @@ pub(super) fn build_toolbar_mode_controls(
             ])
             .child(&btn_box)
             .build();
-        btn.set_size_request(-1, 32);
+        btn.set_size_request(-1, ui_px(32.0));
         font_family_list.append(&btn);
     }
 
@@ -975,10 +976,10 @@ pub(super) fn build_toolbar_mode_controls(
     // Populate pen weight list with actual icon widgets instead of custom-drawn visuals.
     for weight in PenWeight::ALL {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let icon = Image::from_icon_name(weight.icon_name());
         icon.set_pixel_size(weight.icon_pixel_size());
@@ -1003,10 +1004,10 @@ pub(super) fn build_toolbar_mode_controls(
 
     for style in ArrowStyle::ALL {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let style_icon = arrow_style_toolbar_icon(style);
         let icon = tool_icon_widget(style_icon.clone(), toolbar_icon_size(&style_icon));
@@ -1037,10 +1038,10 @@ pub(super) fn build_toolbar_mode_controls(
     ];
     for (label, _size, weight) in stroke_sizes {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let icon = Image::from_icon_name(weight.icon_name());
         icon.set_pixel_size(weight.icon_pixel_size());
@@ -1223,7 +1224,7 @@ pub(super) fn build_toolbar_right_controls(
     let root = GtkBox::new(Orientation::Horizontal, 8);
     root.add_css_class("editor-toolbar-right");
     root.add_css_class("editor-sidebar-utility-controls");
-    color_status.set_size_request(-1, 24);
+    color_status.set_size_request(-1, ui_px(24.0));
     root.append(color_status);
     let spacer = GtkBox::new(Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -1316,7 +1317,7 @@ mod tests {
         let source = include_str!("toolbar.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            production_source.contains("color_status_swatch.set_size_request(12, 12);")
+            production_source.contains("color_status_swatch.set_size_request(ui_px(12.0), ui_px(12.0));")
                 && production_source.contains("color_status_swatch.set_halign(gtk4::Align::Center);")
                 && production_source.contains("color_status_swatch.set_valign(gtk4::Align::Center);")
                 && production_source.contains("color_status_swatch.set_hexpand(false);")

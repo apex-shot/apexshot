@@ -1,5 +1,6 @@
 use super::dialogs;
 use super::export_flow;
+use crate::capture::editor::ui_support::ui_px;
 use crate::i18n::t;
 use crate::recording::editor::export_rate;
 use crate::recording::editor::export_settings::{Codec, ExportSettings, HardwarePreference};
@@ -212,16 +213,16 @@ pub(super) fn show(
         window.default_width()
     };
     let target_width = if window_width > 0 {
-        (window_width - 48).clamp(360, 580)
+        (window_width - ui_px(48.0)).clamp(ui_px(360.0), ui_px(580.0))
     } else {
-        580
+        ui_px(580.0)
     };
     card.set_size_request(target_width, -1);
 
     let header = GtkBox::new(Orientation::Horizontal, 12);
     header.add_css_class("recording-editor-export-header");
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(24);
+    icon.set_pixel_size(ui_px(24.0));
     icon.set_valign(Align::Center);
     let title = Label::new(Some(&t("Export video")));
     title.add_css_class("recording-editor-export-dialog-title");
@@ -231,7 +232,7 @@ pub(super) fn show(
     let close = Button::from_icon_name("window-close-symbolic");
     close.add_css_class("recording-editor-export-close");
     close.set_focusable(true);
-    close.set_size_request(30, 30);
+    close.set_size_request(ui_px(30.0), ui_px(30.0));
     close.set_valign(Align::Center);
     close.set_tooltip_text(Some(&t("Close export options")));
     header.append(&icon);
@@ -251,7 +252,7 @@ pub(super) fn show(
         window.default_height()
     };
     let body_budget = if window_height > 0 {
-        (window_height - 48 - 54 - 48 - 52).max(280)
+        (window_height - ui_px(48.0) - ui_px(54.0) - ui_px(48.0) - ui_px(52.0)).max(ui_px(280.0))
     } else {
         560
     };
@@ -421,7 +422,7 @@ pub(super) fn show(
     actions.add_css_class("recording-editor-export-actions");
     let copy = Button::with_label(&t("Copy to clipboard"));
     copy.add_css_class("recording-editor-export-action");
-    copy.set_width_request(170);
+    copy.set_width_request(ui_px(170.0));
     copy.set_tooltip_text(Some(&t(
         "Export a file and copy it to the clipboard for pasting into other apps.",
     )));
@@ -431,7 +432,7 @@ pub(super) fn show(
     let export = Button::with_label(&t("Export to file"));
     export.add_css_class("recording-editor-export-action");
     export.add_css_class("recording-editor-export-primary");
-    export.set_width_request(170);
+    export.set_width_request(ui_px(170.0));
     export.set_sensitive(false);
     actions.append(&copy);
     actions.append(&spacer);

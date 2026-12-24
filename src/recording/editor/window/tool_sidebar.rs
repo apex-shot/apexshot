@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_f, ui_px_i};
 use crate::recording::editor::cursor_sprite;
 use crate::recording::editor::model::{
     ClickEffect, CursorMotionStyle, CursorRotationMode, CursorTheme, EditorTool, VideoBackground,
@@ -77,7 +78,7 @@ pub(super) fn build_tool_sidebar(
     root.add_css_class("recording-editor-tool-sidebar");
     root.set_hexpand(false);
     root.set_vexpand(true);
-    root.set_size_request(TOOL_SIDEBAR_WIDTH, -1);
+    root.set_size_request(ui_px_i(TOOL_SIDEBAR_WIDTH), -1);
 
     let cursor_panel = build_cursor_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let background_panel = build_background_panel(state.clone(), on_change.clone());
@@ -196,8 +197,8 @@ fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
     name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     row.append(&name);
     let clock = super::tool_section::Glyph::Clock.widget();
-    clock.set_content_width(14);
-    clock.set_content_height(14);
+    clock.set_content_width(ui_px(14.0));
+    clock.set_content_height(ui_px(14.0));
     clock.set_valign(Align::Center);
     clock.set_opacity(0.62);
     row.append(&clock);
@@ -211,8 +212,8 @@ fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
 /// S-curve, or the instant snap as a step against the same dashed target line.
 fn transition_curve_icon(instant: bool) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(34);
-    area.set_content_height(20);
+    area.set_content_width(ui_px(34.0));
+    area.set_content_height(ui_px(20.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -229,14 +230,14 @@ fn transition_curve_icon(instant: bool) -> DrawingArea {
         let usable_w = (width as f64 - pad * 2.0).max(1.0);
         let usable_h = (height as f64 - pad * 2.0).max(1.0);
         cr.set_source_rgba(r, g, b, a * 0.30);
-        cr.set_line_width(1.0);
+        cr.set_line_width(ui_px_f(1.0));
         cr.set_dash(&[2.0, 2.0], 0.0);
         cr.move_to(pad, pad);
         cr.line_to(pad + usable_w, pad);
         let _ = cr.stroke();
         cr.set_dash(&[], 0.0);
         cr.set_source_rgba(r, g, b, a * 0.92);
-        cr.set_line_width(1.7);
+        cr.set_line_width(ui_px_f(1.7));
         cr.set_line_cap(LineCap::Round);
         cr.set_line_join(LineJoin::Round);
         const SAMPLES: usize = 32;
@@ -742,7 +743,7 @@ fn build_sound_scope_page(
     music_name.set_xalign(0.0);
     music_name.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
     let browse = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    browse.set_pixel_size(13);
+    browse.set_pixel_size(ui_px(13.0));
     picker_inner.append(&music_name);
     picker_inner.append(&browse);
     music_picker.set_child(Some(&picker_inner));
@@ -1087,7 +1088,7 @@ mod tests {
         // have to be chased past every tile.
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains(".height_request(WALLPAPER_PAGE_HEIGHT)"),
+            panel.contains(".height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))"),
             "the grid viewport must keep the image editor's fixed four-row height"
         );
         assert!(

@@ -1,4 +1,5 @@
 use super::super::motion_mode::{show_output_result, OutputResult};
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{
     gio, glib, prelude::*, Application, ApplicationWindow, Box as GtkBox, Button,
     FileChooserAction, FileChooserNative, FileFilter, Image, Label, Orientation, ResponseType,
@@ -77,7 +78,7 @@ pub(super) fn wire_output_lifecycle(
     let copying = Rc::new(Cell::new(false));
     let copy_btn_click = copy_btn.clone();
     let copy_spinner = Spinner::new();
-    copy_spinner.set_size_request(16, 16);
+    copy_spinner.set_size_request(ui_px(16.0), ui_px(16.0));
     let copy_icon = copy_btn.child();
     let copy_session = export_session.clone();
     let studio_mark_copy = studio_mark.clone();
@@ -979,7 +980,7 @@ fn start_export_controls(
 /// pill styling—the busy state stays part of our buttons, not a copy of
 /// another app's chrome.
 fn show_button_spinner(button: &Button, spinner: &Spinner, label: &str) {
-    spinner.set_size_request(16, 16);
+    spinner.set_size_request(ui_px(16.0), ui_px(16.0));
     spinner.unparent();
     let content = GtkBox::new(Orientation::Horizontal, 8);
     content.set_halign(gtk4::Align::Center);
@@ -1003,7 +1004,7 @@ fn show_button_success(button: &Button, text: &str) {
     button.add_css_class("editor-button-success");
     let check =
         Image::from_icon_name(crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC);
-    check.set_pixel_size(14);
+    check.set_pixel_size(ui_px(14.0));
     let label = Label::new(Some(text));
     let content = GtkBox::new(Orientation::Horizontal, 4);
     content.set_halign(gtk4::Align::Center);

@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 #[allow(dead_code)]
 mod crop_dialog;
 pub(crate) mod custom_wallpaper_popover;
@@ -153,7 +154,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     // its height, the same limits the image editor uses, so a small or scaled
     // display never gets a window the compositor stretches to the screen.
     let (default_width, default_height) =
-        crate::capture::editor::ui_support::clamp_editor_window_size(1400, 900);
+        crate::capture::editor::ui_support::clamp_editor_window_size(ui_px(1400.0), ui_px(900.0));
     let window = ApplicationWindow::builder()
         .application(application)
         .title(t("ApexShot Recording Editor"))
@@ -166,7 +167,10 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     // may never exceed the default above: on a scaled monitor that ceiling is
     // lower than 1000x700, and a larger floor would force the window off the
     // screen.
-    window.set_size_request(1000.min(default_width), 700.min(default_height));
+    window.set_size_request(
+        ui_px_i(1000).min(default_width),
+        ui_px_i(700).min(default_height),
+    );
     window.add_css_class("editor-window");
 
     let root = GtkBox::new(Orientation::Vertical, 0);
@@ -381,14 +385,14 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     right_sidebar.add_css_class("recording-editor-right-sidebar");
     right_sidebar.set_hexpand(false);
     right_sidebar.set_vexpand(true);
-    right_sidebar.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH, -1);
+    right_sidebar.set_size_request(ui_px_i(tool_sidebar::TOOL_SIDEBAR_WIDTH), -1);
     right_sidebar.append(&right_header);
     // GTK's width request is only a minimum. Keep the active inspector's
     // natural width out of workspace measurement when switching selections.
     let inspector = Overlay::new();
     inspector.set_vexpand(true);
     inspector.set_hexpand(false);
-    inspector.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH, -1);
+    inspector.set_size_request(ui_px_i(tool_sidebar::TOOL_SIDEBAR_WIDTH), -1);
     inspector.add_overlay(&layers);
     inspector.set_measure_overlay(&layers, false);
     inspector.set_clip_overlay(&layers, true);
@@ -1209,7 +1213,9 @@ mod tests {
         let shell = include_str!("timeline_card_parts/shell.rs");
         assert!(
             shell.contains("const VIDEO_LANE_HEIGHT: f64 = 42.0;")
-                && shell.contains("video_track.set_size_request(-1, VIDEO_LANE_HEIGHT as i32)"),
+                && shell.contains(
+                    "video_track.set_size_request(-1, ui_px_i(VIDEO_LANE_HEIGHT as i32))"
+                ),
             "video track must keep the compact 42px height"
         );
         let css = include_str!("../ui_support_css/07.css");

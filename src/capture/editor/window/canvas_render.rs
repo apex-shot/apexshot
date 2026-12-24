@@ -5,6 +5,7 @@
 //! then release before Cairo work. Session/bootstrap entry points stay in
 //! `window/mod.rs`.
 
+use crate::capture::editor::ui_support::ui_px_i;
 use gtk4::cairo::{Context, ImageSurface};
 use gtk4::{prelude::*, Button, DrawingArea};
 use image::RgbaImage;
@@ -1294,7 +1295,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
 
         // Docked tool bars reserve real space: the image is drawn below them so a
         // bar can never sit on top of the canvas (see `DockedBarInset`).
-        let toolbar_clearance = f64::from(EDITOR_TOP_CHROME_HEIGHT) + docked_inset_draw.px();
+        let toolbar_clearance =
+            f64::from(ui_px_i(EDITOR_TOP_CHROME_HEIGHT)) + docked_inset_draw.px();
         let top_pad = canvas_padding_draw + toolbar_clearance;
         let side_pad = canvas_padding_draw;
         let (overflow_left, overflow_top, overflow_right, overflow_bottom) = (0.0, 0.0, 0.0, 0.0);

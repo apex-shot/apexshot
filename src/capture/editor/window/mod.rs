@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 #[cfg(not(target_os = "windows"))]
 use gdk4x11::X11Surface;
 use gtk4::gdk;
@@ -54,8 +55,8 @@ pub(super) fn build_arrow_thickness_preview(
     light: bool,
 ) -> DrawingArea {
     let preview = DrawingArea::new();
-    preview.set_content_width(22);
-    preview.set_content_height(16);
+    preview.set_content_width(ui_px(22.0));
+    preview.set_content_height(ui_px(16.0));
     preview.set_draw_func(move |_, context, width, height| {
         // Match the pen stroke scale so inspector previews match drawn ink.
         let stroke_width = weight.pen_stroke_width();
@@ -622,7 +623,7 @@ fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathB
         .decorated(false)
         .build();
     window.add_css_class("editor-window");
-    window.set_size_request(EDITOR_MIN_WINDOW_WIDTH, -1);
+    window.set_size_request(ui_px_i(EDITOR_MIN_WINDOW_WIDTH), -1);
 
     let root_overlay = Overlay::new();
     root_overlay.add_css_class("editor-root");
@@ -649,8 +650,8 @@ fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathB
     close.add_css_class("recording-editor-traffic-btn");
     close.set_halign(gtk4::Align::End);
     close.set_valign(gtk4::Align::Start);
-    close.set_margin_top(12);
-    close.set_margin_end(12);
+    close.set_margin_top(ui_px(12.0));
+    close.set_margin_end(ui_px(12.0));
     close.connect_clicked({
         let window = window.clone();
         move |_| window.close()
@@ -868,7 +869,7 @@ fn setup_editor_window_full(
             .build()
     };
     window.add_css_class("editor-window");
-    window.set_size_request(EDITOR_MIN_WINDOW_WIDTH, -1);
+    window.set_size_request(ui_px_i(EDITOR_MIN_WINDOW_WIDTH), -1);
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.set_overflow(gtk4::Overflow::Hidden);
@@ -1039,10 +1040,10 @@ fn setup_editor_window_full(
     let arrow_style_list = GtkBox::new(Orientation::Vertical, 0);
     for style in ArrowStyle::ALL {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let style_icon = arrow_style_toolbar_icon(style);
         let icon = tool_icon_widget(style_icon.clone(), toolbar_icon_size(&style_icon));
@@ -1050,7 +1051,7 @@ fn setup_editor_window_full(
         label_widget.set_hexpand(true);
         label_widget.set_xalign(0.0);
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(style == ArrowStyle::Standard);
         check_icon.add_css_class("editor-arrow-inspector-check");
 
@@ -1082,17 +1083,17 @@ fn setup_editor_window_full(
         ("Very Thick", 12.0_f64, PenWeight::ExtraLarge),
     ] {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let icon = build_arrow_thickness_preview(weight, !prefers_dark);
         let label_widget = Label::new(Some(&t(label)));
         label_widget.set_hexpand(true);
         label_widget.set_xalign(0.0);
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(weight == PenWeight::Medium);
         check_icon.add_css_class("editor-arrow-inspector-check");
 
@@ -1126,15 +1127,15 @@ fn setup_editor_window_full(
     let highlighter_inspector_list = GtkBox::new(Orientation::Vertical, 0);
 
     let detect_text_row = GtkBox::new(Orientation::Horizontal, 8);
-    detect_text_row.set_margin_start(8);
-    detect_text_row.set_margin_end(8);
-    detect_text_row.set_margin_top(4);
-    detect_text_row.set_margin_bottom(4);
+    detect_text_row.set_margin_start(ui_px(8.0));
+    detect_text_row.set_margin_end(ui_px(8.0));
+    detect_text_row.set_margin_top(ui_px(4.0));
+    detect_text_row.set_margin_bottom(ui_px(4.0));
     let detect_text_label = Label::new(Some(&t("Detect text")));
     detect_text_label.set_hexpand(true);
     detect_text_label.set_xalign(0.0);
     let detect_text_check = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-    detect_text_check.set_pixel_size(12);
+    detect_text_check.set_pixel_size(ui_px(12.0));
     detect_text_check.add_css_class("editor-arrow-inspector-check");
     detect_text_row.append(&detect_text_label);
     detect_text_row.append(&detect_text_check);
@@ -1153,17 +1154,17 @@ fn setup_editor_window_full(
     for weight in PenWeight::ALL {
         let make_button = || {
             let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-            btn_box.set_margin_start(8);
-            btn_box.set_margin_end(8);
-            btn_box.set_margin_top(4);
-            btn_box.set_margin_bottom(4);
+            btn_box.set_margin_start(ui_px(8.0));
+            btn_box.set_margin_end(ui_px(8.0));
+            btn_box.set_margin_top(ui_px(4.0));
+            btn_box.set_margin_bottom(ui_px(4.0));
 
             let icon = build_arrow_thickness_preview(weight, !prefers_dark);
             let label_widget = Label::new(Some(&t(weight.label())));
             label_widget.set_hexpand(true);
             label_widget.set_xalign(0.0);
             let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-            check_icon.set_pixel_size(12);
+            check_icon.set_pixel_size(ui_px(12.0));
             check_icon.set_visible(weight == PenWeight::Medium);
             check_icon.add_css_class("editor-arrow-inspector-check");
 
@@ -1196,17 +1197,17 @@ fn setup_editor_window_full(
         ("Very Thick", 12.0_f64, PenWeight::ExtraLarge),
     ] {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let icon = build_arrow_thickness_preview(weight, !prefers_dark);
         let label_widget = Label::new(Some(&t(label)));
         label_widget.set_hexpand(true);
         label_widget.set_xalign(0.0);
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(weight == PenWeight::Medium);
         check_icon.add_css_class("editor-arrow-inspector-check");
 
@@ -1235,23 +1236,23 @@ fn setup_editor_window_full(
     let obfuscate_method_list = GtkBox::new(Orientation::Vertical, 0);
 
     let number_options_list = GtkBox::new(Orientation::Vertical, 0);
-    number_options_list.set_margin_start(4);
-    number_options_list.set_margin_end(4);
-    number_options_list.set_margin_top(4);
-    number_options_list.set_margin_bottom(4);
+    number_options_list.set_margin_start(ui_px(4.0));
+    number_options_list.set_margin_end(ui_px(4.0));
+    number_options_list.set_margin_top(ui_px(4.0));
+    number_options_list.set_margin_bottom(ui_px(4.0));
     for style in super::numbering_style::NumberingStyle::ALL {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let label = Label::new(Some(&t(style.label())));
         label.set_hexpand(true);
         label.set_xalign(0.0);
 
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(style == super::numbering_style::NumberingStyle::default());
         check_icon.add_css_class("editor-number-style-check");
 
@@ -1298,17 +1299,17 @@ fn setup_editor_window_full(
     let number_size_list = GtkBox::new(Orientation::Vertical, 0);
     for size in super::numbering_style::NumberSize::ALL {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let label = Label::new(Some(&t(size.label())));
         label.set_hexpand(true);
         label.set_xalign(0.0);
 
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(size == super::numbering_style::NumberSize::default());
         check_icon.add_css_class("editor-number-size-check");
 
@@ -1363,7 +1364,7 @@ fn setup_editor_window_full(
     // every action button now lives along the top. The chip stays in the
     // tree (hidden) so its label sync keeps running.
     save_btn.add_css_class("editor-export-pill");
-    save_btn.set_size_request(-1, 28);
+    save_btn.set_size_request(-1, ui_px(28.0));
     sidebar_utility_controls.insert_child_after(&save_btn, Some(&color_status));
     sidebar_utility_controls.insert_child_after(&save_spinner, Some(&save_btn));
     color_status.set_visible(false);
@@ -1469,7 +1470,7 @@ fn setup_editor_window_full(
     } = canvas::build_canvas_shell(
         img_width as i32,
         img_height as i32,
-        canvas::EYEDROPPER_LOUPE_SIZE,
+        ui_px_i(canvas::EYEDROPPER_LOUPE_SIZE),
     );
     let crop_controls = toolbar::build_crop_controls(&state, &drawing_area);
     let crop_control_bar = crop_controls.root.clone();
@@ -1624,7 +1625,7 @@ fn setup_editor_window_full(
 
     let placeholder_inspector = GtkBox::new(Orientation::Vertical, 12);
     placeholder_inspector.add_css_class("editor-inspector-placeholder-shell");
-    placeholder_inspector.set_width_request(BACKGROUND_SIDEBAR_WIDTH);
+    placeholder_inspector.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));
     placeholder_inspector.set_hexpand(false);
     placeholder_inspector.set_vexpand(true);
 
@@ -2514,7 +2515,7 @@ fn setup_editor_window_full(
         }
     });
 
-    let canvas_padding = canvas::CANVAS_PADDING;
+    let canvas_padding = ui_px_i(canvas::CANVAS_PADDING);
 
     let (selected_text_size, selected_font_family) = {
         let st = state.lock().unwrap();
@@ -2543,7 +2544,7 @@ fn setup_editor_window_full(
         label_widget.set_xalign(0.0);
 
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(size == selected_text_size);
         check_icon.add_css_class("editor-text-inspector-check");
 
@@ -2559,7 +2560,7 @@ fn setup_editor_window_full(
             ])
             .child(&btn_box)
             .build();
-        btn.set_size_request(-1, 32);
+        btn.set_size_request(-1, ui_px(32.0));
         if size == selected_text_size {
             btn.add_css_class("editor-text-inspector-option-active");
         }
@@ -2615,7 +2616,7 @@ fn setup_editor_window_full(
         label_widget.set_xalign(0.0);
 
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(family == selected_font_family);
         check_icon.add_css_class("editor-text-inspector-check");
 
@@ -2631,7 +2632,7 @@ fn setup_editor_window_full(
             ])
             .child(&btn_box)
             .build();
-        btn.set_size_request(-1, 32);
+        btn.set_size_request(-1, ui_px(32.0));
         if family == selected_font_family {
             btn.add_css_class("editor-text-inspector-option-active");
         }
@@ -2682,17 +2683,17 @@ fn setup_editor_window_full(
     };
     for (index, (method, label)) in OBFUSCATE_METHOD_OPTIONS.iter().enumerate() {
         let btn_box = GtkBox::new(Orientation::Horizontal, 8);
-        btn_box.set_margin_start(8);
-        btn_box.set_margin_end(8);
-        btn_box.set_margin_top(4);
-        btn_box.set_margin_bottom(4);
+        btn_box.set_margin_start(ui_px(8.0));
+        btn_box.set_margin_end(ui_px(8.0));
+        btn_box.set_margin_top(ui_px(4.0));
+        btn_box.set_margin_bottom(ui_px(4.0));
 
         let label_widget = Label::new(Some(&t(label)));
         label_widget.set_hexpand(true);
         label_widget.set_xalign(0.0);
 
         let check_icon = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check_icon.set_pixel_size(12);
+        check_icon.set_pixel_size(ui_px(12.0));
         check_icon.set_visible(*method == selected_obfuscate_method);
         check_icon.add_css_class("editor-obfuscate-inspector-check");
 
@@ -2909,7 +2910,7 @@ fn setup_editor_window_full(
         chip.root.set_halign(gtk4::Align::Center);
         chip.root.set_valign(gtk4::Align::Start);
         chip.root
-            .set_margin_top(super::ui_support::EDITOR_LOOK_CHIP_TOP);
+            .set_margin_top(ui_px_i(super::ui_support::EDITOR_LOOK_CHIP_TOP));
         canvas_overlay.add_overlay(&chip.root);
         chip.root.add_tick_callback({
             let anchor = look_dock_anchor.clone();
@@ -3909,7 +3910,8 @@ mod tests {
         let source = include_str!("mod.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            production_source.contains("window.set_size_request(EDITOR_MIN_WINDOW_WIDTH, -1);"),
+            production_source
+                .contains("window.set_size_request(ui_px_i(EDITOR_MIN_WINDOW_WIDTH), -1);"),
             "the editor window must not resize narrower than its toolbar-safe width"
         );
     }
@@ -3937,7 +3939,7 @@ mod tests {
                 && production_source.contains("inspector_stack.set_hhomogeneous(false);")
                 && production_source.contains("const INSPECTOR_SIDEBAR_WIDTH: i32 = 242;")
                 && production_source.contains(
-                    "inspector_stack.set_width_request(INSPECTOR_SIDEBAR_WIDTH);"
+                    "inspector_stack.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));"
                 )
                 && production_source.contains("input.background_inspector.set_visible(true);")
                 && production_source.contains("select_inspector.set_visible(true);")
@@ -4041,7 +4043,7 @@ mod tests {
     fn arrow_inspector_reuses_existing_fixed_sidebar_width() {
         let production_source = production_editor_window_source();
         assert!(
-            production_source.contains("root.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+            production_source.contains("root.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source.contains("ARROW_SIDEBAR_WIDTH"),
             "Arrow inspector should reuse the shared fixed sidebar width instead of introducing a new width path",
         );
@@ -4106,7 +4108,7 @@ mod tests {
                 && production_source.contains("btn.add_css_class(\"editor-text-inspector-option-active\");")
                 && production_source.contains("sync_text_option_selection(\n                &text_size_list,")
                 && production_source.contains("sync_text_option_selection(\n                &font_family_list,")
-                && production_source.contains("root.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+                && production_source.contains("root.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source.contains("TEXT_SIDEBAR_WIDTH"),
             "Text inspector rows should use explicit selected ticks while reusing the existing fixed sidebar width",
         );
@@ -4121,7 +4123,8 @@ mod tests {
             ) && production_source.contains("\"Method\"")
                 && production_source
                     .contains("sync_obfuscate_option_selection(&obfuscate_method_list")
-                && production_source.contains("root.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+                && production_source
+                    .contains("root.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source.contains("OBFUSCATE_SIDEBAR_WIDTH"),
             "Obfuscate should render a Method section while reusing the shared fixed sidebar width",
         );
@@ -4148,7 +4151,7 @@ mod tests {
                 && production_source.contains("editor-number-size-option-active")
                 && production_source.contains("editor-number-style-option")
                 && production_source.contains("editor-number-size-option")
-                && production_source.contains("root.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+                && production_source.contains("root.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source.contains("NUMBER_SIDEBAR_WIDTH"),
             "Number Style and Size rows should share the same inspector-native composition while reusing the shared sidebar width",
         );
@@ -4289,12 +4292,11 @@ mod tests {
                 && production.contains("docked_inset: &docked_inset,"),
             "Every docked bar belongs on the canvas overlay and reserves its band through the shared inset"
         );
+        let layout = include_str!("canvas_layout.rs");
         assert!(
-            production.contains(
-                "canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset)"
-            ) || include_str!("canvas_layout.rs").contains(
-                "canvas_padding + EDITOR_TOP_CHROME_HEIGHT + docked_bar_inset_px(&docked_inset)"
-            ),
+            production.contains("canvas_padding")
+                && layout.contains("ui_px_i(EDITOR_TOP_CHROME_HEIGHT)")
+                && layout.contains("docked_bar_inset_px(&docked_inset)"),
             "The layout must add the docked inset so the image moves down instead of being covered"
         );
         assert!(

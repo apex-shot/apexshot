@@ -19,7 +19,16 @@ const RECORDING_EDITOR_CSS: &str = concat!(
 pub fn install_recording_editor_css() {
     if let Some(display) = gdk::Display::default() {
         let provider = CssProvider::new();
-        provider.load_from_data(RECORDING_EDITOR_CSS);
+        #[cfg(target_os = "windows")]
+        let scaled = crate::css_scale::scale_px_lengths(
+            RECORDING_EDITOR_CSS,
+            crate::capture::editor::ui_support::ui_scale(),
+        );
+        #[cfg(target_os = "windows")]
+        let css = scaled.as_str();
+        #[cfg(not(target_os = "windows"))]
+        let css = RECORDING_EDITOR_CSS;
+        provider.load_from_data(css);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,

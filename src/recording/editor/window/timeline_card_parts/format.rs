@@ -6,7 +6,7 @@ pub fn labeled_tool_button(icon_name: &str, label: &str, tooltip: &str) -> Butto
     let row = GtkBox::new(Orientation::Horizontal, 6);
     let text = Label::new(Some(label));
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(18);
+    icon.set_pixel_size(ui_px(18.0));
     row.append(&icon);
     row.append(&text);
     button.set_child(Some(&row));
@@ -19,7 +19,7 @@ pub fn icon_button(icon_name: &str, tooltip: &str) -> Button {
     button.add_css_class("recording-editor-timeline-icon");
     button.set_tooltip_text(Some(tooltip));
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(14);
+    icon.set_pixel_size(ui_px(14.0));
     button.set_child(Some(&icon));
     button.set_valign(Align::Center);
     button

@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use crate::recording::editor::model::VideoEditState;
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, AspectFrame, Box as GtkBox, Button, DrawingArea,
@@ -85,7 +87,7 @@ pub(super) fn show_crop(
     close.set_tooltip_text(Some(&t("Close")));
     close.set_valign(Align::Center);
     let close_icon = Image::from_icon_name("window-close-symbolic");
-    close_icon.set_pixel_size(16);
+    close_icon.set_pixel_size(ui_px(16.0));
     close.set_child(Some(&close_icon));
     let dialog_close = dialog.clone();
     close.connect_clicked(move |_| dialog_close.close());
@@ -96,7 +98,7 @@ pub(super) fn show_crop(
     title.set_halign(Align::Center);
 
     let header_pad = GtkBox::new(Orientation::Horizontal, 0);
-    header_pad.set_size_request(32, 32);
+    header_pad.set_size_request(ui_px(32.0), ui_px(32.0));
 
     let header = GtkBox::new(Orientation::Horizontal, 0);
     header.add_css_class("recording-editor-crop-header");
@@ -426,7 +428,7 @@ fn draw_crop_overlay(
     let _ = cr.fill();
 
     cr.set_source_rgb(ACCENT.0, ACCENT.1, ACCENT.2);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.rectangle(x, y, w, h);
     let _ = cr.stroke();
 
@@ -456,7 +458,7 @@ fn draw_handle(cr: &gtk4::cairo::Context, x: f64, y: f64) {
     cr.set_source_rgb(1.0, 1.0, 1.0);
     let _ = cr.fill_preserve();
     cr.set_source_rgb(ACCENT.0, ACCENT.1, ACCENT.2);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     let _ = cr.stroke();
 }
 

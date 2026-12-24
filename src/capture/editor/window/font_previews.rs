@@ -1,4 +1,6 @@
 //! Motion's left panel. Both galleries use the same text as the canvas.
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use crate::i18n::t;
 use crate::recording::editor::model::{
     MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextScale,
@@ -153,21 +155,21 @@ pub(super) fn effect_tile(name: &str, compact: bool) -> (ToggleButton, DrawingAr
     let area = DrawingArea::new();
     area.set_can_target(false);
     area.set_hexpand(true);
-    area.set_content_height(126);
+    area.set_content_height(ui_px(126.0));
     let check = gtk4::Image::from_icon_name(super::icon_names::custom::CHECK_SYMBOLIC);
     check.add_css_class("editor-motion-effect-check");
-    check.set_pixel_size(12);
+    check.set_pixel_size(ui_px(12.0));
     check.set_halign(gtk4::Align::End);
     check.set_can_target(false);
     overlay.set_child(Some(&area));
     label.add_css_class("editor-font-preview-effect-label");
     label.set_valign(gtk4::Align::Center);
-    label.set_margin_top(48);
+    label.set_margin_top(ui_px(48.0));
     label.set_can_target(false);
     overlay.add_overlay(&label);
     check.set_valign(gtk4::Align::Start);
-    check.set_margin_top(6);
-    check.set_margin_end(6);
+    check.set_margin_top(ui_px(6.0));
+    check.set_margin_end(ui_px(6.0));
     overlay.add_overlay(&check);
     button
         .bind_property("active", &check, "visible")
@@ -223,8 +225,8 @@ impl Gallery {
         let options = GtkBox::new(Orientation::Vertical, 8);
         animations.append(&options);
         let divider = gtk4::Separator::new(Orientation::Horizontal);
-        divider.set_margin_top(6);
-        divider.set_margin_bottom(6);
+        divider.set_margin_top(ui_px(6.0));
+        divider.set_margin_bottom(ui_px(6.0));
         animations.append(&divider);
         animations.append(&section_heading("Effects"));
         options.append(&section_heading("Scale"));
@@ -466,7 +468,7 @@ pub(super) fn paint_text_effect_glyph(
     cr.scale(size / 24.0, size / 24.0);
     cr.translate(-12.0, -12.0);
     cr.new_path();
-    cr.set_line_width(1.7);
+    cr.set_line_width(ui_px_f(1.7));
     cr.set_line_cap(LineCap::Round);
     cr.set_line_join(LineJoin::Round);
     set_source(cr, color, 1.0);
@@ -587,7 +589,7 @@ pub(super) fn paint_text_effect_glyph(
         }
         Effect::LettersRise | Effect::LettersSink => {
             cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
-            cr.set_font_size(14.5);
+            cr.set_font_size(ui_px_f(14.5));
             cr.move_to(2.6, 18.2);
             let _ = cr.show_text("Aa");
             let _ = cr.restore();
@@ -657,7 +659,7 @@ pub(super) fn paint_text_effect_glyph(
             return;
         }
         Effect::Pulse => {
-            cr.set_line_width(2.0);
+            cr.set_line_width(ui_px_f(2.0));
             for ray in 0..8 {
                 let angle = f64::from(ray) * TAU / 8.0;
                 cr.move_to(12.0 + angle.cos() * 5.6, 12.0 + angle.sin() * 5.6);

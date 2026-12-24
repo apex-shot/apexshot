@@ -168,7 +168,7 @@ mod tests {
         assert!(
             transition.contains("Image::from_icon_name(\"dialog-warning-symbolic\")")
                 && transition.contains("Image::from_icon_name(\"user-trash-symbolic\")")
-                && transition.contains("icon.set_pixel_size(32)")
+                && transition.contains("icon.set_pixel_size(ui_px(32.0))")
         );
         assert!(
             transition.contains("title_label.set_xalign(0.5)")

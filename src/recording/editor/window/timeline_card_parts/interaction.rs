@@ -109,7 +109,7 @@ fn set_video_muted(media_file: &MediaStream, sound: &Rc<SoundSync>, muted: bool)
 
 pub fn set_play_icon(button: &Button, icon_name: &str) {
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(14);
+    icon.set_pixel_size(ui_px(14.0));
     button.set_child(Some(&icon));
 }
 

@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 use gtk4::gdk;
 use gtk4::prelude::*;
 use gtk4::{
@@ -50,7 +51,7 @@ pub fn build_colors_panel(
 ) -> ColorsPanelParts {
     let root = GtkBox::new(Orientation::Vertical, 12);
     root.add_css_class("editor-colors-panel");
-    root.set_width_request(BACKGROUND_SIDEBAR_WIDTH);
+    root.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));
     root.set_hexpand(false);
     root.set_halign(gtk4::Align::Fill);
     root.set_vexpand(true);
@@ -207,13 +208,13 @@ pub fn build_colors_panel(
             slot_button.add_css_class("editor-custom-color-slot");
 
             let placeholder = GtkBox::new(Orientation::Horizontal, 0);
-            placeholder.set_size_request(18, 18);
+            placeholder.set_size_request(ui_px(18.0), ui_px(18.0));
             placeholder.set_halign(gtk4::Align::Center);
             placeholder.set_valign(gtk4::Align::Center);
             placeholder.add_css_class("editor-color-placeholder-dot");
 
             let custom_dot = GtkBox::new(Orientation::Horizontal, 0);
-            custom_dot.set_size_request(18, 18);
+            custom_dot.set_size_request(ui_px(18.0), ui_px(18.0));
             custom_dot.set_halign(gtk4::Align::Center);
             custom_dot.set_valign(gtk4::Align::Center);
             custom_dot.add_css_class("editor-color-dot");
@@ -226,11 +227,11 @@ pub fn build_colors_panel(
             remove_btn.set_tooltip_text(Some(&t("Remove custom color")));
             remove_btn.set_halign(gtk4::Align::End);
             remove_btn.set_valign(gtk4::Align::Start);
-            remove_btn.set_margin_top(-3);
-            remove_btn.set_margin_end(-3);
+            remove_btn.set_margin_top(ui_px(-3.0));
+            remove_btn.set_margin_end(ui_px(-3.0));
             remove_btn.add_css_class("editor-custom-color-remove-button");
             let remove_icon = gtk4::Image::from_icon_name(icon_names::DISMISS_REGULAR);
-            remove_icon.set_pixel_size(7);
+            remove_icon.set_pixel_size(ui_px(7.0));
             remove_icon.add_css_class("editor-custom-color-remove-icon");
             remove_btn.set_child(Some(&remove_icon));
 
@@ -546,7 +547,8 @@ mod tests {
         let source = include_str!("colors_panel.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            production_source.contains("root.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+            production_source
+                .contains("root.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && production_source.contains("root.set_hexpand(false);")
                 && production_source.contains("root.set_halign(gtk4::Align::Fill);")
                 && production_source.contains("content.set_hexpand(false);")
@@ -572,13 +574,13 @@ mod tests {
                 && production_source.contains("pick_from_screen_btn.set_hexpand(true);")
                 && production_source.contains("helper.set_halign(gtk4::Align::Fill);")
                 && !production_source
-                    .contains("helper.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+                    .contains("helper.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source
-                    .contains("content.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+                    .contains("content.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source
-                    .contains("palette_grid.set_width_request(BACKGROUND_SIDEBAR_WIDTH);")
+                    .contains("palette_grid.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));")
                 && !production_source
-                    .contains("custom_grid.set_width_request(BACKGROUND_SIDEBAR_WIDTH);"),
+                    .contains("custom_grid.set_width_request(ui_px_i(BACKGROUND_SIDEBAR_WIDTH));"),
             "Colors panel should use the same content width as the Background panel",
         );
     }

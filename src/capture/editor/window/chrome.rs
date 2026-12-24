@@ -4,6 +4,7 @@
 //! and window drag/resize controller installation. Setup still owns workspace
 //! assembly and session bootstrap.
 
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 use gtk4::{
     prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, Orientation, Overlay, Stack,
 };
@@ -40,8 +41,8 @@ pub(super) fn floating_history(group: &GtkBox) -> GtkBox {
     control.add_css_class("editor-floating-history");
     control.set_halign(Align::End);
     control.set_valign(Align::End);
-    control.set_margin_end(16);
-    control.set_margin_bottom(16);
+    control.set_margin_end(ui_px(16.0));
+    control.set_margin_bottom(ui_px(16.0));
     control.append(group);
     control
 }
@@ -70,7 +71,7 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
     top_chrome.set_valign(Align::Start);
     top_chrome.set_hexpand(true);
     top_chrome.set_vexpand(false);
-    top_chrome.set_size_request(-1, EDITOR_TOP_CHROME_HEIGHT);
+    top_chrome.set_size_request(-1, ui_px_i(EDITOR_TOP_CHROME_HEIGHT));
     top_chrome.set_can_target(true);
 
     let top_chrome_left = GtkBox::new(Orientation::Horizontal, 0);
@@ -83,7 +84,7 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
     mode_stack.set_vhomogeneous(false);
     mode_stack.set_halign(Align::Center);
     mode_stack.set_valign(Align::Start);
-    mode_stack.set_margin_top(8);
+    mode_stack.set_margin_top(ui_px(8.0));
     mode_stack.set_hexpand(false);
     toolbar.set_halign(Align::Center);
     toolbar.set_valign(Align::Start);
@@ -111,8 +112,8 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
     bottom_left_stack.set_vhomogeneous(false);
     bottom_left_stack.set_halign(Align::Start);
     bottom_left_stack.set_valign(Align::End);
-    bottom_left_stack.set_margin_start(16);
-    bottom_left_stack.set_margin_bottom(16);
+    bottom_left_stack.set_margin_start(ui_px(16.0));
+    bottom_left_stack.set_margin_bottom(ui_px(16.0));
     bottom_left_stack.add_named(&zoom_control, Some(STATIC_PAGE));
     bottom_left_stack.set_visible_child_name(STATIC_PAGE);
     canvas_with_toolbar.add_overlay(&bottom_left_stack);
@@ -121,7 +122,7 @@ pub(super) fn install_window_chrome(input: WindowChromeInputs<'_>) -> WindowChro
     motion_control.add_css_class("editor-floating-motion");
     motion_control.set_halign(Align::Center);
     motion_control.set_valign(Align::End);
-    motion_control.set_margin_bottom(16);
+    motion_control.set_margin_bottom(ui_px(16.0));
     motion_control.append(frame_btn);
     let divider = GtkBox::new(Orientation::Vertical, 0);
     divider.add_css_class("editor-floating-motion-divider");
@@ -161,7 +162,7 @@ mod tests {
                 && production.contains("editor-floating-zoom")
                 && production.contains("editor-floating-history")
                 && production.contains("toolbar.set_halign(Align::Center);")
-                && production.contains("mode_stack.set_margin_top(8);")
+                && production.contains("mode_stack.set_margin_top(ui_px(8.0));")
                 && !production.contains("install_window_drag(&toolbar"),
             "chrome must host the centered toolbar with an 8px top gap and install drag/resize without toolbar-only drag"
         );

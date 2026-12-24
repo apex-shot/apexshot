@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use crate::recording::editor::model::{sanitize_title, VideoEditState};
 use gtk4::gdk;
 use gtk4::{
@@ -55,7 +56,7 @@ pub(super) fn build_titlebar(
     edit.set_halign(Align::Center);
     edit.set_valign(Align::Center);
     let edit_icon = Image::from_icon_name("document-edit-symbolic");
-    edit_icon.set_pixel_size(12);
+    edit_icon.set_pixel_size(ui_px(12.0));
     edit.set_child(Some(&edit_icon));
     title_row.append(&edit);
 
@@ -182,7 +183,7 @@ pub(super) fn build_traffic_lights(window: &ApplicationWindow) -> GtkBox {
     zoom.add_css_class("recording-editor-traffic-btn");
 
     for button in [&close, &minimize, &zoom] {
-        button.set_size_request(28, 28);
+        button.set_size_request(ui_px(28.0), ui_px(28.0));
         button.set_valign(Align::Center);
     }
 

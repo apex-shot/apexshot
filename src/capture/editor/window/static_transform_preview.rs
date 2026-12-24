@@ -3,6 +3,8 @@
 //! The pad and layout presets share one bounded annotated texture and scene
 //! background. GTK retains the painted tiles until the document changes.
 
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::cairo::{Context, Format, ImageSurface};
 use gtk4::{prelude::*, Button, DrawingArea, GestureDrag};
 use std::cell::{Cell, RefCell};
@@ -402,7 +404,7 @@ fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMod
     cr.set_source_rgba(0.85, 0.85, 0.85, 0.86);
     let _ = cr.fill_preserve();
     cr.set_source_rgba(1.0, 0.404, 0.051, 0.95);
-    cr.set_line_width(1.4);
+    cr.set_line_width(ui_px_f(1.4));
     let _ = cr.stroke();
     let _ = cr.restore();
 }
@@ -424,7 +426,7 @@ pub(super) struct TransformPreview {
 impl TransformPreview {
     pub(super) fn new(state: &Arc<Mutex<EditorState>>, texture: CardTexture) -> Self {
         let area = DrawingArea::new();
-        area.set_content_height(96);
+        area.set_content_height(ui_px(96.0));
         area.set_hexpand(true);
         area.add_css_class("editor-transform-preview");
         area.set_can_target(true);
@@ -569,7 +571,7 @@ fn transform_layout_tile(
     on_pick: impl Fn(StaticImageTransform) + 'static,
 ) -> gtk4::Box {
     let area = DrawingArea::new();
-    area.set_content_height(68);
+    area.set_content_height(ui_px(68.0));
     area.set_hexpand(true);
     area.set_can_target(false);
     texture.tiles.borrow_mut().push(area.downgrade());
@@ -614,7 +616,7 @@ pub(super) fn transform_layouts_section(
 ) -> gtk4::Box {
     let section = motion_settings_section("Layouts");
     section.add_css_class("editor-transform-layouts");
-    section.set_margin_top(6);
+    section.set_margin_top(ui_px(6.0));
     let grid = gtk4::Grid::new();
     grid.set_column_spacing(8);
     grid.set_row_spacing(10);

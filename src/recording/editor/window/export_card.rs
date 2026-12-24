@@ -1,5 +1,6 @@
 use super::dialogs;
 use super::export_flow;
+use crate::capture::editor::ui_support::ui_px;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::export_settings::{ExportPhase, ExportProgress};
 use crate::recording::editor::ffmpeg;
@@ -426,9 +427,9 @@ pub(super) fn start(
     let content = GtkBox::new(Orientation::Vertical, 10);
     content.set_halign(Align::Center);
     content.set_valign(Align::Center);
-    content.set_width_request(330);
-    content.set_margin_start(30);
-    content.set_margin_end(30);
+    content.set_width_request(ui_px(330.0));
+    content.set_margin_start(ui_px(30.0));
+    content.set_margin_end(ui_px(30.0));
 
     let destination = Label::new(Some(&output_path.to_string_lossy()));
     destination.add_css_class("recording-editor-export-destination");
@@ -461,12 +462,12 @@ pub(super) fn start(
     let stop = Button::with_label(&t("Stop export"));
     stop.add_css_class("recording-editor-export-stop");
     stop.set_halign(Align::Center);
-    stop.set_margin_top(24);
+    stop.set_margin_top(ui_px(24.0));
     content.append(&stop);
 
     let actions = GtkBox::new(Orientation::Horizontal, 8);
     actions.set_halign(Align::Center);
-    actions.set_margin_top(18);
+    actions.set_margin_top(ui_px(18.0));
     actions.set_visible(false);
     let back = Button::with_label(&t("Back to editor"));
     back.add_css_class("recording-editor-export-action");
@@ -484,7 +485,7 @@ pub(super) fn start(
 
     let extra = GtkBox::new(Orientation::Horizontal, 8);
     extra.set_halign(Align::Center);
-    extra.set_margin_top(8);
+    extra.set_margin_top(ui_px(8.0));
     extra.set_visible(false);
     let open = Button::with_label(&t("Open video"));
     open.add_css_class("recording-editor-export-action");

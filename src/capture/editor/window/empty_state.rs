@@ -4,6 +4,7 @@
 //! checks, loading banner, and reload-into-same-window flow. Session reuse
 //! controller cleanup stays in setup.
 
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::gdk;
 use gtk4::gio;
 use gtk4::{
@@ -227,7 +228,7 @@ pub(super) fn install_empty_drop_zone(
 
     let drop_icon = Image::from_icon_name("image-x-generic-symbolic");
     drop_icon.add_css_class("recording-editor-empty-icon");
-    drop_icon.set_pixel_size(42);
+    drop_icon.set_pixel_size(ui_px(42.0));
     drop_icon.set_halign(Align::Center);
 
     let drop_title = Label::new(Some(&t("Drop an image here")));
@@ -264,7 +265,7 @@ pub(super) fn install_empty_drop_zone(
     loading_box.set_can_target(false);
     loading_box.set_halign(Align::Center);
     let loading_spinner = Spinner::new();
-    loading_spinner.set_size_request(16, 16);
+    loading_spinner.set_size_request(ui_px(16.0), ui_px(16.0));
     loading_spinner.set_can_target(false);
     let loading_label = Label::new(Some(&t("Loading image…")));
     loading_label.add_css_class("recording-editor-drop-label");
@@ -275,7 +276,7 @@ pub(super) fn install_empty_drop_zone(
     loading_revealer.set_can_target(false);
     loading_revealer.set_halign(Align::Center);
     loading_revealer.set_valign(Align::Start);
-    loading_revealer.set_margin_top(12);
+    loading_revealer.set_margin_top(ui_px(12.0));
     loading_revealer.set_child(Some(&loading_box));
     loading_revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
     loading_revealer.set_reveal_child(false);

@@ -6,6 +6,7 @@
 //! then edit that point's colour. The controls along the plane's foot remove
 //! the selected point, add one, and shuffle in a fresh palette.
 
+use crate::capture::editor::ui_support::ui_px_i;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -564,7 +565,7 @@ pub(super) fn build_point_gradient_page(
     // ── The tint bar: the selected point's colour, washed toward white. ──
     let bar = DrawingArea::new();
     bar.add_css_class("recording-editor-custom-spectrum");
-    bar.set_content_height(SPECTRUM_CONTENT_HEIGHT);
+    bar.set_content_height(ui_px_i(SPECTRUM_CONTENT_HEIGHT));
     bar.set_hexpand(true);
     bar.set_draw_func({
         let selected_color = selected_color.clone();

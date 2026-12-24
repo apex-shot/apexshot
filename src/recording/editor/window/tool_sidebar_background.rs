@@ -139,13 +139,13 @@ fn build_background_panel(
             card.add_css_class("editor-background-preview-size-regular");
             card.add_css_class("editor-motion-wallpaper-thumbnail");
             card.set_has_frame(false);
-            card.set_size_request(-1, WALLPAPER_THUMB_HEIGHT);
+            card.set_size_request(-1, ui_px_i(WALLPAPER_THUMB_HEIGHT));
             card.set_hexpand(true);
             card.set_halign(Align::Fill);
             card.set_valign(Align::Start);
             card.set_tooltip_text(Some(file_name));
             let thumb = DrawingArea::new();
-            thumb.set_content_height(WALLPAPER_THUMB_HEIGHT - 4);
+            thumb.set_content_height(ui_px_i(WALLPAPER_THUMB_HEIGHT - 4));
             thumb.set_hexpand(true);
             card.set_child(Some(&thumb));
             // Decode the small bundled thumb off the critical path so
@@ -194,7 +194,7 @@ fn build_background_panel(
         .vscrollbar_policy(PolicyType::Automatic)
         .propagate_natural_width(false)
         .propagate_natural_height(false)
-        .height_request(WALLPAPER_PAGE_HEIGHT)
+        .height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))
         .child(&grid)
         .build();
     grid_scroll.add_css_class("recording-editor-bg-wallpaper-scroll");
@@ -216,8 +216,8 @@ fn build_background_panel(
     custom_row.set_hexpand(true);
     let custom_swatch = DrawingArea::new();
     custom_swatch.add_css_class("recording-editor-bg-custom-swatch");
-    custom_swatch.set_content_width(28);
-    custom_swatch.set_content_height(28);
+    custom_swatch.set_content_width(ui_px(28.0));
+    custom_swatch.set_content_height(ui_px(28.0));
     custom_swatch.set_valign(Align::Center);
     custom_swatch.set_can_target(false);
     // Named for the fill the row is showing, so the row reads as a summary of
@@ -247,8 +247,8 @@ fn build_background_panel(
     let image_inner = GtkBox::new(Orientation::Horizontal, 10);
     let image_thumb = DrawingArea::new();
     image_thumb.add_css_class("recording-editor-bg-custom-swatch");
-    image_thumb.set_content_width(28);
-    image_thumb.set_content_height(28);
+    image_thumb.set_content_width(ui_px(28.0));
+    image_thumb.set_content_height(ui_px(28.0));
     image_thumb.set_valign(Align::Center);
     image_thumb.set_can_target(false);
     let image_label = Label::new(Some(&t("Select image…")));
@@ -256,7 +256,7 @@ fn build_background_panel(
     image_label.set_xalign(0.0);
     image_label.set_valign(Align::Center);
     let image_edit = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    image_edit.set_pixel_size(13);
+    image_edit.set_pixel_size(ui_px(13.0));
     image_edit.set_valign(Align::Center);
     image_inner.append(&image_thumb);
     image_inner.append(&image_label);
@@ -616,7 +616,7 @@ fn draw_gradient_chip(
 
     fill_slider_rounded_rect(cr, 0.5, 0.5, w, h, radius);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.28);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 }
 
@@ -640,7 +640,7 @@ fn bg_value_row(
     let scale = FillSlider::new_with_value_text(label, move |value, _, _| format(value));
     let track = scale.widget();
     track.set_hexpand(true);
-    track.set_size_request(-1, 32);
+    track.set_size_request(-1,ui_px(32.0));
     row.append(&track);
 
     BgValueRow {
