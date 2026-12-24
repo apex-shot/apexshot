@@ -91,7 +91,8 @@ fn main() {
             ..settings
         }
     };
-    let outcome = organize_capture_with_stem(&request, &settings, &index_path, captured_at, ai_stem);
+    let outcome =
+        organize_capture_with_stem(&request, &settings, &index_path, captured_at, ai_stem);
     if outcome.ai_named && !apexshot_settings::studio_entitlement::studio_unlocked() {
         apexshot_settings::ai_names::consume_trial();
     }
