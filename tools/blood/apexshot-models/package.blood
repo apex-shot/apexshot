@@ -1,0 +1,6 @@
+Package {
+    name: "apexshot_models"
+    version: "0.1.0"
+    entry: "apexshot_models.main"
+    deps: [Dep { name: "verify", source: .Blood }]
+}

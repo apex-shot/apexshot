@@ -1,0 +1,7 @@
+namespace apexshot_models
+
+/// Verification models and property tests for ApexShot's pure logic.
+/// Run `blood test --engine vm` from this directory.
+pub fn main() -> u8 {
+    0
+}
