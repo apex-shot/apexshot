@@ -800,6 +800,12 @@ msgstr "Выход"
 msgid "Camera"
 msgstr "Камера"
 
+msgid "Bubble"
+msgstr "Пузырь"
+
+msgid "Screen"
+msgstr "Экран"
+
 msgid "Classic"
 msgstr "Классика"
 
@@ -4546,9 +4552,6 @@ msgstr "Стили рамок и тени"
 
 msgid "Frame styles and shadows for stills."
 msgstr "Стили рамок и тени для статичных изображений."
-
-msgid "Included with Studio"
-msgstr "Входит в Studio"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Предпросмотр Studio. Для итоговых изображений с нестандартной позой требуется активация."

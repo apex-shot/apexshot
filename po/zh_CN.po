@@ -786,6 +786,12 @@ msgstr "退出"
 msgid "Camera"
 msgstr "相机"
 
+msgid "Bubble"
+msgstr "气泡"
+
+msgid "Screen"
+msgstr "屏幕"
+
 msgid "Classic"
 msgstr "经典"
 
@@ -4456,9 +4462,6 @@ msgstr "边框样式与阴影"
 
 msgid "Frame styles and shadows for stills."
 msgstr "为静态图像添加边框样式和阴影。"
-
-msgid "Included with Studio"
-msgstr "包含在 Studio 中"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Studio 预览。最终图像使用非默认渲染姿态需要激活。"

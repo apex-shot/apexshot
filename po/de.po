@@ -809,6 +809,12 @@ msgstr "Beenden"
 msgid "Camera"
 msgstr "Kamera"
 
+msgid "Bubble"
+msgstr "Blase"
+
+msgid "Screen"
+msgstr "Bildschirm"
+
 msgid "Classic"
 msgstr "Klassisch"
 
@@ -4566,9 +4572,6 @@ msgstr "Rahmenstile und Schatten"
 
 msgid "Frame styles and shadows for stills."
 msgstr "Rahmenstile und Schatten für Standbilder."
-
-msgid "Included with Studio"
-msgstr "In Studio enthalten"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Studio-Vorschau. Eine nicht standardmäßig gerenderte Pose erfordert für finale Bilder eine Aktivierung."

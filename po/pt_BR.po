@@ -802,6 +802,12 @@ msgstr "Sair"
 msgid "Camera"
 msgstr "Câmera"
 
+msgid "Bubble"
+msgstr "Bolha"
+
+msgid "Screen"
+msgstr "Tela"
+
 msgid "Classic"
 msgstr "Clássico"
 
@@ -4556,9 +4562,6 @@ msgstr "Estilos de moldura e sombras"
 
 msgid "Frame styles and shadows for stills."
 msgstr "Estilos de moldura e sombras para imagens estáticas."
-
-msgid "Included with Studio"
-msgstr "Incluído no Studio"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Prévia do Studio. Uma pose renderizada fora do padrão exige ativação para as imagens finais."

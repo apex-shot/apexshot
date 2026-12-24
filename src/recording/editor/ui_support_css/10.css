@@ -798,20 +798,3 @@
                 margin: 0;
             }
 
-            /* Studio tier badge on a card header: a small warm pill, hidden
-             * once Studio is unlocked. The image editor's copy is scoped to its
-             * own root, so the recording editor carries this one. */
-            .recording-editor-root .editor-studio-badge {
-                color: #ff9250;
-                background: rgba(255, 103, 13, 0.16);
-                border-radius: 999px;
-                padding: 1px 7px;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.5px;
-            }
-
-            .recording-editor-root.editor-theme-light .editor-studio-badge {
-                color: #c2410c;
-                background: rgba(255, 103, 13, 0.12);
-            }

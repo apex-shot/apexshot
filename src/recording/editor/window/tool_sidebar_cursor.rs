@@ -246,7 +246,7 @@ fn build_cursor_style_tab(
     body.add_css_class("recording-editor-cursor-tab-body");
     body.set_hexpand(true);
 
-    let style_section = sidebar_section(&t("Style"), false);
+    let style_section = sidebar_section(&t("Style"));
 
     let grid = Grid::new();
     grid.add_css_class("recording-editor-cursor-grid");
@@ -371,7 +371,7 @@ fn build_cursor_motion_tab(
     body.add_css_class("recording-editor-cursor-tab-body");
     body.set_hexpand(true);
 
-    let movement_section = sidebar_section(&t("Movement"), false);
+    let movement_section = sidebar_section(&t("Movement"));
 
     let presets = GtkBox::new(Orientation::Horizontal, 8);
     presets.add_css_class("recording-editor-motion-preset-row");
@@ -409,7 +409,7 @@ fn build_cursor_motion_tab(
     shake_row.append(&shake_switch);
     movement_section.body.append(&shake_row);
 
-    let rotation_section = sidebar_section(&t("Rotation"), false);
+    let rotation_section = sidebar_section(&t("Rotation"));
 
     let rotation_modes = GtkBox::new(Orientation::Horizontal, 0);
     rotation_modes.add_css_class("recording-editor-cursor-segments");
@@ -441,7 +441,7 @@ fn build_cursor_motion_tab(
     angle_slider.set_increments(5.0, 45.0);
     rotation_section.body.append(&angle_slider.widget());
 
-    let visibility_section = sidebar_section(&t("Visibility"), false);
+    let visibility_section = sidebar_section(&t("Visibility"));
 
     let idle_row = GtkBox::new(Orientation::Horizontal, 8);
     idle_row.add_css_class("recording-editor-zoom-classic");
@@ -783,7 +783,7 @@ fn build_cursor_effects_tab(
     }
     body.append(&live);
 
-    let clicks_section = sidebar_section(&t("Clicks"), false);
+    let clicks_section = sidebar_section(&t("Clicks"));
     let click_row = GtkBox::new(Orientation::Horizontal, 6);
     click_row.add_css_class("recording-editor-click-effect-row");
     click_row.set_hexpand(true);
@@ -836,7 +836,7 @@ fn build_cursor_effects_tab(
         }
     });
 
-    let sound_section = sidebar_section(&t("Sound"), false);
+    let sound_section = sidebar_section(&t("Sound"));
 
     let sound_row = GtkBox::new(Orientation::Horizontal, 6);
     sound_row.add_css_class("recording-editor-click-effect-row");

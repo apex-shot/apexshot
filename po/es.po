@@ -805,6 +805,12 @@ msgstr "Salir"
 msgid "Camera"
 msgstr "Cámara"
 
+msgid "Bubble"
+msgstr "Burbuja"
+
+msgid "Screen"
+msgstr "Pantalla"
+
 msgid "Classic"
 msgstr "Clásico"
 
@@ -4564,9 +4570,6 @@ msgstr "Estilos de marco y sombras"
 
 msgid "Frame styles and shadows for stills."
 msgstr "Estilos de marco y sombras para imágenes fijas."
-
-msgid "Included with Studio"
-msgstr "Incluido en Studio"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Vista previa de Studio. Una pose renderizada no predeterminada requiere activación para las imágenes finales."

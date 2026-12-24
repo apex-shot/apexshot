@@ -1,27 +1,22 @@
-const WEBCAM_LAYOUTS: [(crate::recording::editor::webcam::CameraLayout, &str, &str); 5] = [
+const WEBCAM_LAYOUTS: [(crate::recording::editor::webcam::CameraLayout, &str); 5] = [
     (
         crate::recording::editor::webcam::CameraLayout::CameraOverlay,
-        "Bubble",
         "Camera bubble on the screen.",
     ),
     (
         crate::recording::editor::webcam::CameraLayout::SplitScreen,
-        "Split",
         "Put the screen and camera side by side.",
     ),
     (
         crate::recording::editor::webcam::CameraLayout::CameraCutout,
-        "Cutout",
         "Set the camera person on the screen.",
     ),
     (
         crate::recording::editor::webcam::CameraLayout::FullscreenCamera,
-        "Camera",
         "Fill the frame with the camera.",
     ),
     (
         crate::recording::editor::webcam::CameraLayout::ScreenOnly,
-        "Screen",
         "Show the screen on its own.",
     ),
 ];
@@ -47,7 +42,7 @@ fn build_webcam_panel(
     body.set_hexpand(true);
     let syncing = Rc::new(Cell::new(false));
 
-    let camera_section = sidebar_section(&t("Camera"), true);
+    let camera_section = sidebar_section(&t("Camera"));
     let import = Button::with_label(&t("Import camera clip…"));
     import.add_css_class("recording-editor-bg-none-row");
     import.add_css_class("recording-editor-zoom-reset-button");
@@ -143,7 +138,7 @@ fn build_webcam_panel(
         },
     );
 
-    let layout_section = sidebar_section(&t("Layout"), true);
+    let layout_section = sidebar_section(&t("Layout"));
     let layout_status = Label::new(None);
     layout_status.add_css_class("recording-editor-zoom-hint");
     layout_status.set_xalign(0.0);
@@ -156,13 +151,13 @@ fn build_webcam_panel(
     layout_grid.set_hexpand(true);
     let mut layout_buttons: Vec<(CameraLayout, ToggleButton)> = Vec::new();
     let mut first_layout: Option<ToggleButton> = None;
-    for (index, (layout, label, tooltip)) in WEBCAM_LAYOUTS.into_iter().enumerate() {
+    for (index, (layout, tooltip)) in WEBCAM_LAYOUTS.into_iter().enumerate() {
         let button = ToggleButton::new();
         button.add_css_class("recording-editor-zoom-transition-btn");
         button.set_has_frame(false);
         button.set_hexpand(true);
         button.set_tooltip_text(Some(&t(tooltip)));
-        let layout_label = Label::new(Some(&t(label)));
+        let layout_label = Label::new(Some(&webcam_layout_name(layout)));
         layout_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         button.set_child(Some(&layout_label));
         if let Some(first) = &first_layout {
@@ -280,7 +275,7 @@ fn build_webcam_panel(
     layout_section.body.append(&transition_slider.widget());
     body.append(&layout_section.root);
 
-    let placement_section = sidebar_section(&t("Placement"), false);
+    let placement_section = sidebar_section(&t("Placement"));
     let position_x =
         FillSlider::new_with_value_text(&t("Horizontal position"), |value, _, _| {
             format!("{:.0}%", value * 100.0)
@@ -419,7 +414,7 @@ fn build_webcam_panel(
     camera_section.body.append(&silence_seconds.widget());
     body.append(&placement_section.root);
 
-    let split_section = sidebar_section(&t("Split"), true);
+    let split_section = sidebar_section(&t("Split"));
     let split_ratio = FillSlider::new_with_value_text(&t("Screen share"), |value, _, _| {
         format!("{:.0}%", value * 100.0)
     });
@@ -498,7 +493,7 @@ fn build_webcam_panel(
     split_section.body.append(&split_padded_row);
     body.append(&split_section.root);
 
-    let cutout_section = sidebar_section(&t("Cutout"), true);
+    let cutout_section = sidebar_section(&t("Cutout"));
     let cutout_x = FillSlider::new_with_value_text(&t("Cutout position"), |value, _, _| {
         format!("{:.0}%", value * 100.0)
     });

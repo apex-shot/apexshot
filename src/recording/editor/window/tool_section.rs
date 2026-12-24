@@ -214,11 +214,12 @@ impl Glyph {
     }
 }
 
-pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
+pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton, ToggleButton) {
     let root = GtkBox::new(Orientation::Horizontal, 2);
     root.add_css_class("recording-editor-tool-section");
     root.set_homogeneous(true);
     let mut first = None;
+    let webcam = ToggleButton::new();
     let redact = ToggleButton::new();
     for (name, icon, label) in [
         ("canvas", Glyph::Canvas, t("Canvas")),
@@ -226,10 +227,10 @@ pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
         ("webcam", Glyph::Webcam, t("Webcam")),
         ("redact", Glyph::Redact, t("Redact")),
     ] {
-        let button = if name == "redact" {
-            redact.clone()
-        } else {
-            ToggleButton::new()
+        let button = match name {
+            "webcam" => webcam.clone(),
+            "redact" => redact.clone(),
+            _ => ToggleButton::new(),
         };
         button.add_css_class("recording-editor-tool-section-btn");
         button.set_has_frame(false);
@@ -262,7 +263,7 @@ pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
         });
         root.append(&button);
     }
-    (root, redact)
+    (root, webcam, redact)
 }
 #[cfg(test)]
 mod tests {

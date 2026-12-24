@@ -83,7 +83,7 @@ pub(super) fn build_tool_sidebar(
     let background_panel = build_background_panel(state.clone(), on_change.clone());
     let webcam_panel = build_webcam_panel(
         state.clone(),
-        webcam,
+        webcam.clone(),
         on_change.clone(),
         pause_playback.clone(),
     );
@@ -100,7 +100,7 @@ pub(super) fn build_tool_sidebar(
     pages.add_named(&cursor_panel.widget, Some("cursor"));
     pages.add_named(&webcam_panel.widget, Some("webcam"));
     pages.add_named(&redact.widget, Some("redact"));
-    let (tabs, redact_tab) = super::tool_section::build_tool_section(&pages);
+    let (tabs, webcam_tab, redact_tab) = super::tool_section::build_tool_section(&pages);
     root.append(&tabs);
     pages.connect_visible_child_name_notify({
         let state = state.clone();
@@ -128,6 +128,8 @@ pub(super) fn build_tool_sidebar(
     let layers = build_layers(
         state.clone(),
         media,
+        webcam,
+        webcam_tab,
         on_change,
         pause_playback,
         zoom_panel.selection,
@@ -165,7 +167,7 @@ pub(super) struct SidebarSection {
     pub(super) body: GtkBox,
 }
 
-pub(super) fn sidebar_section(title: &str, studio: bool) -> SidebarSection {
+pub(super) fn sidebar_section(title: &str) -> SidebarSection {
     let root = GtkBox::new(Orientation::Vertical, 8);
     root.add_css_class("video-editor-section");
     root.set_hexpand(true);
@@ -177,36 +179,12 @@ pub(super) fn sidebar_section(title: &str, studio: bool) -> SidebarSection {
     heading.set_xalign(0.0);
     heading.set_hexpand(true);
     header.append(&heading);
-    if studio {
-        append_studio_badge(&header);
-    }
     root.append(&header);
 
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.set_hexpand(true);
     root.append(&body);
     SidebarSection { root, body }
-}
-
-/// Append the quiet tier marker to a Studio group's header. The controls stay
-/// usable; the badge only says which tier owns them, so it is hidden once
-/// Studio is unlocked. Activation can happen while the editor is open, so the
-/// check runs again whenever the header is shown.
-fn append_studio_badge(header: &GtkBox) {
-    let badge = Label::new(Some(&t("Studio")));
-    badge.add_css_class("editor-studio-badge");
-    badge.set_valign(Align::Center);
-    badge.set_tooltip_text(Some(&t("Included with Studio")));
-    badge.set_visible(!crate::studio_entitlement::studio_unlocked());
-    header.connect_map({
-        let badge = badge.downgrade();
-        move |_| {
-            if let Some(badge) = badge.upgrade() {
-                badge.set_visible(!crate::studio_entitlement::studio_unlocked());
-            }
-        }
-    });
-    header.append(&badge);
 }
 
 fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
@@ -412,7 +390,7 @@ fn build_zoom_panel(
         });
     }
 
-    let animation = sidebar_section(&t("Animation"), true);
+    let animation = sidebar_section(&t("Animation"));
     animation
         .root
         .set_tooltip_text(Some(&t("These settings apply to every zoom.")));
@@ -672,7 +650,7 @@ fn build_sound_scope_page(
 
     let syncing = Rc::new(Cell::new(false));
 
-    let volume_section = sidebar_section(&t("Volume"), false);
+    let volume_section = sidebar_section(&t("Volume"));
     let volume_slider =
         FillSlider::new_with_value_text(&t("Volume"), |value, _, _| format!("{value:.0}%"));
     volume_slider.set_range(0.0, 100.0);
@@ -698,7 +676,7 @@ fn build_sound_scope_page(
     no_sound.set_xalign(0.0);
     no_sound.set_max_width_chars(34);
 
-    let mic_section = sidebar_section(&t("Microphone"), false);
+    let mic_section = sidebar_section(&t("Microphone"));
 
     let mic_grid = Grid::new();
     mic_grid.add_css_class("recording-editor-mic-grid");
@@ -749,7 +727,7 @@ fn build_sound_scope_page(
         }
     }
 
-    let music_section = sidebar_section(&t("Background music"), false);
+    let music_section = sidebar_section(&t("Background music"));
 
     let music_row = GtkBox::new(Orientation::Horizontal, 6);
     music_row.add_css_class("recording-editor-clip-music-row");
@@ -1507,7 +1485,7 @@ mod tests {
         let shared_picker = include_str!("custom_wallpaper_popover.rs");
         assert!(shared_picker.contains("hex.add_css_class(\"recording-editor-custom-hex\")"));
         assert!(shared_picker.contains("hex.set_valign(Align::Center);"));
-        assert!(shared_picker.contains("let picker = build_color_picker("));
+        assert!(shared_picker.contains("let picker = build_color_picker_with_last_row("));
 
         let image_picker = include_str!("../../../capture/editor/window/color_picker.rs");
         assert!(image_picker.contains("build_color_picker as build_shared_color_picker"));

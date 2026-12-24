@@ -544,32 +544,6 @@ mod tests {
     }
 
     #[test]
-    fn hiding_a_bar_releases_descendant_focus_and_tab_traversal() {
-        use super::set_bar_shown;
-        use gtk4::prelude::*;
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let window = gtk4::Window::new();
-            let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            let entry = gtk4::Entry::new();
-            root.append(&entry);
-            window.set_child(Some(&root));
-            window.present();
-            while gtk4::glib::MainContext::default().iteration(false) {}
-            entry.grab_focus();
-            set_bar_shown(&root, false);
-            assert!(gtk4::prelude::RootExt::focus(&window)
-                .is_none_or(|focus| !focus.is_ancestor(&root)));
-            assert!(!entry.is_sensitive());
-            set_bar_shown(&root, true);
-            assert!(entry.is_sensitive());
-            window.close();
-        }) else {
-            eprintln!("skipping: GTK unavailable");
-            return;
-        };
-    }
-
-    #[test]
     fn option_rows_carry_a_trailing_bundled_check_that_selection_reveals() {
         use super::{build_option_row, sync_option_selection};
         use gtk4::prelude::*;

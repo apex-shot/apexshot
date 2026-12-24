@@ -791,6 +791,12 @@ msgstr "خروج"
 msgid "Camera"
 msgstr "كاميرا"
 
+msgid "Bubble"
+msgstr "فقاعة"
+
+msgid "Screen"
+msgstr "الشاشة"
+
 msgid "Classic"
 msgstr "كلاسيكي"
 
@@ -4489,9 +4495,6 @@ msgstr "أنماط الإطار والظلال"
 
 msgid "Frame styles and shadows for stills."
 msgstr "أنماط الإطار والظلال للصور الثابتة."
-
-msgid "Included with Studio"
-msgstr "مضمّن في Studio"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "معاينة Studio. يتطلب الوضع المعروض غير الافتراضي التفعيل للصور النهائية."

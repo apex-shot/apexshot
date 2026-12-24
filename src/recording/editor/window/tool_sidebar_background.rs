@@ -305,7 +305,7 @@ fn build_background_panel(
     pages.append(&image_page);
     body.append(&pages);
 
-    let frame_section = sidebar_section(&t("Frame"), false);
+    let frame_section = sidebar_section(&t("Frame"));
     let options = GtkBox::new(Orientation::Vertical, 8);
     options.add_css_class("recording-editor-bg-options");
     options.set_hexpand(true);

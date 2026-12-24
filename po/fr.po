@@ -805,6 +805,12 @@ msgstr "Quitter"
 msgid "Camera"
 msgstr "Appareil photo"
 
+msgid "Bubble"
+msgstr "Bulle"
+
+msgid "Screen"
+msgstr "Écran"
+
 msgid "Classic"
 msgstr "Classique"
 
@@ -4576,9 +4582,6 @@ msgstr "Styles de cadre et ombres"
 
 msgid "Frame styles and shadows for stills."
 msgstr "Styles de cadre et ombres pour les images fixes."
-
-msgid "Included with Studio"
-msgstr "Inclus dans Studio"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Aperçu Studio. Une pose rendue non par défaut nécessite une activation pour les images finales."

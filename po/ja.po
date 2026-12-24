@@ -788,6 +788,12 @@ msgstr "終了"
 msgid "Camera"
 msgstr "カメラ"
 
+msgid "Bubble"
+msgstr "バブル"
+
+msgid "Screen"
+msgstr "画面"
+
 msgid "Classic"
 msgstr "クラシック"
 
@@ -4464,9 +4470,6 @@ msgstr "フレームスタイルと影"
 
 msgid "Frame styles and shadows for stills."
 msgstr "静止画のフレームスタイルと影。"
-
-msgid "Included with Studio"
-msgstr "Studio に含まれます"
 
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Studioプレビュー。デフォルト以外のレンダリング済みポーズを最終画像にするには有効化が必要です。"
