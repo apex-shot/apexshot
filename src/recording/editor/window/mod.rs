@@ -88,6 +88,8 @@ pub fn open_empty() -> anyhow::Result<()> {
     app.connect_activate(move |application| {
         install_recording_editor_icons();
         crate::capture::editor::ui_support::apply_theme_to_gtk();
+        #[cfg(target_os = "windows")]
+        crate::platform::sharpen_text();
         crate::capture::editor::ui_support::install_editor_css();
         install_recording_editor_css();
         build_window(application, initial.clone());
@@ -128,6 +130,8 @@ pub fn open_with_path(path: PathBuf) -> anyhow::Result<()> {
     app.connect_activate(move |application| {
         install_recording_editor_icons();
         crate::capture::editor::ui_support::apply_theme_to_gtk();
+        #[cfg(target_os = "windows")]
+        crate::platform::sharpen_text();
         crate::capture::editor::ui_support::install_editor_css();
         install_recording_editor_css();
         build_window(application, initial.clone());

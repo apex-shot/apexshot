@@ -953,6 +953,12 @@ mod tests {
     use gtk4::prelude::StaticType;
 
     #[test]
+    fn editor_css_uses_the_bundled_inter_family() {
+        assert!(EDITOR_CSS.contains("font-family: 'Inter'"));
+        assert_eq!(crate::typography::UI_FONT_FAMILY, "Inter");
+    }
+
+    #[test]
     fn editor_window_transparency_does_not_leak_into_native_dialogs() {
         let window_style = EDITOR_CSS.split(".editor-root").next().unwrap();
         assert!(window_style.contains("window.editor-window"));
