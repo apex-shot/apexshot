@@ -566,4 +566,80 @@ mod tests {
             ))
         );
     }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    struct TrialModelState {
+        used: u32,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum TrialModelAct {
+        Export,
+        Tamper(u32),
+        Corrupt,
+    }
+
+    fn trial_model_step(
+        state: TrialModelState,
+        act: TrialModelAct,
+        buggy_export: bool,
+    ) -> TrialModelState {
+        match act {
+            TrialModelAct::Export => TrialModelState {
+                used: if buggy_export {
+                    state.used.saturating_add(1)
+                } else {
+                    state.used.saturating_add(1).min(STUDIO_FREE_EXPORTS)
+                },
+            },
+            TrialModelAct::Tamper(value) => TrialModelState {
+                used: value.min(STUDIO_FREE_EXPORTS),
+            },
+            TrialModelAct::Corrupt => TrialModelState { used: 0 },
+        }
+    }
+
+    fn trial_model_explore(buggy_export: bool) -> (usize, bool) {
+        let start = TrialModelState { used: 0 };
+        let mut seen = std::collections::HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        seen.insert(start);
+        queue.push_back(start);
+        let mut over_grant = false;
+        while let Some(state) = queue.pop_front() {
+            if state.used > STUDIO_FREE_EXPORTS {
+                over_grant = true;
+                break;
+            }
+            for act in [
+                TrialModelAct::Export,
+                TrialModelAct::Tamper(0),
+                TrialModelAct::Tamper(1),
+                TrialModelAct::Tamper(2),
+                TrialModelAct::Tamper(3),
+                TrialModelAct::Tamper(4),
+                TrialModelAct::Tamper(100),
+                TrialModelAct::Corrupt,
+            ] {
+                let next = trial_model_step(state, act, buggy_export);
+                if seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        (seen.len(), over_grant)
+    }
+
+    #[test]
+    fn the_trial_model_never_grants_more_than_the_cap() {
+        let (states, over_grant) = trial_model_explore(false);
+        assert!(states > 0);
+        assert!(!over_grant);
+    }
+
+    #[test]
+    fn the_trial_model_catches_an_unsaturated_export() {
+        let (_, over_grant) = trial_model_explore(true);
+        assert!(over_grant);
+    }
 }
