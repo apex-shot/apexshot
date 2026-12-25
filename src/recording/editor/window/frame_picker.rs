@@ -5,6 +5,8 @@
 //! social frame sizes below. Selection paints on the diagram itself, and
 //! clicking the active tile returns the canvas to the original source size.
 
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use crate::i18n::t;
 use crate::recording::editor::model::{DimensionPreset, VideoEditState, FRAME_ASPECT_RATIOS};
 use gtk4::cairo::Context;
@@ -271,11 +273,11 @@ fn ratio_shape(
         cr.set_source_rgba(tone, tone, tone, fill);
         cr.fill_preserve().ok();
         cr.set_source_rgba(tone, tone, tone, edge);
-        cr.set_line_width(1.0);
+        cr.set_line_width(ui_px_f(1.0));
         cr.stroke().ok();
         if is_selected {
             cr.set_source_rgb(1.0, 0.404, 0.051);
-            cr.set_line_width(2.0);
+            cr.set_line_width(ui_px_f(2.0));
             outline(
                 cr,
                 x + 0.5,
@@ -402,8 +404,8 @@ pub(super) fn build_frame_chip(
     chip.set_valign(Align::Center);
     let chip_aspect = Rc::new(Cell::new(initial_aspect));
     let chip_shape = DrawingArea::new();
-    chip_shape.set_content_width(20);
-    chip_shape.set_content_height(14);
+    chip_shape.set_content_width(ui_px(20.0));
+    chip_shape.set_content_height(ui_px(14.0));
     chip_shape.set_valign(Align::Center);
     chip_shape.set_can_target(false);
     chip_shape.set_draw_func({
@@ -444,7 +446,7 @@ pub(super) fn build_frame_chip(
                 f64::from(color.blue()),
                 f64::from(color.alpha()),
             );
-            cr.set_line_width(1.5);
+            cr.set_line_width(ui_px_f(1.5));
             cr.stroke().ok();
         }
     });

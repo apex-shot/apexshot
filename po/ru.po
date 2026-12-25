@@ -800,6 +800,12 @@ msgstr "Выход"
 msgid "Camera"
 msgstr "Камера"
 
+msgid "Bubble"
+msgstr "Пузырь"
+
+msgid "Screen"
+msgstr "Экран"
+
 msgid "Classic"
 msgstr "Классика"
 
@@ -4547,9 +4553,6 @@ msgstr "Стили рамок и тени"
 msgid "Frame styles and shadows for stills."
 msgstr "Стили рамок и тени для статичных изображений."
 
-msgid "Included with Studio"
-msgstr "Входит в Studio"
-
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Предпросмотр Studio. Для итоговых изображений с нестандартной позой требуется активация."
 
@@ -6569,3 +6572,94 @@ msgstr "Сначала наклоните изображение с помощь
 
 msgid "Zoom the image inside the composition"
 msgstr "Масштабируйте изображение внутри композиции"
+
+msgid "Add change"
+msgstr "Добавить изменение"
+
+msgid "Automatic split"
+msgstr "Автоматическое разделение"
+
+msgid "Change at"
+msgstr "Изменение в"
+
+msgid "Choose camera clip"
+msgstr "Выбрать клип камеры"
+
+msgid "Cutout"
+msgstr "Вырезка"
+
+msgid "Cutout position"
+msgstr "Положение вырезки"
+
+msgid "Cutout size"
+msgstr "Размер вырезки"
+
+msgid "Height"
+msgstr "Высота"
+
+msgid "Horizontal position"
+msgstr "Горизонтальное положение"
+
+msgid "Import camera clip…"
+msgstr "Импортировать клип камеры…"
+
+msgid "Padded panes"
+msgstr "Панели с отступами"
+
+msgid "Remove camera clip"
+msgstr "Удалить клип камеры"
+
+msgid "Screen share"
+msgstr "Доля экрана"
+
+msgid "Silence length"
+msgstr "Длительность тишины"
+
+msgid "Size while zoomed"
+msgstr "Размер при зуме"
+
+msgid "Swap sides"
+msgstr "Поменять стороны"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "В этой записи нет слоя камеры. Импортируйте клип камеры, чтобы добавить его."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "Использовать видеофайл как слой камеры поверх этой записи."
+
+msgid "Vertical position"
+msgstr "Вертикальное положение"
+
+msgid "Camera Settings"
+msgstr "Настройки камеры"
+
+msgid "Change {current} of {total}"
+msgstr "Изменение {current} из {total}"
+
+msgid "Changes"
+msgstr "Изменения"
+
+msgid "Delete this change"
+msgstr "Удалить это изменение"
+
+msgid "No placement settings for this style."
+msgstr "Для этого стиля нет настроек размещения."
+
+msgid "Remove camera clip?"
+msgstr "Удалить клип камеры?"
+
+msgid "Replace camera clip…"
+msgstr "Заменить клип камеры…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"Выберите изменение на шкале времени или в разделе «Слои», чтобы редактировать его в правой боковой панели."
+
+msgid "Webcam Settings"
+msgstr "Настройки веб-камеры"
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr ""
+"Клип камеры удаляется из этого проекта. Ваши исходные файлы остаются без изменений."

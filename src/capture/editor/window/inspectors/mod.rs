@@ -3,6 +3,7 @@
 //! Child modules own per-tool panel assembly. This facade keeps the stack,
 //! tabs, and sidebar action chrome and remains the only setup-facing entry.
 
+use crate::capture::editor::ui_support::ui_px_i;
 mod number;
 mod obfuscate;
 mod select;
@@ -73,7 +74,7 @@ pub(super) struct InspectorContentInputs<'a> {
 pub(super) fn build_empty_right_inspector() -> GtkBox {
     let shell = GtkBox::new(Orientation::Vertical, 0);
     shell.add_css_class("editor-right-inspector");
-    shell.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
+    shell.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));
     shell.set_hexpand(false);
     shell.set_vexpand(true);
     shell
@@ -122,7 +123,7 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
 
     let inspector_tabs = GtkBox::new(Orientation::Horizontal, 8);
     inspector_tabs.add_css_class("editor-inspector-tabs");
-    inspector_tabs.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
+    inspector_tabs.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));
     inspector_tabs.set_hexpand(false);
     inspector_tabs.set_halign(gtk4::Align::Fill);
 
@@ -156,7 +157,7 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
 
     let inspector = GtkBox::new(Orientation::Vertical, 0);
     inspector.add_css_class("editor-left-inspector");
-    inspector.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
+    inspector.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));
     inspector.set_hexpand(false);
     inspector.set_vexpand(true);
     inspector.append(&inspector_tabs);
@@ -165,7 +166,7 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     let inspector_stack = Stack::new();
     inspector_stack.set_hhomogeneous(false);
     inspector_stack.set_vhomogeneous(false);
-    inspector_stack.set_width_request(INSPECTOR_SIDEBAR_WIDTH);
+    inspector_stack.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));
     inspector_stack.set_hexpand(false);
     inspector_stack.set_vexpand(false);
     input.background_inspector.set_visible(true);

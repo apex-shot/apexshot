@@ -1,81 +1,19 @@
-//! Windows video-editor shell.
+//! Windows video-editor entry point.
 //!
-//! The shell, the tool-specific side panels and the launch contract live here;
-//! playback, the editing model and export are their own slices, and the saved
-//! edit list is [`project`].
+//! The editor itself is the shared Linux source compiled through
+//! `crate::recording::editor`; this module only maps the launch arguments and
+//! the History and Settings listings onto that shared API.
 
 use crate::i18n::t;
-use gtk4::prelude::*;
-use gtk4::Application;
-pub(crate) mod background;
-mod camera_shadow;
-mod click_sound;
-mod clips_panel;
-mod cursor;
-pub(crate) mod custom_fill;
-mod cutout;
-pub(crate) mod export;
-pub(crate) mod export_card;
-pub(crate) mod export_options;
-mod glyphs;
-mod history;
-mod import;
-mod keystrokes;
-mod layers_panel;
-mod motion_blur;
-mod pixels;
-mod pointer_path;
-mod presets;
-mod presets_popover;
-mod press;
-mod preview;
-mod project;
-mod redact_panel;
-/// The Redact panel's mode cards, shared with the Linux editor. Windows'
-/// cairo returns a `Result` from `save` and `restore` where the Linux build's
-/// does not, so the shared file's bare calls are allowed here.
-#[allow(unused_must_use)]
-#[path = "../../../src/recording/editor/window/redaction_modes.rs"]
-#[rustfmt::skip]
-mod redaction_modes;
-mod rounded_clip;
-mod scan_overlay;
-pub(crate) mod side_panel;
-mod silence;
-mod sound;
-mod sound_player;
-mod split_rest;
-mod studio;
-mod timeline;
-mod type_scale;
-mod typing;
-pub(crate) mod ui_support;
-mod webcam;
-mod window;
-mod zoom;
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// Open the Windows video editor, optionally with a recording to name.
+/// Open the Windows video editor, optionally with a recording to edit.
 pub fn show_video_editor_window(initial: Option<PathBuf>) -> anyhow::Result<()> {
-    let app = Application::builder()
-        .application_id(crate::app_identity::app_id())
-        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-
-    app.connect_activate(move |application| {
-        crate::capture::editor::ui_support::apply_theme_to_gtk();
-        crate::platform::sharpen_text();
-        if let Some(existing) = application.windows().first() {
-            existing.present();
-            return;
-        }
-        window::build_window(application, initial.as_deref());
-    });
-
-    let _ = app.run_with_args::<String>(&[]);
-    Ok(())
+    match initial {
+        Some(path) => crate::recording::editor::open_recording_editor(path),
+        None => crate::recording::editor::open_empty_recording_editor(),
+    }
 }
 
 /// One saved edit list, as the History window sees it.
@@ -86,7 +24,7 @@ pub(crate) struct SavedEdit {
 
 /// Every saved edit whose recording is still on disk, newest edit first.
 pub(crate) fn saved_edits() -> Vec<SavedEdit> {
-    project::list_projects()
+    crate::recording::editor::project::list_projects()
         .into_iter()
         .map(|file| SavedEdit {
             name: file.display_name(),
@@ -100,7 +38,7 @@ pub(crate) fn saved_edits() -> Vec<SavedEdit> {
 pub(crate) fn preset_choices() -> Vec<(String, String)> {
     let mut choices = vec![(String::new(), t("Built-in defaults"))];
     choices.extend(
-        presets::list()
+        crate::recording::editor::presets::list()
             .into_iter()
             .map(|preset| (preset.id, preset.name)),
     );

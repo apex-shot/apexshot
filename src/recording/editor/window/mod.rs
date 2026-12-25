@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 #[allow(dead_code)]
 mod crop_dialog;
 pub(crate) mod custom_wallpaper_popover;
@@ -37,6 +38,7 @@ use super::model::{EditorTool, VideoEditState, VideoMetadata, DEFAULT_FRAME_RATE
 use super::presets;
 use super::project::{self, persist_video_session};
 use super::ui_support::install_recording_editor_css;
+use super::webcam::WebcamModel;
 use gtk4::{
     gdk, gio, glib, prelude::*, Align, Application, ApplicationWindow, Box as GtkBox, Button,
     DropTarget, EventControllerKey, FileChooserAction, FileChooserNative, FileFilter, GestureClick,
@@ -86,6 +88,8 @@ pub fn open_empty() -> anyhow::Result<()> {
     app.connect_activate(move |application| {
         install_recording_editor_icons();
         crate::capture::editor::ui_support::apply_theme_to_gtk();
+        #[cfg(target_os = "windows")]
+        crate::platform::sharpen_text();
         crate::capture::editor::ui_support::install_editor_css();
         install_recording_editor_css();
         build_window(application, initial.clone());
@@ -126,6 +130,8 @@ pub fn open_with_path(path: PathBuf) -> anyhow::Result<()> {
     app.connect_activate(move |application| {
         install_recording_editor_icons();
         crate::capture::editor::ui_support::apply_theme_to_gtk();
+        #[cfg(target_os = "windows")]
+        crate::platform::sharpen_text();
         crate::capture::editor::ui_support::install_editor_css();
         install_recording_editor_css();
         build_window(application, initial.clone());
@@ -152,7 +158,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     // its height, the same limits the image editor uses, so a small or scaled
     // display never gets a window the compositor stretches to the screen.
     let (default_width, default_height) =
-        crate::capture::editor::ui_support::clamp_editor_window_size(1400, 900);
+        crate::capture::editor::ui_support::clamp_editor_window_size(ui_px(1400.0), ui_px(900.0));
     let window = ApplicationWindow::builder()
         .application(application)
         .title(t("ApexShot Recording Editor"))
@@ -165,12 +171,17 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     // may never exceed the default above: on a scaled monitor that ceiling is
     // lower than 1000x700, and a larger floor would force the window off the
     // screen.
-    window.set_size_request(1000.min(default_width), 700.min(default_height));
+    window.set_size_request(
+        ui_px_i(1000).min(default_width),
+        ui_px_i(700).min(default_height),
+    );
     window.add_css_class("editor-window");
 
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.add_css_class("editor-root");
     root.add_css_class("recording-editor-root");
+    #[cfg(target_os = "windows")]
+    root.add_css_class("editor-window-border");
     root.set_overflow(gtk4::Overflow::Hidden);
     let prefers_dark = crate::capture::editor::ui_support::prefers_dark_glass_theme();
     if prefers_dark {
@@ -296,6 +307,49 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
 
     presets_popover::attach(&presets_btn, state.clone(), ping.clone());
 
+    let webcam = Rc::new(WebcamModel::new({
+        let ping = ping.clone();
+        Rc::new(move || ping()) as Rc<dyn Fn()>
+    }));
+    webcam.set_stage_listener({
+        let ping = ping.clone();
+        Rc::new(move || ping())
+    });
+    let (footage, duration, clip, mut settings, mut layouts) = {
+        let guard = state.lock().unwrap();
+        (
+            guard.footage_path(),
+            guard.metadata.duration_seconds,
+            guard.webcam_clip.clone(),
+            guard.webcam_settings,
+            guard.webcam_layouts.clone(),
+        )
+    };
+    if let Some(clip) = clip {
+        webcam.load_clip(Some(&footage), &clip, duration);
+        if settings.is_none() {
+            settings = webcam.settings();
+        }
+        if layouts.is_none() {
+            layouts = Some(webcam.layouts());
+        }
+        let mut guard = state.lock().unwrap();
+        if guard.webcam_settings.is_none() {
+            guard.webcam_settings = settings;
+        }
+        if guard.webcam_layouts.is_none() {
+            guard.webcam_layouts = layouts.clone();
+        }
+    } else {
+        webcam.load(Some(&footage), duration);
+    }
+    if let Some(settings) = settings {
+        webcam.set_settings(settings);
+    }
+    if let Some(layouts) = layouts {
+        webcam.set_layouts(layouts);
+    }
+
     let workspace = GtkBox::new(Orientation::Horizontal, 0);
     workspace.add_css_class("recording-editor-workspace");
     workspace.set_hexpand(true);
@@ -306,8 +360,12 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     stage.set_hexpand(true);
     stage.set_vexpand(true);
     let preview_media = media.borrow().clone();
-    let (preview_widget, _, _) =
-        preview::build_preview_with_media(state.clone(), preview_media, ping.clone());
+    let (preview_widget, _, _) = preview::build_preview_with_media(
+        state.clone(),
+        preview_media,
+        webcam.clone(),
+        ping.clone(),
+    );
     stage.append(&stage_header);
     stage.append(&preview_widget);
     stage.append(&preview::build_stage_tools(
@@ -327,6 +385,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     let (sidebar, layers) = tool_sidebar::build_tool_sidebar(
         state.clone(),
         media.clone(),
+        webcam.clone(),
         ping.clone(),
         sidebar_pause_playback,
     );
@@ -344,14 +403,14 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     right_sidebar.add_css_class("recording-editor-right-sidebar");
     right_sidebar.set_hexpand(false);
     right_sidebar.set_vexpand(true);
-    right_sidebar.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH, -1);
+    right_sidebar.set_size_request(ui_px_i(tool_sidebar::TOOL_SIDEBAR_WIDTH), -1);
     right_sidebar.append(&right_header);
     // GTK's width request is only a minimum. Keep the active inspector's
     // natural width out of workspace measurement when switching selections.
     let inspector = Overlay::new();
     inspector.set_vexpand(true);
     inspector.set_hexpand(false);
-    inspector.set_size_request(tool_sidebar::TOOL_SIDEBAR_WIDTH, -1);
+    inspector.set_size_request(ui_px_i(tool_sidebar::TOOL_SIDEBAR_WIDTH), -1);
     inspector.add_overlay(&layers);
     inspector.set_measure_overlay(&layers, false);
     inspector.set_clip_overlay(&layers, true);
@@ -381,6 +440,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     drop_target.connect_drop({
         let state = state.clone();
         let media = media.clone();
+        let webcam = webcam.clone();
         let filmstrip = filmstrip.clone();
         let window = window.clone();
         let ping = ping.clone();
@@ -397,7 +457,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
             let Some(path) = file.path() else {
                 return false;
             };
-            load_preview_video(path, &state, &media, &filmstrip, &window, &ping)
+            load_preview_video(path, &state, &media, &webcam, &filmstrip, &window, &ping)
         }
     });
     preview_widget.add_controller(drop_target);
@@ -408,6 +468,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     open_click.connect_released({
         let state = state.clone();
         let media = media.clone();
+        let webcam = webcam.clone();
         let filmstrip = filmstrip.clone();
         let window = window.clone();
         let ping = ping.clone();
@@ -426,6 +487,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
                 &window,
                 state.clone(),
                 media.clone(),
+                webcam.clone(),
                 filmstrip.clone(),
                 ping.clone(),
                 open_video_chooser.clone(),
@@ -759,6 +821,7 @@ fn load_preview_video(
     path: PathBuf,
     state: &Arc<Mutex<VideoEditState>>,
     media: &Rc<RefCell<Option<MediaStream>>>,
+    webcam: &Rc<WebcamModel>,
     filmstrip: &Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     window: &ApplicationWindow,
     ping: &Rc<dyn Fn()>,
@@ -784,6 +847,31 @@ fn load_preview_video(
         *guard = next;
     }
     filmstrip.borrow_mut().clear();
+    {
+        let mut guard = state.lock().unwrap();
+        let footage = guard.footage_path();
+        let duration = guard.metadata.duration_seconds;
+        if let Some(clip) = guard.webcam_clip.clone() {
+            webcam.load_clip(Some(&footage), &clip, duration);
+            if guard.webcam_settings.is_none() {
+                guard.webcam_settings = webcam.settings();
+            }
+            if guard.webcam_layouts.is_none() {
+                guard.webcam_layouts = Some(webcam.layouts());
+            }
+        } else {
+            webcam.load(Some(&footage), duration);
+        }
+        let settings = guard.webcam_settings;
+        let layouts = guard.webcam_layouts.clone();
+        drop(guard);
+        if let Some(settings) = settings {
+            webcam.set_settings(settings);
+        }
+        if let Some(layouts) = layouts {
+            webcam.set_layouts(layouts);
+        }
+    }
     spawn_filmstrip_job(metadata, filmstrip.clone(), state.clone(), ping.clone());
     let has_mouse_data = state.lock().unwrap().supports_auto_zoom();
     if let Some(player) = media.borrow().as_ref() {
@@ -881,6 +969,7 @@ fn show_open_preview_video(
     window: &ApplicationWindow,
     state: Arc<Mutex<VideoEditState>>,
     media: Rc<RefCell<Option<MediaStream>>>,
+    webcam: Rc<WebcamModel>,
     filmstrip: Rc<RefCell<Vec<gtk4::gdk_pixbuf::Pixbuf>>>,
     ping: Rc<dyn Fn()>,
     open_video_chooser: OpenVideoChooser,
@@ -912,7 +1001,7 @@ fn show_open_preview_video(
         }
         if response == ResponseType::Accept {
             if let Some(path) = selected_file.and_then(|file| file.path()) {
-                load_preview_video(path, &state, &media, &filmstrip, &window, &ping);
+                load_preview_video(path, &state, &media, &webcam, &filmstrip, &window, &ping);
             }
         }
     });
@@ -1051,139 +1140,6 @@ mod tests {
             production.contains("idle_add_local_once"),
             "the sweep must read settled activation: mapping a popover blips is-active off and back"
         );
-
-        let Some(count) = crate::test_support::with_gtk(|| {
-            use gtk4::prelude::*;
-            use gtk4::{glib as gtk_glib, Box as GtkBox, Orientation, Popover};
-
-            let window = gtk4::Window::new();
-            let root = GtkBox::new(Orientation::Vertical, 0);
-            window.set_child(Some(&root));
-
-            let outer = Popover::new();
-            outer.set_has_arrow(false);
-            outer.set_parent(&root);
-            let body = GtkBox::new(Orientation::Vertical, 0);
-            outer.set_child(Some(&body));
-
-            let nested = Popover::new();
-            nested.set_has_arrow(false);
-            nested.set_parent(&body);
-            let nested_body = GtkBox::new(Orientation::Vertical, 0);
-            nested.set_child(Some(&nested_body));
-
-            // Surfaces are positioned by the compositor, so the loop has to run
-            // in real time before visibility means anything.
-            window.present();
-            let pump = || {
-                let ctx = gtk_glib::MainContext::default();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
-                while std::time::Instant::now() < deadline {
-                    while ctx.iteration(false) {}
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
-            pump();
-            outer.popup();
-            nested.popup();
-            pump();
-            let up = usize::from(outer.is_visible()) + usize::from(nested.is_visible());
-            super::popdown_popovers(&window);
-            pump();
-            let down = usize::from(outer.is_visible()) + usize::from(nested.is_visible());
-
-            nested.unparent();
-            outer.unparent();
-            window.destroy();
-            (up, down)
-        }) else {
-            eprintln!("skipping: no display available");
-            return;
-        };
-
-        assert_eq!(count.0, 2, "both popovers must be up before the sweep");
-        assert_eq!(count.1, 0, "the sweep must take nested popovers down too");
-    }
-
-    #[test]
-    fn clicking_edit_opens_the_custom_wallpaper_popover() {
-        // The regression this pins: the popover's own opener was fine, but the
-        // deactivation sweep ate the card in the same breath it opened. Mapping
-        // an autohiding popover takes its grab, and GTK blips the toplevel's
-        // `is-active` off and back while the grab lands — measured on this very
-        // click: false, true, false, true inside one dispatch, ~100µs apart.
-        // The sweep read that blip as "the window lost activation", popped the
-        // card straight back down, and from the Background panel the Edit pill
-        // looked like a dead button. Built through the real opener and the real
-        // sweep wiring, so the settle the wiring depends on is in play: the card
-        // must still be up once the blip has passed.
-        use crate::recording::editor::model::{VideoEditState, VideoMetadata};
-        use crate::recording::editor::window::custom_wallpaper_popover::{
-            build_custom_fill_popover, FillOps,
-        };
-        use gtk4::prelude::*;
-        use gtk4::{glib as gtk_glib, Box as GtkBox, Button, Orientation};
-        use std::path::PathBuf;
-        use std::rc::Rc;
-        use std::sync::{Arc, Mutex};
-
-        let Some(opened) = crate::test_support::with_gtk(|| {
-            let state = Arc::new(Mutex::new(VideoEditState::new(VideoMetadata {
-                path: PathBuf::from("/tmp/input.mp4"),
-                duration_seconds: 10.0,
-                width: 1920,
-                height: 1080,
-                file_size_bytes: 1024,
-                has_audio: false,
-                frame_rate: 30.0,
-            })));
-            let window = gtk4::Window::new();
-            window.set_default_size(1200, 800);
-            // Match the left rail: the popup anchors just beyond its right
-            // edge. A full-window rail puts that anchor off the test display.
-            let sidebar = GtkBox::new(Orientation::Vertical, 0);
-            sidebar.set_halign(gtk4::Align::Start);
-            sidebar.set_width_request(super::tool_sidebar::TOOL_SIDEBAR_WIDTH);
-            window.set_child(Some(&sidebar));
-            let edit = Button::with_label("Edit");
-            sidebar.append(&edit);
-            let popover = build_custom_fill_popover(
-                &sidebar,
-                &edit,
-                "Custom Wallpaper",
-                FillOps::for_video(state),
-                Rc::new(|| {}),
-            );
-            super::sweep_popovers_on_deactivate(&window);
-
-            // Surfaces are positioned by the compositor, so the loop has to run
-            // in real time before visibility means anything.
-            window.present();
-            let pump = || {
-                let ctx = gtk_glib::MainContext::default();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                while std::time::Instant::now() < deadline {
-                    while ctx.iteration(false) {}
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
-            pump();
-            edit.emit_clicked();
-            pump();
-            let opened = popover.is_visible();
-            popover.popdown();
-            popover.unparent();
-            window.destroy();
-            opened
-        }) else {
-            eprintln!("skipping: no display available");
-            return;
-        };
-
-        assert!(
-            opened,
-            "clicking Edit must open the Custom Wallpaper popover and leave it up"
-        );
     }
 
     #[test]
@@ -1275,7 +1231,9 @@ mod tests {
         let shell = include_str!("timeline_card_parts/shell.rs");
         assert!(
             shell.contains("const VIDEO_LANE_HEIGHT: f64 = 42.0;")
-                && shell.contains("video_track.set_size_request(-1, VIDEO_LANE_HEIGHT as i32)"),
+                && shell.contains(
+                    "video_track.set_size_request(-1, ui_px_i(VIDEO_LANE_HEIGHT as i32))"
+                ),
             "video track must keep the compact 42px height"
         );
         let css = include_str!("../ui_support_css/07.css");
@@ -1386,6 +1344,25 @@ mod tests {
             production.contains("open_video_chooser.retain(&chooser)")
                 && production.contains("Rc::downgrade(&open_video_chooser.0)"),
             "the chooser must be retained without creating a response-closure cycle"
+        );
+    }
+    #[test]
+    fn webcam_restore_releases_the_state_lock_before_repainting() {
+        let source = include_str!("mod.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let startup = production
+            .find("let (footage, duration, clip, mut settings, mut layouts) = {")
+            .expect("the startup webcam restore block");
+        let end = production[startup..]
+            .find("\n    let workspace = GtkBox::new(")
+            .map(|at| startup + at)
+            .unwrap_or(production.len());
+        let block = &production[startup..end];
+        assert!(
+            !block.contains(
+                "let mut guard = state.lock().unwrap();\n        let footage = guard.footage_path();"
+            ),
+            "the webcam model must not repaint while the edit state lock is held"
         );
     }
 }

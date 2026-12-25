@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::prelude::*;
 use gtk4::{Align, Box as GtkBox, Button, DrawingArea, Grid, Orientation, Revealer};
 use std::cell::Cell;
@@ -85,8 +87,8 @@ fn sync_selection(
 
 fn color_dot(color: Rc<Cell<DrawColor>>) -> DrawingArea {
     let dot = DrawingArea::new();
-    dot.set_content_width(20);
-    dot.set_content_height(20);
+    dot.set_content_width(ui_px(20.0));
+    dot.set_content_height(ui_px(20.0));
     dot.set_draw_func(move |_, cr, width, height| {
         let size = f64::from(width.min(height));
         let (x, y) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
@@ -107,7 +109,7 @@ fn color_dot(color: Rc<Cell<DrawColor>>) -> DrawingArea {
         let _ = cr.restore();
         cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
         cr.set_source_rgba(0.5, 0.5, 0.5, 0.5);
-        cr.set_line_width(1.0);
+        cr.set_line_width(ui_px_f(1.0));
         let _ = cr.stroke();
     });
     dot
@@ -115,8 +117,8 @@ fn color_dot(color: Rc<Cell<DrawColor>>) -> DrawingArea {
 
 fn rainbow_dot() -> DrawingArea {
     let dot = DrawingArea::new();
-    dot.set_content_width(20);
-    dot.set_content_height(20);
+    dot.set_content_width(ui_px(20.0));
+    dot.set_content_height(ui_px(20.0));
     dot.set_draw_func(|_, cr, width, height| {
         let (x, y) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
         let radius = f64::from(width.min(height)) / 2.0 - 0.5;

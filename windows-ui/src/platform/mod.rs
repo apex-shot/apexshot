@@ -329,4 +329,40 @@ mod tests {
     fn a_window_larger_than_the_screen_keeps_its_top_left_on_it() {
         assert_eq!(centered_origin((0, 0, 800, 600), (1000, 700)), (0, 0));
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn registered_bundled_inter_is_visible_to_pango() {
+        use pango::prelude::{FontFamilyExt, FontMapExt};
+        super::register_bundled_fonts();
+        let families: Vec<String> = pangocairo::FontMap::default()
+            .list_families()
+            .into_iter()
+            .map(|family| family.name().to_string())
+            .collect();
+        assert!(
+            families.iter().any(|name| name == "Inter"),
+            "Pango must see the bundled Inter family, got: {families:?}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_editor_bundle_ships_the_inter_faces() {
+        let directory = super::font_directory().expect("the bundled font directory is found");
+        for file in [
+            "Inter-Regular.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+            "Inter-Bold.ttf",
+        ] {
+            let path = directory.join(file);
+            assert!(
+                path.is_file(),
+                "the Windows editor bundle must include {} (looked in {})",
+                file,
+                directory.display()
+            );
+        }
+    }
 }

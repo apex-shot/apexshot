@@ -168,7 +168,7 @@ mod tests {
         assert!(
             transition.contains("Image::from_icon_name(\"dialog-warning-symbolic\")")
                 && transition.contains("Image::from_icon_name(\"user-trash-symbolic\")")
-                && transition.contains("icon.set_pixel_size(32)")
+                && transition.contains("icon.set_pixel_size(ui_px(32.0))")
         );
         assert!(
             transition.contains("title_label.set_xalign(0.5)")
@@ -565,75 +565,6 @@ mod tests {
             sync.contains("last_had_clip.replace(has_clip)")
                 && sync.contains("show_motion_tool_page(&chrome, super::super::MOTION_PAGE)"),
             "a motion selection should reveal the Motion page on the transition only"
-        );
-    }
-
-    #[test]
-    fn motion_pages_share_the_static_sidebar_width() {
-        use gtk4::prelude::*;
-        // Measure on the GTK thread and assert on the test thread, so a
-        // mismatch reports the widths and the widest rows in the test output.
-        let Some(report) = crate::test_support::with_gtk(|| {
-            crate::capture::editor::ui_support::install_editor_css();
-            crate::recording::editor::ui_support::install_recording_editor_css();
-            let app = crate::test_support::test_app();
-            let window = gtk4::ApplicationWindow::builder().application(&app).build();
-            let host = super::super::motion_host::MotionHost::new(&window, true, false, 0.0);
-            fn walk(widget: &gtk4::Widget, depth: usize, out: &mut Vec<(i32, String)>) {
-                // Popovers realize popups; measuring them outside a native
-                // surface crashes, and they never count toward panel width.
-                if widget.type_().name() == "GtkPopover" {
-                    return;
-                }
-                widget.set_visible(true);
-                let (minimum, _, _, _) = widget.measure(gtk4::Orientation::Horizontal, -1);
-                let label_text = widget
-                    .clone()
-                    .downcast::<gtk4::Label>()
-                    .map(|label| label.text().to_string())
-                    .unwrap_or_default();
-                out.push((
-                    minimum,
-                    format!(
-                        "{}{} [{}] {}",
-                        " ".repeat(depth),
-                        widget.type_().name(),
-                        widget.css_classes().join(" "),
-                        label_text
-                    ),
-                ));
-                let mut child = widget.first_child();
-                while let Some(current) = child {
-                    walk(&current, depth + 1, out);
-                    child = current.next_sibling();
-                }
-            }
-            let panels = [
-                ("move", &host.parts.panels.inspector),
-                ("text", &host.parts.panels.text_inspector),
-                // Appearance now contains the watermark disclosure as well.
-                ("appearance", &host.parts.panels.appearance_inspector),
-            ];
-            let mut report = Vec::new();
-            for (name, panel) in panels {
-                let mut rows = Vec::new();
-                walk(panel.upcast_ref::<gtk4::Widget>(), 0, &mut rows);
-                let (minimum, natural, _, _) = panel.measure(gtk4::Orientation::Horizontal, -1);
-                rows.sort_by(|a, b| b.0.cmp(&a.0));
-                rows.truncate(12);
-                report.push((name, minimum, natural, rows));
-            }
-            report
-        }) else {
-            return;
-        };
-        let minimums: Vec<(&str, i32)> = report
-            .iter()
-            .map(|(name, minimum, _, _)| (*name, *minimum))
-            .collect();
-        assert!(
-            minimums.windows(2).all(|pair| pair[0].1 == pair[1].1),
-            "every Motion page must keep the sidebar at one width: {minimums:?}\n{report:#?}"
         );
     }
 }

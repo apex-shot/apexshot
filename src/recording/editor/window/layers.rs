@@ -1,5 +1,6 @@
 use super::timeline_card::{select_video, select_zoom};
 use super::tool_section::Glyph;
+use crate::recording::editor::webcam::{CameraLayout, WebcamModel};
 use crate::recording::editor::redaction::{
     redaction_group_timecode, scan_found_label, RedactionKind, RedactionNotice, ScanTargets,
 };
@@ -12,6 +13,8 @@ enum Layer {
     RemoveFinding(usize),
     Audio,
     Music,
+    Webcam,
+    WebcamCue(usize),
 }
 
 #[derive(PartialEq)]
@@ -23,10 +26,11 @@ struct LayerList {
     scanning: bool,
     audio: bool,
     music: bool,
+    webcam: Option<Vec<(usize, CameraLayout, f64)>>,
 }
 
 impl LayerList {
-    fn from_state(state: &VideoEditState) -> Self {
+    fn from_state(state: &VideoEditState, webcam: &WebcamModel) -> Self {
         let slots = state.placed_segment_slots();
         let videos = slots.iter().map(|&(i, start, _, _)| (i, start)).collect();
         let mut zooms: Vec<_> = state
@@ -71,6 +75,16 @@ impl LayerList {
             scanning: super::redaction_panel::redaction_scanning(state),
             audio: state.has_audio_track(),
             music: state.sound.background_file.is_some(),
+            webcam: webcam.has_track().then(|| {
+                webcam
+                    .layouts()
+                    .clamped()
+                    .cues
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, cue)| (index, cue.layout, cue.at))
+                    .collect()
+            }),
         }
     }
 }
@@ -111,10 +125,10 @@ fn group_rows(
     expanded: Rc<Cell<bool>>,
 ) -> (Button, GtkBox) {
     let clips = GtkBox::new(Orientation::Vertical, 0);
-    clips.set_margin_start(26);
+    clips.set_margin_start(ui_px(26.0));
     clips.add_css_class("video-layer-children");
     clips.set_visible(expanded.get());
-    let detail = if matches!(glyph, Glyph::Mask) {
+    let detail = if matches!(glyph, Glyph::Mask | Glyph::Webcam) {
         count.to_string()
     } else if count == 1 {
         t("1 clip")
@@ -130,7 +144,7 @@ fn group_rows(
         }
     };
     let chevron = Image::from_icon_name(icon(expanded.get()));
-    chevron.set_pixel_size(12);
+    chevron.set_pixel_size(ui_px(12.0));
     row.append(&chevron);
     group.connect_clicked({
         let clips = clips.clone();
@@ -158,10 +172,20 @@ fn zoom_name(mode: ZoomMode) -> String {
     }
 }
 
+fn webcam_layout_name(layout: CameraLayout) -> String {
+    match layout {
+        CameraLayout::CameraOverlay => t("Bubble"),
+        CameraLayout::SplitScreen => t("Split"),
+        CameraLayout::CameraCutout => t("Cutout"),
+        CameraLayout::FullscreenCamera => t("Camera"),
+        CameraLayout::ScreenOnly => t("Screen"),
+    }
+}
+
 fn populate_layers(
     body: &GtkBox,
     list: &LayerList,
-    expanded: &[Rc<Cell<bool>>; 3],
+    expanded: &[Rc<Cell<bool>>; 4],
     open: Rc<dyn Fn(Layer)>,
     music_picker: &Button,
 ) {
@@ -283,6 +307,28 @@ fn populate_layers(
             clips.append(&row);
         }
     }
+    if let Some(cues) = &list.webcam {
+        let (group, clips) = group_rows(
+            body,
+            Glyph::Webcam,
+            &t("Webcam"),
+            cues.len(),
+            expanded[3].clone(),
+        );
+        group.connect_clicked({
+            let open = open.clone();
+            move |_| open(Layer::Webcam)
+        });
+        for &(index, layout, start) in cues {
+            add(
+                &clips,
+                Some(Glyph::Webcam),
+                webcam_layout_name(layout),
+                start,
+                Layer::WebcamCue(index),
+            );
+        }
+    }
     if list.audio {
         add(body, Some(Glyph::Audio), t("Audio"), 0.0, Layer::Audio);
     }
@@ -301,6 +347,7 @@ fn clear_layer(state: &mut VideoEditState) {
     state.selected_tool = EditorTool::Timeline;
     state.selected_segment = None;
     state.selected_zoom = None;
+    state.webcam_selected_cue = None;
     state.redact.selected = None;
     state.redact.selected_group = None;
     state.redact.drawing = false;
@@ -347,7 +394,7 @@ fn confirm_delete(
             t("Delete redaction?"),
             t("The content covered by this mask will be visible in the exported video."),
         ),
-        Layer::Redact(_) => return,
+        Layer::Redact(_) | Layer::Webcam | Layer::WebcamCue(_) => return,
     };
     let (source, revision) = {
         let s = state.lock().unwrap();
@@ -391,6 +438,7 @@ fn confirm_delete(
 fn build_layers(
     state: Arc<Mutex<VideoEditState>>,
     media: Rc<RefCell<Option<MediaStream>>>,
+    webcam: Rc<WebcamModel>,
     on_change: Rc<dyn Fn()>,
     pause: PausePlayback,
     zoom: ScrolledWindow,
@@ -398,7 +446,10 @@ fn build_layers(
     let root = GtkBox::new(Orientation::Vertical, 0);
     root.set_vexpand(true);
     root.set_hexpand(false);
-    root.set_size_request(TOOL_SIDEBAR_WIDTH, -1);
+    root.set_size_request(
+        ui_px_i(TOOL_SIDEBAR_WIDTH),
+        -1,
+    );
     let body = GtkBox::new(Orientation::Vertical, 0);
     body.add_css_class("video-layers");
     let list = sidebar_scroll(&body);
@@ -407,7 +458,7 @@ fn build_layers(
     empty.set_wrap(true);
     empty.set_max_width_chars(24);
     empty.add_css_class("dim-label");
-    empty.set_margin_top(24);
+    empty.set_margin_top(ui_px(24.0));
     root.append(&empty);
 
     let header = GtkBox::new(Orientation::Horizontal, 6);
@@ -424,14 +475,22 @@ fn build_layers(
     header.append(&delete);
     root.append(&header);
 
+    let webcam_bindings =
+        WebcamBindings::new(state.clone(), webcam.clone(), on_change.clone(), pause.clone());
     let clip = build_clip_scope_page(state.clone(), on_change.clone(), pause.clone());
     let (audio, music_picker) =
         build_sound_scope_page(state.clone(), on_change.clone(), pause.clone());
+    let camera_scope = build_camera_scope_page(webcam_bindings.clone());
+    let webcam_scope = build_webcam_scope_page(webcam_bindings.clone());
     let video = sidebar_scroll(&clip.widget);
     let sound = sidebar_scroll(&audio.widget);
+    let camera_view = sidebar_scroll(&camera_scope.widget);
+    let webcam_view = sidebar_scroll(&webcam_scope.widget);
     root.append(&video);
     root.append(&zoom);
     root.append(&sound);
+    root.append(&camera_view);
+    root.append(&webcam_view);
 
     close.connect_clicked({
         let state = state.clone();
@@ -445,6 +504,7 @@ fn build_layers(
         let state = state.clone();
         let on_change = on_change.clone();
         let pause = pause.clone();
+        let webcam_bindings = webcam_bindings.clone();
         move |button| {
             let Some(parent) = button.root().and_downcast::<gtk4::ApplicationWindow>() else {
                 return;
@@ -453,6 +513,13 @@ fn build_layers(
             let target = selected_layer(&state.lock().unwrap());
             if let Some(target) = target {
                 confirm_delete(&parent, target, state.clone(), on_change.clone());
+                return;
+            }
+            let selection = state.lock().unwrap().webcam_selected_cue;
+            if selection == Some(WEBCAM_CAMERA_SELECTION) {
+                webcam_bindings.confirm_remove_clip(button);
+            } else if let Some(index) = selection.filter(|&index| index != WEBCAM_CAMERA_SELECTION) {
+                webcam_bindings.delete_cue_at(index);
             }
         }
     });
@@ -462,7 +529,16 @@ fn build_layers(
         let pause = pause.clone();
         let on_change = on_change.clone();
         let owner = root.downgrade();
+        let webcam_bindings = webcam_bindings.clone();
         Rc::new(move |layer| {
+            if let Layer::Webcam = layer {
+                webcam_bindings.select_camera();
+                return;
+            }
+            if let Layer::WebcamCue(index) = layer {
+                webcam_bindings.select_cue(index);
+                return;
+            }
             if let Layer::Redact(index) = layer {
                 pause();
                 let target = {
@@ -505,7 +581,9 @@ fn build_layers(
                 Layer::Zoom(i) => select_zoom(&mut s, Some(i)),
                 Layer::Music => s.selected_tool = EditorTool::Music,
                 Layer::Audio => s.selected_tool = EditorTool::Audio,
-                Layer::Redact(_) | Layer::RemoveFinding(_) => unreachable!(),
+                Layer::Redact(_) | Layer::RemoveFinding(_) | Layer::Webcam | Layer::WebcamCue(_) => {
+                    unreachable!()
+                }
             }
             drop(s);
             on_change();
@@ -515,6 +593,7 @@ fn build_layers(
     let expanded = std::array::from_fn(|_| Rc::new(Cell::new(true)));
     let previous = RefCell::new(None);
     let document = RefCell::new(state.lock().unwrap().redact.source.clone());
+    let webcam = webcam.clone();
     let refresh = Rc::new(move || {
         let mut s = state.lock().unwrap();
         if !Arc::ptr_eq(&document.borrow(), &s.redact.source) {
@@ -536,6 +615,20 @@ fn build_layers(
         let selected_zoom = s.selected_zoom_clip().filter(|_| timeline);
         let zooming = selected_zoom.is_some();
         let editing = timeline && !zooming && s.selected_segment.is_some();
+        let webcam_layouts = webcam.layouts().clamped();
+        let webcam_selection = s.webcam_selected_cue;
+        let webcam_camera = timeline
+            && !zooming
+            && !editing
+            && webcam_selection == Some(WEBCAM_CAMERA_SELECTION)
+            && webcam.has_track();
+        let webcam_cue = timeline
+            && !zooming
+            && !editing
+            && webcam_selection
+                .filter(|&index| index != WEBCAM_CAMERA_SELECTION)
+                .is_some_and(|index| index < webcam_layouts.cues.len())
+            && webcam.has_track();
         let settings = if listening {
             Some((
                 t("Audio Settings"),
@@ -548,10 +641,15 @@ fn build_layers(
             Some((zoom_name(clip.mode), t("Delete zoom"), !s.zoom_locked))
         } else if editing {
             Some((t("Video Settings"), t("Delete video clip"), !s.video_locked))
+        } else if webcam_camera {
+            Some((t("Camera Settings"), t("Remove camera clip"), true))
+        } else if webcam_cue {
+            Some((t("Webcam Settings"), t("Delete this change"), true))
         } else {
             None
         };
-        let snapshot = (loaded && settings.is_none()).then(|| LayerList::from_state(&s));
+        let snapshot =
+            (loaded && settings.is_none()).then(|| LayerList::from_state(&s, &webcam));
         if matches!(s.redact.notice, Some(RedactionNotice::Empty))
             && !super::redaction_panel::redaction_scanning(&s)
             && body.is_sensitive()
@@ -597,6 +695,8 @@ fn build_layers(
         video.set_visible(editing);
         zoom.set_visible(zooming);
         sound.set_visible(listening || music);
+        camera_view.set_visible(webcam_camera);
+        webcam_view.set_visible(webcam_cue);
         if let Some((name, action, enabled)) = settings {
             title.set_text(&name);
             delete.set_tooltip_text(Some(&action));
@@ -612,6 +712,10 @@ fn build_layers(
             (clip.refresh)();
         } else if listening || music {
             (audio.refresh)();
+        } else if webcam_camera {
+            (camera_scope.refresh)();
+        } else if webcam_cue {
+            (webcam_scope.refresh)();
         }
     });
     ToolSidebar {

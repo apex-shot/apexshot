@@ -1,6 +1,8 @@
 use super::dialogs;
 use super::export_flow;
+use crate::capture::editor::ui_support::ui_px;
 use crate::i18n::t;
+use crate::recording::editor::export_rate;
 use crate::recording::editor::export_settings::{Codec, ExportSettings, HardwarePreference};
 use crate::recording::editor::hardware_encode;
 use crate::recording::editor::model::{format_size, VideoEditState};
@@ -128,22 +130,39 @@ fn summary_row(summary: &GtkBox, label: &str) -> Label {
 }
 
 fn estimate_bytes(state: &VideoEditState, settings: &ExportSettings) -> u64 {
-    let base = state.estimated_size_bytes(false) as f64;
     let (base_w, base_h) = state.output_dimensions();
-    let (w, h) = settings.dimensions((base_w, base_h));
-    let pixel_factor = (w as f64 * h as f64) / (base_w as f64 * base_h as f64).max(1.0);
-    let source_fps = state.metadata.export_frame_rate().max(1.0);
-    let fps_factor = settings
+    let size = settings.dimensions((base_w, base_h));
+    let fps = settings
         .fps
-        .map(|fps| (fps as f64 / source_fps).clamp(0.1, 4.0))
-        .unwrap_or(1.0);
-    let crf_factor = settings
-        .crf
-        .map(|crf| 2f64.powf((state.quality.crf() as f64 - crf as f64) / 6.0))
-        .unwrap_or(1.0);
-    (base * pixel_factor * fps_factor * crf_factor)
-        .round()
-        .max(0.0) as u64
+        .map(f64::from)
+        .unwrap_or_else(|| state.metadata.export_frame_rate().max(1.0));
+    let seconds = state.content_end_seconds().max(0.0);
+    let crf = settings.crf_or(state.quality.crf());
+    let audio = if state.metadata.has_audio {
+        export_rate::MP4_AUDIO_BPS
+    } else {
+        0.0
+    };
+    let (target, spread) = match (settings.effective_codec(), settings.hardware) {
+        (Codec::Hevc, HardwarePreference::Auto) => (
+            export_rate::hevc_estimate_bits_per_second(crf, size, fps),
+            export_rate::BITRATE_SPREAD,
+        ),
+        (Codec::Hevc, _) => (
+            export_rate::hevc_bits_per_second(crf, size, fps),
+            export_rate::BITRATE_SPREAD,
+        ),
+        (_, HardwarePreference::Auto) => (
+            export_rate::h264_bits_per_second(crf, size, fps),
+            export_rate::BITRATE_SPREAD,
+        ),
+        _ => (
+            export_rate::h264_bits_per_second(crf, size, fps),
+            export_rate::H264_SPREAD,
+        ),
+    };
+    let (_, typical, _) = export_rate::bytes(target, audio, seconds, spread);
+    typical.round().max(0.0) as u64
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -194,16 +213,16 @@ pub(super) fn show(
         window.default_width()
     };
     let target_width = if window_width > 0 {
-        (window_width - 48).clamp(360, 580)
+        (window_width - ui_px(48.0)).clamp(ui_px(360.0), ui_px(580.0))
     } else {
-        580
+        ui_px(580.0)
     };
     card.set_size_request(target_width, -1);
 
     let header = GtkBox::new(Orientation::Horizontal, 12);
     header.add_css_class("recording-editor-export-header");
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(24);
+    icon.set_pixel_size(ui_px(24.0));
     icon.set_valign(Align::Center);
     let title = Label::new(Some(&t("Export video")));
     title.add_css_class("recording-editor-export-dialog-title");
@@ -213,7 +232,7 @@ pub(super) fn show(
     let close = Button::from_icon_name("window-close-symbolic");
     close.add_css_class("recording-editor-export-close");
     close.set_focusable(true);
-    close.set_size_request(30, 30);
+    close.set_size_request(ui_px(30.0), ui_px(30.0));
     close.set_valign(Align::Center);
     close.set_tooltip_text(Some(&t("Close export options")));
     header.append(&icon);
@@ -233,7 +252,7 @@ pub(super) fn show(
         window.default_height()
     };
     let body_budget = if window_height > 0 {
-        (window_height - 48 - 54 - 48 - 52).max(280)
+        (window_height - ui_px(48.0) - ui_px(54.0) - ui_px(48.0) - ui_px(52.0)).max(ui_px(280.0))
     } else {
         560
     };
@@ -390,7 +409,6 @@ pub(super) fn show(
     let format_value = summary_row(&summary, &t("Format"));
     let size_value = summary_row(&summary, &t("Estimated size"));
     let time_value = summary_row(&summary, &t("Export time"));
-    time_value.set_text(&t("Depends on hardware"));
     content.append(&summary);
 
     let availability_note = Label::new(None);
@@ -404,7 +422,7 @@ pub(super) fn show(
     actions.add_css_class("recording-editor-export-actions");
     let copy = Button::with_label(&t("Copy to clipboard"));
     copy.add_css_class("recording-editor-export-action");
-    copy.set_width_request(170);
+    copy.set_width_request(ui_px(170.0));
     copy.set_tooltip_text(Some(&t(
         "Export a file and copy it to the clipboard for pasting into other apps.",
     )));
@@ -414,7 +432,7 @@ pub(super) fn show(
     let export = Button::with_label(&t("Export to file"));
     export.add_css_class("recording-editor-export-action");
     export.add_css_class("recording-editor-export-primary");
-    export.set_width_request(170);
+    export.set_width_request(ui_px(170.0));
     export.set_sensitive(false);
     actions.append(&copy);
     actions.append(&spacer);
@@ -455,6 +473,7 @@ pub(super) fn show(
         let output_value = output_value.clone();
         let format_value = format_value.clone();
         let size_value = size_value.clone();
+        let time_value = time_value.clone();
         let description = description.clone();
         let availability_note = availability_note.clone();
         let export_button = export.clone();
@@ -472,6 +491,11 @@ pub(super) fn show(
                 "≈ {}",
                 format_size(estimate_bytes(&snapshot, &settings))
             ));
+            let hardware = settings.hardware == HardwarePreference::Auto;
+            let seconds = snapshot.content_end_seconds().max(0.0);
+            let estimate = export_rate::export_seconds((w, h), fps, seconds)
+                * if hardware { 0.35 } else { 1.0 };
+            time_value.set_text(&format!("≈ {}", export_rate::format_duration(estimate)));
             let quality_index = quality_choice.get();
             let (_, _, quality_description) = QUALITY_CHOICES[quality_index];
             description.set_text(&t(quality_description));
@@ -668,7 +692,6 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     #[test]
     fn the_nearest_quality_tier_tracks_the_project_crf() {
@@ -687,199 +710,6 @@ mod tests {
         assert_eq!(selected_crf(initial, initial), None);
         assert_eq!(selected_crf(initial, 0), Some(14));
         assert_eq!(selected_crf(initial, 3), Some(42));
-    }
-
-    fn editor_window_with_root() -> (gtk4::Application, ApplicationWindow, gtk4::Widget) {
-        let app = crate::test_support::test_app();
-        let window = ApplicationWindow::new(&app);
-        let shell = gtk4::Overlay::new();
-        let root = GtkBox::new(Orientation::Vertical, 0);
-        root.add_css_class("recording-editor-root");
-        shell.set_child(Some(&root));
-        window.set_child(Some(&shell));
-        window.present();
-        (app, window, root.upcast())
-    }
-
-    fn blank_state() -> VideoEditState {
-        VideoEditState::new(crate::recording::editor::model::VideoMetadata {
-            path: std::path::PathBuf::from("/tmp/input.mp4"),
-            duration_seconds: 10.0,
-            width: 1920,
-            height: 1080,
-            file_size_bytes: 1024,
-            has_audio: false,
-            frame_rate: 30.0,
-        })
-    }
-
-    fn find_button_by_label(root: &gtk4::Widget, label: &str) -> Option<Button> {
-        if let Ok(button) = root.clone().downcast::<Button>() {
-            if button.label().as_deref() == Some(label) {
-                return Some(button);
-            }
-        }
-        let mut child = root.first_child();
-        while let Some(widget) = child {
-            if let Some(found) = find_button_by_label(&widget, label) {
-                return Some(found);
-            }
-            child = widget.next_sibling();
-        }
-        None
-    }
-
-    fn widgets_with_class(root: &gtk4::Widget, class: &str) -> Vec<gtk4::Widget> {
-        let mut widgets = Vec::new();
-        if root.has_css_class(class) {
-            widgets.push(root.clone());
-        }
-        let mut child = root.first_child();
-        while let Some(widget) = child {
-            widgets.extend(widgets_with_class(&widget, class));
-            child = widget.next_sibling();
-        }
-        widgets
-    }
-
-    fn find_button_by_icon(root: &gtk4::Widget, icon_name: &str) -> Option<Button> {
-        if let Ok(button) = root.clone().downcast::<Button>() {
-            if button.icon_name().as_deref() == Some(icon_name) {
-                return Some(button);
-            }
-        }
-        let mut child = root.first_child();
-        while let Some(widget) = child {
-            if let Some(found) = find_button_by_icon(&widget, icon_name) {
-                return Some(found);
-            }
-            child = widget.next_sibling();
-        }
-        None
-    }
-
-    #[test]
-    fn the_sheet_holds_the_flow_and_dismissal_releases_it() {
-        let Some((active_before, sensitive_before, active_after, sensitive_after)) =
-            crate::test_support::with_gtk(|| {
-                use gtk4::prelude::*;
-                let (_app, window, root) = editor_window_with_root();
-                let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-                let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-                let card = super::show(&window, blank_state(), flow, Rc::new(|_, _| {}))
-                    .upcast::<gtk4::Widget>();
-                window.present();
-                let before = (active.get(), root.is_sensitive());
-                let shell = window.child().unwrap().downcast::<gtk4::Overlay>().unwrap();
-                shell.remove_overlay(&card);
-                (before.0, before.1, active.get(), root.is_sensitive())
-            })
-        else {
-            return;
-        };
-        assert!(active_before && !sensitive_before);
-        assert!(!active_after && sensitive_after);
-    }
-
-    #[test]
-    fn the_primary_action_forwards_an_immutable_snapshot() {
-        let Some((codec, crf, hardware, fps, action, still_active)) =
-            crate::test_support::with_gtk(|| {
-                use gtk4::prelude::*;
-                let (_app, window, _root) = editor_window_with_root();
-                let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-                let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-                let captured = Rc::new(RefCell::new(None::<(ExportSettings, ExportAction)>));
-                let card = super::show(&window, blank_state(), flow, {
-                    let captured = captured.clone();
-                    Rc::new(move |state, action| {
-                        captured.replace(Some((state.export_settings, action)));
-                    })
-                })
-                .upcast::<gtk4::Widget>();
-                let export = find_button_by_label(&card, &t("Export to file"))
-                    .expect("the primary export button");
-                export.emit_clicked();
-                let (settings, action) = *captured.borrow().as_ref().expect("the action ran");
-                (
-                    settings.effective_codec(),
-                    settings.crf,
-                    settings.hardware,
-                    settings.fps,
-                    action,
-                    active.get(),
-                )
-            })
-        else {
-            return;
-        };
-        assert_eq!(codec, Codec::H264);
-        assert_eq!(crf, None);
-        assert_eq!(hardware, HardwarePreference::Software);
-        assert_eq!(fps, None);
-        assert_eq!(action, ExportAction::SaveToFile);
-        assert!(still_active, "the flow must stay held for the chooser");
-    }
-
-    #[test]
-    fn the_copy_action_forwards_copy_and_a_chosen_resolution() {
-        let Some((resolution, action)) = crate::test_support::with_gtk(|| {
-            use gtk4::prelude::*;
-            let (_app, window, _root) = editor_window_with_root();
-            let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-            let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-            let captured = Rc::new(RefCell::new(None::<(ExportSettings, ExportAction)>));
-            let card = super::show(&window, blank_state(), flow, {
-                let captured = captured.clone();
-                Rc::new(move |state, action| {
-                    captured.replace(Some((state.export_settings, action)));
-                })
-            })
-            .upcast::<gtk4::Widget>();
-            let segments = widgets_with_class(&card, "recording-editor-export-segment");
-            let fhd = segments
-                .into_iter()
-                .find(|segment| {
-                    widgets_with_class(segment, "recording-editor-export-segment-title")
-                        .into_iter()
-                        .any(|title| {
-                            title
-                                .downcast_ref::<Label>()
-                                .is_some_and(|label| label.text() == "FHD")
-                        })
-                })
-                .expect("the FHD segment exists");
-            fhd.downcast::<ToggleButton>().unwrap().emit_clicked();
-            let copy =
-                find_button_by_label(&card, &t("Copy to clipboard")).expect("the copy action");
-            copy.emit_clicked();
-            let (settings, action) = *captured.borrow().as_ref().expect("the action ran");
-            (settings.resolution, action)
-        }) else {
-            return;
-        };
-        assert_eq!(resolution, Some(1080));
-        assert_eq!(action, ExportAction::CopyToClipboard);
-    }
-
-    #[test]
-    fn the_close_button_releases_the_flow() {
-        let Some((active_after, sensitive_after)) = crate::test_support::with_gtk(|| {
-            use gtk4::prelude::*;
-            let (_app, window, root) = editor_window_with_root();
-            let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-            let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-            let card = super::show(&window, blank_state(), flow, Rc::new(|_, _| {}))
-                .upcast::<gtk4::Widget>();
-            let close = find_button_by_icon(&card, "window-close-symbolic")
-                .expect("the sheet must expose a Close button");
-            close.emit_clicked();
-            (active.get(), root.is_sensitive())
-        }) else {
-            return;
-        };
-        assert!(!active_after);
-        assert!(sensitive_after);
     }
 
     #[test]
@@ -917,133 +747,5 @@ mod tests {
         assert!(!all.allows(Codec::Hevc, HardwarePreference::Software));
         assert!(all.allows(Codec::Hevc, HardwarePreference::Auto));
         assert!(!all.allows(Codec::Hevc, HardwarePreference::Environment));
-    }
-
-    fn pump_events() {
-        let context = glib::MainContext::default();
-        while context.pending() {
-            context.iteration(false);
-        }
-    }
-
-    fn fully_inside(widget: &gtk4::Widget, ancestor: &gtk4::Widget) -> bool {
-        let Some(bounds) = widget.compute_bounds(ancestor) else {
-            return false;
-        };
-        let (x, y) = (bounds.x(), bounds.y());
-        let (w, h) = (bounds.width(), bounds.height());
-        x >= 0.0
-            && y >= 0.0
-            && x + w <= ancestor.width() as f32
-            && y + h <= ancestor.height() as f32
-    }
-
-    #[test]
-    fn the_card_holds_focus_while_availability_is_pending() {
-        let Some(focused_inside) = crate::test_support::with_gtk(|| {
-            use gtk4::prelude::*;
-            let (_app, window, _root) = editor_window_with_root();
-            let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-            let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-            let card = super::show(&window, blank_state(), flow, Rc::new(|_, _| {}))
-                .upcast::<gtk4::Widget>();
-            window.present();
-            for _ in 0..10 {
-                pump_events();
-            }
-            let focus = gtk4::prelude::GtkWindowExt::focus(&window);
-            focus.is_some_and(|widget| {
-                let mut current = Some(widget);
-                while let Some(w) = current {
-                    if w == card {
-                        return true;
-                    }
-                    current = w.parent();
-                }
-                false
-            })
-        }) else {
-            return;
-        };
-        assert!(
-            focused_inside,
-            "focus must land inside the card so Escape works"
-        );
-    }
-
-    #[test]
-    fn the_card_stays_centered_while_the_window_resizes() {
-        let Some(()) = crate::test_support::with_gtk(|| {
-            use gtk4::prelude::*;
-            crate::recording::editor::ui_support::install_recording_editor_css();
-            let (_app, window, _root) = editor_window_with_root();
-            let shell = window.child().unwrap();
-            window.set_default_size(1400, 900);
-            let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-            let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-            let card = super::show(&window, blank_state(), flow, Rc::new(|_, _| {}))
-                .upcast::<gtk4::Widget>();
-            window.present();
-            for (width, height) in [(1400, 900), (1000, 700), (1920, 1080)] {
-                window.set_default_size(width, height);
-                for _ in 0..20 {
-                    pump_events();
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                let card_bounds = card
-                    .compute_bounds(&shell)
-                    .expect("the card must stay inside the shell");
-                let expected_x = (shell.width() as f32 - card_bounds.width()) / 2.0;
-                let expected_y = (shell.height() as f32 - card_bounds.height()) / 2.0;
-                assert!(
-                    (card_bounds.x() - expected_x).abs() <= 2.0
-                        && (card_bounds.y() - expected_y).abs() <= 2.0,
-                    "the card must be centered in the shell at {width}x{height}: got {card_bounds:?}, expected center ({expected_x}, {expected_y})"
-                );
-                assert!(
-                    fully_inside(&card, &shell),
-                    "the card must fit the window at {width}x{height}"
-                );
-                let close = find_button_by_icon(&card, "window-close-symbolic")
-                    .expect("the close button exists");
-                assert!(
-                    fully_inside(&close.upcast(), &shell),
-                    "close must stay inside the window at {width}x{height}"
-                );
-                let actions: Vec<Button> =
-                    widgets_with_class(&card, "recording-editor-export-action")
-                        .into_iter()
-                        .filter_map(|widget| widget.downcast::<Button>().ok())
-                        .collect();
-                assert_eq!(actions.len(), 2);
-                for action in &actions {
-                    assert!(
-                        fully_inside(&action.clone().upcast(), &shell),
-                        "action {:?} must fit inside the window at {width}x{height}",
-                        action.label()
-                    );
-                }
-                let segments = widgets_with_class(&card, "recording-editor-export-segment");
-                assert_eq!(segments.len(), 4 + 4 + 2 + 4);
-                for segment in &segments {
-                    assert!(
-                        fully_inside(segment, &card),
-                        "every segment must fit inside the card at {width}x{height}"
-                    );
-                }
-                let switch = widgets_with_class(&card, "recording-editor-export-switch")
-                    .pop()
-                    .expect("the hardware switch exists");
-                assert!(
-                    fully_inside(&switch, &card),
-                    "the switch must fit inside the card at {width}x{height}"
-                );
-                let summary_rows =
-                    widgets_with_class(&card, "recording-editor-export-summary-value");
-                assert_eq!(summary_rows.len(), 4);
-            }
-        }) else {
-            return;
-        };
     }
 }

@@ -20,8 +20,30 @@ pub(crate) fn paths_alias(left: &std::path::Path, right: &std::path::Path) -> bo
             return left.dev() == right.dev() && left.ino() == right.ino();
         }
     }
+    #[cfg(windows)]
+    {
+        if let (Some(left), Some(right)) = (file_identity(left), file_identity(right)) {
+            return left == right;
+        }
+    }
 
     false
+}
+
+#[cfg(windows)]
+fn file_identity(path: &std::path::Path) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = std::fs::File::open(path).ok()?;
+    let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    (ok != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
 }
 
 fn resolved_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -104,6 +126,44 @@ pub mod clipboard {
     /// The name the shared onboarding helpers call.
     pub fn copy_text_to_gtk_clipboard(text: &str) -> Result<(), String> {
         copy_text_to_clipboard(text)
+    }
+
+    /// Copy text once `window` holds keyboard focus, or immediately when it
+    /// already does.
+    pub fn copy_text_when_window_active(window: &gtk4::Window, text: &str) -> bool {
+        copy_text_when_window_active_then(window, text, || {})
+    }
+
+    /// Like [`copy_text_when_window_active`], but runs `after` once a deferred
+    /// copy lands.
+    pub fn copy_text_when_window_active_then(
+        window: &gtk4::Window,
+        text: &str,
+        after: impl Fn() + 'static,
+    ) -> bool {
+        if window.is_active() {
+            let _ = copy_text_to_gtk_clipboard(text);
+            return true;
+        }
+        let text = text.to_string();
+        let after: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(after);
+        let handler: std::rc::Rc<std::cell::RefCell<Option<gtk4::glib::SignalHandlerId>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let connection = {
+            let handler = handler.clone();
+            window.connect_is_active_notify(move |window| {
+                if !window.is_active() {
+                    return;
+                }
+                let _ = copy_text_to_gtk_clipboard(&text);
+                if let Some(id) = handler.borrow_mut().take() {
+                    window.disconnect(id);
+                }
+                after();
+            })
+        };
+        *handler.borrow_mut() = Some(connection);
+        false
     }
 
     /// Settings → Screenshots → "Clipboard copy behavior".

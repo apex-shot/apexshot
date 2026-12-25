@@ -2,6 +2,8 @@ use super::crop_dialog;
 use super::frame_picker;
 use super::redaction_layer::{PreviewRedactionFrame, RedactionLayer};
 use super::squircle_clip::{relative_camera_transform, SquircleClip};
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use crate::recording::editor::click_effect::ease_out_cubic;
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{
@@ -15,6 +17,7 @@ use crate::recording::editor::redaction::{
 };
 use crate::recording::editor::ripple_preview::{PreviewRipple, PreviewRippleClick};
 use crate::recording::editor::sidecar::CursorMotion;
+use crate::recording::editor::webcam::{zoom_shrink_at, Rect as WebcamRect, WebcamModel};
 use crate::settings::ui_support::align_popover_to_trigger;
 use gtk4::{
     gdk, glib, prelude::*, Align, ApplicationWindow, AspectFrame, Box as GtkBox, Button,
@@ -53,20 +56,23 @@ const REDACTION_HANDLE_HIT_RADIUS: f64 = 10.0;
 const REDACTION_HANDLE_SIZE: f64 = 7.0;
 
 pub(super) fn build_preview(state: Arc<Mutex<VideoEditState>>) -> (GtkBox, MediaStream, Button) {
-    build_preview_inner(state, None, true, Rc::new(|| {}))
+    let webcam = Rc::new(WebcamModel::new(Rc::new(|| {})));
+    build_preview_inner(state, None, webcam, true, Rc::new(|| {}))
 }
 
 pub(super) fn build_preview_with_media(
     state: Arc<Mutex<VideoEditState>>,
     media: Option<MediaStream>,
+    webcam: Rc<WebcamModel>,
     on_change: Rc<dyn Fn()>,
 ) -> (GtkBox, MediaStream, Button) {
-    build_preview_inner(state, media, false, on_change)
+    build_preview_inner(state, media, webcam, false, on_change)
 }
 
 fn build_preview_inner(
     state: Arc<Mutex<VideoEditState>>,
     media: Option<MediaStream>,
+    webcam: Rc<WebcamModel>,
     show_player_bar: bool,
     on_change: Rc<dyn Fn()>,
 ) -> (GtkBox, MediaStream, Button) {
@@ -256,6 +262,7 @@ fn build_preview_inner(
     squircle.add_camera_overlay(&camera_cursor);
     cursor_layer.set_draw_func({
         let state = state.clone();
+        let webcam = webcam.clone();
         let placing_focus = placing_focus.clone();
         let add_zoom_hover = add_zoom_hover.clone();
         let redact_draft = redact_draft.clone();
@@ -278,6 +285,24 @@ fn build_preview_inner(
                 !preview_playing.get(),
                 Some(&scan_overlay),
             );
+            let source_size = {
+                let s = state.lock().unwrap();
+                (s.metadata.width, s.metadata.height)
+            };
+            if source_size.0 > 0 && source_size.1 > 0 {
+                webcam.draw(
+                    cr,
+                    width,
+                    height,
+                    Some(source_size),
+                    Some(WebcamRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: f64::from(width),
+                        height: f64::from(height),
+                    }),
+                );
+            }
         }
     });
     overlay.add_overlay(&cursor_layer);
@@ -295,8 +320,8 @@ fn build_preview_inner(
     zoom_badge.add_css_class("recording-editor-dim-badge");
     zoom_badge.set_halign(Align::End);
     zoom_badge.set_valign(Align::End);
-    zoom_badge.set_margin_end(12);
-    zoom_badge.set_margin_bottom(12);
+    zoom_badge.set_margin_end(ui_px(12.0));
+    zoom_badge.set_margin_bottom(ui_px(12.0));
     zoom_badge.set_can_target(false);
     overlay.add_overlay(&zoom_badge);
 
@@ -307,7 +332,7 @@ fn build_preview_inner(
     add_zoom_bar.add_css_class("recording-editor-add-zoom-bar");
     add_zoom_bar.set_halign(Align::Center);
     add_zoom_bar.set_valign(Align::End);
-    add_zoom_bar.set_margin_bottom(16);
+    add_zoom_bar.set_margin_bottom(ui_px(16.0));
     add_zoom_bar.set_visible(false);
     let add_zoom_hint_plain = t("Click where to zoom in");
     let add_zoom_hint_automatic = t("Click where to zoom in, or use Automatic zoom");
@@ -329,7 +354,7 @@ fn build_preview_inner(
     cancel_scan.set_has_frame(false);
     cancel_scan.set_halign(Align::Center);
     cancel_scan.set_valign(Align::Start);
-    cancel_scan.set_margin_top(12);
+    cancel_scan.set_margin_top(ui_px(12.0));
     cancel_scan.set_visible(false);
     let cancel_row = GtkBox::new(Orientation::Horizontal, 9);
     let stop = GtkBox::new(Orientation::Horizontal, 0);
@@ -400,6 +425,7 @@ fn build_preview_inner(
         let redact_move_tick = redact_move.clone();
         let redact_hover_tick = redact_hover.clone();
         let redaction_layer_tick = redaction_layer.clone();
+        let webcam_tick = webcam.clone();
         let preview_playing_tick = preview_playing.clone();
         let add_zoom_hint_plain = add_zoom_hint_plain.clone();
         let add_zoom_hint_automatic = add_zoom_hint_automatic.clone();
@@ -434,6 +460,7 @@ fn build_preview_inner(
                 retained,
                 redact_armed,
                 scanning,
+                zoom_shrink,
             ) = {
                 let s = state.lock().unwrap();
                 let source_t = s.source_playhead();
@@ -465,8 +492,13 @@ fn build_preview_inner(
                         && !playing
                         && s.has_source_video(),
                     super::redaction_panel::redaction_scanning(&s),
+                    zoom_shrink_at(&s.zoom_clips, timeline_t, s.zoom_camera.lead_in_seconds()),
                 )
             };
+            webcam_tick.set_composition_time(playhead);
+            webcam_tick.request(playhead, playing);
+            webcam_tick.set_zoom_shrink(zoom_shrink);
+            webcam_tick.set_stage_aspect(canvas_ratio(dims.0, dims.1) as f64);
             cancel_scan_tick.set_visible(scanning);
             // Mask rects follow the frame the picture shows, not the transport
             // tick's playhead sample. Paused and scrubbing frames keep the
@@ -1245,7 +1277,7 @@ pub(super) fn build_stage_tools(
     let crop_row = GtkBox::new(Orientation::Horizontal, 6);
     crop_row.set_valign(Align::Center);
     let crop_icon = Image::from_icon_name(icon_names::custom::CROP_SYMBOLIC);
-    crop_icon.set_pixel_size(13);
+    crop_icon.set_pixel_size(ui_px(13.0));
     let crop_label = Label::new(Some(&t("Crop video")));
     crop_label.add_css_class("recording-editor-stage-chip-label");
     crop_row.append(&crop_icon);
@@ -1300,7 +1332,7 @@ fn build_player_bar(enabled: bool) -> PlayerBar {
     play_button.add_css_class("recording-editor-play-button");
     play_button.add_css_class("recording-editor-player-play");
     let play_icon = Image::from_icon_name("media-playback-start-symbolic");
-    play_icon.set_pixel_size(18);
+    play_icon.set_pixel_size(ui_px(18.0));
     play_button.set_child(Some(&play_icon));
     play_button.set_valign(Align::Center);
     play_button.set_halign(Align::Center);
@@ -1320,7 +1352,7 @@ fn build_player_bar(enabled: bool) -> PlayerBar {
 
     let aspect_row = GtkBox::new(Orientation::Horizontal, 4);
     let aspect_icon = Image::from_icon_name(aspect_ratio_icon("Original"));
-    aspect_icon.set_pixel_size(14);
+    aspect_icon.set_pixel_size(ui_px(14.0));
     aspect_icon.add_css_class("recording-editor-aspect-item-icon");
     let aspect_label = Label::new(Some(&t("Original")));
     aspect_label.add_css_class("recording-editor-aspect-label");
@@ -1422,7 +1454,7 @@ fn append_aspect_item(
     let row = GtkBox::new(Orientation::Horizontal, 8);
     row.set_halign(Align::Start);
     let icon = Image::from_icon_name(aspect_ratio_icon(label));
-    icon.set_pixel_size(14);
+    icon.set_pixel_size(ui_px(14.0));
     icon.add_css_class("recording-editor-aspect-item-icon");
     let text = Label::new(Some(label));
     text.set_xalign(0.0);
@@ -2109,7 +2141,7 @@ fn draw_redaction_rect(
     }
     if outline_only {
         cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
-        cr.set_line_width(2.0);
+        cr.set_line_width(ui_px_f(2.0));
         cr.rectangle(x, y, width, height);
         let _ = cr.stroke();
     } else {
@@ -2163,7 +2195,7 @@ fn draw_redaction_brackets(
     cr.scale(scale, scale);
     cr.translate(-cx, -cy);
     cr.set_source_rgba(color.0, color.1, color.2, alpha);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.move_to(x, y + arm);
     cr.line_to(x, y);
     cr.line_to(x + arm, y);
@@ -2198,7 +2230,7 @@ fn draw_redaction_resize_draft(
     cr.rectangle(x, y, width, height);
     let _ = cr.fill_preserve();
     cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     let _ = cr.stroke();
 }
 
@@ -2234,7 +2266,7 @@ fn draw_redaction_handles(
         );
         let _ = cr.fill_preserve();
         cr.set_source_rgba(1.0, 0.62, 0.20, 1.0);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         let _ = cr.stroke();
     }
 }
@@ -2677,7 +2709,7 @@ fn draw_preview_overlays(
                 animations,
             );
             cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
-            cr.set_line_width(2.0);
+            cr.set_line_width(ui_px_f(2.0));
             cr.rectangle(x, y, width, height);
             let _ = cr.stroke();
         }
@@ -2721,7 +2753,7 @@ fn draw_preview_overlays(
             cr.rectangle(x, y, rect_w, rect_h);
             let _ = cr.fill_preserve();
             cr.set_source_rgba(1.0, 0.62, 0.20, 0.95);
-            cr.set_line_width(2.0);
+            cr.set_line_width(ui_px_f(2.0));
             let _ = cr.stroke();
         }
     }

@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{gdk, prelude::*, DrawingArea, GestureClick, GestureDrag, Widget};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -38,7 +39,7 @@ pub(in crate::capture::editor::window) struct MotionTextPad {
 impl MotionTextPad {
     pub(super) fn new() -> Self {
         let area = DrawingArea::new();
-        area.set_size_request(-1, 152);
+        area.set_size_request(-1, ui_px(152.0));
         area.set_hexpand(true);
         area.add_css_class("editor-motion-position-pad");
         area.add_css_class("editor-motion-text-pad");

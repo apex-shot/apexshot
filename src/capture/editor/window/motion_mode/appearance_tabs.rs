@@ -1,4 +1,6 @@
 //! Shared text tabs and line icons for inspector tools.
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::cairo::{Context, LineCap, LineJoin};
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleButton};
 
@@ -38,8 +40,8 @@ pub(in crate::capture::editor::window) fn panel_line_icon(
     draw: impl Fn(&Context) + 'static,
 ) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(18);
-    area.set_content_height(18);
+    area.set_content_width(ui_px(18.0));
+    area.set_content_height(ui_px(18.0));
     area.set_halign(gtk4::Align::Center);
     area.set_valign(gtk4::Align::Center);
     area.set_can_target(false);
@@ -56,7 +58,7 @@ pub(in crate::capture::editor::window) fn panel_line_icon(
         let scale = (f64::from(width.min(height)) / 18.0).max(0.1);
         let _ = context.save();
         context.scale(scale, scale);
-        context.set_line_width(1.5);
+        context.set_line_width(ui_px_f(1.5));
         draw(context);
         let _ = context.stroke();
         let _ = context.restore();

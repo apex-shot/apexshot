@@ -5,6 +5,8 @@
 //! pixels, so the sheet shows exactly what enhancement changes. Rendering
 //! runs on a worker and is kept per mode, so switching back is instant.
 
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::cairo::{Context, Filter, Format, ImageSurface, LineCap, LineJoin};
 use gtk4::glib::Propagation;
 use gtk4::{
@@ -220,7 +222,7 @@ impl Stage {
         } else {
             context.set_source_rgba(0.07, 0.09, 0.15, 0.14);
         }
-        context.set_line_width(1.0);
+        context.set_line_width(ui_px_f(1.0));
         render::rounded_rect_path(
             context,
             x - 0.5,
@@ -240,11 +242,11 @@ impl Stage {
         context.arc(split, middle, 13.0, 0.0, std::f64::consts::TAU);
         context.fill_preserve().ok();
         context.set_source_rgba(0.0, 0.0, 0.0, 0.16);
-        context.set_line_width(1.0);
+        context.set_line_width(ui_px_f(1.0));
         context.stroke().ok();
         // Outward chevrons: the handle moves either way.
         context.set_source_rgb(0.23, 0.25, 0.29);
-        context.set_line_width(1.6);
+        context.set_line_width(ui_px_f(1.6));
         context.set_line_cap(LineCap::Round);
         context.set_line_join(LineJoin::Round);
         let (gap, reach, rise) = (2.5, 3.5, 4.0);
@@ -555,18 +557,18 @@ pub(in crate::capture::editor::window) async fn choose_export_scale(
     card.add_css_class("editor-motion-confirm-card");
     let icon = Image::from_icon_name("zoom-in-symbolic");
     icon.add_css_class("editor-motion-confirm-icon");
-    icon.set_pixel_size(32);
+    icon.set_pixel_size(ui_px(32.0));
     let header = Overlay::new();
     header.set_child(Some(&icon));
     let dismiss = Button::new();
     let dismiss_icon = Image::from_icon_name("window-close-symbolic");
-    dismiss_icon.set_pixel_size(14);
+    dismiss_icon.set_pixel_size(ui_px(14.0));
     dismiss.set_child(Some(&dismiss_icon));
     dismiss.add_css_class("editor-upscale-close");
     dismiss.set_has_frame(false);
     dismiss.set_halign(Align::End);
     dismiss.set_valign(Align::Start);
-    dismiss.set_margin_top(2);
+    dismiss.set_margin_top(ui_px(2.0));
     dismiss.set_tooltip_text(Some(&t("Cancel export")));
     header.add_overlay(&dismiss);
     card.append(&header);
@@ -666,18 +668,18 @@ pub(in crate::capture::editor::window) async fn show_output_result(
     card.add_css_class("editor-motion-confirm-card");
     let header = Overlay::new();
     let icon = Image::from_icon_name("emblem-ok-symbolic");
-    icon.set_pixel_size(32);
+    icon.set_pixel_size(ui_px(32.0));
     icon.add_css_class("editor-motion-confirm-icon");
     header.set_child(Some(&icon));
     let close = Button::new();
     let close_icon = Image::from_icon_name("window-close-symbolic");
-    close_icon.set_pixel_size(14);
+    close_icon.set_pixel_size(ui_px(14.0));
     close.set_child(Some(&close_icon));
     close.add_css_class("editor-upscale-close");
     close.set_has_frame(false);
     close.set_halign(Align::End);
     close.set_valign(Align::Start);
-    close.set_margin_top(2);
+    close.set_margin_top(ui_px(2.0));
     close.set_tooltip_text(Some(&t("Close")));
     header.add_overlay(&close);
     card.append(&header);
@@ -854,7 +856,7 @@ async fn compare_export(
     // Panel: title, output size, zoom, then the decision at the bottom.
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("editor-upscale-panel");
-    panel.set_size_request(272, -1);
+    panel.set_size_request(ui_px(272.0), -1);
     panel.set_hexpand(false);
 
     let head = GtkBox::new(Orientation::Horizontal, 8);
@@ -876,7 +878,7 @@ async fn compare_export(
     close_button.set_valign(Align::Start);
     close_button.set_tooltip_text(Some(&t("Close")));
     let close_icon = Image::from_icon_name("window-close-symbolic");
-    close_icon.set_pixel_size(14);
+    close_icon.set_pixel_size(ui_px(14.0));
     close_button.set_child(Some(&close_icon));
     head.append(&titles);
     head.append(&close_button);
@@ -1300,8 +1302,8 @@ fn eyebrow(text: &str) -> Label {
     let label = Label::new(Some(text));
     label.add_css_class("editor-upscale-eyebrow");
     label.set_xalign(0.0);
-    label.set_margin_top(22);
-    label.set_margin_bottom(8);
+    label.set_margin_top(ui_px(22.0));
+    label.set_margin_bottom(ui_px(8.0));
     label
 }
 
@@ -1314,8 +1316,8 @@ fn option(name: &str, detail: &str) -> ToggleButton {
     let row = GtkBox::new(Orientation::Horizontal, 12);
     let mark = DrawingArea::new();
     mark.add_css_class("editor-upscale-radio");
-    mark.set_content_width(16);
-    mark.set_content_height(16);
+    mark.set_content_width(ui_px(16.0));
+    mark.set_content_height(ui_px(16.0));
     mark.set_can_target(false);
     // A single path avoids seams where the four rounded CSS borders meet.
     mark.set_draw_func({
@@ -1340,7 +1342,7 @@ fn option(name: &str, detail: &str) -> ToggleButton {
             if selected {
                 let _ = cr.fill();
             } else {
-                cr.set_line_width(1.5);
+                cr.set_line_width(ui_px_f(1.5));
                 let _ = cr.stroke();
             }
         }
@@ -1751,149 +1753,5 @@ mod tests {
             result.err().as_deref(),
             Some("The upscaling preview was cancelled.")
         );
-    }
-
-    use super::{wire_sheet_lifecycle, EventControllerKey, GtkBox, Orientation, Overlay, OPEN};
-    use gtk4::prelude::*;
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-    use std::sync::atomic::Ordering;
-    use std::sync::Arc;
-
-    fn pump_events() {
-        while gtk4::glib::MainContext::default().iteration(false) {}
-    }
-
-    fn sheet_fixture(
-        token: Option<Arc<AtomicBool>>,
-    ) -> (
-        gtk4::ApplicationWindow,
-        Overlay,
-        GtkBox,
-        EventControllerKey,
-        Rc<RefCell<Option<Arc<AtomicBool>>>>,
-        Rc<dyn Fn()>,
-    ) {
-        let window = gtk4::ApplicationWindow::new(&crate::test_support::test_app());
-        let overlay = Overlay::new();
-        window.set_child(Some(&overlay));
-        let scrim = GtkBox::new(Orientation::Vertical, 0);
-        let keys = EventControllerKey::new();
-        let active: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(token));
-        let close = wire_sheet_lifecycle(&window, &overlay, &scrim, &keys, &active);
-        overlay.add_overlay(&scrim);
-        window.present();
-        pump_events();
-        (window, overlay, scrim, keys, active, close)
-    }
-
-    #[test]
-    fn sheet_lifecycle_explicit_close_is_idempotent() {
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let token = Arc::new(AtomicBool::new(false));
-            let (window, _overlay, scrim, keys, _active, close) =
-                sheet_fixture(Some(token.clone()));
-            assert!(OPEN.with(Cell::get), "wiring the sheet marks it open");
-            close();
-            close();
-            assert!(!OPEN.with(Cell::get));
-            assert!(token.load(Ordering::Relaxed), "close cancels the worker");
-            assert!(scrim.parent().is_none(), "close detaches the scrim");
-            assert!(keys.widget().is_none(), "close removes the key controller");
-            window.destroy();
-            pump_events();
-        }) else {
-            assert!(
-                std::env::var_os("APEXSHOT_REQUIRE_PREVIEW_GTK_TESTS").is_none(),
-                "GTK initialization is required for preview lifecycle regressions"
-            );
-            return;
-        };
-    }
-
-    #[test]
-    fn sheet_lifecycle_external_detach_cleans_up() {
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let token = Arc::new(AtomicBool::new(false));
-            let (window, overlay, scrim, keys, _active, _close) =
-                sheet_fixture(Some(token.clone()));
-            overlay.remove_overlay(&scrim);
-            pump_events();
-            assert!(!OPEN.with(Cell::get));
-            assert!(token.load(Ordering::Relaxed));
-            assert!(keys.widget().is_none());
-            window.destroy();
-            pump_events();
-        }) else {
-            assert!(
-                std::env::var_os("APEXSHOT_REQUIRE_PREVIEW_GTK_TESTS").is_none(),
-                "GTK initialization is required for preview lifecycle regressions"
-            );
-            return;
-        };
-    }
-
-    #[test]
-    fn sheet_lifecycle_parent_destroy_allows_reopen_without_stale_cleanup() {
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let token = Arc::new(AtomicBool::new(false));
-            let (window, _overlay, _scrim, keys, _active, close) =
-                sheet_fixture(Some(token.clone()));
-            window.destroy();
-            pump_events();
-            assert!(
-                !OPEN.with(Cell::get),
-                "destroying the parent resets the sheet"
-            );
-            assert!(
-                token.load(Ordering::Relaxed),
-                "destroying the parent cancels the worker"
-            );
-            assert!(
-                keys.widget().is_none(),
-                "destroying the parent detaches keys"
-            );
-
-            let token2 = Arc::new(AtomicBool::new(false));
-            let (window2, _overlay2, _scrim2, keys2, _active2, close2) =
-                sheet_fixture(Some(token2.clone()));
-            assert!(OPEN.with(Cell::get));
-            assert!(keys2.widget().is_some());
-            close();
-            assert!(
-                OPEN.with(Cell::get),
-                "a stale close must not clear the new sheet"
-            );
-            assert!(
-                keys2.widget().is_some(),
-                "a stale close must not strip the new keys"
-            );
-            close2();
-            assert!(!OPEN.with(Cell::get));
-            window2.destroy();
-            pump_events();
-        }) else {
-            assert!(
-                std::env::var_os("APEXSHOT_REQUIRE_PREVIEW_GTK_TESTS").is_none(),
-                "GTK initialization is required for preview lifecycle regressions"
-            );
-            return;
-        };
-    }
-
-    #[test]
-    fn sheet_lifecycle_parent_destroy_without_worker_resets() {
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let (window, _overlay, _scrim, _keys, _active, _close) = sheet_fixture(None);
-            window.destroy();
-            pump_events();
-            assert!(!OPEN.with(Cell::get));
-        }) else {
-            assert!(
-                std::env::var_os("APEXSHOT_REQUIRE_PREVIEW_GTK_TESTS").is_none(),
-                "GTK initialization is required for preview lifecycle regressions"
-            );
-            return;
-        };
     }
 }

@@ -16,6 +16,39 @@ pub const EDITOR_TOP_CHROME_HEIGHT: i32 = 56;
 /// strip plus the same gap a docked tool bar keeps from it.
 pub const EDITOR_LOOK_CHIP_TOP: i32 = EDITOR_TOP_CHROME_HEIGHT + 8;
 
+/// The scale the editor UI is authored against. GDK already applies the
+/// monitor scale on Linux, so only Windows needs the explicit conversion.
+pub fn ui_scale() -> f64 {
+    #[cfg(all(target_os = "windows", not(test)))]
+    {
+        crate::platform::ui_scale()
+    }
+    #[cfg(any(not(target_os = "windows"), test))]
+    {
+        1.0
+    }
+}
+
+/// Scale a logical length by an explicit scale factor.
+pub fn scaled_px(value: f64, scale: f64) -> i32 {
+    (value * scale).round() as i32
+}
+
+/// Logical length to device pixels.
+pub fn ui_px(value: f64) -> i32 {
+    scaled_px(value, ui_scale())
+}
+
+/// Logical floating-point length to device pixels.
+pub fn ui_px_f(value: f64) -> f64 {
+    value * ui_scale()
+}
+
+/// Logical integer length to device pixels.
+pub fn ui_px_i(value: i32) -> i32 {
+    scaled_px(f64::from(value), ui_scale())
+}
+
 fn is_text_input_type(widget_type: gtk4::glib::Type) -> bool {
     widget_type.is_a(gtk4::Editable::static_type())
         || widget_type.is_a(gtk4::TextView::static_type())
@@ -84,14 +117,14 @@ pub fn arrow_style_toolbar_icon(style: ArrowStyle) -> EditorToolIcon {
 
 pub fn toolbar_icon_size(icon: &EditorToolIcon) -> i32 {
     match icon {
-        EditorToolIcon::Named(_) => 14,
-        _ => 14,
+        EditorToolIcon::Named(_) => ui_px(14.0),
+        _ => ui_px(14.0),
     }
 }
 
 fn custom_toolbar_icon_inset(icon: &EditorToolIcon) -> f64 {
     match icon {
-        EditorToolIcon::ArrowStyle(_) => 2.1,
+        EditorToolIcon::ArrowStyle(_) => ui_px_f(2.1),
         EditorToolIcon::Named(_) => 0.0,
     }
 }
@@ -367,7 +400,13 @@ const EDITOR_CSS: &str = concat!(
 pub fn install_editor_css() {
     if let Some(display) = gdk::Display::default() {
         let provider = CssProvider::new();
-        provider.load_from_data(EDITOR_CSS);
+        #[cfg(target_os = "windows")]
+        let scaled = crate::css_scale::scale_px_lengths(EDITOR_CSS, ui_scale());
+        #[cfg(target_os = "windows")]
+        let css = scaled.as_str();
+        #[cfg(not(target_os = "windows"))]
+        let css = EDITOR_CSS;
+        provider.load_from_data(css);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
@@ -449,7 +488,7 @@ fn custom_tool_icon_widget(icon: EditorToolIcon, size: i32) -> Widget {
             color.blue() as f64,
             color.alpha() as f64,
         );
-        context.set_line_width(1.55);
+        context.set_line_width(ui_px_f(1.55));
         context.set_line_cap(gtk4::cairo::LineCap::Round);
         context.set_line_join(gtk4::cairo::LineJoin::Round);
 
@@ -487,7 +526,10 @@ pub fn set_button_tool_icon(button: &Button, icon: EditorToolIcon, size: i32) {
 }
 
 pub fn icon_tool_button(icon_name: &str, tooltip: &str) -> Button {
-    let image = tool_icon_widget(EditorToolIcon::Named(icon_name.to_owned()), 14);
+    let image = tool_icon_widget(
+        EditorToolIcon::Named(icon_name.to_owned()),
+        toolbar_icon_size(&EditorToolIcon::Named(icon_name.to_owned())),
+    );
 
     let button = Button::new();
     button.set_child(Some(&image));
@@ -597,10 +639,11 @@ pub fn recommended_window_size_with_extra_width(
     // Keep the editor window size stable. Do not auto-resize the window based on
     // the opened screenshot dimensions; users can manually resize the editor if
     // they want a larger or smaller workspace.
-    let default_width = 1280 + extra_width.max(0);
+    let scale = ui_scale();
+    let default_width = ((1280.0 + extra_width.max(0) as f64) * scale).round() as i32;
     // Kept identical to the recording editor's default height so switching
     // between the image and video editors doesn't resize the window.
-    let default_height = 900;
+    let default_height = (900.0 * scale).round() as i32;
 
     clamp_editor_window_size(default_width, default_height)
 }
@@ -710,6 +753,7 @@ pub fn install_edge_resize(root: &impl IsA<gtk4::Widget>, window: &gtk4::Applica
     let resize_click = GestureClick::new();
     resize_click.set_button(1);
     let window_resize = window.downgrade();
+    let resize_root = root.clone().upcast::<gtk4::Widget>();
     resize_click.connect_pressed(move |gesture, _, x, y| {
         let Some(window) = window_resize.upgrade() else {
             gesture.set_state(gtk4::EventSequenceState::Denied);
@@ -737,12 +781,18 @@ pub fn install_edge_resize(root: &impl IsA<gtk4::Widget>, window: &gtk4::Applica
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         };
+        let Some(point) =
+            resize_root.compute_point(&window, &gtk4::graphene::Point::new(x as f32, y as f32))
+        else {
+            gesture.set_state(gtk4::EventSequenceState::Denied);
+            return;
+        };
         toplevel.begin_resize(
             edge,
             Some(&device),
             gesture.current_button() as i32,
-            x,
-            y,
+            point.x() as f64,
+            point.y() as f64,
             event.time(),
         );
     });
@@ -840,6 +890,16 @@ fn install_window_drag_in_region(
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
         };
+        // `begin_move` expects surface coordinates, while the gesture
+        // reports the press point in the handle widget's coordinates. A
+        // handle away from the window origin would otherwise grab the window
+        // at the wrong offset and make it jump on the first motion.
+        let Some(point) =
+            widget.compute_point(&window, &gtk4::graphene::Point::new(x as f32, y as f32))
+        else {
+            gesture.set_state(gtk4::EventSequenceState::Denied);
+            return;
+        };
         let Some(surface) = window.surface() else {
             gesture.set_state(gtk4::EventSequenceState::Denied);
             return;
@@ -849,7 +909,13 @@ fn install_window_drag_in_region(
             return;
         };
         gesture.set_state(gtk4::EventSequenceState::Claimed);
-        toplevel.begin_move(&device, gesture.current_button() as i32, x, y, event.time());
+        toplevel.begin_move(
+            &device,
+            gesture.current_button() as i32,
+            point.x() as f64,
+            point.y() as f64,
+            event.time(),
+        );
     });
     widget.add_controller(drag_window_gesture);
 }
@@ -865,7 +931,7 @@ pub fn install_top_bar_window_drag(
     install_window_drag_in_region(
         root,
         window,
-        Some(f64::from(EDITOR_TOP_CHROME_HEIGHT)),
+        Some(f64::from(ui_px_i(EDITOR_TOP_CHROME_HEIGHT))),
         true,
     );
 }
@@ -910,6 +976,48 @@ mod tests {
     use gtk4::prelude::StaticType;
 
     #[test]
+    fn windows_editor_root_gets_the_hairline_border() {
+        let css = include_str!("css/01-shell-toolbar.css");
+        assert!(
+            css.contains(
+                ".editor-root.editor-window-border,
+            .editor-root.editor-window-border.editor-theme-dark {"
+            ) && css.contains("border: 1px solid rgba(255, 255, 255, 0.12);")
+                && css.contains(".editor-root.editor-window-border.editor-theme-light {")
+                && css.contains("border: 1px solid rgba(17, 24, 39, 0.12);")
+                && css.contains(
+                    "window.fullscreen .editor-root.editor-window-border.editor-theme-dark,"
+                )
+                && css.contains(
+                    "window.fullscreen .editor-root.editor-window-border.editor-theme-light {"
+                ),
+            "Windows editors need a visible hairline in both themes, including dark-theme specificity over 09-theme-overrides, with fullscreen clears"
+        );
+        let image = include_str!("window/mod.rs");
+        assert_eq!(
+            image.matches(
+                "#[cfg(target_os = \"windows\")]\n    root_overlay.add_css_class(\"editor-window-border\");"
+            )
+            .count(),
+            2,
+            "both image editor roots must carry the Windows border class"
+        );
+        let video = include_str!("../../recording/editor/window/mod.rs");
+        assert!(
+            video.contains(
+                "#[cfg(target_os = \"windows\")]\n    root.add_css_class(\"editor-window-border\");"
+            ),
+            "the video editor root must carry the Windows border class"
+        );
+    }
+
+    #[test]
+    fn editor_css_uses_the_bundled_inter_family() {
+        assert!(EDITOR_CSS.contains("font-family: 'Inter'"));
+        assert_eq!(crate::typography::UI_FONT_FAMILY, "Inter");
+    }
+
+    #[test]
     fn editor_window_transparency_does_not_leak_into_native_dialogs() {
         let window_style = EDITOR_CSS.split(".editor-root").next().unwrap();
         assert!(window_style.contains("window.editor-window"));
@@ -924,6 +1032,38 @@ mod tests {
         assert!(EDITOR_CSS.contains(
             ".editor-root.editor-theme-light .editor-toolbar {\n                background-color: #eef0f5;"
         ));
+    }
+
+    #[test]
+    fn window_drag_hands_begin_move_surface_coordinates() {
+        let source = include_str!("ui_support.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let start = production
+            .find("fn install_window_drag_in_region(")
+            .expect("the shared drag helper");
+        let end = production[start..]
+            .find("\npub fn install_window_drag(")
+            .map(|at| start + at)
+            .unwrap_or(production.len());
+        let drag = &production[start..end];
+        assert!(
+            drag.contains("widget.compute_point(")
+                && drag.contains("&gtk4::graphene::Point::new(x as f32, y as f32)")
+                && !drag.contains("begin_move(&device, gesture.current_button() as i32, x, y"),
+            "begin_move takes surface coordinates; the handle-local press point would make the window jump"
+        );
+        let resize_start = production
+            .find("pub fn install_edge_resize(")
+            .expect("the shared edge resize helper");
+        let resize_end = production[resize_start..]
+            .find("\nfn is_interactive_widget(")
+            .map(|at| resize_start + at)
+            .unwrap_or(production.len());
+        let resize = &production[resize_start..resize_end];
+        assert!(
+            resize.contains("resize_root.compute_point("),
+            "begin_resize takes surface coordinates too"
+        );
     }
 
     #[test]
@@ -973,6 +1113,14 @@ mod tests {
                 EditorToolIcon::ArrowStyle(style)
             );
         }
+    }
+
+    #[test]
+    fn windows_scale_multiplies_layout_metrics() {
+        assert_eq!(super::scaled_px(242.0, 1.146), 277);
+        assert_eq!(super::scaled_px(1400.0, 1.146), 1604);
+        assert_eq!(super::scaled_px(900.0, 1.146), 1031);
+        assert_eq!(super::scaled_px(980.0, 1.146), 1123);
     }
 
     #[test]

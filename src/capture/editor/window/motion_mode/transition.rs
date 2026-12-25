@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{
     prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, Image, Justification,
     Label, Orientation, Overlay, Stack,
@@ -160,7 +161,7 @@ fn show_confirm(
         }
         ConfirmKind::ToMotion => Image::from_icon_name("dialog-warning-symbolic"),
     };
-    icon.set_pixel_size(32);
+    icon.set_pixel_size(ui_px(32.0));
     icon.set_halign(Align::Center);
     icon.add_css_class("editor-motion-confirm-icon");
 
@@ -255,7 +256,7 @@ pub(in crate::capture::editor::window) fn confirm_delete_motion(
     card.set_vexpand(true);
 
     let icon = Image::from_icon_name("user-trash-symbolic");
-    icon.set_pixel_size(32);
+    icon.set_pixel_size(ui_px(32.0));
     icon.set_halign(Align::Center);
     icon.add_css_class("editor-motion-confirm-icon");
 
@@ -334,7 +335,7 @@ pub(in crate::capture::editor::window) fn confirm_clear_word_styles(
     card.set_vexpand(true);
 
     let icon = Image::from_icon_name("user-trash-symbolic");
-    icon.set_pixel_size(32);
+    icon.set_pixel_size(ui_px(32.0));
     icon.set_halign(Align::Center);
     icon.add_css_class("editor-motion-confirm-icon");
 

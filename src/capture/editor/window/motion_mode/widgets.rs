@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::cairo::LineCap;
 use gtk4::{gdk, prelude::*, Align, Box as GtkBox, DrawingArea, Label, Orientation};
 
@@ -223,7 +224,7 @@ pub(super) fn timing_curve_icon(
             color.blue().into(),
             f64::from(color.alpha()) * 0.35,
         );
-        context.set_line_width(1.0);
+        context.set_line_width(ui_px_f(1.0));
         context.set_dash(&[2.0, 2.0], 0.0);
         context.move_to(pad, baseline_y);
         context.line_to(pad + usable_w, baseline_y);
@@ -235,7 +236,7 @@ pub(super) fn timing_curve_icon(
             color.blue().into(),
             f64::from(color.alpha()) * 0.9,
         );
-        context.set_line_width(1.6);
+        context.set_line_width(ui_px_f(1.6));
         context.set_line_cap(LineCap::Round);
         context.set_line_join(gtk4::cairo::LineJoin::Round);
         for (index, value) in values.iter().enumerate() {

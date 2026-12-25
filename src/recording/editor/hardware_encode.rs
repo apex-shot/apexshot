@@ -21,7 +21,6 @@
 //! only that (`ffmpeg-free` on Fedora).
 
 use super::export_settings::{Codec, HardwarePreference};
-use std::process::Command;
 use std::sync::OnceLock;
 
 /// The environment variable that opts an export into hardware encoding. Unset
@@ -37,6 +36,12 @@ pub const VAAPI_UPLOAD_FILTER: &str = "format=nv12,hwupload";
 pub enum HardwareEncoder {
     Nvenc,
     Vaapi,
+    #[cfg(target_os = "windows")]
+    Qsv,
+    #[cfg(target_os = "windows")]
+    Amf,
+    #[cfg(target_os = "windows")]
+    MediaFoundation,
 }
 
 impl HardwareEncoder {
@@ -45,6 +50,12 @@ impl HardwareEncoder {
         match self {
             Self::Nvenc => "h264_nvenc",
             Self::Vaapi => "h264_vaapi",
+            #[cfg(target_os = "windows")]
+            Self::Qsv => "h264_qsv",
+            #[cfg(target_os = "windows")]
+            Self::Amf => "h264_amf",
+            #[cfg(target_os = "windows")]
+            Self::MediaFoundation => "h264_mf",
         }
     }
 
@@ -58,7 +69,15 @@ impl HardwareEncoder {
 
 /// The order a probe tries when the user asks for `auto`. NVENC first because
 /// it needs no filter-graph change, so it is the smaller integration risk.
+#[cfg(not(target_os = "windows"))]
 const PROBE_ORDER: [HardwareEncoder; 2] = [HardwareEncoder::Nvenc, HardwareEncoder::Vaapi];
+#[cfg(target_os = "windows")]
+const PROBE_ORDER: [HardwareEncoder; 4] = [
+    HardwareEncoder::Nvenc,
+    HardwareEncoder::Qsv,
+    HardwareEncoder::Amf,
+    HardwareEncoder::MediaFoundation,
+];
 
 /// The render node VA-API encodes through. This is a concrete device rather
 /// than a vendor guess: a missing node is a real reason to skip VA-API, and a
@@ -110,6 +129,59 @@ pub fn hardware_video_args(encoder: HardwareEncoder, qp: u32) -> Vec<String> {
             "-profile".into(),
             "high".into(),
         ],
+        #[cfg(target_os = "windows")]
+        HardwareEncoder::Qsv => vec![
+            "-c:v".into(),
+            "h264_qsv".into(),
+            "-preset".into(),
+            "medium".into(),
+            "-b:v".into(),
+            "5000000".into(),
+            "-maxrate".into(),
+            "7500000".into(),
+            "-bufsize".into(),
+            "10000000".into(),
+            "-pix_fmt".into(),
+            "nv12".into(),
+        ],
+        #[cfg(target_os = "windows")]
+        HardwareEncoder::Amf => vec![
+            "-c:v".into(),
+            "h264_amf".into(),
+            "-quality".into(),
+            "balanced".into(),
+            "-rc".into(),
+            "vbr_peak".into(),
+            "-b:v".into(),
+            "5000000".into(),
+            "-maxrate".into(),
+            "7500000".into(),
+            "-bufsize".into(),
+            "10000000".into(),
+            "-pix_fmt".into(),
+            "nv12".into(),
+        ],
+        #[cfg(target_os = "windows")]
+        HardwareEncoder::MediaFoundation => vec![
+            "-c:v".into(),
+            "h264_mf".into(),
+            "-rate_control".into(),
+            "pc_vbr".into(),
+            "-scenario".into(),
+            "archive".into(),
+            "-hw_encoding".into(),
+            "1".into(),
+            "-profile:v".into(),
+            "100".into(),
+            "-b:v".into(),
+            "5000000".into(),
+            "-maxrate".into(),
+            "7500000".into(),
+            "-bufsize".into(),
+            "10000000".into(),
+            "-pix_fmt".into(),
+            "nv12".into(),
+        ],
     }
 }
 
@@ -119,6 +191,18 @@ pub(crate) fn hardware_ffmpeg_name(encoder: HardwareEncoder, codec: Codec) -> &'
         (HardwareEncoder::Vaapi, Codec::Hevc) => "hevc_vaapi",
         (HardwareEncoder::Nvenc, _) => "h264_nvenc",
         (HardwareEncoder::Vaapi, _) => "h264_vaapi",
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::Qsv, Codec::Hevc) => "hevc_qsv",
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::Qsv, _) => "h264_qsv",
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::Amf, Codec::Hevc) => "hevc_amf",
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::Amf, _) => "h264_amf",
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::MediaFoundation, Codec::Hevc) => "hevc_mf",
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::MediaFoundation, _) => "h264_mf",
     }
 }
 
@@ -156,8 +240,119 @@ pub(crate) fn hardware_video_args_for(
             "-tag:v".into(),
             "hvc1".into(),
         ],
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::Qsv, _) => sized_windows_args(encoder, codec, qp, (1920, 1080), 60.0),
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::Amf, _) => sized_windows_args(encoder, codec, qp, (1920, 1080), 60.0),
+        #[cfg(target_os = "windows")]
+        (HardwareEncoder::MediaFoundation, _) => {
+            sized_windows_args(encoder, codec, qp, (1920, 1080), 60.0)
+        }
         (encoder, _) => hardware_video_args(encoder, qp),
     }
+}
+
+/// Hardware encoder arguments whose bitrate comes from the shared rate curve.
+/// Windows' AMF, Quick Sync and Media Foundation encoders are bitrate driven;
+/// NVENC and VA-API keep their constant-quantizer arguments.
+pub(crate) fn hardware_video_args_sized(
+    encoder: HardwareEncoder,
+    codec: Codec,
+    crf: u32,
+    size: (u32, u32),
+    fps: f64,
+) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    match encoder {
+        HardwareEncoder::Qsv | HardwareEncoder::Amf | HardwareEncoder::MediaFoundation => {
+            return sized_windows_args(encoder, codec, crf, size, fps);
+        }
+        _ => {}
+    }
+    let _ = (size, fps);
+    hardware_video_args_for(encoder, codec, hardware_qp(crf))
+}
+
+#[cfg(target_os = "windows")]
+fn sized_windows_args(
+    encoder: HardwareEncoder,
+    codec: Codec,
+    crf: u32,
+    size: (u32, u32),
+    fps: f64,
+) -> Vec<String> {
+    use super::export_rate;
+    let name = hardware_ffmpeg_name(encoder, codec);
+    let hevc = codec == Codec::Hevc;
+    let bitrate = if hevc {
+        export_rate::hevc_bits_per_second(crf, size, fps)
+    } else {
+        export_rate::h264_bits_per_second(crf, size, fps)
+    }
+    .round()
+    .max(1.0) as u64;
+    let mut args = vec!["-c:v".to_string(), name.to_string()];
+    match (encoder, hevc) {
+        (HardwareEncoder::MediaFoundation, true) => {
+            args.extend(
+                [
+                    "-profile:v",
+                    "1",
+                    "-rate_control",
+                    "pc_vbr",
+                    "-scenario",
+                    "archive",
+                    "-hw_encoding",
+                    "1",
+                ]
+                .map(str::to_string),
+            );
+        }
+        (HardwareEncoder::MediaFoundation, false) => {
+            args.extend(
+                [
+                    "-profile:v",
+                    "100",
+                    "-rate_control",
+                    "pc_vbr",
+                    "-scenario",
+                    "archive",
+                    "-hw_encoding",
+                    "1",
+                ]
+                .map(str::to_string),
+            );
+        }
+        (HardwareEncoder::Qsv, _) => {
+            args.extend(["-preset".into(), "medium".into()]);
+            if hevc {
+                args.extend(["-tag:v".into(), "hvc1".into()]);
+            }
+        }
+        (HardwareEncoder::Amf, _) => {
+            args.extend([
+                "-quality".into(),
+                "balanced".into(),
+                "-rc".into(),
+                "vbr_peak".into(),
+            ]);
+            if hevc {
+                args.extend(["-tag:v".into(), "hvc1".into()]);
+            }
+        }
+        _ => {}
+    }
+    args.extend([
+        "-b:v".into(),
+        bitrate.to_string(),
+        "-maxrate".into(),
+        (bitrate * 3 / 2).to_string(),
+        "-bufsize".into(),
+        (bitrate * 2).to_string(),
+        "-pix_fmt".into(),
+        "nv12".into(),
+    ]);
+    args
 }
 
 /// Output-side options an encoder needs before its frames are usable. NVENC
@@ -288,7 +483,7 @@ pub(crate) fn recording_nvenc_444_works() -> bool {
 }
 
 fn run_probe(args: &[String]) -> bool {
-    let Ok(mut child) = Command::new("ffmpeg")
+    let Ok(mut child) = crate::recording::editor::ffmpeg::ffmpeg_command()
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -393,9 +588,25 @@ pub(crate) fn software_encoder_available(codec: Codec) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn windows_encoder_available(name: &str) -> bool {
+    static LIST: OnceLock<String> = OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        crate::recording::editor::ffmpeg::ffmpeg_command()
+            .args(["-hide_banner", "-encoders"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default()
+    });
+    list.lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(name))
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn software_encoder_available(codec: Codec) -> bool {
     match codec {
-        Codec::Hevc => false,
+        Codec::Hevc => windows_encoder_available("libx265"),
         _ => software_h264_encoder().is_some(),
     }
 }

@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use crate::i18n::t;
 use gtk4::{
     prelude::*, Align, Box as GtkBox, DrawingArea, Label, Orientation, Stack, ToggleButton,
@@ -7,6 +9,7 @@ use gtk4::{
 pub(super) enum Glyph {
     Canvas,
     Cursor,
+    Webcam,
     Redact,
     Clips,
     Video,
@@ -24,8 +27,8 @@ pub(super) enum Glyph {
 impl Glyph {
     pub(super) fn widget(self) -> DrawingArea {
         let area = DrawingArea::new();
-        area.set_content_width(18);
-        area.set_content_height(18);
+        area.set_content_width(ui_px(18.0));
+        area.set_content_height(ui_px(18.0));
         area.set_halign(Align::Center);
         area.set_valign(Align::Center);
         area.set_draw_func(move |area, cr, w, h| {
@@ -39,7 +42,7 @@ impl Glyph {
                 color.blue() as f64,
                 color.alpha() as f64,
             );
-            cr.set_line_width(1.7);
+            cr.set_line_width(ui_px_f(1.7));
             cr.set_line_cap(LineCap::Round);
             cr.set_line_join(LineJoin::Round);
             let rect = |x: f64, y: f64, width: f64, height: f64, r: f64| {
@@ -64,6 +67,18 @@ impl Glyph {
                     let _ = cr.fill();
                     cr.set_operator(Operator::Over);
                     rect(7., 7., 11., 11., 2.5);
+                    let _ = cr.stroke();
+                }
+                Self::Webcam => {
+                    rect(2., 4., 12., 12., 2.5);
+                    let _ = cr.stroke();
+                    cr.move_to(14., 8.);
+                    cr.line_to(18., 5.5);
+                    cr.line_to(18., 14.5);
+                    cr.line_to(14., 12.);
+                    cr.close_path();
+                    let _ = cr.stroke();
+                    cr.arc(8., 10., 2.3, 0., TAU);
                     let _ = cr.stroke();
                 }
                 Self::Cursor => {
@@ -112,12 +127,12 @@ impl Glyph {
                     cr.arc(8.5, 8.5, 7.6, 0., TAU);
                     let _ = cr.fill();
                     line(13.5, 13.5, 18., 18.);
-                    cr.set_line_width(2.7);
+                    cr.set_line_width(ui_px_f(2.7));
                     let _ = cr.stroke();
                     cr.set_operator(Operator::Clear);
                     line(5.8, 8.5, 11.2, 8.5);
                     line(8.5, 5.8, 8.5, 11.2);
-                    cr.set_line_width(1.6);
+                    cr.set_line_width(ui_px_f(1.6));
                     let _ = cr.stroke();
                 }
                 Self::ZoomClip => {
@@ -201,21 +216,23 @@ impl Glyph {
     }
 }
 
-pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
+pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton, ToggleButton) {
     let root = GtkBox::new(Orientation::Horizontal, 2);
     root.add_css_class("recording-editor-tool-section");
     root.set_homogeneous(true);
     let mut first = None;
+    let webcam = ToggleButton::new();
     let redact = ToggleButton::new();
     for (name, icon, label) in [
         ("canvas", Glyph::Canvas, t("Canvas")),
         ("cursor", Glyph::Cursor, t("Cursor")),
+        ("webcam", Glyph::Webcam, t("Webcam")),
         ("redact", Glyph::Redact, t("Redact")),
     ] {
-        let button = if name == "redact" {
-            redact.clone()
-        } else {
-            ToggleButton::new()
+        let button = match name {
+            "webcam" => webcam.clone(),
+            "redact" => redact.clone(),
+            _ => ToggleButton::new(),
         };
         button.add_css_class("recording-editor-tool-section-btn");
         button.set_has_frame(false);
@@ -223,8 +240,8 @@ pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
         content.set_halign(Align::Center);
         content.set_valign(Align::Center);
         let symbol = icon.widget();
-        symbol.set_content_width(16);
-        symbol.set_content_height(16);
+        symbol.set_content_width(ui_px(16.0));
+        symbol.set_content_height(ui_px(16.0));
         content.append(&symbol);
         let caption = Label::new(Some(&label));
         caption.set_max_width_chars(9);
@@ -248,7 +265,7 @@ pub(super) fn build_tool_section(pages: &Stack) -> (GtkBox, ToggleButton) {
         });
         root.append(&button);
     }
-    (root, redact)
+    (root, webcam, redact)
 }
 #[cfg(test)]
 mod tests {

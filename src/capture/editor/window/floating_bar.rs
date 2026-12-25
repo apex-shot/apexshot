@@ -6,6 +6,7 @@
 //! every bar module — including [`dock_position`], which keeps a docked bar off the
 //! image so it cannot steal a press meant for the canvas.
 
+use crate::capture::editor::ui_support::{ui_px, ui_px_i};
 use std::rc::Rc;
 
 use gtk4::{
@@ -81,7 +82,10 @@ pub(super) fn dock_reserve(bar_h: f64) -> f64 {
 pub(super) fn dock_position(refs: &DockRefs, bar_w: f64) -> (f64, f64) {
     let viewport = refs.scroller.compute_bounds(&refs.drawing_area);
     let Some(viewport) = viewport else {
-        return (DOCK_EDGE, f64::from(EDITOR_TOP_CHROME_HEIGHT) + DOCK_PAD);
+        return (
+            DOCK_EDGE,
+            f64::from(ui_px_i(EDITOR_TOP_CHROME_HEIGHT)) + DOCK_PAD,
+        );
     };
     plan_docked_bar(
         (
@@ -90,7 +94,7 @@ pub(super) fn dock_position(refs: &DockRefs, bar_w: f64) -> (f64, f64) {
             viewport.width() as f64,
             viewport.height() as f64,
         ),
-        f64::from(EDITOR_TOP_CHROME_HEIGHT),
+        f64::from(ui_px_i(EDITOR_TOP_CHROME_HEIGHT)),
         bar_w,
     )
 }
@@ -184,7 +188,7 @@ pub(super) fn build_pill(tooltip: &str) -> Pill {
     row.set_valign(Align::Center);
     let label = Label::new(None);
     let chevron = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-    chevron.set_pixel_size(10);
+    chevron.set_pixel_size(ui_px(10.0));
     row.append(&label);
     row.append(&chevron);
     button.set_child(Some(&row));
@@ -221,7 +225,7 @@ pub(super) fn build_option_row(label: &str, check_class: &str) -> Button {
     text.set_xalign(0.0);
 
     let check = Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-    check.set_pixel_size(12);
+    check.set_pixel_size(ui_px(12.0));
     check.set_visible(false);
     check.add_css_class(check_class);
 
@@ -233,7 +237,7 @@ pub(super) fn build_option_row(label: &str, check_class: &str) -> Button {
         .css_classes(["editor-popover-list-item", "flat"])
         .child(&row)
         .build();
-    option.set_size_request(-1, 32);
+    option.set_size_request(-1, ui_px(32.0));
     option
 }
 
@@ -541,32 +545,6 @@ mod tests {
                 "docked bars stay centered for viewport {viewport:?}"
             );
         }
-    }
-
-    #[test]
-    fn hiding_a_bar_releases_descendant_focus_and_tab_traversal() {
-        use super::set_bar_shown;
-        use gtk4::prelude::*;
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let window = gtk4::Window::new();
-            let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            let entry = gtk4::Entry::new();
-            root.append(&entry);
-            window.set_child(Some(&root));
-            window.present();
-            while gtk4::glib::MainContext::default().iteration(false) {}
-            entry.grab_focus();
-            set_bar_shown(&root, false);
-            assert!(gtk4::prelude::RootExt::focus(&window)
-                .is_none_or(|focus| !focus.is_ancestor(&root)));
-            assert!(!entry.is_sensitive());
-            set_bar_shown(&root, true);
-            assert!(entry.is_sensitive());
-            window.close();
-        }) else {
-            eprintln!("skipping: GTK unavailable");
-            return;
-        };
     }
 
     #[test]

@@ -104,6 +104,17 @@ pub struct VideoEditState {
     /// Static source crop in original video pixels. `None` keeps the full frame.
     pub crop: Option<CropSelection>,
     pub sidecar: Option<PointerSidecar>,
+    /// An imported camera clip for recordings whose camera was not captured
+    /// into a sidecar track. `None` uses the sidecar's webcam track when one
+    /// exists.
+    pub webcam_clip: Option<PathBuf>,
+    /// The camera layer's placement and shape once edited, or loaded from a
+    /// project. `None` keeps the placement the recording captured.
+    pub webcam_settings: Option<crate::recording::editor::webcam::LayerSettings>,
+    /// The camera's layout timeline once edited, or loaded from a project.
+    pub webcam_layouts: Option<crate::recording::editor::webcam::LayoutSettings>,
+    /// The layout cue selected in the Webcam panel and timeline. Session-only.
+    pub webcam_selected_cue: Option<usize>,
     pub cursor: CursorSettings,
     pub selected_tool: EditorTool,
     pub project_media: Vec<ProjectMedia>,

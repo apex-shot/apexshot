@@ -66,8 +66,8 @@ pub fn draw_ruler(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(10.0);
-    cr.set_line_width(1.0);
+    cr.set_font_size(ui_px_f(10.0));
+    cr.set_line_width(ui_px_f(1.0));
 
     let mut t = (view_start / minor).floor() * minor;
     if t < 0.0 {
@@ -314,7 +314,7 @@ pub fn draw_extend_band(
         4.0,
     );
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.9);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 
     // The mover: a short white line inside the panel, just in from its left
@@ -346,7 +346,7 @@ pub fn draw_extend_band(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(13.0);
+    cr.set_font_size(ui_px_f(13.0));
     if let Ok(ext) = cr.text_extents(&label) {
         // Only spell it out when the band is wide enough for the words to sit
         // clear of the divider instead of crowding it.
@@ -489,7 +489,7 @@ pub fn draw_video_segment(
         let mark = (x0 + clip_w - freeze * px_per_second).floor() + 0.5;
         if mark > x0 + 1.0 && mark < x0 + clip_w - 1.0 {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
-            cr.set_line_width(1.0);
+            cr.set_line_width(ui_px_f(1.0));
             cr.set_dash(&[3.0, 3.0], 0.0);
             cr.move_to(mark, y + 3.0);
             cr.line_to(mark, y + height - 3.0);
@@ -508,7 +508,7 @@ pub fn draw_video_segment(
         );
         let (r, g, b, a) = tone.edge;
         cr.set_source_rgba(r, g, b, a);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         let _ = cr.stroke();
     }
 }
@@ -604,7 +604,7 @@ fn draw_empty_zoom_lane(cr: &gtk4::cairo::Context, w: f64, h: f64, light: bool) 
         6.0,
     );
     cr.set_source_rgba(edge.0, edge.1, edge.2, edge.3);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     cr.set_dash(&[5.0, 4.0], 0.0);
     let _ = cr.stroke();
     cr.set_dash(&[], 0.0);
@@ -615,7 +615,7 @@ fn draw_empty_zoom_lane(cr: &gtk4::cairo::Context, w: f64, h: f64, light: bool) 
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Bold,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(ui_px_f(11.0));
     let text_w = cr
         .text_extents(&label)
         .ok()
@@ -684,7 +684,7 @@ pub fn draw_one_zoom(
         );
         let (r, g, b, a) = blue.edge;
         cr.set_source_rgba(r, g, b, a);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         let _ = cr.stroke();
     }
     if clip_w > 40.0 {
@@ -694,7 +694,7 @@ pub fn draw_one_zoom(
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Normal,
         );
-        cr.set_font_size(11.0);
+        cr.set_font_size(ui_px_f(11.0));
         cr.move_to(x0 + 14.0, y + height * 0.62);
         let label = if clip_w > 92.0 {
             let mode = match state.zoom_clips[index].mode {
@@ -750,7 +750,7 @@ pub fn draw_zoom_suggestion(
     } else {
         cr.set_source_rgba(0.72, 0.84, 1.0, 0.38);
     }
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     cr.set_dash(&[4.0, 3.0], 0.0);
     let _ = cr.stroke();
     cr.set_dash(&[], 0.0);
@@ -765,7 +765,7 @@ pub fn draw_zoom_suggestion(
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Normal,
         );
-        cr.set_font_size(11.0);
+        cr.set_font_size(ui_px_f(11.0));
         cr.move_to(x0 + 14.0, y + height * 0.62);
         let zoom_label = t("Zoom");
         let _ = cr.show_text(&zoom_label);
@@ -855,7 +855,7 @@ fn lane_label_width(cr: &gtk4::cairo::Context, label: &str) -> f64 {
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Bold,
     );
-    cr.set_font_size(12.0);
+    cr.set_font_size(ui_px_f(12.0));
     cr.text_extents(label)
         .ok()
         .map_or(40.0, |extents| extents.x_advance())
@@ -1409,7 +1409,7 @@ pub fn draw_redaction_open_lane(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(ui_px_f(11.0));
     let (ascent, descent) = cr
         .font_extents()
         .map_or((8.5, 2.5), |extents| (extents.ascent(), extents.descent()));
@@ -1500,7 +1500,7 @@ fn draw_redaction_group_pill(
             4.5,
         );
         cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         let _ = cr.stroke();
     }
     if let Some(minority) = group.minority_kind() {
@@ -1636,7 +1636,7 @@ pub fn draw_sound_lane(
             }
             _ => {
                 cr.set_source_rgba(tone.wave.0, tone.wave.1, tone.wave.2, tone.wave.3);
-                cr.set_line_width(1.0);
+                cr.set_line_width(ui_px_f(1.0));
                 cr.move_to(wave_left, y + pill_h / 2.0);
                 cr.line_to(wave_right.max(wave_left), y + pill_h / 2.0);
                 let _ = cr.stroke();
@@ -1650,7 +1650,7 @@ pub fn draw_sound_lane(
             rounded_rect(cr, x0, y, pill_w, pill_h, 8.0);
             cr.clip();
             cr.set_source_rgba(tone.wave.0, tone.wave.1, tone.wave.2, 0.30);
-            cr.set_line_width(1.0);
+            cr.set_line_width(ui_px_f(1.0));
             let pitch = 6.0;
             let mut offset = -pill_h;
             while offset < pill_w {
@@ -1667,7 +1667,7 @@ pub fn draw_sound_lane(
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Normal,
         );
-        cr.set_font_size(11.0);
+        cr.set_font_size(ui_px_f(11.0));
         let padding = 6.0;
         let baseline = y + pill_h * 0.62;
         let right = x1 - inset;
@@ -1734,7 +1734,7 @@ pub fn draw_sound_lane(
                 7.0,
             );
             cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
-            cr.set_line_width(2.0);
+            cr.set_line_width(ui_px_f(2.0));
             let _ = cr.stroke();
         }
     }
@@ -1915,7 +1915,7 @@ pub fn draw_playhead(
 pub fn paint_hover_line(cr: &gtk4::cairo::Context, x: f64, h: f64) {
     let x = x.floor() + 0.5;
     cr.set_source_rgba(0.80, 0.22, 0.20, 0.95);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.move_to(x, 0.0);
     cr.line_to(x, h);
     let _ = cr.stroke();
@@ -1933,7 +1933,7 @@ pub fn paint_playhead_mark(cr: &gtk4::cairo::Context, x: f64, h: f64, light: boo
     const HANDLE_TOP: f64 = 2.0;
 
     cr.set_source_rgba(stem_r, stem_g, stem_b, 0.9);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     cr.move_to(x, HANDLE_TOP + HANDLE_H);
     cr.line_to(x, h);
     let _ = cr.stroke();
@@ -1947,7 +1947,7 @@ pub fn paint_playhead_mark(cr: &gtk4::cairo::Context, x: f64, h: f64, light: boo
     }
     let _ = cr.fill_preserve();
     cr.set_source_rgba(stem_r, stem_g, stem_b, 1.0);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     let _ = cr.stroke();
 }
 
@@ -2057,4 +2057,31 @@ mod tests {
         );
         assert_eq!(super::format_ruler_label(0.4, 0.5), "0:00.4");
     }
+}
+
+/// Draw the webcam layout-change lane: one orange bar per layout cue, with
+/// each cue owning the time until the next change.
+pub fn draw_webcam_lane(
+    state: &VideoEditState,
+    light: bool,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+) {
+    let layouts = state.webcam_layouts.clone().unwrap_or_default();
+    let end = state.content_end_seconds().max(0.0);
+    let mut bars = Vec::new();
+    for (index, cue) in layouts.cues.iter().enumerate() {
+        let until = layouts
+            .cues
+            .get(index + 1)
+            .map(|next| next.at)
+            .unwrap_or(end)
+            .max(cue.at + 0.05);
+        bars.push((cue.at, until, (1.0, 0.45, 0.12, 0.95)));
+    }
+    if bars.is_empty() {
+        bars.push((0.0, end.max(0.05), (1.0, 0.45, 0.12, 0.35)));
+    }
+    draw_thin_lane(state, &t("Webcam"), &bars, light, cr, width, height);
 }

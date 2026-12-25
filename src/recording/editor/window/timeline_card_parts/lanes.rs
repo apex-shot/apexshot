@@ -137,7 +137,9 @@ impl TimelineLanes {
     /// A lane's height for how open it is drawn, in pixels.
     fn height_exact(progress: f64) -> f64 {
         let progress = progress.clamp(0.0, 1.0);
-        LANE_THIN_HEIGHT + (LANE_OPEN_HEIGHT - LANE_THIN_HEIGHT) * progress
+        let thin = ui_px_f(LANE_THIN_HEIGHT);
+        let open = ui_px_f(LANE_OPEN_HEIGHT);
+        thin + (open - thin) * progress
     }
 
     /// Whole-pixel heights for the lanes that are present, whose sum never

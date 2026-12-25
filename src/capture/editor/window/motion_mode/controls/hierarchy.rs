@@ -5,6 +5,8 @@
 //! replaces the hierarchy with that clip's settings page, which keeps the
 //! close and delete actions at the top like the video editor's clip scope.
 
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use gtk4::{prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -97,8 +99,8 @@ fn motion_row_icon() -> DrawingArea {
         cr.move_to(4.5, 13.0);
         cr.curve_to(7.0, 13.0, 11.0, 5.0, 13.5, 5.0);
     });
-    area.set_content_width(16);
-    area.set_content_height(16);
+    area.set_content_width(ui_px(16.0));
+    area.set_content_height(ui_px(16.0));
     area
 }
 
@@ -115,8 +117,8 @@ fn layout_row_icon() -> DrawingArea {
             cr.line_to(16.5, y);
         }
     });
-    area.set_content_width(16);
-    area.set_content_height(16);
+    area.set_content_width(ui_px(16.0));
+    area.set_content_height(ui_px(16.0));
     area
 }
 
@@ -124,8 +126,8 @@ fn layout_row_icon() -> DrawingArea {
 /// plain enter/exit frame arrow while the animation is None.
 fn edge_row_icon(exit: bool, effect: Rc<Cell<MotionEdgeAnimation>>) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(16);
-    area.set_content_height(16);
+    area.set_content_width(ui_px(16.0));
+    area.set_content_height(ui_px(16.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -153,7 +155,7 @@ fn edge_row_icon(exit: bool, effect: Rc<Cell<MotionEdgeAnimation>>) -> DrawingAr
         );
         cr.set_line_cap(LineCap::Round);
         cr.set_line_join(LineJoin::Round);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         let scale = (w.min(h) / 18.0).max(0.1);
         cr.scale(scale, scale);
         cr.move_to(lip, 2.5);
@@ -207,7 +209,7 @@ impl MotionHierarchy {
             .and_then(|widget| widget.downcast::<Label>().ok())
             .expect("motions heading has its count label");
         let motions_chevron = Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-        motions_chevron.set_pixel_size(12);
+        motions_chevron.set_pixel_size(ui_px(12.0));
         motions_row.append(&motions_chevron);
 
         let motions_children = GtkBox::new(Orientation::Vertical, 0);

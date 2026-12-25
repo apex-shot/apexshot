@@ -786,6 +786,12 @@ msgstr "退出"
 msgid "Camera"
 msgstr "相机"
 
+msgid "Bubble"
+msgstr "气泡"
+
+msgid "Screen"
+msgstr "屏幕"
+
 msgid "Classic"
 msgstr "经典"
 
@@ -4457,9 +4463,6 @@ msgstr "边框样式与阴影"
 msgid "Frame styles and shadows for stills."
 msgstr "为静态图像添加边框样式和阴影。"
 
-msgid "Included with Studio"
-msgstr "包含在 Studio 中"
-
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Studio 预览。最终图像使用非默认渲染姿态需要激活。"
 
@@ -6475,3 +6478,92 @@ msgstr "请先使用缩放或旋转倾斜图像"
 
 msgid "Zoom the image inside the composition"
 msgstr "在构图中缩放图像"
+
+msgid "Add change"
+msgstr "添加变化"
+
+msgid "Automatic split"
+msgstr "自动分割"
+
+msgid "Change at"
+msgstr "变化时间"
+
+msgid "Choose camera clip"
+msgstr "选择摄像头片段"
+
+msgid "Cutout"
+msgstr "抠像"
+
+msgid "Cutout position"
+msgstr "抠像位置"
+
+msgid "Cutout size"
+msgstr "抠像大小"
+
+msgid "Height"
+msgstr "高度"
+
+msgid "Horizontal position"
+msgstr "水平位置"
+
+msgid "Import camera clip…"
+msgstr "导入摄像头片段…"
+
+msgid "Padded panes"
+msgstr "留白分屏"
+
+msgid "Remove camera clip"
+msgstr "移除摄像头片段"
+
+msgid "Screen share"
+msgstr "屏幕占比"
+
+msgid "Silence length"
+msgstr "静音时长"
+
+msgid "Size while zoomed"
+msgstr "缩放时大小"
+
+msgid "Swap sides"
+msgstr "交换两侧"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "此录制没有摄像头图层。导入摄像头片段以添加图层。"
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "使用视频文件作为此录制上的摄像头图层。"
+
+msgid "Vertical position"
+msgstr "垂直位置"
+
+msgid "Camera Settings"
+msgstr "相机设置"
+
+msgid "Change {current} of {total}"
+msgstr "更改 {current}/{total}"
+
+msgid "Changes"
+msgstr "更改"
+
+msgid "Delete this change"
+msgstr "删除此更改"
+
+msgid "No placement settings for this style."
+msgstr "此样式没有位置设置。"
+
+msgid "Remove camera clip?"
+msgstr "移除相机片段？"
+
+msgid "Replace camera clip…"
+msgstr "替换相机片段…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr "在时间线或图层中选择更改，即可在右侧边栏中编辑。"
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr "相机片段将从此项目中移除。你的原始文件保持不变。"
+
+msgid "Webcam Settings"
+msgstr "摄像头设置"

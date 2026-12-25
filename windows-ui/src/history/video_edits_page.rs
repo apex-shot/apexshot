@@ -3,7 +3,7 @@
 //! One card per saved edit list: the recording is the thumbnail and the title,
 //! the project behind it is what the card opens. The page exists in both
 //! histories, and on Windows it is what the video editor's autosave feeds —
-//! see [`crate::video_editor::project`].
+//! see [`crate::video_editor::saved_edits`].
 //!
 //! The shell, the grid, the card metrics and the empty state follow the
 //! Screenshots and Recordings pages, because a page in this window has one

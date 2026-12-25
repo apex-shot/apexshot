@@ -6,6 +6,8 @@
 //! never touches the footage: the stage, the cursor and the click sound are
 //! the whole of it.
 
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -84,8 +86,8 @@ pub(super) fn title_button() -> Button {
     button.set_sensitive(false);
 
     let glyph = DrawingArea::new();
-    glyph.set_content_width(20);
-    glyph.set_content_height(20);
+    glyph.set_content_width(ui_px(20.0));
+    glyph.set_content_height(ui_px(20.0));
     glyph.set_halign(Align::Center);
     glyph.set_valign(Align::Center);
     glyph.set_can_target(false);
@@ -124,7 +126,7 @@ fn draw_bookmark(
     context.translate((width - size) * 0.5, (height - size) * 0.5);
     context.scale(size / 20.0, size / 20.0);
     context.set_source_rgba(red, green, blue, alpha);
-    context.set_line_width(1.7);
+    context.set_line_width(ui_px_f(1.7));
     context.set_line_join(gtk4::cairo::LineJoin::Round);
     context.set_line_cap(gtk4::cairo::LineCap::Round);
     context.new_sub_path();
@@ -151,8 +153,8 @@ fn draw_bookmark(
 /// open state of the tile it sits on.
 fn plus_glyph() -> DrawingArea {
     let glyph = DrawingArea::new();
-    glyph.set_content_width(12);
-    glyph.set_content_height(12);
+    glyph.set_content_width(ui_px(12.0));
+    glyph.set_content_height(ui_px(12.0));
     glyph.set_halign(Align::Center);
     glyph.set_valign(Align::Center);
     glyph.set_can_target(false);
@@ -188,8 +190,8 @@ fn redraw_child(widget: &impl IsA<Widget>) {
 /// the host icon theme so the glyph is the same on every desktop.
 fn dots_glyph() -> DrawingArea {
     let glyph = DrawingArea::new();
-    glyph.set_content_width(16);
-    glyph.set_content_height(16);
+    glyph.set_content_width(ui_px(16.0));
+    glyph.set_content_height(ui_px(16.0));
     glyph.set_halign(Align::Center);
     glyph.set_valign(Align::Center);
     glyph.set_can_target(false);
@@ -273,7 +275,7 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     // The card is 320 wide; the CSS 18px padding and 1px rim sit inside it.
     let body = GtkBox::new(Orientation::Vertical, 0);
     body.add_css_class("recording-editor-presets-card");
-    body.set_size_request(320, -1);
+    body.set_size_request(ui_px(320.0), -1);
 
     let header = GtkBox::new(Orientation::Horizontal, 8);
     header.add_css_class("rep-header");
@@ -290,7 +292,7 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     close.set_valign(Align::Center);
     close.set_tooltip_text(Some(&t("Close")));
     let close_icon = Image::from_icon_name("window-close-symbolic");
-    close_icon.set_pixel_size(14);
+    close_icon.set_pixel_size(ui_px(14.0));
     close.set_child(Some(&close_icon));
     close.connect_clicked({
         let popover = popover.clone();
@@ -313,12 +315,12 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     empty_page.add_css_class("rep-empty");
     let tile = GtkBox::new(Orientation::Vertical, 0);
     tile.add_css_class("rep-empty-tile");
-    tile.set_size_request(40, 40);
+    tile.set_size_request(ui_px(40.0), ui_px(40.0));
     tile.set_halign(Align::Center);
     let glyph = DrawingArea::new();
     glyph.add_css_class("rep-empty-glyph");
-    glyph.set_content_width(18);
-    glyph.set_content_height(18);
+    glyph.set_content_width(ui_px(18.0));
+    glyph.set_content_height(ui_px(18.0));
     glyph.set_halign(Align::Center);
     // A vertical box only centres a child that may take the spare height, so
     // the glyph expands into the tile and centres itself inside it.
@@ -358,7 +360,7 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     save_look.set_has_frame(false);
     save_look.set_focus_on_click(false);
     save_look.set_halign(Align::Fill);
-    save_look.set_margin_top(16);
+    save_look.set_margin_top(ui_px(16.0));
     empty_page.append(&tile);
     empty_page.append(&empty_title);
     empty_page.append(&empty_hint);
@@ -389,7 +391,7 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     let add_content = GtkBox::new(Orientation::Horizontal, 10);
     let add_tile = GtkBox::new(Orientation::Vertical, 0);
     add_tile.add_css_class("rep-add-tile");
-    add_tile.set_size_request(50, 32);
+    add_tile.set_size_request(ui_px(50.0), ui_px(32.0));
     add_tile.set_valign(Align::Center);
     let add_plus = plus_glyph();
     add_plus.add_css_class("rep-add-plus");
@@ -427,7 +429,7 @@ pub(super) fn attach(button: &Button, state: Arc<Mutex<VideoEditState>>, ping: R
     name.add_css_class("rep-entry");
     name.set_max_length(120);
     name.set_placeholder_text(Some(&t("Preset name")));
-    name.set_margin_top(6);
+    name.set_margin_top(ui_px(6.0));
     form_page.append(&name);
 
     let form_status = Label::new(None);
@@ -675,7 +677,7 @@ impl Panel {
         note.set_max_width_chars(38);
         let buttons = GtkBox::new(Orientation::Horizontal, 8);
         buttons.set_halign(Align::End);
-        buttons.set_margin_top(16);
+        buttons.set_margin_top(ui_px(16.0));
         let cancel = Button::with_label(&t("Cancel"));
         cancel.add_css_class("rep-ghost");
         cancel.set_has_frame(false);
@@ -834,7 +836,7 @@ impl Panel {
 
         let items = GtkBox::new(Orientation::Vertical, 2);
         items.add_css_class("recording-editor-clip-menu");
-        items.set_size_request(160, -1);
+        items.set_size_request(ui_px(160.0), -1);
         let default_label = if is_default {
             t("Remove as default")
         } else {
@@ -1039,7 +1041,7 @@ fn menu_item(menu: &Popover, icon: &str, label: &str, action: impl Fn() + 'stati
 
     let row = GtkBox::new(Orientation::Horizontal, 10);
     let image = Image::from_icon_name(icon);
-    image.set_pixel_size(15);
+    image.set_pixel_size(ui_px(15.0));
     let text = Label::new(Some(label));
     text.set_xalign(0.0);
     text.set_hexpand(true);
@@ -1126,7 +1128,7 @@ fn thumbnail(preset: &Preset) -> DrawingArea {
                 );
                 let _ = context.fill_preserve();
                 context.set_source_rgba(0.0, 0.0, 0.0, 0.28);
-                context.set_line_width(1.0);
+                context.set_line_width(ui_px_f(1.0));
                 let _ = context.stroke();
             }
             None => draw_fallback_thumbnail(context, width, height),

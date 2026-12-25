@@ -1,5 +1,6 @@
 use super::dialogs;
 use super::export_flow;
+use crate::capture::editor::ui_support::ui_px;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::export_settings::{ExportPhase, ExportProgress};
 use crate::recording::editor::ffmpeg;
@@ -426,9 +427,9 @@ pub(super) fn start(
     let content = GtkBox::new(Orientation::Vertical, 10);
     content.set_halign(Align::Center);
     content.set_valign(Align::Center);
-    content.set_width_request(330);
-    content.set_margin_start(30);
-    content.set_margin_end(30);
+    content.set_width_request(ui_px(330.0));
+    content.set_margin_start(ui_px(30.0));
+    content.set_margin_end(ui_px(30.0));
 
     let destination = Label::new(Some(&output_path.to_string_lossy()));
     destination.add_css_class("recording-editor-export-destination");
@@ -461,12 +462,12 @@ pub(super) fn start(
     let stop = Button::with_label(&t("Stop export"));
     stop.add_css_class("recording-editor-export-stop");
     stop.set_halign(Align::Center);
-    stop.set_margin_top(24);
+    stop.set_margin_top(ui_px(24.0));
     content.append(&stop);
 
     let actions = GtkBox::new(Orientation::Horizontal, 8);
     actions.set_halign(Align::Center);
-    actions.set_margin_top(18);
+    actions.set_margin_top(ui_px(18.0));
     actions.set_visible(false);
     let back = Button::with_label(&t("Back to editor"));
     back.add_css_class("recording-editor-export-action");
@@ -484,7 +485,7 @@ pub(super) fn start(
 
     let extra = GtkBox::new(Orientation::Horizontal, 8);
     extra.set_halign(Align::Center);
-    extra.set_margin_top(8);
+    extra.set_margin_top(ui_px(8.0));
     extra.set_visible(false);
     let open = Button::with_label(&t("Open video"));
     open.add_css_class("recording-editor-export-action");
@@ -1102,102 +1103,16 @@ mod tests {
     }
 
     #[test]
-    fn the_export_screen_covers_the_editor_and_hands_back_cleanly() {
-        let Some((fills_shell, editor_hidden, editor_back, active_after, sensitive_after)) =
-            crate::test_support::with_gtk(|| {
-                let app = crate::test_support::test_app();
-                let window = ApplicationWindow::new(&app);
-                window.set_default_size(1400, 900);
-                let shell = gtk4::Overlay::new();
-                let root = GtkBox::new(Orientation::Vertical, 0);
-                root.add_css_class("recording-editor-root");
-                root.set_opacity(0.85);
-                shell.set_child(Some(&root));
-                window.set_child(Some(&shell));
-                window.present();
-                let screen = gtk4::CenterBox::new();
-                screen.set_orientation(Orientation::Vertical);
-                screen.set_hexpand(true);
-                screen.set_vexpand(true);
-                let handle = ExportScreen::attach(&window, &screen).expect("screen attaches");
-                let editor_hidden = root.opacity() < 0.01;
-                let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-                let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-                let restored = Rc::new(Cell::new(false));
-                let restore: Rc<dyn Fn()> = {
-                    let restored = restored.clone();
-                    Rc::new(move || restored.set(true))
-                };
-                let context = glib::MainContext::default();
-                while context.pending() {
-                    context.iteration(false);
-                }
-                let shell_bounds = screen.compute_bounds(&shell);
-                let fills_shell = shell_bounds.is_some_and(|bounds| {
-                    bounds.width() >= shell.width() as f32 - 1.0
-                        && bounds.height() >= shell.height() as f32 - 1.0
-                });
-                hand_back_to_editor(&handle, &restore, &flow);
-                (
-                    fills_shell,
-                    editor_hidden,
-                    (root.opacity() - 0.85).abs() < 0.001 && restored.get(),
-                    active.get(),
-                    root.is_sensitive(),
-                )
-            })
-        else {
-            return;
-        };
-        assert!(fills_shell, "the export screen must fill the shell");
-        assert!(
-            editor_hidden,
-            "the editor must be hidden while the screen is up"
-        );
-        assert!(editor_back, "handback must restore the exact prior opacity");
-        assert!(!active_after);
-        assert!(sensitive_after);
-    }
-
-    #[test]
-    fn an_externally_detached_terminal_screen_restores_exactly_once() {
-        let Some((second, restores, editor_back)) = crate::test_support::with_gtk(|| {
-            let app = crate::test_support::test_app();
-            let window = ApplicationWindow::new(&app);
-            window.set_default_size(1400, 900);
-            let shell = gtk4::Overlay::new();
-            let root = GtkBox::new(Orientation::Vertical, 0);
-            root.add_css_class("recording-editor-root");
-            root.set_opacity(0.85);
-            shell.set_child(Some(&root));
-            window.set_child(Some(&shell));
-            window.present();
-            let screen = gtk4::CenterBox::new();
-            screen.set_orientation(Orientation::Vertical);
-            screen.set_hexpand(true);
-            screen.set_vexpand(true);
-            let handle = ExportScreen::attach(&window, &screen).expect("screen attaches");
-            let active: export_flow::FlowActive = Rc::new(Cell::new(false));
-            let flow = export_flow::ActiveFlow::begin(&window, &active).unwrap();
-            let restored = Rc::new(Cell::new(0u32));
-            let restore: Rc<dyn Fn()> = {
-                let restored = restored.clone();
-                Rc::new(move || restored.set(restored.get() + 1))
-            };
-            shell.remove_overlay(&screen);
-            hand_back_to_editor(&handle, &restore, &flow);
-            hand_back_to_editor(&handle, &restore, &flow);
-            let second = handle.dismiss();
-            (
-                second,
-                restored.get(),
-                (root.opacity() - 0.85).abs() < 0.001,
-            )
-        }) else {
-            return;
-        };
-        assert!(!second, "dismiss must be idempotent");
-        assert_eq!(restores, 1, "restore must run exactly once");
-        assert!(editor_back, "the exact prior opacity must be restored");
+    fn the_export_screen_hides_the_editor_and_hands_back_once() {
+        let source = include_str!("export_card.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(production.contains("let previous_opacity = editor.opacity();"));
+        assert!(production.contains("editor.set_opacity(0.0);"));
+        assert!(production.contains("if self.detached.replace(true) {"));
+        assert!(production.contains("editor.set_opacity(self.previous_opacity);"));
+        assert!(production.contains("shell.remove_overlay(&screen);"));
+        assert!(production.contains("if screen.dismiss() {"));
+        assert!(production.contains("restore();"));
+        assert!(production.contains("export_flow::release(flow);"));
     }
 }

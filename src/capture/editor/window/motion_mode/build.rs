@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_f, ui_px_i};
 use gtk4::glib;
 use gtk4::{
     prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, CheckButton, DrawingArea, Grid,
@@ -61,8 +62,8 @@ fn build_frame_button(session: &super::MotionSession, preview: &DrawingArea) -> 
     let chip = GtkBox::new(Orientation::Horizontal, 8);
     let aspect = Rc::new(Cell::new(16.0_f64 / 9.0));
     let shape = DrawingArea::new();
-    shape.set_content_width(20);
-    shape.set_content_height(14);
+    shape.set_content_width(ui_px(20.0));
+    shape.set_content_height(ui_px(14.0));
     shape.set_valign(Align::Center);
     shape.set_can_target(false);
     shape.set_draw_func({
@@ -103,7 +104,7 @@ fn build_frame_button(session: &super::MotionSession, preview: &DrawingArea) -> 
                 f64::from(color.blue()),
                 f64::from(color.alpha()),
             );
-            cr.set_line_width(1.5);
+            cr.set_line_width(ui_px_f(1.5));
             cr.stroke().ok();
         }
     });
@@ -253,9 +254,9 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     preview.add_css_class("editor-motion-preview");
     // Reserve overlay chrome in GTK layout, not in renderer coordinates. This
     // keeps Position and Zoom Anchor math independent of the surrounding UI.
-    preview.set_margin_top(EDITOR_TOP_CHROME_HEIGHT);
-    preview.set_margin_start(64);
-    preview.set_margin_end(64);
+    preview.set_margin_top(ui_px_i(EDITOR_TOP_CHROME_HEIGHT));
+    preview.set_margin_start(ui_px(64.0));
+    preview.set_margin_end(ui_px(64.0));
 
     let timeline = super::super::motion_timeline::build_motion_timeline(session.runtime.clone());
 
@@ -491,7 +492,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let text_empty_box = GtkBox::new(Orientation::Vertical, 10);
     text_empty_box.set_vexpand(true);
     text_empty_box.set_valign(Align::Center);
-    text_empty_box.set_margin_end(16);
+    text_empty_box.set_margin_end(ui_px(16.0));
     let text_empty_glyph = Label::new(Some("Aa"));
     text_empty_glyph.add_css_class("editor-text-empty-glyph");
     text_empty_glyph.set_halign(Align::Center);
@@ -513,7 +514,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_box.append(&text_empty_box);
 
     let text_editor_box = GtkBox::new(Orientation::Vertical, 14);
-    text_editor_box.set_margin_end(16);
+    text_editor_box.set_margin_end(ui_px(16.0));
     let text_content_section = GtkBox::new(Orientation::Vertical, 8);
     text_content_section.add_css_class("editor-motion-settings-section");
     text_content_section.append(&text_title);
@@ -928,7 +929,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     text_pos_readout.add_css_class("recording-editor-zoom-kicker");
     text_pos_readout.set_xalign(0.0);
     let text_animation_section = GtkBox::new(Orientation::Vertical, 8);
-    text_animation_section.set_margin_end(16);
+    text_animation_section.set_margin_end(ui_px(16.0));
     let text_phase = Rc::new(Cell::new(0u8));
     let gallery = super::super::font_previews::Gallery::new(text_phase.clone());
     gallery.styles.append(&text_tools_card);
@@ -1103,7 +1104,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         text_pages.add_named(&scroll, Some(name));
     }
     let text_tabs = panel_text_tabs();
-    text_tabs.set_margin_end(16);
+    text_tabs.set_margin_end(ui_px(16.0));
     let style_tab = panel_text_tab("Style", "Style");
     let animate_tab = panel_text_tab("Animate", "Animate");
     animate_tab.set_group(Some(&style_tab));
@@ -1507,8 +1508,8 @@ fn text_color_swatch_button(rgb: [f64; 3], name: &str) -> Button {
     button.set_tooltip_text(Some(&t(name)));
     button.update_property(&[gtk4::accessible::Property::Label(&t(name))]);
     let area = DrawingArea::new();
-    area.set_content_width(22);
-    area.set_content_height(22);
+    area.set_content_width(ui_px(22.0));
+    area.set_content_height(ui_px(22.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -1520,7 +1521,7 @@ fn text_color_swatch_button(rgb: [f64; 3], name: &str) -> Button {
         cr.set_source_rgb(rgb[0], rgb[1], rgb[2]);
         cr.fill_preserve().ok();
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
-        cr.set_line_width(0.8);
+        cr.set_line_width(ui_px_f(0.8));
         cr.stroke().ok();
     });
     button.set_child(Some(&area));
@@ -1586,8 +1587,8 @@ fn draw_text_exit_icon(cr: &gtk4::cairo::Context) {
 /// An italic glyph: slanted stem with top and bottom serifs.
 fn text_italic_icon() -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(18);
-    area.set_content_height(18);
+    area.set_content_width(ui_px(18.0));
+    area.set_content_height(ui_px(18.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -1599,7 +1600,7 @@ fn text_italic_icon() -> DrawingArea {
             f64::from(color.blue()),
             f64::from(color.alpha()),
         );
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
         cr.move_to(6.8, 3.6);
         cr.line_to(14.2, 3.6);
@@ -1615,14 +1616,14 @@ fn text_italic_icon() -> DrawingArea {
 /// The shadow toggle's glyph: a card outline with its soft drop behind it.
 fn text_shadow_icon() -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(18);
-    area.set_content_height(18);
+    area.set_content_width(ui_px(18.0));
+    area.set_content_height(ui_px(18.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
     area.set_draw_func(|widget, cr, _width, _height| {
         let color = widget.color();
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         icon_rounded_rect(cr, 6.5, 6.5, 8.5, 8.5, 2.0);
         cr.set_source_rgba(
             f64::from(color.red()),
@@ -1646,8 +1647,8 @@ fn text_shadow_icon() -> DrawingArea {
 /// An alignment glyph: three short lines grouped left, centre or right.
 fn text_alignment_icon(alignment: MotionTextAlignment) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(20);
-    area.set_content_height(14);
+    area.set_content_width(ui_px(20.0));
+    area.set_content_height(ui_px(14.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -1660,7 +1661,7 @@ fn text_alignment_icon(alignment: MotionTextAlignment) -> DrawingArea {
             f64::from(color.alpha()),
         );
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        cr.set_line_width(1.6);
+        cr.set_line_width(ui_px_f(1.6));
         for (index, length) in [11.0_f64, 11.0, 7.0].iter().enumerate() {
             let y = 3.5 + f64::from(index as i32) * 3.5;
             let x0 = match alignment {
@@ -1730,8 +1731,8 @@ impl TextPositionAnchor {
 /// An anchor square: a mini box with its "Aa" sitting at the anchored edge.
 fn text_position_anchor_icon(anchor: TextPositionAnchor) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(36);
-    area.set_content_height(36);
+    area.set_content_width(ui_px(36.0));
+    area.set_content_height(ui_px(36.0));
     area.set_can_target(false);
     area.set_draw_func(move |widget, cr, width, height| {
         let color = widget.color();
@@ -1761,7 +1762,7 @@ fn text_position_anchor_icon(anchor: TextPositionAnchor) -> DrawingArea {
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Bold,
         );
-        cr.set_font_size(10.0);
+        cr.set_font_size(ui_px_f(10.0));
         if let Ok(extents) = cr.text_extents("Aa") {
             cr.move_to(
                 x + (bw - extents.width()) * 0.5 - extents.x_bearing(),
@@ -1797,8 +1798,8 @@ impl TextDirectionGlyph {
 
 fn text_direction_icon(glyph: TextDirectionGlyph) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(20);
-    area.set_content_height(14);
+    area.set_content_width(ui_px(20.0));
+    area.set_content_height(ui_px(14.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -1811,7 +1812,7 @@ fn text_direction_icon(glyph: TextDirectionGlyph) -> DrawingArea {
             f64::from(color.alpha()),
         );
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        cr.set_line_width(1.6);
+        cr.set_line_width(ui_px_f(1.6));
         match glyph {
             TextDirectionGlyph::Horizontal => {
                 for (index, length) in [11.0_f64, 11.0, 7.0].iter().enumerate() {

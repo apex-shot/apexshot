@@ -798,20 +798,100 @@
                 margin: 0;
             }
 
-            /* Studio tier badge on a card header: a small warm pill, hidden
-             * once Studio is unlocked. The image editor's copy is scoped to its
-             * own root, so the recording editor carries this one. */
-            .recording-editor-root .editor-studio-badge {
-                color: #ff9250;
-                background: rgba(255, 103, 13, 0.16);
-                border-radius: 999px;
-                padding: 1px 7px;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.5px;
+
+            .recording-editor-camera-clip-card {
+                padding: 10px;
+                border-radius: 10px;
+                background: alpha(currentColor, 0.045);
+                border: 1px solid alpha(currentColor, 0.07);
             }
 
-            .recording-editor-root.editor-theme-light .editor-studio-badge {
-                color: #c2410c;
-                background: rgba(255, 103, 13, 0.12);
+            .recording-editor-camera-thumb {
+                border-radius: 8px;
+                background: alpha(currentColor, 0.08);
+                border: 1px solid alpha(currentColor, 0.08);
+            }
+
+            .recording-editor-camera-clip-name {
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            button.recording-editor-camera-clip-action {
+                min-height: 32px;
+                padding: 0 10px;
+                border: none;
+                border-radius: 8px;
+                background: alpha(currentColor, 0.055);
+                box-shadow: none;
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            button.recording-editor-camera-clip-action:hover {
+                background: alpha(currentColor, 0.09);
+            }
+
+            button.recording-editor-camera-clip-action:disabled {
+                opacity: 0.35;
+            }
+
+            button.recording-editor-webcam-layout-option {
+                min-height: 38px;
+                padding: 0 8px;
+                border: 1px solid alpha(currentColor, 0.08);
+                border-radius: 9px;
+                background: alpha(currentColor, 0.035);
+                box-shadow: none;
+                font-size: 12px;
+                font-weight: 500;
+            }
+
+            button.recording-editor-webcam-layout-option:hover {
+                background: alpha(currentColor, 0.06);
+            }
+
+            button.recording-editor-webcam-layout-option:checked,
+            button.recording-editor-webcam-layout-option:checked:hover {
+                background: alpha(currentColor, 0.085);
+                border-color: alpha(currentColor, 0.14);
+            }
+
+            .recording-editor-webcam-layout-tick {
+                color: #ff670d;
+                font-size: 13px;
+                font-weight: 700;
+                opacity: 0;
+            }
+
+            button.recording-editor-webcam-layout-option:checked .recording-editor-webcam-layout-tick {
+                opacity: 1;
+            }
+
+            .editor-theme-light .recording-editor-webcam-layout-tick {
+                color: #b44708;
+            }
+
+            button.recording-editor-webcam-change-btn {
+                min-height: 34px;
+                padding: 0 10px;
+                border: none;
+                border-radius: 8px;
+                background: alpha(currentColor, 0.055);
+                box-shadow: none;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            button.recording-editor-webcam-change-btn:hover {
+                background: alpha(currentColor, 0.09);
+            }
+
+            button.recording-editor-webcam-change-btn.destructive {
+                color: #ff666b;
+                background: alpha(#f04449, 0.12);
+            }
+
+            button.recording-editor-webcam-change-btn.destructive:hover {
+                background: alpha(#f04449, 0.2);
             }

@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{
     gdk, prelude::*, Align, Box as GtkBox, Button, Image, Label, Orientation, Popover,
     PositionType, Widget,
@@ -41,7 +42,7 @@ pub(super) fn show_clip_menu(
 
     let card = GtkBox::new(Orientation::Vertical, 2);
     card.add_css_class("recording-editor-clip-menu");
-    card.set_size_request(160, -1);
+    card.set_size_request(ui_px(160.0), -1);
     let (index, is_text, disabled, can_duplicate) = {
         let runtime = runtime.borrow();
         match target {
@@ -169,7 +170,7 @@ pub(super) fn show_clip_menu(
 fn menu_separator() -> GtkBox {
     let separator = GtkBox::new(Orientation::Vertical, 0);
     separator.add_css_class("recording-editor-clip-menu-separator");
-    separator.set_size_request(-1, 1);
+    separator.set_size_request(-1, ui_px(1.0));
     separator
 }
 
@@ -181,14 +182,14 @@ fn menu_row(item: MenuItem, popover: &Popover) -> Button {
     }
     button.set_has_frame(false);
     button.set_focus_on_click(false);
-    button.set_size_request(-1, 32);
+    button.set_size_request(-1, ui_px(32.0));
     button.set_sensitive(item.sensitive);
 
     let row = GtkBox::new(Orientation::Horizontal, 10);
     row.add_css_class("recording-editor-clip-menu-row-inner");
     row.set_valign(Align::Center);
     let icon = Image::from_icon_name(item.icon);
-    icon.set_pixel_size(15);
+    icon.set_pixel_size(ui_px(15.0));
     let label = Label::new(Some(&item.label));
     label.set_xalign(0.0);
     label.set_hexpand(true);
@@ -279,7 +280,7 @@ mod tests {
         let source = production_source();
         assert!(
             source.contains("GtkBox::new(Orientation::Vertical, 2)")
-                && source.contains("card.set_size_request(160, -1);"),
+                && source.contains("card.set_size_request(ui_px(160.0), -1);"),
             "the clip menu card keeps the shared menu's 160px width and 2px row spacing"
         );
     }

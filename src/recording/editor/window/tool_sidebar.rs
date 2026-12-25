@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::{ui_px, ui_px_f, ui_px_i};
 use crate::recording::editor::cursor_sprite;
 use crate::recording::editor::model::{
     ClickEffect, CursorMotionStyle, CursorRotationMode, CursorTheme, EditorTool, VideoBackground,
@@ -69,6 +70,7 @@ pub(super) struct ToolSidebar {
 pub(super) fn build_tool_sidebar(
     state: Arc<Mutex<VideoEditState>>,
     media: Rc<RefCell<Option<MediaStream>>>,
+    webcam: Rc<crate::recording::editor::webcam::WebcamModel>,
     on_change: Rc<dyn Fn()>,
     pause_playback: PausePlayback,
 ) -> (ToolSidebar, GtkBox) {
@@ -76,10 +78,16 @@ pub(super) fn build_tool_sidebar(
     root.add_css_class("recording-editor-tool-sidebar");
     root.set_hexpand(false);
     root.set_vexpand(true);
-    root.set_size_request(TOOL_SIDEBAR_WIDTH, -1);
+    root.set_size_request(ui_px_i(TOOL_SIDEBAR_WIDTH), -1);
 
     let cursor_panel = build_cursor_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let background_panel = build_background_panel(state.clone(), on_change.clone());
+    let webcam_panel = build_webcam_panel(
+        state.clone(),
+        webcam.clone(),
+        on_change.clone(),
+        pause_playback.clone(),
+    );
     let zoom_panel = build_zoom_panel(state.clone(), on_change.clone(), pause_playback.clone());
     let redact = super::redaction_panel::build_redaction_panel(
         state.clone(),
@@ -91,8 +99,9 @@ pub(super) fn build_tool_sidebar(
     pages.set_vhomogeneous(false);
     pages.add_named(&background_panel.widget, Some("canvas"));
     pages.add_named(&cursor_panel.widget, Some("cursor"));
+    pages.add_named(&webcam_panel.widget, Some("webcam"));
     pages.add_named(&redact.widget, Some("redact"));
-    let (tabs, redact_tab) = super::tool_section::build_tool_section(&pages);
+    let (tabs, _webcam_tab, redact_tab) = super::tool_section::build_tool_section(&pages);
     root.append(&tabs);
     pages.connect_visible_child_name_notify({
         let state = state.clone();
@@ -120,6 +129,7 @@ pub(super) fn build_tool_sidebar(
     let layers = build_layers(
         state.clone(),
         media,
+        webcam,
         on_change,
         pause_playback,
         zoom_panel.selection,
@@ -134,6 +144,7 @@ pub(super) fn build_tool_sidebar(
         }
         (background_panel.refresh)();
         (cursor_panel.refresh)();
+        (webcam_panel.refresh)();
         (zoom_panel.refresh)();
         (layers.refresh)();
     });
@@ -149,13 +160,14 @@ pub(super) fn build_tool_sidebar(
 include!("layers.rs");
 include!("tool_sidebar_cursor.rs");
 include!("tool_sidebar_background.rs");
+include!("tool_sidebar_webcam.rs");
 
 pub(super) struct SidebarSection {
     pub(super) root: GtkBox,
     pub(super) body: GtkBox,
 }
 
-pub(super) fn sidebar_section(title: &str, studio: bool) -> SidebarSection {
+pub(super) fn sidebar_section(title: &str) -> SidebarSection {
     let root = GtkBox::new(Orientation::Vertical, 8);
     root.add_css_class("video-editor-section");
     root.set_hexpand(true);
@@ -167,36 +179,12 @@ pub(super) fn sidebar_section(title: &str, studio: bool) -> SidebarSection {
     heading.set_xalign(0.0);
     heading.set_hexpand(true);
     header.append(&heading);
-    if studio {
-        append_studio_badge(&header);
-    }
     root.append(&header);
 
     let body = GtkBox::new(Orientation::Vertical, 8);
     body.set_hexpand(true);
     root.append(&body);
     SidebarSection { root, body }
-}
-
-/// Append the quiet tier marker to a Studio group's header. The controls stay
-/// usable; the badge only says which tier owns them, so it is hidden once
-/// Studio is unlocked. Activation can happen while the editor is open, so the
-/// check runs again whenever the header is shown.
-fn append_studio_badge(header: &GtkBox) {
-    let badge = Label::new(Some(&t("Studio")));
-    badge.add_css_class("editor-studio-badge");
-    badge.set_valign(Align::Center);
-    badge.set_tooltip_text(Some(&t("Included with Studio")));
-    badge.set_visible(!crate::studio_entitlement::studio_unlocked());
-    header.connect_map({
-        let badge = badge.downgrade();
-        move |_| {
-            if let Some(badge) = badge.upgrade() {
-                badge.set_visible(!crate::studio_entitlement::studio_unlocked());
-            }
-        }
-    });
-    header.append(&badge);
 }
 
 fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
@@ -208,8 +196,8 @@ fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
     name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     row.append(&name);
     let clock = super::tool_section::Glyph::Clock.widget();
-    clock.set_content_width(14);
-    clock.set_content_height(14);
+    clock.set_content_width(ui_px(14.0));
+    clock.set_content_height(ui_px(14.0));
     clock.set_valign(Align::Center);
     clock.set_opacity(0.62);
     row.append(&clock);
@@ -223,8 +211,8 @@ fn clip_summary(caption: &str) -> (GtkBox, Label, Label) {
 /// S-curve, or the instant snap as a step against the same dashed target line.
 fn transition_curve_icon(instant: bool) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(34);
-    area.set_content_height(20);
+    area.set_content_width(ui_px(34.0));
+    area.set_content_height(ui_px(20.0));
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
@@ -241,14 +229,14 @@ fn transition_curve_icon(instant: bool) -> DrawingArea {
         let usable_w = (width as f64 - pad * 2.0).max(1.0);
         let usable_h = (height as f64 - pad * 2.0).max(1.0);
         cr.set_source_rgba(r, g, b, a * 0.30);
-        cr.set_line_width(1.0);
+        cr.set_line_width(ui_px_f(1.0));
         cr.set_dash(&[2.0, 2.0], 0.0);
         cr.move_to(pad, pad);
         cr.line_to(pad + usable_w, pad);
         let _ = cr.stroke();
         cr.set_dash(&[], 0.0);
         cr.set_source_rgba(r, g, b, a * 0.92);
-        cr.set_line_width(1.7);
+        cr.set_line_width(ui_px_f(1.7));
         cr.set_line_cap(LineCap::Round);
         cr.set_line_join(LineJoin::Round);
         const SAMPLES: usize = 32;
@@ -402,7 +390,7 @@ fn build_zoom_panel(
         });
     }
 
-    let animation = sidebar_section(&t("Animation"), true);
+    let animation = sidebar_section(&t("Animation"));
     animation
         .root
         .set_tooltip_text(Some(&t("These settings apply to every zoom.")));
@@ -662,7 +650,7 @@ fn build_sound_scope_page(
 
     let syncing = Rc::new(Cell::new(false));
 
-    let volume_section = sidebar_section(&t("Volume"), false);
+    let volume_section = sidebar_section(&t("Volume"));
     let volume_slider =
         FillSlider::new_with_value_text(&t("Volume"), |value, _, _| format!("{value:.0}%"));
     volume_slider.set_range(0.0, 100.0);
@@ -688,7 +676,7 @@ fn build_sound_scope_page(
     no_sound.set_xalign(0.0);
     no_sound.set_max_width_chars(34);
 
-    let mic_section = sidebar_section(&t("Microphone"), false);
+    let mic_section = sidebar_section(&t("Microphone"));
 
     let mic_grid = Grid::new();
     mic_grid.add_css_class("recording-editor-mic-grid");
@@ -739,7 +727,7 @@ fn build_sound_scope_page(
         }
     }
 
-    let music_section = sidebar_section(&t("Background music"), false);
+    let music_section = sidebar_section(&t("Background music"));
 
     let music_row = GtkBox::new(Orientation::Horizontal, 6);
     music_row.add_css_class("recording-editor-clip-music-row");
@@ -754,7 +742,7 @@ fn build_sound_scope_page(
     music_name.set_xalign(0.0);
     music_name.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
     let browse = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    browse.set_pixel_size(13);
+    browse.set_pixel_size(ui_px(13.0));
     picker_inner.append(&music_name);
     picker_inner.append(&browse);
     music_picker.set_child(Some(&picker_inner));
@@ -1099,7 +1087,7 @@ mod tests {
         // have to be chased past every tile.
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains(".height_request(WALLPAPER_PAGE_HEIGHT)"),
+            panel.contains(".height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))"),
             "the grid viewport must keep the image editor's fixed four-row height"
         );
         assert!(
@@ -1497,7 +1485,7 @@ mod tests {
         let shared_picker = include_str!("custom_wallpaper_popover.rs");
         assert!(shared_picker.contains("hex.add_css_class(\"recording-editor-custom-hex\")"));
         assert!(shared_picker.contains("hex.set_valign(Align::Center);"));
-        assert!(shared_picker.contains("let picker = build_color_picker("));
+        assert!(shared_picker.contains("let picker = build_color_picker_with_last_row("));
 
         let image_picker = include_str!("../../../capture/editor/window/color_picker.rs");
         assert!(image_picker.contains("build_color_picker as build_shared_color_picker"));

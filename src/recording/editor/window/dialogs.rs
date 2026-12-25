@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_i;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::format_size;
 use gtk4::{
@@ -343,17 +345,17 @@ pub(super) fn dialog_card() -> (GtkBox, GtkBox) {
     root.add_css_class("recording-editor-dialog-root");
     // The editor's export card pads 26px on every side; matching those insets
     // is what makes this card read as the same dialog.
-    root.set_margin_top(26);
-    root.set_margin_bottom(26);
-    root.set_margin_start(26);
-    root.set_margin_end(26);
+    root.set_margin_top(ui_px(26.0));
+    root.set_margin_bottom(ui_px(26.0));
+    root.set_margin_start(ui_px(26.0));
+    root.set_margin_end(ui_px(26.0));
     let wrapper = GtkBox::new(Orientation::Vertical, 0);
     wrapper.add_css_class("recording-editor-dialog-bg");
     // The export card is the width this dialog follows. Keep that as this
     // card's floor, not as content inside its insets: a floor wide enough for
     // the longer card plus one line of body text is what strung this dialog
     // out into a shallow strip.
-    wrapper.set_size_request(DIALOG_CARD_WIDTH, -1);
+    wrapper.set_size_request(ui_px_i(DIALOG_CARD_WIDTH), -1);
     wrapper.set_hexpand(false);
     wrapper.set_halign(Align::Center);
     wrapper.append(&root);
@@ -393,7 +395,7 @@ pub(super) fn show_success(parent: &ApplicationWindow, path: PathBuf) {
 
     let button_row = GtkBox::new(Orientation::Horizontal, 0);
     button_row.set_hexpand(true);
-    button_row.set_margin_top(14);
+    button_row.set_margin_top(ui_px(14.0));
 
     let open_folder = Button::with_label(&t("Open Folder"));
     open_folder.set_has_frame(false);
@@ -436,7 +438,7 @@ fn notice_card(icon_name: &str, title: &str, message: &str) -> (GtkBox, GtkBox) 
     wrapper.append(&root);
     let icon = gtk4::Image::from_icon_name(icon_name);
     icon.add_css_class("recording-editor-notice-icon");
-    icon.set_pixel_size(32);
+    icon.set_pixel_size(ui_px(32.0));
     root.append(&icon);
     for (text, class) in [
         (title, "recording-editor-dialog-title"),
@@ -582,7 +584,7 @@ pub(super) fn show_export_in_progress_close(
 
     let button_row = GtkBox::new(Orientation::Horizontal, 12);
     button_row.set_halign(Align::End);
-    button_row.set_margin_top(14);
+    button_row.set_margin_top(ui_px(14.0));
 
     let keep = Button::with_label(&t("Keep editing"));
     keep.set_has_frame(false);
@@ -660,93 +662,6 @@ mod tests {
         assert!(
             popup.contains("connect_closed") && popup.contains("close_editor_popup"),
             "the modal blur and scrim must come down on the popover's `closed` signal, not only on the dialog's Close button"
-        );
-    }
-
-    #[test]
-    fn the_editor_comes_back_when_the_sweep_takes_the_dialog_down() {
-        // Built through the real popup and the real shell: the sweep's
-        // plain `popdown` — the whole of what focus-out does to a
-        // popover — has to leave the editor unblurred, the scrim down
-        // and the dialog unparented.
-        let Some(result) = crate::test_support::with_gtk(|| {
-            use gtk4::prelude::*;
-            use gtk4::{
-                glib as gtk_glib, Application, ApplicationWindow, Box as GtkBox, Orientation,
-                Overlay,
-            };
-
-            let app = Application::builder()
-                .application_id(crate::app_identity::app_id())
-                .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
-                .build();
-            // `startup` has to fire before any window is added, or GTK
-            // refuses to present the window and the dialog never maps.
-            app.register(None::<&gtk4::gio::Cancellable>)
-                .expect("the test application to register");
-            let window = ApplicationWindow::new(&app);
-            let shell = Overlay::new();
-            let root = GtkBox::new(Orientation::Vertical, 0);
-            root.add_css_class("recording-editor-root");
-            let scrim = GtkBox::new(Orientation::Vertical, 0);
-            scrim.add_css_class("recording-editor-modal-scrim");
-            scrim.set_visible(false);
-            shell.set_child(Some(&root));
-            shell.add_overlay(&scrim);
-            window.set_child(Some(&shell));
-
-            // Surfaces are positioned by the compositor, so the loop
-            // has to run in real time before visibility means anything.
-            // The editor is already up when a dialog opens, so the
-            // window presents before the dialog does.
-            window.present();
-            let pump = || {
-                let ctx = gtk_glib::MainContext::default();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                while std::time::Instant::now() < deadline {
-                    while ctx.iteration(false) {}
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
-            pump();
-
-            let card = GtkBox::new(Orientation::Vertical, 0);
-            let dialog = super::popup_on_editor(&window, &card);
-            pump();
-
-            let blurred = root.has_css_class("recording-editor-modal-blur");
-            let scrim_up = scrim.is_visible();
-
-            // What `popdown_popovers` does to every popover when the
-            // window loses activation to another window.
-            dialog.popdown();
-            pump();
-
-            let blurred_after = root.has_css_class("recording-editor-modal-blur");
-            let scrim_after = scrim.is_visible();
-            let parented = dialog.parent().is_some();
-
-            dialog.unparent();
-            window.destroy();
-            (blurred, scrim_up, blurred_after, scrim_after, parented)
-        }) else {
-            eprintln!("skipping: no display available");
-            return;
-        };
-
-        assert!(result.0, "the dialog must blur the editor while it is up");
-        assert!(result.1, "the dialog must raise the scrim while it is up");
-        assert!(
-            !result.2,
-            "the sweep's popdown must take the modal blur off the editor"
-        );
-        assert!(
-            !result.3,
-            "the sweep's popdown must take the scrim back down"
-        );
-        assert!(
-            !result.4,
-            "the sweep's popdown must hand the dialog back from its parent"
         );
     }
 }

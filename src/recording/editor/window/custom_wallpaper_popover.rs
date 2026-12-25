@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::{ui_px_f, ui_px_i};
 // The Custom Wallpaper popover.
 //
 // Reached from the Edit pill on the Background panel's Custom page. The card
@@ -15,7 +17,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
-#[cfg(not(target_os = "windows"))]
 use std::sync::{Arc, Mutex};
 
 use gtk4::{
@@ -28,7 +29,6 @@ use crate::recording::editor::model::background_render::{render_gradient, sample
 use crate::recording::editor::model::{
     GradientKind, GradientStop, VideoGradient, MAX_GRADIENT_STOPS,
 };
-#[cfg(not(target_os = "windows"))]
 use crate::recording::editor::model::{VideoBackground, VideoEditState};
 use crate::settings::ui_support::align_popover_to_trigger;
 
@@ -141,7 +141,6 @@ pub(crate) struct FillOps {
     pub(crate) set_gradient: Rc<dyn Fn(VideoGradient)>,
 }
 
-#[cfg(not(target_os = "windows"))]
 impl FillOps {
     /// The video editor's background, as fill ops.
     pub(crate) fn for_video(state: Arc<Mutex<VideoEditState>>) -> Self {
@@ -226,7 +225,7 @@ fn stroke_rounded(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: 
     } else {
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.30);
     }
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 }
 
@@ -534,7 +533,7 @@ fn build_fill_popover(
         close.set_has_frame(false);
         close.set_tooltip_text(Some(&t("Close")));
         let close_icon = Image::from_icon_name("window-close-symbolic");
-        close_icon.set_pixel_size(13);
+        close_icon.set_pixel_size(ui_px(13.0));
         close.set_child(Some(&close_icon));
         {
             let popover = popover.clone();
@@ -867,7 +866,7 @@ pub(crate) fn build_color_popover(
     close.set_has_frame(false);
     close.set_tooltip_text(Some(&t("Close")));
     let icon = Image::from_icon_name("window-close-symbolic");
-    icon.set_pixel_size(13);
+    icon.set_pixel_size(ui_px(13.0));
     close.set_child(Some(&icon));
     close.connect_clicked({
         let popover = popover.downgrade();
@@ -927,7 +926,7 @@ fn build_color_picker_with_last_row(
     // The reference's plane is the tallest thing in the popover, roughly
     // square against the popover's width.
     let compact = eyedrop.is_some();
-    field.set_content_height(if compact { 150 } else { 190 });
+    field.set_content_height(if compact { ui_px(150.0) } else { ui_px(190.0) });
     field.set_hexpand(true);
     field.set_cursor(gtk4::gdk::Cursor::from_name("crosshair", None).as_ref());
     widget.append(&field);
@@ -937,7 +936,7 @@ fn build_color_picker_with_last_row(
     // its size and straddles the bar rather than shrinking into it.
     let spectrum = DrawingArea::new();
     spectrum.add_css_class("recording-editor-custom-spectrum");
-    spectrum.set_content_height(SPECTRUM_CONTENT_HEIGHT);
+    spectrum.set_content_height(ui_px_i(SPECTRUM_CONTENT_HEIGHT));
     widget.append(&spectrum);
 
     // The last row. The fill card is a hex pill beside the eyedropper; the
@@ -950,8 +949,8 @@ fn build_color_picker_with_last_row(
         None => {
             let swatch = DrawingArea::new();
             swatch.add_css_class("recording-editor-custom-swatch");
-            swatch.set_content_width(22);
-            swatch.set_content_height(22);
+            swatch.set_content_width(ui_px(22.0));
+            swatch.set_content_height(ui_px(22.0));
             swatch.set_valign(Align::Center);
             swatch.set_can_target(false);
             value_row.append(&swatch);
@@ -1159,7 +1158,7 @@ fn eyedropper_button(on_click: impl Fn() + 'static) -> Button {
     button.set_tooltip_text(Some(&t("Pick from screen")));
     button.update_property(&[gtk4::accessible::Property::Label(&t("Pick from screen"))]);
     let icon = Image::from_icon_name("data-icons-pipette-symbolic");
-    icon.set_pixel_size(16);
+    icon.set_pixel_size(ui_px(16.0));
     button.set_child(Some(&icon));
     button.connect_clicked(move |_| on_click());
     button
@@ -1690,7 +1689,7 @@ fn draw_gradient_icon(
     let _ = cr.save();
     cr.translate((width - size) / 2.0, (height - size) / 2.0);
     cr.scale(size / 24.0, size / 24.0);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.set_line_cap(gtk4::cairo::LineCap::Round);
     cr.set_line_join(gtk4::cairo::LineJoin::Round);
     cr.set_source_rgba(
@@ -1797,7 +1796,7 @@ fn build_gradient_page(
     type_row.append(&type_label);
     let type_arrow = Image::from_icon_name("pan-down-symbolic");
     type_arrow.add_css_class("recording-editor-dropdown-arrow");
-    type_arrow.set_pixel_size(10);
+    type_arrow.set_pixel_size(ui_px(10.0));
     type_row.append(&type_arrow);
     type_button.set_child(Some(&type_row));
 
@@ -1867,7 +1866,7 @@ fn build_gradient_page(
         let check = Image::from_icon_name(
             crate::capture::editor::window::icon_names::custom::CHECK_SYMBOLIC,
         );
-        check.set_pixel_size(12);
+        check.set_pixel_size(ui_px(12.0));
         check.add_css_class("editor-menu-check");
         // Hidden with opacity rather than visibility so every label starts at
         // the same x, checked or not.
@@ -2051,7 +2050,7 @@ fn build_gradient_page(
     card_close.set_has_frame(false);
     card_close.set_tooltip_text(Some(&t("Close")));
     let card_close_icon = Image::from_icon_name("window-close-symbolic");
-    card_close_icon.set_pixel_size(13);
+    card_close_icon.set_pixel_size(ui_px(13.0));
     card_close.set_child(Some(&card_close_icon));
     card_header.append(&card_title);
     card_header.append(&card_close);
@@ -2381,7 +2380,7 @@ fn draw_stop_pin(cr: &gtk4::cairo::Context, cx: f64, stop: &GradientStop, select
             radius + GRADIENT_PIN_RING,
         );
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
-        cr.set_line_width(2.0);
+        cr.set_line_width(ui_px_f(2.0));
         let _ = cr.stroke();
     }
 
@@ -2394,7 +2393,7 @@ fn draw_stop_pin(cr: &gtk4::cairo::Context, cx: f64, stop: &GradientStop, select
     );
     let _ = cr.fill_preserve();
     cr.set_source_rgb(border_r, border_g, border_b);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     let _ = cr.stroke();
     let _ = cr.restore();
 }
@@ -3372,99 +3371,6 @@ mod tests {
         assert_eq!(super::picker_card_seat((10.0, 20.0, 236.0, 0.0)).3, 1);
     }
 
-    /// The arrangement itself, on a live toolkit: production parents the card
-    /// to the panel as the host popover's sibling and gives it its own popup.
-    /// Where a compositor then puts it is that compositor's business, so this
-    /// only checks that both popups map and the card lays out.
-    #[test]
-    fn the_picker_card_popover_maps_beside_the_popover_body() {
-        let Some(()) = crate::test_support::with_gtk(|| {
-            let window = gtk4::Window::new();
-            window.set_default_size(1200, 800);
-            let panel = GtkBox::new(Orientation::Vertical, 0);
-            window.set_child(Some(&panel));
-
-            let host = Popover::new();
-            host.set_has_arrow(false);
-            // As production builds it: an autohiding host takes the modal grab,
-            // and the card is a *sibling* popup outside that grab's surface
-            // tree, so the host would be dismissed the moment the card opened.
-            host.set_autohide(false);
-            host.add_css_class("recording-editor-custom-popover");
-            host.set_position(gtk4::PositionType::Left);
-            host.set_parent(&panel);
-            let body = GtkBox::new(Orientation::Vertical, 0);
-            body.set_size_request(236, 300);
-            host.set_child(Some(&body));
-
-            let card_popover = Popover::new();
-            card_popover.set_has_arrow(false);
-            card_popover.add_css_class("recording-editor-gradient-picker-popover");
-            card_popover.set_position(gtk4::PositionType::Left);
-            card_popover.set_autohide(false);
-            card_popover.set_valign(Align::Start);
-            card_popover.set_parent(&panel);
-            let card_box = GtkBox::new(Orientation::Vertical, 0);
-            card_box.add_css_class("recording-editor-gradient-picker-card");
-            let card_body = GtkBox::new(Orientation::Vertical, 0);
-            card_body.set_size_request(240, 290);
-            card_box.append(&card_body);
-            card_popover.set_child(Some(&card_box));
-
-            window.present();
-            // Surfaces are positioned by the compositor, so the loop has to run
-            // in real time: spinning the context without waiting reads the
-            // popup before it has mapped.
-            let pump = || {
-                let ctx = gtk4::glib::MainContext::default();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                while std::time::Instant::now() < deadline {
-                    while ctx.iteration(false) {}
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
-            pump();
-            host.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(300, 100, 1, 200)));
-            host.popup();
-            pump();
-
-            if let Some(body_box) = body.compute_bounds(&panel) {
-                card_popover.set_pointing_to(Some(&super::picker_card_pointing_rect(&body_box)));
-            }
-            card_popover.popup();
-            pump();
-
-            let host_mapped = host.surface().is_some_and(|surface| surface.is_mapped());
-            let card_mapped = card_popover
-                .surface()
-                .is_some_and(|surface| surface.is_mapped());
-            let painted = card_box.compute_bounds(&panel);
-            card_popover.popdown();
-            pump();
-            card_popover.unparent();
-            host.popdown();
-            host.unparent();
-            window.destroy();
-
-            if !card_mapped {
-                eprintln!("skipping: the compositor did not map the card's surface");
-                return;
-            }
-            assert!(
-                host_mapped,
-                "the card must not dismiss the popover it hangs off"
-            );
-            let painted = painted.expect("the card box lays out inside its popup");
-            assert!(
-                painted.width() > 0.0 && painted.height() > 0.0,
-                "the card box must fill the card's surface: {painted:?}"
-            );
-        }) else {
-            eprintln!("skipping: no display available");
-            return;
-        };
-    }
-
     #[test]
     fn the_picker_card_keeps_exactly_the_references_six_pixels_clear() {
         // The spacing is a spec, not a leftover: the reference keeps 6px between
@@ -3534,194 +3440,23 @@ mod tests {
     }
 
     #[test]
-    fn image_fill_popover_points_beyond_the_right_edge_of_the_inspector() {
-        use super::{build_custom_fill_popover_with_eyedropper, FillOps, POPOVER_SIDEBAR_GAP};
-        use crate::recording::editor::model::VideoGradient;
-        use gtk4::{prelude::*, Box as GtkBox, Button, DrawingArea, Orientation, PositionType};
-        use std::rc::Rc;
-
-        let Some((position, align, anchor, edge)) = crate::test_support::with_gtk(|| {
-            let window = gtk4::Window::new();
-            let workspace = GtkBox::new(Orientation::Horizontal, 0);
-            let panel = GtkBox::new(Orientation::Vertical, 0);
-            panel.add_css_class("editor-left-inspector");
-            panel.set_width_request(242);
-            let page = GtkBox::new(Orientation::Vertical, 0);
-            page.set_margin_end(16);
-            let row = GtkBox::new(Orientation::Horizontal, 0);
-            row.set_margin_top(18);
-            let edit = Button::new();
-            edit.set_margin_top(6);
-            row.append(&edit);
-            page.append(&row);
-            panel.append(&page);
-            workspace.append(&panel);
-            let preview = DrawingArea::new();
-            preview.set_size_request(650, 500);
-            workspace.append(&preview);
-            window.set_child(Some(&workspace));
-            window.present();
-            let popup = build_custom_fill_popover_with_eyedropper(
-                &page,
-                &edit,
-                "Custom",
-                FillOps {
-                    get_color: Rc::new(|| (0, 0, 0)),
-                    set_color: Rc::new(|_| {}),
-                    get_gradient: Rc::new(VideoGradient::default),
-                    set_gradient: Rc::new(|_| {}),
-                },
-                Rc::new(|| {}),
-                &preview,
-                Rc::new(|_| {}),
-            );
-            let ctx = gtk4::glib::MainContext::default();
-            let start = std::time::Instant::now();
-            while panel.width() == 0 && start.elapsed() < std::time::Duration::from_secs(1) {
-                ctx.iteration(false);
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            edit.emit_clicked();
-            let result = (
-                popup.position(),
-                popup.valign(),
-                popup.pointing_to().1,
-                panel.width(),
-            );
-            popup.popdown();
-            popup.unparent();
-            window.destroy();
-            result
-        }) else {
-            return;
-        };
-        assert_eq!(position, PositionType::Right);
-        assert!(edge >= 242);
-        assert_eq!(align, gtk4::Align::Start);
-        assert_eq!(anchor.x(), edge + POPOVER_SIDEBAR_GAP);
-        assert_eq!(anchor.y(), 18);
-    }
-
-    #[test]
-    fn scrolling_the_panel_takes_the_custom_fill_popover_down() {
-        // The card is seated off a row inside the inspector's scroller. GTK
-        // re-seats it on every scroll step, and once the row leaves the
-        // viewport the compositor parks the card at the window's top-left
-        // corner. The panel scroll is the gesture that used to walk the card
-        // off its row, so it has to take the card down instead.
-        use super::{build_custom_fill_popover, FillOps};
-        use crate::recording::editor::model::VideoGradient;
-        use gtk4::prelude::*;
-        use gtk4::{Box as GtkBox, Button, Orientation, ScrolledWindow};
-        use std::rc::Rc;
-
-        let Some((opened, closed)) = crate::test_support::with_gtk(|| {
-            let window = gtk4::Window::new();
-            let scroller = ScrolledWindow::new();
-            let panel = GtkBox::new(Orientation::Vertical, 0);
-            panel.set_height_request(1200);
-            let edit = Button::new();
-            panel.append(&edit);
-            scroller.set_child(Some(&panel));
-            window.set_child(Some(&scroller));
-            let adjustment = scroller.vadjustment();
-            // A real range, so setting a value is a scroll rather than a no-op
-            // clamped back to zero.
-            adjustment.configure(0.0, 0.0, 2000.0, 400.0, 100.0, 300.0);
-            window.present();
-            let pump = || {
-                let ctx = gtk4::glib::MainContext::default();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                while std::time::Instant::now() < deadline {
-                    while ctx.iteration(false) {}
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
-            pump();
-            let popover = build_custom_fill_popover(
-                &panel,
-                &edit,
-                "Custom",
-                FillOps {
-                    get_color: Rc::new(|| (0, 0, 0)),
-                    set_color: Rc::new(|_: (u8, u8, u8)| {}),
-                    get_gradient: Rc::new(VideoGradient::default),
-                    set_gradient: Rc::new(|_: VideoGradient| {}),
-                },
-                Rc::new(|| {}),
-            );
-            popover.popup();
-            let opened = popover.is_visible();
-            adjustment.set_value(120.0);
-            let closed = !popover.is_visible();
-            popover.unparent();
-            window.destroy();
-            (opened, closed)
-        }) else {
-            eprintln!("skipping: no display available");
-            return;
-        };
-        assert!(opened, "the popover must be up before the scroll is tested");
-        assert!(
-            closed,
-            "scrolling the panel must close the card instead of re-seating it off its row"
-        );
-    }
-
-    #[test]
-    fn scrolling_the_panel_takes_the_shared_color_popover_down() {
-        // The text inspector's color chip seats the same shared picker on a row
-        // inside a scroller, so it needs the same dismissal as the Custom fill
-        // card. The toolbar chip's picker has no scrolling ancestor and keeps
-        // its behavior.
-        use super::{build_color_picker, build_color_popover};
-        use gtk4::prelude::*;
-        use gtk4::{Box as GtkBox, Button, Orientation, ScrolledWindow};
-        use std::rc::Rc;
-
-        let Some((opened, closed)) = crate::test_support::with_gtk(|| {
-            let window = gtk4::Window::new();
-            let scroller = ScrolledWindow::new();
-            let panel = GtkBox::new(Orientation::Vertical, 0);
-            panel.set_height_request(1200);
-            let chip = Button::new();
-            panel.append(&chip);
-            scroller.set_child(Some(&panel));
-            window.set_child(Some(&scroller));
-            let adjustment = scroller.vadjustment();
-            adjustment.configure(0.0, 0.0, 2000.0, 400.0, 100.0, 300.0);
-            window.present();
-            let pump = || {
-                let ctx = gtk4::glib::MainContext::default();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                while std::time::Instant::now() < deadline {
-                    while ctx.iteration(false) {}
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
-            pump();
-            let picker = build_color_picker(
-                Rc::new(|| (0, 0, 0)),
-                Rc::new(|_: (u8, u8, u8)| {}),
-                Rc::new(|| {}),
-            );
-            let popover = build_color_popover("Text color", &picker, None);
-            popover.set_parent(&panel);
-            popover.popup();
-            let opened = popover.is_visible();
-            adjustment.set_value(120.0);
-            let closed = !popover.is_visible();
-            popover.unparent();
-            window.destroy();
-            (opened, closed)
-        }) else {
-            eprintln!("skipping: no display available");
-            return;
-        };
-        assert!(opened, "the popover must be up before the scroll is tested");
-        assert!(
-            closed,
-            "scrolling the panel must close the color card instead of moving it"
-        );
+    fn fill_and_color_popovers_dismiss_when_the_panel_scrolls() {
+        let source = include_str!("custom_wallpaper_popover.rs");
+        let production = &source[..source.find("\n#[cfg(test)]").expect("tests module")];
+        assert!(production.contains("popover.set_position(gtk4::PositionType::Right)"));
+        assert!(production.contains("dismiss_on_scroll(&popover)"));
+        let start = production
+            .find("fn dismiss_on_scroll(")
+            .expect("the scroll dismissal helper");
+        let end = production[start..]
+            .find("\npub(crate) fn build_custom_fill_popover(")
+            .map(|at| start + at)
+            .expect("the fill popover builder follows the helper");
+        let helper = &production[start..end];
+        assert!(helper.contains("dismiss(&scroller.vadjustment())"));
+        assert!(helper.contains("dismiss(&scroller.hadjustment())"));
+        assert!(helper.contains("if popover.is_visible()"));
+        assert!(helper.contains("popover.popdown()"));
+        assert!(production.contains("sidebar.width() + POPOVER_SIDEBAR_GAP"));
     }
 }

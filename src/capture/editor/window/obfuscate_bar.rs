@@ -4,6 +4,7 @@
 //! active or Select holds an obfuscation. Only the intensity slider follows
 //! the draft or selected region; Blackout has no intensity slider.
 
+use crate::capture::editor::ui_support::ui_px;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -95,7 +96,7 @@ pub(super) fn build_obfuscate_bar(
     slider.add_css_class("editor-toolbar-size-slider");
     slider.add_css_class("editor-obfuscate-intensity-slider");
     slider.set_draw_value(false);
-    slider.set_size_request(200, -1);
+    slider.set_size_request(ui_px(200.0), -1);
     slider.set_halign(Align::Fill);
     slider.set_valign(Align::Center);
     slider.set_hexpand(true);

@@ -45,6 +45,10 @@ const REQUEST_STEP_SECONDS: f64 = 1.0 / 60.0;
 const STILL_REPAINT_DELAY: Duration = Duration::from_millis(120);
 /// The preview decodes at this width; the bubble is never larger on screen.
 const PREVIEW_WIDTH: u32 = 720;
+/// How far the playhead can move before the streaming decoder restarts.
+const STREAM_RESTART_SECONDS: f64 = 0.25;
+/// How many streamed frames reuse a matte before asking for a fresh one.
+const MATTE_REFRESH_FRAMES: u32 = 6;
 /// A portrait camera decodes taller than it is wide, up to this edge.
 const PREVIEW_MAX_HEIGHT: u32 = 1280;
 /// The smallest bubble the panel can make, as a fraction of the frame width.
@@ -144,7 +148,7 @@ const CAMERA_SPRING_HISTORY_SECONDS: f64 = 2.0;
 /// A rectangle in whichever units its caller works in: fractions of the frame
 /// for layout math, pixels for drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Rect {
+pub struct Rect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -194,8 +198,8 @@ impl Rect {
 /// Fractions of the frame, so the layer renders the same at any output size.
 /// `radius` is a fraction of the shorter side: zero is a rectangle, one is an
 /// ellipse inscribed in the rect.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct LayerSettings {
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LayerSettings {
     pub enabled: bool,
     /// The camera fills the frame instead of sitting in a bubble.
     pub fullscreen: bool,
@@ -426,7 +430,7 @@ fn travel_offset(alignment: f64, travel: f64) -> f64 {
 /// One of the five ways a recording can frame its camera.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum CameraLayout {
+pub enum CameraLayout {
     /// The camera's bubble over the screen, placed by the layer settings.
     #[default]
     CameraOverlay,
@@ -442,7 +446,7 @@ pub(super) enum CameraLayout {
 
 /// A layout change at an instant of composition time.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub(super) struct LayoutCue {
+pub struct LayoutCue {
     /// Composition seconds, where the composition starts at zero.
     pub at: f64,
     pub layout: CameraLayout,
@@ -457,7 +461,7 @@ pub(super) struct LayoutCue {
 /// Every layout the composition uses, and how it moves between them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct LayoutSettings {
+pub struct LayoutSettings {
     pub default_layout: CameraLayout,
     pub cues: Vec<LayoutCue>,
     /// Any non-zero value moves the change on the studied layout spring; zero
@@ -1518,7 +1522,7 @@ fn overlay_padding_scale(geometry: Geometry) -> f64 {
 
 /// Whether the studied rule shrinks the camera at `time`: inside an enabled
 /// zoom clip, or inside the lead-in before a clip that is not instant.
-fn zoom_shrinks_camera_at(clips: &[super::timeline::ZoomClip], time: f64, lead_in: f64) -> bool {
+fn zoom_shrinks_camera_at(clips: &[super::model::ZoomClip], time: f64, lead_in: f64) -> bool {
     clips.iter().filter(|clip| !clip.hidden).any(|clip| {
         (time >= clip.start && time <= clip.end)
             || (lead_in > 0.0 && !clip.instant && time >= clip.start - lead_in && time < clip.start)
@@ -1529,7 +1533,7 @@ fn zoom_shrinks_camera_at(clips: &[super::timeline::ZoomClip], time: f64, lead_i
 /// normal size, 1 at [`ZOOMED_CAMERA_SCALE`]. The 0/1 target is followed by
 /// the studied camera spring in 1 ms semi-implicit Euler steps, replayed
 /// over the last two seconds so a seek lands where playback does.
-pub(super) fn zoom_shrink_at(clips: &[super::timeline::ZoomClip], time: f64, lead_in: f64) -> f64 {
+pub(super) fn zoom_shrink_at(clips: &[super::model::ZoomClip], time: f64, lead_in: f64) -> f64 {
     if !time.is_finite() || clips.iter().all(|clip| clip.hidden) {
         return 0.0;
     }
@@ -1917,6 +1921,13 @@ fn draw_camera_cover_blurred(
 struct Job {
     path: PathBuf,
     seconds: f64,
+    /// Whether the camera layer is on screen; a hidden layer stops streaming.
+    visible: bool,
+    /// Whether the transport is playing; playback streams frames, a still
+    /// decodes exactly the requested one.
+    playing: bool,
+    /// The clip's frame rate, used to pace and match streamed frames.
+    fps: f64,
     /// The document that asked for this frame. A decode that finishes after
     /// another document loaded must not publish into the new one.
     generation: u64,
@@ -1935,8 +1946,24 @@ struct Frame {
     height: u32,
     stamp: u64,
     pixels: Vec<u8>,
-    /// Full-frame person alpha, when the document uses the cutout.
-    mask: Option<Vec<f32>>,
+    /// Full-frame person alpha, when the document uses the cutout. Shared so
+    /// streamed frames can reuse the last matte without copying it.
+    mask: Option<Arc<Vec<f32>>>,
+}
+
+struct MatteJob {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    generation: u64,
+    matte: (f64, f64),
+}
+
+struct MatteCache {
+    generation: u64,
+    size: (u32, u32),
+    matte: (f64, f64),
+    mask: Arc<Vec<f32>>,
 }
 
 enum CameraError {
@@ -1954,6 +1981,8 @@ impl CameraError {
 
 struct Shared {
     job: Mutex<Option<Job>>,
+    matte_job: Mutex<Option<MatteJob>>,
+    matte_cache: Mutex<Option<MatteCache>>,
     frame: Mutex<Option<Frame>>,
     stamp: Mutex<u64>,
     error: Mutex<Option<CameraError>>,
@@ -1976,6 +2005,8 @@ struct Track {
     last_frame: f64,
     /// The camera's own frame size, from the sidecar.
     camera_size: (u32, u32),
+    /// The clip's frame rate, probed once when it loads.
+    fps: f64,
 }
 
 fn last_camera_seconds(duration: f64, fps: Option<f64>) -> f64 {
@@ -2097,17 +2128,46 @@ struct State {
     shadow_cache: RefCell<Vec<(Rc<super::camera_shadow::ShadowMask>, f64, ImageSurface)>>,
     /// The zoom clips the preview samples its layout trail from, and the
     /// settings that trail reads.
-    zoom_clips: RefCell<Vec<super::timeline::ZoomClip>>,
+    zoom_clips: RefCell<Vec<super::model::ZoomClip>>,
     zoom_lead_in: Cell<f64>,
     zoom_frame_rate: Cell<f64>,
     zoom_motion_blur: Cell<f64>,
     requested: Cell<f64>,
+    requested_playing: Cell<bool>,
     requested_cutout: Cell<bool>,
     requested_matte: Cell<(f64, f64)>,
     repaint: Rc<dyn Fn()>,
     /// Told when the stage aspect or the split gap changes, so the panel's
     /// automatic Width readout follows the stage.
     stage_listener: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+fn video_rect_for(
+    allocation_width: f64,
+    allocation_height: f64,
+    video_width: f64,
+    video_height: f64,
+) -> Option<Rect> {
+    if !allocation_width.is_finite()
+        || !allocation_height.is_finite()
+        || !video_width.is_finite()
+        || !video_height.is_finite()
+        || allocation_width <= 0.0
+        || allocation_height <= 0.0
+        || video_width <= 0.0
+        || video_height <= 0.0
+    {
+        return None;
+    }
+    let scale = (allocation_width / video_width).min(allocation_height / video_height);
+    let width = video_width * scale;
+    let height = video_height * scale;
+    Some(Rect {
+        x: (allocation_width - width) / 2.0,
+        y: (allocation_height - height) / 2.0,
+        width,
+        height,
+    })
 }
 
 /// The editor's camera layer: what to draw, from which track, and when.
@@ -2120,6 +2180,8 @@ impl WebcamModel {
     pub fn new(repaint: Rc<dyn Fn()>) -> Self {
         let shared = Arc::new(Shared {
             job: Mutex::new(None),
+            matte_job: Mutex::new(None),
+            matte_cache: Mutex::new(None),
             frame: Mutex::new(None),
             stamp: Mutex::new(0),
             error: Mutex::new(None),
@@ -2128,6 +2190,8 @@ impl WebcamModel {
         });
         let worker = shared.clone();
         thread::spawn(move || decode_loop(worker));
+        let mate = shared.clone();
+        thread::spawn(move || matte_loop(mate));
         Self {
             state: Rc::new(State {
                 shared,
@@ -2155,6 +2219,7 @@ impl WebcamModel {
                 zoom_frame_rate: Cell::new(60.0),
                 zoom_motion_blur: Cell::new(1.0),
                 requested: Cell::new(-1.0),
+                requested_playing: Cell::new(false),
                 requested_cutout: Cell::new(false),
                 requested_matte: Cell::new((0.0, 0.0)),
                 repaint,
@@ -2163,10 +2228,8 @@ impl WebcamModel {
         }
     }
 
-    /// Point the layer at a document. A recording without a camera, or whose
-    /// track has gone missing, has no layer at all; the layouts fall back to
-    /// the default with no cues.
-    pub fn load(&self, video: Option<&Path>, video_seconds: f64) {
+    /// Clear the current camera track and its caches.
+    fn reset_track(&self) {
         let mut generation = self.state.shared.generation.lock().unwrap();
         *generation += 1;
         *self.state.track.borrow_mut() = None;
@@ -2184,13 +2247,75 @@ impl WebcamModel {
         self.state.shadow_cache.borrow_mut().clear();
         self.state.zoom_clips.borrow_mut().clear();
         self.state.requested.set(-1.0);
+        self.state.requested_playing.set(false);
         self.state.requested_cutout.set(false);
         self.state.requested_matte.set((0.0, 0.0));
         *self.state.shared.frame.lock().unwrap() = None;
         *self.state.shared.job.lock().unwrap() = None;
+        *self.state.shared.matte_job.lock().unwrap() = None;
+        *self.state.shared.matte_cache.lock().unwrap() = None;
         *self.state.shared.error.lock().unwrap() = None;
         *self.state.shared.silence.lock().unwrap() = None;
-        drop(generation);
+    }
+
+    /// Start decoding `camera` as the camera track for `video`, which supplies
+    /// the audio silence analysis when available.
+    pub fn load_clip(&self, video: Option<&Path>, camera: &Path, video_seconds: f64) {
+        self.reset_track();
+        let metadata = match crate::recording::editor::ffmpeg::probe_metadata(camera) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                *self.state.shared.error.lock().unwrap() = Some(CameraError::Decode(format!(
+                    "could not read the camera clip: {error}"
+                )));
+                return;
+            }
+        };
+        let video_seconds = if video_seconds > 0.0 {
+            video_seconds
+        } else {
+            video
+                .and_then(|video| crate::recording::editor::ffmpeg::probe_duration(video).ok())
+                .unwrap_or(metadata.duration_seconds)
+        };
+        let seeded = LayerSettings::default();
+        let seeded_layouts = LayoutSettings {
+            default_layout: layout_from_legacy(&seeded),
+            ..LayoutSettings::default()
+        };
+        *self.state.seeded.borrow_mut() = Some(seeded);
+        *self.state.layer.borrow_mut() = Some(seeded);
+        *self.state.layouts.borrow_mut() = seeded_layouts.clone();
+        *self.state.seeded_layouts.borrow_mut() = seeded_layouts;
+        let fps = crate::recording::editor::ffmpeg::probe_frame_rate(camera).unwrap_or(30.0);
+        let last_frame = last_camera_seconds(metadata.duration_seconds, Some(fps));
+        *self.state.track.borrow_mut() = Some(Track {
+            path: camera.to_path_buf(),
+            duration: metadata.duration_seconds,
+            start: 0.0,
+            video_seconds,
+            last_frame,
+            camera_size: (metadata.width, metadata.height),
+            fps,
+        });
+        let source = video.unwrap_or(camera).to_path_buf();
+        *self.state.source_path.borrow_mut() = Some(source.clone());
+        *self.state.shared.silence.lock().unwrap() = None;
+        let shared = self.state.shared.clone();
+        let generation = *shared.generation.lock().unwrap();
+        thread::spawn(move || {
+            let ranges = super::silence::silent_ranges(&source);
+            if *shared.generation.lock().unwrap() == generation {
+                *shared.silence.lock().unwrap() = Some(ranges);
+            }
+        });
+    }
+
+    /// Point the layer at a document. A recording without a camera, or whose
+    /// track has gone missing, has no layer at all; the layouts fall back to
+    /// the default with no cues.
+    pub fn load(&self, video: Option<&Path>, video_seconds: f64) {
+        self.reset_track();
 
         let Some(video) = video else { return };
         let Some(sidecar) = PointerSidecar::load_next_to_video(video) else {
@@ -2229,10 +2354,8 @@ impl WebcamModel {
         *self.state.layer.borrow_mut() = Some(seeded);
         *self.state.layouts.borrow_mut() = seeded_layouts.clone();
         *self.state.seeded_layouts.borrow_mut() = seeded_layouts;
-        let last_frame = last_camera_seconds(
-            track.duration,
-            crate::recording::editor::ffmpeg::probe_frame_rate(&path),
-        );
+        let fps = crate::recording::editor::ffmpeg::probe_frame_rate(&path).unwrap_or(30.0);
+        let last_frame = last_camera_seconds(track.duration, Some(fps));
         *self.state.track.borrow_mut() = Some(Track {
             path,
             duration: track.duration,
@@ -2240,6 +2363,7 @@ impl WebcamModel {
             video_seconds,
             last_frame,
             camera_size: (track.width, track.height),
+            fps,
         });
         *self.state.source_path.borrow_mut() = Some(video.to_path_buf());
         *self.state.shared.silence.lock().unwrap() = None;
@@ -2258,6 +2382,24 @@ impl WebcamModel {
 
     pub fn has_track(&self) -> bool {
         self.state.track.borrow().is_some()
+    }
+
+    /// The camera clip currently loaded, for the sidebar's clip card.
+    pub fn track_path(&self) -> Option<PathBuf> {
+        self.state
+            .track
+            .borrow()
+            .as_ref()
+            .map(|track| track.path.clone())
+    }
+
+    /// The loaded camera clip's length in seconds.
+    pub fn clip_duration(&self) -> Option<f64> {
+        self.state
+            .track
+            .borrow()
+            .as_ref()
+            .map(|track| track.duration)
     }
 
     /// The layer the panel edits, or `None` for a recording without a camera.
@@ -2404,10 +2546,12 @@ impl WebcamModel {
     pub(super) fn set_split_rest_at(
         &self,
         time: f64,
-        zooms: &[super::timeline::ZoomClip],
-        mapping: &super::zoom::TimeMapping,
+        zooms: &[super::model::ZoomClip],
+        mapping: &super::camera_time::TimeMapping,
         duration: f64,
-        zoom: super::zoom::ZoomCameraSettings,
+        zoom: super::model::ZoomCameraSettings,
+        frame_rate: f64,
+        stage_aspect: f64,
         source_size: Option<(u32, u32)>,
         sidecar: impl FnOnce() -> Option<crate::recording::editor::sidecar::PointerSidecar>,
     ) {
@@ -2415,11 +2559,14 @@ impl WebcamModel {
         // when the split has nothing to place.
         self.state
             .zoom_frame_rate
-            .set(if zoom.frame_rate.is_finite() && zoom.frame_rate > 0.0 {
-                zoom.frame_rate
+            .set(if frame_rate.is_finite() && frame_rate > 0.0 {
+                frame_rate
             } else {
                 30.0
             });
+        if stage_aspect.is_finite() && stage_aspect > 0.0 {
+            self.state.stage_aspect.set(stage_aspect);
+        }
         self.state
             .zoom_motion_blur
             .set(if zoom.motion_blur.is_finite() {
@@ -2450,9 +2597,10 @@ impl WebcamModel {
             return;
         };
         let video_aspect = f64::from(width) / f64::from(height);
-        let stage = match self.state.stage_aspect.get() {
-            aspect if aspect > 0.0 => aspect,
-            _ => video_aspect,
+        let stage = if stage_aspect.is_finite() && stage_aspect > 0.0 {
+            stage_aspect
+        } else {
+            video_aspect
         };
         let key = super::split_rest::SplitRestKey {
             layouts: self.state.layouts.borrow().clone(),
@@ -2470,6 +2618,11 @@ impl WebcamModel {
             mapping: mapping.clone(),
             duration,
             zoom,
+            frame_rate: if frame_rate.is_finite() && frame_rate > 0.0 {
+                frame_rate
+            } else {
+                30.0
+            },
         };
         let mut cached = self.state.split_rest_plan.borrow_mut();
         if cached.as_ref().map(|(cached_key, _)| cached_key) != Some(&key) {
@@ -2729,9 +2882,10 @@ impl WebcamModel {
         })
     }
 
-    /// Ask for the frame the playhead needs. The decode runs on a worker, and
-    /// the still preview repaints once it lands; playback repaints anyway.
-    pub fn request(&self, source_seconds: f64) {
+    /// Ask for the frame the playhead needs. Playback streams frames from a
+    /// persistent decoder; a still decodes exactly the requested frame and
+    /// repaints once it lands.
+    pub fn request(&self, source_seconds: f64, playing: bool) {
         self.state.source_seconds.set(source_seconds);
         let Some(target) = self.target_seconds(source_seconds) else {
             return;
@@ -2739,24 +2893,20 @@ impl WebcamModel {
         let Some(settings) = self.settings() else {
             return;
         };
-        if !self
+        let visible = self
             .state
             .layouts
             .borrow()
-            .camera_visible_at(self.state.composition_seconds.get(), settings)
-        {
-            self.state.requested.set(-1.0);
-            return;
-        }
+            .camera_visible_at(self.state.composition_seconds.get(), settings);
         let cutout = self
             .layout_frame(None)
             .is_some_and(|frame| frame.cutout > 1e-3);
-        let (path, camera_size) = {
+        let (path, camera_size, fps) = {
             let track = self.state.track.borrow();
             let Some(track) = track.as_ref() else {
                 return;
             };
-            (track.path.clone(), track.camera_size)
+            (track.path.clone(), track.camera_size, track.fps)
         };
         let job_width = preview_size(camera_size).0;
         let matte = {
@@ -2766,13 +2916,38 @@ impl WebcamModel {
                 layouts.cutout_inset * f64::from(job_width) / f64::from(camera_size.0.max(1)),
             )
         };
-        if (self.state.requested.get() - target).abs() < REQUEST_STEP_SECONDS
+        let playing_changed = self.state.requested_playing.get() != playing;
+        if !visible {
+            if !self.state.requested_playing.get() && !playing_changed {
+                self.state.requested.set(-1.0);
+                return;
+            }
+            self.state.requested.set(-1.0);
+            self.state.requested_playing.set(false);
+            let generation = *self.state.shared.generation.lock().unwrap();
+            *self.state.shared.job.lock().unwrap() = Some(Job {
+                path,
+                seconds: target,
+                visible: false,
+                playing: false,
+                generation,
+                size: preview_size(camera_size),
+                cutout: false,
+                matte,
+                fps,
+            });
+            return;
+        }
+        if !playing
+            && !playing_changed
+            && (self.state.requested.get() - target).abs() < REQUEST_STEP_SECONDS
             && self.state.requested_cutout.get() == cutout
             && self.state.requested_matte.get() == matte
         {
             return;
         }
         self.state.requested.set(target);
+        self.state.requested_playing.set(playing);
         self.state.requested_cutout.set(cutout);
         self.state.requested_matte.set(matte);
 
@@ -2780,14 +2955,19 @@ impl WebcamModel {
         *self.state.shared.job.lock().unwrap() = Some(Job {
             path,
             seconds: target,
+            visible: true,
+            playing,
             generation,
             size: preview_size(camera_size),
             cutout,
             matte,
+            fps,
         });
 
-        let repaint = self.state.repaint.clone();
-        glib::timeout_add_local_once(STILL_REPAINT_DELAY, move || repaint());
+        if !playing {
+            let repaint = self.state.repaint.clone();
+            glib::timeout_add_local_once(STILL_REPAINT_DELAY, move || repaint());
+        }
     }
 
     /// Draw the layout's camera over the picture.
@@ -2817,7 +2997,7 @@ impl WebcamModel {
         let video = match video {
             Some(video) => video,
             None => {
-                let Some(video) = super::cursor::video_rect_for(
+                let Some(video) = video_rect_for(
                     f64::from(allocation_width),
                     f64::from(allocation_height),
                     f64::from(width),
@@ -2825,12 +3005,7 @@ impl WebcamModel {
                 ) else {
                     return;
                 };
-                Rect {
-                    x: video.x,
-                    y: video.y,
-                    width: video.width,
-                    height: video.height,
-                }
+                video
             }
         };
         let canvas = Rect {
@@ -3026,7 +3201,7 @@ impl WebcamModel {
         }
         let guard = self.state.shared.frame.lock().unwrap();
         let frame = guard.as_ref()?;
-        let mask = frame.mask.as_deref()?;
+        let mask = frame.mask.as_deref().map(Vec::as_slice)?;
         let quantized = (cutout * 1000.0).round() / 1000.0;
         if let Some((stamp, cached, surface)) = self.state.cutout_cache.borrow().as_ref() {
             if *stamp == frame.stamp && (*cached - quantized).abs() < 1e-9 {
@@ -3106,6 +3281,73 @@ impl WebcamExport {
     pub fn time_scale(&self) -> f64 {
         self.clock().time_scale()
     }
+}
+
+/// Build the camera layer an export should bake from the editor state.
+/// Imported camera clips and the recorder's sidecar track both work; settings
+/// and layouts the user has not touched fall back to the recording's own.
+pub(super) fn export_for_state(state: &super::model::VideoEditState) -> Option<WebcamExport> {
+    let (path, start, track_seconds, video_seconds, source_size, seeded) =
+        if let Some(clip) = state.webcam_clip.as_ref() {
+            let metadata = crate::recording::editor::ffmpeg::probe_metadata(clip).ok()?;
+            (
+                clip.to_path_buf(),
+                0.0,
+                metadata.duration_seconds,
+                state.metadata.duration_seconds,
+                (metadata.width, metadata.height),
+                LayerSettings::default(),
+            )
+        } else {
+            let sidecar = crate::recording::editor::sidecar::PointerSidecar::load_next_to_video(
+                &state.footage_path(),
+            )?;
+            let track = sidecar.webcam.as_ref().filter(|track| track.is_valid())?;
+            let path = sidecar.webcam_path(&state.footage_path())?.to_path_buf();
+            (
+                path,
+                track.start,
+                track.duration,
+                state.metadata.duration_seconds,
+                (track.width, track.height),
+                LayerSettings::from_track(track),
+            )
+        };
+    let seeded_layouts = LayoutSettings {
+        default_layout: layout_from_legacy(&seeded),
+        ..LayoutSettings::default()
+    };
+    let settings = state.webcam_settings.unwrap_or(seeded).clamped();
+    let layouts = state
+        .webcam_layouts
+        .clone()
+        .unwrap_or(seeded_layouts)
+        .clamped();
+    if !layouts.uses_camera() || !settings.enabled {
+        return None;
+    }
+    let silence = if settings.hide_during_silence.is_some() {
+        super::silence::silent_ranges(&state.footage_path()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let last_frame = last_camera_seconds(
+        track_seconds,
+        crate::recording::editor::ffmpeg::probe_frame_rate(&path),
+    );
+    Some(WebcamExport {
+        path,
+        settings,
+        layouts,
+        split_gap: 0.0,
+        pane_radius: 0.0,
+        track_seconds,
+        start,
+        video_seconds,
+        last_frame,
+        source_size,
+        silence,
+    })
 }
 
 /// The layout a legacy layer starts from. Old project files only know the
@@ -3227,7 +3469,7 @@ fn publish_frame(
     pixels: Vec<u8>,
     width: u32,
     height: u32,
-    mask: Option<Vec<f32>>,
+    mask: Option<Arc<Vec<f32>>>,
 ) -> bool {
     with_current_generation(shared, job, || {
         if job.cutout && mask.is_some() {
@@ -3251,91 +3493,406 @@ fn publish_frame(
     })
 }
 
-fn decode_loop(shared: Arc<Shared>) {
-    let mut processor: Option<CutoutProcessor> = None;
-    let mut matte_failed = false;
-    let mut generation = 0;
-    loop {
-        let job = shared.job.lock().unwrap().take();
-        let Some(job) = job else {
-            thread::sleep(Duration::from_millis(8));
-            continue;
-        };
-        if job.generation != generation {
-            generation = job.generation;
-            matte_failed = false;
-        }
-        let Some((pixels, width, height)) = decode_frame(&job.path, job.seconds, job.size) else {
-            with_current_generation(shared.as_ref(), &job, || {
-                let mut error = shared.error.lock().unwrap();
-                if error.is_none() {
-                    *error = Some(CameraError::Decode(
-                        "the camera frame could not be decoded".to_string(),
-                    ));
-                }
-            });
-            continue;
-        };
-        with_current_generation(shared.as_ref(), &job, || {
-            let mut error = shared.error.lock().unwrap();
-            if matches!(error.as_ref(), Some(CameraError::Decode(_))) {
-                *error = None;
-            }
-        });
-        let mask = if job.cutout && !matte_failed {
-            if processor.is_none() {
-                match CutoutProcessor::new() {
-                    Ok(created) => processor = Some(created),
-                    Err(error) => {
-                        matte_failed = true;
-                        with_current_generation(shared.as_ref(), &job, || {
-                            *shared.error.lock().unwrap() = Some(CameraError::Cutout(format!(
-                                "the camera cutout could not start: {error}"
-                            )));
-                        });
-                    }
-                };
-            }
-            match processor.as_mut() {
-                Some(processor) => match processor.matte(&pixels, (width, height)) {
-                    Ok(mut mask) => {
-                        refine_matte(&mut mask, (width, height), job.matte.0, job.matte.1);
-                        Some(mask)
-                    }
-                    Err(error) => {
-                        with_current_generation(shared.as_ref(), &job, || {
-                            *shared.error.lock().unwrap() = Some(CameraError::Cutout(format!(
-                                "the camera cutout failed: {error}"
-                            )));
-                        });
-                        None
-                    }
-                },
-                None => None,
-            }
-        } else {
-            None
-        };
-        publish_frame(shared.as_ref(), &job, pixels, width, height, mask);
-    }
+/// A persistent rawvideo decoder for sequential playback. ffmpeg is paced at
+/// the clip's own frame rate, so the worker reads at playback speed instead of
+/// spawning a process for every request.
+struct StreamDecoder {
+    child: Child,
+    stdout: ChildStdout,
+    path: PathBuf,
+    size: (u32, u32),
+    fps: f64,
+    next_seconds: f64,
+    last_seconds: f64,
+    eof: bool,
 }
 
-fn decode_frame(path: &Path, seconds: f64, size: (u32, u32)) -> Option<(Vec<u8>, u32, u32)> {
-    let (width, height) = size;
-    let frame_len = width as usize * height as usize * 4;
-    let mut child =
-        crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
+impl StreamDecoder {
+    fn start(job: &Job) -> Option<Self> {
+        let (width, height) = job.size;
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-            .args(["-ss", &format!("{seconds:.6}")])
+            .args(["-ss", &format!("{:.6}", job.seconds)])
+            .arg("-re")
             .arg("-i")
-            .arg(path)
-            .args(["-frames:v", "1"])
+            .arg(&job.path)
             .args(["-vf", &format!("scale={width}:{height},setsar=1")])
             .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
+        let stdout = child.stdout.take()?;
+        let fps = job.fps.max(1.0);
+        Some(Self {
+            child,
+            stdout,
+            path: job.path.clone(),
+            size: job.size,
+            fps,
+            next_seconds: job.seconds,
+            last_seconds: job.seconds,
+            eof: false,
+        })
+    }
+
+    /// Whether the stream can keep serving `job`, or must restart at its
+    /// position because the clip, decode size, or playhead moved away.
+    fn needs_restart(&self, job: &Job) -> bool {
+        stream_needs_restart(&self.path, self.size, self.fps, self.next_seconds, job)
+    }
+
+    fn read_frame(&mut self) -> Option<(Vec<u8>, f64)> {
+        if self.eof {
+            return None;
+        }
+        let (width, height) = self.size;
+        let mut buffer = vec![0u8; width as usize * height as usize * 4];
+        if self.stdout.read_exact(&mut buffer).is_err() {
+            self.eof = true;
+            return None;
+        }
+        let seconds = self.next_seconds;
+        self.last_seconds = seconds;
+        self.next_seconds += 1.0 / self.fps.max(1.0);
+        Some((buffer, seconds))
+    }
+}
+
+fn stream_needs_restart(
+    path: &Path,
+    size: (u32, u32),
+    fps: f64,
+    next_seconds: f64,
+    job: &Job,
+) -> bool {
+    let fps = fps.max(1.0);
+    if path != job.path || size != job.size || (fps - job.fps.max(1.0)).abs() > 1e-3 {
+        return true;
+    }
+    let tolerance = 1.5 / fps;
+    job.seconds < next_seconds - tolerance || job.seconds - next_seconds > STREAM_RESTART_SECONDS
+}
+
+fn stream_frame_is_stale(requested: f64, frame_seconds: f64, fps: f64) -> bool {
+    requested - frame_seconds > 2.0 / fps.max(1.0)
+}
+
+impl Drop for StreamDecoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn cached_mask(shared: &Shared, job: &Job) -> Option<Arc<Vec<f32>>> {
+    let cache = shared.matte_cache.lock().unwrap();
+    let cache = cache.as_ref()?;
+    if cache.generation != job.generation || cache.size != job.size {
+        return None;
+    }
+    Some(cache.mask.clone())
+}
+
+fn matte_is_fresh(shared: &Shared, job: &Job) -> bool {
+    shared
+        .matte_cache
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|cache| {
+            cache.generation == job.generation && cache.size == job.size && cache.matte == job.matte
+        })
+}
+
+fn set_decode_error(shared: &Shared, job: &Job, message: &str) {
+    with_current_generation(shared, job, || {
+        let mut error = shared.error.lock().unwrap();
+        if error.is_none() {
+            *error = Some(CameraError::Decode(message.to_string()));
+        }
+    });
+}
+
+/// The person matte runs on its own worker so streamed frames publish without
+/// waiting for inference. It refreshes the reusable matte cache as frames
+/// arrive.
+fn matte_loop(shared: Arc<Shared>) {
+    let mut processor: Option<CutoutProcessor> = None;
+    let mut failed = false;
+    let mut generation = 0;
+    loop {
+        let job = shared.matte_job.lock().unwrap().take();
+        let Some(job) = job else {
+            thread::sleep(Duration::from_millis(8));
+            continue;
+        };
+        if job.generation != generation {
+            generation = job.generation;
+            failed = false;
+        }
+        if failed {
+            continue;
+        }
+        if processor.is_none() {
+            match CutoutProcessor::new() {
+                Ok(created) => processor = Some(created),
+                Err(error) => {
+                    failed = true;
+                    let generation_now = shared.generation.lock().unwrap();
+                    if *generation_now == job.generation {
+                        *shared.error.lock().unwrap() = Some(CameraError::Cutout(format!(
+                            "the camera cutout could not start: {error}"
+                        )));
+                    }
+                    continue;
+                }
+            }
+        }
+        let Some(processor) = processor.as_mut() else {
+            continue;
+        };
+        match processor.matte(&job.pixels, (job.width, job.height)) {
+            Ok(mut mask) => {
+                refine_matte(&mut mask, (job.width, job.height), job.matte.0, job.matte.1);
+                let generation_now = shared.generation.lock().unwrap();
+                if *generation_now != job.generation {
+                    continue;
+                }
+                *shared.matte_cache.lock().unwrap() = Some(MatteCache {
+                    generation: job.generation,
+                    size: (job.width, job.height),
+                    matte: job.matte,
+                    mask: Arc::new(mask),
+                });
+                let mut error = shared.error.lock().unwrap();
+                if error.is_some() {
+                    *error = None;
+                }
+            }
+            Err(error) => {
+                let generation_now = shared.generation.lock().unwrap();
+                if *generation_now == job.generation {
+                    *shared.error.lock().unwrap() = Some(CameraError::Cutout(format!(
+                        "the camera cutout failed: {error}"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+fn decode_still(
+    shared: &Shared,
+    job: &Job,
+    processor: &mut Option<CutoutProcessor>,
+    matte_failed: &mut bool,
+) {
+    let Some((pixels, width, height)) = decode_frame(&job.path, job.seconds, job.size) else {
+        set_decode_error(shared, job, "the camera frame could not be decoded");
+        return;
+    };
+    with_current_generation(shared, job, || {
+        let mut error = shared.error.lock().unwrap();
+        if matches!(error.as_ref(), Some(CameraError::Decode(_))) {
+            *error = None;
+        }
+    });
+    let mask = if job.cutout && !*matte_failed {
+        if processor.is_none() {
+            match CutoutProcessor::new() {
+                Ok(created) => *processor = Some(created),
+                Err(error) => {
+                    *matte_failed = true;
+                    with_current_generation(shared, job, || {
+                        *shared.error.lock().unwrap() = Some(CameraError::Cutout(format!(
+                            "the camera cutout could not start: {error}"
+                        )));
+                    });
+                }
+            }
+        }
+        match processor.as_mut() {
+            Some(processor) => match processor.matte(&pixels, (width, height)) {
+                Ok(mut mask) => {
+                    refine_matte(&mut mask, (width, height), job.matte.0, job.matte.1);
+                    Some(Arc::new(mask))
+                }
+                Err(error) => {
+                    with_current_generation(shared, job, || {
+                        *shared.error.lock().unwrap() = Some(CameraError::Cutout(format!(
+                            "the camera cutout failed: {error}"
+                        )));
+                    });
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+    if let Some(mask) = &mask {
+        let generation = shared.generation.lock().unwrap();
+        if *generation == job.generation {
+            *shared.matte_cache.lock().unwrap() = Some(MatteCache {
+                generation: job.generation,
+                size: job.size,
+                matte: job.matte,
+                mask: mask.clone(),
+            });
+        }
+    }
+    publish_frame(shared, job, pixels, width, height, mask);
+}
+
+fn decode_loop(shared: Arc<Shared>) {
+    let mut processor: Option<CutoutProcessor> = None;
+    let mut matte_failed = false;
+    let mut generation = 0;
+    let mut stream: Option<StreamDecoder> = None;
+    let mut pending: Option<Job> = None;
+    let mut matte_frames = 0u32;
+    loop {
+        if let Some(job) = shared.job.lock().unwrap().take() {
+            if job.generation != generation {
+                generation = job.generation;
+                matte_failed = false;
+                stream = None;
+                matte_frames = 0;
+                *shared.matte_cache.lock().unwrap() = None;
+                *shared.matte_job.lock().unwrap() = None;
+            }
+            if !job.visible {
+                stream = None;
+                pending = None;
+                continue;
+            }
+            if !job.playing {
+                stream = None;
+                pending = None;
+                decode_still(&shared, &job, &mut processor, &mut matte_failed);
+                continue;
+            }
+            pending = Some(job);
+        }
+        let Some(job) = pending.as_ref() else {
+            thread::sleep(Duration::from_millis(8));
+            continue;
+        };
+        if !job.visible {
+            stream = None;
+            pending = None;
+            continue;
+        }
+        if !job.playing {
+            stream = None;
+            let job = pending.take().unwrap();
+            decode_still(&shared, &job, &mut processor, &mut matte_failed);
+            continue;
+        }
+        if stream
+            .as_ref()
+            .is_none_or(|stream| stream.needs_restart(job))
+        {
+            stream = StreamDecoder::start(job);
+            matte_frames = 0;
+            if stream.is_none() {
+                set_decode_error(&shared, job, "the camera stream could not start");
+                thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+        }
+        if stream.as_ref().is_some_and(|stream| stream.eof) {
+            let last = stream.as_ref().map_or(job.seconds, |s| s.last_seconds);
+            if job.seconds < last - STREAM_RESTART_SECONDS {
+                stream = None;
+                continue;
+            }
+            thread::sleep(Duration::from_millis(8));
+            continue;
+        }
+        let Some((pixels, seconds)) = stream.as_mut().and_then(StreamDecoder::read_frame) else {
+            if let Some(active) = stream.as_ref() {
+                if job.seconds < active.last_seconds - STREAM_RESTART_SECONDS {
+                    stream = None;
+                }
+            }
+            thread::sleep(Duration::from_millis(8));
+            continue;
+        };
+        if let Some(newer) = shared.job.lock().unwrap().take() {
+            if newer.generation != generation {
+                generation = newer.generation;
+                matte_failed = false;
+                stream = None;
+                matte_frames = 0;
+                *shared.matte_cache.lock().unwrap() = None;
+                *shared.matte_job.lock().unwrap() = None;
+                pending = Some(newer);
+                continue;
+            }
+            if !newer.visible || !newer.playing {
+                pending = Some(newer);
+                continue;
+            }
+            pending = Some(newer);
+        }
+        let job = pending.as_ref().unwrap();
+        if stream
+            .as_ref()
+            .is_some_and(|stream| stream.needs_restart(job))
+        {
+            stream = None;
+            continue;
+        }
+        let fps = job.fps.max(1.0);
+        if stream_frame_is_stale(job.seconds, seconds, fps) {
+            continue;
+        }
+        let (width, height) = job.size;
+        if !job.cutout {
+            publish_frame(&shared, job, pixels, width, height, None);
+            matte_frames = 0;
+            continue;
+        }
+        let refresh = !matte_is_fresh(&shared, job) || matte_frames >= MATTE_REFRESH_FRAMES;
+        let mask = cached_mask(&shared, job);
+        let pixels_for_matte = refresh.then(|| pixels.clone());
+        let published = publish_frame(&shared, job, pixels, width, height, mask);
+        if !published {
+            continue;
+        }
+        if let Some(pixels) = pixels_for_matte {
+            *shared.matte_job.lock().unwrap() = Some(MatteJob {
+                pixels,
+                width,
+                height,
+                generation: job.generation,
+                matte: job.matte,
+            });
+            matte_frames = 0;
+        } else {
+            matte_frames = matte_frames.saturating_add(1);
+        }
+    }
+}
+
+fn decode_frame(path: &Path, seconds: f64, size: (u32, u32)) -> Option<(Vec<u8>, u32, u32)> {
+    let (width, height) = size;
+    let frame_len = width as usize * height as usize * 4;
+    let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-ss", &format!("{seconds:.6}")])
+        .arg("-i")
+        .arg(path)
+        .args(["-frames:v", "1"])
+        .args(["-vf", &format!("scale={width}:{height},setsar=1")])
+        .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let mut stdout = child.stdout.take()?;
     let mut buffer = vec![0u8; frame_len];
     let read = stdout.read_exact(&mut buffer).is_ok();
@@ -3424,19 +3981,18 @@ impl TrackReader {
                 ",tpad=start_mode=clone:start_duration={lead_seconds:.6}"
             ));
         }
-        let mut child =
-            crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
-                .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-                .args(["-ss", &format!("{start_seconds:.6}")])
-                .arg("-i")
-                .arg(path)
-                .args(["-vf", &filter])
-                .args(["-frames:v", &frames.to_string()])
-                .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
+        let mut child = crate::recording::editor::ffmpeg::ffmpeg_command()
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+            .args(["-ss", &format!("{start_seconds:.6}")])
+            .arg("-i")
+            .arg(path)
+            .args(["-vf", &filter])
+            .args(["-frames:v", &frames.to_string()])
+            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
         let stdout = child.stdout.take()?;
         Some(Self {
             child,
@@ -4319,8 +4875,8 @@ fn pixel_rect(rect: Rect, size: (u32, u32)) -> (u32, u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::video_editor::pixels::{Nv12Converter, YuvSpace};
-    use crate::video_editor::timeline::{ZoomClip, ZoomMode};
+    use crate::recording::editor::model::{ZoomClip, ZoomMode};
+    use crate::recording::editor::pixels::{Nv12Converter, YuvSpace};
 
     fn solid(width: u32, height: u32, bgra: [u8; 4]) -> Vec<u8> {
         bgra.iter()
@@ -5105,6 +5661,8 @@ mod tests {
 
         let shared = Shared {
             job: Mutex::new(None),
+            matte_job: Mutex::new(None),
+            matte_cache: Mutex::new(None),
             frame: Mutex::new(Some(Frame {
                 width: 2,
                 height: 2,
@@ -5120,6 +5678,9 @@ mod tests {
         let old = Job {
             path: PathBuf::from("old.mp4"),
             seconds: 0.0,
+            visible: true,
+            playing: false,
+            fps: 30.0,
             generation: 1,
             size: (2, 2),
             cutout: true,
@@ -5131,7 +5692,7 @@ mod tests {
             vec![9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255],
             2,
             2,
-            Some(vec![1.0; 4]),
+            Some(Arc::new(vec![1.0; 4])),
         ));
         {
             let frame = shared.frame.lock().unwrap();
@@ -5154,7 +5715,7 @@ mod tests {
             vec![9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255],
             2,
             2,
-            Some(vec![1.0; 4]),
+            Some(Arc::new(vec![1.0; 4])),
         ));
         {
             let frame = shared.frame.lock().unwrap();
@@ -5852,10 +6413,8 @@ mod tests {
             end,
             scale: 2.0,
             center: (0.0, 0.0),
-            hidden: false,
             mode: ZoomMode::Auto,
-            instant: false,
-            anchor: None,
+            ..ZoomClip::default()
         };
         let clips = vec![clip(3.0, 8.0)];
         assert_eq!(zoom_shrink_at(&[], 5.0, 0.0), 0.0);
@@ -6160,19 +6719,18 @@ mod tests {
             return;
         }
         let path = dir.join("camera.mp4");
-        let status =
-            crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
-                .args(["-y", "-hide_banner", "-loglevel", "error"])
-                .args([
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=c=red:s=32x32:r=30:d=0.4",
-                    "-pix_fmt",
-                    "yuv420p",
-                ])
-                .arg(&path)
-                .status();
+        let status = crate::recording::editor::ffmpeg::ffmpeg_command()
+            .args(["-y", "-hide_banner", "-loglevel", "error"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=32x32:r=30:d=0.4",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&path)
+            .status();
         if !matches!(status, Ok(status) if status.success()) {
             crate::test_support::skip_without_media(
                 "skipping the camera last-frame test: ffmpeg is unavailable",
@@ -6948,5 +7506,53 @@ mod tests {
         assert!(nv12[..(4 * width) as usize]
             .iter()
             .all(|&value| value == 128));
+    }
+    fn stream_job(path: &str, seconds: f64) -> Job {
+        Job {
+            path: PathBuf::from(path),
+            seconds,
+            visible: true,
+            playing: true,
+            fps: 30.0,
+            generation: 1,
+            size: (720, 405),
+            cutout: false,
+            matte: (0.0, 0.0),
+        }
+    }
+
+    #[test]
+    fn a_stream_keeps_serving_sequential_playback() {
+        let mut job = stream_job("clip.mp4", 1.04);
+        let path = PathBuf::from("clip.mp4");
+        assert!(!stream_needs_restart(&path, (720, 405), 30.0, 1.066, &job));
+        job.seconds = 1.03;
+        assert!(!stream_needs_restart(&path, (720, 405), 30.0, 1.066, &job));
+    }
+
+    #[test]
+    fn a_stream_restarts_on_seeks_clip_and_size_changes() {
+        let path = PathBuf::from("clip.mp4");
+        let mut job = stream_job("clip.mp4", 1.0);
+        assert!(stream_needs_restart(&path, (720, 405), 30.0, 4.0, &job));
+        assert!(stream_needs_restart(&path, (720, 405), 30.0, 1.066, &job));
+        job.seconds = 4.5;
+        assert!(stream_needs_restart(&path, (720, 405), 30.0, 4.0, &job));
+        job.seconds = 4.0;
+        assert!(stream_needs_restart(&path, (1280, 720), 30.0, 4.0, &job));
+        assert!(stream_needs_restart(
+            Path::new("other.mp4"),
+            (720, 405),
+            30.0,
+            4.0,
+            &job
+        ));
+    }
+
+    #[test]
+    fn stale_stream_frames_are_skipped_but_tick_jitter_is_published() {
+        assert!(stream_frame_is_stale(1.1, 1.0, 30.0));
+        assert!(!stream_frame_is_stale(1.033, 1.0, 30.0));
+        assert!(!stream_frame_is_stale(1.01, 1.0, 30.0));
     }
 }

@@ -47,7 +47,7 @@ pub fn show_clip_menu(
 
     let card = GtkBox::new(Orientation::Vertical, 2);
     card.add_css_class("recording-editor-clip-menu");
-    card.set_size_request(160, -1);
+    card.set_size_request(ui_px(160.0), -1);
 
     let index = target.index();
     let is_video = matches!(target, ClipMenuTarget::Video(_));
@@ -277,7 +277,7 @@ pub fn show_redaction_menu(
 
     let card = GtkBox::new(Orientation::Vertical, 2);
     card.add_css_class("recording-editor-clip-menu");
-    card.set_size_request(160, -1);
+    card.set_size_request(ui_px(160.0), -1);
 
     let mut items: Vec<MenuItem> = Vec::new();
     match target {
@@ -505,12 +505,12 @@ fn menu_row(item: MenuItem, popover: &Popover) -> Button {
     button.add_css_class("recording-editor-clip-menu-row");
     button.set_has_frame(false);
     button.set_focus_on_click(false);
-    button.set_size_request(-1, 32);
+    button.set_size_request(-1,ui_px(32.0));
 
     let row = GtkBox::new(Orientation::Horizontal, 10);
     row.add_css_class("recording-editor-clip-menu-row-inner");
     let icon = Image::from_icon_name(item.icon);
-    icon.set_pixel_size(15);
+    icon.set_pixel_size(ui_px(15.0));
     let label = Label::new(Some(&item.label));
     label.set_xalign(0.0);
     label.set_hexpand(true);
@@ -707,7 +707,7 @@ mod tests {
             .expect("the menu's production source");
         assert!(
             source.contains("GtkBox::new(Orientation::Vertical, 2)")
-                && source.contains("card.set_size_request(160, -1);"),
+                && source.contains("card.set_size_request(ui_px(160.0), -1);"),
             "the clip menu card keeps the shared menu's 160px width and 2px row spacing"
         );
     }

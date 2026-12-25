@@ -39,7 +39,7 @@ pub fn draw_clipboard_ghost(
         let _ = cr.fill_preserve();
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
     }
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     cr.set_dash(&[4.0, 3.0], 0.0);
     let _ = cr.stroke();
     cr.set_dash(&[], 0.0);
@@ -51,7 +51,7 @@ pub fn draw_clipboard_ghost(
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Normal,
         );
-        cr.set_font_size(11.0);
+        cr.set_font_size(ui_px_f(11.0));
         cr.move_to(x0 + 14.0, y + height * 0.62);
         let label = if free { t("Paste") } else { t("Occupied") };
         let _ = cr.show_text(&label);

@@ -809,6 +809,12 @@ msgstr "Beenden"
 msgid "Camera"
 msgstr "Kamera"
 
+msgid "Bubble"
+msgstr "Blase"
+
+msgid "Screen"
+msgstr "Bildschirm"
+
 msgid "Classic"
 msgstr "Klassisch"
 
@@ -4567,9 +4573,6 @@ msgstr "Rahmenstile und Schatten"
 msgid "Frame styles and shadows for stills."
 msgstr "Rahmenstile und Schatten für Standbilder."
 
-msgid "Included with Studio"
-msgstr "In Studio enthalten"
-
 msgid "Studio preview. A non-default rendered pose needs activation for final images."
 msgstr "Studio-Vorschau. Eine nicht standardmäßig gerenderte Pose erfordert für finale Bilder eine Aktivierung."
 
@@ -6589,3 +6592,94 @@ msgstr "Neige das Bild zuerst mit Zoom oder Drehung"
 
 msgid "Zoom the image inside the composition"
 msgstr "Zoome das Bild innerhalb der Komposition"
+
+msgid "Add change"
+msgstr "Änderung hinzufügen"
+
+msgid "Automatic split"
+msgstr "Automatischer Split"
+
+msgid "Change at"
+msgstr "Änderung bei"
+
+msgid "Choose camera clip"
+msgstr "Kamera-Clip auswählen"
+
+msgid "Cutout"
+msgstr "Ausschnitt"
+
+msgid "Cutout position"
+msgstr "Ausschnittposition"
+
+msgid "Cutout size"
+msgstr "Ausschnittgröße"
+
+msgid "Height"
+msgstr "Höhe"
+
+msgid "Horizontal position"
+msgstr "Horizontale Position"
+
+msgid "Import camera clip…"
+msgstr "Kamera-Clip importieren…"
+
+msgid "Padded panes"
+msgstr "Gepolsterte Bereiche"
+
+msgid "Remove camera clip"
+msgstr "Kamera-Clip entfernen"
+
+msgid "Screen share"
+msgstr "Bildschirmanteil"
+
+msgid "Silence length"
+msgstr "Stillelänge"
+
+msgid "Size while zoomed"
+msgstr "Größe beim Zoomen"
+
+msgid "Swap sides"
+msgstr "Seiten tauschen"
+
+msgid "This recording has no camera layer. Import a camera clip to add one."
+msgstr "Diese Aufnahme hat keine Kameraebene. Importiere einen Kamera-Clip, um eine hinzuzufügen."
+
+msgid "Use a video file as the camera layer over this recording."
+msgstr "Verwende eine Videodatei als Kameraebene über dieser Aufnahme."
+
+msgid "Vertical position"
+msgstr "Vertikale Position"
+
+msgid "Camera Settings"
+msgstr "Kameraeinstellungen"
+
+msgid "Change {current} of {total}"
+msgstr "Änderung {current} von {total}"
+
+msgid "Changes"
+msgstr "Änderungen"
+
+msgid "Delete this change"
+msgstr "Diese Änderung löschen"
+
+msgid "No placement settings for this style."
+msgstr "Keine Platzierungseinstellungen für diesen Stil."
+
+msgid "Remove camera clip?"
+msgstr "Kamera-Clip entfernen?"
+
+msgid "Replace camera clip…"
+msgstr "Kamera-Clip ersetzen…"
+
+msgid ""
+"Select a change on the timeline or in Layers to edit it in the right sidebar."
+msgstr ""
+"Wähle eine Änderung in der Zeitleiste oder in Ebenen aus, um sie in der rechten Seitenleiste zu bearbeiten."
+
+msgid ""
+"The camera clip is removed from this project. Your original files stay intact."
+msgstr ""
+"Der Kamera-Clip wird aus diesem Projekt entfernt. Deine Originaldateien bleiben unverändert."
+
+msgid "Webcam Settings"
+msgstr "Webcam-Einstellungen"

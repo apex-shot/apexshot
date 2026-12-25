@@ -5,6 +5,7 @@
 //! the user style every word at once ("Styling All") or pick individual words
 //! and override only those.
 
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{prelude::*, Align, Box as GtkBox, Button, FlowBox, Label, Orientation};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -45,7 +46,7 @@ impl MotionWordStyler {
         clear.set_has_frame(false);
         clear.set_valign(Align::Center);
         let clear_icon = gtk4::Image::from_icon_name(icon_names::custom::USER_TRASH_SYMBOLIC);
-        clear_icon.set_pixel_size(15);
+        clear_icon.set_pixel_size(ui_px(15.0));
         clear.set_child(Some(&clear_icon));
         clear.set_tooltip_text(Some(&t("Clear word styling")));
         clear.update_property(&[gtk4::accessible::Property::Label(&t("Clear word styling"))]);

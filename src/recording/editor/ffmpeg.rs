@@ -20,10 +20,90 @@ use std::sync::Arc;
 /// test suite, or two editor windows) would otherwise share one `zoom.cmd`.
 static EXPORT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// The ffmpeg the redaction scanner runs. The Windows build supplies its own,
-/// pointing at the bundled binary without a console window.
+/// The bundled ffmpeg, without a console window on Windows.
 pub(crate) fn ffmpeg_command() -> Command {
-    Command::new("ffmpeg")
+    #[cfg(windows)]
+    {
+        crate::utils::hidden_command(ffmpeg_executable())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("ffmpeg")
+    }
+}
+
+/// The ffprobe paired with the ffmpeg binary.
+pub(crate) fn ffprobe_command() -> Command {
+    #[cfg(windows)]
+    {
+        crate::utils::hidden_command(ffprobe_executable())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("ffprobe")
+    }
+}
+
+#[cfg(windows)]
+pub fn ffmpeg_executable() -> PathBuf {
+    if let Some(path) = std::env::var_os("APEXSHOT_FFMPEG") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return path;
+        }
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            for candidate in [
+                directory.join("ffmpeg.exe"),
+                directory.join("bin/ffmpeg.exe"),
+            ] {
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    PathBuf::from("ffmpeg.exe")
+}
+
+#[cfg(windows)]
+pub fn ffprobe_executable() -> PathBuf {
+    if let Some(path) = std::env::var_os("APEXSHOT_FFPROBE") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return path;
+        }
+    }
+    let ffmpeg = ffmpeg_executable();
+    if ffmpeg.components().count() > 1 {
+        return ffmpeg.with_file_name("ffprobe.exe");
+    }
+    PathBuf::from("ffprobe.exe")
+}
+
+#[cfg(not(windows))]
+pub fn ffmpeg_executable() -> PathBuf {
+    PathBuf::from("ffmpeg")
+}
+
+#[cfg(not(windows))]
+pub fn ffprobe_executable() -> PathBuf {
+    PathBuf::from("ffprobe")
+}
+
+/// Read the container duration without decoding the stream.
+pub fn probe_duration(source: &Path) -> Result<f64, String> {
+    probe_metadata(source)
+        .map(|metadata| metadata.duration_seconds)
+        .map_err(|error| error.to_string())
+}
+
+/// The recording's frame rate, from the container's video stream.
+pub fn probe_frame_rate(source: &Path) -> Option<f64> {
+    probe_metadata(source)
+        .ok()
+        .map(|metadata| metadata.frame_rate)
 }
 
 /// Whether `path` sits on a RAM-backed filesystem.
@@ -160,7 +240,23 @@ fn process_is_alive(pid: u32) -> bool {
     {
         Path::new("/proc").join(pid.to_string()).exists()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            false
+        } else {
+            unsafe {
+                CloseHandle(handle);
+            }
+            true
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = pid;
         true
@@ -217,14 +313,14 @@ pub fn ensure_tools_available() -> anyhow::Result<()> {
 }
 
 fn ensure_tool(name: &str) -> anyhow::Result<()> {
-    let out = Command::new(name)
-        .arg("-version")
-        .output()
-        .with_context(|| {
-            format!(
-                "{name} is required for the recording editor. Install ffmpeg to use this feature."
-            )
-        })?;
+    let mut command = if name == "ffprobe" {
+        ffprobe_command()
+    } else {
+        ffmpeg_command()
+    };
+    let out = command.arg("-version").output().with_context(|| {
+        format!("{name} is required for the recording editor. Install ffmpeg to use this feature.")
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -265,7 +361,7 @@ pub(super) fn probe_metadata_with_format(
 ) -> anyhow::Result<(VideoMetadata, Option<String>)> {
     ensure_tools_available()?;
 
-    let output = Command::new("ffprobe")
+    let output = ffprobe_command()
         .args([
             "-v",
             "error",
@@ -352,7 +448,7 @@ fn parse_frame_rate(value: &str) -> Option<f64> {
 }
 
 fn probe_has_audio(path: &Path) -> anyhow::Result<bool> {
-    let output = Command::new("ffprobe")
+    let output = ffprobe_command()
         .args([
             "-v",
             "error",
@@ -403,7 +499,7 @@ pub fn generate_thumbnails(metadata: &VideoMetadata) -> anyhow::Result<Vec<PathB
         // Prefer fast input seeking for early tiles. For the final tile, decode
         // accurately: keyframe-only -ss before -i near EOF often overshoots the
         // last frame and writes a blank/white PNG.
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = ffmpeg_command();
         cmd.arg("-y");
         if index + 1 == count {
             cmd.arg("-i")
@@ -442,7 +538,7 @@ pub fn generate_waveform(metadata: &VideoMetadata) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let output_path = dir.join("waveform.png");
     let filter = "showwavespic=s=1200x64:colors=0xff670d";
-    let output = Command::new("ffmpeg")
+    let output = ffmpeg_command()
         .args([
             "-y",
             "-i",
@@ -888,6 +984,15 @@ pub(crate) fn export_edited_to_cancellable(
     if let Some(progress) = state.export_progress.as_ref() {
         progress.set_phase(ExportPhase::Finishing);
     }
+    if super::webcam::export_for_state(state).is_some() {
+        if let Err(error) = super::webcam_export::apply(state, &path, cancellation) {
+            if cancellation_requested(cancellation) {
+                let _ = std::fs::remove_file(&path);
+                anyhow::bail!("export cancelled");
+            }
+            eprintln!("[video-editor] camera layer export skipped: {error:#}");
+        }
+    }
     if state.sound.shapes_export() {
         if let Err(error) = add_export_sound(state, &path, cancellation) {
             if cancellation_requested(cancellation) {
@@ -1149,12 +1254,18 @@ pub(super) fn software_h264_args(encoder: &str, crf: u32) -> Vec<String> {
 /// Where libx264 exists its arguments are unchanged byte-for-byte; a build with
 /// only libopenh264 uses that encoder's rate control instead.
 fn export_video_args(encoder: Option<HardwareEncoder>, codec: Codec, crf: u32) -> Vec<String> {
+    export_video_args_sized(encoder, codec, crf, (1920, 1080), 60.0)
+}
+
+pub(super) fn export_video_args_sized(
+    encoder: Option<HardwareEncoder>,
+    codec: Codec,
+    crf: u32,
+    size: (u32, u32),
+    fps: f64,
+) -> Vec<String> {
     match encoder {
-        Some(encoder) => hardware_encode::hardware_video_args_for(
-            encoder,
-            codec,
-            hardware_encode::hardware_qp(crf),
-        ),
+        Some(encoder) => hardware_encode::hardware_video_args_sized(encoder, codec, crf, size, fps),
         None => match codec {
             Codec::Hevc => vec![
                 "-c:v".into(),
@@ -1187,7 +1298,7 @@ fn mp4_faststart_args(output_path: &Path) -> Vec<String> {
     }
 }
 
-fn export_encoder(state: &VideoEditState) -> Option<HardwareEncoder> {
+pub(super) fn export_encoder(state: &VideoEditState) -> Option<HardwareEncoder> {
     let settings = state.export_settings.sanitized();
     hardware_encode::export_encoder(settings.effective_codec(), settings.hardware)
 }
@@ -1360,6 +1471,14 @@ fn build_single_convert_args(
     build_single_convert_args_with(state, start, end, output_path, warp)
 }
 
+fn export_decode_args() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    if std::env::var("APEXSHOT_EXPORT_HWDECODE").ok().as_deref() == Some("1") {
+        return vec!["-hwaccel".into(), "d3d11va".into()];
+    }
+    Vec::new()
+}
+
 fn build_single_convert_args_with(
     state: &VideoEditState,
     start: f64,
@@ -1372,15 +1491,16 @@ fn build_single_convert_args_with(
     }
     let encoder = export_encoder(state);
     let settings = state.export_settings.sanitized();
-    let mut args = vec![
-        "-y".into(),
+    let mut args = vec!["-y".into()];
+    args.extend(export_decode_args());
+    args.extend([
         "-ss".into(),
         format_seconds(start),
         "-to".into(),
         format_seconds(end),
         "-i".into(),
         state.footage_path().to_string_lossy().into_owned(),
-    ];
+    ]);
     let speed = state.speed_for_source(start);
     // `-vaapi_device` is a global option and the `hwupload` in the filter graph
     // resolves its device when the graph is parsed, so the device has to come
@@ -1398,10 +1518,14 @@ fn build_single_convert_args_with(
         args.push("-vf".into());
         args.push(filter);
     }
-    args.extend(export_video_args(
+    args.extend(export_video_args_sized(
         encoder,
         settings.effective_codec(),
         settings.crf_or(state.quality.crf()),
+        settings.dimensions(state.output_dimensions()),
+        settings
+            .fps
+            .map_or_else(|| state.metadata.export_frame_rate(), f64::from),
     ));
     args.extend(convert_audio_args(state, speed, start));
     args.extend(mp4_faststart_args(output_path));
@@ -1636,6 +1760,7 @@ fn build_composite_convert_args(
             "pipe:3".into(),
         ]);
     }
+    args.extend(export_decode_args());
     args.extend([
         "-ss".into(),
         format_seconds(start),
@@ -1645,6 +1770,10 @@ fn build_composite_convert_args(
         state.footage_path().to_string_lossy().into_owned(),
     ]);
     if draw_cursor {
+        let cursor_input = cursor_track
+            .as_ref()
+            .map(|track| track.input_arg())
+            .unwrap_or_else(|| "pipe:4".to_string());
         args.extend([
             "-f".into(),
             "rawvideo".into(),
@@ -1655,7 +1784,7 @@ fn build_composite_convert_args(
             "-framerate".into(),
             format!("{:.6}", state.metadata.export_frame_rate()),
             "-i".into(),
-            "pipe:4".into(),
+            cursor_input,
         ]);
     }
     if let Some(wallpaper) = wallpaper_path.as_ref().filter(|_| use_wallpaper) {
@@ -1685,10 +1814,14 @@ fn build_composite_convert_args(
         args.extend(["-filter_complex_threads".into(), "1".into()]);
     }
     args.extend(["-filter_complex".into(), filter]);
-    args.extend(export_video_args(
+    args.extend(export_video_args_sized(
         encoder,
         settings.effective_codec(),
         settings.crf_or(state.quality.crf()),
+        settings.dimensions(state.output_dimensions()),
+        settings
+            .fps
+            .map_or_else(|| state.metadata.export_frame_rate(), f64::from),
     ));
     args.extend(convert_audio_args(state, speed, start));
     args.extend(mp4_faststart_args(output_path));
@@ -2157,22 +2290,29 @@ fn run_ffmpeg_with_inputs(
         None => None,
     };
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = ffmpeg_command();
     cmd.args(&args);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
-    if let Some(active) = warp.as_mut() {
-        let read_fd = active
-            .take_read_fd()
-            .ok_or_else(|| anyhow!("warp pipeline has no pipe"))?;
-        crate::recording::backend::attach_pipe_as_fd(&mut cmd, 3, read_fd);
+    #[cfg(not(windows))]
+    {
+        if let Some(active) = warp.as_mut() {
+            let read_fd = active
+                .take_read_fd()
+                .ok_or_else(|| anyhow!("warp pipeline has no pipe"))?;
+            crate::recording::backend::attach_pipe_as_fd(&mut cmd, 3, read_fd);
+        }
+        if let Some(active) = cursor.as_mut() {
+            let read_fd = active
+                .take_read_fd()
+                .ok_or_else(|| anyhow!("cursor track has no pipe"))?;
+            crate::recording::backend::attach_pipe_as_fd(&mut cmd, 4, read_fd);
+        }
     }
+    #[cfg(windows)]
     if let Some(active) = cursor.as_mut() {
-        let read_fd = active
-            .take_read_fd()
-            .ok_or_else(|| anyhow!("cursor track has no pipe"))?;
-        crate::recording::backend::attach_pipe_as_fd(&mut cmd, 4, read_fd);
+        active.finish();
     }
 
     let child = cmd.spawn().context("failed to run ffmpeg")?;
@@ -2243,7 +2383,7 @@ fn run_ffmpeg_cancellable_progress(
         anyhow::bail!("export cancelled");
     }
     let args = with_progress_args(args, feed.is_some());
-    let child = Command::new("ffmpeg")
+    let child = ffmpeg_command()
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2356,9 +2496,20 @@ fn format_seconds(value: f64) -> String {
 }
 
 fn escape_filter_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace(':', "\\:")
+    #[cfg(target_os = "windows")]
+    {
+        let normalized = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(':', "\\:");
+        format!("'{normalized}'")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace(':', "\\:")
+    }
 }
 
 #[cfg(test)]
@@ -3009,6 +3160,7 @@ mod tests {
         assert_eq!(sharp_current, blurred_current);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn camera_blur_keeps_cursor_ripple_and_card_on_the_existing_composite_path() {
         use crate::recording::editor::model::{ClickEffect, VideoBackground};
@@ -3043,7 +3195,7 @@ mod tests {
 
     #[test]
     fn ffmpeg_camera_blur_softens_motion_without_changing_stationary_frames() {
-        assert!(Command::new("ffmpeg")
+        assert!(ffmpeg_command()
             .arg("-version")
             .output()
             .unwrap()
@@ -3051,7 +3203,7 @@ mod tests {
             .success());
         let scratch = ScratchDir::new("camera-blur-test", 0.0);
         let source = scratch.path.join("stripes.mkv");
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
             .arg("nullsrc=size=320x240:rate=30:duration=1,geq=lum='if(lt(mod(X,16),8),235,16)':cb=128:cr=128")
             .args(["-c:v", "ffv1"])
@@ -3072,7 +3224,7 @@ mod tests {
                 Path::new("/tmp/camera-blur-output.mkv"),
                 None,
             );
-            let output = Command::new("ffmpeg")
+            let output = ffmpeg_command()
                 .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
                 .arg(&source)
                 .args([
@@ -3157,7 +3309,7 @@ mod tests {
         };
         let scratch = ScratchDir::new("camera-blur-cursor-test", 0.0);
         let source = scratch.path.join("source.mkv");
-        let output = Command::new("ffmpeg")
+        let output = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",
@@ -3204,7 +3356,7 @@ mod tests {
             state.zoom_camera.motion_blur = strength;
             let frozen = scratch.path.join(format!("frozen-cursor-{strength}.mp4"));
             export_edited_to(&state, frozen.clone()).unwrap();
-            let output = Command::new("ffmpeg")
+            let output = ffmpeg_command()
                 .args([
                     "-nostdin",
                     "-hide_banner",
@@ -3295,14 +3447,14 @@ mod tests {
 
     #[test]
     fn a_wallpaper_export_finishes_with_the_video_and_keeps_audio() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if ffmpeg_command().arg("-version").output().is_err() {
             return;
         }
         let fixture = ScratchDir::new("wallpaper-test", 0.0);
         let source = fixture.path.join("source.mp4");
         let wallpaper = fixture.path.join("wallpaper.png");
         let destination = fixture.path.join("edited.mp4");
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",
@@ -3509,6 +3661,7 @@ mod tests {
 
     /// Build the command with a forced GPU warp, independent of whether the
     /// test host has the GL plugins installed.
+    #[cfg(not(target_os = "windows"))]
     fn warp_args(state: &VideoEditState) -> Vec<String> {
         let warp = crate::recording::editor::gst_warp::WarpSetup::from_state(
             state,
@@ -3542,6 +3695,7 @@ mod tests {
             .unwrap_or(graph)
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn a_visible_ripple_displaces_the_footage_before_the_cursor_overlay() {
         use crate::recording::editor::model::ClickEffect;
@@ -3608,6 +3762,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn a_ripple_warp_keeps_the_wallpaper_and_mask_inputs_in_order() {
         use crate::recording::editor::model::{ClickEffect, VideoBackground};
@@ -4055,7 +4210,7 @@ mod tests {
 
     /// First pixel of the exported frame, for letterbox color checks.
     fn corner_pixel(path: &Path) -> (u8, u8, u8) {
-        let output = Command::new("ffmpeg")
+        let output = ffmpeg_command()
             .args([
                 "-nostdin",
                 "-hide_banner",
@@ -4084,7 +4239,7 @@ mod tests {
 
     /// RGB of pixel (`x`, `y`) at `t` seconds into `path`.
     fn pixel_at(path: &Path, t: f64, x: u32, y: u32) -> (u8, u8, u8) {
-        let output = Command::new("ffmpeg")
+        let output = ffmpeg_command()
             .args([
                 "-nostdin",
                 "-hide_banner",
@@ -4124,7 +4279,7 @@ mod tests {
             CaptureRegion, CursorKind, PointerSample, PointerSidecar,
         };
 
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if ffmpeg_command().arg("-version").output().is_err() {
             return;
         }
         let dir = std::env::current_dir()
@@ -4145,7 +4300,7 @@ mod tests {
             std::process::id()
         ));
 
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",
@@ -4202,7 +4357,7 @@ mod tests {
 
     /// Decode frame 0 of `path` as RGBA so two exports can be compared.
     fn first_frame_rgba(path: &Path) -> Vec<u8> {
-        let output = Command::new("ffmpeg")
+        let output = ffmpeg_command()
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(path)
             .args(["-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
@@ -4213,7 +4368,7 @@ mod tests {
 
     #[test]
     fn framed_export_fills_the_letterbox_end_to_end() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if ffmpeg_command().arg("-version").output().is_err() {
             return;
         }
         // Cargo's sandbox can isolate /tmp, so keep fixtures in target/.
@@ -4227,7 +4382,7 @@ mod tests {
         let plain = dir.join(format!("apexshot-frame-black-{}.mp4", std::process::id()));
 
         // 4:3 source so a 16:9 frame has to letterbox.
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",
@@ -4567,12 +4722,12 @@ mod tests {
 
     #[test]
     fn redacted_export_masks_only_the_scheduled_source_span() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if ffmpeg_command().arg("-version").output().is_err() {
             return;
         }
         let scratch = ScratchDir::new("redaction-export-test", 0.0);
         let source = scratch.path.join("white.mkv");
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",
@@ -4610,7 +4765,7 @@ mod tests {
             .args
             .windows(2)
             .any(|pair| { pair[0] == "-filter_complex" && pair[1].contains("sendcmd=") }));
-        let output = Command::new("ffmpeg")
+        let output = ffmpeg_command()
             .args(&command.args)
             .output()
             .expect("run the redacted export");
@@ -4644,7 +4799,7 @@ mod tests {
 
     #[test]
     fn a_zoom_advances_through_the_frozen_tail_in_the_export() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if ffmpeg_command().arg("-version").output().is_err() {
             return;
         }
         let dir = std::env::current_dir()
@@ -4663,7 +4818,7 @@ mod tests {
 
         // One second, left half black and right half white, so a crop that
         // pans right changes what a fixed output pixel samples.
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",
@@ -4727,7 +4882,7 @@ mod tests {
     #[test]
     fn auto_zoom_follow_camera_pans_to_the_pointer_in_the_export() {
         let _entitlement = crate::studio_entitlement::test_studio_entitlement();
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if ffmpeg_command().arg("-version").output().is_err() {
             return;
         }
         let dir = std::env::current_dir()
@@ -4744,7 +4899,7 @@ mod tests {
 
         // Left half black, right half white: a camera that pans right turns a
         // fixed output pixel from black to white.
-        let created = Command::new("ffmpeg")
+        let created = ffmpeg_command()
             .args([
                 "-y",
                 "-nostdin",

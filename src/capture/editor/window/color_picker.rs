@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::gdk;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, CssProvider, Image, Popover};
@@ -82,7 +83,7 @@ pub fn build_color_picker(
         .map(|(tooltip, class_name)| color_swatch_button(class_name, tooltip))
         .collect();
     let color_picker_dot = GtkBox::new(gtk4::Orientation::Horizontal, 0);
-    color_picker_dot.set_size_request(20, 20);
+    color_picker_dot.set_size_request(ui_px(20.0), ui_px(20.0));
     color_picker_dot.add_css_class("editor-color-trigger-dot");
     color_picker_dot.add_css_class(color_specs[DEFAULT_COLOR_INDEX].1);
     color_picker_dot.set_widget_name("editor-color-trigger-dot");
@@ -224,7 +225,7 @@ pub fn build_color_picker(
     eyedropper_btn.set_tooltip_text(Some(&t("Pick from screen")));
     eyedropper_btn.add_css_class("editor-eyedropper-button");
     let eyedropper_icon = Image::from_icon_name(icon_names::custom::PIPETTE_SYMBOLIC);
-    eyedropper_icon.set_pixel_size(15);
+    eyedropper_icon.set_pixel_size(ui_px(15.0));
     eyedropper_btn.set_child(Some(&eyedropper_icon));
     let popover = build_color_popover(&t("Color picker"), &picker, Some(&eyedropper_btn));
 

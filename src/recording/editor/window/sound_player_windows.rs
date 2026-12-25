@@ -1,61 +1,36 @@
-//! The composition's sound while the preview plays.
-//!
-//! One [`SoundPlayer`] runs per playback: an ffmpeg decode of the composed
-//! graph streamed into the default device. [`SoundSync`] keeps a player going
-//! while the playhead moves and restarts it on a seek or an edit that changes
-//! the sound.
+// Windows preview sound: decodes the shared sound graph with ffmpeg and
+// streams it into the default audio device through winmm's waveOut API.
 
-use super::sound::{SoundGraph, SoundPlan};
+use crate::recording::editor::sound::{SoundGraph, SoundPlan, CLICK_WAV};
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
-#[cfg(target_os = "windows")]
-use std::path::Path;
-#[cfg(target_os = "windows")]
-use std::sync::atomic::AtomicU64;
-
-/// The sample rate the graph is decoded at, and the device opens at.
-#[cfg(target_os = "windows")]
 const SAMPLE_RATE: u32 = 48_000;
-/// Samples per buffer: 50 ms, so a queue of six covers the start-up hiccup.
-#[cfg(target_os = "windows")]
 const BUFFER_FRAMES: usize = 2400;
-/// Bytes per frame of the decoded stream: stereo, 16 bits.
-#[cfg(target_os = "windows")]
 const BLOCK_ALIGN: usize = 4;
-/// How many buffers are kept in flight.
-#[cfg(target_os = "windows")]
 const BUFFER_COUNT: usize = 6;
-/// How often a wait for the device checks for a stop.
-#[cfg(target_os = "windows")]
 const POLL: std::time::Duration = std::time::Duration::from_millis(5);
-/// Bytes read ahead while paused: half a second, so a prepared player starts on
-/// sound rather than on a decode.
-#[cfg(target_os = "windows")]
 const PREPARE_BYTES: usize = 48_000 / 2 * BLOCK_ALIGN;
-/// How often a prepared player checks for a stop while it waits for go.
-#[cfg(target_os = "windows")]
 const GO_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// How far the playhead may drift from the sound before it is restarted.
-const SYNC_TOLERANCE_SECONDS: f64 = 0.3;
-
-/// Makes every script file of this process unique.
-#[cfg(target_os = "windows")]
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// The go signal: the instant playback was asked for, and the seconds the
-/// playhead has already run past the position the graph starts at.
 type Go = Arc<(Mutex<Option<(Instant, f64)>>, Condvar)>;
 
-/// One run of the composition's sound from a composition time.
+static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn available() -> bool {
+    crate::recording::editor::ffmpeg::ffmpeg_command()
+        .arg("-version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub(super) struct SoundPlayer {
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<std::process::Child>>>,
@@ -65,20 +40,10 @@ pub(super) struct SoundPlayer {
 impl SoundPlayer {
     /// Start playing `graph` now. Returns at once; decoding and output run on
     /// a thread.
-    pub fn start(graph: SoundGraph) -> Self {
+    pub fn start(graph: SoundGraph) -> Option<Self> {
         let player = Self::launch(graph, 0);
         player.go(0.0);
-        player
-    }
-
-    /// Decode `graph` in advance and hold its first half second until
-    /// [`go`](Self::go), so a later play starts on sound.
-    pub fn prepare(graph: SoundGraph) -> Self {
-        #[cfg(target_os = "windows")]
-        let preread = PREPARE_BYTES;
-        #[cfg(not(target_os = "windows"))]
-        let preread = 0;
-        Self::launch(graph, preread)
+        Some(player)
     }
 
     /// Let the thread start output. `late` is how many seconds of the stream
@@ -177,8 +142,7 @@ fn spawn(
     script: &Path,
 ) -> Option<(std::process::Child, std::process::ChildStdout)> {
     use std::process::Stdio;
-    let mut command =
-        crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable());
+    let mut command = crate::recording::editor::ffmpeg::ffmpeg_command();
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     for input in &graph.inputs {
         if input.looped {
@@ -190,7 +154,7 @@ fn spawn(
         command.arg("-i").arg(&input.path);
     }
     command
-        .arg(super::sound::graph_file_flag_for_this_ffmpeg())
+        .arg(graph_file_flag_for_this_ffmpeg())
         .arg(script)
         .args([
             "-map", "[a]", "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1",
@@ -485,310 +449,23 @@ extern "system" {
 
 /// Whether the running player should be replaced: none is running, the sound
 /// changed, or the playhead has left the position the sound predicts.
-fn needs_restart(running: bool, same_key: bool, started: Option<(f64, f64)>, time: f64) -> bool {
-    if !running || !same_key {
-        return true;
-    }
-    let Some((elapsed, at)) = started else {
-        return true;
-    };
-    (time - (at + elapsed)).abs() > SYNC_TOLERANCE_SECONDS
-}
 
-/// Whether a prepared player still matches the playhead: the same sound, and a
-/// position inside the half second it read ahead.
-fn primed_matches(primed_key: &str, primed_time: f64, key: &str, time: f64) -> bool {
-    primed_key == key && (0.0..0.5).contains(&(time - primed_time))
-}
-
-/// Whether the diagnostic log is on. Read once: the environment does not
-/// change while the editor runs.
-fn debug_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("APEXSHOT_SOUND_DEBUG").is_some())
-}
-
-/// Print a diagnostic line when `APEXSHOT_SOUND_DEBUG` is set.
-fn debug(message: impl FnOnce() -> String) {
-    if debug_enabled() {
-        eprintln!("[sound] {}", message());
-    }
-}
-
-/// A short identity for a sound key, so a log line stays readable.
-fn key_hash(key: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// Keeps one player running while the preview plays, restarting it on a seek or
-/// on an edit that changes the sound, and prepares one for the position the
-/// preview is paused on.
-pub(super) struct SoundSync {
-    player: RefCell<Option<SoundPlayer>>,
-    key: RefCell<Option<String>>,
-    started: Cell<Option<(Instant, f64)>>,
-    click: RefCell<Option<PathBuf>>,
-    primed: RefCell<Option<(SoundPlayer, String, f64)>>,
-    prime_timer: RefCell<Option<gtk4::glib::SourceId>>,
-    wanted: RefCell<Option<(String, f64)>>,
-    seen: RefCell<HashSet<u64>>,
-}
-
-impl SoundSync {
-    pub fn new() -> Self {
-        Self {
-            player: RefCell::new(None),
-            key: RefCell::new(None),
-            started: Cell::new(None),
-            click: RefCell::new(None),
-            primed: RefCell::new(None),
-            prime_timer: RefCell::new(None),
-            wanted: RefCell::new(None),
-            seen: RefCell::new(HashSet::new()),
+fn graph_file_flag_for_this_ffmpeg() -> &'static str {
+    static FLAG: OnceLock<&'static str> = OnceLock::new();
+    FLAG.get_or_init(|| {
+        let help = crate::recording::editor::ffmpeg::ffmpeg_command()
+            .args(["-hide_banner", "-h", "full"])
+            .output()
+            .map(|output| {
+                let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                text.push_str(&String::from_utf8_lossy(&output.stderr));
+                text
+            })
+            .unwrap_or_default();
+        if help.contains("-filter_complex_script") {
+            "-filter_complex_script"
+        } else {
+            "-/filter_complex"
         }
-    }
-
-    /// The full text of a sound key, printed the first time its hash is logged.
-    fn note_key(&self, hash: u64, key: &str) {
-        if !self.seen.borrow_mut().insert(hash) {
-            return;
-        }
-        debug(|| format!("key#{hash:016x} = {key}"));
-    }
-
-    /// Called on every preview frame. `key` describes everything the sound
-    /// depends on; `plan` builds the plan only when a (re)start or a
-    /// preparation is needed.
-    pub fn update(
-        self: &Rc<Self>,
-        playing: bool,
-        time: f64,
-        key: String,
-        plan: impl FnOnce() -> Option<SoundPlan> + 'static,
-    ) {
-        if !playing {
-            // Paused: the player stops, and one is prepared for the position
-            // the preview has settled on.
-            self.player.borrow_mut().take();
-            *self.key.borrow_mut() = None;
-            self.started.set(None);
-            let primed = self.primed.borrow();
-            let settled = primed.as_ref().is_some_and(|(_, primed_key, primed_time)| {
-                primed_key == &key && (primed_time - time).abs() < 1e-6
-            });
-            drop(primed);
-            if settled {
-                return;
-            }
-            let wanted = self.wanted.borrow();
-            let queued = wanted.as_ref().is_some_and(|(wanted_key, wanted_time)| {
-                wanted_key == &key && *wanted_time == time
-            });
-            drop(wanted);
-            if queued {
-                return;
-            }
-            *self.primed.borrow_mut() = None;
-            *self.wanted.borrow_mut() = Some((key.clone(), time));
-            self.cancel_prime();
-            let hash = key_hash(&key);
-            self.note_key(hash, &key);
-            debug(|| format!("prepare scheduled at {time:.3} key#{hash:016x}"));
-            self.schedule_prime(key, time, Box::new(plan));
-            return;
-        }
-        self.cancel_prime();
-        // The preparation the timer was going to run is gone with it.
-        *self.wanted.borrow_mut() = None;
-        let running = self.player.borrow().is_some() || self.started.get().is_some();
-        if !running {
-            if let Some((player, primed_key, primed_time)) = self.primed.borrow_mut().take() {
-                if primed_matches(&primed_key, primed_time, &key, time) {
-                    let hash = key_hash(&key);
-                    self.note_key(hash, &key);
-                    debug(|| {
-                        format!(
-                            "go primed at {time:.3} (prepared {primed_time:.3}) key#{hash:016x}"
-                        )
-                    });
-                    player.go(time - primed_time);
-                    *self.player.borrow_mut() = Some(player);
-                    *self.key.borrow_mut() = Some(key);
-                    self.started.set(Some((Instant::now(), time)));
-                    return;
-                }
-                let primed_hash = key_hash(&primed_key);
-                let hash = key_hash(&key);
-                self.note_key(primed_hash, &primed_key);
-                self.note_key(hash, &key);
-                debug(|| {
-                    format!(
-                        "primed mismatch: key#{primed_hash:016x} at {primed_time:.3} vs key#{hash:016x} at {time:.3}"
-                    )
-                });
-            }
-        }
-        *self.primed.borrow_mut() = None;
-        let same_key = self.key.borrow().as_deref() == Some(key.as_str());
-        let started = self
-            .started
-            .get()
-            .map(|(instant, at)| (instant.elapsed().as_secs_f64(), at));
-        if !needs_restart(running, same_key, started, time) {
-            return;
-        }
-        self.player.borrow_mut().take();
-        let hash = key_hash(&key);
-        self.note_key(hash, &key);
-        debug(|| {
-            format!("start at {time:.3} key#{hash:016x} (running {running}, same key {same_key})")
-        });
-        let graph = plan().and_then(|plan| {
-            let click = self.click_path(&plan);
-            plan.graph_from(time, click.as_deref(), 0)
-        });
-        *self.player.borrow_mut() = graph.map(SoundPlayer::start);
-        *self.key.borrow_mut() = Some(key);
-        self.started.set(Some((Instant::now(), time)));
-    }
-
-    /// Prepare a player for `key` at `time` once the playhead has settled on
-    /// it for longer than a scrub takes.
-    fn schedule_prime(
-        self: &Rc<Self>,
-        key: String,
-        time: f64,
-        plan: Box<dyn FnOnce() -> Option<SoundPlan>>,
-    ) {
-        let sync = Rc::downgrade(self);
-        let source =
-            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
-                let Some(sync) = sync.upgrade() else {
-                    return;
-                };
-                // A source that has fired is out of the loop already, so its
-                // id is taken out before anything could remove it again.
-                sync.prime_timer.borrow_mut().take();
-                let wanted = sync.wanted.borrow();
-                let current = wanted.as_ref().is_some_and(|(wanted_key, wanted_time)| {
-                    wanted_key == &key && *wanted_time == time
-                });
-                drop(wanted);
-                if !current {
-                    debug(|| "prepare skipped: stale".to_string());
-                    return;
-                }
-                let hash = key_hash(&key);
-                let graph = plan().and_then(|plan| {
-                    let click = sync.click_path(&plan);
-                    plan.graph_from(time, click.as_deref(), 0)
-                });
-                let Some(graph) = graph else {
-                    // `wanted` stays set for this (key, time) so the paused
-                    // branch's queued check returns early instead of scheduling
-                    // the same silent plan on every frame.
-                    debug(|| "prepare skipped: silent plan".to_string());
-                    return;
-                };
-                sync.note_key(hash, &key);
-                debug(|| format!("prepared at {time:.3} key#{hash:016x}"));
-                *sync.primed.borrow_mut() = Some((SoundPlayer::prepare(graph), key, time));
-                *sync.wanted.borrow_mut() = None;
-            });
-        *self.prime_timer.borrow_mut() = Some(source);
-    }
-
-    /// Drop a scheduled preparation, if any.
-    fn cancel_prime(&self) {
-        if let Some(source) = self.prime_timer.borrow_mut().take() {
-            source.remove();
-        }
-    }
-
-    /// Stop any sound at once, prepared or not.
-    pub fn stop(&self) {
-        debug(|| "stop".to_string());
-        self.cancel_prime();
-        self.player.borrow_mut().take();
-        *self.primed.borrow_mut() = None;
-        *self.key.borrow_mut() = None;
-        self.started.set(None);
-        *self.wanted.borrow_mut() = None;
-    }
-
-    /// The click-sound file, written once the first plan carries cues.
-    fn click_path(&self, plan: &SoundPlan) -> Option<PathBuf> {
-        if plan.cues.is_empty() {
-            return None;
-        }
-        if let Some(path) = self.click.borrow().as_ref() {
-            return Some(path.clone());
-        }
-        let path =
-            std::env::temp_dir().join(format!("apexshot-preview-click-{}.wav", std::process::id()));
-        std::fs::write(&path, super::click_sound::WAV).ok()?;
-        *self.click.borrow_mut() = Some(path.clone());
-        Some(path)
-    }
-}
-
-impl Drop for SoundSync {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{needs_restart, primed_matches};
-
-    #[test]
-    fn a_prepared_player_matches_its_own_position() {
-        assert!(primed_matches("a", 2.0, "a", 2.0));
-    }
-
-    #[test]
-    fn a_prepared_player_covers_the_half_second_it_read() {
-        assert!(primed_matches("a", 2.0, "a", 2.1));
-    }
-
-    #[test]
-    fn a_playhead_off_the_prepared_player_does_not_match() {
-        assert!(!primed_matches("a", 2.0, "a", 1.9));
-        assert!(!primed_matches("a", 2.0, "a", 2.5));
-    }
-
-    #[test]
-    fn a_changed_sound_does_not_match_a_prepared_player() {
-        assert!(!primed_matches("a", 2.0, "b", 2.0));
-    }
-
-    #[test]
-    fn a_player_that_is_not_running_starts() {
-        assert!(needs_restart(false, true, Some((0.0, 0.0)), 0.0));
-        assert!(needs_restart(false, false, None, 5.0));
-    }
-
-    #[test]
-    fn a_changed_sound_restarts_the_player() {
-        assert!(needs_restart(true, false, Some((0.5, 2.0)), 2.5));
-    }
-
-    #[test]
-    fn a_playhead_on_the_sound_leaves_it_running() {
-        assert!(!needs_restart(true, true, Some((0.5, 2.0)), 2.5));
-        assert!(!needs_restart(true, true, Some((0.2, 10.0)), 10.2));
-    }
-
-    #[test]
-    fn a_jump_of_a_second_restarts_the_player() {
-        assert!(needs_restart(true, true, Some((0.5, 2.0)), 3.5));
-    }
-
-    #[test]
-    fn a_silent_plan_is_not_rebuilt_on_every_frame() {
-        assert!(!needs_restart(true, true, Some((1.0, 5.0)), 6.0));
-    }
+    })
 }

@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -76,7 +77,7 @@ fn mutate(
 
 pub(super) fn chevron() -> gtk4::Image {
     let chevron = gtk4::Image::from_icon_name(icon_names::CHEVRON_DOWN_REGULAR);
-    chevron.set_pixel_size(10);
+    chevron.set_pixel_size(ui_px(10.0));
     chevron.add_css_class("editor-subbar-pill-arrow");
     chevron
 }
@@ -169,8 +170,8 @@ fn apply_stroke_weight(st: &mut EditorState, kind: StrokeKind, weight: PenWeight
 fn stroke_preview(kind: Rc<Cell<StrokeKind>>, weight: Rc<Cell<Option<usize>>>) -> DrawingArea {
     let preview = DrawingArea::new();
     preview.add_css_class("editor-stroke-preview");
-    preview.set_content_width(28);
-    preview.set_content_height(22);
+    preview.set_content_width(ui_px(28.0));
+    preview.set_content_height(ui_px(22.0));
     preview.set_can_target(false);
     preview.set_draw_func(move |area, cr, width, height| {
         let color = area.color();
@@ -359,8 +360,8 @@ const ARROW_STYLES: [(ArrowStyle, &str); 4] = [
 
 fn arrow_preview(style: Rc<Cell<ArrowStyle>>) -> DrawingArea {
     let preview = DrawingArea::new();
-    preview.set_content_width(28);
-    preview.set_content_height(22);
+    preview.set_content_width(ui_px(28.0));
+    preview.set_content_height(ui_px(22.0));
     preview.set_can_target(false);
     preview.set_draw_func(move |widget, cr, width, height| {
         let color = widget.color();
@@ -533,8 +534,8 @@ fn number_style_sample(style: NumberingStyle) -> String {
 
 fn number_size_preview(size: Rc<Cell<NumberSize>>) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(28);
-    area.set_content_height(22);
+    area.set_content_width(ui_px(28.0));
+    area.set_content_height(ui_px(22.0));
     area.set_can_target(false);
     area.set_draw_func(move |widget, cr, width, height| {
         let size = size.get();
@@ -741,8 +742,8 @@ pub(super) fn active_effect_method(st: &EditorState) -> ObfuscateMethod {
 
 fn effect_icon(method: Rc<Cell<ObfuscateMethod>>) -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(28);
-    area.set_content_height(22);
+    area.set_content_width(ui_px(28.0));
+    area.set_content_height(ui_px(22.0));
     area.set_can_target(false);
     area.set_draw_func(move |widget, cr, width, height| {
         let color = widget.color();
@@ -936,7 +937,7 @@ pub(super) fn text_pill(
     let checks = Rc::new(RefCell::new(Vec::<gtk4::Image>::new()));
     for (index, option) in options.iter().enumerate() {
         let check = gtk4::Image::from_icon_name(icon_names::custom::CHECK_SYMBOLIC);
-        check.set_pixel_size(12);
+        check.set_pixel_size(ui_px(12.0));
         check.add_css_class("editor-subbar-check");
         check.set_visible(index == 0);
         let option_label = Label::new(Some(option));

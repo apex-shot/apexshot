@@ -1,3 +1,4 @@
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{
     prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation, PolicyType,
     Popover, ScrolledWindow,
@@ -112,7 +113,7 @@ impl MotionFontPicker {
         names.append(&title);
         names.append(&label);
         let arrow = Image::from_icon_name(super::super::icon_names::CHEVRON_DOWN_REGULAR);
-        arrow.set_pixel_size(12);
+        arrow.set_pixel_size(ui_px(12.0));
         content.append(&glyph);
         content.append(&names);
         content.append(&arrow);
@@ -125,7 +126,7 @@ impl MotionFontPicker {
         popover.set_autohide(true);
         popover.set_parent(&button);
         let body = GtkBox::new(Orientation::Vertical, 0);
-        body.set_width_request(214);
+        body.set_width_request(ui_px(214.0));
         let list = GtkBox::new(Orientation::Vertical, 2);
         list.add_css_class("editor-popover-list");
         let scroll = ScrolledWindow::new();
@@ -197,7 +198,7 @@ impl MotionFontPicker {
             text_box.append(&name);
             text_box.append(&style);
             let check = Image::from_icon_name(super::super::icon_names::custom::CHECK_SYMBOLIC);
-            check.set_pixel_size(12);
+            check.set_pixel_size(ui_px(12.0));
             check.add_css_class("editor-text-inspector-check");
             check.set_visible(entry.name == crate::typography::UI_FONT_FAMILY);
             let row = GtkBox::new(Orientation::Horizontal, 8);
@@ -426,8 +427,8 @@ impl MotionTextColorPicker {
         trigger.update_property(&[gtk4::accessible::Property::Label(&t("Custom color"))]);
         let swatch = DrawingArea::new();
         swatch.add_css_class("recording-editor-bg-custom-swatch");
-        swatch.set_content_width(22);
-        swatch.set_content_height(22);
+        swatch.set_content_width(ui_px(22.0));
+        swatch.set_content_height(ui_px(22.0));
         swatch.set_halign(Align::Center);
         swatch.set_valign(Align::Center);
         swatch.set_can_target(false);

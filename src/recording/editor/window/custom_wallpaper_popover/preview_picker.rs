@@ -5,6 +5,7 @@
 //! so the overlay cannot sample the pill it draws, and a click applies the
 //! colour to the sink that armed the picker.
 
+use crate::capture::editor::ui_support::ui_px_f;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -429,7 +430,7 @@ fn draw_pill(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Bold,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(ui_px_f(11.0));
     cr.move_to(chip_x + CHIP_SIZE + 6.0, y + PILL_HEIGHT / 2.0 + 4.0);
     let _ = cr.show_text(&hex_string(color));
 }

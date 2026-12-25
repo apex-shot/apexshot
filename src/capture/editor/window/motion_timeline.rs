@@ -4,6 +4,9 @@
 //! motion lane, and the text lane. Every row keeps its height, so the preview
 //! above never moves when a selection changes.
 
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
+use crate::capture::editor::ui_support::ui_px_i;
 use gtk4::cairo::{Context, Filter, ImageSurface, Matrix};
 use gtk4::{
     prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation, Overlay,
@@ -58,7 +61,7 @@ fn lane_area(height: f64) -> DrawingArea {
     let area = DrawingArea::new();
     area.add_css_class("recording-editor-card-zoom-track");
     area.set_hexpand(true);
-    area.set_size_request(-1, height as i32);
+    area.set_size_request(-1, ui_px(height));
     area
 }
 
@@ -108,7 +111,7 @@ pub(super) fn build_motion_timeline(runtime: Rc<RefCell<MotionRuntime>>) -> Moti
     let ruler = DrawingArea::new();
     ruler.add_css_class("recording-editor-card-ruler");
     ruler.set_hexpand(true);
-    ruler.set_size_request(-1, RULER_HEIGHT as i32);
+    ruler.set_size_request(-1, ui_px_i(RULER_HEIGHT as i32));
     ruler.set_draw_func({
         let runtime = runtime.clone();
         move |_, cr, width, height| draw_ruler(cr, width, height, &runtime, light_theme)
@@ -260,7 +263,7 @@ fn draw_source_track(cr: &Context, width: i32, height: i32, runtime: &Rc<RefCell
             4.5,
         );
         cr.set_source_rgba(0.80, 0.88, 1.0, 0.90);
-        cr.set_line_width(1.5);
+        cr.set_line_width(ui_px_f(1.5));
         let _ = cr.stroke();
     }
 }
@@ -319,7 +322,7 @@ fn draw_source_chip(cr: &Context, width: f64, y: f64, clip_h: f64, duration: f64
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Bold,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(ui_px_f(11.0));
     let title_w = cr
         .text_extents(&title)
         .map(|ext| ext.width())
@@ -329,7 +332,7 @@ fn draw_source_chip(cr: &Context, width: f64, y: f64, clip_h: f64, duration: f64
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(10.0);
+    cr.set_font_size(ui_px_f(10.0));
     let duration_w = cr
         .text_extents(&duration_label)
         .map(|ext| ext.width())
@@ -360,7 +363,7 @@ fn draw_source_chip(cr: &Context, width: f64, y: f64, clip_h: f64, duration: f64
     cr.set_source_rgba(0.93, 0.95, 0.99, 1.0);
     let _ = cr.fill_preserve();
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.16);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
     let _ = cr.save();
     rounded_rect(cr, icon_x, icon_y, icon_size, icon_size, 5.0);
@@ -429,7 +432,7 @@ fn paint_outlined_text(
     cr.new_path();
     cr.move_to(x, baseline);
     cr.text_path(text);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.set_source_rgba(0.05, 0.05, 0.07, 0.55);
     let _ = cr.stroke_preserve();
     cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
@@ -442,7 +445,7 @@ fn icon_button(icon_name: &str, tooltip: &str) -> Button {
     button.add_css_class("recording-editor-timeline-icon");
     button.set_tooltip_text(Some(tooltip));
     let icon = Image::from_icon_name(icon_name);
-    icon.set_pixel_size(14);
+    icon.set_pixel_size(ui_px(14.0));
     button.set_child(Some(&icon));
     button.set_valign(Align::Center);
     button
@@ -472,8 +475,8 @@ fn draw_ruler(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(11.0);
-    cr.set_line_width(1.0);
+    cr.set_font_size(ui_px_f(11.0));
+    cr.set_line_width(ui_px_f(1.0));
 
     // Ticks step by index, not by accumulating `minor`: a running sum drifts
     // below whole seconds and a label floors to the second before it.
@@ -571,7 +574,7 @@ fn draw_add_track(
     cr.set_source_rgba(tint.0, tint.1, tint.2, 0.18);
     let _ = cr.fill_preserve();
     cr.set_source_rgba(edge.0, edge.1, edge.2, 0.45);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 
     cr.select_font_face(
@@ -579,7 +582,7 @@ fn draw_add_track(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(ui_px_f(11.0));
     let label_ext = cr.text_extents(label).ok();
     let label_w = label_ext.map(|ext| ext.width()).unwrap_or(0.0);
     let plus_r = 5.0;
@@ -587,7 +590,7 @@ fn draw_add_track(
     let cy = y + clip_h / 2.0;
 
     cr.set_source_rgba(0.94, 0.96, 1.0, 0.9);
-    cr.set_line_width(1.6);
+    cr.set_line_width(ui_px_f(1.6));
     let cx = if content_w + 16.0 <= clip_w {
         x0 + (clip_w - content_w) / 2.0 + plus_r
     } else {
@@ -1002,7 +1005,7 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
                 if is_selected {
                     rounded_rect(cr, x0 + 0.75, y + 0.75, clip_w - 1.5, clip_h - 1.5, 8.25);
                     cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
-                    cr.set_line_width(1.5);
+                    cr.set_line_width(ui_px_f(1.5));
                     let _ = cr.stroke();
                 }
                 continue;
@@ -1043,7 +1046,7 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
                 4.5,
             );
             cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
-            cr.set_line_width(1.5);
+            cr.set_line_width(ui_px_f(1.5));
             let _ = cr.stroke();
             draw_trim_handles(cr, x0, y, clip_w, clip_h, tone);
         }
@@ -1163,7 +1166,7 @@ fn draw_motion_clip_details(
             gtk4::cairo::FontSlant::Normal,
             gtk4::cairo::FontWeight::Normal,
         );
-        cr.set_font_size(10.0);
+        cr.set_font_size(ui_px_f(10.0));
         let label_width = cr
             .text_extents(&t("No animation"))
             .map_or(64.0, |ext| ext.width())
@@ -1347,7 +1350,7 @@ fn paint_motion_thumbnail(
         3.5,
     );
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.32 * opacity);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
 }
 
@@ -1478,7 +1481,7 @@ fn draw_motion_clip_labels(
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(10.0);
+    cr.set_font_size(ui_px_f(10.0));
     cr.set_source_rgba(0.84, 0.92, 1.0, 0.82 * opacity);
 
     if !animated {
@@ -1523,7 +1526,7 @@ fn draw_motion_clip_labels(
     cr.move_to(x, center_y - 3.0);
     let _ = cr.show_text(&title);
 
-    cr.set_font_size(10.0);
+    cr.set_font_size(ui_px_f(10.0));
     let row_y = center_y + 10.0;
     let mut cursor = x;
     cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
@@ -1554,7 +1557,7 @@ fn draw_no_animation_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
     let cx = x + NO_ANIMATION_GLYPH_WIDTH / 2.0;
     let radius = 3.6;
     cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
-    cr.set_line_width(1.1);
+    cr.set_line_width(ui_px_f(1.1));
     cr.new_path();
     cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
     let _ = cr.stroke();
@@ -1567,7 +1570,7 @@ fn draw_no_animation_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
 
 fn draw_zoom_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
     cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
-    cr.set_line_width(1.2);
+    cr.set_line_width(ui_px_f(1.2));
     cr.new_path();
     cr.arc(x + 3.2, cy, 2.8, 0.0, std::f64::consts::TAU);
     let _ = cr.stroke();
@@ -1579,7 +1582,7 @@ fn draw_zoom_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
 fn draw_layout_glyph(cr: &Context, x: f64, cy: f64, opacity: f64) {
     let cx = x + 4.0;
     cr.set_source_rgba(0.90, 0.95, 1.0, 0.92 * opacity);
-    cr.set_line_width(1.1);
+    cr.set_line_width(ui_px_f(1.1));
     cr.new_path();
     cr.move_to(cx, cy - 4.0);
     cr.line_to(cx, cy + 4.0);
@@ -1620,7 +1623,7 @@ fn draw_empty_text_lane(cr: &Context, w: f64, h: f64) {
         TEXT_CLIP_ORANGE.2,
         0.62,
     );
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
     cr.set_dash(&[], 0.0);
 
@@ -1629,7 +1632,7 @@ fn draw_empty_text_lane(cr: &Context, w: f64, h: f64) {
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(ui_px_f(11.0));
     let label = t("Hover to Add Text");
     if let Ok(extents) = cr.text_extents(&label) {
         if extents.width() + 24.0 <= w {
@@ -1661,7 +1664,7 @@ fn draw_intro_suggestion(cr: &Context, w: f64, h: f64, duration: f64, start: f64
     let _ = cr.fill_preserve();
     cr.set_dash(&[4.0, 3.0], 0.0);
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     let _ = cr.stroke();
     cr.set_dash(&[], 0.0);
 
@@ -1670,7 +1673,7 @@ fn draw_intro_suggestion(cr: &Context, w: f64, h: f64, duration: f64, start: f64
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Bold,
     );
-    cr.set_font_size(12.0);
+    cr.set_font_size(ui_px_f(12.0));
     let label = t("Intro");
     let label_w = cr
         .text_extents(&label)
@@ -1687,7 +1690,7 @@ fn draw_intro_suggestion(cr: &Context, w: f64, h: f64, duration: f64, start: f64
     let icon_x = content_x;
     let icon_y = cy - 5.0;
     cr.set_source_rgba(0.82, 0.84, 0.88, 0.78);
-    cr.set_line_width(1.3);
+    cr.set_line_width(ui_px_f(1.3));
     cr.set_line_join(gtk4::cairo::LineJoin::Round);
     // Two chevrons beside a small diamond, the reference's leading mark.
     for offset in [0.0, 3.4] {
@@ -1779,7 +1782,7 @@ fn draw_hover_playhead(
     let h = height.max(1) as f64;
     let x = time_to_x(time, runtime.motion.duration, w).floor() + 0.5;
     cr.set_source_rgba(0.80, 0.22, 0.20, 0.95);
-    cr.set_line_width(2.0);
+    cr.set_line_width(ui_px_f(2.0));
     cr.move_to(x, 0.0);
     cr.line_to(x, h);
     let _ = cr.stroke();
@@ -1809,7 +1812,7 @@ fn draw_playhead(
         (0.86, 0.90, 0.98)
     };
     cr.set_source_rgba(stem_r, stem_g, stem_b, 0.9);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     cr.move_to(x, PLAYHEAD_HANDLE_TOP + PLAYHEAD_HANDLE_H);
     cr.line_to(x, h);
     let _ = cr.stroke();
@@ -1835,7 +1838,7 @@ fn draw_playhead(
     }
     let _ = cr.fill_preserve();
     cr.set_source_rgba(stem_r, stem_g, stem_b, 1.0);
-    cr.set_line_width(1.5);
+    cr.set_line_width(ui_px_f(1.5));
     let _ = cr.stroke();
 }
 

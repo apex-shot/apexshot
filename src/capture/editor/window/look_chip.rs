@@ -28,6 +28,7 @@
 //! look was kept, the document already carries a Studio style, or the image is
 //! too small to style.
 
+use crate::capture::editor::ui_support::ui_px;
 use gtk4::{prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -353,7 +354,7 @@ pub(super) fn build_look_chip(
         row.set_halign(Align::Center);
         row.set_valign(Align::Center);
         let icon = Image::from_icon_name(icon_names::ARROW_REDO_REGULAR);
-        icon.set_pixel_size(12);
+        icon.set_pixel_size(ui_px(12.0));
         row.append(&icon);
         row.append(&Label::new(Some(&t("Next look"))));
         next.set_child(Some(&row));
@@ -384,7 +385,7 @@ pub(super) fn build_look_chip(
     dismiss.add_css_class("editor-look-chip-dismiss");
     dismiss.set_tooltip_text(Some(&t("Hide suggestion")));
     let dismiss_icon = Image::from_icon_name(icon_names::DISMISS_REGULAR);
-    dismiss_icon.set_pixel_size(12);
+    dismiss_icon.set_pixel_size(ui_px(12.0));
     dismiss.set_child(Some(&dismiss_icon));
 
     chip.append(&next);

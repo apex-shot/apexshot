@@ -63,6 +63,7 @@ regex = "1.10"
 tesseract = { version = "0.15", optional = true }
 ocrs = "0.12"
 rten = "0.24"
+tract-onnx = { version = "0.23.9", default-features = false }
 rten-tensor = "0.24"
 rten-imageproc = "0.24"
 ureq = { version = "2.10", features = ["json"] }

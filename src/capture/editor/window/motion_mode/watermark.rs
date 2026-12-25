@@ -1,3 +1,5 @@
+use crate::capture::editor::ui_support::ui_px;
+use crate::capture::editor::ui_support::ui_px_f;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -96,8 +98,8 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     // An uploaded mark is shown as itself; with nothing uploaded, the mode
     // shows a plain symbolic image icon instead of placeholder artwork.
     let carousel_image = DrawingArea::new();
-    carousel_image.set_content_width(22);
-    carousel_image.set_content_height(22);
+    carousel_image.set_content_width(ui_px(22.0));
+    carousel_image.set_content_height(ui_px(22.0));
     carousel_image.set_valign(Align::Center);
     carousel_image.set_can_target(false);
     carousel_image.set_visible(false);
@@ -115,7 +117,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     });
 
     let carousel_icon = Image::from_icon_name("image-x-generic-symbolic");
-    carousel_icon.set_pixel_size(15);
+    carousel_icon.set_pixel_size(ui_px(15.0));
     carousel_icon.set_valign(Align::Center);
     carousel_icon.set_can_target(false);
     carousel_icon.add_css_class("dim-label");
@@ -146,8 +148,8 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     carousel.append(&carousel_row);
 
     let dots = DrawingArea::new();
-    dots.set_content_width(40);
-    dots.set_content_height(8);
+    dots.set_content_width(ui_px(40.0));
+    dots.set_content_height(ui_px(8.0));
     dots.set_halign(Align::Center);
     dots.set_can_target(false);
     dots.set_draw_func({
@@ -202,8 +204,8 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let picker_inner = GtkBox::new(Orientation::Horizontal, 8);
     let thumbnail = DrawingArea::new();
     thumbnail.add_css_class("recording-editor-bg-custom-swatch");
-    thumbnail.set_content_width(28);
-    thumbnail.set_content_height(28);
+    thumbnail.set_content_width(ui_px(28.0));
+    thumbnail.set_content_height(ui_px(28.0));
     thumbnail.set_valign(Align::Center);
     thumbnail.set_can_target(false);
     thumbnail.set_visible(initial_surface);
@@ -220,10 +222,10 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
         }
     });
     let thumbnail_placeholder = Image::from_icon_name("image-x-generic-symbolic");
-    thumbnail_placeholder.set_pixel_size(15);
+    thumbnail_placeholder.set_pixel_size(ui_px(15.0));
     thumbnail_placeholder.set_halign(Align::Center);
     thumbnail_placeholder.set_valign(Align::Center);
-    thumbnail_placeholder.set_size_request(28, 28);
+    thumbnail_placeholder.set_size_request(ui_px(28.0), ui_px(28.0));
     thumbnail_placeholder.set_can_target(false);
     thumbnail_placeholder.add_css_class("dim-label");
     thumbnail_placeholder.set_visible(!initial_surface);
@@ -235,7 +237,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     name_label.set_valign(Align::Center);
     name_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
     let folder = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    folder.set_pixel_size(13);
+    folder.set_pixel_size(ui_px(13.0));
     folder.set_valign(Align::Center);
     picker_inner.append(&thumbnail);
     picker_inner.append(&thumbnail_placeholder);
@@ -247,10 +249,10 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let clear = Button::new();
     clear.set_has_frame(false);
     clear.add_css_class("editor-footer-icon-button");
-    clear.set_size_request(28, 28);
+    clear.set_size_request(ui_px(28.0), ui_px(28.0));
     clear.set_valign(Align::Center);
     let clear_icon = Image::from_icon_name(icon_names::custom::USER_TRASH_SYMBOLIC);
-    clear_icon.set_pixel_size(14);
+    clear_icon.set_pixel_size(ui_px(14.0));
     clear.set_child(Some(&clear_icon));
     clear.set_tooltip_text(Some(&t("Remove the watermark image")));
     clear.set_sensitive(selected_name.is_some());
@@ -261,10 +263,10 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     // ── Text entry ──
     let text_row = GtkBox::new(Orientation::Horizontal, 6);
     text_row.add_css_class("editor-motion-content-field");
-    text_row.set_size_request(-1, 34);
+    text_row.set_size_request(-1, ui_px(34.0));
     text_row.set_valign(Align::Center);
     let text_glyph = text_glyph_icon();
-    text_glyph.set_margin_start(9);
+    text_glyph.set_margin_start(ui_px(9.0));
     let text_entry = Entry::new();
     text_entry.set_has_frame(false);
     text_entry.set_hexpand(true);
@@ -360,7 +362,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let position_field = GtkBox::new(Orientation::Horizontal, 0);
     position_field.add_css_class("editor-motion-content-field");
     position_field.set_hexpand(true);
-    position_field.set_size_request(-1, 54);
+    position_field.set_size_request(-1, ui_px(54.0));
     position_field.set_valign(Align::Center);
     pad_widget.set_hexpand(true);
     position_field.append(&pad_widget);
@@ -896,8 +898,8 @@ fn end_live_preview(runtime: &Rc<RefCell<super::MotionRuntime>>, preview: &Drawi
 
 fn text_glyph_icon() -> DrawingArea {
     let area = DrawingArea::new();
-    area.set_content_width(18);
-    area.set_content_height(18);
+    area.set_content_width(ui_px(18.0));
+    area.set_content_height(ui_px(18.0));
     area.set_valign(Align::Center);
     area.set_can_target(false);
     area.set_draw_func(|widget, cr, width, height| {
@@ -916,7 +918,7 @@ fn text_glyph_icon() -> DrawingArea {
         cr.set_font_size(f64::from(height) * 0.68);
         cr.move_to(2.0, f64::from(height) * 0.82);
         cr.show_text("A").ok();
-        cr.set_line_width(1.4);
+        cr.set_line_width(ui_px_f(1.4));
         cr.move_to(f64::from(width) * 0.76, f64::from(height) * 0.18);
         cr.line_to(f64::from(width) * 0.76, f64::from(height) * 0.82);
         cr.stroke().ok();
@@ -928,10 +930,10 @@ fn nav_button(icon: &str, tooltip: &str) -> Button {
     let button = Button::new();
     button.set_has_frame(false);
     button.add_css_class("editor-footer-icon-button");
-    button.set_size_request(28, 28);
+    button.set_size_request(ui_px(28.0), ui_px(28.0));
     button.set_valign(Align::Center);
     let image = Image::from_icon_name(icon);
-    image.set_pixel_size(14);
+    image.set_pixel_size(ui_px(14.0));
     button.set_child(Some(&image));
     button.set_tooltip_text(Some(&t(tooltip)));
     button
@@ -1032,7 +1034,7 @@ fn draw_style_tile_selection_ring(widget: &DrawingArea, cr: &Context, width: i32
         f64::from(color.blue()),
         0.9,
     );
-    cr.set_line_width(1.0);
+    cr.set_line_width(ui_px_f(1.0));
     cr.stroke().ok();
 }
 
@@ -1064,7 +1066,7 @@ fn compact_percent_cell(
     let field = GtkBox::new(Orientation::Horizontal, 0);
     field.add_css_class("editor-motion-content-field");
     field.set_hexpand(true);
-    field.set_size_request(-1, 54);
+    field.set_size_request(-1, ui_px(54.0));
     field.set_valign(Align::Center);
 
     let entry = Entry::new();
