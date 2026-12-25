@@ -304,6 +304,8 @@ fn build_request(path: PathBuf, language: &str) -> OrganizeRequest {
         window_title,
         // Model naming is a separate, background step and never blocks a save.
         allow_ai: false,
+        keep_flag: None,
+        rename_delay_ms: 0,
     }
 }
 

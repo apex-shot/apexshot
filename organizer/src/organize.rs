@@ -28,6 +28,15 @@ pub struct OrganizeRequest {
     /// True for the background request that may ask the model.
     #[serde(default)]
     pub allow_ai: bool,
+    /// A file the shell creates once the capture's path has been handed out
+    /// in a way that cannot follow a rename. When it exists, the capture
+    /// keeps the name it was saved under.
+    #[serde(default)]
+    pub keep_flag: Option<PathBuf>,
+    /// How long the capture keeps its saved name before the rename lands, so
+    /// a quick paste or drag still finds the file where it was handed out.
+    #[serde(default)]
+    pub rename_delay_ms: u64,
 }
 
 /// The user's organizer settings.
@@ -70,6 +79,12 @@ pub fn is_excluded_app(app: Option<&str>, excluded: &[String]) -> bool {
         let entry = normalize_app(entry);
         !entry.is_empty() && entry == app
     })
+}
+
+/// True when the capture may still be renamed: the shell has not marked its
+/// path as handed out in a way that cannot follow a rename.
+pub fn may_rename(request: &OrganizeRequest) -> bool {
+    !request.keep_flag.as_ref().is_some_and(|flag| flag.exists())
 }
 
 /// A trailing "@2x"-style density marker on a filename stem, or "".
@@ -426,6 +441,8 @@ mod tests {
             app: None,
             window_title: window_title.map(str::to_string),
             allow_ai: false,
+            keep_flag: None,
+            rename_delay_ms: 0,
         }
     }
 
@@ -458,6 +475,17 @@ mod tests {
         ));
         assert!(!is_excluded_app(None, &["signal".to_string()]));
         assert!(!is_excluded_app(Some("x"), &["".to_string()]));
+    }
+
+    #[test]
+    fn a_keep_flag_stops_the_rename() {
+        let dir = temp_dir("keep-flag");
+        let flag = dir.join("keep.flag");
+        let mut req = request(dir.join("Screenshot.png"), None);
+        assert!(may_rename(&req));
+        fs::write(&flag, b"").unwrap();
+        req.keep_flag = Some(flag);
+        assert!(!may_rename(&req));
     }
 
     #[test]
