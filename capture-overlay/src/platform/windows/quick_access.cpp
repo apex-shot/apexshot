@@ -5067,6 +5067,7 @@ int run(QApplication& app)
     });
 
     menu->addSeparator();
+    QAction* imageEditorAction = menu->addAction(QStringLiteral("Image Editor..."));
     QAction* videoEditorAction = menu->addAction(QStringLiteral("Video Editor..."));
     QAction* historyAction = menu->addAction(QStringLiteral("History..."));
     QAction* whatsNewAction = menu->addAction(QStringLiteral("What's new"));
@@ -5109,6 +5110,9 @@ int run(QApplication& app)
     });
     QObject::connect(historyAction, &QAction::triggered, shell, [] {
         openHistoryWindow();
+    });
+    QObject::connect(imageEditorAction, &QAction::triggered, shell, [] {
+        openImageEditorWindow();
     });
     QObject::connect(videoEditorAction, &QAction::triggered, shell, [] {
         openVideoEditorWindow();

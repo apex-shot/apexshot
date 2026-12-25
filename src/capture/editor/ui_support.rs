@@ -4,8 +4,6 @@ use gtk4::{
     prelude::*, Box as GtkBox, Button, CssProvider, DrawingArea, Image, Orientation, Widget,
 };
 use std::cell::RefCell;
-#[cfg(not(target_os = "windows"))]
-use std::process::Command;
 use std::rc::Rc;
 
 pub const EDITOR_MIN_WINDOW_WIDTH: i32 = 980;
@@ -109,22 +107,29 @@ pub fn parse_env_bool(name: &str) -> Option<bool> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn read_gsettings(schema: &str, key: &str) -> Option<String> {
-    let output = Command::new("gsettings")
-        .args(["get", schema, key])
-        .output()
-        .ok()?;
-
-    if !output.status.success() {
+    let source = gtk4::gio::SettingsSchemaSource::default()?;
+    let schema_obj = source.lookup(schema, true)?;
+    if !schema_obj.has_key(key) {
         return None;
     }
-
-    let raw = String::from_utf8(output.stdout).ok()?;
-    Some(
-        raw.trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .to_ascii_lowercase(),
-    )
+    let settings =
+        gtk4::gio::Settings::new_full(&schema_obj, None::<&gtk4::gio::SettingsBackend>, None);
+    let value = settings.value(key);
+    if let Some(text) = value.str() {
+        return Some(
+            text.trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase(),
+        );
+    }
+    value.get::<bool>().map(|flag| {
+        if flag {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        }
+    })
 }
 
 #[cfg(target_os = "windows")]
