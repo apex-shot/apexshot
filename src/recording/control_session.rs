@@ -384,6 +384,7 @@ mod tests {
         send_active_recording_command, toggle_pause_command, RecordingBusyGuard,
         RecordingControlCommand, RecordingControlServer,
     };
+    use std::collections::{HashSet, VecDeque};
     use std::sync::{Mutex, OnceLock};
     use tokio::sync::mpsc;
 
@@ -485,5 +486,137 @@ mod tests {
         server.clear_command_sender();
         assert!(!has_active_recording_control());
         drop(server);
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    struct BusyModelState {
+        owner: u64,
+        next_id: u64,
+        alive: [bool; 2],
+        holds: [bool; 2],
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum BusyModelAct {
+        Acquire,
+        ReleaseEarly,
+        DropGuard(u64),
+    }
+
+    fn busy_model_step(
+        state: BusyModelState,
+        act: BusyModelAct,
+        buggy_drop: bool,
+    ) -> Option<BusyModelState> {
+        match act {
+            BusyModelAct::Acquire => {
+                if state.owner != 0 || state.next_id > 2 {
+                    return None;
+                }
+                let id = state.next_id;
+                let mut next = state;
+                next.owner = id;
+                next.next_id = id + 1;
+                next.alive[(id - 1) as usize] = true;
+                next.holds[(id - 1) as usize] = true;
+                Some(next)
+            }
+            BusyModelAct::ReleaseEarly => {
+                if state.owner == 0 {
+                    return None;
+                }
+                let mut next = state;
+                next.holds[(state.owner - 1) as usize] = false;
+                next.owner = 0;
+                Some(next)
+            }
+            BusyModelAct::DropGuard(id) => {
+                if id == 0 || id > 2 || !state.alive[(id - 1) as usize] {
+                    return None;
+                }
+                let held = state.holds[(id - 1) as usize];
+                let mut next = state;
+                next.alive[(id - 1) as usize] = false;
+                next.holds[(id - 1) as usize] = false;
+                if buggy_drop {
+                    next.owner = 0;
+                } else if held && state.owner == id {
+                    next.owner = 0;
+                }
+                Some(next)
+            }
+        }
+    }
+
+    fn busy_model_invariants(state: BusyModelState) -> Vec<&'static str> {
+        let mut broken = Vec::new();
+        if state.holds[0] && state.holds[1] {
+            broken.push("two-holders");
+        }
+        if state.holds[0] && state.owner != 1 {
+            broken.push("holder-1-not-owner");
+        }
+        if state.holds[1] && state.owner != 2 {
+            broken.push("holder-2-not-owner");
+        }
+        if state.owner == 1 && !state.holds[0] {
+            broken.push("owner-1-not-holding");
+        }
+        if state.owner == 2 && !state.holds[1] {
+            broken.push("owner-2-not-holding");
+        }
+        if state.owner == 1 && !state.alive[0] {
+            broken.push("owner-1-dead");
+        }
+        if state.owner == 2 && !state.alive[1] {
+            broken.push("owner-2-dead");
+        }
+        broken
+    }
+
+    fn busy_model_explore(buggy_drop: bool) -> (usize, Vec<&'static str>) {
+        let start = BusyModelState {
+            owner: 0,
+            next_id: 1,
+            alive: [false; 2],
+            holds: [false; 2],
+        };
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        seen.insert(start);
+        queue.push_back(start);
+        let mut broken = Vec::new();
+        while let Some(state) = queue.pop_front() {
+            for act in [
+                BusyModelAct::Acquire,
+                BusyModelAct::ReleaseEarly,
+                BusyModelAct::DropGuard(1),
+                BusyModelAct::DropGuard(2),
+            ] {
+                if let Some(next) = busy_model_step(state, act, buggy_drop) {
+                    broken.extend(busy_model_invariants(next));
+                    if seen.insert(next) {
+                        queue.push_back(next);
+                    }
+                }
+            }
+        }
+        (seen.len(), broken)
+    }
+
+    #[test]
+    fn the_busy_guard_model_holds_for_every_interleaving() {
+        let (states, broken) = busy_model_explore(false);
+        assert!(states > 0);
+        assert!(broken.is_empty(), "broken invariants: {broken:?}");
+    }
+
+    #[test]
+    fn the_busy_guard_model_catches_an_unconditional_drop() {
+        let (_, broken) = busy_model_explore(true);
+        assert!(
+            broken.contains(&"holder-2-not-owner"),
+            "broken invariants: {broken:?}"
+        );
     }
 }

@@ -856,4 +856,63 @@ mod tests {
         assert_eq!(zooms.len(), 1);
         assert!((zooms[0].start - 0.7).abs() < 1e-9);
     }
+
+    #[test]
+    fn every_click_window_opens_before_the_click_and_stays_inside_the_recording() {
+        for duration_ms in (2000..=12000).step_by(250) {
+            let duration = f64::from(duration_ms) / 1000.0;
+            let cutoff = duration - END_IGNORE_SECONDS;
+            for step in 0..=200 {
+                let time = cutoff * f64::from(step) / 200.0;
+                if time >= cutoff {
+                    continue;
+                }
+                let (start, end) = window_for_click(time, duration);
+                assert!(
+                    start <= time + START_FLOOR_SECONDS,
+                    "start {start} time {time}"
+                );
+                assert!(end >= time, "end {end} time {time}");
+                assert!(start >= START_FLOOR_SECONDS, "start {start}");
+                assert!(
+                    end <= duration - END_MARGIN_SECONDS,
+                    "end {end} duration {duration}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_window_grows_to_the_minimum_within_the_recording() {
+        for duration_ms in (2000..=12000).step_by(250) {
+            let duration = f64::from(duration_ms) / 1000.0;
+            for start_ms in (0..=duration_ms).step_by(50) {
+                let start = f64::from(start_ms) / 1000.0;
+                for len_ms in [0, 10, 50, 99, 100, 250, 500] {
+                    let end = (start + f64::from(len_ms) / 1000.0).min(duration);
+                    let (s, e) = minimum_window(start, end, duration);
+                    assert!(s >= 0.0, "start {s}");
+                    assert!(e <= duration, "end {e} duration {duration}");
+                    assert!(
+                        e - s >= MIN_WINDOW_SECONDS - 1e-9,
+                        "len {} start {start} end {end}",
+                        e - s
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clicks_in_the_last_second_are_ignored_for_every_duration() {
+        for duration_ms in (2000..=12000).step_by(250) {
+            let duration = f64::from(duration_ms) / 1000.0;
+            let cutoff = duration - END_IGNORE_SECONDS;
+            for step in 0..=100 {
+                let time = cutoff + f64::from(step) / 100.0;
+                let zooms = automatic_zooms(&[click(time)], &[], duration);
+                assert!(zooms.is_empty(), "time {time} duration {duration}");
+            }
+        }
+    }
 }
