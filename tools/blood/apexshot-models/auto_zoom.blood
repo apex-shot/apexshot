@@ -1,0 +1,71 @@
+namespace apexshot_models
+
+/// Property tests for the automatic-zoom window math in
+/// `src/recording/editor/auto_zoom.rs`. The constants and formulas mirror the
+/// Rust implementation; the properties state what the editor relies on.
+const LEAD_SECONDS: f64 = 0.3
+const START_FLOOR_SECONDS: f64 = 0.001
+const TAIL_SECONDS: f64 = 2.5
+const END_IGNORE_SECONDS: f64 = 1.0
+const END_MARGIN_SECONDS: f64 = 0.8
+const MIN_WINDOW_SECONDS: f64 = 0.1
+
+@derive(Copy)
+pub struct Window {
+    pub start: f64,
+    pub end: f64,
+}
+
+priv fn window_for_click(time: f64, duration: f64) -> Window {
+    Window {
+        start: std.f64.max(time - LEAD_SECONDS, START_FLOOR_SECONDS),
+        end: std.f64.min(time + TAIL_SECONDS, duration - END_MARGIN_SECONDS),
+    }
+}
+
+priv fn minimum_window(start: f64, end: f64, duration: f64) -> Window {
+    if end - start >= MIN_WINDOW_SECONDS {
+        return Window { start: start, end: end }
+    }
+    let new_end = std.f64.min(start + MIN_WINDOW_SECONDS, duration)
+    let new_start = std.f64.min(start, std.f64.max(new_end - MIN_WINDOW_SECONDS, 0.0))
+    Window { start: new_start, end: new_end }
+}
+
+priv fn click_is_ignored(time: f64, duration: f64) -> bool {
+    time >= duration - END_IGNORE_SECONDS
+}
+
+test "a click window opens before the click and stays inside the recording" {
+    verify.property(name: "auto-zoom-window", seed: 7u64, trials: 256u64, shrink_replays: 512u64) { mut t =>
+        let duration = 2.0 + t.uint_span(0u64, 6000u64).to_f64() / 1000.0
+        let cutoff = duration - END_IGNORE_SECONDS
+        let time = (t.uint_span(0u64, 999u64).to_f64() / 1000.0) * cutoff
+        let w = window_for_click(time, duration)
+        w.start <= time + START_FLOOR_SECONDS
+            && w.end >= time
+            && w.start >= START_FLOOR_SECONDS
+            && w.end <= duration - END_MARGIN_SECONDS
+    }
+}
+
+test "a short window grows to the minimum without leaving the recording" {
+    verify.property(name: "auto-zoom-min", seed: 11u64, trials: 256u64, shrink_replays: 512u64) { mut t =>
+        let duration = 2.0 + t.uint_span(0u64, 6000u64).to_f64() / 1000.0
+        let start = t.uint_span(0u64, 6000u64).to_f64() / 1000.0
+        let end = std.f64.min(start + t.uint_span(0u64, 500u64).to_f64() / 1000.0, duration)
+        let w = minimum_window(start, end, duration)
+        w.start >= 0.0
+            && w.end <= duration
+            && w.end - w.start >= MIN_WINDOW_SECONDS - 0.000001
+    }
+}
+
+test "clicks in the last second are ignored" {
+    verify.property(name: "auto-zoom-ignore", seed: 13u64, trials: 256u64, shrink_replays: 512u64) { mut t =>
+        let duration = 2.0 + t.uint_span(0u64, 6000u64).to_f64() / 1000.0
+        let cutoff = duration - END_IGNORE_SECONDS
+        let time = cutoff + t.uint_span(0u64, 1000u64).to_f64() / 1000.0
+        click_is_ignored(time, duration)
+    }
+}

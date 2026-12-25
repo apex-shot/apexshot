@@ -1,0 +1,203 @@
+namespace apexshot_models
+
+/// Model of `RecordingBusyGuard` in `src/recording/control_session.rs`.
+///
+/// The guard owns capture while `owner == id`; `release_recording_busy`
+/// clears the owner early so encoding can finish in the background, and the
+/// guard's `Drop` clears it only when it still owns it (generation-safe).
+/// The model tracks two guard generations and lets the explorer try every
+/// interleaving of acquire, early release, and drop.
+@derive(Eq, Ord, Hash, Copy)
+pub struct BusyState {
+    pub owner: u64,
+    pub next_id: u64,
+    pub alive1: bool,
+    pub alive2: bool,
+    pub holds1: bool,
+    pub holds2: bool,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum BusyAct {
+    Acquire,
+    ReleaseEarly,
+    DropGuard { id: u64 },
+}
+
+@derive(Copy)
+pub struct BusyModel {
+    pub buggy_drop: bool,
+}
+
+priv fn busy_alive(s: BusyState, id: u64) -> bool {
+    if id == 1 {
+        s.alive1
+    } else if id == 2 {
+        s.alive2
+    } else {
+        false
+    }
+}
+
+priv fn busy_holds(s: BusyState, id: u64) -> bool {
+    if id == 1 {
+        s.holds1
+    } else if id == 2 {
+        s.holds2
+    } else {
+        false
+    }
+}
+
+priv fn busy_set_alive(s: BusyState, id: u64, v: bool) -> BusyState {
+    if id == 1 {
+        BusyState { alive1: v, ..s }
+    } else if id == 2 {
+        BusyState { alive2: v, ..s }
+    } else {
+        s
+    }
+}
+
+priv fn busy_set_holds(s: BusyState, id: u64, v: bool) -> BusyState {
+    if id == 1 {
+        BusyState { holds1: v, ..s }
+    } else if id == 2 {
+        BusyState { holds2: v, ..s }
+    } else {
+        s
+    }
+}
+
+impl verify.Named<BusyAct> for BusyModel {
+    fn action_name(_m: Self, a: BusyAct) -> str {
+        match (a) {
+            BusyAct.Acquire => "acquire",
+            BusyAct.ReleaseEarly => "release-early",
+            BusyAct.DropGuard { id } => "drop-${id}",
+        }
+    }
+}
+
+impl verify.Model<BusyState, BusyAct> for BusyModel {
+    fn init(_m: Self, mut out: Vec<BusyState>) {
+        out.push(BusyState {
+            owner: 0,
+            next_id: 1,
+            alive1: false,
+            alive2: false,
+            holds1: false,
+            holds2: false,
+        })
+    }
+
+    fn actions(_m: Self, s: BusyState, mut out: Vec<BusyAct>) {
+        out.push(BusyAct.Acquire)
+        out.push(BusyAct.ReleaseEarly)
+        if s.alive1 {
+            out.push(BusyAct.DropGuard { id: 1 })
+        }
+        if s.alive2 {
+            out.push(BusyAct.DropGuard { id: 2 })
+        }
+    }
+
+    fn step(m: Self, s: BusyState, a: BusyAct) -> Option<BusyState> {
+        match (a) {
+            BusyAct.Acquire => {
+                if s.owner != 0 || s.next_id > 2 {
+                    Option.None
+                } else {
+                    let id = s.next_id
+                    let next = BusyState { owner: id, next_id: id + 1, ..s }
+                    let next = busy_set_alive(next, id, true)
+                    let next = busy_set_holds(next, id, true)
+                    Option.Some { value: next }
+                }
+            }
+            BusyAct.ReleaseEarly => {
+                if s.owner == 0 {
+                    Option.None
+                } else {
+                    let next = busy_set_holds(s, s.owner, false)
+                    Option.Some { value: BusyState { owner: 0, ..next } }
+                }
+            }
+            BusyAct.DropGuard { id } => {
+                if !busy_alive(s, id) {
+                    Option.None
+                } else {
+                    let held = busy_holds(s, id)
+                    let next = busy_set_alive(s, id, false)
+                    let next = busy_set_holds(next, id, false)
+                    if m.buggy_drop {
+                        Option.Some { value: BusyState { owner: 0, ..next } }
+                    } else if held && s.owner == id {
+                        Option.Some { value: BusyState { owner: 0, ..next } }
+                    } else {
+                        Option.Some { value: next }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check(_m: Self, s: BusyState, mut broken: Vec<verify.FailureId>) {
+        if s.holds1 && s.holds2 {
+            broken.push(verify.FailureId.invariant(
+                "exclusive",
+                verify.FailureKind.Custom("two-holders"),
+            ))
+        }
+        if s.holds1 && s.owner != 1 {
+            broken.push(verify.FailureId.invariant(
+                "owner",
+                verify.FailureKind.Custom("holder-1-not-owner"),
+            ))
+        }
+        if s.holds2 && s.owner != 2 {
+            broken.push(verify.FailureId.invariant(
+                "owner",
+                verify.FailureKind.Custom("holder-2-not-owner"),
+            ))
+        }
+        if s.owner == 1 && !s.holds1 {
+            broken.push(verify.FailureId.invariant(
+                "owner",
+                verify.FailureKind.Custom("owner-1-not-holding"),
+            ))
+        }
+        if s.owner == 2 && !s.holds2 {
+            broken.push(verify.FailureId.invariant(
+                "owner",
+                verify.FailureKind.Custom("owner-2-not-holding"),
+            ))
+        }
+        if s.owner == 1 && !s.alive1 {
+            broken.push(verify.FailureId.invariant(
+                "alive",
+                verify.FailureKind.Custom("owner-1-dead"),
+            ))
+        }
+        if s.owner == 2 && !s.alive2 {
+            broken.push(verify.FailureId.invariant(
+                "alive",
+                verify.FailureKind.Custom("owner-2-dead"),
+            ))
+        }
+    }
+}
+
+test "the generation-safe busy guard keeps one holder" {
+    let model = BusyModel { buggy_drop: false }
+    let spec = verify.spec<BusyModel, BusyState, BusyAct>(model)
+    let explored = spec.try_explore(.{ name: "recording-busy" })
+    verify.Proof.assert_proved(explored.verdict)
+}
+
+test "an unconditional drop is caught with a witness" {
+    let model = BusyModel { buggy_drop: true }
+    let spec = verify.spec<BusyModel, BusyState, BusyAct>(model)
+    let explored = spec.try_explore(.{ name: "recording-busy-buggy" })
+    verify.Proof.assert_violated(explored.verdict)
+}

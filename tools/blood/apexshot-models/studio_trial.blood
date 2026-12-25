@@ -1,0 +1,100 @@
+namespace apexshot_models
+
+/// Model of the Studio trial counter in `src/studio_trial.rs`.
+///
+/// `read_used` clamps a tampered or duplicated file to the free-export cap,
+/// `record_trial_export_at_path` saturates at the cap, and a missing or
+/// corrupt file reads as zero. The invariant is that no sequence of exports,
+/// tampering, or corruption can ever grant more than the cap.
+const STUDIO_FREE_EXPORTS: u64 = 3
+
+@derive(Eq, Ord, Hash, Copy)
+pub struct TrialState {
+    pub used: u64,
+}
+
+@derive(Eq, Ord, Hash, Copy)
+pub enum TrialAct {
+    Export,
+    Tamper { value: u64 },
+    Corrupt,
+}
+
+@derive(Copy)
+pub struct TrialModel {
+    pub buggy_export: bool,
+}
+
+impl verify.Named<TrialAct> for TrialModel {
+    fn action_name(_m: Self, a: TrialAct) -> str {
+        match (a) {
+            TrialAct.Export => "export",
+            TrialAct.Tamper { value } => "tamper-${value}",
+            TrialAct.Corrupt => "corrupt",
+        }
+    }
+}
+
+impl verify.Model<TrialState, TrialAct> for TrialModel {
+    fn init(_m: Self, mut out: Vec<TrialState>) {
+        out.push(TrialState { used: 0 })
+    }
+
+    fn actions(_m: Self, _s: TrialState, mut out: Vec<TrialAct>) {
+        out.push(TrialAct.Export)
+        out.push(TrialAct.Tamper { value: 0 })
+        out.push(TrialAct.Tamper { value: 1 })
+        out.push(TrialAct.Tamper { value: 2 })
+        out.push(TrialAct.Tamper { value: 3 })
+        out.push(TrialAct.Tamper { value: 4 })
+        out.push(TrialAct.Tamper { value: 100 })
+        out.push(TrialAct.Corrupt)
+    }
+
+    fn step(m: Self, s: TrialState, a: TrialAct) -> Option<TrialState> {
+        match (a) {
+            TrialAct.Export => {
+                let next = if m.buggy_export {
+                    s.used + 1
+                } else if s.used < STUDIO_FREE_EXPORTS {
+                    s.used + 1
+                } else {
+                    STUDIO_FREE_EXPORTS
+                }
+                Option.Some { value: TrialState { used: next } }
+            }
+            TrialAct.Tamper { value } => {
+                let next = if value < STUDIO_FREE_EXPORTS {
+                    value
+                } else {
+                    STUDIO_FREE_EXPORTS
+                }
+                Option.Some { value: TrialState { used: next } }
+            }
+            TrialAct.Corrupt => Option.Some { value: TrialState { used: 0 } },
+        }
+    }
+
+    fn check(_m: Self, s: TrialState, mut broken: Vec<verify.FailureId>) {
+        if s.used > STUDIO_FREE_EXPORTS {
+            broken.push(verify.FailureId.invariant(
+                "trial",
+                verify.FailureKind.Custom("over-grant"),
+            ))
+        }
+    }
+}
+
+test "the trial counter never grants more than the cap" {
+    let model = TrialModel { buggy_export: false }
+    let spec = verify.spec<TrialModel, TrialState, TrialAct>(model)
+    let explored = spec.try_explore(.{ name: "studio-trial" })
+    verify.Proof.assert_proved(explored.verdict)
+}
+
+test "an unsaturated export is caught with a witness" {
+    let model = TrialModel { buggy_export: true }
+    let spec = verify.spec<TrialModel, TrialState, TrialAct>(model)
+    let explored = spec.try_explore(.{ name: "studio-trial-buggy" })
+    verify.Proof.assert_violated(explored.verdict)
+}
