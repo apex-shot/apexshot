@@ -202,8 +202,6 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
 
     sync::install_shared(parts, session, redraw.clone(), request_live_preview.clone());
 
-    playback::install_primary(parts, session, redraw.clone());
-
     timeline::install(
         parts,
         session,
@@ -336,7 +334,7 @@ pub(in crate::capture::editor::window) fn wire_motion_controls(
     });
     window.add_controller(delete_keys);
 
-    playback::install_timer(parts, session, redraw.clone(), in_motion);
+    playback::install(parts, session, redraw.clone(), in_motion);
 
     // Tab clicks need the same complete inspector sync as timeline clicks.
     // Only explicit navigation selects the first clip, never a background redraw.
@@ -398,9 +396,7 @@ fn motion_text_preview_range(
 ) -> (f64, f64) {
     let start = text_start.clamp(0.0, motion.duration);
     let clip_end = motion
-        .text_segments
-        .iter()
-        .find(|segment| (segment.start - text_start).abs() < 1e-6)
+        .selected_text_segment()
         .map(|segment| segment.end)
         .unwrap_or(start + entrance_seconds);
     let end = clip_end
@@ -541,6 +537,21 @@ mod tests {
             "every replay starts at the clip's own start: {start}"
         );
         assert!(end <= 1.0);
+    }
+
+    #[test]
+    fn text_phase_preview_uses_selected_clip_when_another_clip_starts_at_phase() {
+        let mut motion = MotionState::default();
+        let selected = motion.add_text_at(0.0).unwrap();
+        motion.set_text_range(selected, 0.0, 2.0);
+        let mut other = motion.text_segments[selected].clone();
+        other.start = 1.0;
+        other.end = 1.1;
+        motion.text_segments.push(other);
+        motion.selected_text = Some(selected);
+        let (start, end) = motion_text_preview_range(&motion, 1.0, 0.5);
+        assert_eq!(start, 1.0);
+        assert!((end - 1.75).abs() < 1e-9);
     }
 
     #[test]

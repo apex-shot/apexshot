@@ -699,7 +699,13 @@ impl EditorState {
 
     fn to_static_transformed_image(&self) -> Result<RgbaImage, EditorError> {
         let screenshot = self.working_image.as_ref();
-        let layout = self.background_layout_for(screenshot);
+        let mut layout = self.background_layout_for(screenshot);
+        if self.background_style != BackgroundStyle::None {
+            layout = super::super::window::motion_render::fit_tilted_static_layout(
+                layout,
+                self.static_image_transform.motion_transform(),
+            );
+        }
         let mut background = self.render_background_base(screenshot, &layout)?;
         let canvas_width = background.width();
         let canvas_height = background.height();
@@ -711,7 +717,7 @@ impl EditorState {
         {
             let context = gtk4::cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
-            let appearance = static_card_appearance(
+            let mut appearance = static_card_appearance(
                 self.background_corner_radius,
                 self.frame_style,
                 self.border_thickness,
@@ -728,6 +734,10 @@ impl EditorState {
                     self.shadow_offset_y * self.export_scale,
                 ),
             );
+            if self.background_style != BackgroundStyle::None {
+                appearance.background_fill_type =
+                    crate::recording::editor::model::MotionBackgroundFillType::Color;
+            }
             draw_frozen_card(
                 &context,
                 &card_surface,

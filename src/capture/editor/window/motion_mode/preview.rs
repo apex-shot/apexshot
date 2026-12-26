@@ -106,6 +106,14 @@ pub(super) fn draw_motion_preview_dragging(
     paint_studio_mark(context, width, height, runtime, studio_mark);
 }
 
+fn preview_card(runtime: &MotionRuntime) -> Option<(&ImageSurface, f64)> {
+    runtime
+        .card_preview
+        .as_ref()
+        .map(|card| (card, runtime.card_scale))
+        .or_else(|| runtime.card.as_ref().map(|card| (card, 1.0)))
+}
+
 fn composite_preview_frame_without_outside_text(
     width: i32,
     height: i32,
@@ -118,13 +126,13 @@ fn composite_preview_frame_without_outside_text(
         cached_backdrop(&mut runtime, width, height, prefers_dark)?
     };
     let runtime = runtime.borrow();
-    let card = runtime.card.as_ref()?;
+    let (card, card_scale) = preview_card(&runtime)?;
     let inputs = PreviewInputs {
         width,
         height,
         time: preview_time(&runtime),
         live_preview: true,
-        card_scale: 1.0,
+        card_scale,
         density: runtime.preview_density,
         backdrop: &backdrop,
         card,
@@ -226,17 +234,25 @@ fn draw_preview_frame(
                 return;
             }
         }
-        (time, live, gen, cached.map(|frame| frame.surface.clone()))
+        (
+            time,
+            live,
+            gen,
+            cached.map(|frame| (frame.live_preview, frame.surface.clone())),
+        )
     };
     let mut runtime = runtime.borrow_mut();
     let Some(backdrop) = cached_backdrop(&mut runtime, width, height, prefers_dark) else {
         return;
     };
     // A paused scrub can show the previous frame while the worker renders.
-    // First paint and resizes need an inline frame; don't also send the same
-    // full-resolution job to the worker.
-    if let Some(surface) = stale.as_ref() {
-        if !live && surface.width() == width.max(1) && surface.height() == height.max(1) {
+    // The first paused frame must instead show the exact position we stopped at.
+    if let Some((was_live, surface)) = stale.as_ref() {
+        if !live
+            && !was_live
+            && surface.width() == width.max(1)
+            && surface.height() == height.max(1)
+        {
             schedule_preview_job_locked(
                 &mut runtime,
                 width,
@@ -253,14 +269,8 @@ fn draw_preview_frame(
     // First frame with nothing cached yet (or any playing frame): composite
     // inline so the widget never paints empty — or stale — then keep the
     // result as the cache.
-    // The live drag never waits for the full-size texture: the reduced card
-    // preview composites with its scale, and a card without one is drawn at
-    // its natural size.
-    let gradient_drag_active = runtime.gradient_drag_active;
-    let (card, card_scale) = match (runtime.card_preview.as_ref(), runtime.card.as_ref()) {
-        (Some(preview), _) if gradient_drag_active => (preview.clone(), runtime.card_scale),
-        (_, Some(card)) => (card.clone(), 1.0),
-        _ => return,
+    let Some((card, card_scale)) = preview_card(&runtime) else {
+        return;
     };
     let inputs = PreviewInputs {
         width,
@@ -270,7 +280,7 @@ fn draw_preview_frame(
         card_scale,
         density: runtime.preview_density,
         backdrop: &backdrop,
-        card: &card,
+        card,
         motion: &runtime.motion,
         watermark: runtime.watermark_surface.as_ref(),
         drag_offset: None,
@@ -285,8 +295,8 @@ fn draw_preview_frame(
             content_gen: gen,
             surface,
         });
-    } else if let Some(stale) = stale {
-        blit_preview_frame(context, width, height, &stale);
+    } else if let Some((_, surface)) = stale {
+        blit_preview_frame(context, width, height, &surface);
     }
 }
 
@@ -408,11 +418,14 @@ fn schedule_preview_job_locked(
     let Some(backdrop) = backdrop.as_ref().and_then(surface_to_pixels) else {
         return;
     };
+    let Some((source_card, card_scale)) = preview_card(runtime) else {
+        return;
+    };
     // The worker retains its own Cairo surface until the snapshot changes.
     let card = if runtime.worker_card_revision == Some(runtime.card_revision) {
         None
     } else {
-        let Some(pixels) = runtime.card.as_ref().and_then(surface_to_pixels) else {
+        let Some(pixels) = surface_to_pixels(source_card) else {
             return;
         };
         Some(pixels)
@@ -453,7 +466,7 @@ fn schedule_preview_job_locked(
         height,
         time,
         live_preview: live,
-        card_scale: 1.0,
+        card_scale,
         density: runtime.preview_density,
         content_gen: gen,
         backdrop,
@@ -599,6 +612,9 @@ fn preview_result_is_current(
         return false;
     }
     let time = preview_time(runtime);
+    if cached.live_preview && result.time.to_bits() != time.to_bits() {
+        return false;
+    }
     !preview_cache_hit(
         Some(cached),
         result.width,
@@ -872,7 +888,13 @@ mod tests {
         assert!(!same_held_pose(&motion, 0.0, 0.1));
         motion.text_segments[index].format.free_position = false;
         motion.text_segments[index].start = 0.4;
+        motion.text_segments[index].end = 2.0;
         assert!(!same_held_pose(&motion, 0.1, 0.2));
+        assert!(!same_held_pose(&motion, 2.1, 2.2));
+        assert!(same_held_pose(&motion, 3.0, 3.1));
+        motion.text_segments[index].format.free_position = true;
+        motion.text_segments[index].end = 0.5;
+        assert!(!same_held_pose(&motion, 0.1, 0.6));
     }
 
     #[test]
@@ -950,6 +972,9 @@ mod tests {
         runtime.live_preview = true;
         assert!(!preview_result_is_current(&runtime, &result));
         runtime.live_preview = false;
+        runtime.preview_frame.as_mut().unwrap().live_preview = true;
+        assert!(!preview_result_is_current(&runtime, &result));
+        runtime.preview_frame.as_mut().unwrap().live_preview = false;
         runtime.preview_frame.as_mut().unwrap().time = 0.25;
         assert!(!preview_result_is_current(&runtime, &result));
         result.time = 0.25;

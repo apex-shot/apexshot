@@ -930,8 +930,11 @@
             .editor-root.editor-theme-light .editor-font-preview-body {
                 color: alpha(#1d2129, 0.55);
             }
+            .editor-root.editor-theme-light button.editor-transform-layout {
+                background-color: alpha(#111827, 0.24);
+            }
             .editor-root.editor-theme-light button.editor-transform-layout:hover {
-                outline-color: alpha(#111827, 0.16);
+                border-color: alpha(#111827, 0.16);
             }
             .editor-root.editor-theme-light button.editor-transform-layout:focus-visible {
                 outline: 2px solid alpha(#111827, 0.55);

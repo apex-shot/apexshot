@@ -73,6 +73,10 @@ fn build_background_panel(
     state: Arc<Mutex<VideoEditState>>,
     on_change: Rc<dyn Fn()>,
 ) -> BackgroundPanel {
+    use crate::capture::editor::window::background_sidebar::{
+        attach_background_image_picker, build_background_library, build_background_section,
+    };
+
     let panel = GtkBox::new(Orientation::Vertical, 0);
     panel.add_css_class("recording-editor-zoom-panel");
     panel.add_css_class("recording-editor-background-panel");
@@ -81,188 +85,103 @@ fn build_background_panel(
     panel.set_hexpand(true);
     panel.set_vexpand(true);
 
-
-    // Which source the fill comes from. `None` lives in the model as the
-    // absence of a fill, so it is reached by clearing rather than by holding a
-    // tab: the tabs pick *what* fills, and the None row below turns it off.
-    let source_row = GtkBox::new(Orientation::Horizontal, 0);
-    source_row.add_css_class("recording-editor-bg-tabs");
-    source_row.add_css_class("editor-motion-source-tabs");
-    source_row.set_hexpand(true);
-    source_row.set_homogeneous(true);
-    let wallpaper_tab = bg_tab_button(&t("Wallpapers"));
-    let custom_tab = bg_tab_button(&t("Custom"));
-    let image_tab = bg_tab_button(&t("Image"));
-    custom_tab.set_group(Some(&wallpaper_tab));
-    image_tab.set_group(Some(&wallpaper_tab));
-    wallpaper_tab.set_active(true);
-    source_row.append(&wallpaper_tab);
-    source_row.append(&custom_tab);
-    source_row.append(&image_tab);
-
-    let body = GtkBox::new(Orientation::Vertical, 8);
+    let body = GtkBox::new(Orientation::Vertical, 12);
     body.add_css_class("recording-editor-zoom-body");
     body.add_css_class("recording-editor-cursor-tab-body");
     body.set_hexpand(true);
-    body.append(&source_row);
 
-    // "None" clears the fill. It is not a fourth source tab — the tabs pick
-    // *what* fills, this turns filling off — so it sits under the strip and
-    // belongs to every tab rather than to one page.
-    let none_row = Button::with_label(&t("None"));
-    none_row.add_css_class("recording-editor-bg-none-row");
-    none_row.set_has_frame(false);
-    none_row.set_hexpand(true);
-    body.append(&none_row);
+    let cards = build_background_section();
 
-    // --- Wallpaper source: the bundled grid, four across like the mock. ---
-    let wallpaper_page = GtkBox::new(Orientation::Vertical, 0);
-    wallpaper_page.set_hexpand(true);
-
-    let grid = Grid::new();
-    grid.add_css_class("editor-motion-wallpaper-grid");
-    grid.add_css_class("recording-editor-bg-wallpaper-grid");
-    grid.set_column_spacing(6);
-    grid.set_row_spacing(4);
-    grid.set_column_homogeneous(true);
-    grid.set_hexpand(false);
-    grid.set_halign(Align::Fill);
-
-    let syncing = Rc::new(Cell::new(false));
-    let files = video_wallpaper_files();
-    let cards: Vec<(String, Button)> = files
-        .iter()
-        .enumerate()
-        .map(|(index, &file_name)| {
-            let card = Button::new();
-            card.add_css_class("editor-background-gradient-button");
-            card.add_css_class("editor-background-preview-size-regular");
-            card.add_css_class("editor-motion-wallpaper-thumbnail");
-            card.set_has_frame(false);
-            card.set_size_request(-1, ui_px_i(WALLPAPER_THUMB_HEIGHT));
-            card.set_hexpand(true);
-            card.set_halign(Align::Fill);
-            card.set_valign(Align::Start);
-            card.set_tooltip_text(Some(file_name));
-            let thumb = DrawingArea::new();
-            thumb.set_content_height(ui_px_i(WALLPAPER_THUMB_HEIGHT - 4));
-            thumb.set_hexpand(true);
-            card.set_child(Some(&thumb));
-            // Decode the small bundled thumb off the critical path so
-            // opening the panel stays instant with 60 tiles.
-            {
-                let thumb = thumb.clone();
-                let thumb_path = wallpaper_thumb_path(file_name);
-                glib::idle_add_local_once(move || {
-                    let Some(surface) = decode_wallpaper_thumb(&thumb_path) else {
-                        return;
-                    };
-                    thumb.set_draw_func(move |_, cr, width, height| {
-                        paint_wallpaper_thumb(cr, &surface, width, height);
-                    });
-                    thumb.queue_draw();
-                });
+    cards.none.connect_clicked({
+        let state = state.clone();
+        let on_change = on_change.clone();
+        move |_| {
+            let changed = {
+                let mut guard = state.lock().unwrap();
+                if guard.background.is_none() {
+                    false
+                } else {
+                    guard.background = VideoBackground::None;
+                    true
+                }
+            };
+            if changed {
+                on_change();
             }
-            {
-                let state = state.clone();
-                let on_change = on_change.clone();
-                let syncing = syncing.clone();
-                let file_name = file_name.to_string();
-                card.connect_clicked(move |_| {
-                    if syncing.get() {
-                        return;
-                    }
-                    let full = wallpaper_full_path(&file_name);
+        }
+    });
+
+    // Color reuses the shared fill popover (Color and Gradient pages).
+    crate::recording::editor::window::custom_wallpaper_popover::build_custom_fill_popover(
+        &panel,
+        &cards.color,
+        &t("Color"),
+        crate::recording::editor::window::custom_wallpaper_popover::FillOps::for_video(
+            state.clone(),
+        ),
+        on_change.clone(),
+    );
+
+    // Image opens the shared chooser card: click to pick a file, or drop one
+    // on it. There is no third-party image service row.
+    let image_path_handler: Rc<dyn Fn(PathBuf)> = {
+        let state = state.clone();
+        let on_change = on_change.clone();
+        Rc::new(move |path: PathBuf| {
+            let supported = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp"))
+                .unwrap_or(false);
+            if !supported {
+                return;
+            }
+            if state.lock().unwrap().background == VideoBackground::Wallpaper(path.clone()) {
+                return;
+            }
+            state.lock().unwrap().background = VideoBackground::Wallpaper(path);
+            on_change();
+        })
+    };
+    attach_background_image_picker(
+        &cards.image,
+        &panel,
+        &t("Custom Image"),
+        image_path_handler,
+    );
+
+    let library = build_background_library(
+        {
+            let state = state.clone();
+            Rc::new(move || {
+                let guard = state.lock().unwrap();
+                let VideoBackground::Wallpaper(path) = &guard.background else {
+                    return None;
+                };
+                crate::capture::editor::window::background_panel::MOTION_WALLPAPER_FILES
+                    .iter()
+                    .find_map(|name| {
+                        (crate::capture::editor::window::background_panel::background_gradient_asset_path(name) == *path)
+                            .then(|| (*name).to_owned())
+                    })
+            })
+        },
+        {
+            let state = state.clone();
+            let on_change = on_change.clone();
+            Rc::new(move |name: String| {
+                let full = crate::capture::editor::window::background_panel::background_gradient_asset_path(&name);
+                {
                     let mut guard = state.lock().unwrap();
-                    // Re-clicking the active wallpaper must not recomposite.
                     if guard.background == VideoBackground::Wallpaper(full.clone()) {
                         return;
                     }
                     guard.background = VideoBackground::Wallpaper(full);
-                    drop(guard);
-                    on_change();
-                });
-            }
-            grid.attach(&card, (index % 4) as i32, (index / 4) as i32, 1, 1);
-            (file_name.to_string(), card)
-        })
-        .collect();
-    // The grid scrolls inside a fixed four-row viewport, exactly like the
-    // image editor's Appearance panel, so the shared rows below stay in view.
-    let grid_scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .propagate_natural_width(false)
-        .propagate_natural_height(false)
-        .height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))
-        .child(&grid)
-        .build();
-    grid_scroll.add_css_class("recording-editor-bg-wallpaper-scroll");
-    grid_scroll.set_hexpand(true);
-    grid_scroll.connect_map(|scroll| {
-        let scroll = scroll.clone();
-        glib::idle_add_local_once(move || scroll.vadjustment().set_value(0.0));
-    });
-    wallpaper_page.append(&grid_scroll);
-
-    // --- Custom source: a summary row that opens the Custom Wallpaper dialog. ---
-    let custom_page = GtkBox::new(Orientation::Vertical, 0);
-    custom_page.set_hexpand(true);
-    // A plain box, not a button: GTK does not nest one button inside another,
-    // and the reference puts the affordance on a trailing Edit pill rather than
-    // on the whole row.
-    let custom_row = GtkBox::new(Orientation::Horizontal, 10);
-    custom_row.add_css_class("recording-editor-bg-custom-row");
-    custom_row.set_hexpand(true);
-    let custom_swatch = DrawingArea::new();
-    custom_swatch.add_css_class("recording-editor-bg-custom-swatch");
-    custom_swatch.set_content_width(ui_px(28.0));
-    custom_swatch.set_content_height(ui_px(28.0));
-    custom_swatch.set_valign(Align::Center);
-    custom_swatch.set_can_target(false);
-    // Named for the fill the row is showing, so the row reads as a summary of
-    // the current fill rather than as a command.
-    let custom_label = Label::new(Some(&t("Color")));
-    custom_label.set_hexpand(true);
-    custom_label.set_xalign(0.0);
-    custom_label.set_valign(Align::Center);
-    let custom_edit = Button::with_label(&t("Edit"));
-    custom_edit.add_css_class("recording-editor-bg-custom-edit");
-    custom_edit.set_has_frame(false);
-    custom_edit.set_valign(Align::Center);
-    custom_edit.set_tooltip_text(Some(&t("Edit custom fill")));
-    custom_row.append(&custom_swatch);
-    custom_row.append(&custom_label);
-    custom_row.append(&custom_edit);
-
-    // --- Image source: pick any file on disk. ---
-    let image_page = GtkBox::new(Orientation::Vertical, 0);
-    image_page.set_hexpand(true);
-    let image_row = Button::new();
-    // Its own class rather than the Custom row's: that one is a plain box now,
-    // and this row is still a single full-width button.
-    image_row.add_css_class("recording-editor-bg-image-row");
-    image_row.set_has_frame(false);
-    image_row.set_hexpand(true);
-    let image_inner = GtkBox::new(Orientation::Horizontal, 10);
-    let image_thumb = DrawingArea::new();
-    image_thumb.add_css_class("recording-editor-bg-custom-swatch");
-    image_thumb.set_content_width(ui_px(28.0));
-    image_thumb.set_content_height(ui_px(28.0));
-    image_thumb.set_valign(Align::Center);
-    image_thumb.set_can_target(false);
-    let image_label = Label::new(Some(&t("Select image…")));
-    image_label.set_hexpand(true);
-    image_label.set_xalign(0.0);
-    image_label.set_valign(Align::Center);
-    let image_edit = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    image_edit.set_pixel_size(ui_px(13.0));
-    image_edit.set_valign(Align::Center);
-    image_inner.append(&image_thumb);
-    image_inner.append(&image_label);
-    image_inner.append(&image_edit);
-    image_row.set_child(Some(&image_inner));
-    image_page.append(&image_row);
+                }
+                on_change();
+            })
+        },
+    );
 
     // --- Padding and Radius: number pill + slider, per the mock. ---
     // Padding uses the image editor's reference-percent readout and range;
@@ -272,7 +191,7 @@ fn build_background_panel(
     padding_row.scale.set_increments(2.0, 20.0);
     bind_bg_value(
         &padding_row,
-        &syncing,
+        &Rc::new(Cell::new(false)),
         &state,
         &on_change,
         |guard, value| guard.background_padding = value,
@@ -287,23 +206,11 @@ fn build_background_panel(
     radius_row.scale.set_increments(0.4, 4.0);
     bind_bg_value(
         &radius_row,
-        &syncing,
+        &Rc::new(Cell::new(false)),
         &state,
         &on_change,
         |guard, value| guard.background_corner_radius = value,
     );
-
-    // The Custom page opens with the fill row that summarizes it: picking a
-    // new fill is the rarer action, so it heads the page rather than closing
-    // it, and the shared rows below tune whatever is in place.
-    custom_page.append(&custom_row);
-
-    let pages = GtkBox::new(Orientation::Vertical, 0);
-    pages.set_hexpand(true);
-    pages.append(&wallpaper_page);
-    pages.append(&custom_page);
-    pages.append(&image_page);
-    body.append(&pages);
 
     let frame_section = sidebar_section(&t("Frame"));
     let options = GtkBox::new(Orientation::Vertical, 8);
@@ -312,121 +219,31 @@ fn build_background_panel(
     options.append(&padding_row.widget);
     options.append(&radius_row.widget);
     frame_section.body.append(&options);
+
+    body.append(&library.root);
+    body.append(&cards.root);
     body.append(&frame_section.root);
 
     let scroll = ScrolledWindow::new();
     scroll.add_css_class("recording-editor-zoom-scroll");
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_policy(PolicyType::Never, PolicyType::External);
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.set_child(Some(&body));
+    // Open on the Background cards, not wherever focus last left the long
+    // library; the adjustment is seated before the first frame paints.
+    scroll.connect_map(|scroll| {
+        let scroll = scroll.clone();
+        glib::idle_add_local_once(move || scroll.vadjustment().set_value(0.0));
+    });
     panel.append(&scroll);
 
-    // Which tab is open, independent of the fill the model holds. The pages
-    // follow this, so opening Wallpaper shows the grid whether or not a
-    // wallpaper happens to be picked yet.
-    let active_page = Rc::new(Cell::new(BgPage::Wallpaper));
-
-    // A tab is purely a view change: record the page, then ask for a refresh
-    // so the pages actually follow. The Wallpaper handler used to only record
-    // the page, so going Custom and back left the custom page on screen — the
-    // Custom tab only appeared to work because writing a fill happened to
-    // refresh as a side effect.
-    //
-    // Browsing the tabs must not write a fill either. An earlier version did,
-    // which meant clicking past Custom silently changed what gets exported.
-    let set_page: Rc<dyn Fn(BgPage)> = {
-        let active_page = active_page.clone();
-        let on_change = on_change.clone();
-        Rc::new(move |page: BgPage| {
-            active_page.set(page);
-            on_change();
-        })
-    };
-    wallpaper_tab.connect_toggled({
-        let set_page = set_page.clone();
-        move |button| {
-            if button.is_active() {
-                set_page(BgPage::Wallpaper);
-            }
-        }
-    });
-    custom_tab.connect_toggled({
-        let set_page = set_page.clone();
-        move |button| {
-            if button.is_active() {
-                set_page(BgPage::Custom);
-            }
-        }
-    });
-    image_tab.connect_toggled(move |button| {
-        if button.is_active() {
-            set_page(BgPage::Image);
-        }
-    });
-
-    // Clearing the fill is a write, unlike a tab switch: the row is an action,
-    // not a page. Re-clicking it while already empty must not churn the model.
-    none_row.connect_clicked({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        move |_| {
-            {
-                let mut guard = state.lock().unwrap();
-                if guard.background.is_none() {
-                    return;
-                }
-                guard.background = VideoBackground::None;
-            }
-            on_change();
-        }
-    });
-
-    // Edit opens the Custom Wallpaper popover off the panel's left edge
-    // rather than as a centered dialog, so the row being edited and the video
-    // behind it both stay visible. The popover wires its own click: it needs
-    // the Edit row's bounds to seat the card level with it after a scroll.
-    crate::recording::editor::window::custom_wallpaper_popover::build_custom_fill_popover(
-        &panel,
-        &custom_edit,
-        &t("Custom Wallpaper"),
-        crate::recording::editor::window::custom_wallpaper_popover::FillOps::for_video(
-            state.clone(),
-        ),
-        on_change.clone(),
-    );
-
-    let open_image_chooser = OpenBackgroundImageChooser::default();
-    image_row.connect_clicked({
-        let state = state.clone();
-        let on_change = on_change.clone();
-        let open_image_chooser = open_image_chooser.clone();
-        move |button| {
-            pick_background_image(
-                button,
-                state.clone(),
-                on_change.clone(),
-                open_image_chooser.clone(),
-            )
-        }
-    });
-
     let refresh = {
-        let wallpaper_tab = wallpaper_tab.clone();
-        let custom_tab = custom_tab.clone();
-        let image_tab = image_tab.clone();
-        let wallpaper_page = wallpaper_page.clone();
-        let custom_page = custom_page.clone();
-        let image_page = image_page.clone();
-        let custom_swatch = custom_swatch.clone();
-        let custom_label = custom_label.clone();
-        let none_row = none_row.clone();
-        let image_thumb = image_thumb.clone();
+        let state = state.clone();
+        let cards = cards;
+        let library = library;
         let padding_row_value = padding_row.clone();
         let radius_row_value = radius_row.clone();
-        let cards = cards.clone();
-        let syncing = syncing.clone();
-        let active_page = active_page.clone();
         Rc::new(move || {
             let (background, padding, radius) = {
                 let guard = state.lock().unwrap();
@@ -436,121 +253,39 @@ fn build_background_panel(
                     guard.background_corner_radius,
                 )
             };
-            syncing.set(true);
-            let is_wallpaper = matches!(background, VideoBackground::Wallpaper(_));
-
-            // A user-picked image and a bundled wallpaper share a variant, so
-            // the Image tab is only implied when the chosen file is not one of
-            // the bundled assets. The open page otherwise stays wherever the
-            // user left it, so the wallpaper grid is not blank on first open.
-            let picked = match &background {
-                VideoBackground::Wallpaper(path) => wallpaper_file_name(path)
-                    .map(|name| !video_wallpaper_files().contains(&name.as_str()))
-                    .unwrap_or(false),
-                _ => false,
+            let set_active = |button: &Button, active: bool| {
+                if active {
+                    button.add_css_class("active-background-option");
+                } else {
+                    button.remove_css_class("active-background-option");
+                }
             };
-            // The open tab wins. An earlier version inferred the page from
-            // the fill, which fought the user: switching to Custom wrote a
-            // plain fill, refresh then pinned the page to Custom, and
-            // returning to Wallpaper snapped straight back. The open tab is
-            // the only thing that moves the page now; the fill follows it.
-            match active_page.get() {
-                BgPage::Wallpaper => wallpaper_tab.set_active(true),
-                BgPage::Custom => custom_tab.set_active(true),
-                BgPage::Image => image_tab.set_active(true),
-            }
-
-            wallpaper_page.set_visible(matches!(active_page.get(), BgPage::Wallpaper));
-            custom_page.set_visible(matches!(active_page.get(), BgPage::Custom));
-            image_page.set_visible(matches!(active_page.get(), BgPage::Image));
-
-            // Keep frame values visible across tabs, even when the fill is cleared.
             let has_background = !background.is_none();
+            match &background {
+                VideoBackground::Plain { r, g, b } => cards.sync_swatch(Some((*r, *g, *b)), None),
+                VideoBackground::Gradient(gradient) => cards.sync_swatch(None, Some(gradient)),
+                _ => cards.sync_swatch(None, None),
+            }
+            set_active(&cards.none, matches!(background, VideoBackground::None));
+            set_active(
+                &cards.color,
+                matches!(
+                    background,
+                    VideoBackground::Plain { .. } | VideoBackground::Gradient(_)
+                ),
+            );
+            set_active(&cards.image, matches!(background, VideoBackground::Wallpaper(_)));
             for row in [&padding_row_value, &radius_row_value] {
                 row.widget.set_sensitive(has_background);
                 row.widget.set_opacity(if has_background { 1.0 } else { 0.45 });
             }
             padding_row_value.sync_value(padding);
             radius_row_value.sync_value(radius);
-
-            // The custom swatch previews whatever the dialog last applied, and
-            // the name says what kind of fill it is.
-            {
-                let (preview, kind) = match &background {
-                    VideoBackground::Plain { r, g, b } => {
-                        (FillPreview::Color((*r, *g, *b)), t("Color"))
-                    }
-                    VideoBackground::Gradient(gradient) => {
-                        (FillPreview::Gradient(gradient.clone()), t("Gradient"))
-                    }
-                    // No custom fill chosen yet. The name stays "Color" because
-                    // that is what Edit opens today; the empty swatch is the
-                    // signal that nothing is set.
-                    _ => (FillPreview::Empty, t("Color")),
-                };
-                custom_label.set_text(&kind);
-                custom_swatch.set_draw_func(move |_, cr, width, height| {
-                    let (width, height) = (width as f64, height as f64);
-                    match &preview {
-                        FillPreview::Color(color) => {
-                            draw_color_chip(cr, width, height, *color, 7.0);
-                        }
-                        // A gradient has to show its ramp: the chip used to
-                        // draw the average of the end stops, which flattened
-                        // every gradient to a color neither the preview nor the
-                        // export ever draws. Rasterizing through the shared
-                        // renderer keeps the chip identical to both.
-                        FillPreview::Gradient(gradient) => {
-                            draw_gradient_chip(cr, width, height, gradient, 7.0);
-                        }
-                        FillPreview::Empty => {}
-                    }
-                });
-                custom_swatch.queue_draw();
-            }
-
-            // The Image tab shows the chosen file, or an empty slot.
-            {
-                let path = match &background {
-                    VideoBackground::Wallpaper(path) if picked => Some(path.clone()),
-                    _ => None,
-                };
-                let surface = path
-                    .as_deref()
-                    .and_then(decode_wallpaper_thumb);
-                image_thumb.set_draw_func(move |_, cr, width, height| {
-                    if let Some(surface) = &surface {
-                        paint_wallpaper_thumb(cr, surface, width, height);
-                    }
-                });
-                image_thumb.queue_draw();
-            }
-
-            // "None" lights up whenever no fill is set, whichever tab is open:
-            // it is a state of the fill, not one of the source pages.
-            if background.is_none() {
-                none_row.add_css_class("active-background-option");
-            } else {
-                none_row.remove_css_class("active-background-option");
-            }
-
-            if is_wallpaper {
-                let active = wallpaper_file_name_from_background(&background);
-                for (file_name, card) in &cards {
-                    if active.as_deref() == Some(file_name.as_str()) {
-                        card.add_css_class("active-background-option");
-                    } else {
-                        card.remove_css_class("active-background-option");
-                    }
-                }
-            } else {
-                for (_, card) in &cards {
-                    card.remove_css_class("active-background-option");
-                }
-            }
-            syncing.set(false);
+            (library.refresh)();
         }) as Rc<dyn Fn()>
     };
+
+    (refresh)();
 
     BackgroundPanel {
         widget: panel,
@@ -587,7 +322,7 @@ fn wallpaper_file_name_from_background(background: &VideoBackground) -> Option<S
 /// the same fill and could drift. Half resolution is finer than a 28px chip can
 /// show and keeps a redraw on every drag step cheap, matching the stop bar in
 /// the Custom Wallpaper popover.
-fn draw_gradient_chip(
+pub(crate) fn draw_gradient_chip(
     cr: &gtk4::cairo::Context,
     width: f64,
     height: f64,

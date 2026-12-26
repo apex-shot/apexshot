@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex};
 use super::canvas_render::{draw_committed_annotations, static_card_base_surface, StaticCardBase};
 use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::capture::editor::state::EditorState;
+use crate::capture::editor::studio_watermark::ScreenRect;
 use crate::capture::editor::types::AnnotationAction;
 use crate::i18n::t;
 use crate::recording::editor::model::{MotionAppearance, MotionBackgroundFillType};
 
-use super::motion_mode::motion_settings_section;
-use super::motion_mode::{preview_time, MotionRuntime, MotionSession};
+use super::motion_mode::{motion_settings_section, preview_time, MotionRuntime, MotionSession};
 use super::motion_render;
 
 /// Which control the preview card drives: dragging moves the zoom
@@ -117,7 +117,15 @@ pub(super) struct CardTexture {
     card: Rc<RefCell<Option<SidebarCard>>>,
     base: Rc<RefCell<Option<StaticCardBase>>>,
     background: Rc<RefCell<Option<(u64, MotionAppearance, i32, i32, ImageSurface)>>>,
-    tiles: Rc<RefCell<Vec<gtk4::glib::WeakRef<DrawingArea>>>>,
+    pose: Rc<Cell<StaticImageTransform>>,
+    custom_pose: Rc<Cell<StaticImageTransform>>,
+    tiles: Rc<RefCell<Vec<LayoutTile>>>,
+}
+
+struct LayoutTile {
+    area: gtk4::glib::WeakRef<DrawingArea>,
+    button: gtk4::glib::WeakRef<Button>,
+    preset: Option<StaticImageTransform>,
 }
 
 struct SidebarCard {
@@ -135,6 +143,8 @@ impl CardTexture {
             card: Default::default(),
             base: Default::default(),
             background: Default::default(),
+            pose: Default::default(),
+            custom_pose: Default::default(),
             tiles: Default::default(),
         }
     }
@@ -145,6 +155,8 @@ impl CardTexture {
         let texture = self.clone();
         let state = state.clone();
         let previous = Cell::new(None);
+        let previous_pose = Cell::new(None);
+        let appearance = RefCell::new(None);
         pad.add_tick_callback(move |pad, _| {
             let runtime = texture.runtime.borrow();
             // A live fill drag only repaints the preview, so the card and the
@@ -157,8 +169,32 @@ impl CardTexture {
             } else {
                 None
             };
-            let key = (runtime.preview_content_gen, time);
-            let changed = previous.replace(Some(key)) != Some(key);
+            let card_size = texture
+                .card
+                .borrow()
+                .as_ref()
+                .map(|card| motion_render::motion_source_size(&card.surface, card.scale));
+            let width = texture
+                .tiles
+                .borrow()
+                .first()
+                .and_then(|tile| tile.area.upgrade())
+                .map(|area| area.width())
+                .filter(|width| *width > 0)
+                .unwrap_or_else(|| pad.width());
+            let key = (
+                runtime.preview_content_gen,
+                time,
+                runtime.background_revision,
+                runtime.motion.frame.effective_aspect(),
+                card_size,
+                width,
+            );
+            let mut changed = previous.replace(Some(key)) != Some(key);
+            if appearance.borrow().as_ref() != Some(&runtime.motion.appearance) {
+                appearance.replace(Some(runtime.motion.appearance.clone()));
+                changed = true;
+            }
             let stale = texture.card.borrow().as_ref().is_some_and(|card| {
                 if texture.motion {
                     runtime.card_revision != card.revision
@@ -180,15 +216,51 @@ impl CardTexture {
             if stale {
                 texture.card.borrow_mut().take();
             }
-            if changed || stale {
+            let pose = texture.pose.get();
+            let pose_changed = previous_pose.replace(Some(pose)) != Some(pose);
+            let refresh = changed || stale;
+            if refresh {
                 pad.queue_draw();
-                for tile in texture
-                    .tiles
-                    .borrow()
-                    .iter()
-                    .filter_map(|tile| tile.upgrade())
-                {
-                    tile.queue_draw();
+            }
+            if refresh || pose_changed {
+                let tiles = texture.tiles.borrow();
+                let custom = !tiles.iter().any(|tile| tile.preset == Some(pose));
+                if custom {
+                    texture.custom_pose.set(pose);
+                }
+                // Only request height. A wide frame must never grow the inspector.
+                let tile_height = card_size.filter(|_| refresh && width > 0).map(|(sw, sh)| {
+                    let canvas = motion_render::motion_canvas(
+                        sw,
+                        sh,
+                        &runtime.motion.appearance,
+                        &runtime.motion.frame,
+                    );
+                    (f64::from(width) * canvas.canvas_height / canvas.canvas_width.max(1.0))
+                        .round()
+                        .max(1.0) as i32
+                });
+                for tile in tiles.iter() {
+                    let Some(area) = tile.area.upgrade() else {
+                        continue;
+                    };
+                    if let Some(height) = tile_height {
+                        if area.content_height() != height {
+                            area.set_content_height(height);
+                        }
+                    }
+                    if refresh || (pose_changed && tile.preset.is_none()) {
+                        area.queue_draw();
+                    }
+                    if pose_changed {
+                        if let Some(button) = tile.button.upgrade() {
+                            if tile.preset.map_or(custom, |preset| preset == pose) {
+                                button.add_css_class("active-layout");
+                            } else {
+                                button.remove_css_class("active-layout");
+                            }
+                        }
+                    }
                 }
             }
             gtk4::glib::ControlFlow::Continue
@@ -276,24 +348,29 @@ impl CardTexture {
         pose: StaticImageTransform,
         w: f64,
         h: f64,
-    ) {
+        gallery: bool,
+    ) -> Option<ScreenRect> {
         let runtime = self.runtime.borrow();
         if self.card.borrow().is_none() {
             *self.card.borrow_mut() = self.load_card(state, &runtime);
         }
         let cached = self.card.borrow();
-        let Some(card) = cached.as_ref() else { return };
+        let card = cached.as_ref()?;
         let motion = &runtime.motion;
         let (sw, sh) = motion_render::motion_source_size(&card.surface, card.scale);
         let composition = motion_render::motion_canvas(sw, sh, &motion.appearance, &motion.frame);
         let aspect = composition.canvas_width / composition.canvas_height.max(1.0);
-        let (fw, fh) = motion_render::fit_stage_aspect(w, h, Some(aspect));
+        let (fw, fh) = motion_render::fit_stage_aspect(w, h, (!gallery).then_some(aspect));
         let width = (fw.round() as i32).max(1);
         let height = (fh.round() as i32).max(1);
         let _ = cr.save();
-        crate::capture::editor::render::rounded_rect_path(cr, 0.0, 0.0, w, h, 12.0);
-        cr.clip();
-        cr.translate((w - fw) * 0.5, (h - fh) * 0.5);
+        // Layout buttons clip their entire child to the same CSS curve as the border.
+        if !gallery {
+            crate::capture::editor::render::rounded_rect_path(cr, 0.0, 0.0, w, h, 12.0);
+            cr.clip();
+        }
+        let (left, top) = ((w - fw) * 0.5, (h - fh) * 0.5);
+        cr.translate(left, top);
         cr.rectangle(0.0, 0.0, fw, fh);
         cr.clip();
         if let Some(background) = self.background(&runtime, width, height) {
@@ -301,6 +378,18 @@ impl CardTexture {
             let _ = cr.paint();
         }
         let stage = motion_render::MotionStage::output(fw, fh);
+        let mut transform = pose.motion_transform();
+        if gallery {
+            // Give the tilted corners breathing room even on a zero-padding canvas.
+            // Keep the actual pose and the full-bleed backdrop unchanged.
+            let mut base = transform;
+            base.scale = 1.0;
+            let layout = motion_render::CardLayout::new(composition, stage, base, (0.5, 0.5));
+            let (_, _, card_w, card_h) = layout.view_bounds();
+            transform.scale *= (fw * 0.84 / card_w.max(1.0))
+                .min(fh * 0.84 / card_h.max(1.0))
+                .min(1.0);
+        }
         if self.motion {
             motion_render::paint_motion_foreground(
                 cr,
@@ -314,17 +403,24 @@ impl CardTexture {
                 false,
                 true,
                 card.scale,
-                Some(pose.motion_transform()),
+                Some(transform),
                 1.0,
                 None,
             );
         } else {
+            let composition = if !gallery
+                && motion.appearance.background_fill_type != MotionBackgroundFillType::None
+            {
+                motion_render::fit_tilted_static_layout(composition, transform)
+            } else {
+                composition
+            };
             motion_render::draw_frozen_card(
                 cr,
                 &card.surface,
                 composition,
                 stage,
-                pose.motion_transform(),
+                transform,
                 &motion.appearance,
             );
             motion_render::paint_canvas_watermark(
@@ -335,6 +431,12 @@ impl CardTexture {
             );
         }
         let _ = cr.restore();
+        Some(ScreenRect {
+            x: left,
+            y: top,
+            width: fw,
+            height: fh,
+        })
     }
 }
 
@@ -416,6 +518,7 @@ fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMod
 pub(super) struct TransformPreview {
     area: DrawingArea,
     pose: Rc<Cell<StaticImageTransform>>,
+    scene: Rc<Cell<Option<ScreenRect>>>,
 
     mode: Rc<Cell<TransformMode>>,
     listeners: Rc<RefCell<Vec<Rc<dyn Fn(StaticImageTransform)>>>>,
@@ -433,7 +536,8 @@ impl TransformPreview {
 
         let preview = Self {
             area: area.clone(),
-            pose: Rc::new(Cell::new(StaticImageTransform::default())),
+            pose: texture.pose.clone(),
+            scene: Default::default(),
 
             mode: Rc::new(Cell::new(TransformMode::Zoom)),
             listeners: Rc::new(RefCell::new(Vec::new())),
@@ -457,8 +561,14 @@ impl TransformPreview {
                     pos_y: 0.0,
                     ..pose
                 };
-                texture.paint(cr, &state, overview, w, h);
-                paint_controller(cr, pose, preview.mode.get(), w, h);
+                let scene = texture.paint(cr, &state, overview, w, h, false);
+                preview.scene.set(scene);
+                if let Some(scene) = scene {
+                    cr.save().ok();
+                    cr.translate(scene.x, scene.y);
+                    paint_controller(cr, pose, preview.mode.get(), scene.width, scene.height);
+                    cr.restore().ok();
+                }
             }
         });
 
@@ -494,12 +604,15 @@ impl TransformPreview {
     }
 
     fn move_knob(&self, x: f64, y: f64) {
-        let axis = |point: f64, extent: i32| {
-            let half = f64::from(extent) * 0.5;
+        let Some(scene) = self.scene.get() else {
+            return;
+        };
+        let axis = |point: f64, extent: f64| {
+            let half = extent * 0.5;
             ((point - half) / (half - KNOB - 2.0).max(1.0)).clamp(-1.0, 1.0)
         };
-        let x = axis(x, self.area.width());
-        let y = axis(y, self.area.height());
+        let x = axis(x - scene.x, scene.width);
+        let y = axis(y - scene.y, scene.height);
         let mut pose = self.pose.get();
         match self.mode.get() {
             TransformMode::Tilt => pose.tilt_to(x, y),
@@ -563,74 +676,65 @@ impl TransformPreview {
     }
 }
 
-/// One layout tile: the image at the layout's pose with its name under it.
-fn transform_layout_tile(
-    state: &Arc<Mutex<EditorState>>,
-    texture: &CardTexture,
-    layout: &'static TransformLayout,
-    on_pick: impl Fn(StaticImageTransform) + 'static,
-) -> gtk4::Box {
-    let area = DrawingArea::new();
-    area.set_content_height(ui_px(68.0));
-    area.set_hexpand(true);
-    area.set_can_target(false);
-    texture.tiles.borrow_mut().push(area.downgrade());
-    area.set_draw_func({
-        let state = state.clone();
-        let texture = texture.clone();
-        move |widget, cr, width, height| {
-            let w = f64::from(width.max(1));
-            let h = f64::from(height.max(1));
-            paint_well(cr, w, h, 12.0, widget_is_light(widget));
-            texture.paint(cr, &state, layout.pose(), w, h);
-        }
-    });
-
-    let name = t(layout.label);
-    let button = Button::new();
-    button.set_has_frame(false);
-    button.add_css_class("editor-transform-layout");
-    button.set_tooltip_text(Some(&name));
-    button.update_property(&[gtk4::accessible::Property::Label(&name)]);
-    button.set_child(Some(&area));
-    button.connect_clicked(move |_| on_pick(layout.pose()));
-
-    let caption = gtk4::Label::new(Some(&name));
-    caption.add_css_class("editor-frame-style-label");
-    caption.set_halign(gtk4::Align::Center);
-    caption.set_xalign(0.5);
-    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-
-    let cell = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    cell.set_hexpand(true);
-    cell.append(&button);
-    cell.append(&caption);
-    cell
-}
-
-/// The Layouts group: a heading over a grid of one tile per preset.
+/// Full-width previews share the active scene. The first restores the last
+/// manually adjusted pose after sampling one or more presets.
 pub(super) fn transform_layouts_section(
     state: &Arc<Mutex<EditorState>>,
     texture: &CardTexture,
     on_pick: Rc<dyn Fn(StaticImageTransform)>,
 ) -> gtk4::Box {
     let section = motion_settings_section("Layouts");
-    section.add_css_class("editor-transform-layouts");
+    section.set_spacing(ui_px(9.0));
     section.set_margin_top(ui_px(6.0));
-    let grid = gtk4::Grid::new();
-    grid.set_column_spacing(8);
-    grid.set_row_spacing(10);
-    grid.set_column_homogeneous(true);
-    grid.set_row_homogeneous(true);
-    grid.set_hexpand(true);
-    for (index, layout) in TRANSFORM_LAYOUTS.iter().enumerate() {
-        let on_pick = on_pick.clone();
-        let cell = transform_layout_tile(state, texture, layout, move |pose| on_pick(pose));
-        let column = i32::try_from(index % 2).unwrap_or_default();
-        let row = i32::try_from(index / 2).unwrap_or_default();
-        grid.attach(&cell, column, row, 1, 1);
+    section.set_hexpand(true);
+    for layout in std::iter::once(None).chain(TRANSFORM_LAYOUTS.iter().map(Some)) {
+        let preset = layout.map(TransformLayout::pose);
+        let name = t(layout.map_or("Custom Layout", |layout| layout.label));
+        let button = Button::new();
+        button.set_has_frame(false);
+        button.add_css_class("editor-transform-layout");
+        button.set_overflow(gtk4::Overflow::Hidden);
+        button.update_property(&[gtk4::accessible::Property::Label(&name)]);
+        let area = DrawingArea::new();
+        area.set_hexpand(true);
+        area.set_can_target(false);
+        texture.tiles.borrow_mut().push(LayoutTile {
+            area: area.downgrade(),
+            button: button.downgrade(),
+            preset,
+        });
+        area.set_draw_func({
+            let state = state.clone();
+            let texture = texture.clone();
+            move |_, cr, width, height| {
+                let pose = preset.unwrap_or_else(|| texture.custom_pose.get());
+                let (w, h) = (f64::from(width), f64::from(height));
+                let _ = texture.paint(cr, &state, pose, w, h, true);
+            }
+        });
+        if preset.is_none() {
+            let overlay = gtk4::Overlay::new();
+            overlay.set_child(Some(&area));
+            let badge = gtk4::Label::new(Some(&name));
+            badge.add_css_class("editor-custom-layout-label");
+            badge.set_halign(gtk4::Align::Center);
+            badge.set_valign(gtk4::Align::End);
+            badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            badge.set_can_target(false);
+            overlay.add_overlay(&badge);
+            overlay.set_clip_overlay(&badge, true);
+            button.set_child(Some(&overlay));
+        } else {
+            button.set_tooltip_text(Some(&name));
+            button.set_child(Some(&area));
+        }
+        button.connect_clicked({
+            let on_pick = on_pick.clone();
+            let custom_pose = texture.custom_pose.clone();
+            move |_| on_pick(preset.unwrap_or_else(|| custom_pose.get()))
+        });
+        section.append(&button);
     }
-    section.append(&grid);
     section
 }
 

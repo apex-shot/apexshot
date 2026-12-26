@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn outside_titles_ease_the_card_across_gaps_and_shared_cuts() {
+    fn outside_titles_release_the_card_across_gaps_and_bridge_shared_cuts() {
         let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
         let context = gtk4::cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1280.0, 720.0);
@@ -285,6 +285,47 @@ mod tests {
         let middle = (settled + center(&motion, 4.0)) * 0.5;
         assert!((center(&motion, 3.0) - middle).abs() < 1e-6);
         assert!((center(&motion, 3.000001) - center(&motion, 2.999999)).abs() < 0.01);
+        assert_eq!(center(&motion, 6.0), stage.center_x);
+    }
+
+    #[test]
+    fn static_tilt_fit_preserves_pan_and_zoom() {
+        let motion = MotionState::default();
+        let composition = super::motion_canvas(1280.0, 960.0, &motion.appearance, &motion.frame);
+        let stage = MotionStage::rect_at(
+            0.0,
+            0.0,
+            composition.canvas_width,
+            composition.canvas_height,
+        );
+        let tilt = MotionTransform {
+            rotation_y: 44.0,
+            rotation_z: 20.0,
+            ..MotionTransform::default()
+        };
+        let panned = MotionTransform {
+            pos_x: 0.3,
+            pos_y: 0.9,
+            ..tilt
+        };
+        let zoomed = MotionTransform {
+            scale: 1.8,
+            ..panned
+        };
+        let projected = |transform| {
+            let fitted = super::fit_tilted_static_layout(composition, transform);
+            let card = CardLayout::new(fitted, stage, transform, (0.5, 0.5));
+            card.view_bounds()
+        };
+        let (x, y, width, height) = projected(tilt);
+        let (pan_x, pan_y, pan_width, pan_height) = projected(panned);
+        let (_, _, zoom_width, zoom_height) = projected(zoomed);
+        assert!((x - pan_x - panned.pos_x * stage.bounds_w * 0.5).abs() < 1e-6);
+        assert!((y - pan_y - panned.pos_y * stage.bounds_h * 0.5).abs() < 1e-6);
+        assert!((width - pan_width).abs() < 1e-6);
+        assert!((height - pan_height).abs() < 1e-6);
+        assert!((zoom_width - width * zoomed.scale).abs() < 1e-6);
+        assert!((zoom_height - height * zoomed.scale).abs() < 1e-6);
     }
 
     #[test]
@@ -2640,17 +2681,17 @@ mod tests {
     }
 
     #[test]
-    fn transition_playback_uses_the_same_card_mesh_as_the_still_preview() {
-        // Solid card: filter-invariant, so this pins the perspective mesh
-        // (geometry) rather than the resampling filter. The still preview
-        // intentionally uses Good (sharp, matches Static) while playback uses
-        // Bilinear (cheap); textured content may differ by a pixel, but the
-        // mesh must not change when pressing play.
+    fn transition_playback_matches_the_paused_preview_at_the_same_time() {
         let card = ImageSurface::create(Format::ARgb32, 96, 64).unwrap();
         {
             let context = Context::new(&card).unwrap();
             context.set_source_rgb(1.0, 1.0, 1.0);
             context.paint().unwrap();
+            context.set_source_rgb(0.1, 0.3, 0.8);
+            for x in (0..96).step_by(3) {
+                context.rectangle(f64::from(x), 0.0, 1.0, 64.0);
+            }
+            context.fill().unwrap();
         }
         card.flush();
 
@@ -2682,23 +2723,9 @@ mod tests {
         let mut still = render(false);
         let mut playing = render(true);
         assert_eq!(
-            (still.width(), still.height()),
-            (playing.width(), playing.height())
-        );
-        // Center pixel pins the mesh (card position/geometry): it sits deep
-        // inside the solid card in both renders. Edge fringes may differ by a
-        // step because the still uses Good (sharp, matches Static) while
-        // playback uses Bilinear (cheap) — that filter split is intentional.
-        let center_pixel = |surface: &mut ImageSurface| {
-            surface.flush();
-            let stride = surface.stride() as usize;
-            let offset = 64usize * stride + 96usize * 4;
-            surface.data().unwrap()[offset..offset + 4].to_vec()
-        };
-        assert_eq!(
-            center_pixel(&mut still),
-            center_pixel(&mut playing),
-            "playing an Ease preview must not move the card mesh"
+            still.data().unwrap().as_ref(),
+            playing.data().unwrap().as_ref(),
+            "playing must not change the card geometry or sampling at the same time"
         );
     }
 
@@ -4889,6 +4916,97 @@ mod tests {
             "untouched words keep the title's base colour: {white}"
         );
     }
+    #[test]
+    fn fading_title_keeps_its_size_when_animation_finishes() {
+        use crate::recording::editor::model::MotionTextAnimation as A;
+        for outside in [false, true] {
+            let mut motion = title_motion(
+                MotionTextCoordinateSpace::Canvas,
+                MotionTransform::default(),
+                (0.5, 0.5),
+                |motion| {
+                    let index = motion.selected_text.unwrap();
+                    motion.set_text_range(index, 0.0, 3.0);
+                    let line = &mut motion.text_segments[index];
+                    line.format.free_position = !outside;
+                    line.animation = A::Fade;
+                    line.transition_duration = 1.0;
+                    line.format.mirror_enter_exit = false;
+                    line.format.exit_animation = A::None;
+                },
+            );
+            motion.motion_blur_settings.enabled = false;
+            let mut animated = render_composition(&motion, 600, 400, 0.99);
+            let mut settled = render_composition(&motion, 600, 400, 1.01);
+            let a = bright_bbox(&mut animated).expect("animated title");
+            let b = bright_bbox(&mut settled).expect("settled title");
+            for (left, right) in [a.0, a.1, a.2, a.3].into_iter().zip([b.0, b.1, b.2, b.3]) {
+                assert!(left.abs_diff(right) <= 2, "outside={outside}: {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pop_entrance_renders_before_the_settled_pose_on_every_edge() {
+        let mut motion = title_motion(
+            MotionTextCoordinateSpace::Canvas,
+            MotionTransform::default(),
+            (0.5, 0.5),
+            |motion| {
+                let line = &mut motion.text_segments[motion.selected_text.unwrap()];
+                line.text = "Title".into();
+                line.format.free_position = false;
+                line.format.alignment = MotionTextAlignment::Center;
+                line.animation = MotionTextAnimation::Pop;
+                line.transition_duration = 0.55;
+                line.scope = MotionTextScope::Character;
+            },
+        );
+        let index = motion.selected_text.unwrap();
+        for edge in 0..4 {
+            motion.text_segments[index].format.outside_anchor = edge;
+            let mut start = render_composition(&motion, 848, 636, 0.0);
+            let mut middle = render_composition(&motion, 848, 636, 0.18);
+            let mut settled = render_composition(&motion, 848, 636, 0.8);
+            assert!(bright_bbox(&mut start).is_none(), "edge {edge}");
+            assert!(bright_bbox(&mut middle).is_some(), "missing Pop letters on edge {edge}");
+            assert!(bright_bbox(&mut settled).is_some(), "edge {edge}");
+            assert_ne!(bright_bbox(&mut middle), bright_bbox(&mut settled), "edge {edge}");
+        }
+    }
+
+    #[test]
+    fn wide_aligned_title_stays_visible_during_emphasis_and_exit() {
+        let mut motion = title_motion(
+            MotionTextCoordinateSpace::Canvas,
+            MotionTransform::default(),
+            (0.5, 0.5),
+            |motion| {
+                let line = &mut motion.text_segments[motion.selected_text.unwrap()];
+                line.text = "Title".into();
+                line.start = 0.0;
+                line.end = 3.0;
+                line.format.free_position = false;
+                line.format.emphasis_animation = MotionTextAnimation::Grow;
+                line.format.emphasis_scope = Some(MotionTextScope::Block);
+                line.format.mirror_enter_exit = false;
+                line.format.exit_animation = MotionTextAnimation::Fade;
+                line.format.exit_duration = 0.55;
+            },
+        );
+        let index = motion.selected_text.unwrap();
+        for edge in [1, 3] {
+            for alignment in [MotionTextAlignment::Center, MotionTextAlignment::Right] {
+                motion.text_segments[index].format.outside_anchor = edge;
+                motion.text_segments[index].format.alignment = alignment;
+                for time in [1.5, 2.5] {
+                    let mut frame = render_composition(&motion, 848, 636, time);
+                    assert!(bright_bbox(&mut frame).is_some(), "{edge} {alignment:?} {time}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn free_canvas_title_renders_emphasis_and_exit_effects() {
         use crate::recording::editor::model::MotionTextAnimation as A;
