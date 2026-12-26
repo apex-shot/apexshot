@@ -612,7 +612,7 @@ pub(in crate::capture::editor::window) async fn choose_export_scale(
         actions.append(button);
     }
     card.append(&actions);
-    scrim.append(&card);
+    scrim.append(&crate::modal_clip::clip(&card, 12.0));
     let active = Rc::new(RefCell::new(None));
     let decision = sheet_choice(
         window, &overlay, &scrim, &active, &original, &compare, &dismiss,
@@ -712,7 +712,7 @@ pub(in crate::capture::editor::window) async fn show_output_result(
         actions.append(button);
     }
     card.append(&actions);
-    scrim.append(&card);
+    scrim.append(&crate::modal_clip::clip(&card, 12.0));
     let active = Rc::new(RefCell::new(None));
     if sheet_choice(window, &overlay, &scrim, &active, &done, &extra, &close).await == Some(true) {
         match result {
@@ -969,7 +969,7 @@ async fn compare_export(
     let right_gap = GtkBox::new(Orientation::Horizontal, 0);
     right_gap.set_hexpand(true);
     row.append(&left_gap);
-    row.append(&card);
+    row.append(&crate::modal_clip::clip(&card, 22.0));
     row.append(&right_gap);
     scrim.append(&top_gap);
     scrim.append(&row);

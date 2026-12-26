@@ -377,7 +377,7 @@ pub(super) fn show_crop(
     wrapper.append(&header);
     wrapper.append(&stage);
     wrapper.append(&footer);
-    dialog.set_child(Some(&wrapper));
+    dialog.set_child(Some(&crate::modal_clip::clip(&wrapper, 22.0)));
 
     let media_close = media.clone();
     dialog.connect_close_request(move |_| {

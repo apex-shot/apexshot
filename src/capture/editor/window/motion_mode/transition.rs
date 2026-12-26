@@ -211,7 +211,7 @@ fn show_confirm(
     card.append(&body_label);
     card.append(&skip);
     card.append(&buttons);
-    overlay.append(&card);
+    overlay.append(&crate::modal_clip::clip(&card, 12.0));
     overlay.set_visible(true);
 
     cancel.connect_clicked({
@@ -300,7 +300,7 @@ pub(in crate::capture::editor::window) fn confirm_delete_motion(
     card.append(&title_label);
     card.append(&body_label);
     card.append(&buttons);
-    overlay.append(&card);
+    overlay.append(&crate::modal_clip::clip(&card, 12.0));
     overlay.set_visible(true);
 
     cancel.connect_clicked({
@@ -379,7 +379,7 @@ pub(in crate::capture::editor::window) fn confirm_clear_word_styles(
     card.append(&title_label);
     card.append(&body_label);
     card.append(&buttons);
-    overlay.append(&card);
+    overlay.append(&crate::modal_clip::clip(&card, 12.0));
     overlay.set_visible(true);
 
     cancel.connect_clicked({

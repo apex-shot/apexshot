@@ -42,6 +42,7 @@ pub mod promo_slot;
 pub mod qr;
 pub mod recording;
 pub mod settings;
+mod modal_clip;
 pub(crate) mod studio_entitlement;
 pub(crate) mod studio_nudges;
 pub(crate) mod studio_offer;

@@ -194,7 +194,8 @@ pub(super) fn prepare_editor_popup(
     popover.set_autohide(false);
     popover.set_has_arrow(false);
     popover.set_position(gtk4::PositionType::Bottom);
-    popover.set_child(Some(card));
+    let clipped = crate::modal_clip::clip(card, f64::from(ui_px(22.0)));
+    popover.set_child(Some(&clipped));
     let parent_weak = parent.downgrade();
     popover
         .connect_closed(move |popover| close_editor_popup_with_parent(popover, Some(&parent_weak)));

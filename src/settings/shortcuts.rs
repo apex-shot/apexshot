@@ -487,6 +487,7 @@ fn present_capture_sheet(
     card.append(&panel.body);
 
     host.add_overlay(&scrim);
+    let card = crate::modal_clip::clip(&card, 14.0);
     host.add_overlay(&card);
 
     let captured = Rc::new(RefCell::new(None::<String>));

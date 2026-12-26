@@ -188,7 +188,7 @@ fn build_window(
 
     // The whole card is the window's drag handle.
     let handle = WindowHandle::new();
-    handle.set_child(Some(&card));
+    handle.set_child(Some(&crate::modal_clip::clip(&card, f64::from(px(14.0)))));
     window.set_child(Some(&handle));
 
     let keys = EventControllerKey::new();

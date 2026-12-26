@@ -452,7 +452,7 @@ fn build_card(parent: Option<&Window>, app: Option<&Application>, options: SignI
     // The card is undecorated, so the whole card is the drag handle; its
     // buttons and links still take their own clicks.
     let handle = gtk4::WindowHandle::new();
-    handle.set_child(Some(&card));
+    handle.set_child(Some(&crate::modal_clip::clip(&card, f64::from(px(14.0)))));
     window.set_child(Some(&handle));
 
     let ui = SignInUi {

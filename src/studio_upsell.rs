@@ -73,6 +73,19 @@ const CSS: &str = r#"
     }
     .apexshot-studio-body { padding: 18px; }
     .apexshot-studio-body.apexshot-studio-body-offer { padding: 0 28px 22px 28px; }
+    .apexshot-studio-body.apexshot-studio-body-status { padding: 22px 24px; }
+    .apexshot-studio-body-status .apexshot-studio-title { font-size: 17px; }
+    .apexshot-studio-status-icon {
+        min-width: 34px;
+        min-height: 34px;
+        -gtk-icon-size: 18px;
+        border-radius: 9px;
+        background: alpha(#ff670d, 0.15);
+        color: #ff9d66;
+    }
+    .apexshot-studio-light .apexshot-studio-status-icon { color: #9c3900; }
+    .apexshot-studio-actions { border-top: 1px solid alpha(white, 0.08); padding-top: 14px; }
+    .apexshot-studio-light .apexshot-studio-actions { border-top-color: alpha(#111827, 0.10); }
 
     /* The release highlights in a Studio card: the card surface sized to its
        content, a quiet list under the hero, and the Studio pill for the
@@ -637,7 +650,7 @@ fn present(
     entrance.set_valign(Align::Center);
     entrance.set_hexpand(true);
     entrance.set_vexpand(true);
-    entrance.set_child(Some(&card));
+    entrance.set_child(Some(&crate::modal_clip::clip(&card, f64::from(px(22.0)))));
     scrim.append(&entrance);
 
     let keys = EventControllerKey::new();
@@ -702,7 +715,7 @@ pub(crate) fn standalone_purchase_card(dark: bool, dismiss: Rc<dyn Fn()>) -> Gtk
     if !dark {
         card.add_css_class(LIGHT_CLASS);
     }
-    card
+    crate::modal_clip::clip(&card, f64::from(px(14.0)))
 }
 
 fn build_card(
@@ -716,7 +729,12 @@ fn build_card(
 
     let card = GtkBox::new(Orientation::Vertical, 0);
     card.add_css_class("apexshot-studio-card");
-    card.set_size_request(px(CARD_WIDTH), -1);
+    let width = if kind == Kind::Purchase {
+        CARD_WIDTH
+    } else {
+        460.0
+    };
+    card.set_size_request(px(width), -1);
     card.set_overflow(gtk4::Overflow::Hidden);
     card.set_halign(Align::Center);
     card.set_valign(Align::Center);
@@ -752,11 +770,11 @@ fn build_card(
         );
         return (card, focus_target);
     }
+    body.add_css_class("apexshot-studio-body-status");
+    body.set_spacing(px(12.0));
     card.append(&body);
 
     let (title, subtitle) = card_copy(error);
-
-    let heading = GtkBox::new(Orientation::Vertical, px(6.0));
     let title_row = GtkBox::new(Orientation::Horizontal, px(10.0));
     let title_label = text_label(&title, "apexshot-studio-title");
     title_label.set_hexpand(true);
@@ -765,12 +783,16 @@ fn build_card(
         let dismiss = dismiss.clone();
         move |_| dismiss()
     });
+    let icon = gtk4::Image::from_icon_name("dialog-information-symbolic");
+    icon.add_css_class("apexshot-studio-status-icon");
+    title_row.append(&icon);
     title_row.append(&title_label);
     title_row.append(&close);
+    body.append(&title_row);
+
     let subtitle_label = text_label(&subtitle, "apexshot-studio-subtitle");
-    heading.append(&title_row);
-    heading.append(&subtitle_label);
-    body.append(&heading);
+    subtitle_label.set_max_width_chars(49);
+    body.append(&subtitle_label);
 
     if kind == Kind::InvalidLicense {
         body.append(&reveal);
@@ -788,52 +810,34 @@ fn build_card(
         button
     });
 
-    let actions = GtkBox::new(Orientation::Horizontal, px(8.0));
-    actions.set_margin_top(px(16.0));
-    let spacer = GtkBox::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    let primary = primary_button(&primary_action(error).label());
-    connect_primary(&primary, primary_action(error), dismiss);
-
-    let focus_target: gtk4::Widget = match kind {
-        Kind::InvalidLicense | Kind::DeviceMismatch => {
-            actions.append(&spacer);
-            actions.append(&keep);
-            if let Some(button) = &escape_button {
-                actions.append(button);
-            }
-            actions.append(&primary);
-            license_row.entry.clone().upcast()
-        }
-        Kind::Purchase
-        | Kind::UpdatesEnded
-        | Kind::RenewalRequired
-        | Kind::ConfigurationUnavailable => {
-            actions.append(&keep);
-            if let Some(button) = &escape_button {
-                actions.append(button);
-            }
-            actions.append(&spacer);
-            actions.append(&primary);
-            primary.clone().upcast()
-        }
-        Kind::StorageUnavailable => {
-            actions.append(&spacer);
-            if let Some(button) = &escape_button {
-                actions.append(button);
-            }
-            actions.append(&primary);
-            primary.clone().upcast()
-        }
-    };
-    body.append(&actions);
-
     let note = text_label(
         &t("Capture, annotation, recording and clean exports stay free."),
         "apexshot-studio-note",
     );
-    note.set_margin_top(px(12.0));
+    note.set_max_width_chars(49);
     body.append(&note);
+
+    let actions = GtkBox::new(Orientation::Horizontal, px(8.0));
+    actions.add_css_class("apexshot-studio-actions");
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    actions.append(&spacer);
+    if kind != Kind::StorageUnavailable {
+        actions.append(&keep);
+    }
+    if let Some(button) = &escape_button {
+        actions.append(button);
+    }
+    let primary = primary_button(&primary_action(error).label());
+    connect_primary(&primary, primary_action(error), dismiss);
+    actions.append(&primary);
+    body.append(&actions);
+
+    let focus_target = if kind == Kind::InvalidLicense {
+        license_row.entry.upcast()
+    } else {
+        primary.upcast()
+    };
 
     (card, focus_target)
 }

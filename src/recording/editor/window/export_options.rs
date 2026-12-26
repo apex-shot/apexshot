@@ -608,6 +608,7 @@ pub(super) fn show(
         return card;
     };
     dialogs::set_editor_modal_blur(window, true);
+    let card = crate::modal_clip::clip(&card, f64::from(ui_px(22.0)));
     overlay.add_overlay(&card);
 
     let dismiss = {

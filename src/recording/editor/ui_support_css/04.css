@@ -156,10 +156,9 @@
             }
 
             .recording-editor-dialog.recording-editor-crop-dialog {
-                background: #202020;
-                border-radius: 22px;
-                border: 1px solid alpha(white, 0.08);
-                box-shadow: 0 16px 44px alpha(black, 0.38);
+                background: transparent;
+                border: none;
+                box-shadow: none;
             }
 
             .recording-editor-dialog.recording-editor-crop-dialog .recording-editor-dialog-bg {

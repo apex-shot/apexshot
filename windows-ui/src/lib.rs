@@ -67,6 +67,8 @@ pub mod studio_entitlement;
 #[path = "../../src/studio_nudges.rs"]
 #[rustfmt::skip]
 pub mod studio_nudges;
+#[path = "../../src/modal_clip.rs"]
+mod modal_clip;
 #[path = "../../src/studio_offer.rs"]
 pub(crate) mod studio_offer;
 #[path = "../../src/studio_trial.rs"]
