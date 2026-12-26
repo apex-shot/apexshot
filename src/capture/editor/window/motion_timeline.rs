@@ -1037,10 +1037,10 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
                     .collect::<Vec<_>>()
                     .join(" ");
                 draw_text_clip_caption(cr, x0, center_y, clip_w, tone.label, &label);
-            } else if let Some(segment) = runtime.motion.segments.get(index) {
+            } else {
                 let connection = connections.get(index).copied().unwrap_or_default();
                 draw_motion_clip_details(
-                    cr, runtime, segment, x0, y, clip_w, clip_h, tone.label, connection,
+                    cr, runtime, index, x0, y, clip_w, clip_h, tone.label, connection,
                 );
             }
             let _ = cr.restore();
@@ -1062,14 +1062,16 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
     }
 }
 
-/// A short motion has a full-size incoming still in its blue span and a
-/// separate held destination just after it. Longer spans contain both stills.
+/// Only the opening clip can show a held destination outside its span.
 fn compact_motion_thumbnails(
     motion: &MotionState,
     index: usize,
     width: f64,
     clip_h: f64,
 ) -> Option<(f64, f64)> {
+    if index != 0 {
+        return None;
+    }
     let segment = motion.segments.get(index)?;
     let x0 = time_to_x(segment.start, motion.duration, width);
     let x1 = time_to_x(segment.end, motion.duration, width);
@@ -1094,20 +1096,16 @@ pub(super) fn available_motion_span(
     let span = motion.motion_add_span(time)?;
     let clip_h = MOTION_LANE_HEIGHT - CLIP_INSET * 2.0;
     let x = time_to_x(time, motion.duration, width);
-    for index in 0..motion.segments.len() {
-        if let Some((thumb_w, destination_x)) =
-            compact_motion_thumbnails(motion, index, width, clip_h)
+    if let Some((thumb_w, destination_x)) = compact_motion_thumbnails(motion, 0, width, clip_h) {
+        let segment = &motion.segments[0];
+        let mut reserved_end = destination_x + thumb_w;
+        if segment.start == 0.0 && segment.timing.transition_duration > 0.0 {
+            reserved_end = reserved_end.max(time_to_x(2.0, motion.duration, width));
+        }
+        if x >= time_to_x(segment.end, motion.duration, width)
+            && time_to_x(time.min(span.0), motion.duration, width) < reserved_end
         {
-            let segment = &motion.segments[index];
-            let mut reserved_end = destination_x + thumb_w;
-            if index == 0 && segment.start == 0.0 && segment.timing.transition_duration > 0.0 {
-                reserved_end = reserved_end.max(time_to_x(2.0, motion.duration, width));
-            }
-            if x >= time_to_x(segment.end, motion.duration, width)
-                && time_to_x(time.min(span.0), motion.duration, width) < reserved_end
-            {
-                return None;
-            }
+            return None;
         }
     }
     Some(span)
@@ -1147,7 +1145,7 @@ pub(super) fn insertion_span(
 fn draw_motion_clip_details(
     cr: &Context,
     runtime: &MotionRuntime,
-    segment: &MotionSegment,
+    index: usize,
     x0: f64,
     y: f64,
     clip_w: f64,
@@ -1155,26 +1153,69 @@ fn draw_motion_clip_details(
     opacity: f64,
     connections: ClipConnections,
 ) {
-    let (zoom_changed, layout_changed) = segment.animation_changes();
-    let animated = zoom_changed || layout_changed;
+    let segment = &runtime.motion.segments[index];
     let inset = 3.0;
     let thumb_h = (clip_h - inset * 2.0).max(1.0);
-    let thumb_w = (clip_h * 1.45)
-        .clamp(28.0, 56.0)
-        .min((clip_w - inset * 3.0).max(0.0) / 2.0);
+    let reserve = motion_seam_reserve(clip_h);
+    let left = if connections.connects_previous {
+        reserve
+    } else {
+        inset
+    };
+    let right = if connections.connects_next {
+        reserve
+    } else {
+        inset
+    };
+    let available = (clip_w - left - right).max(0.0);
+    let pair = index == 0;
+    let thumb_w = if pair {
+        (clip_h * 1.45)
+            .clamp(28.0, 56.0)
+            .min((available - inset).max(0.0) / 2.0)
+    } else {
+        motion_thumbnail_width(available, clip_h).unwrap_or(0.0)
+    };
     if thumb_w >= 8.0 {
-        for (pose, x) in [
-            (segment.incoming_pose(), x0 + inset),
-            (segment.final_pose(), x0 + clip_w - inset - thumb_w),
-        ] {
-            paint_motion_thumbnail(cr, runtime, pose, x, y + inset, thumb_w, thumb_h, opacity);
+        if pair {
+            paint_motion_thumbnail(
+                cr,
+                runtime,
+                segment.incoming_pose(),
+                x0 + left,
+                y + inset,
+                thumb_w,
+                thumb_h,
+                opacity,
+            );
         }
+        let destination = if pair {
+            x0 + clip_w - right - thumb_w
+        } else {
+            x0 + left
+        };
+        paint_motion_thumbnail(
+            cr,
+            runtime,
+            segment.final_pose(),
+            destination,
+            y + inset,
+            thumb_w,
+            thumb_h,
+            opacity,
+        );
     }
-    let label_x = x0 + inset * 2.0 + thumb_w;
-    let label_width = (clip_w - 2.0 * (thumb_w + inset * 2.0)).max(0.0);
-    if animated && label_width >= 90.0 {
-        draw_motion_clip_labels(cr, label_x, label_width, y, clip_h, opacity, segment);
-    }
+    let label_x = x0 + left + thumb_w + inset;
+    let label_end = x0 + clip_w - right - if pair { thumb_w + inset } else { inset };
+    draw_motion_clip_labels(
+        cr,
+        label_x,
+        label_end - label_x,
+        y,
+        clip_h,
+        opacity,
+        segment,
+    );
     draw_motion_seam_previews(
         cr,
         runtime,
@@ -1977,6 +2018,18 @@ mod tests {
         motion.resize_segment_range(0, 0.0, 1.0);
         assert!(super::compact_motion_thumbnails(&motion, 0, width, height).is_some());
         assert_eq!(super::insertion_span(&motion, false, 1.5, width), None);
+    }
+
+    #[test]
+    fn later_motion_leaves_the_gap_after_it_available() {
+        let mut motion = MotionState::default();
+        motion.add_segment_at(0.0).unwrap();
+        motion.add_segment_at(3.0).unwrap();
+        let width = motion.duration * 100.0;
+        let height = super::MOTION_LANE_HEIGHT - super::CLIP_INSET * 2.0;
+        assert!(super::compact_motion_thumbnails(&motion, 0, width, height).is_some());
+        assert!(super::compact_motion_thumbnails(&motion, 1, width, height).is_none());
+        assert!(super::insertion_span(&motion, false, 4.2, width).is_some());
     }
 
     #[test]
