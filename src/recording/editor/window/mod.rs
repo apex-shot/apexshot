@@ -266,7 +266,6 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     left_header.append(&left_spacer);
     left_header.append(&presets_btn);
     let stage_header = column_header(&window);
-    stage_header.append(&title_label);
 
     let aspect_label = Label::new(None);
     let paint_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
@@ -304,6 +303,12 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
             }
         }) as Rc<dyn Fn()>
     };
+
+    stage_header.append(&preview::build_stage_tools(
+        &window,
+        state.clone(),
+        ping.clone(),
+    ));
 
     presets_popover::attach(&presets_btn, state.clone(), ping.clone());
 
@@ -368,11 +373,6 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     );
     stage.append(&stage_header);
     stage.append(&preview_widget);
-    stage.append(&preview::build_stage_tools(
-        &window,
-        state.clone(),
-        ping.clone(),
-    ));
     let pause_playback_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let sidebar_pause_playback = {
         let pause_playback_slot = pause_playback_slot.clone();

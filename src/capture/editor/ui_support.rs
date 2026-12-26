@@ -394,18 +394,65 @@ const EDITOR_CSS: &str = concat!(
     include_str!("css/14-upscale-preview.css"),
     include_str!("css/15-toolbar-controls.css"),
     include_str!("css/17-type-scale.css"),
+    include_str!("css/18-bg-redesign.css"),
     include_str!("css/16-menus.css"),
 );
+
+const EDITOR_CSS_FILES: &[&str] = &[
+    "capture/editor/css/01-shell-toolbar.css",
+    "capture/editor/css/02-crop-controls.css",
+    "capture/editor/css/03-tools.css",
+    "capture/editor/css/04-color-palette.css",
+    "capture/editor/css/05-color-picker.css",
+    "capture/editor/css/06-text-actions.css",
+    "capture/editor/css/07-footer-floating.css",
+    "capture/editor/css/08-zoom-popup.css",
+    "capture/editor/css/09-theme-overrides.css",
+    "capture/editor/css/10-canvas-inspector.css",
+    "capture/editor/css/11-background-sidebar.css",
+    "capture/editor/css/12-background-choices.css",
+    "capture/editor/css/13-text-modal.css",
+    "capture/editor/css/14-upscale-preview.css",
+    "capture/editor/css/15-toolbar-controls.css",
+    "capture/editor/css/17-type-scale.css",
+    "capture/editor/css/18-bg-redesign.css",
+    "capture/editor/css/16-menus.css",
+];
+
+/// The editor stylesheet. A development build can point
+/// `APEXSHOT_EDITOR_CSS_DIR` at the repository's `src` folder to read the
+/// CSS files from disk, so style tweaks only need an editor restart.
+fn editor_css() -> String {
+    if let Ok(root) = std::env::var("APEXSHOT_EDITOR_CSS_DIR") {
+        let root = std::path::PathBuf::from(root);
+        let mut css = String::from("@define-color recording-editor-surface #0f0f0f;\n");
+        let mut loaded = true;
+        for file in EDITOR_CSS_FILES {
+            match std::fs::read_to_string(root.join(file)) {
+                Ok(text) => css.push_str(&text),
+                Err(_) => {
+                    loaded = false;
+                    break;
+                }
+            }
+        }
+        if loaded {
+            return css;
+        }
+    }
+    EDITOR_CSS.to_string()
+}
 
 pub fn install_editor_css() {
     if let Some(display) = gdk::Display::default() {
         let provider = CssProvider::new();
+        let css = editor_css();
         #[cfg(target_os = "windows")]
-        let scaled = crate::css_scale::scale_px_lengths(EDITOR_CSS, ui_scale());
+        let scaled = crate::css_scale::scale_px_lengths(&css, ui_scale());
         #[cfg(target_os = "windows")]
         let css = scaled.as_str();
         #[cfg(not(target_os = "windows"))]
-        let css = EDITOR_CSS;
+        let css = css.as_str();
         provider.load_from_data(css);
         gtk4::style_context_add_provider_for_display(
             &display,

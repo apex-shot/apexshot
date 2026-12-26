@@ -282,7 +282,7 @@
              * other chrome rules further down. */
 
             .recording-editor-tools-column {
-                min-width: 242px;
+                min-width: 265px;
             }
 
             /* The bar is a rounded container the selected tool sits inside —
@@ -313,8 +313,8 @@
             /* The selected tool fills its slot inside the tray. */
             button.recording-editor-tool-section-btn:checked,
             button.recording-editor-tool-section-btn:checked:hover {
-                background: alpha(white, 0.12);
-                color: alpha(white, 0.96);
+                background: #f5f5f5;
+                color: #191919;
             }
 
             button.recording-editor-tool-section-btn:disabled {
@@ -324,7 +324,7 @@
             /* Both side columns share the main chrome surface so they and
              * the timeline read as one zone around the video stage. */
             .recording-editor-right-sidebar {
-                min-width: 242px;
+                min-width: 265px;
                 background: @recording-editor-surface;
                 border-left: none;
             }
@@ -464,11 +464,16 @@
 
             .recording-editor-custom-body.recording-editor-custom-fill {
                 padding-top: 8px;
+            }
+
+            .recording-editor-custom-body.recording-editor-custom-fill,
+            .recording-editor-custom-body.editor-bg-media-body {
                 background: @recording-editor-surface;
                 border-radius: 16px;
                 border: 1px solid alpha(white, 0.08);
             }
 
+            .editor-theme-light .recording-editor-custom-body.editor-bg-media-body,
             .editor-theme-light .recording-editor-custom-body.recording-editor-custom-fill {
                 background: #ffffff;
                 border-color: alpha(#111827, 0.18);

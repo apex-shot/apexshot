@@ -982,31 +982,40 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
             },
             disabled,
         );
-        if !text && index == 0 {
-            if let Some((width, destination_x)) = opening_thumbnails(&runtime.motion, w) {
+        if !text {
+            if let Some((thumb_w, destination_x)) =
+                compact_motion_thumbnails(&runtime.motion, index, w, clip_h)
+            {
                 let segment = &runtime.motion.segments[index];
-                rounded_rect(cr, x0, y, clip_w, clip_h, 9.0);
+                rounded_rect(cr, x0, y, clip_w, clip_h, 8.0);
                 cr.set_source_rgba(tone.fill.0, tone.fill.1, tone.fill.2, tone.fill.3);
                 let _ = cr.fill();
-                for (pose, x) in [
-                    (segment.incoming_pose(), x0 + (clip_w - width) / 2.0),
-                    (segment.final_pose(), destination_x),
-                ] {
-                    let _ = cr.save();
-                    rounded_rect(cr, x, y + 1.0, width, clip_h - 2.0, 8.0);
-                    cr.clip();
-                    cr.push_group();
-                    paint_motion_thumbnail_backdrop(cr, x, y, width, clip_h, 1.0);
-                    paint_motion_thumbnail_texture(cr, runtime, pose, x, y, width, clip_h);
-                    let _ = cr.pop_group_to_source();
-                    let _ = cr.paint_with_alpha(tone.label);
-                    let _ = cr.restore();
-                }
+                paint_motion_thumbnail(
+                    cr,
+                    runtime,
+                    segment.incoming_pose(),
+                    x0 + 3.0,
+                    y + 3.0,
+                    thumb_w,
+                    clip_h - 6.0,
+                    tone.label,
+                );
+                paint_motion_thumbnail(
+                    cr,
+                    runtime,
+                    segment.final_pose(),
+                    destination_x,
+                    y + 3.0,
+                    thumb_w,
+                    clip_h - 6.0,
+                    tone.label,
+                );
                 if is_selected {
-                    rounded_rect(cr, x0 + 0.75, y + 0.75, clip_w - 1.5, clip_h - 1.5, 8.25);
+                    rounded_rect(cr, x0 + 0.75, y + 0.75, clip_w - 1.5, clip_h - 1.5, 7.25);
                     cr.set_source_rgba(tone.edge.0, tone.edge.1, tone.edge.2, tone.edge.3);
                     cr.set_line_width(ui_px_f(1.5));
                     let _ = cr.stroke();
+                    draw_trim_handles(cr, x0, y, clip_w, clip_h, tone);
                 }
                 continue;
             }
@@ -1053,22 +1062,28 @@ fn draw_clip_track(cr: &Context, width: i32, height: i32, runtime: &MotionRuntim
     }
 }
 
-/// Both drawing and hit testing use the actual gap, never the hover ghost.
-/// The destination is a held pose, not a second editable clip.
-fn opening_thumbnails(motion: &MotionState, width: f64) -> Option<(f64, f64)> {
-    let first = motion.segments.first()?;
-    let clip_w = time_to_x(first.end, motion.duration, width);
-    if first.start != 0.0 || first.timing.transition_duration <= 0.0 || clip_w <= 20.0 {
+/// A short motion has a full-size incoming still in its blue span and a
+/// separate held destination just after it. Longer spans contain both stills.
+fn compact_motion_thumbnails(
+    motion: &MotionState,
+    index: usize,
+    width: f64,
+    clip_h: f64,
+) -> Option<(f64, f64)> {
+    let segment = motion.segments.get(index)?;
+    let x0 = time_to_x(segment.start, motion.duration, width);
+    let x1 = time_to_x(segment.end, motion.duration, width);
+    let clip_w = x1 - x0;
+    let thumb_w = (clip_h * 1.45).clamp(28.0, 56.0).min(clip_w - 10.0);
+    if thumb_w < 20.0 || (segment.duration() > 1.0 && clip_w > thumb_w * 2.0 + 12.0) {
         return None;
     }
+    let destination_x = x1 + 4.0;
     let next = motion
         .segments
-        .get(1)
-        .map_or(motion.duration, |clip| clip.start);
-    let thumb_w = ((MOTION_LANE_HEIGHT - 2.0 * CLIP_INSET) * 1.7).min(clip_w - 10.0);
-    let destination_x = clip_w + 8.0;
-    (destination_x + thumb_w <= time_to_x(next, motion.duration, width))
-        .then_some((thumb_w, destination_x))
+        .get(index + 1)
+        .map_or(width, |next| time_to_x(next.start, motion.duration, width));
+    (destination_x + thumb_w <= next).then_some((thumb_w, destination_x))
 }
 
 pub(super) fn available_motion_span(
@@ -1077,12 +1092,15 @@ pub(super) fn available_motion_span(
     width: f64,
 ) -> Option<(f64, f64)> {
     let span = motion.motion_add_span(time)?;
-    if let Some((thumb_w, destination_x)) = opening_thumbnails(motion, width) {
-        // Check the fitted start too: a nearby clip can force the candidate
-        // back over the held pose even when the pointer is past it.
-        let reserved_end = (destination_x + thumb_w).max(time_to_x(2.0, motion.duration, width));
-        if time_to_x(time.min(span.0), motion.duration, width) < reserved_end {
-            return None;
+    let clip_h = MOTION_LANE_HEIGHT - CLIP_INSET * 2.0;
+    let x = time_to_x(time, motion.duration, width);
+    for index in 0..motion.segments.len() {
+        if let Some((thumb_w, destination_x)) =
+            compact_motion_thumbnails(motion, index, width, clip_h)
+        {
+            if x >= destination_x && x < destination_x + thumb_w {
+                return None;
+            }
         }
     }
     Some(span)
@@ -1132,121 +1150,24 @@ fn draw_motion_clip_details(
 ) {
     let (zoom_changed, layout_changed) = segment.animation_changes();
     let animated = zoom_changed || layout_changed;
-    // Shared seam halves own the clip's edges. Reserve them before laying out
-    // the easing curve, still preview, and labels so nothing overlaps.
-    let left_reserve = if connections.connects_previous {
-        motion_seam_reserve(clip_h)
-    } else {
-        0.0
-    };
-    let right_reserve = if connections.connects_next {
-        motion_seam_reserve(clip_h)
-    } else {
-        0.0
-    };
-    let body_x = x0 + left_reserve;
-    let body_right = (x0 + clip_w - right_reserve).max(body_x);
-    let body_w = (body_right - body_x).max(0.0);
-
-    let ease_width = if animated {
-        easing_silhouette_width(segment, body_w)
-    } else {
-        0.0
-    };
-    if animated {
-        draw_easing_silhouette(cr, segment, body_x, y, clip_h, ease_width, opacity);
-    }
-
-    let mut thumb = motion_thumbnail_width(body_w, clip_h);
-    let show_labels = if animated {
-        thumb.is_some_and(|thumb_w| motion_clip_labels_fit(body_w, thumb_w))
-    } else {
-        cr.select_font_face(
-            UI_FONT_FAMILY,
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(ui_px_f(10.0));
-        let label_width = cr
-            .text_extents(&t("No animation"))
-            .map_or(64.0, |ext| ext.width())
-            + NO_ANIMATION_GLYPH_WIDTH
-            + NO_ANIMATION_LABEL_GAP;
-        // Favor the label over the still when only one can fit.
-        if body_w >= label_width + 18.0 {
-            let room = body_w - label_width - 24.0;
-            thumb = thumb
-                .map(|width| width.min(room))
-                .filter(|width| *width >= 20.0);
-            true
-        } else {
-            false
-        }
-    };
-    let thumb_rect = thumb.map(|thumb_w| {
-        let thumb_h = (clip_h - 6.0).max(10.0);
-        let max_x = body_right - thumb_w - 8.0;
-        let ideal_x = body_x + ease_width + 8.0;
-        // When the labels are kept, reserve their width before parking the
-        // thumbnail after the easing curve; a full-width curve would otherwise
-        // leave no room and silently drop them.
-        let bound = if show_labels {
-            body_right - thumb_w - 118.0
-        } else {
-            max_x
-        };
-        let thumb_x = ideal_x
-            .min(bound)
-            .max(body_x + 8.0)
-            .min(max_x.max(body_x + 8.0));
-        (thumb_x, y + (clip_h - thumb_h) / 2.0, thumb_w, thumb_h)
-    });
-    if let Some((thumb_x, thumb_y, thumb_w, thumb_h)) = thumb_rect {
-        if segment.start == 0.0
-            && animated
-            && thumb_w >= 44.0
-            && segment.timing.transition_duration > 0.0
-        {
-            let half = (thumb_w - 2.0) * 0.5;
-            paint_motion_thumbnail(
-                cr,
-                runtime,
-                segment.incoming_pose(),
-                thumb_x,
-                thumb_y,
-                half,
-                thumb_h,
-                opacity,
-            );
-            paint_motion_thumbnail(
-                cr,
-                runtime,
-                segment.final_pose(),
-                thumb_x + half + 2.0,
-                thumb_y,
-                half,
-                thumb_h,
-                opacity,
-            );
-        } else {
-            paint_motion_thumbnail(
-                cr,
-                runtime,
-                segment.final_pose(),
-                thumb_x,
-                thumb_y,
-                thumb_w,
-                thumb_h,
-                opacity,
-            );
+    let inset = 3.0;
+    let thumb_h = (clip_h - inset * 2.0).max(1.0);
+    let thumb_w = (clip_h * 1.45)
+        .clamp(28.0, 56.0)
+        .min((clip_w - inset * 3.0).max(0.0) / 2.0);
+    if thumb_w >= 8.0 {
+        for (pose, x) in [
+            (segment.incoming_pose(), x0 + inset),
+            (segment.final_pose(), x0 + clip_w - inset - thumb_w),
+        ] {
+            paint_motion_thumbnail(cr, runtime, pose, x, y + inset, thumb_w, thumb_h, opacity);
         }
     }
-    if show_labels {
-        let labels_x = thumb_rect.map_or(body_x + 12.0, |(x, _, w, _)| x + w + 10.0);
-        let available = (body_right - labels_x - 6.0).max(0.0);
-        draw_motion_clip_labels(cr, labels_x, available, y, clip_h, opacity, segment);
+    let label_x = x0 + inset * 2.0 + thumb_w;
+    let label_width = (clip_w - 2.0 * (thumb_w + inset * 2.0)).max(0.0);
+    if animated && label_width >= 90.0 {
+        draw_motion_clip_labels(cr, label_x, label_width, y, clip_h, opacity, segment);
     }
-
     draw_motion_seam_previews(
         cr,
         runtime,
@@ -1800,13 +1721,7 @@ fn draw_playhead(
     let h = height.max(1) as f64;
     let x = time_to_x(runtime.motion.playhead, runtime.motion.duration, w).floor() + 0.5;
 
-    let opening = runtime
-        .motion
-        .selected_segment()
-        .is_some_and(|clip| clip.start == 0.0 && clip.timing.transition_duration > 0.0);
-    let (stem_r, stem_g, stem_b) = if opening {
-        (0.86, 0.22, 0.20)
-    } else if light {
+    let (stem_r, stem_g, stem_b) = if light {
         (0.07, 0.08, 0.09)
     } else {
         (0.86, 0.90, 0.98)
@@ -2041,6 +1956,20 @@ mod tests {
         let mut short_gap = MotionState::default();
         short_gap.add_segment_at(0.5).unwrap();
         assert_eq!(motion_intro_span(&short_gap), None);
+    }
+
+    #[test]
+    fn shortened_motion_restores_separate_destination() {
+        let mut motion = MotionState::default();
+        motion.add_segment_at(0.0).unwrap();
+        let width = motion.duration * 100.0;
+        let height = super::MOTION_LANE_HEIGHT - super::CLIP_INSET * 2.0;
+        assert!(super::compact_motion_thumbnails(&motion, 0, width, height).is_some());
+        motion.resize_segment_range(0, 0.0, 4.0);
+        assert!(super::compact_motion_thumbnails(&motion, 0, width, height).is_none());
+        motion.resize_segment_range(0, 0.0, 1.0);
+        assert!(super::compact_motion_thumbnails(&motion, 0, width, height).is_some());
+        assert_eq!(super::insertion_span(&motion, false, 1.5, width), None);
     }
 
     #[test]

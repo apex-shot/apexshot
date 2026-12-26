@@ -339,13 +339,12 @@ mod tests {
             .next()
             .unwrap();
         assert!(
-            source.contains("motion_source_tab(\"Wallpapers\")")
-                && source.contains("motion_source_tab(\"Custom\")")
-                && source.contains("motion_source_tab(\"Image\")")
-                && source.contains("source_tabs.add_css_class(\"recording-editor-bg-tabs\")")
-                && source.contains("source_stack.add_named(&wallpaper_page, Some(\"wallpapers\"))")
-                && !source.contains("selection_stack"),
-            "Background should pick its fill from the video editor's tab tray, not one stacked card"
+            source.contains("build_background_section()")
+                && source.contains("attach_background_image_picker(")
+                && source.contains("build_background_library(")
+                && !source.contains("motion_source_tab(")
+                && !source.contains("source_stack.add_named"),
+            "Background should use the shared None/Color/Image cards and library"
         );
     }
 
@@ -364,10 +363,8 @@ mod tests {
         );
     }
 
-    /// The Custom tab is a summary row with an Edit pill, and the Color/Gradient
-    /// editors live in the video editor's own Custom Wallpaper popover behind
-    /// it — the video editor's Background pattern, so this panel never opens a
-    /// wall of inline editors and the two editors share one card.
+    /// The Color card opens the shared Color/Gradient popover directly; no
+    /// inline editor wall is opened in this sidebar.
     #[test]
     fn custom_fill_is_a_summary_row_with_an_edit_popover() {
         let source = include_str!("motion_mode/appearance.rs")
@@ -375,12 +372,11 @@ mod tests {
             .next()
             .unwrap();
         assert!(
-            source.contains("recording-editor-bg-custom-row")
-                && source.contains("recording-editor-bg-custom-edit")
-                && source.contains("build_custom_fill_popover_with_eyedropper(")
-                && source.contains("&custom_edit,")
-                && source.contains("FillOps {"),
-            "Custom must be a summary row whose Edit pill opens the shared color/gradient popover",
+            source.contains("build_custom_fill_popover_with_eyedropper(")
+                && source.contains("&bg_ui.color,")
+                && source.contains("FillOps {")
+                && !source.contains("recording-editor-bg-custom-row"),
+            "Color must open the shared color/gradient popover from its card",
         );
     }
 

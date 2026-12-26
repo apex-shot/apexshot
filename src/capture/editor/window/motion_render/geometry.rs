@@ -180,6 +180,43 @@ fn motion_composition_center(
     )
 }
 
+/// Fit the base tilt at 100% zoom; the user's pan and zoom are applied afterward.
+pub(crate) fn fit_tilted_static_layout(
+    mut composition: CompositionLayout,
+    transform: MotionTransform,
+) -> CompositionLayout {
+    if transform.rotation_x.abs() + transform.rotation_y.abs() + transform.rotation_z.abs() < 0.05 {
+        return composition;
+    }
+    let w = composition.canvas_width;
+    let h = composition.canvas_height;
+    let base_tilt = MotionTransform {
+        scale: 1.0,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        ..transform
+    };
+    let card = CardLayout::new(
+        composition,
+        MotionStage::rect_at(0.0, 0.0, w, h),
+        base_tilt,
+        (0.5, 0.5),
+    );
+    let (_, _, width, height) = card.view_bounds();
+    let margin = w.min(h) * 0.04;
+    let fit = ((w - 2.0 * margin) / width.max(1e-6))
+        .min((h - 2.0 * margin) / height.max(1e-6))
+        .clamp(0.01, 1.0);
+    let rect = &mut composition.image_rect;
+    let (cx, cy) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    rect.width *= fit;
+    rect.height *= fit;
+    rect.x = cx - rect.width / 2.0;
+    rect.y = cy - rect.height / 2.0;
+    composition.draw_scale *= fit;
+    composition
+}
+
 impl CardLayout {
     pub(crate) fn new(
         composition: CompositionLayout,

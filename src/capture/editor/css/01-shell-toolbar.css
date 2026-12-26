@@ -108,8 +108,8 @@
             }
 
             .editor-motion-navigation button.editor-motion-nav-item.active-tool {
-                background-color: alpha(white, 0.1);
-                color: rgba(255, 255, 255, 0.96);
+                background-color: #f5f5f5;
+                color: #191919;
             }
 
             .editor-motion-navigation button.editor-motion-nav-item:focus-visible {

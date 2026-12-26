@@ -53,6 +53,54 @@ fn settle_text_layout_animation(runtime: &mut MotionRuntime) {
     }
 }
 
+fn text_phase_preview_span(line: &MotionTextSegment, phase: u8, duration: f64) -> (f64, f64) {
+    match phase {
+        1 => {
+            let (start, end) = line.emphasis_window();
+            (start, duration.min(end - start))
+        }
+        2 => (line.end - duration, duration),
+        _ => (line.start, duration),
+    }
+}
+
+fn positioned_text_preview_span(line: &MotionTextSegment, phase: u8) -> Option<(f64, f64)> {
+    if line.is_disabled || line.text.trim().is_empty() {
+        return None;
+    }
+    [phase, 0, 1, 2].into_iter().find_map(|phase| {
+        let span = text_phase_preview_span(line, phase, line.active_transition(phase));
+        (span.1 > f64::EPSILON).then_some(span)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn repositioned_title_replays_its_authored_phase() {
+    let mut motion = MotionState::default();
+    let index = motion.add_text_at(1.0).unwrap();
+    let line = &mut motion.text_segments[index];
+    line.text = "Title".into();
+    line.start = 1.0;
+    line.end = 5.0;
+    line.format.mirror_enter_exit = false;
+    assert_eq!(positioned_text_preview_span(line, 0), None);
+    line.animation = MotionTextAnimation::Fade;
+    line.transition_duration = 0.5;
+    line.format.emphasis_animation = MotionTextAnimation::Grow;
+    line.format.exit_animation = MotionTextAnimation::Fade;
+    line.format.exit_duration = 0.75;
+    for edge in 0..4 {
+        line.format.outside_anchor = edge;
+        assert_eq!(positioned_text_preview_span(line, 0), Some((1.0, 0.5)));
+        assert_eq!(positioned_text_preview_span(line, 1), Some((1.0, 4.0)));
+        assert_eq!(positioned_text_preview_span(line, 2), Some((4.25, 0.75)));
+    }
+    line.animation = MotionTextAnimation::None;
+    line.format.emphasis_animation = MotionTextAnimation::None;
+    assert_eq!(positioned_text_preview_span(line, 0), Some((4.25, 0.75)));
+}
+
 /// Everything needed to map between preview view coordinates and a title's
 /// own reference rectangle.
 struct TextPlacementContext {
@@ -428,10 +476,9 @@ pub(super) fn install(
             }
             let mut runtime = runtime.borrow_mut();
             let index = runtime.motion.selected_text.unwrap_or(0);
-            let Some(text) = runtime.motion.text_segments.get(index) else {
+            if runtime.motion.text_segments.get(index).is_none() {
                 return;
-            };
-            let (start, end) = (text.start, text.end);
+            }
             runtime.begin_motion_edit();
             runtime.motion.selected_text = Some(index);
             runtime.motion.selected = None;
@@ -444,19 +491,26 @@ pub(super) fn install(
             };
             change(line, target, phase);
             let line = &runtime.motion.text_segments[index];
-            let duration = line.phase_duration(phase);
-            let (from, duration) = match phase {
-                1 => {
-                    let (from, until) = line.emphasis_window();
-                    (from, duration.min(until - from))
-                }
-                2 => (end - duration, duration),
-                _ => (start, duration),
-            };
+            let (from, duration) = text_phase_preview_span(line, phase, line.phase_duration(phase));
             runtime.preview_frame = None;
             drop(runtime);
             redraw();
             request(from, duration);
+        })
+    };
+    let request_positioned_text_preview = {
+        let runtime = session.runtime.clone();
+        let phase = parts.text.text_phase.clone();
+        let request = request_text_transition_preview.clone();
+        Rc::new(move || {
+            let span = runtime
+                .borrow()
+                .motion
+                .selected_text_segment()
+                .and_then(|line| positioned_text_preview_span(line, phase.get()));
+            if let Some((start, duration)) = span {
+                request(start, duration);
+            }
         })
     };
     parts.text.text_mirror_switch.connect_toggled({
@@ -511,6 +565,8 @@ pub(super) fn install(
         let session = session.runtime.clone();
         let preview = parts.shell.preview.clone();
         let request = request_live_preview.clone();
+        let replay = request_positioned_text_preview.clone();
+        let active_drag = parts.text.text_drag.clone();
         move || {
             generation.set(generation.get().wrapping_add(1));
             let expected = generation.get();
@@ -518,6 +574,12 @@ pub(super) fn install(
             let session = session.clone();
             let preview = preview.clone();
             let request = request.clone();
+            let replay = replay.clone();
+            let active_drag = active_drag.clone();
+            let (selected, playhead) = {
+                let runtime = session.borrow();
+                (runtime.motion.selected_text, runtime.motion.playhead)
+            };
             let started = Cell::new(None);
             preview.add_tick_callback(move |widget, clock| {
                 if generation.get() != expected {
@@ -550,6 +612,11 @@ pub(super) fn install(
                 if animated {
                     runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
                 }
+                let replay_at_rest = progress >= 1.0
+                    && active_drag.get().is_none()
+                    && !runtime.playing
+                    && runtime.motion.selected_text == selected
+                    && runtime.motion.playhead == playhead;
                 drop(runtime);
                 if !animated {
                     return gtk4::glib::ControlFlow::Break;
@@ -557,6 +624,9 @@ pub(super) fn install(
                 request();
                 widget.queue_draw();
                 if progress >= 1.0 {
+                    if replay_at_rest {
+                        replay();
+                    }
                     gtk4::glib::ControlFlow::Break
                 } else {
                     gtk4::glib::ControlFlow::Continue
@@ -773,6 +843,7 @@ pub(super) fn install(
         let runtime = session.runtime.clone();
         let syncing = parts.shared.inspector_syncing.clone();
         let request = request_live_preview.clone();
+        let request_positioned_text_preview = request_positioned_text_preview.clone();
         button.connect_toggled(move |button| {
             if syncing.get() || !button.is_active() {
                 return;
@@ -784,6 +855,7 @@ pub(super) fn install(
             }
             drop(runtime);
             request();
+            request_positioned_text_preview();
         });
     }
     connect_text_value(

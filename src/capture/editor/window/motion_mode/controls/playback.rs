@@ -3,13 +3,51 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use super::super::session::AutoPreviewLane;
+use super::super::session::{AutoPreviewLane, MotionRuntime};
 use super::super::{MotionModeParts, MotionSession};
 use super::Redraw;
 
-pub(super) fn install_primary(parts: &MotionModeParts, session: &MotionSession, redraw: Redraw) {
+#[derive(Clone, Copy)]
+struct TextReplayCue {
+    index: usize,
+    at: f64,
+    content_gen: u64,
+}
+
+impl TextReplayCue {
+    fn new(runtime: &MotionRuntime, at: f64) -> Option<Self> {
+        Some(Self {
+            index: runtime.motion.selected_text?,
+            at,
+            content_gen: runtime.preview_content_gen,
+        })
+    }
+
+    fn start(self, runtime: &MotionRuntime) -> Option<f64> {
+        if runtime.motion.selected_text != Some(self.index)
+            || runtime.motion.playhead != self.at
+            || runtime.preview_content_gen != self.content_gen
+        {
+            return None;
+        }
+        runtime
+            .motion
+            .selected_text_segment()
+            .filter(|text| !text.is_disabled)
+            .map(|text| text.start)
+    }
+}
+
+pub(super) fn install(
+    parts: &MotionModeParts,
+    session: &MotionSession,
+    redraw: Redraw,
+    in_motion: Rc<Cell<bool>>,
+) {
+    let text_replay = Rc::new(Cell::new(None::<TextReplayCue>));
     parts.timeline.play_btn.connect_clicked({
         let session = session.runtime.clone();
+        let text_replay = text_replay.clone();
         let hover_playhead = parts.timeline.hover_playhead.clone();
         let motion_track = parts.timeline.motion_track.clone();
         let text_track = parts.timeline.text_track.clone();
@@ -17,6 +55,14 @@ pub(super) fn install_primary(parts: &MotionModeParts, session: &MotionSession, 
         move |_| {
             {
                 let mut runtime = session.borrow_mut();
+                let completed = text_replay.take();
+                let pending = (|| {
+                    let pending = runtime.pending_auto_preview?;
+                    if pending.lane != AutoPreviewLane::Text {
+                        return None;
+                    }
+                    TextReplayCue::new(&runtime, pending.pose_time)
+                })();
                 runtime.cancel_auto_preview();
                 runtime.playing = !runtime.playing;
                 runtime.last_tick = if runtime.playing {
@@ -29,9 +75,15 @@ pub(super) fn install_primary(parts: &MotionModeParts, session: &MotionSession, 
                 // frozen hover frame while the playhead advances alone.
                 if runtime.playing {
                     runtime.preview_end = None;
-                    runtime.hover_time = None;
-                    runtime.hover_track = None;
+                    if let Some(start) = pending
+                        .and_then(|cue| cue.start(&runtime))
+                        .or_else(|| completed.and_then(|cue| cue.start(&runtime)))
+                    {
+                        runtime.motion.playhead = start;
+                    }
                 }
+                runtime.hover_time = None;
+                runtime.hover_track = None;
                 if runtime.playing && runtime.motion.playhead >= runtime.motion.duration {
                     runtime.motion.playhead = 0.0;
                 }
@@ -44,8 +96,10 @@ pub(super) fn install_primary(parts: &MotionModeParts, session: &MotionSession, 
     });
     parts.timeline.skip_back.connect_clicked({
         let session = session.runtime.clone();
+        let text_replay = text_replay.clone();
         let redraw = redraw.clone();
         move |_| {
+            text_replay.set(None);
             let mut runtime = session.borrow_mut();
             runtime.cancel_auto_preview();
             runtime.motion.playhead = (runtime.motion.playhead - 1.0).max(0.0);
@@ -53,18 +107,12 @@ pub(super) fn install_primary(parts: &MotionModeParts, session: &MotionSession, 
             redraw();
         }
     });
-}
-
-pub(super) fn install_timer(
-    parts: &MotionModeParts,
-    session: &MotionSession,
-    redraw: Redraw,
-    in_motion: Rc<Cell<bool>>,
-) {
     parts.timeline.skip_forward.connect_clicked({
         let session = session.runtime.clone();
+        let text_replay = text_replay.clone();
         let redraw = redraw.clone();
         move |_| {
+            text_replay.set(None);
             let mut runtime = session.borrow_mut();
             runtime.cancel_auto_preview();
             let duration = runtime.motion.duration;
@@ -114,6 +162,7 @@ pub(super) fn install_timer(
         move |preview, _| {
             if !in_motion.get() {
                 session_runtime.borrow_mut().cancel_auto_preview();
+                text_replay.set(None);
                 return glib::ControlFlow::Continue;
             }
             let (can_undo, can_redo) = session_runtime.borrow().motion_history_availability();
@@ -144,6 +193,7 @@ pub(super) fn install_timer(
                 let mut runtime = session_runtime.borrow_mut();
                 match pending.lane {
                     AutoPreviewLane::Motion => {
+                        text_replay.set(None);
                         let clip_end = runtime
                             .motion
                             .selected_segment()
@@ -163,7 +213,9 @@ pub(super) fn install_timer(
                         runtime.motion.playhead = pending.start;
                         runtime.playing = true;
                         runtime.last_tick = Some(Instant::now());
-                        runtime.preview_end = Some(pending.end.min(clip_end));
+                        let end = pending.end.min(clip_end);
+                        runtime.preview_end = Some(end);
+                        text_replay.set(TextReplayCue::new(&runtime, end));
                     }
                 }
                 drop(runtime);
@@ -237,4 +289,24 @@ fn gesture_drag_is_active(widget: &DrawingArea) -> bool {
             .and_then(|controller| controller.downcast::<GestureDrag>().ok())
             .is_some_and(|gesture| gesture.is_active())
     })
+}
+
+#[cfg(test)]
+#[test]
+fn play_restarts_the_title_only_at_the_automatic_preview_cue() {
+    let session = MotionSession::new(true, 0.0);
+    let mut runtime = session.runtime.borrow_mut();
+    let index = runtime.motion.add_text_at(1.0).unwrap();
+    runtime.motion.selected_text = Some(index);
+    runtime.motion.playhead = 1.8;
+    let cue = TextReplayCue::new(&runtime, 1.8).unwrap();
+    assert_eq!(cue.start(&runtime), Some(1.0));
+    runtime.motion.playhead = 2.0;
+    assert_eq!(cue.start(&runtime), None);
+    runtime.motion.playhead = 1.8;
+    runtime.motion.selected_text = None;
+    assert_eq!(cue.start(&runtime), None);
+    runtime.motion.selected_text = Some(index);
+    runtime.preview_content_gen += 1;
+    assert_eq!(cue.start(&runtime), None);
 }

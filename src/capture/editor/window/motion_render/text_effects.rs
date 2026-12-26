@@ -137,12 +137,12 @@ fn text_units(layout: &pango::Layout, frame: TextEffectFrame) -> Vec<TextUnit> {
     }
     let n = units.len();
     if frame.scope == MotionTextScope::Block || n > 512 {
-        let (w, h) = layout.pixel_size();
+        let (_, bounds) = layout.pixel_extents();
         return vec![TextUnit {
-            x: 0.0,
-            y: 0.0,
-            w: w.into(),
-            h: h.into(),
+            x: bounds.x().into(),
+            y: bounds.y().into(),
+            w: bounds.width().into(),
+            h: bounds.height().into(),
             rank: 0,
         }];
     }
@@ -458,13 +458,13 @@ fn paint_text_effect_layered(
     let unit_count = units.len();
     let base_pattern = {
         let _ = cr.save();
-        let (width, height) = layout.pixel_size();
+        let (_, bounds) = layout.pixel_extents();
         let margin = 2.5 * font;
         cr.rectangle(
-            -margin,
-            -margin,
-            f64::from(width) + 2.0 * margin,
-            f64::from(height) + 2.0 * margin,
+            f64::from(bounds.x()) - margin,
+            f64::from(bounds.y()) - margin,
+            f64::from(bounds.width()) + 2.0 * margin,
+            f64::from(bounds.height()) + 2.0 * margin,
         );
         cr.clip();
         cr.push_group();

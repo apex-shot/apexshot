@@ -15,7 +15,7 @@ const MOTION_BLUR_MESH_DIVISIONS: usize = 4;
 /// The preview never draws the card larger than its scene panel, so sampling a
 /// multi-megapixel source down to that panel dominated scrub frame time.
 /// Export keeps the full-resolution card.
-pub const PREVIEW_CARD_MAX_EDGE: i32 = 4096;
+pub const PREVIEW_CARD_MAX_EDGE: i32 = 2048;
 
 /// Build the downscaled card texture used by the editor preview. Returns the
 /// surface and the pixel scale applied to it; callers pass the scale through
@@ -133,19 +133,22 @@ pub(super) fn draw_motion_backdrop(
 /// During a hold the overlay clock still advances, but the scene pixels
 /// don't. Be conservative about any layer that samples more than the pose.
 pub(super) fn same_held_pose(motion: &MotionState, from: f64, to: f64) -> bool {
-    // Outside titles start reframing the card before their first glyph and
-    // keep it moving after their last, including bridges between titles.
-    let visible_text = |time: f64| {
-        motion.text_segments.iter().any(|line| {
-            let margin = if line.format.free_position { 0.0 } else { OUTSIDE_CARD_EASE };
-            time >= line.start - margin && time <= line.end + margin
-        })
-    };
+    let (first, last) = (from.min(to), from.max(to));
+    let text_affects_frame = motion.text_segments.iter().any(|line| {
+        let margin = if line.format.free_position {
+            0.0
+        } else {
+            OUTSIDE_CARD_EASE
+        };
+        !line.is_disabled
+            && !line.text.trim().is_empty()
+            && last >= line.start - margin
+            && first <= line.end + margin
+    });
     motion.motion_blur_settings.exposure_seconds(f64::from(MOTION_EXPORT_FPS)) == 0.0
         && edge_animation_at(motion, from).is_none()
         && edge_animation_at(motion, to).is_none()
-        && !visible_text(from)
-        && !visible_text(to)
+        && !text_affects_frame
         && motion.sample(from) == motion.sample(to)
         && motion.zoom_anchor_at(from) == motion.zoom_anchor_at(to)
 }
@@ -309,23 +312,9 @@ pub(super) fn paint_motion_foreground(
     context.clip();
     let current_transform = fixed_pose.unwrap_or_else(|| motion.sample(time));
     let current_anchor = motion.zoom_anchor_at(time);
-    // The editor preview draws a downscaled card texture into a panel-sized
-    // canvas. Cairo's Good filter convolves the source on every downscale,
-    // and that dominated scrub frame time (tens of milliseconds a frame);
-    // Bilinear keeps playback and scrubbing cheap. A paused still is not
-    // scrubbing, so it keeps the high-quality filter to match the Static
-    // canvas — annotations must not go soft just from entering Motion.
-    // Pressing play may pop sharpness slightly; that is cheaper than a
-    // permanently soft still. Export (checkerboard = false) always uses Good.
-    let card_filter = if checkerboard && live_preview {
+    let live_preview = checkerboard || live_preview;
+    let card_filter = if checkerboard {
         Filter::Bilinear
-    } else if checkerboard
-        && current_transform.rotation_x.abs()
-            + current_transform.rotation_y.abs()
-            + current_transform.rotation_z.abs()
-            < 0.05
-    {
-        Filter::Best
     } else {
         Filter::Good
     };

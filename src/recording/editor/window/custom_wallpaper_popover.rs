@@ -35,7 +35,7 @@ use crate::settings::ui_support::align_popover_to_trigger;
 #[path = "custom_wallpaper_popover/point_gradient.rs"]
 mod point_gradient;
 #[path = "custom_wallpaper_popover/preview_picker.rs"]
-mod preview_picker;
+pub(crate) mod preview_picker;
 
 /// Corner radius shared by the color field, the hue bar, and the hex row, so
 /// the popover reads as one set of stacked surfaces.
@@ -491,10 +491,6 @@ fn build_fill_popover(
     // it. So the popover is born without the grab and the modal behavior is
     // reproduced by hand in the dismissal controller below.
     popover.set_autohide(false);
-    // Align the compact picker's top with the Color row, not its midpoint.
-    if is_compact {
-        popover.set_valign(Align::Start);
-    }
     popover.set_position(gtk4::PositionType::Right);
     popover.set_parent(sidebar);
 
@@ -686,33 +682,7 @@ fn build_fill_popover(
     // claimed as well as answered, because the grab it replaces consumed it:
     // without the claim, the click that dismisses the popovers would also
     // press a button or start a stage drag behind them.
-    let dismissal = GestureClick::new();
-    dismissal.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    dismissal.set_button(0); // any button, not just the primary one
-    {
-        let popover = popover.clone();
-        let sampler = sampler.clone();
-        dismissal.connect_pressed(move |gesture, _, x, y| {
-            // The controller is seated once and stays; with the popover down
-            // it must be inert or every click in the editor would be eaten.
-            if !popover.is_visible() {
-                return;
-            }
-            // A press on the armed picker's overlay belongs to the picker: the
-            // overlay claims it in the bubble phase, and closing the card here
-            // would take the sampling surface down first.
-            if let Some(sampler) = &sampler {
-                if let Some(window) = popover.root().and_downcast::<gtk4::Window>() {
-                    if sampler.covers(&window, x, y) {
-                        return;
-                    }
-                }
-            }
-            gesture.set_state(gtk4::EventSequenceState::Claimed);
-            // `closed` takes the stop picker's card down with the popover.
-            popover.popdown();
-        });
-    }
+    let dismissal = preview_picker::dismissal_controller(&popover, sampler.as_ref());
 
     let escape_keys = sampler
         .as_ref()
@@ -800,12 +770,12 @@ fn build_fill_popover(
                 } else {
                     sidebar.width() + POPOVER_SIDEBAR_GAP
                 };
-                popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
+                crate::capture::editor::window::background_sidebar::place_background_popover(
+                    &popover,
+                    &sidebar,
                     x,
                     bounds.y() as i32,
-                    1,
-                    bounds.height() as i32,
-                )));
+                );
             }
             popover.popup();
         }
@@ -1157,7 +1127,8 @@ fn eyedropper_button(on_click: impl Fn() + 'static) -> Button {
     button.set_valign(Align::Center);
     button.set_tooltip_text(Some(&t("Pick from screen")));
     button.update_property(&[gtk4::accessible::Property::Label(&t("Pick from screen"))]);
-    let icon = Image::from_icon_name("data-icons-pipette-symbolic");
+    let icon =
+        Image::from_icon_name(crate::capture::editor::window::icon_names::custom::PIPETTE_SYMBOLIC);
     icon.set_pixel_size(ui_px(16.0));
     button.set_child(Some(&icon));
     button.connect_clicked(move |_| on_click());

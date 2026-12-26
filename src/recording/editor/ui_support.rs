@@ -13,21 +13,63 @@ const RECORDING_EDITOR_CSS: &str = concat!(
     include_str!("ui_support_css/09.css"),
     include_str!("ui_support_css/10.css"),
     include_str!("ui_support_css/redaction_modes.css"),
+    include_str!("../../capture/editor/css/18-bg-redesign.css"),
     include_str!("../../capture/editor/css/16-menus.css"),
 );
+
+const RECORDING_EDITOR_CSS_FILES: &[&str] = &[
+    "recording/editor/ui_support_css/01.css",
+    "recording/editor/ui_support_css/02.css",
+    "recording/editor/ui_support_css/03.css",
+    "recording/editor/ui_support_css/04.css",
+    "recording/editor/ui_support_css/05.css",
+    "recording/editor/ui_support_css/06.css",
+    "recording/editor/ui_support_css/07.css",
+    "recording/editor/ui_support_css/08.css",
+    "recording/editor/ui_support_css/09.css",
+    "recording/editor/ui_support_css/10.css",
+    "recording/editor/ui_support_css/redaction_modes.css",
+    "capture/editor/css/18-bg-redesign.css",
+    "capture/editor/css/16-menus.css",
+];
+
+/// The video editor stylesheet. A development build can point
+/// `APEXSHOT_EDITOR_CSS_DIR` at the repository's `src` folder to read the
+/// CSS files from disk, so style tweaks only need an editor restart.
+fn recording_editor_css() -> String {
+    if let Ok(root) = std::env::var("APEXSHOT_EDITOR_CSS_DIR") {
+        let root = std::path::PathBuf::from(root);
+        let mut css = String::from("\n");
+        let mut loaded = true;
+        for file in RECORDING_EDITOR_CSS_FILES {
+            match std::fs::read_to_string(root.join(file)) {
+                Ok(text) => css.push_str(&text),
+                Err(_) => {
+                    loaded = false;
+                    break;
+                }
+            }
+        }
+        if loaded {
+            return css;
+        }
+    }
+    RECORDING_EDITOR_CSS.to_string()
+}
 
 pub fn install_recording_editor_css() {
     if let Some(display) = gdk::Display::default() {
         let provider = CssProvider::new();
+        let css = recording_editor_css();
         #[cfg(target_os = "windows")]
         let scaled = crate::css_scale::scale_px_lengths(
-            RECORDING_EDITOR_CSS,
+            &css,
             crate::capture::editor::ui_support::ui_scale(),
         );
         #[cfg(target_os = "windows")]
         let css = scaled.as_str();
         #[cfg(not(target_os = "windows"))]
-        let css = RECORDING_EDITOR_CSS;
+        let css = css.as_str();
         provider.load_from_data(css);
         gtk4::style_context_add_provider_for_display(
             &display,

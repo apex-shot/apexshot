@@ -1,0 +1,288 @@
+            /* Shared wallpaper strip and background sources. */
+            .editor-bg-title {
+                color: alpha(white, 0.66);
+                font-size: 14px;
+                font-weight: 700;
+                letter-spacing: -0.2px;
+            }
+
+            button.editor-bg-library-tile {
+                min-width: 0;
+                min-height: 42px;
+                padding: 0;
+                border: none;
+                border-radius: 8px;
+                background: transparent;
+                box-shadow: none;
+            }
+
+            button.editor-bg-library-tile:hover {
+                opacity: 0.84;
+            }
+
+            button.editor-bg-library-stack:checked {
+                background: #191919;
+                border-radius: 12px;
+                color: alpha(white, 0.78);
+            }
+
+            .editor-theme-light button.editor-bg-library-stack:checked {
+                background: alpha(#111827, 0.07);
+                color: #1d2129;
+            }
+
+            button.editor-bg-library-tile.active-background-option {
+                outline: 1px solid #ff670d;
+                outline-offset: 1px;
+            }
+
+            button.editor-bg-choice,
+            .editor-bg-corner-preview {
+                min-height: 42px;
+                padding: 0;
+                border: none;
+                border-radius: 12px;
+                background: #1b1b1b;
+                box-shadow: none;
+                color: alpha(white, 0.92);
+            }
+
+            button.editor-bg-choice:hover,
+            button.editor-border-corner-option:hover .editor-bg-corner-preview {
+                background: #262626;
+            }
+
+            button.editor-bg-choice.active-background-option {
+                box-shadow: inset 0 0 0 2px #ff670d;
+            }
+
+            .editor-bg-tools button.editor-border-corner-option.active-background-option .editor-bg-corner-preview {
+                background: alpha(#ff670d, 0.18);
+                color: #ffad79;
+            }
+
+            .editor-theme-light .editor-bg-tools button.editor-border-corner-option.active-background-option .editor-bg-corner-preview {
+                color: #b84300;
+            }
+
+            .editor-bg-choice-label,
+            .editor-bg-tools .editor-frame-style-label,
+            .editor-bg-tools button.editor-border-corner-option label {
+                color: alpha(white, 0.6);
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            .editor-bg-tools .editor-bg-style-grid .editor-frame-style-label {
+                font-size: 11px;
+                letter-spacing: -0.2px;
+            }
+
+            button.editor-bg-choice.active-background-option + .editor-bg-choice-label {
+                color: #ff853d;
+            }
+
+            .editor-bg-tools button.editor-border-corner-option.active-background-option label,
+            .editor-bg-tools button.editor-frame-style-tile:checked + .editor-frame-style-label,
+            .editor-bg-tools button.editor-frame-style-tile.active-background-option + .editor-frame-style-label {
+                color: alpha(white, 0.96);
+            }
+
+            /* A single column of independent tool disclosures. */
+            .editor-bg-tools {
+                border-top: 1px solid alpha(white, 0.08);
+                border-bottom: 1px solid alpha(white, 0.08);
+            }
+
+            .editor-bg-tools button.editor-disclosure-header {
+                min-height: 40px;
+                padding: 0 2px;
+            }
+
+            .editor-bg-tools button.editor-disclosure-header .editor-background-section-title {
+                color: alpha(white, 0.92);
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            .editor-bg-tools .editor-disclosure-chevron {
+                color: alpha(white, 0.58);
+                font-size: 19px;
+                font-weight: 400;
+            }
+
+            .editor-bg-tools button.editor-disclosure-header:hover .editor-disclosure-chevron {
+                color: white;
+            }
+
+            .editor-bg-tools .editor-border-corner-row,
+            .editor-bg-tools button.editor-border-corner-option,
+            .editor-bg-tools button.editor-border-corner-option:hover,
+            .editor-bg-tools button.editor-border-corner-option.active-background-option {
+                padding: 0;
+                background: transparent;
+            }
+
+            .editor-bg-tools .editor-border-corner-row {
+                margin-bottom: 6px;
+            }
+
+            .editor-bg-mark-name {
+                font-size: 14px;
+                font-weight: 600;
+            }
+
+            button.editor-bg-mark-nav {
+                min-height: 40px;
+                min-width: 30px;
+                padding: 0;
+                border: none;
+                border-radius: 20px;
+                background: alpha(white, 0.06);
+                box-shadow: none;
+            }
+
+            button.editor-bg-mark-nav:disabled {
+                opacity: 0.25;
+            }
+
+            button.editor-bg-mark-image,
+            .editor-bg-tools .editor-motion-content-field,
+            .editor-bg-tools .recording-editor-bg-tabs {
+                padding: 0;
+                background: #1b1b1b;
+                border: none;
+                border-radius: 12px;
+                box-shadow: none;
+            }
+
+            button.editor-bg-mark-image {
+                min-width: 40px;
+                min-height: 40px;
+            }
+
+            button.editor-bg-mark-image:hover,
+            button.editor-bg-mark-nav:hover {
+                background: #292929;
+            }
+
+            .editor-bg-tools .editor-motion-content-field:focus-within {
+                box-shadow: inset 0 0 0 1px alpha(white, 0.44);
+            }
+
+            .editor-bg-tools .recording-editor-bg-tabs {
+                margin: 0;
+                padding: 3px;
+                border-radius: 8px;
+            }
+
+            .editor-bg-tools button.recording-editor-bg-tab {
+                min-height: 30px;
+                border-radius: 6px;
+            }
+
+            .editor-bg-tools button.recording-editor-bg-tab label {
+                font-weight: 600;
+            }
+
+            .editor-bg-mark-controls {
+                padding-top: 10px;
+                border-top: 1px solid alpha(white, 0.06);
+            }
+
+            .editor-bg-tools .editor-bg-mark-controls .editor-motion-content-field {
+                min-height: 56px;
+            }
+
+            .editor-bg-tools .editor-bg-mark-controls .editor-motion-content-field entry {
+                font-size: 16px;
+                font-weight: 700;
+            }
+
+            .recording-editor-custom-body.editor-bg-media-body {
+                min-width: 202px;
+                min-height: 0;
+                padding: 12px;
+            }
+
+            .editor-bg-detail-title {
+                margin-bottom: 10px;
+                font-size: 14px;
+                font-weight: 600;
+            }
+
+            button.editor-bg-media-drop {
+                min-height: 154px;
+                padding: 0;
+                border: none;
+                border-radius: 11px;
+                background: alpha(white, 0.06);
+                box-shadow: none;
+                color: alpha(white, 0.94);
+            }
+
+            button.editor-bg-media-drop:hover {
+                background: alpha(white, 0.10);
+            }
+
+            .editor-bg-media-drop-title {
+                font-size: 15px;
+                font-weight: 600;
+            }
+
+            .editor-bg-media-drop-hint {
+                color: alpha(white, 0.56);
+                font-size: 12px;
+            }
+
+            .editor-theme-light .editor-bg-title,
+            .editor-theme-light .editor-bg-choice-label,
+            .editor-theme-light .editor-bg-tools .editor-frame-style-label,
+            .editor-theme-light .editor-bg-tools button.editor-border-corner-option label,
+            .editor-theme-light .editor-bg-tools .editor-disclosure-chevron,
+            .editor-theme-light .editor-bg-media-drop-hint {
+                color: alpha(#111827, 0.64);
+            }
+
+            .editor-theme-light .editor-bg-tools button.editor-disclosure-header .editor-background-section-title,
+            .editor-theme-light .editor-bg-tools button.editor-disclosure-header:hover .editor-disclosure-chevron,
+            .editor-theme-light .editor-bg-tools button.editor-border-corner-option.active-background-option label,
+            .editor-theme-light .editor-bg-tools button.editor-frame-style-tile:checked + .editor-frame-style-label,
+            .editor-theme-light .editor-bg-tools button.editor-frame-style-tile.active-background-option + .editor-frame-style-label {
+                color: #1d2129;
+            }
+
+            .editor-theme-light .editor-bg-detail-title {
+                color: #1d2129;
+            }
+
+            .editor-theme-light .editor-bg-tools,
+            .editor-theme-light .editor-bg-mark-controls {
+                border-color: alpha(#111827, 0.14);
+            }
+
+            .editor-theme-light .editor-bg-tools .editor-motion-content-field,
+            .editor-theme-light .editor-bg-tools .recording-editor-bg-tabs,
+            .editor-theme-light button.editor-bg-mark-image,
+            .editor-theme-light button.editor-bg-mark-nav,
+            .editor-theme-light .editor-bg-corner-preview,
+            .editor-theme-light button.editor-bg-choice,
+            .editor-theme-light button.editor-bg-media-drop {
+                background: alpha(#111827, 0.055);
+                color: #1d2129;
+            }
+
+            .editor-theme-light button.editor-bg-choice:hover,
+            .editor-theme-light button.editor-bg-media-drop:hover,
+            .editor-theme-light button.editor-border-corner-option:hover .editor-bg-corner-preview,
+            .editor-theme-light button.editor-bg-mark-image:hover,
+            .editor-theme-light button.editor-bg-mark-nav:hover {
+                background: alpha(#111827, 0.10);
+            }
+
+            .editor-theme-light button.editor-bg-choice.active-background-option + .editor-bg-choice-label {
+                color: #b84300;
+            }
+            .editor-theme-light .editor-bg-tools .editor-motion-content-field:focus-within {
+                box-shadow: inset 0 0 0 1px alpha(#111827, 0.65);
+            }

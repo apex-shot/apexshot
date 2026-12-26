@@ -308,6 +308,7 @@ fn sync_obfuscate_option_selection(list: &GtkBox, selected_index: usize) {
 mod arrow_bar;
 mod background_assets;
 pub mod background_panel;
+pub(crate) mod background_sidebar;
 mod canvas;
 mod canvas_layout;
 mod canvas_render;
@@ -1845,7 +1846,7 @@ fn setup_editor_window_full(
     right_stack.set_visible_child_name("transform");
     let right_scroll = gtk4::ScrolledWindow::new();
     right_scroll.add_css_class("editor-inspector-scroll");
-    right_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    right_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
     right_scroll.set_vexpand(true);
     right_scroll.set_child(Some(&right_stack));
     inspector.prepend(&share_row);
@@ -3941,7 +3942,7 @@ mod tests {
         assert!(
             production_source.contains("let inspector_stack = Stack::new();")
                 && production_source.contains("inspector_stack.set_hhomogeneous(false);")
-                && production_source.contains("const INSPECTOR_SIDEBAR_WIDTH: i32 = 242;")
+                && production_source.contains("const INSPECTOR_SIDEBAR_WIDTH: i32 = 265;")
                 && production_source.contains(
                     "inspector_stack.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));"
                 )

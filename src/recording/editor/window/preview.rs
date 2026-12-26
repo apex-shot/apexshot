@@ -1261,8 +1261,8 @@ pub(super) fn build_stage_tools(
     let bar = GtkBox::new(Orientation::Horizontal, 0);
     bar.add_css_class("recording-editor-stage-tools");
     bar.set_halign(Align::Center);
-    bar.set_valign(Align::End);
-    bar.set_hexpand(false);
+    bar.set_valign(Align::Center);
+    bar.set_hexpand(true);
 
     let frame = frame_picker::build_frame_chip(state.clone(), on_change.clone());
 

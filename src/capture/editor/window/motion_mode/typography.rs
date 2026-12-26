@@ -1,19 +1,18 @@
 use crate::capture::editor::ui_support::ui_px;
 use gtk4::{
-    prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation, PolicyType,
-    Popover, ScrolledWindow,
+    prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Image, Label,
+    Orientation, PolicyType, Popover, ScrolledWindow,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::i18n::t;
+use crate::recording::editor::window::custom_wallpaper_popover::preview_picker::{
+    self, PickerSlot, PreviewSampler,
+};
 use crate::recording::editor::window::custom_wallpaper_popover::{
     build_compact_color_picker, ColorPicker,
 };
-
-#[cfg(target_os = "windows")]
-#[path = "typography_color_dialog.rs"]
-mod typography_color_dialog;
 
 type FontChanged = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
 type ColorChanged = Rc<RefCell<Option<Rc<dyn Fn((u8, u8, u8))>>>>;
@@ -184,7 +183,7 @@ impl MotionFontPicker {
             let name_attributes = gtk4::pango::AttrList::new();
             name_attributes.insert(gtk4::pango::AttrString::new_family(&entry.name));
             name_attributes.insert(gtk4::pango::AttrSize::new_size_absolute(
-                18 * gtk4::pango::SCALE,
+                ui_px(18.0) * gtk4::pango::SCALE,
             ));
             name.set_attributes(Some(&name_attributes));
             let style = Label::new(Some(&entry.summary));
@@ -403,60 +402,49 @@ fn font_matches_query(family: &str, query: &str) -> bool {
 pub(in crate::capture::editor::window) struct MotionTextColorPicker {
     row: GtkBox,
     trigger: Button,
-    swatch: DrawingArea,
     value: Rc<Cell<(u8, u8, u8)>>,
     picker: ColorPicker,
     changed: ColorChanged,
 }
 
 impl MotionTextColorPicker {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(window: &ApplicationWindow, preview: &DrawingArea) -> Self {
         let row = GtkBox::new(Orientation::Horizontal, 0);
-        row.add_css_class("recording-editor-bg-custom-row");
-        row.add_css_class("editor-text-color-picker-row");
-        row.set_halign(Align::Center);
-        row.set_valign(Align::Center);
+        row.set_hexpand(true);
         let trigger = Button::new();
         trigger.set_has_frame(false);
-        trigger.add_css_class("recording-editor-bg-custom-edit");
-        trigger.add_css_class("editor-color-swatch");
+        trigger.add_css_class("editor-text-color-swatch");
         trigger.add_css_class("editor-text-color-custom");
-        trigger.set_halign(Align::Center);
-        trigger.set_valign(Align::Center);
+        trigger.set_hexpand(true);
         trigger.set_tooltip_text(Some(&t("Custom color")));
         trigger.update_property(&[gtk4::accessible::Property::Label(&t("Custom color"))]);
         let swatch = DrawingArea::new();
-        swatch.add_css_class("recording-editor-bg-custom-swatch");
-        swatch.set_content_width(ui_px(22.0));
-        swatch.set_content_height(ui_px(22.0));
-        swatch.set_halign(Align::Center);
-        swatch.set_valign(Align::Center);
         swatch.set_can_target(false);
         let value = Rc::new(Cell::new((255, 255, 255)));
-        swatch.set_draw_func(move |_, context, width, height| {
-            let w = f64::from(width.max(1));
-            let h = f64::from(height.max(1));
-            let (cx, cy) = (w * 0.5, h * 0.5);
-            let radius = (w.min(h) * 0.5) - 0.5;
-            let colors = [
-                (1.0, 0.25, 0.25),
-                (1.0, 0.68, 0.18),
-                (1.0, 0.9, 0.2),
-                (0.26, 0.8, 0.45),
-                (0.18, 0.72, 0.9),
-                (0.38, 0.42, 0.95),
-                (0.82, 0.3, 0.86),
-            ];
-            for (index, &(r, g, b)) in colors.iter().enumerate() {
-                let start = index as f64 * std::f64::consts::TAU / colors.len() as f64;
-                let end = (index + 1) as f64 * std::f64::consts::TAU / colors.len() as f64;
-                context.move_to(cx, cy);
-                context.arc(cx, cy, radius, start, end + 0.01);
-                context.close_path();
-                context.set_source_rgb(r, g, b);
-                context.fill().ok();
-            }
-        });
+        if let Some(spectrum) = color_spectrum_tile() {
+            swatch.set_draw_func(move |_, context, width, height| {
+                let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+                context.save().ok();
+                crate::capture::editor::render::rounded_rect_path(
+                    context,
+                    0.0,
+                    0.0,
+                    w,
+                    h,
+                    crate::capture::editor::ui_support::ui_px_f(8.0),
+                );
+                context.clip();
+                context.scale(
+                    w / f64::from(spectrum.width()),
+                    h / f64::from(spectrum.height()),
+                );
+                if context.set_source_surface(&spectrum, 0.0, 0.0).is_ok() {
+                    context.source().set_extend(gtk4::cairo::Extend::Pad);
+                    context.paint().ok();
+                }
+                context.restore().ok();
+            });
+        }
         trigger.set_child(Some(&swatch));
         let edit = trigger.clone();
         row.append(&trigger);
@@ -477,7 +465,6 @@ impl MotionTextColorPicker {
             let value = value.clone();
             let edited = edited.clone();
             let changed = changed.clone();
-            let swatch = swatch.downgrade();
             let repaint = repaint.clone();
             Rc::new(move || {
                 if edited.replace(false) {
@@ -485,72 +472,47 @@ impl MotionTextColorPicker {
                         callback(value.get());
                     }
                 }
-                if let Some(swatch) = swatch.upgrade() {
-                    swatch.queue_draw();
-                }
                 if let Some(repaint) = repaint.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
                     repaint();
                 }
             })
         };
-        #[cfg(not(target_os = "windows"))]
+        let sampler = Rc::new(PreviewSampler::new(preview));
         let eyedrop: Rc<dyn Fn()> = {
+            let sampler = sampler.clone();
             let set_color = set_color.clone();
             let notify = notify.clone();
             Rc::new(move || {
                 let set_color = set_color.clone();
                 let notify = notify.clone();
-                let (sender, receiver) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let picked = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok()
-                        .and_then(|runtime| {
-                            runtime.block_on(async {
-                                let color = ashpd::desktop::Color::pick()
-                                    .send()
-                                    .await
-                                    .ok()?
-                                    .response()
-                                    .ok()?;
-                                Some((
-                                    (color.red().clamp(0.0, 1.0) * 255.0).round() as u8,
-                                    (color.green().clamp(0.0, 1.0) * 255.0).round() as u8,
-                                    (color.blue().clamp(0.0, 1.0) * 255.0).round() as u8,
-                                ))
-                            })
-                        });
-                    let _ = sender.send(picked);
-                });
-                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-                    match receiver.try_recv() {
-                        Ok(Some(rgb)) => {
-                            set_color(rgb);
-                            notify();
-                            gtk4::glib::ControlFlow::Break
-                        }
-                        Ok(None) => gtk4::glib::ControlFlow::Break,
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            gtk4::glib::ControlFlow::Continue
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            gtk4::glib::ControlFlow::Break
-                        }
-                    }
-                });
+                sampler.arm(
+                    PickerSlot::Color,
+                    Rc::new(move |rgb| {
+                        set_color(rgb);
+                        notify();
+                    }),
+                );
             })
         };
-        #[cfg(target_os = "windows")]
-        let eyedrop: Rc<dyn Fn()> =
-            typography_color_dialog::pick_color_dialog(set_color.clone(), notify.clone());
         let picker = build_color_picker(get_color, set_color, notify, eyedrop);
         *repaint.borrow_mut() = Some(Rc::downgrade(&picker.repaint));
         let popover = build_color_popover(&picker);
         popover.set_position(gtk4::PositionType::Left);
         popover.set_valign(Align::Start);
         popover.set_parent(&row);
-        popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(0, 0, 1, 28)));
+        popover.set_autohide(false);
+        window.add_controller(preview_picker::dismissal_controller(
+            &popover,
+            Some(&sampler),
+        ));
+        window.add_controller(preview_picker::escape_controller(&sampler));
+        preview_picker::cancel_on_unmap(&popover, &sampler);
+        preview_picker::cancel_on_unmap(preview, &sampler);
+        popover.connect_map(|popover| {
+            if popover.focus_child().is_none() {
+                popover.child_focus(gtk4::DirectionType::TabForward);
+            }
+        });
         row.connect_destroy({
             let popover = popover.downgrade();
             move |_| {
@@ -563,7 +525,6 @@ impl MotionTextColorPicker {
         Self {
             row,
             trigger,
-            swatch,
             value,
             picker,
             changed,
@@ -581,7 +542,6 @@ impl MotionTextColorPicker {
     pub(super) fn set_color(&self, color: [f64; 4]) {
         let rgb = super::widgets::motion_rgb888(super::widgets::motion_rgba(color));
         if self.value.replace(rgb) != rgb {
-            self.swatch.queue_draw();
             (self.picker.repaint)();
         }
     }
@@ -589,6 +549,26 @@ impl MotionTextColorPicker {
     pub(super) fn connect_changed(&self, callback: impl Fn((u8, u8, u8)) + 'static) {
         *self.changed.borrow_mut() = Some(Rc::new(callback));
     }
+}
+
+fn color_spectrum_tile() -> Option<gtk4::cairo::ImageSurface> {
+    use crate::capture::editor::types::hsv_to_rgb;
+    use gtk4::cairo::{Format, ImageSurface};
+    const SIZE: i32 = 65;
+    let normalized = |p: i32| 2.0 * f64::from(p) / f64::from(SIZE - 1) - 1.0;
+    let pixels: Vec<u8> = (0..SIZE)
+        .flat_map(|row| {
+            (0..SIZE).flat_map(move |column| {
+                let (x, y) = (normalized(column), normalized(row));
+                let hue = (-y).atan2(x).to_degrees();
+                let saturation = x.hypot(y).min(1.0);
+                let (r, g, b) = hsv_to_rgb(hue, saturation, 1.0);
+                let byte = |channel: f64| (channel * 255.0).round() as u32;
+                ((byte(r) << 16) | (byte(g) << 8) | byte(b)).to_ne_bytes()
+            })
+        })
+        .collect();
+    ImageSurface::create_for_data(pixels, Format::Rgb24, SIZE, SIZE, SIZE * 4).ok()
 }
 
 fn build_color_picker(
@@ -664,8 +644,10 @@ mod tests {
         assert!(production.contains("editor-motion-font-category"));
         assert!(production.contains("editor-motion-font-option"));
         assert!(production.contains("build_color_picker("));
-        assert!(production.contains("recording-editor-bg-custom-row"));
-        assert!(production.contains("recording-editor-bg-custom-edit"));
+        assert!(production.contains("build_compact_color_picker(get, set, notify, eyedrop)"));
+        assert!(production.contains("PreviewSampler::new(preview)"));
+        assert!(production.contains("preview_picker::dismissal_controller"));
+        assert!(production.contains("editor-text-color-custom"));
         assert!(production.contains("build_color_popover("));
         assert!(!production.contains("ColorDialog"));
         assert!(!production.contains("DropDown::"));

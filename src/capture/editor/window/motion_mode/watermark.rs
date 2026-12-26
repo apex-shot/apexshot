@@ -31,9 +31,7 @@ const STYLE_ORDER: [WatermarkStyle; 4] = [
     WatermarkStyle::Badge,
 ];
 const STYLE_LABELS: [&str; 4] = ["Default", "Shadow", "Glass", "Badge"];
-/// Four tiles and three 6px gaps have to fit the 190px the panel body
-/// leaves inside the 210px sidebar.
-const STYLE_TILE_EDGE: i32 = 42;
+const STYLE_TILE_EDGE: f64 = 47.0;
 const STYLE_TILE_RADIUS: f64 = 10.0;
 const STYLE_SAMPLE_LEFT_INSET: f64 = 6.0;
 /// Wider than a tile so pango lays the whole wordmark out and the tile's own
@@ -70,7 +68,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     section.add_css_class("editor-motion-settings-section");
     panel.append(&section);
 
-    let body = GtkBox::new(Orientation::Vertical, 10);
+    let body = GtkBox::new(Orientation::Vertical, 13);
     body.set_hexpand(true);
     section.append(&body);
 
@@ -79,7 +77,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let active_dot = Rc::new(Cell::new(page_index(initial_page)));
 
     // ── Mode carousel ──
-    let carousel = GtkBox::new(Orientation::Vertical, 4);
+    let carousel = GtkBox::new(Orientation::Vertical, 8);
     let carousel_row = GtkBox::new(Orientation::Horizontal, 6);
     let prev = nav_button(
         icon_names::custom::CHEVRON_LEFT_SYMBOLIC,
@@ -129,14 +127,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     carousel_label.set_max_width_chars(14);
     carousel_label.set_single_line_mode(true);
     carousel_label.set_can_target(false);
-    let label_attributes = gtk4::pango::AttrList::new();
-    label_attributes.insert(gtk4::pango::AttrInt::new_weight(
-        gtk4::pango::Weight::Normal,
-    ));
-    label_attributes.insert(gtk4::pango::AttrSize::new_size_absolute(
-        13 * gtk4::pango::SCALE,
-    ));
-    carousel_label.set_attributes(Some(&label_attributes));
+    carousel_label.add_css_class("editor-bg-mark-name");
 
     carousel_content.append(&carousel_image);
     carousel_content.append(&carousel_icon);
@@ -157,7 +148,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
         move |widget, cr, width, height| {
             let color = widget.color();
             let active = active_dot.get();
-            let gap = 9.0;
+            let gap = ui_px_f(12.0);
             let start = (f64::from(width) - gap * 2.0) * 0.5;
             for index in 0..PAGE_ORDER.len() {
                 let selected = index == active;
@@ -170,7 +161,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
                 cr.arc(
                     start + index as f64 * gap,
                     f64::from(height) * 0.5,
-                    if selected { 2.6 } else { 1.8 },
+                    ui_px_f(3.0),
                     0.0,
                     std::f64::consts::TAU,
                 );
@@ -193,15 +184,18 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let picker_row = GtkBox::new(Orientation::Horizontal, 6);
     picker_row.set_hexpand(true);
     let picker = Button::new();
-    picker.add_css_class("recording-editor-bg-image-row");
+    picker.add_css_class("editor-bg-mark-image");
     picker.set_has_frame(false);
-    picker.set_hexpand(true);
+    picker.update_property(&[gtk4::accessible::Property::Label(&t(
+        "Choose Watermark Image",
+    ))]);
     picker.set_tooltip_text(Some(
         selected_name
             .as_deref()
             .unwrap_or(&t("Choose Watermark Image")),
     ));
-    let picker_inner = GtkBox::new(Orientation::Horizontal, 8);
+    let picker_inner = GtkBox::new(Orientation::Horizontal, 0);
+    picker_inner.set_halign(Align::Center);
     let thumbnail = DrawingArea::new();
     thumbnail.add_css_class("recording-editor-bg-custom-swatch");
     thumbnail.set_content_width(ui_px(28.0));
@@ -229,20 +223,8 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     thumbnail_placeholder.set_can_target(false);
     thumbnail_placeholder.add_css_class("dim-label");
     thumbnail_placeholder.set_visible(!initial_surface);
-    let name_label = Label::new(Some(
-        selected_name.as_deref().unwrap_or(&t("Select image...")),
-    ));
-    name_label.set_hexpand(true);
-    name_label.set_xalign(0.0);
-    name_label.set_valign(Align::Center);
-    name_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-    let folder = Image::from_icon_name(icon_names::shipped::FOLDER_OPEN_REGULAR);
-    folder.set_pixel_size(ui_px(13.0));
-    folder.set_valign(Align::Center);
     picker_inner.append(&thumbnail);
     picker_inner.append(&thumbnail_placeholder);
-    picker_inner.append(&name_label);
-    picker_inner.append(&folder);
     picker.set_child(Some(&picker_inner));
     picker_row.append(&picker);
 
@@ -257,13 +239,12 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     clear.set_tooltip_text(Some(&t("Remove the watermark image")));
     clear.set_sensitive(selected_name.is_some());
     clear.set_visible(selected_name.is_some());
-    picker_row.append(&clear);
-    body.append(&picker_row);
 
     // ── Text entry ──
     let text_row = GtkBox::new(Orientation::Horizontal, 6);
     text_row.add_css_class("editor-motion-content-field");
-    text_row.set_size_request(-1, ui_px(34.0));
+    text_row.set_size_request(-1, ui_px(40.0));
+    text_row.set_hexpand(true);
     text_row.set_valign(Align::Center);
     let text_glyph = text_glyph_icon();
     text_glyph.set_margin_start(ui_px(9.0));
@@ -272,16 +253,18 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     text_entry.set_hexpand(true);
     text_entry.set_valign(Align::Center);
     text_entry.set_placeholder_text(Some(&t("Watermark")));
-    text_entry.set_width_chars(8);
-    text_entry.set_max_width_chars(24);
+    text_entry.set_width_chars(5);
+    text_entry.set_max_width_chars(10);
     text_entry.set_text(&watermark.text);
     text_entry.set_tooltip_text(Some(&t("Watermark text")));
     text_row.append(&text_glyph);
     text_row.append(&text_entry);
-    body.append(&text_row);
+    picker_row.append(&text_row);
+    picker_row.append(&clear);
+    body.append(&picker_row);
 
     // ── Style tiles ──
-    let style_row = GtkBox::new(Orientation::Horizontal, 6);
+    let style_row = GtkBox::new(Orientation::Horizontal, 3);
     style_row.set_homogeneous(true);
     style_row.set_hexpand(true);
     // The sample wordmark uses the shipped mark; decode it once for the whole
@@ -353,6 +336,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     // ── Position / Size / Inset ──
     let (pad, pad_widget) = MotionWatermarkPad::new(session.runtime.clone());
     let controls = GtkBox::new(Orientation::Horizontal, 6);
+    controls.add_css_class("editor-bg-mark-controls");
     controls.set_homogeneous(true);
     controls.set_hexpand(true);
 
@@ -501,7 +485,6 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     let refresh_content: Rc<dyn Fn()> = Rc::new({
         let runtime = session.runtime.clone();
         let picker = picker.downgrade();
-        let name_label = name_label.clone();
         let thumbnail = thumbnail.clone();
         let thumbnail_placeholder = thumbnail_placeholder.clone();
         let refresh_page = refresh_page.clone();
@@ -519,8 +502,6 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
                         .and_then(|name| name.to_str())
                         .map(str::to_owned)
                 });
-            let empty = t("Select image...");
-            name_label.set_text(selected_name.as_deref().unwrap_or(&empty));
             let empty_tooltip = t("Choose Watermark Image");
             picker.set_tooltip_text(Some(selected_name.as_deref().unwrap_or(&empty_tooltip)));
             let has_surface = runtime
@@ -929,11 +910,10 @@ fn text_glyph_icon() -> DrawingArea {
 fn nav_button(icon: &str, tooltip: &str) -> Button {
     let button = Button::new();
     button.set_has_frame(false);
-    button.add_css_class("editor-footer-icon-button");
-    button.set_size_request(ui_px(28.0), ui_px(28.0));
+    button.add_css_class("editor-bg-mark-nav");
     button.set_valign(Align::Center);
     let image = Image::from_icon_name(icon);
-    image.set_pixel_size(ui_px(14.0));
+    image.set_pixel_size(ui_px(17.0));
     button.set_child(Some(&image));
     button.set_tooltip_text(Some(&t(tooltip)));
     button
@@ -954,12 +934,11 @@ fn style_tile(
 ) -> (ToggleButton, DrawingArea) {
     let button = ToggleButton::new();
     button.set_has_frame(false);
-    button.set_size_request(STYLE_TILE_EDGE, STYLE_TILE_EDGE);
     button.add_css_class("editor-frame-style-tile");
     button.set_tooltip_text(Some(&t("Watermark style")));
     let area = DrawingArea::new();
-    area.set_content_width(STYLE_TILE_EDGE);
-    area.set_content_height(STYLE_TILE_EDGE);
+    area.set_content_width(ui_px(STYLE_TILE_EDGE));
+    area.set_content_height(ui_px(STYLE_TILE_EDGE));
     area.set_can_target(false);
     area.set_draw_func(move |widget, cr, width, height| {
         let (dark, active) = runtime

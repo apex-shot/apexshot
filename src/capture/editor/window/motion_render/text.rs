@@ -929,8 +929,6 @@ struct OutsideTextLayout {
 const GUIDE_MARGIN: f64 = 0.10;
 const GUIDE_PADDING: f64 = 0.032;
 
-/// Ease the image independently of the title's own animation. Work in timeline
-/// seconds so scrubbing, playback and export all land on the same framing.
 const OUTSIDE_CARD_EASE: f64 = 0.4;
 
 fn outside_card_stage(
@@ -941,11 +939,8 @@ fn outside_card_stage(
     composition: CompositionLayout,
     active: Option<&OutsideTextLayout>,
 ) -> MotionStage {
-    const EASE: f64 = OUTSIDE_CARD_EASE;
     let mut previous: Option<&MotionTextSegment> = None;
     let mut next = None;
-    // Titles sharing a range are measured as one column. The two groups
-    // straddling this time are the only ones that can affect the framing.
     for title in &motion.text_segments {
         if title.format.free_position || title.is_disabled || title.text.trim().is_empty() {
             continue;
@@ -959,9 +954,6 @@ fn outside_card_stage(
 
     let settled = || active.map_or(stage, |group| group.card_stage);
     let at = |title: &MotionTextSegment| {
-        if time > title.start && time < title.end {
-            return settled();
-        }
         let middle = (title.start + title.end) * 0.5;
         outside_text_layout_at(context, stage, motion, middle, composition)
             .map_or(stage, |group| group.card_stage)
@@ -975,13 +967,10 @@ fn outside_card_stage(
             ..stage
         }
     };
-
-    // Bridge closely spaced titles directly instead of racing to the center
-    // and back. For touching clips borrow at most half of either title.
     if let (Some(left), Some(right)) = (previous, next) {
         let gap = right.start - left.end;
-        if gap < 2.0 * EASE {
-            let extra = (EASE - gap).max(0.0) * 0.5;
+        if (0.0..2.0 * OUTSIDE_CARD_EASE).contains(&gap) {
+            let extra = (OUTSIDE_CARD_EASE - gap).max(0.0) * 0.5;
             let start = left.end - extra.min(left.duration() * 0.5);
             let end = right.start + extra.min(right.duration() * 0.5);
             if time >= start && time <= end {
@@ -990,17 +979,20 @@ fn outside_card_stage(
             return settled();
         }
     }
+    if active.is_some() {
+        return settled();
+    }
     if let Some(left) = previous {
-        if time > left.end && time < left.end + EASE {
-            return blend(at(left), stage, left.end, (left.end + EASE).min(motion.duration));
+        if time > left.end && time < left.end + OUTSIDE_CARD_EASE {
+            return blend(at(left), stage, left.end, (left.end + OUTSIDE_CARD_EASE).min(motion.duration));
         }
     }
     if let Some(right) = next {
-        if time < right.start && time > right.start - EASE {
-            return blend(stage, at(right), (right.start - EASE).max(0.0), right.start);
+        if time < right.start && time > right.start - OUTSIDE_CARD_EASE {
+            return blend(stage, at(right), (right.start - OUTSIDE_CARD_EASE).max(0.0), right.start);
         }
     }
-    settled()
+    stage
 }
 
 /// At a shared endpoint the incoming title owns the frame. Keep stacked
