@@ -879,7 +879,7 @@ impl EditorState {
         Ok(canvas)
     }
 
-    fn background_layout_for(&self, screenshot: &RgbaImage) -> CompositionLayout {
+    pub(crate) fn background_layout_for(&self, screenshot: &RgbaImage) -> CompositionLayout {
         let scale = self.export_scale;
         let mut layout = BackgroundComposition::new(
             screenshot.width() as f64 / scale,

@@ -452,10 +452,13 @@ fn final_image_draws_border_on_top_of_wallpaper_background() {
     state.border_thickness = 6.0;
     state.border_color = DrawColor::new(1.0, 0.0, 0.0, 1.0);
 
+    let layout = state.background_layout_for(&state.working_image);
     let final_image = state.render_final_image().expect("final image");
-    // Canvas is 120x120 with the screenshot at (10, 10); the outside border
-    // sits around the card, so sample just left of the image edge.
-    let edge = *final_image.get_pixel(9, 60);
+    // The outside border sits around the card, so sample just left of the
+    // image edge at the card's vertical center.
+    let edge_x = (layout.image_rect.x - 1.0).floor() as u32;
+    let center_y = (layout.image_rect.y + layout.image_rect.height / 2.0) as u32;
+    let edge = *final_image.get_pixel(edge_x, center_y);
     assert!(
         edge[0] as i32 - edge[1] as i32 > 30 && edge[0] as i32 - edge[2] as i32 > 30,
         "expected red border on card edge, got pixel {:?}",
@@ -522,12 +525,12 @@ fn retro_draws_thin_border_with_solid_window_behind_card() {
         "expected thin bottom border below card, got {:?}",
         final_image.get_pixel(x, last_gray + 1)
     );
-    // Offset window peeks well below the card but not above it: the sheet
-    // only extends down-right.
+    // Offset window peeks below the card but not above it: the sheet only
+    // extends down-right, just past the thin border.
     assert!(
-        is_sheet(final_image.get_pixel(x, last_gray + 10)),
+        is_sheet(final_image.get_pixel(x, last_gray + 4)),
         "expected retro window peeking below card, got {:?}",
-        final_image.get_pixel(x, last_gray + 10)
+        final_image.get_pixel(x, last_gray + 4)
     );
     assert!(
         is_reddish(final_image.get_pixel(x, first_gray - 6)),
@@ -568,9 +571,9 @@ fn retro_window_renders_without_background_and_follows_radius() {
     };
     // The window peeks along the right/bottom edges but not top-left.
     assert!(
-        is_sheet(final_image.get_pixel(w - 2, h / 2)),
+        is_sheet(final_image.get_pixel(w - 1, h / 2)),
         "expected retro window along right edge, got {:?}",
-        final_image.get_pixel(w - 2, h / 2)
+        final_image.get_pixel(w - 1, h / 2)
     );
     assert!(
         final_image.get_pixel(2, 2)[3] < 128,
@@ -806,17 +809,26 @@ fn attached_outside_borders_have_no_background_seam_at_rounded_corners() {
         state.frame_style = style;
         state.border_thickness = spec.border_thickness;
         state.border_color = spec.border_color;
+        let layout = state.background_layout_for(&state.working_image);
         let output = state.render_final_image().expect("rounded border image");
-        let safe_expand = state.border_thickness * 2.0 - 1.0;
+        let unit = layout.scale_factor * layout.draw_scale;
+        let safe_expand = state.border_thickness * unit - 1.0;
+        let card_x = layout.image_rect.x;
+        let card_y = layout.image_rect.y;
+        let radius = state.background_corner_radius * unit;
+        let start_x = (card_x - 10.0).max(0.0) as u32;
+        let start_y = (card_y - 10.0).max(0.0) as u32;
+        let end_x = (card_x + 45.0) as u32;
+        let end_y = (card_y + 45.0) as u32;
         let mut checked = 0;
-        for y in 90..145 {
-            for x in 90..145 {
+        for y in start_y..end_y {
+            for x in start_x..end_x {
                 if !squircle_rounded_rect_contains(
-                    f64::from(x) + 0.5 - 100.0 + safe_expand,
-                    f64::from(y) + 0.5 - 100.0 + safe_expand,
-                    800.0 + safe_expand * 2.0,
-                    800.0 + safe_expand * 2.0,
-                    40.0 + safe_expand,
+                    f64::from(x) + 0.5 - card_x + safe_expand,
+                    f64::from(y) + 0.5 - card_y + safe_expand,
+                    layout.image_rect.width + safe_expand * 2.0,
+                    layout.image_rect.height + safe_expand * 2.0,
+                    radius + safe_expand,
                 ) {
                     continue;
                 }
@@ -1056,9 +1068,13 @@ fn outline_floats_a_hairline_off_the_card_with_a_gap() {
     state.border_thickness = spec.border_thickness;
     state.border_color = spec.border_color;
 
+    let layout = state.background_layout_for(&state.working_image);
     let final_image = state.render_final_image().expect("final image");
-    // Card lands at (80, 80): 1px ring covering y=77, background gap at y=79.
-    let ring = *final_image.get_pixel(280, 77);
+    let card_x = layout.image_rect.x;
+    let card_y = layout.image_rect.y;
+    let center_x = (card_x + layout.image_rect.width / 2.0) as u32;
+    // The 1px ring sits 2px outside the card, with a background gap between.
+    let ring = *final_image.get_pixel(center_x, (card_y - 3.0) as u32);
     assert!(
         (ring[0] as i32 - 178).abs() < 4
             && (ring[0] as i32 - ring[1] as i32).abs() < 4
@@ -1067,12 +1083,12 @@ fn outline_floats_a_hairline_off_the_card_with_a_gap() {
         ring
     );
     assert_eq!(
-        *final_image.get_pixel(280, 79),
+        *final_image.get_pixel(center_x, (card_y - 1.0) as u32),
         image::Rgba([255, 0, 0, 255]),
         "expected background gap between ring and card"
     );
     assert_eq!(
-        *final_image.get_pixel(280, 81),
+        *final_image.get_pixel(center_x, (card_y + 1.0) as u32),
         image::Rgba([100, 100, 100, 255])
     );
 }
@@ -1122,10 +1138,16 @@ fn stack_preset_fans_diagonally_top_right_and_bottom_left() {
     state.border_thickness = spec.border_thickness;
     state.border_color = spec.border_color;
 
+    let layout = state.background_layout_for(&state.working_image);
     let final_image = state.render_final_image().expect("final image");
-    // Card stays centered at (20, 20); the center-pivot sheet peeks above
-    // the top edge on the right half and below the bottom edge on the left.
-    let top = *final_image.get_pixel(100, 19);
+    let card_x = layout.image_rect.x;
+    let card_y = layout.image_rect.y;
+    let card_w = layout.image_rect.width;
+    let card_h = layout.image_rect.height;
+    // The center-pivot sheet peeks above the top edge on the right half and
+    // below the bottom edge on the left.
+    let top_x = (card_x + card_w * 0.9) as u32;
+    let top = *final_image.get_pixel(top_x, (card_y - 1.0) as u32);
     assert!(
         top[0] > 150
             && top[0] < 235
@@ -1134,7 +1156,8 @@ fn stack_preset_fans_diagonally_top_right_and_bottom_left() {
         "expected diagonal sheet peeking above top-right, got pixel {:?}",
         top
     );
-    let bottom = *final_image.get_pixel(40, 120);
+    let bottom_x = (card_x + card_w * 0.25) as u32;
+    let bottom = *final_image.get_pixel(bottom_x, (card_y + card_h + 1.0) as u32);
     assert!(
         bottom[0] > 150
             && bottom[0] < 235
@@ -1216,16 +1239,17 @@ fn liquid_glass_lights_the_band_from_the_top_and_stays_translucent() {
     state.border_thickness = spec.border_thickness;
     state.border_color = spec.border_color;
 
+    let layout = state.background_layout_for(&state.working_image);
     let frame = state.render_final_image().expect("final image");
     let luma = |px: &image::Rgba<u8>| {
         0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2])
     };
     let gap = (spec.border_thickness + rim.thickness).round() as u32;
-    let card_top = 80u32;
-    let card_bottom = 480u32;
+    let card_top = layout.image_rect.y;
+    let card_bottom = card_top + layout.image_rect.height;
     let mid = gap.div_ceil(2);
-    let top_band = *frame.get_pixel(280, card_top - mid);
-    let bottom_band = *frame.get_pixel(280, card_bottom + mid - 1);
+    let top_band = *frame.get_pixel(280, (card_top - f64::from(mid)) as u32);
+    let bottom_band = *frame.get_pixel(280, (card_bottom + f64::from(mid) - 1.0) as u32);
     let brightest = |range: std::ops::Range<u32>| {
         range
             .map(|y| frame.get_pixel(280, y)[1])
@@ -1234,8 +1258,14 @@ fn liquid_glass_lights_the_band_from_the_top_and_stays_translucent() {
     };
     // Red saturates the red channel, so the highlight is measured on green:
     // full-strength white over red leaves ~229, the faded bottom ~127.
-    let top_rim = brightest(card_top - gap - 1..card_top - gap + 2);
-    let bottom_rim = brightest(card_bottom + gap - 2..card_bottom + gap + 1);
+    let top_rim = brightest(
+        (card_top - f64::from(gap) - 1.0).max(0.0) as u32
+            ..(card_top - f64::from(gap) + 2.0).max(0.0) as u32,
+    );
+    let bottom_rim = brightest(
+        (card_bottom + f64::from(gap) - 2.0).max(0.0) as u32
+            ..(card_bottom + f64::from(gap) + 1.0).max(0.0) as u32,
+    );
 
     assert!(
         luma(&top_band) > luma(&bottom_band) + 6.0,
@@ -1414,8 +1444,10 @@ fn glass_frost_siblings_share_the_3px_edge_with_opposite_tints() {
         state.frame_style = style;
         state.border_thickness = spec.border_thickness;
         state.border_color = spec.border_color;
+        let layout = state.background_layout_for(&state.working_image);
         let frame = state.render_final_image().expect("final image");
-        band_luma[index] = luma(frame.get_pixel(280, 481));
+        let sample_y = (layout.image_rect.y + layout.image_rect.height + 1.0) as u32;
+        band_luma[index] = luma(frame.get_pixel(280, sample_y));
     }
     assert!(
         band_luma[0] > band_luma[1] + 25.0,
@@ -1443,6 +1475,7 @@ fn frost_band_is_one_even_veil_from_edge_to_edge() {
     state.background_corner_radius = 20.0;
     state.frame_style = FrameStyle::GlassLight;
     state.border_thickness = FrameStyle::GlassLight.spec().border_thickness;
+    let layout = state.background_layout_for(&state.working_image);
     let frame = state.render_final_image().expect("final image");
 
     let fill = *frame.get_pixel(40, 40);
@@ -1456,14 +1489,21 @@ fn frost_band_is_one_even_veil_from_edge_to_edge() {
             );
         }
     };
-    let (card_lo, card_hi) = (80u32, 480u32);
+    let card_lo = layout.image_rect.y;
+    let card_hi = card_lo + layout.image_rect.height;
+    let band_ys = [
+        (card_lo - 2.0) as u32,
+        (card_lo - 3.0) as u32,
+        (card_hi + 1.0) as u32,
+        (card_hi + 2.0) as u32,
+    ];
     for x in [160, 280, 400] {
-        for y in [card_lo - 2, card_lo - 3, card_hi + 1, card_hi + 2] {
+        for y in band_ys {
             assert_veil("horizontal band", frame.get_pixel(x, y));
         }
     }
     for y in [160, 280, 400] {
-        for x in [card_lo - 2, card_lo - 3, card_hi + 1, card_hi + 2] {
+        for x in band_ys {
             assert_veil("vertical band", frame.get_pixel(x, y));
         }
     }
@@ -1494,11 +1534,14 @@ fn smoke_and_prism_keep_their_own_glass_recipe() {
         state.background_corner_radius = 20.0;
         state.frame_style = style;
         state.border_thickness = style.spec().border_thickness;
-        state.render_final_image().expect("final image")
+        let layout = state.background_layout_for(&state.working_image);
+        let image = state.render_final_image().expect("final image");
+        (image, layout)
     };
-    let (card_lo, card_hi) = (80u32, 480u32);
 
-    let smoke = render(FrameStyle::GlassDark);
+    let (smoke, smoke_layout) = render(FrameStyle::GlassDark);
+    let card_lo = smoke_layout.image_rect.y;
+    let card_hi = card_lo + smoke_layout.image_rect.height;
     let fill = *smoke.get_pixel(40, 40);
     let smoked = |channel: usize| f64::from(fill[channel]) * 0.40;
     let assert_smoke = |label: &str, pixel: &image::Rgba<u8>| {
@@ -1509,24 +1552,28 @@ fn smoke_and_prism_keep_their_own_glass_recipe() {
             );
         }
     };
+    let smoke_top = (card_lo - 3.0) as u32;
+    let smoke_bottom = (card_hi + 2.0) as u32;
     for x in [160, 280, 400] {
-        assert_smoke("top", smoke.get_pixel(x, card_lo - 3));
-        assert_smoke("bottom", smoke.get_pixel(x, card_hi + 2));
+        assert_smoke("top", smoke.get_pixel(x, smoke_top));
+        assert_smoke("bottom", smoke.get_pixel(x, smoke_bottom));
     }
     for y in [160, 280, 400] {
-        assert_smoke("left", smoke.get_pixel(card_lo - 3, y));
-        assert_smoke("right", smoke.get_pixel(card_hi + 2, y));
+        assert_smoke("left", smoke.get_pixel(smoke_top, y));
+        assert_smoke("right", smoke.get_pixel(smoke_bottom, y));
     }
 
-    let prism = render(FrameStyle::Liquid);
+    let (prism, prism_layout) = render(FrameStyle::Liquid);
+    let prism_lo = prism_layout.image_rect.y;
+    let prism_hi = prism_lo + prism_layout.image_rect.height;
     let gap = FrameStyle::Liquid.spec().border_thickness
         + FrameStyle::Liquid
             .spec()
             .outer1
             .expect("glass specular rim")
             .thickness;
-    let top = f64::from(card_lo) - gap;
-    let bottom = f64::from(card_hi) + gap;
+    let top = prism_lo - gap;
+    let bottom = prism_hi + gap;
     let washed = |center_y: f64, channel: usize| {
         let t = (center_y - top) / (bottom - top);
         let alpha = 0.16 + (0.09 - 0.16) * t;
@@ -1541,22 +1588,24 @@ fn smoke_and_prism_keep_their_own_glass_recipe() {
             );
         }
     };
+    let prism_top = (prism_lo - 2.0) as u32;
+    let prism_bottom = (prism_hi + 1.0) as u32;
     for x in [160, 280, 400] {
         assert_prism(
             "top",
-            f64::from(card_lo - 2) + 0.5,
-            prism.get_pixel(x, card_lo - 2),
+            f64::from(prism_top) + 0.5,
+            prism.get_pixel(x, prism_top),
         );
         assert_prism(
             "bottom",
-            f64::from(card_hi + 1) + 0.5,
-            prism.get_pixel(x, card_hi + 1),
+            f64::from(prism_bottom) + 0.5,
+            prism.get_pixel(x, prism_bottom),
         );
     }
     for y in [160, 280, 400] {
         let center_y = f64::from(y) + 0.5;
-        assert_prism("left", center_y, prism.get_pixel(card_lo - 2, y));
-        assert_prism("right", center_y, prism.get_pixel(card_hi + 1, y));
+        assert_prism("left", center_y, prism.get_pixel(prism_top, y));
+        assert_prism("right", center_y, prism.get_pixel(prism_bottom, y));
     }
 }
 

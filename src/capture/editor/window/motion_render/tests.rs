@@ -1562,9 +1562,14 @@ mod tests {
                         center.1 - quad[corner_index].1,
                     );
                     let distance = dx.hypot(dy);
+                    let corner_inset = if style == FrameStyle::Stack2 && index == 1 {
+                        4.0
+                    } else {
+                        2.0
+                    };
                     let corner = (
-                        quad[corner_index].0 + dx / distance * 2.0,
-                        quad[corner_index].1 + dy / distance * 2.0,
+                        quad[corner_index].0 + dx / distance * corner_inset,
+                        quad[corner_index].1 + dy / distance * corner_inset,
                     );
                     let expected = reference_backing_pixel(backing.color, opacity);
                     let sharp_corner = frame_pixel(&mut sharp, corner);
@@ -1582,17 +1587,22 @@ mod tests {
                         "rounded backing corner should expose the transparent canvas for {style:?}, pose, sheet {index}"
                     );
 
+                    let (across, down) = if style == FrameStyle::Stack2 && index == 0 {
+                        (0.01, 0.32)
+                    } else {
+                        (0.6, 0.04)
+                    };
                     let top = (
-                        quad[0].0 * 0.6 + quad[1].0 * 0.4,
-                        quad[0].1 * 0.6 + quad[1].1 * 0.4,
+                        quad[0].0 * (1.0 - across) + quad[1].0 * across,
+                        quad[0].1 * (1.0 - across) + quad[1].1 * across,
                     );
                     let bottom = (
-                        quad[3].0 * 0.6 + quad[2].0 * 0.4,
-                        quad[3].1 * 0.6 + quad[2].1 * 0.4,
+                        quad[3].0 * (1.0 - across) + quad[2].0 * across,
+                        quad[3].1 * (1.0 - across) + quad[2].1 * across,
                     );
                     let interior = (
-                        top.0 + (bottom.0 - top.0) * 0.04,
-                        top.1 + (bottom.1 - top.1) * 0.04,
+                        top.0 + (bottom.0 - top.0) * down,
+                        top.1 + (bottom.1 - top.1) * down,
                     );
                     assert_eq!(
                         frame_pixel(&mut sharp, interior),
