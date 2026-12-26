@@ -36,13 +36,6 @@
 
 namespace {
 
-QString hresultText(const char* what, HRESULT result)
-{
-    return QStringLiteral("%1 failed (0x%2)")
-        .arg(QString::fromLatin1(what))
-        .arg(static_cast<qulonglong>(result), 8, 16, QLatin1Char('0'));
-}
-
 QString winrtText(const char* what, const winrt::hresult_error& error)
 {
     return QStringLiteral("%1 failed: %2")
@@ -76,11 +69,10 @@ struct CaptureState {
     UINT stagingWidth = 0;
     UINT stagingHeight = 0;
 
-    std::mutex d3dMutex;
+    using Frame = winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame;
     std::mutex frameMutex;
+    Frame pending{nullptr};
     std::vector<uint8_t> latest;
-    std::vector<uint8_t> last;
-    bool hasFrame = false;
 
     std::mutex errorMutex;
     QString error;
@@ -100,7 +92,7 @@ struct CaptureState {
         running = false;
     }
 
-    void copyFrame(const winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame& frame)
+    void copyFrame(const Frame& frame)
     {
         if (!running)
             return;
@@ -120,7 +112,6 @@ struct CaptureState {
         if (description.Width == 0 || description.Height == 0)
             return;
 
-        std::lock_guard<std::mutex> d3dLock(d3dMutex);
         if (!staging || stagingWidth != description.Width || stagingHeight != description.Height) {
             D3D11_TEXTURE2D_DESC stagingDescription{};
             stagingDescription.Width = description.Width;
@@ -138,21 +129,19 @@ struct CaptureState {
             stagingHeight = description.Height;
         }
 
+        const size_t targetBytes =
+            static_cast<size_t>(targetWidth) * static_cast<size_t>(targetHeight) * 4;
+        if (latest.size() != targetBytes)
+            latest.resize(targetBytes);
         context->CopyResource(staging.get(), texture.get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
         winrt::check_hresult(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
 
-        const size_t targetBytes =
-            static_cast<size_t>(targetWidth) * static_cast<size_t>(targetHeight) * 4;
         {
-            std::lock_guard<std::mutex> frameLock(frameMutex);
-            if (latest.size() != targetBytes)
-                latest.resize(targetBytes);
-
             const UINT copyWidth =
-                std::min<UINT>(static_cast<UINT>(content.Width), static_cast<UINT>(targetWidth));
+                std::min<UINT>(description.Width, std::min(content.Width, targetWidth));
             const UINT copyHeight =
-                std::min<UINT>(static_cast<UINT>(content.Height), static_cast<UINT>(targetHeight));
+                std::min<UINT>(description.Height, std::min(content.Height, targetHeight));
             const size_t targetRow = static_cast<size_t>(targetWidth) * 4;
             const size_t sourceRow = static_cast<size_t>(copyWidth) * 4;
 
@@ -180,7 +169,6 @@ struct CaptureState {
                             source + static_cast<size_t>(row) * mapped.RowPitch,
                             sourceRow);
             }
-            hasFrame = true;
         }
 
         context->Unmap(staging.get(), 0);
@@ -202,8 +190,10 @@ struct WindowCaptureSource::Impl {
 
     std::mutex initMutex;
     std::condition_variable initChanged;
+    bool startRequested = false;
     bool initDone = false;
     bool initOk = false;
+    bool systemBorder = true;
     QString initError;
 
     void signalInit(bool ok, const QString& error)
@@ -290,29 +280,17 @@ bool WindowCaptureSource::prepare(quintptr windowId, const QSize& size, int fps,
             *error = lastErrorText("CreateNamedPipe");
         return false;
     }
-    return true;
-}
-
-bool WindowCaptureSource::start(QString* error)
-{
-    if (!isPrepared()) {
-        if (error)
-            *error = QStringLiteral("the window capture source is not prepared");
-        return false;
-    }
-    if (d->thread.joinable())
-        return true;
 
     auto state = std::make_shared<CaptureState>();
     state->pipe = d->pipe;
     state->targetWidth = d->size.width();
     state->targetHeight = d->size.height();
     state->fps = d->fps;
-    state->latest.resize(static_cast<size_t>(state->targetWidth) * state->targetHeight * 4);
     d->state = state;
 
     {
         std::lock_guard<std::mutex> lock(d->initMutex);
+        d->startRequested = false;
         d->initDone = false;
         d->initOk = false;
         d->initError.clear();
@@ -334,10 +312,7 @@ bool WindowCaptureSource::start(QString* error)
                                   state->device.put(),
                                   nullptr,
                                   state->context.put());
-            if (FAILED(deviceResult)) {
-                impl->signalInit(false, hresultText("D3D11CreateDevice", deviceResult));
-                return;
-            }
+            winrt::check_hresult(deviceResult);
 
             const auto dxgiDevice = state->device.as<IDXGIDevice>();
             winrt::com_ptr<IInspectable> inspectable;
@@ -361,18 +336,35 @@ bool WindowCaptureSource::start(QString* error)
                 winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool::CreateFreeThreaded(
                     direct3DDevice,
                     winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                    2,
+                    3, // one being read, one pending, one for the compositor
                     item.Size());
             auto session = framePool.CreateCaptureSession(item);
             session.IsCursorCaptureEnabled(false);
+
+            // Prefer the mask's orange outline. Older systems and policies
+            // that require the OS indicator must still be able to record.
+            impl->systemBorder = true;
+            try {
+                if (auto border = session.try_as<
+                        winrt::Windows::Graphics::Capture::IGraphicsCaptureSession3>()) {
+                    border.IsBorderRequired(false);
+                    impl->systemBorder = border.IsBorderRequired();
+                }
+            } catch (const winrt::hresult_error&) {
+                // Borderless capture isn't available to this process.
+            }
 
             const auto handler =
                 [state](const winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool& sender,
                         const winrt::Windows::Foundation::IInspectable&) {
                     try {
-                        const auto frame = sender.TryGetNextFrame();
-                        if (frame)
-                            state->copyFrame(frame);
+                        // Never wait on the GPU in the arrival callback. A fast
+                        // display may deliver several frames per recording tick.
+                        auto frame = sender.TryGetNextFrame();
+                        if (frame) {
+                            std::lock_guard<std::mutex> lock(state->frameMutex);
+                            std::swap(state->pending, frame);
+                        }
                     } catch (const winrt::hresult_error& failure) {
                         state->fail(winrtText("reading a captured frame", failure));
                     } catch (...) {
@@ -382,9 +374,18 @@ bool WindowCaptureSource::start(QString* error)
             const auto token = framePool.FrameArrived(handler);
 
             impl->signalInit(true, QString());
-
-            const BOOL connected = ConnectNamedPipe(state->pipe, nullptr);
-            if (!connected && GetLastError() != ERROR_PIPE_CONNECTED) {
+            // Prepare the device and pool during countdown, but never start
+            // capturing (or block on a pipe client) until the user commits.
+            {
+                std::unique_lock<std::mutex> lock(impl->initMutex);
+                impl->initChanged.wait(lock, [&] {
+                    return impl->startRequested || !state->running;
+                });
+            }
+            const BOOL connected = state->running && ConnectNamedPipe(state->pipe, nullptr);
+            if (!state->running) {
+                // Cancelled during countdown.
+            } else if (!connected && GetLastError() != ERROR_PIPE_CONNECTED) {
                 state->fail(lastErrorText("ConnectNamedPipe"));
             } else {
                 session.StartCapture();
@@ -397,7 +398,7 @@ bool WindowCaptureSource::start(QString* error)
                 const int fps = std::max(1, state->fps);
                 const auto interval = std::chrono::nanoseconds(1000000000LL / fps);
                 auto next = std::chrono::steady_clock::now();
-                std::vector<uint8_t> frame;
+                const auto& frame = state->latest;
                 bool failed = false;
                 while (state->running && !failed) {
                     next += interval;
@@ -406,13 +407,13 @@ bool WindowCaptureSource::start(QString* error)
                         break;
 
                     {
-                        std::lock_guard<std::mutex> lock(state->frameMutex);
-                        if (state->hasFrame) {
-                            frame.swap(state->latest);
-                            state->hasFrame = false;
-                        } else {
-                            frame.swap(state->last);
+                        CaptureState::Frame pending{nullptr};
+                        {
+                            std::lock_guard<std::mutex> lock(state->frameMutex);
+                            std::swap(pending, state->pending);
                         }
+                        if (pending)
+                            state->copyFrame(pending);
                     }
                     if (frame.empty())
                         continue;
@@ -430,10 +431,6 @@ bool WindowCaptureSource::start(QString* error)
                             failed = true;
                             break;
                         }
-                    }
-                    {
-                        std::lock_guard<std::mutex> lock(state->frameMutex);
-                        state->last.swap(frame);
                     }
                     if (std::chrono::steady_clock::now() > next + interval * 2)
                         next = std::chrono::steady_clock::now();
@@ -455,9 +452,26 @@ bool WindowCaptureSource::start(QString* error)
         }
     });
 
+    return true;
+}
+
+bool WindowCaptureSource::matches(quintptr windowId, const QSize& size, int fps) const
+{
+    return isPrepared() && d->windowId == windowId && d->size == size && d->fps == fps;
+}
+
+bool WindowCaptureSource::start(QString* error)
+{
+    if (!isPrepared()) {
+        if (error)
+            *error = QStringLiteral("the window capture source is not prepared");
+        return false;
+    }
     QString failure;
     {
         std::unique_lock<std::mutex> lock(d->initMutex);
+        d->startRequested = true;
+        d->initChanged.notify_all();
         if (!d->initChanged.wait_for(lock, std::chrono::seconds(5), [this] { return d->initDone; }))
             failure = QStringLiteral("window capture did not initialize");
         else if (!d->initOk)
@@ -474,12 +488,19 @@ bool WindowCaptureSource::start(QString* error)
 
 void WindowCaptureSource::stop()
 {
-    if (d->state)
+    if (d->state) {
+        std::lock_guard<std::mutex> lock(d->initMutex);
         d->state->running = false;
-    if (d->pipe != INVALID_HANDLE_VALUE)
-        CancelIoEx(d->pipe, nullptr);
-    if (d->thread.joinable())
+        d->initChanged.notify_all();
+    }
+    if (d->thread.joinable()) {
+        // Let an in-flight frame finish. If the reader stalls, cancel the
+        // synchronous pipe operation, including one entered just after stop.
+        const HANDLE worker = d->thread.native_handle();
+        while (WaitForSingleObject(worker, 40) == WAIT_TIMEOUT)
+            CancelSynchronousIo(worker);
         d->thread.join();
+    }
     d->pipe = INVALID_HANDLE_VALUE;
     d->state.reset();
 }
@@ -487,6 +508,11 @@ void WindowCaptureSource::stop()
 bool WindowCaptureSource::isPrepared() const
 {
     return d->pipe != INVALID_HANDLE_VALUE;
+}
+
+bool WindowCaptureSource::requiresSystemBorder() const
+{
+    return d->systemBorder;
 }
 
 QString WindowCaptureSource::pipePath() const

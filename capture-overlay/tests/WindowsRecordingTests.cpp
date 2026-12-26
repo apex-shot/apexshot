@@ -899,6 +899,20 @@ WindowRunResult runWindowSession(HWND window,
     request.fps = fps;
     request.crf = crf;
 
+    Platform::RecordingSession::preflight(request);
+    const int countdownMs = qEnvironmentVariableIntValue("APEXSHOT_TEST_COUNTDOWN_MS");
+    if (countdownMs > 0) {
+        session.prepareWindow(request);
+        QEventLoop countdown;
+        QTimer::singleShot(countdownMs, &countdown, &QEventLoop::quit);
+        countdown.exec();
+    }
+    int stoppingCount = 0;
+    bool drainedAfterStop = false;
+    QObject::connect(&session, &Platform::RecordingSession::stopping, &session,
+                     [&] { ++stoppingCount; });
+    QObject::connect(&session, &Platform::RecordingSession::captureStopped, &session,
+                     [&] { drainedAfterStop = stoppingCount == 1; });
     bool finished = false;
     bool kept = false;
     QEventLoop loop;
@@ -923,12 +937,16 @@ WindowRunResult runWindowSession(HWND window,
                      });
 
     QString error;
+    QElapsedTimer startup;
+    startup.start();
     if (!session.start(request, error)) {
         if (failure)
             *failure = error;
         std::printf("FAIL window start: %s\n", qPrintable(error));
         return WindowRunResult::Failed;
     }
+    std::printf("window start: %lld ms, outline: %s\n", startup.elapsed(),
+                session.usesSystemBorder() ? "system" : "orange");
 
     if (!qEnvironmentVariableIsEmpty("APEXSHOT_TEST_WINDOW_PAUSE")) {
         QTimer::singleShot(800, &session, [&session] { session.pause(); });
@@ -946,6 +964,10 @@ WindowRunResult runWindowSession(HWND window,
 
     if (!finished)
         return WindowRunResult::Failed;
+    if (!drainedAfterStop || stoppingCount != 1) {
+        std::printf("FAIL expected one UI stop notification before capture drained\n");
+        return WindowRunResult::Failed;
+    }
     if (discardAfterMs > 0)
         return kept ? WindowRunResult::Failed : WindowRunResult::Discarded;
     return kept && QFileInfo(path).exists() && QFileInfo(path).size() > 0

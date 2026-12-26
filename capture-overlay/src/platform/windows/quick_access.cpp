@@ -3746,6 +3746,7 @@ private:
             });
         }
 
+        Platform::RecordingSession::preflight();
         auto* picker = new Platform::WindowPicker(
             [this, options, bar](const Platform::WindowInfo& window) {
                 Platform::activateWindow(window.id);
@@ -3768,6 +3769,9 @@ private:
                          CaptureModeToolbar* toolbar = nullptr)
     {
         QPointer<CaptureModeToolbar> bar(toolbar);
+        Platform::RecordingSession::preflight(videoRequest(
+            windowRecordingRegion(window.geometry), Platform::RecordingRequest::Target::Window,
+            Platform::loadShellSettings()));
         auto* overlay = new Platform::RecordingSetupOverlay(
             window,
             [this, options, window, bar] {
@@ -3812,6 +3816,15 @@ private:
         raiseToolbar(bar);
     }
 
+    static QRect windowRecordingRegion(QRect outer)
+    {
+        // Keep DWM's border and rounded-corner blend outside the video.
+        constexpr int inset = 2;
+        if (outer.width() > inset * 2 + 32 && outer.height() > inset * 2 + 32)
+            outer.adjust(inset, inset, -inset, -inset);
+        return outer;
+    }
+
     void beginWindowRecording(const Platform::WindowInfo& window,
                               const CaptureOptions& options)
     {
@@ -3825,22 +3838,14 @@ private:
         QRect outer = Platform::windowFrame(window.id);
         if (outer.isEmpty())
             outer = window.geometry;
-        // DWM's visible frame carries a thin border and the rounded-corner
-        // blend, which show up as the desktop along the edges of the video.
-        // Record the pixels inside that border instead.
-        constexpr int kFrameInset = 2;
-        QRect region = outer;
-        if (region.width() > kFrameInset * 2 + 32
-            && region.height() > kFrameInset * 2 + 32) {
-            region.adjust(kFrameInset, kFrameInset, -kFrameInset, -kFrameInset);
-        }
+        const QRect region = windowRecordingRegion(outer);
 
         Platform::CaptureResult capture;
         QString error;
         if (Platform::captureWindow(window.id, false, capture, error)) {
             if (capture.image.size() == outer.size()) {
                 capture.image = capture.image.copy(
-                    QRect(QPoint(kFrameInset, kFrameInset), region.size()));
+                    region.translated(-outer.topLeft()));
                 capture.geometry = region;
             }
         } else if (!Platform::captureRegion(region, false, capture, error)) {
@@ -4072,6 +4077,27 @@ private:
         picker->activateWindow();
     }
 
+    static Platform::RecordingRequest videoRequest(
+        const QRect& region,
+        Platform::RecordingRequest::Target target,
+        const Platform::ShellSettings& settings)
+    {
+        Platform::RecordingRequest request;
+        request.target = target;
+        request.region = region;
+        const auto& video = settings.recording.values;
+        const QSize limit = Platform::recordingMaxResolutionForIndex(video.maxResolutionIndex);
+        request.fps = Platform::recordingFpsForIndex(video.fpsIndex);
+        request.crf = Platform::recordingCrfForQualityIndex(video.qualityIndex);
+        request.maxWidth = limit.width();
+        request.maxHeight = limit.height();
+        request.monoAudio = video.monoAudio;
+        request.hevc = video.codecIndex == 1;
+        const qreal dpr = Platform::monitorAt(region.center()).dpr;
+        request.displayScale = !settings.recording.highDpi && dpr > 1.0 ? 1.0 / dpr : 1.0;
+        return request;
+    }
+
     void startRecording(
         const QRect& region,
         const QImage& thumbnail,
@@ -4095,19 +4121,26 @@ private:
         }
 
         rememberRecordingChoices(options);
+        auto request = videoRequest(region, target, Platform::loadShellSettings());
+        request.windowId = windowId;
+        Platform::RecordingSession::preflight(request);
 
         // The countdown runs after the source is chosen, so the user has time
         // to arrange the screen before the first frame.
         const int seconds = recordingCountdownSeconds();
         if (seconds > 0) {
+            auto* session = new Platform::RecordingSession(this);
             m_countdownPill = new RecordingCountdown(
                 seconds,
                 region,
-                [this, region, thumbnail, options, target, windowId] {
+                [this, region, thumbnail, options, target, windowId, session] {
                     m_countdownPill = nullptr;
-                    beginRecording(region, thumbnail, options, target, windowId);
+                    beginRecording(region, thumbnail, options, target, windowId, session);
                 });
+            // Cancelling destroys the unused session with its countdown.
+            session->setParent(m_countdownPill);
             m_countdownPill->show();
+            session->prepareWindow(request);
             return;
         }
 
@@ -4119,7 +4152,8 @@ private:
         const QImage& thumbnail,
         const CaptureOptions& options,
         Platform::RecordingRequest::Target target,
-        quintptr windowId)
+        quintptr windowId,
+        Platform::RecordingSession* session = nullptr)
     {
         if (m_activeSession && m_activeSession->isActive()) {
             debugLog(QStringLiteral("recording ignored: a session is already active"));
@@ -4130,18 +4164,26 @@ private:
         // the recorded region reads as the live one.
         if (target != Platform::RecordingRequest::Target::Screen && !m_recordingMask) {
             m_recordingMask = new RecordingMask(region);
+            m_recordingMask->setOutlineVisible(target != Platform::RecordingRequest::Target::Window);
             m_recordingMask->show();
             m_recordingMask->raise();
         }
 
-        auto* session = new Platform::RecordingSession(this);
+        if (session)
+            session->setParent(this);
+        else
+            session = new Platform::RecordingSession(this);
         m_activeSession = session;
+        if (target == Platform::RecordingRequest::Target::Window && m_recordingMask) {
+            auto* mask = m_recordingMask.data();
+            connect(session, &Platform::RecordingSession::stateChanged, mask, [mask, session] {
+                mask->setOutlineVisible(!session->usesSystemBorder());
+            });
+        }
 
         const Platform::ShellSettings settings = Platform::loadShellSettings();
 
-        Platform::RecordingRequest request;
-        request.target = target;
-        request.region = region;
+        auto request = videoRequest(region, target, settings);
         request.windowId = windowId;
         request.outputPath = videoOutputPath(settings);
         if (request.outputPath.isEmpty()) {
@@ -4168,20 +4210,6 @@ private:
         request.systemAudioProcessId = options.systemAudioProcessId;
         request.systemAudioApplication = options.systemAudioApplication;
 
-        // Video settings come from the shared settings store the Rust settings
-        // window writes.
-        const Platform::RecordingSettings videoSettings = settings.recording.values;
-        const QSize maxResolution =
-            Platform::recordingMaxResolutionForIndex(videoSettings.maxResolutionIndex);
-        request.fps = Platform::recordingFpsForIndex(videoSettings.fpsIndex);
-        request.crf = Platform::recordingCrfForQualityIndex(videoSettings.qualityIndex);
-        request.maxWidth = maxResolution.width();
-        request.maxHeight = maxResolution.height();
-        request.monoAudio = videoSettings.monoAudio;
-        request.hevc = videoSettings.codecIndex == 1;
-        const qreal displayDpr = Platform::monitorAt(region.center()).dpr;
-        request.displayScale = !settings.recording.highDpi && displayDpr > 1.0
-            ? 1.0 / displayDpr : 1.0;
         // Baking the camera re-encodes the whole recording, so it only happens
         // when something hands the saved file on. A recording that only opens
         // the editor keeps the camera as the editor's own layer instead.
@@ -4260,6 +4288,18 @@ private:
                     QMessageBox::information(nullptr, QStringLiteral("Recording"), message);
                 });
 
+        connect(session, &Platform::RecordingSession::stopping, this, [this, session] {
+            setRecordingLive(false);
+            m_restartActiveRecording = nullptr;
+            if (m_recordingMask) {
+                m_recordingMask->close();
+                m_recordingMask = nullptr;
+            }
+            if (m_webcamBubble) {
+                disconnect(session, nullptr, m_webcamBubble, nullptr);
+                m_webcamBubble->hide();
+            }
+        });
         connect(session, &Platform::RecordingSession::captureStopped, this, [this] {
             if (m_activeWebcamPreview) {
                 delete m_activeWebcamPreview;

@@ -552,21 +552,25 @@ bool standardKindForBitmap(const QImage& image, CursorKind* kind)
 
 PointerTracker* gHookOwner = nullptr;
 
-} // namespace
-
-class PointerTracker::Data
-{
-public:
-    QTimer timer;
+struct PointerSamples {
     std::vector<PointerSample> pointer;
     std::vector<ClickSample> clicks;
     std::vector<PressSample> presses;
     std::vector<ScrollSample> scrolls;
     std::vector<KeySample> keys;
     std::vector<VisibilitySample> visibility;
-    std::array<Press, 3> activePresses;
+    QHash<QString, CursorShape> cursors;
     // Monotonic origin of this recording session, in microseconds.
     qint64 t0MonotonicUs = 0;
+};
+
+} // namespace
+
+class PointerTracker::Data : public PointerSamples
+{
+public:
+    QTimer timer;
+    std::array<Press, 3> activePresses;
     HHOOK hook = nullptr;
     HHOOK keyboardHook = nullptr;
     bool hookInstalled = false;
@@ -582,7 +586,6 @@ public:
     double lastScrollTime = -1.0;
     QHash<quintptr, QString> cursorIds;
     QHash<quintptr, CursorKind> cursorKinds;
-    QHash<QString, CursorShape> cursors;
 };
 
 PointerTracker::PointerTracker(QObject* parent)
@@ -917,6 +920,20 @@ void PointerTracker::handleMouseEvent(WPARAM message, const MSLLHOOKSTRUCT& even
     if (!data_->active)
         return;
 
+    // Windows waits for this hook before delivering input to the foreground
+    // app. The frame timer already samples motion and cursor images. Only
+    // track excursions here so a quick drag back between ticks isn't lost.
+    if (message == WM_MOUSEMOVE) {
+        for (Press& press : data_->activePresses) {
+            if (!press.active || press.dragged)
+                continue;
+            const double dx = event.pt.x - region_.x() - press.x;
+            const double dy = event.pt.y - region_.y() - press.y;
+            press.dragged = dx * dx + dy * dy > kDragThresholdSquared;
+        }
+        return;
+    }
+
     size_t index = 0;
     bool buttonDown = false;
     bool buttonUp = false;
@@ -972,10 +989,6 @@ void PointerTracker::handleMouseEvent(WPARAM message, const MSLLHOOKSTRUCT& even
                                   cursorId});
         compactToLimit(data_->scrolls, kMaxScrolls);
         data_->lastScrollTime = t;
-        return;
-    }
-    if (message == WM_MOUSEMOVE) {
-        appendPointer(mediaTimeMs, event.pt, kind, cursorId);
         return;
     }
     if (!buttonDown && !buttonUp)
@@ -1191,6 +1204,9 @@ QJsonObject webcamObject(const WebcamTrack& webcam)
     };
 }
 
+bool writeSamples(const PointerSamples& samples, const QRect& region,
+                  const QString& path, const WebcamTrack& webcam, QString* error);
+
 } // namespace
 
 bool PointerTracker::writeSidecar(const QString& videoPath,
@@ -1210,39 +1226,54 @@ bool PointerTracker::writeSidecarTo(const QString& path,
                                     const WebcamTrack& webcam,
                                     QString* error) const
 {
+    return writeSamples(*data_, region_, path, webcam, error);
+}
+
+std::function<bool(QString*)> PointerTracker::recoveryWriter(const QString& path) const
+{
+    return [samples = PointerSamples(*data_), region = region_, path](QString* error) {
+        return writeSamples(samples, region, path, WebcamTrack{}, error);
+    };
+}
+
+namespace {
+
+bool writeSamples(const PointerSamples& samples, const QRect& bounds,
+                  const QString& path, const WebcamTrack& webcam, QString* error)
+{
     QJsonArray pointer;
-    for (const PointerSample& sample : data_->pointer)
+    for (const PointerSample& sample : samples.pointer)
         pointer.append(pointerObject(sample));
 
     QJsonArray clicks;
-    for (const ClickSample& sample : data_->clicks)
+    for (const ClickSample& sample : samples.clicks)
         clicks.append(clickObject(sample));
 
     QJsonArray presses;
-    for (const PressSample& sample : data_->presses)
+    for (const PressSample& sample : samples.presses)
         presses.append(pressObject(sample));
 
     QJsonArray scrolls;
-    for (const ScrollSample& sample : data_->scrolls)
+    for (const ScrollSample& sample : samples.scrolls)
         scrolls.append(scrollObject(sample));
 
     QJsonArray keys;
-    for (const KeySample& sample : data_->keys)
+    for (const KeySample& sample : samples.keys)
         keys.append(keyObject(sample));
 
     QJsonArray visibility;
-    for (const VisibilitySample& sample : data_->visibility)
+    for (const VisibilitySample& sample : samples.visibility)
         visibility.append(visibilityObject(sample));
 
     const QJsonObject region = {
-        {QStringLiteral("x"), region_.x()},
-        {QStringLiteral("y"), region_.y()},
-        {QStringLiteral("w"), static_cast<int>(region_.width())},
-        {QStringLiteral("h"), static_cast<int>(region_.height())},
+        {QStringLiteral("x"), bounds.x()},
+        {QStringLiteral("y"), bounds.y()},
+        {QStringLiteral("w"), bounds.width()},
+        {QStringLiteral("h"), bounds.height()},
     };
     const QJsonObject sidecar = {
         {QStringLiteral("version"), 2},
-        {QStringLiteral("t0_monotonic_us"), static_cast<double>(data_->t0MonotonicUs)},
+        {QStringLiteral("t0_monotonic_us"), static_cast<double>(samples.t0MonotonicUs)},
         {QStringLiteral("region"), region},
         {QStringLiteral("pointer"), pointer},
         {QStringLiteral("clicks"), clicks},
@@ -1263,11 +1294,11 @@ bool PointerTracker::writeSidecarTo(const QString& path,
     const QString cursorFolder = sidecarInfo.dir().filePath(cursorFolderName);
     QDir(cursorFolder).removeRecursively();
     QJsonArray cursors;
-    if (!data_->cursors.isEmpty() && QDir().mkpath(cursorFolder)) {
-        QStringList ids = data_->cursors.keys();
+    if (!samples.cursors.isEmpty() && QDir().mkpath(cursorFolder)) {
+        QStringList ids = samples.cursors.keys();
         std::sort(ids.begin(), ids.end());
         for (const QString& id : ids) {
-            const CursorShape& shape = data_->cursors.value(id);
+            const CursorShape& shape = samples.cursors.value(id);
             if (!shape.image.save(QDir(cursorFolder).filePath(shape.file), "PNG"))
                 continue;
             cursors.append(QJsonObject{
@@ -1313,6 +1344,8 @@ bool PointerTracker::writeSidecarTo(const QString& path,
     }
     return true;
 }
+
+} // namespace
 
 bool PointerTracker::adoptSidecar(const QString& fromSidecarPath,
                                   const QString& videoPath,

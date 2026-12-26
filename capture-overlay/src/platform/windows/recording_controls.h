@@ -56,5 +56,4 @@ private:
     bool m_dragging = false;
     QPoint m_dragOffset;
     bool m_finished = false;
-    bool m_closing = false;
 };

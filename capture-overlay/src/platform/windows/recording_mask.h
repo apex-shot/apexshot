@@ -15,6 +15,7 @@ class RecordingMask : public QWidget
 {
 public:
     explicit RecordingMask(const QRect& deviceRegion, QWidget* parent = nullptr);
+    void setOutlineVisible(bool visible);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -22,4 +23,5 @@ protected:
 
 private:
     QRect m_hole;
+    bool m_outlineVisible = true;
 };

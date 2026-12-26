@@ -30,6 +30,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUuid>
 #include <QVector>
@@ -214,6 +215,8 @@ void appendHardwareEncoder(QStringList& args, const QString& hardware, int quali
 /// same picture for a fraction of that.
 QString hardwareVideoEncoder(const QSize& size, int fps, bool hevc = false)
 {
+    static QMutex mutex;
+    QMutexLocker lock(&mutex);
     static QHash<QString, QString> encoders;
     const QString key = QStringLiteral("%1x%2@%3%4")
                             .arg(size.width())
@@ -288,6 +291,8 @@ void appendVideoEncoder(QStringList& args,
 /// and the only attached display is a later index.
 bool ddagrabSupported(int outputIndex)
 {
+    static QMutex mutex;
+    QMutexLocker lock(&mutex);
     static QHash<int, bool> results;
     if (results.contains(outputIndex))
         return results.value(outputIndex);
@@ -742,6 +747,7 @@ public:
     explicit Private(RecordingSession* owner)
         : q(owner)
     {
+        recoveryWrites.setMaxThreadCount(1);
         tick = new QTimer(q);
         tick->setInterval(200);
         QObject::connect(tick, &QTimer::timeout, q, [this] {
@@ -754,7 +760,7 @@ public:
             // and pointer sidecar, so a crash loses at most that much cursor
             // data, about what it loses of the video's last fragment.
             if (diskCheckTicks % 10 == 0 && state == State::Recording)
-                flushRecoveryState();
+                flushRecoveryState(true);
         });
     }
 
@@ -797,7 +803,8 @@ public:
     void writeManifest(const QString& videoPath);
     /// Write `recording-state.json` and the pointer sidecar into the work
     /// directory, so a recorder that dies can be recovered.
-    void flushRecoveryState();
+    void flushRecoveryState(bool periodic = false);
+    QThreadPool recoveryWrites;
     [[nodiscard]] QJsonObject recoveryState() const;
 
     RecordingSession* q = nullptr;
@@ -1007,6 +1014,10 @@ QStringList RecordingSession::Private::buildScreenArguments(const QString& segme
         }
     }
 
+    // Leave CPU headroom for the foreground app during live colour conversion.
+    if (useWindowCapture)
+        args << QStringLiteral("-filter_threads") << QStringLiteral("3");
+
     // Raw 4K frames are roughly 32 MiB each, so bounding this queue matters.
     if (ffmpegTakesInputQueueSize())
         args << QStringLiteral("-thread_queue_size") << QStringLiteral("8");
@@ -1179,8 +1190,13 @@ bool RecordingSession::Private::startSegment(QString& error)
     processOutput.clear();
     webcamPreviewBuffer.clear();
 
-    windowCapture.reset();
-    if (request.target == RecordingRequest::Target::Window && !windowCaptureDisabled) {
+    const bool wantWindow = request.target == RecordingRequest::Target::Window
+        && !windowCaptureDisabled;
+    if (windowCapture && (!wantWindow || !windowCapture->matches(
+            request.windowId, request.region.size(), request.fps))) {
+        windowCapture.reset();
+    }
+    if (wantWindow && !windowCapture) {
         auto capture = std::make_unique<WindowCaptureSource>();
         QString captureError;
         if (capture->prepare(request.windowId, request.region.size(), request.fps, &captureError)) {
@@ -1224,6 +1240,7 @@ bool RecordingSession::Private::startSegment(QString& error)
         // The pipe never delivered frames. Retry this segment through the
         // gdigrab fallback rather than failing the recording outright.
         recordingLog(QStringLiteral("capture: window graphics failed: %1").arg(error));
+        QObject::disconnect(process, nullptr, q, nullptr);
         process->kill();
         process->waitForFinished(1000);
         delete process;
@@ -1456,7 +1473,10 @@ void RecordingSession::Private::requestQuit(int timeoutMs)
     for (QProcess* target : {process, webcamProcess}) {
         if (!target)
             continue;
-        target->write("q\n");
+        // EOF drains every queued window frame. A simultaneous 'q' can
+        // terminate the demuxer before those frames reach the encoder.
+        if (target != process || !windowCapture)
+            target->write("q\n");
         target->closeWriteChannel();
         // A pause can be followed by a resume before the timeout, so only
         // the process that received `q` may be killed here.
@@ -2074,6 +2094,7 @@ void RecordingSession::Private::cleanupWorkDir()
 {
     if (workDir.isEmpty())
         return;
+    recoveryWrites.waitForDone();
     QDir(workDir).removeRecursively();
     workDir.clear();
 }
@@ -2350,20 +2371,33 @@ QJsonObject RecordingSession::Private::recoveryState() const
     };
 }
 
-void RecordingSession::Private::flushRecoveryState()
+void RecordingSession::Private::flushRecoveryState(bool periodic)
 {
     if (workDir.isEmpty())
         return;
-    QString error;
-    if (!pointerTracker.writeSidecarTo(QDir(workDir).filePath(kPointerFileName),
-                                       Platform::WebcamTrack{},
-                                       &error))
-        recordingLog(QStringLiteral("recovery: pointer flush failed: %1").arg(error));
-    QSaveFile file(QDir(workDir).filePath(kStateFileName));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(recoveryState()).toJson(QJsonDocument::Indented));
-        if (!file.commit())
-            recordingLog(QStringLiteral("recovery: state write failed: %1").arg(file.errorString()));
+    // Windows waits on this thread for low-level input. Snapshot here, but
+    // don't serialize the growing event history or encode PNGs on every tick.
+    // Skip a periodic checkpoint rather than queueing behind a slow disk.
+    if (periodic && recoveryWrites.activeThreadCount() > 0)
+        return;
+    auto write = [pointer = pointerTracker.recoveryWriter(QDir(workDir).filePath(kPointerFileName)),
+                  path = QDir(workDir).filePath(kStateFileName), state = recoveryState()] {
+        QString error;
+        if (!pointer(&error))
+            recordingLog(QStringLiteral("recovery: pointer flush failed: %1").arg(error));
+        QSaveFile file(path);
+        if (file.open(QIODevice::WriteOnly)) {
+            file.write(QJsonDocument(state).toJson(QJsonDocument::Indented));
+            if (!file.commit())
+                recordingLog(QStringLiteral("recovery: state write failed: %1").arg(file.errorString()));
+        }
+    };
+    if (periodic) {
+        recoveryWrites.start(std::move(write));
+    } else {
+        // A lifecycle checkpoint must supersede any in-flight snapshot.
+        recoveryWrites.waitForDone();
+        write();
     }
 }
 
@@ -2391,7 +2425,9 @@ void RecordingSession::Private::finalize()
             const qint64 marker = markerWrittenMs(segments.at(index));
             const double delay =
                 double(marker - segmentClockStartUnixMs.at(index)) / 1000.0 - frameSeconds;
-            const double length = videoDuration(segments.at(index));
+            // Only the next segment needs this duration as its start offset.
+            const double length = index + 1 < segments.size()
+                ? videoDuration(segments.at(index)) : 0.0;
             if (marker < 0 || std::abs(delay) > 5.0
                 || (index + 1 < segments.size() && length <= 0.0)) {
                 recordingLog(QStringLiteral("pointer sync: segment %1 has no usable first-frame mark")
@@ -2555,6 +2591,37 @@ bool RecordingSession::available(QString* error)
     if (error)
         *error = probeError;
     return false;
+}
+
+void RecordingSession::preflight(const RecordingRequest& request)
+{
+    // Run independent probes in parallel. The normal start path consults the
+    // same locked caches, including when there is no countdown.
+    auto* pool = QThreadPool::globalInstance();
+    pool->start([] { ffmpegTakesInputQueueSize(); });
+    if (request.region.isEmpty())
+        return;
+
+    const QSize size = recordingOutputSize(request.region.size(),
+                                           QSize(request.maxWidth, request.maxHeight),
+                                           request.displayScale);
+    pool->start([size, fps = request.fps, hevc = request.hevc] {
+        hardwareVideoEncoder(size, fps, hevc);
+    });
+    if (request.target != RecordingRequest::Target::Window) {
+        const auto source = ddagrabSourceForRegion(request.region, Platform::monitors());
+        if (source.valid)
+            pool->start([index = source.outputIndex] { ddagrabSupported(index); });
+    }
+}
+
+void RecordingSession::prepareWindow(const RecordingRequest& request)
+{
+    if (d->state != Private::State::Idle || request.target != RecordingRequest::Target::Window)
+        return;
+    auto source = std::make_unique<WindowCaptureSource>();
+    if (source->prepare(request.windowId, request.region.size(), request.fps))
+        d->windowCapture = std::move(source);
 }
 
 bool RecordingSession::start(const RecordingRequest& request, QString& error)
@@ -2908,6 +2975,8 @@ void RecordingSession::stop()
 
     if (d->state == Private::State::Recording)
         d->elapsedBeforeMs += d->active.elapsed();
+    d->state = Private::State::Stopping;
+    emit stopping();
     d->closeManifestSession();
     d->pointerTracker.stop(d->elapsedBeforeMs);
     if (d->systemAudio)
@@ -2924,7 +2993,6 @@ void RecordingSession::stop()
     d->tick->stop();
     d->discardRequested = false;
     d->resumeAfterPause = false;
-    d->state = Private::State::Stopping;
     emit stateChanged();
     emit elapsedChanged(d->elapsedBeforeMs);
 
@@ -2947,6 +3015,8 @@ void RecordingSession::discard()
 
     if (d->state == Private::State::Recording)
         d->elapsedBeforeMs += d->active.elapsed();
+    d->state = Private::State::Stopping;
+    emit stopping();
     d->pointerTracker.discard();
     if (d->systemAudio)
         d->systemAudio->stop();
@@ -2955,7 +3025,6 @@ void RecordingSession::discard()
     d->tick->stop();
     d->discardRequested = true;
     d->resumeAfterPause = false;
-    d->state = Private::State::Stopping;
     emit stateChanged();
 
     if (d->process)
@@ -2975,6 +3044,12 @@ bool RecordingSession::isActive() const
 bool RecordingSession::isPaused() const
 {
     return d->state == Private::State::Paused;
+}
+
+bool RecordingSession::usesSystemBorder() const
+{
+    return d->windowCapture && d->windowCapture->isPrepared()
+        && d->windowCapture->requiresSystemBorder();
 }
 
 QString RecordingSession::outputPath() const

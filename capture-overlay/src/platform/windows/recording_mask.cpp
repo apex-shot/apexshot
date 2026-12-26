@@ -58,6 +58,14 @@ RecordingMask::RecordingMask(const QRect& deviceRegion, QWidget* parent)
     m_hole = logicalRegion.translated(-geometry().topLeft()).intersected(rect());
 }
 
+void RecordingMask::setOutlineVisible(bool visible)
+{
+    if (m_outlineVisible == visible)
+        return;
+    m_outlineVisible = visible;
+    update();
+}
+
 void RecordingMask::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
@@ -82,9 +90,11 @@ void RecordingMask::paintEvent(QPaintEvent*)
                                m_hole.height()),
                          kDim);
 
-    painter.setPen(QPen(kBorder, 2.0));
-    painter.setBrush(Qt::NoBrush);
-    painter.drawRect(m_hole.adjusted(0, 0, -1, -1));
+    if (m_outlineVisible) {
+        painter.setPen(QPen(kBorder, 2.0));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(m_hole.adjusted(0, 0, -1, -1));
+    }
 }
 
 void RecordingMask::showEvent(QShowEvent* event)

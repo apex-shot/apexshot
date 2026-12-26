@@ -25,7 +25,7 @@ public:
     /// Whether this Windows build exposes Window Graphics Capture.
     static bool supported(QString* error = nullptr);
 
-    /// Create the pipe and validate the capture target before ffmpeg starts.
+    /// Create the pipe and warm the GPU asynchronously without capturing frames.
     bool prepare(quintptr windowId, const QSize& size, int fps, QString* error = nullptr);
     /// Start capturing and writing frames. Returns after the capture session is
     /// initialized; the writer keeps running until stop().
@@ -33,6 +33,9 @@ public:
     void stop();
 
     bool isPrepared() const;
+    bool matches(quintptr windowId, const QSize& size, int fps) const;
+    /// Whether Windows requires its own capture indicator for this session.
+    bool requiresSystemBorder() const;
     QString pipePath() const;
     QSize size() const;
     QString lastError() const;

@@ -151,6 +151,7 @@ RecordingControls::RecordingControls(Platform::RecordingSession* session,
         update();
     });
     connect(m_session, &Platform::RecordingSession::stateChanged, this, [this] { update(); });
+    connect(m_session, &Platform::RecordingSession::stopping, this, &QWidget::hide);
     connect(m_session,
             &Platform::RecordingSession::finished,
             this,
@@ -180,15 +181,10 @@ QString RecordingControls::elapsedText() const
 int RecordingControls::preferredWidth() const
 {
     const QFontMetrics metrics(uiFont(15, true));
-    const QString text = m_closing ? QStringLiteral("Saving") : QString();
-    const int textWidth = m_closing ? metrics.horizontalAdvance(text)
-                                    : (m_textWidth > 0
-                                           ? m_textWidth
-                                           : metrics.horizontalAdvance(QStringLiteral("00:00")));
-    int width = kTextX + textWidth;
-    if (!m_closing)
-        width += 8 + kButtonCount * kButtonSize + (kButtonCount - 1) * kButtonGap;
-    return width + kPad;
+    const int textWidth = m_textWidth > 0 ? m_textWidth
+                                          : metrics.horizontalAdvance(QStringLiteral("00:00"));
+    return kTextX + textWidth + 8 + kButtonCount * kButtonSize
+        + (kButtonCount - 1) * kButtonGap + kPad;
 }
 
 void RecordingControls::updateWidth()
@@ -216,13 +212,11 @@ QRectF RecordingControls::buttonRect(int index) const
 
 RecordingControls::Button RecordingControls::hitTest(const QPoint& point) const
 {
-    if (!m_closing) {
-        static const Button order[] = {Button::Pause, Button::Restart, Button::Stop,
-                                       Button::Discard};
-        for (int i = 0; i < kButtonCount; ++i) {
-            if (buttonRect(i).contains(point))
-                return order[i];
-        }
+    static const Button order[] = {Button::Pause, Button::Restart, Button::Stop,
+                                   Button::Discard};
+    for (int i = 0; i < kButtonCount; ++i) {
+        if (buttonRect(i).contains(point))
+            return order[i];
     }
     return Button::Body;
 }
@@ -262,20 +256,16 @@ void RecordingControls::paintEvent(QPaintEvent*)
 
     // Record dot and timer.
     const QPointF dot(kPad + kHandleWidth + 10 + kDotSize / 2.0, kHeight / 2.0);
-    painter.setBrush(m_closing ? kMuted : kRecord);
+    painter.setBrush(kRecord);
     painter.drawEllipse(dot, kDotSize / 2.0, kDotSize / 2.0);
 
     painter.setFont(uiFont(15, true));
-    painter.setPen(m_closing ? kMuted : kText);
-    const int buttonsStart =
-        m_closing ? width() - kPad : int(buttonRect(0).left()) - 8;
+    painter.setPen(kText);
+    const int buttonsStart = int(buttonRect(0).left()) - 8;
     painter.drawText(
         QRectF(kTextX, 0, std::max(0, buttonsStart - kTextX), kHeight),
         Qt::AlignVCenter | Qt::AlignLeft,
-        m_closing ? QStringLiteral("Saving") : elapsedText());
-
-    if (m_closing)
-        return;
+        elapsedText());
 
     // Pause / resume.
     if (m_hovered == Button::Pause) {
@@ -327,16 +317,9 @@ void RecordingControls::mousePressEvent(QMouseEvent* event)
 
     switch (hitTest(event->pos())) {
     case Button::Stop:
-        if (m_closing)
-            return;
-        m_closing = true;
-        updateWidth();
         m_session->stop();
-        update();
         return;
     case Button::Pause:
-        if (m_closing)
-            return;
         if (m_session->isPaused())
             m_session->resume();
         else
@@ -344,17 +327,10 @@ void RecordingControls::mousePressEvent(QMouseEvent* event)
         update();
         return;
     case Button::Restart:
-        if (m_closing)
-            return;
         emit restartRequested();
         return;
     case Button::Discard:
-        if (m_closing)
-            return;
-        m_closing = true;
-        updateWidth();
         m_session->discard();
-        update();
         return;
     case Button::Body:
         m_dragging = true;

@@ -108,6 +108,9 @@ public:
     bool writeSidecarTo(const QString& sidecarPath,
                         const WebcamTrack& webcam,
                         QString* error = nullptr) const;
+    /// Freeze only the recorded data, not the live timer or input hooks.
+    /// The returned writer can run on a worker thread after sampling resumes.
+    std::function<bool(QString*)> recoveryWriter(const QString& path) const;
     /// Install a sidecar written by `writeSidecarTo` as the sidecar of
     /// `videoPath`: its cursor images move with it and its camera block is
     /// replaced by `webcam`.

@@ -124,6 +124,17 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // A cancelled countdown has no ffmpeg pipe client. It must release the
+    // waiting worker and allow another recording of the same window.
+    pumpMessages(400);
+    source.stop();
+    if (source.isPrepared()
+        || !source.prepare(reinterpret_cast<quintptr>(window), QSize(kWidth, kHeight), 30, &error)) {
+        std::printf("FAIL prepare after cancellation: %s\n", qPrintable(error));
+        DestroyWindow(window);
+        return 1;
+    }
+
     if (!source.start(&error)) {
         std::printf("FAIL start: %s\n", qPrintable(error));
         DestroyWindow(window);

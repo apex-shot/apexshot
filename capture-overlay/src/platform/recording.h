@@ -126,6 +126,12 @@ public:
     /// available. `error` receives the reason when it can't.
     static bool available(QString* error = nullptr);
 
+    /// Warm FFmpeg capability caches without starting a recording. With no
+    /// source selected yet, only check input options.
+    static void preflight(const RecordingRequest& request = {});
+    /// Prepare a window's graphics resources without starting capture.
+    void prepareWindow(const RecordingRequest& request);
+
     /// Begin recording. On failure, `error` explains why and the session
     /// stays idle. The session does not own the output path.
     bool start(const RecordingRequest& request, QString& error);
@@ -144,6 +150,7 @@ public:
 
     bool isActive() const;
     bool isPaused() const;
+    bool usesSystemBorder() const;
     QString outputPath() const;
 
     /// Move the camera layer while the recording runs. The camera is baked
@@ -179,6 +186,8 @@ signals:
     /// A marker was added at `mediaMs` of the recording.
     void markerAdded(qint64 mediaMs);
     void stateChanged();
+    /// Stop or discard was accepted. Release live UI before draining encoders.
+    void stopping();
     /// The capture process has stopped for finalization or discard.
     void captureStopped();
     /// One live frame from the webcam track, for the bubble window. The frames
