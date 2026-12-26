@@ -406,7 +406,12 @@ fn kde_active_window_identity() -> Option<(Option<String>, Option<String>)> {
     std::thread::Builder::new()
         .name("apexshot-kde-window".to_string())
         .spawn(move || {
-            let _ = tx.send(kde_active_window_report());
+            let report = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|runtime| runtime.block_on(kde_active_window_report()));
+            let _ = tx.send(report);
         })
         .ok()?;
     let report = rx.recv_timeout(KDE_WINDOW_TIMEOUT).ok().flatten()?;
@@ -415,19 +420,18 @@ fn kde_active_window_identity() -> Option<(Option<String>, Option<String>)> {
 }
 
 /// Load the reporting script into KWin and wait for its callback.
-fn kde_active_window_report() -> Option<String> {
+async fn kde_active_window_report() -> Option<String> {
     let deadline = Instant::now() + KDE_WINDOW_TIMEOUT;
-    let connection = zbus::blocking::connection::Builder::session()
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = zbus::connection::Builder::session()
         .ok()?
         .method_timeout(KDE_WINDOW_TIMEOUT)
+        .serve_at(KDE_REPORT_PATH, KdeWindowIdentityReport { tx })
+        .ok()?
         .build()
+        .await
         .ok()?;
     let bus_name = connection.unique_name()?.to_string();
-    let (tx, rx) = mpsc::channel();
-    connection
-        .object_server()
-        .at(KDE_REPORT_PATH, KdeWindowIdentityReport { tx })
-        .ok()?;
 
     let script_file = write_kde_window_script(&bus_name)?;
     let script_path = script_file.0.to_string_lossy().into_owned();
@@ -445,16 +449,22 @@ fn kde_active_window_report() -> Option<String> {
             "loadScript",
             &(script_path.as_str(), script_name.as_str()),
         )
-        .or_else(|_| {
-            // Plasma 5's loadScript takes the path only.
-            connection.call_method(
-                Some(KWIN_SERVICE),
-                KWIN_SCRIPTING_PATH,
-                Some(KWIN_SCRIPTING_INTERFACE),
-                "loadScript",
-                &(script_path.as_str(),),
-            )
-        });
+        .await;
+    let loaded = match loaded {
+        Ok(reply) => Ok(reply),
+        // Plasma 5's loadScript takes the path only.
+        Err(_) => {
+            connection
+                .call_method(
+                    Some(KWIN_SERVICE),
+                    KWIN_SCRIPTING_PATH,
+                    Some(KWIN_SCRIPTING_INTERFACE),
+                    "loadScript",
+                    &(script_path.as_str(),),
+                )
+                .await
+        }
+    };
     let reply = loaded.ok()?;
     let script_id: i32 = reply.body().deserialize().ok()?;
     if script_id < 0 {
@@ -462,42 +472,47 @@ fn kde_active_window_report() -> Option<String> {
     }
 
     let object_path = format!("/Scripting/Script{script_id}");
-    let _ = connection.call_method(
-        Some(KWIN_SERVICE),
-        object_path.as_str(),
-        Some(KWIN_SCRIPT_INTERFACE),
-        "run",
-        &(),
-    );
+    let _ = connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            object_path.as_str(),
+            Some(KWIN_SCRIPT_INTERFACE),
+            "run",
+            &(),
+        )
+        .await;
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let report = if remaining.is_zero() {
-        None
-    } else {
-        rx.recv_timeout(remaining).ok()
-    };
+    let report = tokio::time::timeout(remaining, rx.recv())
+        .await
+        .ok()
+        .flatten();
 
     // Stop and unload by name so nothing stays registered in KWin. A failed
     // cleanup must not change the answer.
-    let _ = connection.call_method(
-        Some(KWIN_SERVICE),
-        object_path.as_str(),
-        Some(KWIN_SCRIPT_INTERFACE),
-        "stop",
-        &(),
-    );
-    let _ = connection.call_method(
-        Some(KWIN_SERVICE),
-        KWIN_SCRIPTING_PATH,
-        Some(KWIN_SCRIPTING_INTERFACE),
-        "unloadScript",
-        &(script_name.as_str(),),
-    );
+    let _ = connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            object_path.as_str(),
+            Some(KWIN_SCRIPT_INTERFACE),
+            "stop",
+            &(),
+        )
+        .await;
+    let _ = connection
+        .call_method(
+            Some(KWIN_SERVICE),
+            KWIN_SCRIPTING_PATH,
+            Some(KWIN_SCRIPTING_INTERFACE),
+            "unloadScript",
+            &(script_name.as_str(),),
+        )
+        .await;
     report
 }
 
 /// The temporary bus object the KWin script calls back.
 struct KdeWindowIdentityReport {
-    tx: mpsc::Sender<String>,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
 }
 
 #[zbus::interface(name = "org.apexshot.WindowIdentity")]
@@ -723,6 +738,47 @@ fn ocr_page_from_regions(
 mod tests {
     use super::*;
     use crate::ocr::BoundingBox;
+
+    // Run with `dbus-run-session -- cargo test kde_window_report_callback`.
+    #[test]
+    fn kde_window_report_callback() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            eprintln!("Skipping KDE callback test: no session bus");
+            return;
+        }
+        std::thread::spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let connection = zbus::connection::Builder::session()
+                    .unwrap()
+                    .serve_at(KDE_REPORT_PATH, KdeWindowIdentityReport { tx })
+                    .unwrap()
+                    .build()
+                    .await
+                    .unwrap();
+                connection
+                    .call_method(
+                        Some(connection.unique_name().unwrap().as_str()),
+                        KDE_REPORT_PATH,
+                        Some(KDE_REPORT_INTERFACE),
+                        "Report",
+                        &("test window",),
+                    )
+                    .await
+                    .unwrap();
+                let payload = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .unwrap();
+                assert_eq!(payload.as_deref(), Some("test window"));
+            });
+        })
+        .join()
+        .unwrap();
+    }
 
     fn region(text: &str, x: i32, y: i32) -> DetectedTextRegion {
         DetectedTextRegion {
