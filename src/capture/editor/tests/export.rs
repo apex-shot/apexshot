@@ -1517,7 +1517,7 @@ fn frost_band_is_one_even_veil_from_edge_to_edge() {
 #[test]
 fn smoke_and_prism_keep_their_own_glass_recipe() {
     let base = [60u8, 90, 200];
-    let render = |style: FrameStyle| {
+    let render = |style: FrameStyle, border_thickness: f64| {
         let mut state = EditorState::new(RgbaImage::from_pixel(
             400,
             400,
@@ -1533,13 +1533,16 @@ fn smoke_and_prism_keep_their_own_glass_recipe() {
         state.shadow_opacity = 0.0;
         state.background_corner_radius = 20.0;
         state.frame_style = style;
-        state.border_thickness = style.spec().border_thickness;
+        state.border_thickness = border_thickness;
         let layout = state.background_layout_for(&state.working_image);
         let image = state.render_final_image().expect("final image");
         (image, layout)
     };
 
-    let (smoke, smoke_layout) = render(FrameStyle::GlassDark);
+    let (smoke, smoke_layout) = render(
+        FrameStyle::GlassDark,
+        FrameStyle::GlassDark.spec().border_thickness,
+    );
     let card_lo = smoke_layout.image_rect.y;
     let card_hi = card_lo + smoke_layout.image_rect.height;
     let fill = *smoke.get_pixel(40, 40);
@@ -1563,15 +1566,20 @@ fn smoke_and_prism_keep_their_own_glass_recipe() {
         assert_smoke("right", smoke.get_pixel(smoke_bottom, y));
     }
 
-    let (prism, prism_layout) = render(FrameStyle::Liquid);
+    // Give the wash a full pixel to itself between the outer lip and the
+    // contact line, even when a card edge lands on a fractional coordinate.
+    let prism_thickness = 8.0;
+    let (prism, prism_layout) = render(FrameStyle::Liquid, prism_thickness);
     let prism_lo = prism_layout.image_rect.y;
     let prism_hi = prism_lo + prism_layout.image_rect.height;
-    let gap = FrameStyle::Liquid.spec().border_thickness
+    let gap = (prism_thickness
         + FrameStyle::Liquid
             .spec()
             .outer1
             .expect("glass specular rim")
-            .thickness;
+            .thickness)
+        * prism_layout.scale_factor
+        * prism_layout.draw_scale;
     let top = prism_lo - gap;
     let bottom = prism_hi + gap;
     let washed = |center_y: f64, channel: usize| {
@@ -1588,8 +1596,8 @@ fn smoke_and_prism_keep_their_own_glass_recipe() {
             );
         }
     };
-    let prism_top = (prism_lo - 2.0) as u32;
-    let prism_bottom = (prism_hi + 1.0) as u32;
+    let prism_top = (prism_lo - gap / 2.0).floor() as u32;
+    let prism_bottom = (prism_hi + gap / 2.0).floor() as u32;
     for x in [160, 280, 400] {
         assert_prism(
             "top",
