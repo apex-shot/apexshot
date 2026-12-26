@@ -566,23 +566,6 @@ fn draw_projected_stroke_path(
     let _ = context.restore();
 }
 
-// Perspective does not preserve Bézier midpoints. Fit the screen-space
-// quadratic through the projected handle, not the projected control point.
-fn projected_arrow_controls(
-    t: ViewTransform,
-    points: &[crate::capture::editor::types::Point],
-) -> Vec<crate::capture::editor::types::Point> {
-    let mut projected: Vec<_> = crate::capture::editor::render::arrow_handle_centres(points)
-        .into_iter()
-        .map(|p| t.image_to_view(p))
-        .collect();
-    if let [a, mid, b] = projected.as_mut_slice() {
-        mid.x = 2.0 * mid.x - 0.5 * (a.x + b.x);
-        mid.y = 2.0 * mid.y - 0.5 * (a.y + b.y);
-    }
-    projected
-}
-
 fn projected_rect_path(
     context: &Context,
     t: ViewTransform,
@@ -676,26 +659,50 @@ fn draw_projected_action(context: &Context, t: ViewTransform, action: &Annotatio
             style,
             control_points,
             shadow,
-            reversed,
+            ..
         } => {
-            let mid = Point {
-                x: (start.x + end.x) / 2.0,
-                y: (start.y + end.y) / 2.0,
+            // Build both wings in image space. Reconstructing the head after
+            // projection would keep its angle fixed as the card tilts.
+            let Some(geometry) = crate::capture::editor::render::arrow_geometry(
+                *start,
+                *end,
+                *stroke_size,
+                *style,
+                control_points,
+            ) else {
+                return;
             };
-            let scale = preview_local_scale(t, mid);
-            draw_annotation_action(
+            let pen = preview_local_affine(t, *end);
+            crate::capture::editor::render::draw_shadow_layer(
                 context,
-                &AnnotationAction::Arrow {
-                    start: t.image_to_view(*start),
-                    end: t.image_to_view(*end),
-                    color: *color,
-                    stroke_size: *stroke_size * scale,
-                    style: *style,
-                    control_points: control_points
-                        .as_ref()
-                        .map(|points| projected_arrow_controls(t, points)),
-                    shadow: *shadow,
-                    reversed: *reversed,
+                *shadow,
+                *color,
+                |cr, ink| {
+                    let _ = cr.save();
+                    cr.new_path();
+                    let append = |points: &[Point]| {
+                        for (index, point) in points.iter().enumerate() {
+                            let p = t.image_to_view(*point);
+                            if index == 0 {
+                                cr.move_to(p.x, p.y);
+                            } else {
+                                cr.line_to(p.x, p.y);
+                            }
+                        }
+                    };
+                    append(&geometry.body);
+                    for head in &geometry.heads {
+                        append(head);
+                    }
+                    // Cairo keeps the constructed path in device space. Transform
+                    // the pen separately so round caps follow the tilted surface.
+                    cr.transform(pen);
+                    cr.set_line_width(geometry.line_width);
+                    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+                    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+                    cr.set_source_rgba(ink.r, ink.g, ink.b, ink.a);
+                    let _ = cr.stroke();
+                    let _ = cr.restore();
                 },
             );
         }
@@ -2837,10 +2844,48 @@ mod tests {
             Point { x: 380.0, y: 780.0 },
             Point { x: 730.0, y: 100.0 },
         ];
-        let painted = arrow_handle_centres(&projected_arrow_controls(t, &points));
-        for (p, view) in arrow_handle_centres(&points).iter().zip(painted) {
+        use crate::capture::editor::types::{ArrowStyle, DrawColor};
+        // Zoom and roll can put the ends outside the original viewport.
+        let mut surface =
+            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1600, 1200).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        cr.translate(400.0, 300.0);
+        let controls = Some(points.to_vec());
+        let geometry = crate::capture::editor::render::arrow_geometry(
+            points[0],
+            points[2],
+            4.0,
+            ArrowStyle::Double,
+            &controls,
+        )
+        .unwrap();
+        draw_projected_action(
+            &cr,
+            t,
+            &AnnotationAction::Arrow {
+                start: points[0],
+                end: points[2],
+                color: DrawColor::new(1.0, 1.0, 1.0, 1.0),
+                stroke_size: 4.0,
+                style: ArrowStyle::Double,
+                control_points: controls,
+                shadow: false,
+                reversed: false,
+            },
+        );
+        drop(cr);
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        for p in arrow_handle_centres(&points)
+            .iter()
+            .chain(geometry.heads.iter().flatten())
+        {
+            let view = t.image_to_view(*p);
             let hit = t.view_to_image(view);
             assert!((hit.x - p.x).hypot(hit.y - p.y) < 1e-6);
+            let x = (view.x + 400.0).floor() as usize;
+            let y = (view.y + 300.0).floor() as usize;
+            assert!(data[y * stride + x * 4 + 3] > 0, "missing ink at {view:?}");
         }
     }
 

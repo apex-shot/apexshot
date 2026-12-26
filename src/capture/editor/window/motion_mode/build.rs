@@ -1297,22 +1297,19 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                 return;
             };
             let time = super::preview::preview_time(&runtime);
+            let motion = super::preview::preview_motion(&runtime);
             let layout = super::super::motion_render::motion_preview_card_layout(
                 card,
                 f64::from(width + 2 * pad) / scale,
                 f64::from(height + 2 * pad) / scale,
-                &runtime.motion,
+                &motion,
                 time,
             );
             if let Some(drag) = drag.get() {
-                drag.draw(context, layout, &runtime.motion, time);
+                drag.draw(context, layout, &motion, time);
             } else if let Some(edit) = runtime.inline_text_edit {
                 if let Some(bounds) = super::super::motion_render::text_bounds_at(
-                    context,
-                    layout,
-                    &runtime.motion,
-                    time,
-                    edit.index,
+                    context, layout, &motion, time, edit.index,
                 ) {
                     super::super::motion_render::draw_text_hover(context, bounds);
                     super::super::motion_render::draw_text_drag_bar(context, bounds);
@@ -1321,7 +1318,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                     if let Some(line) = super::super::motion_render::text_caret_line(
                         context,
                         layout,
-                        &runtime.motion,
+                        &motion,
                         time,
                         edit.index,
                         edit.cursor,
@@ -1330,19 +1327,15 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                     }
                 }
             } else if let Some(point) = point {
-                if let Some((_, bounds)) = super::super::motion_render::hovered_text(
-                    context,
-                    layout,
-                    &runtime.motion,
-                    time,
-                    point,
-                ) {
+                if let Some((_, bounds)) =
+                    super::super::motion_render::hovered_text(context, layout, &motion, time, point)
+                {
                     super::super::motion_render::draw_text_hover(context, bounds);
                     super::super::motion_render::draw_text_drag_bar(context, bounds);
                 } else if let Some(bounds) = super::super::motion_render::active_text_bounds(
                     context,
                     layout,
-                    &runtime.motion,
+                    &motion,
                     time,
                     runtime.motion.selected_text,
                 ) {
@@ -1635,7 +1628,6 @@ fn draw_text_exit_icon(cr: &gtk4::cairo::Context) {
     cr.line_to(12.5, 12.5);
 }
 
-/// Bold/Italic as a single-letter glyph button.
 /// An italic glyph: slanted stem with top and bottom serifs.
 fn text_italic_icon() -> DrawingArea {
     let area = DrawingArea::new();
@@ -1644,7 +1636,7 @@ fn text_italic_icon() -> DrawingArea {
     area.set_halign(Align::Center);
     area.set_valign(Align::Center);
     area.set_can_target(false);
-    area.set_draw_func(|widget, cr, _width, _height| {
+    area.set_draw_func(|widget, cr, width, height| {
         let color = widget.color();
         cr.set_source_rgba(
             f64::from(color.red()),
@@ -1652,14 +1644,19 @@ fn text_italic_icon() -> DrawingArea {
             f64::from(color.blue()),
             f64::from(color.alpha()),
         );
-        cr.set_line_width(ui_px_f(1.5));
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        cr.move_to(6.8, 3.6);
-        cr.line_to(14.2, 3.6);
-        cr.move_to(12.3, 3.6);
-        cr.line_to(6.7, 14.4);
-        cr.move_to(3.8, 14.4);
-        cr.line_to(11.2, 14.4);
+        let scale = f64::from(width.min(height)) / 18.0;
+        cr.translate(f64::from(width) / 2.0, f64::from(height) / 2.0);
+        cr.scale(scale, scale);
+        cr.set_line_cap(gtk4::cairo::LineCap::Butt);
+        cr.set_line_width(2.1);
+        cr.move_to(1.5, -7.0);
+        cr.line_to(-1.5, 7.0);
+        cr.stroke().ok();
+        cr.set_line_width(1.5);
+        cr.move_to(-2.7, -7.0);
+        cr.line_to(5.7, -7.0);
+        cr.move_to(-5.7, 7.0);
+        cr.line_to(2.7, 7.0);
         cr.stroke().ok();
     });
     area

@@ -236,18 +236,22 @@ pub(super) fn install(
             let (hit, cursor) = {
                 let runtime = session.borrow();
                 let time = super::super::preview::preview_time(&runtime);
+                let motion = super::super::preview::preview_motion(&runtime);
                 let hit = super::super::super::motion_render::hovered_text(
                     &cr,
                     placement.layout,
-                    &runtime.motion,
+                    &motion,
                     time,
                     (x, y),
                 );
                 let cursor = hit.and_then(|(index, _)| {
+                    if runtime.motion.text_segments[index].text.trim().is_empty() {
+                        return Some(0);
+                    }
                     super::super::super::motion_render::text_caret_index(
                         &cr,
                         placement.layout,
-                        &runtime.motion,
+                        &motion,
                         time,
                         index,
                         (x, y),
@@ -1533,7 +1537,7 @@ fn preview_placement_context(
         &card,
         width,
         height,
-        &runtime.motion,
+        &super::super::preview::preview_motion(&runtime),
         time,
     );
     let context = TextPlacementContext { card, layout };

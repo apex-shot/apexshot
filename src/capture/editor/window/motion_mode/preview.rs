@@ -1,5 +1,6 @@
 use gtk4::cairo::{Context, Format, ImageSurface};
 use gtk4::prelude::*;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -12,6 +13,31 @@ use crate::capture::editor::window::motion_render::{
 use crate::recording::editor::model::{MotionAppearance, MotionState};
 
 use super::super::studio_mark::StudioMark;
+
+/// Keep the selected empty title addressable while editing. Only preview
+/// rendering and hit testing see the hint, never history or exports.
+pub(super) fn preview_motion(runtime: &MotionRuntime) -> Cow<'_, MotionState> {
+    use crate::recording::editor::model::MotionTextAnimation;
+    let mut motion = Cow::Borrowed(&runtime.motion);
+    if runtime.playing {
+        return motion;
+    }
+    if let Some(index) = motion.selected_text.filter(|&i| {
+        motion
+            .text_segments
+            .get(i)
+            .is_some_and(|line| !line.is_disabled && line.text.trim().is_empty())
+    }) {
+        let line = &mut motion.to_mut().text_segments[index];
+        line.text = "Aa".into();
+        line.format.color[3] = 0.55;
+        line.format.word_styles.clear();
+        line.animation = MotionTextAnimation::None;
+        line.format.emphasis_animation = MotionTextAnimation::None;
+        line.format.exit_animation = MotionTextAnimation::None;
+    }
+    motion
+}
 
 pub(super) fn draw_motion_preview(
     context: &Context,
@@ -136,7 +162,7 @@ fn composite_preview_frame_without_outside_text(
         density: runtime.preview_density,
         backdrop: &backdrop,
         card,
-        motion: &runtime.motion,
+        motion: &preview_motion(&runtime),
         watermark: runtime.watermark_surface.as_ref(),
         drag_offset: Some(offset),
     };
@@ -186,7 +212,7 @@ fn paint_studio_mark(
         card,
         widget_width,
         widget_height,
-        &runtime.motion,
+        &preview_motion(&runtime),
         preview_time(&runtime),
     );
     let (card_x, card_y, card_w, card_h) = layout.view_bounds();
@@ -281,7 +307,7 @@ fn draw_preview_frame(
         density: runtime.preview_density,
         backdrop: &backdrop,
         card,
-        motion: &runtime.motion,
+        motion: &preview_motion(&runtime),
         watermark: runtime.watermark_surface.as_ref(),
         drag_offset: None,
     };
@@ -471,7 +497,7 @@ fn schedule_preview_job_locked(
         content_gen: gen,
         backdrop,
         card,
-        motion: runtime.motion.clone(),
+        motion: preview_motion(runtime).into_owned(),
         watermark,
     };
     if tx.send(job).is_ok() {
@@ -831,6 +857,21 @@ mod tests {
         restored
             .with_data(|copy| assert_eq!(copy, original_bytes))
             .unwrap();
+    }
+
+    #[test]
+    fn empty_title_hint_is_only_visible_in_the_paused_editor() {
+        let session = super::super::session::MotionSession::new(true, 0.0);
+        let mut runtime = session.runtime.borrow_mut();
+        let index = runtime.motion.add_text_at(0.0).unwrap();
+        runtime.motion.selected_text = Some(index);
+        runtime.motion.set_selected_text_value(String::new());
+        assert_eq!(preview_motion(&runtime).text_segments[index].text, "Aa");
+        assert!(runtime.motion.text_segments[index].text.is_empty());
+        runtime.playing = true;
+        assert!(preview_motion(&runtime).text_segments[index]
+            .text
+            .is_empty());
     }
 
     #[test]
