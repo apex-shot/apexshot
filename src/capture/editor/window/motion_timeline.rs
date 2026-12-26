@@ -1098,7 +1098,14 @@ pub(super) fn available_motion_span(
         if let Some((thumb_w, destination_x)) =
             compact_motion_thumbnails(motion, index, width, clip_h)
         {
-            if x >= destination_x && x < destination_x + thumb_w {
+            let segment = &motion.segments[index];
+            let mut reserved_end = destination_x + thumb_w;
+            if index == 0 && segment.start == 0.0 && segment.timing.transition_duration > 0.0 {
+                reserved_end = reserved_end.max(time_to_x(2.0, motion.duration, width));
+            }
+            if x >= time_to_x(segment.end, motion.duration, width)
+                && time_to_x(time.min(span.0), motion.duration, width) < reserved_end
+            {
                 return None;
             }
         }

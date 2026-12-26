@@ -1367,11 +1367,8 @@ mod tests {
         }
     }
 
-    /// Stack backings offset in composition canvas pixels, exactly like the
-    /// canvas the composition itself reserves for them. Legacy inset > 0
-    /// scales the card, so using the source fit here shrank every peek by the
-    /// draw scale and the sheets drifted inside the space Static had
-    /// reserved. Measured from the pixels the renderer paints.
+    /// Stack backing offsets follow the source-relative frame scale used by
+    /// the composition, including the legacy inset. Measured from pixels.
     #[test]
     fn stack_backing_peek_tracks_the_composition_canvas() {
         let card = ImageSurface::create(Format::ARgb32, 200, 200).expect("card");
@@ -1435,9 +1432,10 @@ mod tests {
         let image_left = canvas_x + composition.image_rect.x * layout.canvas_fit;
         let image_top = canvas_y + composition.image_rect.y * layout.canvas_fit;
         let (sin, cos) = backing.rotation_deg.to_radians().sin_cos();
+        let backing_scale = composition.scale_factor * composition.draw_scale * layout.canvas_fit;
         let pivot = (
-            image_left + draw_w + backing.offset_x * layout.canvas_fit,
-            image_top + draw_h + backing.offset_y * layout.canvas_fit,
+            image_left + draw_w + backing.offset_x * backing_scale,
+            image_top + draw_h + backing.offset_y * backing_scale,
         );
         let (corner_x, corner_y) = (0.0, -draw_h);
         let top = (
@@ -1539,12 +1537,15 @@ mod tests {
                         corners[2]
                     };
                     let (sin, cos) = backing.rotation_deg.to_radians().sin_cos();
+                    let backing_scale = super::motion_reference_scale(layout.img_w(), layout.img_h())
+                        * layout.source_fit()
+                        * layout.transform.scale;
                     let quad = corners.map(|point| {
                         let rx = point.0 - px;
                         let ry = point.1 - py;
                         (
-                            px + backing.offset_x * layout.canvas_fit + rx * cos - ry * sin,
-                            py + backing.offset_y * layout.canvas_fit + rx * sin + ry * cos,
+                            px + backing.offset_x * backing_scale + rx * cos - ry * sin,
+                            py + backing.offset_y * backing_scale + rx * sin + ry * cos,
                         )
                     });
                     let center = (
@@ -2723,8 +2724,8 @@ mod tests {
         let mut still = render(false);
         let mut playing = render(true);
         assert_eq!(
-            still.data().unwrap().as_ref(),
-            playing.data().unwrap().as_ref(),
+            &still.data().unwrap()[..],
+            &playing.data().unwrap()[..],
             "playing must not change the card geometry or sampling at the same time"
         );
     }

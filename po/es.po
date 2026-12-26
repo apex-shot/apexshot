@@ -8,6 +8,15 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid "Choose image"
+msgstr "Elegir imagen"
+
+msgid "Custom Image"
+msgstr "Imagen personalizada"
+
+msgid "Or drop it here"
+msgstr "O suéltala aquí"
+
 msgid "Edit: add a background, frame, or 3D tilt."
 msgstr "Editar: añade un fondo, un marco o inclinación 3D."
 
