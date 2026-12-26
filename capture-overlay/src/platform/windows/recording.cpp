@@ -1036,6 +1036,13 @@ QStringList RecordingSession::Private::buildScreenArguments(const QString& segme
              << QStringLiteral("-i") << QStringLiteral("desktop");
     }
 
+    // Mark the captured frame before handing it to the potentially buffered
+    // video encoder. Encoder latency is not capture latency: counting it here
+    // shifts the pointer ahead of the recorded action.
+    appendFirstFrameMarker(args,
+                           useDdagrab ? QStringLiteral("hwdownload,format=bgra,") : QString(),
+                           segmentPath);
+
     const QSize sourceSize =
         useWindowCapture ? windowCapture->size() : request.region.size();
     const QSize outputSize = recordingOutputSize(sourceSize,
@@ -1081,10 +1088,6 @@ QStringList RecordingSession::Private::buildScreenArguments(const QString& segme
          << QStringLiteral("+frag_keyframe+empty_moov+default_base_moof")
          << QStringLiteral("-flush_packets") << QStringLiteral("1") << segmentPath;
 
-    // The screen's first-frame mark; the camera writes the matching one.
-    appendFirstFrameMarker(args,
-                           useDdagrab ? QStringLiteral("hwdownload,format=bgra,") : QString(),
-                           segmentPath);
     return args;
 }
 

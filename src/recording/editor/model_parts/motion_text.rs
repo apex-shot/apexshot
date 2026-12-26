@@ -606,7 +606,7 @@ impl MotionTextSegment {
 
     /// Only active transitions consume hold time. A movement can be set even
     /// when the phase has no named preset.
-    fn active_transition(&self, phase: u8) -> f64 {
+    pub(crate) fn active_transition(&self, phase: u8) -> f64 {
         let index = if phase == 2 && self.format.mirror_enter_exit {
             0
         } else {

@@ -84,6 +84,7 @@ pub(super) fn make_redraw(
     let text_outline_slider = parts.text.text_outline_slider.clone();
     let text_shadow_btn = parts.text.text_shadow_btn.clone();
     let text_anim_buttons = parts.text.text_anim_buttons.clone();
+    let text_phase_buttons = parts.text.phase_buttons.clone();
     let text_scope_box = parts.text.text_scope_box.clone();
     let text_scope_buttons = parts.text.text_scope_buttons.clone();
     let text_transition_slider = parts.text.text_transition_slider.clone();
@@ -337,9 +338,13 @@ pub(super) fn make_redraw(
             let font_family = word_style
                 .and_then(|style| style.font_family.clone())
                 .unwrap_or_else(|| segment.format.font_family.clone());
+            let weight = word_style
+                .and_then(|style| style.weight)
+                .unwrap_or(segment.format.weight);
             let bold = word_style
                 .and_then(|style| style.bold)
-                .unwrap_or(segment.format.bold);
+                .unwrap_or(segment.format.bold)
+                || weight >= 700;
             let italic = word_style
                 .and_then(|style| style.italic)
                 .unwrap_or(segment.format.italic);
@@ -350,9 +355,6 @@ pub(super) fn make_redraw(
             ]);
             let color = [rgb[0], rgb[1], rgb[2], segment.format.color[3]];
             let size = segment.size * word_style.and_then(|style| style.size_scale).unwrap_or(1.0);
-            let weight = word_style
-                .and_then(|style| style.weight)
-                .unwrap_or(segment.format.weight);
             let letter_spacing = word_style
                 .and_then(|style| style.letter_spacing)
                 .unwrap_or(segment.format.letter_spacing);
@@ -389,8 +391,7 @@ pub(super) fn make_redraw(
                 match weight {
                     0..=349 => 300,
                     350..=449 => 400,
-                    450..=599 => 500,
-                    _ => 700,
+                    _ => 500,
                 }
             };
             for (weight, button) in &text_weight_buttons {
@@ -409,6 +410,15 @@ pub(super) fn make_redraw(
             text_rotation_slider.set_value(segment.format.rotation);
             text_outline_slider.set_value(segment.format.outline_width);
             text_shadow_btn.set_active(shadow);
+            for (_, button) in &text_phase_buttons {
+                if let Some(icon) = button
+                    .child()
+                    .and_then(|child| child.downcast::<gtk4::Box>().ok())
+                    .and_then(|content| content.first_child())
+                {
+                    icon.queue_draw();
+                }
+            }
             let phase = text_phase.get();
             let effect = segment.phase_effect(text_phase.get());
             let shown_effect = if phase == 2 && segment.format.mirror_enter_exit {

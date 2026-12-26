@@ -27,7 +27,7 @@ use stroke::{
 };
 use text::{build_text_inspector, TextInspectorInputs};
 
-const INSPECTOR_SIDEBAR_WIDTH: i32 = 242;
+const INSPECTOR_SIDEBAR_WIDTH: i32 = 265;
 
 pub(super) struct InspectorParts {
     pub inspector_tabs: GtkBox,
@@ -123,7 +123,8 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
 
     let inspector_tabs = GtkBox::new(Orientation::Horizontal, 8);
     inspector_tabs.add_css_class("editor-inspector-tabs");
-    inspector_tabs.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH));
+    // `.editor-inspector-tabs` has 16px horizontal margins on each side.
+    inspector_tabs.set_width_request(ui_px_i(INSPECTOR_SIDEBAR_WIDTH - 32));
     inspector_tabs.set_hexpand(false);
     inspector_tabs.set_halign(gtk4::Align::Fill);
 
@@ -249,7 +250,7 @@ pub(super) fn build_tool_inspectors(input: InspectorContentInputs<'_>) -> Inspec
     let scroll = ScrolledWindow::new();
     scroll.add_css_class("editor-inspector-scroll");
     scroll.add_css_class("recording-editor-zoom-scroll");
-    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_policy(PolicyType::Never, PolicyType::External);
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.set_propagate_natural_height(false);
@@ -299,7 +300,7 @@ enum MotionNavIcon {
 
 /// One Motion navigation item: a line icon above a short caption. The caption
 /// ellipsizes and the button may shrink past its text, so a long translation
-/// cannot widen the 242px inspector column.
+/// cannot widen the 265px inspector column.
 fn motion_nav_button(kind: MotionNavIcon, caption: &str, full_name: &str) -> Button {
     let name = t(full_name);
     let button = Button::new();

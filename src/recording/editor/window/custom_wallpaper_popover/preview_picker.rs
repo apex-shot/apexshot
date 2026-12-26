@@ -28,12 +28,12 @@ const CHIP_INSET: f64 = 8.0;
 /// Which eyedropper button armed the picker, so pressing the same one again
 /// cancels instead of restarting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum PickerSlot {
+pub(crate) enum PickerSlot {
     Color,
     Gradient,
 }
 
-pub(super) struct PreviewSampler {
+pub(crate) struct PreviewSampler {
     preview: glib::WeakRef<DrawingArea>,
     active: RefCell<Option<ActivePick>>,
 }
@@ -51,7 +51,7 @@ struct ActivePick {
 }
 
 impl PreviewSampler {
-    pub(super) fn new(preview: &DrawingArea) -> Self {
+    pub(crate) fn new(preview: &DrawingArea) -> Self {
         Self {
             preview: preview.downgrade(),
             active: RefCell::new(None),
@@ -75,7 +75,7 @@ impl PreviewSampler {
 
     /// Arm the picker for `slot`, or cancel if that same button is already
     /// armed. A different slot restarts from a fresh frozen frame.
-    pub(super) fn arm(self: &Rc<Self>, slot: PickerSlot, sink: Rc<dyn Fn((u8, u8, u8))>) {
+    pub(crate) fn arm(self: &Rc<Self>, slot: PickerSlot, sink: Rc<dyn Fn((u8, u8, u8))>) {
         let same_slot = self
             .active
             .borrow()
@@ -238,7 +238,7 @@ impl PreviewSampler {
     /// Whether a press at `(x, y)` in `window` coordinates landed on the
     /// frozen overlay. The card's dismissal controller asks this so a click
     /// meant for sampling is not claimed and does not close the card.
-    pub(super) fn covers(&self, window: &gtk4::Window, x: f64, y: f64) -> bool {
+    fn covers(&self, window: &gtk4::Window, x: f64, y: f64) -> bool {
         let active = self.active.borrow();
         let Some(pick) = active.as_ref() else {
             return false;
@@ -275,7 +275,7 @@ impl PreviewSampler {
 /// expected to be seated on the toplevel in the capture phase, so it answers
 /// whether keyboard focus sits in the card or on the window the preview lives
 /// in, and only while a pick is armed.
-pub(super) fn escape_controller(sampler: &Rc<PreviewSampler>) -> EventControllerKey {
+pub(crate) fn escape_controller(sampler: &Rc<PreviewSampler>) -> EventControllerKey {
     let keys = EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     keys.connect_key_pressed({
@@ -297,10 +297,36 @@ pub(super) fn escape_controller(sampler: &Rc<PreviewSampler>) -> EventController
     keys
 }
 
+pub(crate) fn dismissal_controller(
+    popover: &gtk4::Popover,
+    sampler: Option<&Rc<PreviewSampler>>,
+) -> GestureClick {
+    let dismissal = GestureClick::new();
+    dismissal.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    dismissal.set_button(0);
+    let popover = popover.downgrade();
+    let sampler = sampler.map(Rc::downgrade);
+    dismissal.connect_pressed(move |gesture, _, x, y| {
+        let Some(popover) = popover.upgrade().filter(WidgetExt::is_visible) else {
+            return;
+        };
+        if let Some(sampler) = sampler.as_ref().and_then(std::rc::Weak::upgrade) {
+            if let Some(window) = popover.root().and_downcast::<gtk4::Window>() {
+                if sampler.covers(&window, x, y) {
+                    return;
+                }
+            }
+        }
+        gesture.set_state(gtk4::EventSequenceState::Claimed);
+        popover.popdown();
+    });
+    dismissal
+}
+
 /// Tear the picker down whenever `widget` leaves the screen: the preview's own
 /// unmapping (a mode switch) and the card closing both have to leave no
 /// overlay, cursor, or callback behind.
-pub(super) fn cancel_on_unmap(widget: &impl IsA<Widget>, sampler: &Rc<PreviewSampler>) {
+pub(crate) fn cancel_on_unmap(widget: &impl IsA<Widget>, sampler: &Rc<PreviewSampler>) {
     let sampler = Rc::downgrade(sampler);
     widget.connect_unmap(move |_| {
         if let Some(sampler) = sampler.upgrade() {

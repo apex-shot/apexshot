@@ -296,8 +296,8 @@ fn render_frame_style_swatch(
 fn frame_style_preset_area(style: FrameStyle, session: &MotionSession) -> DrawingArea {
     let runtime = session.runtime.clone();
     swatch_area(
-        58,
-        43,
+        ui_px(36.0),
+        ui_px(33.0),
         move || runtime.borrow().motion.appearance.frame_style == style,
         move |cr, w, h| paint_frame_style_swatch(cr, style, w, h),
     )
@@ -305,7 +305,7 @@ fn frame_style_preset_area(style: FrameStyle, session: &MotionSession) -> Drawin
 
 /// Show the lower left corner of the card, where the rim and layers meet.
 fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
-    paint_preset_swatch(cr, w, h, 410.0, style, None);
+    paint_preset_swatch(cr, w, h, 410.0 * h / 43.0, style, None);
 }
 
 /// Source the sample composition is laid out at. The card texture below is
@@ -456,7 +456,6 @@ fn build_appearance_panel(
     let notify_interact: Rc<dyn Fn()> = on_interact.unwrap_or_else(|| Rc::new(|| {}));
     let (
         initial_frame_style,
-        initial_fill_type,
         initial_padding,
         initial_background_blur,
         initial_background_noise,
@@ -466,7 +465,6 @@ fn build_appearance_panel(
         let appearance = &runtime.motion.appearance;
         (
             appearance.frame_style,
-            appearance.background_fill_type.clone(),
             appearance.background_padding,
             appearance.background_blur,
             appearance.background_noise,
@@ -489,142 +487,61 @@ fn build_appearance_panel(
         root.add_controller(capture);
     }
 
-    // Fill-source tabs, matching the video editor's Background sidebar: one
-    // pill tray that swaps the whole fill UI instead of stacking every source
-    // into a single long scroll. Wired once the source stack exists below.
-    let source_tabs = GtkBox::new(Orientation::Horizontal, 0);
-    source_tabs.add_css_class("recording-editor-bg-tabs");
-    // Equal slots let long names ellipsize without widening the sidebar.
-    source_tabs.set_homogeneous(true);
-    source_tabs.add_css_class("editor-motion-source-tabs");
-    source_tabs.set_hexpand(true);
-    let wallpapers_tab = motion_source_tab("Wallpapers");
-    let custom_tab = motion_source_tab("Custom");
-    let image_tab = motion_source_tab("Image");
-    custom_tab.set_group(Some(&wallpapers_tab));
-    image_tab.set_group(Some(&wallpapers_tab));
-    wallpapers_tab.set_active(true);
-    source_tabs.append(&wallpapers_tab);
-    source_tabs.append(&custom_tab);
-    source_tabs.append(&image_tab);
-
-    // The Custom tab's summary: a swatch of the current fill plus its kind, the
-    // same "Color — Edit" row the video editor shows. The editors themselves
-    // live in the video editor's Custom Wallpaper popover, opened by the Edit
-    // pill, so this row only ever summarizes.
-    let summary_label = Label::new(Some(&t(
-        if initial_fill_type == MotionBackgroundFillType::Gradient {
-            "Gradient"
-        } else {
-            "Color"
-        },
-    )));
-    let summary_swatch = DrawingArea::new();
-    summary_swatch.add_css_class("recording-editor-bg-custom-swatch");
-    summary_swatch.set_content_width(ui_px(28.0));
-    summary_swatch.set_content_height(ui_px(28.0));
-    summary_swatch.set_valign(Align::Center);
-    summary_swatch.set_can_target(false);
-    // Redraw the summary chip from the stored fill: a ramp for a gradient, the
-    // flat color otherwise, plus the row's label. The popover calls this on
-    // every change, so the row stays current while the card is open.
-    let redraw_summary: Rc<dyn Fn()> = {
-        let swatch = summary_swatch.clone();
-        let label = summary_label.clone();
-        let runtime = session.runtime.clone();
-        Rc::new(move || {
-            let (is_gradient, solid, gradient) = {
-                let runtime = runtime.borrow();
-                let appearance = &runtime.motion.appearance;
-                (
-                    appearance.background_fill_type == MotionBackgroundFillType::Gradient,
-                    appearance.background_color,
-                    appearance.gradient.clone(),
-                )
-            };
-            label.set_text(&t(if is_gradient { "Gradient" } else { "Color" }));
-            swatch.set_draw_func(move |_, cr, width, height| {
-                let (w, h) = (f64::from(width), f64::from(height));
-                motion_thumbnail_rounded_rectangle(cr, 0.5, 0.5, w - 1.0, h - 1.0, 7.0);
-                if is_gradient {
-                    let stops = gradient.draw_stops();
-                    let ramp = gtk4::cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
-                    if let (Some(first), Some(last)) = (stops.first(), stops.last()) {
-                        let rgba = |stop: &GradientStop| {
-                            (
-                                f64::from(stop.r) / 255.0,
-                                f64::from(stop.g) / 255.0,
-                                f64::from(stop.b) / 255.0,
-                                f64::from(stop.a) / 255.0,
-                            )
-                        };
-                        let (r, g, b, a) = rgba(first);
-                        ramp.add_color_stop_rgba(0.0, r, g, b, a);
-                        let (r, g, b, a) = rgba(last);
-                        ramp.add_color_stop_rgba(1.0, r, g, b, a);
-                    }
-                    cr.set_source(&ramp).ok();
-                } else {
-                    cr.set_source_rgba(solid[0], solid[1], solid[2], solid[3]);
-                }
-                cr.fill_preserve().ok();
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.28);
-                cr.set_line_width(ui_px_f(1.0));
-                cr.stroke().ok();
-            });
-            swatch.queue_draw();
-        })
+    // Background section: shared None / Color / Image cards, with Color
+    // opening the existing fill popover and Image opening the chooser card.
+    use crate::capture::editor::window::background_sidebar::{
+        attach_background_image_picker, build_background_library, build_background_section,
     };
 
-    // Every wallpaper tile built for the Wallpapers page, kept so one place can
-    // map the current fill onto the rings. The selected tile used to be
-    // highlighted on click and never un-highlighted, so a tile stayed ringed
-    // after the fill had moved to None, a custom fill, or an image. The video
-    // editor's panel re-syncs the same way on every refresh.
-    let wallpaper_tiles: Rc<RefCell<Vec<(PathBuf, Button)>>> = Rc::new(RefCell::new(Vec::new()));
-    let sync_wallpaper_tiles: Rc<dyn Fn()> = {
-        let tiles = wallpaper_tiles.clone();
+    let background_section = GtkBox::new(Orientation::Vertical, 8);
+    let bg_ui = build_background_section();
+    background_section.append(&bg_ui.root);
+
+    // The fill source is reflected on the cards whenever it moves, from a
+    // card click, a library pick, undo, or a project load.
+    let sync_fill_cards: Rc<dyn Fn()> = {
         let runtime = session.runtime.clone();
+        let cards = bg_ui.clone();
         Rc::new(move || {
-            let selected = {
-                let runtime = runtime.borrow();
-                let appearance = &runtime.motion.appearance;
-                if appearance.background_fill_type == MotionBackgroundFillType::Wallpaper {
-                    appearance.wallpaper_image_name.clone()
-                } else {
-                    None
+            let runtime = runtime.borrow();
+            let appearance = &runtime.motion.appearance;
+            let fill = appearance.background_fill_type.clone();
+            match fill {
+                MotionBackgroundFillType::Color => cards.sync_swatch(
+                    Some(motion_rgb888(motion_rgba(appearance.background_color))),
+                    None,
+                ),
+                MotionBackgroundFillType::Gradient => {
+                    cards.sync_swatch(None, Some(&appearance.gradient))
                 }
-            };
-            for (path, tile) in tiles.borrow().iter() {
-                let on = selected.as_deref() == Some(path.to_string_lossy().as_ref());
-                if on {
-                    tile.add_css_class("active-background-option");
+                _ => cards.sync_swatch(None, None),
+            }
+            for (button, active) in [
+                (&cards.none, fill == MotionBackgroundFillType::None),
+                (
+                    &cards.color,
+                    matches!(
+                        fill,
+                        MotionBackgroundFillType::Color | MotionBackgroundFillType::Gradient
+                    ),
+                ),
+                (&cards.image, fill == MotionBackgroundFillType::Image),
+            ] {
+                if active {
+                    button.add_css_class("active-background-option");
                 } else {
-                    tile.remove_css_class("active-background-option");
+                    button.remove_css_class("active-background-option");
                 }
             }
         })
     };
 
-    let background_section = GtkBox::new(Orientation::Vertical, 8);
-    let none_button = Button::with_label(&t("None"));
-    none_button.set_has_frame(false);
-    none_button.set_hexpand(true);
-    none_button.set_halign(Align::Fill);
-    // The video editor's None row, class and all. Both Background panels clear
-    // the fill from the same chrome, so the two editors stay in step and the
-    // rule only has to be kept in one place.
-    none_button.add_css_class("recording-editor-bg-none-row");
-    if initial_fill_type == MotionBackgroundFillType::None {
-        none_button.add_css_class("active-background-option");
-    }
-    none_button.connect_clicked({
+    let clear_fill: Rc<dyn Fn()> = {
         let runtime = session.runtime.clone();
         let preview = preview.clone();
-        let none_button = none_button.clone();
         let notify = notify_interact.clone();
-        let sync = sync_wallpaper_tiles.clone();
-        move |_| {
+        let sync = sync_fill_cards.clone();
+        Rc::new(move || {
             notify();
             {
                 let mut runtime = runtime.borrow_mut();
@@ -633,11 +550,13 @@ fn build_appearance_panel(
                 runtime.backdrop_cache = None;
                 runtime.preview_frame = None;
             }
-            none_button.add_css_class("active-background-option");
-            // Clearing the fill takes the ring off whichever tile held it.
             sync();
             preview.queue_draw();
-        }
+        })
+    };
+    bg_ui.none.connect_clicked({
+        let clear = clear_fill.clone();
+        move |_| clear()
     });
     // The Custom fill's Color and Gradient pages are the video editor's Custom
     // Wallpaper popover, backed by Motion's own appearance fields through these
@@ -688,38 +607,79 @@ fn build_appearance_panel(
             })
         },
     };
-    // Every edit repaints the preview and refreshes the summary row.
+    // Every edit repaints the preview and refreshes the cards.
     let fill_changed: Rc<dyn Fn()> = {
         let notify = notify_interact.clone();
         let preview = preview.clone();
-        let none_button = none_button.clone();
-        let redraw_summary = redraw_summary.clone();
-        let sync = sync_wallpaper_tiles.clone();
+        let sync = sync_fill_cards.clone();
         Rc::new(move || {
             notify();
-            none_button.remove_css_class("active-background-option");
-            // A hand-drawn fill is not a wallpaper, so no tile may stay ringed.
             sync();
             preview.queue_draw();
-            redraw_summary();
         })
     };
 
-    let wallpaper_catalog = motion_wallpaper_catalog_section(
-        session,
+    let gradient_drag: Rc<dyn Fn(bool)> = Rc::new({
+        let runtime = session.runtime.clone();
+        let preview = preview.downgrade();
+        move |active| {
+            let mut runtime = runtime.borrow_mut();
+            if runtime.gradient_drag_active == active {
+                return;
+            }
+            runtime.gradient_drag_active = active;
+            runtime.backdrop_cache = None;
+            runtime.preview_frame = None;
+            runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
+            drop(runtime);
+            if let Some(preview) = preview.upgrade() {
+                preview.queue_draw();
+            }
+        }
+    });
+    build_custom_fill_popover_with_eyedropper(
+        &background_section,
+        &bg_ui.color,
+        &t("Color"),
+        fill_ops,
+        fill_changed.clone(),
         preview,
-        &none_button,
-        wallpaper_tiles.clone(),
-        &sync_wallpaper_tiles,
-        &notify_interact,
+        gradient_drag,
     );
-    let image_section = motion_image_section(
-        window,
-        session,
-        preview,
-        &none_button,
-        &sync_wallpaper_tiles,
-        &notify_interact,
+
+    // Image opens the shared chooser card (choose or drop, no external
+    // image service). A picked file becomes the Motion background image.
+    let image_path_handler: Rc<dyn Fn(PathBuf)> = {
+        let session = session.clone();
+        let preview = preview.clone();
+        let notify = notify_interact.clone();
+        let sync = sync_fill_cards.clone();
+        Rc::new(move |path: PathBuf| {
+            let path_string = path.to_string_lossy().into_owned();
+            let Some(surface) = super::super::motion_render::load_motion_background_preview_surface(
+                &path_string,
+                PREVIEW_WALLPAPER_MAX_EDGE,
+            ) else {
+                return;
+            };
+            notify();
+            {
+                let mut runtime = session.runtime.borrow_mut();
+                runtime.begin_motion_edit();
+                runtime.motion.appearance.custom_background_image = Some(path_string.clone());
+                runtime.motion.appearance.wallpaper_image_name = None;
+                runtime.motion.appearance.background_fill_type = MotionBackgroundFillType::Image;
+                runtime.set_background_surface(Some(path_string), Some(surface), false);
+            }
+            sync();
+            preview.queue_draw();
+        })
+    };
+    attach_background_image_picker(
+        &bg_ui.image,
+        &background_section,
+        &t("Custom Image"),
+        image_path_handler,
     );
 
     let padding = motion_reference_percent_slider("Padding", 0.0, 200.0, initial_padding);
@@ -767,118 +727,6 @@ fn build_appearance_panel(
             preview.queue_draw();
         }
     });
-    // The wallpaper catalog is its own page so 70 thumbnails never push the
-    // sliders (or the other tools below) off the bottom of the sidebar. The
-    // frame keeps a fixed height: the tiles are attached a few frames apart, so
-    // a viewport that sized itself to its (initially empty) content would open
-    // one row tall and stay there.
-    let wallpaper_page = GtkBox::new(Orientation::Vertical, 0);
-    wallpaper_page.set_hexpand(true);
-    let wallpaper_scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Never)
-        .vscrollbar_policy(PolicyType::Automatic)
-        .propagate_natural_width(false)
-        .propagate_natural_height(false)
-        .height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))
-        .child(&wallpaper_catalog)
-        .build();
-    // The grid reopens at its first row every time the page shows; a
-    // focus-driven scroll must not leave it parked rows down the catalog.
-    wallpaper_scroll.connect_map(|scroll| {
-        let scroll = scroll.clone();
-        glib::idle_add_local_once(move || scroll.vadjustment().set_value(0.0));
-    });
-    wallpaper_page.append(&wallpaper_scroll);
-
-    // One source at a time, chosen by the tab tray. This mirrors the video
-    // editor's Background panel: tabs pick the fill source, and Padding/Radius
-    // plus the tool groups below stay shared on every tab.
-    let source_stack = Stack::new();
-    source_stack.set_hhomogeneous(false);
-    source_stack.set_vhomogeneous(false);
-
-    // The Custom tab is a summary row, not the editors: Color/Gradient move
-    // into a popover behind the Edit pill, so this panel stays as short as the
-    // video editor's.
-    let custom_page = GtkBox::new(Orientation::Vertical, 0);
-    custom_page.set_hexpand(true);
-    let custom_row = GtkBox::new(Orientation::Horizontal, 10);
-    custom_row.add_css_class("recording-editor-bg-custom-row");
-    custom_row.set_hexpand(true);
-    summary_label.set_hexpand(true);
-    summary_label.set_xalign(0.0);
-    summary_label.set_valign(Align::Center);
-    let custom_edit = Button::with_label(&t("Edit"));
-    custom_edit.add_css_class("recording-editor-bg-custom-edit");
-    custom_edit.set_has_frame(false);
-    custom_edit.set_valign(Align::Center);
-    custom_edit.set_tooltip_text(Some(&t("Edit custom fill")));
-    custom_row.append(&summary_swatch);
-    custom_row.append(&summary_label);
-    custom_row.append(&custom_edit);
-    custom_page.append(&custom_row);
-
-    // The Edit pill opens the video editor's Custom Wallpaper popover, so the
-    // two editors share one card, one Color page, and one Gradient editor.
-    // Motion's fields sit behind the shared fill closures.
-    // A drag in the shared gradient editor repaints the preview every frame.
-    // The flag only steers what those frames may skip: it touches no model,
-    // and the bump retires any composite already queued against the old fill.
-    let gradient_drag: Rc<dyn Fn(bool)> = Rc::new({
-        let runtime = session.runtime.clone();
-        let preview = preview.downgrade();
-        move |active| {
-            let mut runtime = runtime.borrow_mut();
-            if runtime.gradient_drag_active == active {
-                return;
-            }
-            runtime.gradient_drag_active = active;
-            runtime.backdrop_cache = None;
-            runtime.preview_frame = None;
-            runtime.preview_content_gen = runtime.preview_content_gen.wrapping_add(1);
-            drop(runtime);
-            if let Some(preview) = preview.upgrade() {
-                preview.queue_draw();
-            }
-        }
-    });
-    build_custom_fill_popover_with_eyedropper(
-        &custom_page,
-        &custom_edit,
-        &t("Custom"),
-        fill_ops,
-        fill_changed,
-        preview,
-        gradient_drag,
-    );
-
-    let image_page = GtkBox::new(Orientation::Vertical, 6);
-    image_page.append(&image_section);
-    source_stack.add_named(&wallpaper_page, Some("wallpapers"));
-    source_stack.add_named(&custom_page, Some("custom"));
-    source_stack.add_named(&image_page, Some("image"));
-
-    let show_source: Rc<dyn Fn(&str)> = {
-        let source_stack = source_stack.clone();
-        Rc::new(move |name| source_stack.set_visible_child_name(name))
-    };
-    for (tab, page) in [
-        (&wallpapers_tab, "wallpapers"),
-        (&custom_tab, "custom"),
-        (&image_tab, "image"),
-    ] {
-        let show = show_source.clone();
-        tab.connect_toggled(move |button| {
-            if button.is_active() {
-                show(page);
-            }
-        });
-    }
-    background_section.append(&source_tabs);
-    background_section.append(&none_button);
-    background_section.append(&source_stack);
-    background_section.append(&padding.widget());
-    background_section.append(&blur.widget());
     // The radius rounds the captured image card itself; the background scene
     // stays a full rectangle. It applies on top of the Style preset.
     // Late-bound handle so picking Liquid can also lift a sharp-corner card
@@ -900,14 +748,59 @@ fn build_appearance_panel(
             preview.queue_draw();
         }
     });
+
+    background_section.append(&padding.widget());
+    background_section.append(&blur.widget());
     background_section.append(&noise.widget());
     let blur_hint = appearance_hint("");
     background_section.append(&blur_hint);
-    // Paint the Custom summary chip once so it is correct before any edit.
-    redraw_summary();
-    background_section.add_css_class("editor-appearance-row");
-    background_section.set_margin_bottom(ui_px(14.0));
-    root.append(&background_section);
+    sync_fill_cards();
+
+    // Bundled preview library, shared with the video editor. A pick writes
+    // the same Wallpaper fill the old grid did.
+    let library = build_background_library(
+        {
+            let runtime = session.runtime.clone();
+            Rc::new(move || {
+                let runtime = runtime.borrow();
+                let appearance = &runtime.motion.appearance;
+                if appearance.background_fill_type != MotionBackgroundFillType::Wallpaper {
+                    return None;
+                }
+                let current = appearance.wallpaper_image_name.as_deref()?;
+                std::path::Path::new(current)
+                    .file_name()?
+                    .to_str()
+                    .map(str::to_owned)
+            })
+        },
+        {
+            let runtime = session.runtime.clone();
+            let preview = preview.clone();
+            let notify = notify_interact.clone();
+            let sync = sync_fill_cards.clone();
+            Rc::new(move |name: String| {
+                notify();
+                let full = crate::capture::editor::window::background_panel::background_gradient_asset_path(
+                    &name,
+                )
+                .to_string_lossy()
+                .into_owned();
+                {
+                    let mut runtime = runtime.borrow_mut();
+                    runtime.begin_motion_edit();
+                    runtime.motion.appearance.background_fill_type =
+                        MotionBackgroundFillType::Wallpaper;
+                    runtime.motion.appearance.wallpaper_image_name = Some(full);
+                    runtime.motion.appearance.custom_background_image = None;
+                    runtime.backdrop_cache = None;
+                    runtime.preview_frame = None;
+                }
+                sync();
+                preview.queue_draw();
+            })
+        },
+    );
 
     let shadow_section = motion_appearance_body();
     // One shadow, cast by the image onto the background. The image is the
@@ -921,17 +814,15 @@ fn build_appearance_panel(
     let shadow_card_short = card_short_edge(session);
     // The model is the shadow. The compositor's card-shadow fields are derived
     // from it here, so preview, still export and MP4 all read one description.
-    let shadow_preset_areas: Rc<RefCell<Vec<DrawingArea>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut shadow_preset_areas = Vec::new();
     let apply_shadow: Rc<dyn Fn(MotionSceneShadow)> = Rc::new({
         let runtime = session.runtime.clone();
         let preview = preview.clone();
-        let shadow_preset_areas = shadow_preset_areas.clone();
         move |layer| {
             let mut runtime = runtime.borrow_mut();
             if runtime.motion.scene_shadow == layer {
                 return;
             }
-            let preset_changed = runtime.motion.scene_shadow.preset != layer.preset;
             let (opacity, blur, offset) = layer.resolved(shadow_card_short);
             runtime.begin_motion_edit();
             runtime.motion.scene_shadow = layer;
@@ -940,11 +831,6 @@ fn build_appearance_panel(
             runtime.motion.appearance.shadow_position = offset;
             runtime.preview_frame = None;
             preview.queue_draw();
-            if preset_changed {
-                for area in shadow_preset_areas.borrow().iter() {
-                    area.queue_draw();
-                }
-            }
         }
     });
     let current_shadow: Rc<dyn Fn() -> MotionSceneShadow> = Rc::new({
@@ -972,7 +858,7 @@ fn build_appearance_panel(
         button.add_css_class("editor-frame-style-tile");
         button.set_tooltip_text(Some(&t(preset.label())));
         let area = shadow_preset_area(preset, session);
-        shadow_preset_areas.borrow_mut().push(area.clone());
+        shadow_preset_areas.push(area.clone());
         button.set_child(Some(&area));
         button.set_active(initial_shadow.preset == preset);
         button.connect_toggled({
@@ -1054,6 +940,7 @@ fn build_appearance_panel(
 
     let style_section = motion_appearance_body();
     let style_grid = Grid::new();
+    style_grid.add_css_class("editor-bg-style-grid");
     style_grid.set_column_homogeneous(true);
     style_grid.set_column_spacing(4);
     style_grid.set_row_spacing(8);
@@ -1085,8 +972,6 @@ fn build_appearance_panel(
             button.connect_clicked({
                 let runtime = session.runtime.clone();
                 let preview = preview.clone();
-                let style_buttons = style_buttons.clone();
-                let frame_areas = frame_areas.clone();
                 let radius_slider_slot = radius_slider_slot.clone();
                 let notify = notify_interact.clone();
                 move |_| {
@@ -1123,16 +1008,6 @@ fn build_appearance_panel(
                             slider.set_value(20.0);
                         }
                     }
-                    for (candidate, btn) in style_buttons.borrow().iter() {
-                        if *candidate == style {
-                            btn.add_css_class("active-background-option");
-                        } else {
-                            btn.remove_css_class("active-background-option");
-                        }
-                    }
-                    for area in frame_areas.borrow().iter() {
-                        area.queue_draw();
-                    }
                 }
             });
             cell.append(&button);
@@ -1142,7 +1017,7 @@ fn build_appearance_panel(
             label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             label.set_max_width_chars(9);
             cell.append(&label);
-            style_grid.attach(&cell, (index % 3) as i32, (index / 3) as i32, 1, 1);
+            style_grid.attach(&cell, (index % 4) as i32, (index / 4) as i32, 1, 1);
         }
     }
     style_section.append(&style_grid);
@@ -1151,14 +1026,15 @@ fn build_appearance_panel(
     // itself stays the fine control. The radius rounds the card on a
     // transparent canvas as well, so it needs no fill.
     let border_section = motion_appearance_body();
-    let corner_row = GtkBox::new(Orientation::Horizontal, 2);
+    let corner_row = GtkBox::new(Orientation::Horizontal, 7);
     corner_row.add_css_class("editor-border-corner-row");
     corner_row.set_homogeneous(true);
     let corner_options: Rc<RefCell<Vec<(f64, Button)>>> = Rc::new(RefCell::new(Vec::new()));
     for (corner_label, corner_value) in [("Sharp", 0.0), ("Curved", 20.0), ("Round", 40.0)] {
-        let cell = GtkBox::new(Orientation::Vertical, 2);
-        cell.set_halign(Align::Center);
+        let cell = GtkBox::new(Orientation::Vertical, 5);
+        cell.set_hexpand(true);
         let glyph = DrawingArea::new();
+        glyph.add_css_class("editor-bg-corner-preview");
         glyph.set_content_width(ui_px(28.0));
         glyph.set_content_height(ui_px(18.0));
         glyph.set_can_target(false);
@@ -1172,8 +1048,8 @@ fn build_appearance_panel(
             );
             context.set_line_width(ui_px_f(1.8));
             context.set_line_cap(gtk4::cairo::LineCap::Round);
-            let cx = f64::from(width) - 6.0;
-            let cy = 4.0;
+            let cx = f64::from(width) * 0.5 + 8.0;
+            let cy = f64::from(height) * 0.5 - 6.0;
             match corner_label {
                 "Sharp" => {
                     context.move_to(cx - 16.0, cy);
@@ -1211,18 +1087,10 @@ fn build_appearance_panel(
         button.connect_clicked({
             let notify = notify_interact.clone();
             let radius_slider_slot = radius_slider_slot.clone();
-            let corner_options = corner_options.clone();
             move |_| {
                 notify();
                 if let Some(slider) = radius_slider_slot.borrow().as_ref() {
                     slider.set_value(corner_value);
-                }
-                for (candidate, btn) in corner_options.borrow().iter() {
-                    if *candidate == corner_value {
-                        btn.add_css_class("active-background-option");
-                    } else {
-                        btn.remove_css_class("active-background-option");
-                    }
                 }
             }
         });
@@ -1230,20 +1098,10 @@ fn build_appearance_panel(
     }
     border_section.append(&corner_row);
     border_section.append(&radius.widget());
-    root.append(&motion_disclosure_row("Border", &border_section));
 
+    // Looks can expand Style and Shadow independently.
     let style_reveal: RevealAction = Rc::new(RefCell::new(None));
     let shadow_reveal: RevealAction = Rc::new(RefCell::new(None));
-    root.append(&motion_disclosure_row_with_reveal(
-        "Style",
-        &style_section,
-        Some(&style_reveal),
-    ));
-    root.append(&motion_disclosure_row_with_reveal(
-        "Shadow",
-        &shadow_section,
-        Some(&shadow_reveal),
-    ));
 
     // Frame section: collapsed W/H inputs plus an expandable ratio grid.
     // Collapsed shows the output size for Motion (original dims for Static's
@@ -2032,10 +1890,12 @@ fn build_appearance_panel(
         expand_button.set_visible(false);
         session.set_frame_picker(body);
         // A look can change both sections. Leave Background and Border as the user set them.
+        let style_reveal_listener = style_reveal.clone();
+        let shadow_reveal_listener = shadow_reveal.clone();
         session.set_look_panel_listener(Rc::new(move |panels| {
             for (reveal, open) in [
-                (&style_reveal, panels.style),
-                (&shadow_reveal, panels.shadow),
+                (&style_reveal_listener, panels.style),
+                (&shadow_reveal_listener, panels.shadow),
             ] {
                 let set_open = reveal.borrow().clone();
                 if let Some(set_open) = set_open {
@@ -2046,15 +1906,43 @@ fn build_appearance_panel(
     }
 
     let watermark = super::watermark::build_motion_watermark_panel(window, session, preview);
-    root.append(&motion_disclosure_row("Watermark", &watermark));
+
+    let main_page = GtkBox::new(Orientation::Vertical, 14);
+    main_page.set_hexpand(true);
+    main_page.append(&library.root);
+    main_page.append(&background_section);
+
+    let tools = GtkBox::new(Orientation::Vertical, 0);
+    tools.add_css_class("editor-bg-tools");
+    tools.append(&motion_tool_row("Border", &border_section, None));
+    tools.append(&motion_tool_row(
+        "Style",
+        &style_section,
+        Some(&style_reveal),
+    ));
+    tools.append(&motion_tool_row(
+        "Shadow",
+        &shadow_section,
+        Some(&shadow_reveal),
+    ));
+
+    tools.append(&motion_tool_row("Watermark", &watermark, None));
+    main_page.append(&tools);
+    root.append(&main_page);
 
     let refresh_dependencies: Rc<dyn Fn()> = Rc::new({
         let session = session.clone();
+        let sync_fill_cards = sync_fill_cards.clone();
+        let library_refresh = library.refresh.clone();
         let previous = Cell::new(None);
         let light_value = light.clone();
         let pad = light_pad.clone();
-        let shadow_preset_areas = shadow_preset_areas.clone();
+        let last_preset = Cell::new(initial_shadow.preset);
+        let last_radius = Cell::new(initial_border_radius);
+        let last_style = Cell::new(initial_frame_style);
         move || {
+            sync_fill_cards();
+            library_refresh();
             let (has_background, can_blur, shadow_on) = {
                 let runtime = session.runtime.borrow();
                 let appearance = &runtime.motion.appearance;
@@ -2080,13 +1968,39 @@ fn build_appearance_panel(
                 let layer = runtime.motion.scene_shadow.clamped();
                 shadow_syncing.set(true);
                 seat_scene_shadow_slider(&shadow_opacity, layer.opacity);
-                for (preset, button) in shadow_preset_buttons.borrow().iter() {
-                    button.set_active(*preset == layer.preset);
-                }
-                for area in shadow_preset_areas.borrow().iter() {
-                    area.queue_draw();
+                if last_preset.replace(layer.preset) != layer.preset {
+                    for (preset, button) in shadow_preset_buttons.borrow().iter() {
+                        button.set_active(*preset == layer.preset);
+                    }
+                    for area in &shadow_preset_areas {
+                        area.queue_draw();
+                    }
                 }
                 shadow_syncing.set(false);
+                let appearance = &runtime.motion.appearance;
+                let style = appearance.frame_style;
+                if last_style.replace(style) != style {
+                    for (candidate, button) in style_buttons.borrow().iter() {
+                        if *candidate == style {
+                            button.add_css_class("active-background-option");
+                        } else {
+                            button.remove_css_class("active-background-option");
+                        }
+                    }
+                    for area in frame_areas.borrow().iter() {
+                        area.queue_draw();
+                    }
+                }
+                let corner = appearance.border_radius;
+                if last_radius.replace(corner) != corner {
+                    for (candidate, button) in corner_options.borrow().iter() {
+                        if (corner - candidate).abs() < 0.5 {
+                            button.add_css_class("active-background-option");
+                        } else {
+                            button.remove_css_class("active-background-option");
+                        }
+                    }
+                }
                 if light_value.get() != layer.light {
                     light_value.set(layer.light);
                     pad.queue_draw();
@@ -2148,33 +2062,6 @@ fn build_appearance_panel(
     root
 }
 
-fn motion_appearance_section(title: &str) -> GtkBox {
-    let section = GtkBox::new(Orientation::Vertical, 8);
-    section.add_css_class("editor-motion-settings-section");
-    let heading = Label::new(Some(&t(title)));
-    heading.add_css_class("editor-background-section-title");
-    heading.set_xalign(0.0);
-    section.append(&heading);
-    section
-}
-
-/// One pill in the fill-source tray. Reuses the video editor's Background
-/// tab classes so the two sidebars read identically.
-fn motion_source_tab(label: &str) -> ToggleButton {
-    let name = t(label);
-    let button = ToggleButton::with_label(&name);
-    button.add_css_class("recording-editor-bg-tab");
-    button.set_has_frame(false);
-    button.set_hexpand(true);
-    button.set_tooltip_text(Some(&name));
-    button.update_property(&[gtk4::accessible::Property::Label(&name)]);
-    if let Some(label) = button.child().and_downcast::<Label>() {
-        label.set_max_width_chars(7);
-        label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    }
-    button
-}
-
 /// Body of a disclosure row. The row draws the section title, so the body is
 /// bare spacing only — no second heading, no nested card surface.
 fn motion_appearance_body() -> GtkBox {
@@ -2184,22 +2071,10 @@ fn motion_appearance_body() -> GtkBox {
     body
 }
 
-/// Independent sections start closed and can be opened together.
-fn motion_disclosure_row(title: &str, body: &GtkBox) -> GtkBox {
-    motion_disclosure_row_with_reveal(title, body, None)
-}
-
-/// Opens or closes one disclosure card, so a look can show the cards it
-/// changed and leave the rest closed.
+/// A look can expand the tools it changed without closing unrelated tools.
 type RevealAction = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 
-/// A disclosure row; `reveal` hands its open/close switch to a look that
-/// wants to show the card it changed.
-fn motion_disclosure_row_with_reveal(
-    title: &str,
-    body: &GtkBox,
-    reveal: Option<&RevealAction>,
-) -> GtkBox {
+fn motion_tool_row(title: &str, body: &GtkBox, reveal: Option<&RevealAction>) -> GtkBox {
     let row = GtkBox::new(Orientation::Vertical, 0);
     row.add_css_class("editor-appearance-row");
     let header = Button::new();
@@ -2870,26 +2745,27 @@ mod tests {
         );
     }
 
-    /// The None row is the video editor's, shared by class rather than copied:
-    /// the recording stylesheet is installed in this window too, so both
-    /// Background panels clear the fill from one rule and one look.
+    /// Both editors now open the same three Background cards and shared
+    /// chooser/library widgets instead of the old source-tab tray.
     #[test]
-    fn none_row_reuses_the_video_editor_chrome() {
+    fn background_uses_shared_choice_cards() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(
-            production_source
-                .contains("none_button.add_css_class(\"recording-editor-bg-none-row\")"),
-            "the None row must reuse the video editor's row chrome",
+            production_source.contains("build_background_section()")
+                && production_source.contains("attach_background_image_picker(")
+                && production_source.contains("build_background_library("),
+            "both editors must share the Background cards, image chooser, and library",
         );
         assert!(
-            !production_source
-                .contains("none_button.add_css_class(\"editor-background-section-action-button\")"),
-            "None must not fall back to the small uppercase section-action button",
+            production_source.contains("&bg_ui.color,")
+                && production_source.contains("&bg_ui.image,"),
+            "the Color and Image cards must open the shared popovers",
         );
         assert!(
-            production_source.contains("background_section.append(&none_button);"),
-            "the None row must sit in the Background section, under the tabs",
+            !production_source.contains("recording-editor-bg-none-row")
+                && !production_source.contains("motion_source_tab("),
+            "the old tab tray and None row must leave the sidebar",
         );
     }
 
@@ -2918,8 +2794,7 @@ mod tests {
         let source = include_str!("appearance.rs");
         let production = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(production.contains("build_motion_watermark_panel(window, session, preview)"));
-        let compact: String = production.split_whitespace().collect();
-        assert!(compact.contains("motion_disclosure_row(\"Watermark\",&watermark)"));
+        assert!(production.contains("motion_tool_row(\"Watermark\", &watermark, None)"));
         assert!(!production.contains("motion_disclosure_row(\"Frame\", &frame_section)"));
         assert!(production.contains("session.set_frame_picker(body)"));
     }
@@ -3058,63 +2933,36 @@ mod tests {
         );
     }
 
-    /// The wallpaper grid is its own bounded page: 70 thumbnails must scroll
-    /// inside a fixed-height frame so Padding/Radius and the other tools stay
-    /// reachable without scrolling the whole sidebar. The frame height is fixed
-    /// rather than content-sized because the tiles arrive a few frames apart —
-    /// a content-sized frame opens one row tall and stays there. The grid markup
-    /// itself is the video editor's.
     #[test]
-    fn wallpaper_grid_scrolls_inside_its_own_page() {
+    fn wallpaper_choices_precede_the_background_and_tool_rows() {
         let source = include_str!("appearance.rs");
-        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        assert!(
-            production_source.contains(".height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))")
-                && production_source
-                    .contains("source_stack.add_named(&wallpaper_page, Some(\"wallpapers\"))"),
-            "the wallpaper catalog must live in a fixed-height page inside the source stack",
-        );
-        assert!(
-            production_source.contains("grid.set_column_spacing(6)")
-                && production_source.contains("grid.set_row_spacing(4)")
-                && production_source.contains("grid.set_column_homogeneous(true)")
-                && production_source
-                    .contains("grid.add_css_class(\"recording-editor-bg-wallpaper-grid\")"),
-            "the catalog must use the video editor's grid gaps and chrome",
-        );
-        assert!(
-            production_source.contains("button.set_hexpand(false)")
-                && production_source.contains("button.set_halign(Align::Center)"),
-            "tiles must stay 56px and centred in their cell, like the video editor's",
-        );
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let library = production.find("main_page.append(&library.root);").unwrap();
+        let background = production
+            .find("main_page.append(&background_section);")
+            .unwrap();
+        let tools = production.find("main_page.append(&tools);").unwrap();
+        assert!(library < background && background < tools);
     }
 
-    /// Selecting None, applying a custom fill, or picking an image has to drop
-    /// the ring from the wallpaper tile, exactly as the video editor's refresh
-    /// does. The ring used to be added on click and never taken off, so a tile
-    /// stayed highlighted after the fill had moved on.
+    /// A library pick writes Wallpaper and the shared library rings only that
+    /// asset; choosing None/Color/Image drops the ring because the selection
+    /// closure reports no wallpaper file.
     #[test]
     fn the_wallpaper_ring_follows_the_fill() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        let sync_start = production_source
-            .find("let sync_wallpaper_tiles: Rc<dyn Fn()>")
-            .expect("the panel needs one place that maps the fill onto the tile rings");
-        let sync_body = &production_source[sync_start..];
         assert!(
-            sync_body.contains("tile.add_css_class(\"active-background-option\")")
-                && sync_body.contains("tile.remove_css_class(\"active-background-option\")"),
-            "the sync must be able to both set and clear a ring",
+            production_source.contains("build_background_library(")
+                && production_source.contains("MotionBackgroundFillType::Wallpaper")
+                && production_source.contains("background_gradient_asset_path"),
+            "the library must map the active wallpaper fill back to its asset name",
         );
-        // None and the custom fill route through the panel-level closure; the
-        // catalog's arriving tiles and the image picker route through theirs.
+        let library = include_str!("../background_sidebar.rs");
         assert!(
-            production_source.matches("sync();").count() >= 2,
-            "None and the custom fill must resync the tile rings",
-        );
-        assert!(
-            production_source.matches("sync_tiles();").count() >= 2,
-            "the catalog and the image picker must resync the tile rings too",
+            library.contains("button.add_css_class(\"active-background-option\")")
+                && library.contains("button.remove_css_class(\"active-background-option\")"),
+            "the shared library must be able to set and clear the ring",
         );
     }
 
@@ -3151,37 +2999,22 @@ mod tests {
         }
     }
 
-    /// Looks open both affected sections without changing the user's other choices.
+    /// Looks open the Style or Shadow detail page without changing the user's
+    /// other choices.
     #[test]
     fn a_look_drives_the_cards_it_changed() {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
-        for (title, reveal) in [
-            ("Style", "Some(&style_reveal)"),
-            ("Shadow", "Some(&shadow_reveal)"),
-        ] {
-            let call = production_source
-                .find(&format!("\"{title}\","))
-                .unwrap_or_else(|| panic!("the {title} card is built"));
-            assert!(
-                production_source[call..call + 300].contains(reveal),
-                "the {title} card must hand its revealer to the look",
-            );
-        }
         assert!(
-            production_source.contains("if let Some(reveal) = reveal")
-                && production_source.contains("*reveal.borrow_mut() = Some(set_open.clone());"),
-            "the shared builder must hand out its switch",
-        );
-        assert!(
-            production_source.contains("move |_| set_open(!revealer.reveals_child())"),
-            "a chevron click must go through the same switch",
+            production_source.contains("Some(&style_reveal)")
+                && production_source.contains("Some(&shadow_reveal)"),
+            "looks must reveal the inline Style and Shadow controls",
         );
         assert!(
             production_source.contains("session.set_look_panel_listener(Rc::new(move |panels| {")
-                && production_source.contains("(&style_reveal, panels.style)")
-                && production_source.contains("(&shadow_reveal, panels.shadow)"),
-            "the still panel must map Style and Shadow to their own revealers",
+                && production_source.contains("(&style_reveal_listener, panels.style)")
+                && production_source.contains("(&shadow_reveal_listener, panels.shadow)"),
+            "the still panel must hand the listeners to the detail switcher",
         );
         let chip = include_str!("../look_chip.rs");
         assert!(
@@ -3216,7 +3049,7 @@ mod tests {
         let Some(()) = crate::test_support::with_gtk(|| {
             let body = super::motion_appearance_body();
             let reveal: super::RevealAction = Rc::new(RefCell::new(None));
-            let card = super::motion_disclosure_row_with_reveal("Frame", &body, Some(&reveal));
+            let card = super::motion_tool_row("Frame", &body, Some(&reveal));
             let revealer = find_revealer(card.upcast_ref()).expect("the card reveals its body");
             assert!(!revealer.reveals_child(), "cards start closed");
 
@@ -3278,8 +3111,9 @@ mod tests {
         let source = include_str!("appearance.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         assert!(!production_source.contains("appearance_tab_strip"));
-        assert!(production_source.contains("root.append(&background_section);"));
-        assert!(production_source.contains("motion_disclosure_row(\"Border\", &border_section)"));
+        assert!(production_source.contains("main_page.append(&background_section);"));
+        assert!(production_source.contains("main_page.append(&tools);"));
+        assert!(production_source.contains("root.append(&main_page);"));
         assert!(
             !production_source.contains("export_quality")
                 && !production_source.contains("editor-upscale-"),

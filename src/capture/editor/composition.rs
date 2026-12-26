@@ -162,15 +162,15 @@ impl BackgroundComposition {
         for backing in [spec.backing1, spec.backing2].into_iter().flatten() {
             let theta = backing.rotation_deg.to_radians();
             let (sin, cos) = theta.sin_cos();
-            // Fixed canvas px offsets: identical peek at any image size.
+            // Backing offsets use the same source-relative units as the frame.
             let (corners, px, py) = if backing.center_pivot {
                 // Diagonal fan about the sheet center (Stack).
                 let hw = draw_width / 2.0;
                 let hh = draw_height / 2.0;
                 (
                     [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)],
-                    hw + backing.offset_x,
-                    hh + backing.offset_y,
+                    hw + backing.offset_x * unit,
+                    hh + backing.offset_y * unit,
                 )
             } else {
                 // Sheets pivot at their bottom-right corner (hidden behind
@@ -182,8 +182,8 @@ impl BackgroundComposition {
                         (0.0, 0.0),
                         (-draw_width, 0.0),
                     ],
-                    draw_width + backing.offset_x,
-                    draw_height + backing.offset_y,
+                    draw_width + backing.offset_x * unit,
+                    draw_height + backing.offset_y * unit,
                 )
             };
             let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
@@ -226,14 +226,19 @@ impl BackgroundComposition {
             self.style != BackgroundStyle::None || fixed_aspect,
         ) * scale_factor;
 
-        let mut canvas_width = screenshot_w;
-        let mut canvas_height = screenshot_h;
+        let draw_scale = (1.0 - self.insert / 200.0).clamp(0.01, 1.0);
+        let draw_width = screenshot_w * draw_scale;
+        let draw_height = screenshot_h * draw_scale;
+        let unit = scale_factor * draw_scale;
+        let (over_left, over_top, over_right, over_bottom) =
+            self.frame_overhangs(draw_width, draw_height, unit);
 
-        // Geometry does not depend on the fill: a transparent canvas is a
-        // canvas with an alpha fill, not a missing one. Original at 0px
-        // padding and zero insert still reduces to the native screenshot.
-        canvas_width += padding_px * 2.0;
-        canvas_height += padding_px * 2.0;
+        // Reserve the requested padding around the entire styled card, not
+        // just the image. Expand before applying the chosen canvas aspect.
+        let mut canvas_width =
+            screenshot_w.max(draw_width + over_left + over_right) + padding_px * 2.0;
+        let mut canvas_height =
+            screenshot_h.max(draw_height + over_top + over_bottom) + padding_px * 2.0;
 
         if let Some(ratio) = self.canvas_aspect.or_else(|| {
             self.aspect_ratio
@@ -247,9 +252,6 @@ impl BackgroundComposition {
             }
         }
 
-        let draw_scale = (1.0 - self.insert / 200.0).clamp(0.01, 1.0);
-        let draw_width = screenshot_w * draw_scale;
-        let draw_height = screenshot_h * draw_scale;
         let available_w = (canvas_width - draw_width).max(0.0);
         let available_h = (canvas_height - draw_height).max(0.0);
 
@@ -315,9 +317,6 @@ impl BackgroundComposition {
         // on a transparent canvas. With no frame this reduces to the exact
         // previous layout.
         {
-            let unit = scale_factor * draw_scale;
-            let (over_left, over_top, over_right, over_bottom) =
-                self.frame_overhangs(draw_width, draw_height, unit);
             let content_width = draw_width + over_left + over_right;
             let content_height = draw_height + over_top + over_bottom;
             if content_width > canvas_width {
@@ -482,8 +481,9 @@ mod tests {
         let (sin, cos) = theta.sin_cos();
         let w = stacked.image_rect.width;
         let h = stacked.image_rect.height;
-        let px = stacked.image_rect.x + w + backing.offset_x;
-        let py = stacked.image_rect.y + h + backing.offset_y;
+        let unit = stacked.scale_factor * stacked.draw_scale;
+        let px = stacked.image_rect.x + w + backing.offset_x * unit;
+        let py = stacked.image_rect.y + h + backing.offset_y * unit;
         let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
         let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for (cx, cy) in [(-w, -h), (0.0, -h), (0.0, 0.0), (-w, 0.0)] {
@@ -497,6 +497,43 @@ mod tests {
         assert!(x0 >= -0.5 && y0 >= -0.5);
         assert!(x1 <= stacked.canvas_width + 0.5);
         assert!(y1 <= stacked.canvas_height + 0.5);
+    }
+
+    #[test]
+    fn every_style_fits_inside_fixed_aspect_with_padding() {
+        for style in FrameStyle::ALL {
+            for (width, height, aspect) in
+                [(1200.0, 800.0, 16.0 / 9.0), (800.0, 1200.0, 9.0 / 16.0)]
+            {
+                let composition = BackgroundComposition::new(width, height)
+                    .with_style(BackgroundStyle::PlainColor(DrawColor::new(
+                        1.0, 1.0, 1.0, 1.0,
+                    )))
+                    .with_canvas_aspect(Some(aspect))
+                    .with_frame_style(style)
+                    .with_frame_border_thickness(style.spec().border_thickness);
+                let layout = composition.compute();
+                let rect = layout.image_rect;
+                let (left, top, right, bottom) = composition.frame_overhangs(
+                    rect.width,
+                    rect.height,
+                    layout.scale_factor * layout.draw_scale,
+                );
+                assert!(
+                    (layout.canvas_width / layout.canvas_height - aspect).abs() < 1e-9,
+                    "{style:?}"
+                );
+                assert!(rect.x > left && rect.y > top, "{style:?}");
+                assert!(
+                    rect.x + rect.width + right < layout.canvas_width,
+                    "{style:?}"
+                );
+                assert!(
+                    rect.y + rect.height + bottom < layout.canvas_height,
+                    "{style:?}"
+                );
+            }
+        }
     }
 
     /// A resolved shadow is in source pixels, not 400px reference units.

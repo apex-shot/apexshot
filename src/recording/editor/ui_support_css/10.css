@@ -597,8 +597,8 @@
                 color: alpha(white, 0.92);
             }
             .recording-editor-tool-section button.recording-editor-tool-section-btn:checked {
-                background: alpha(white, 0.10);
-                color: alpha(white, 0.96);
+                background: #f5f5f5;
+                color: #191919;
             }
             .editor-theme-light .recording-editor-tool-section button.recording-editor-tool-section-btn {
                 color: alpha(#1d2129, 0.6);

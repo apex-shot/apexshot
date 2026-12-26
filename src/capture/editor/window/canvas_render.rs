@@ -437,7 +437,7 @@ fn paint_static_motion_card(
     canvas: ViewTransform,
     transform: StaticImageTransform,
     appearance: &crate::recording::editor::model::MotionAppearance,
-    quick: bool,
+    _quick: bool,
 ) {
     let stage = MotionStage::rect_at(0.0, 0.0, layout.canvas_width, layout.canvas_height);
     let _ = context.save();
@@ -458,11 +458,7 @@ fn paint_static_motion_card(
         stage,
         transform.motion_transform(),
         appearance,
-        if quick {
-            gtk4::cairo::Filter::Bilinear
-        } else {
-            gtk4::cairo::Filter::Good
-        },
+        gtk4::cairo::Filter::Good,
     );
     let _ = context.restore();
 }
@@ -2052,6 +2048,14 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 border_thickness,
             );
             let layout = preview_layout_for_tool(layout, preview_transform, selected_tool);
+            let layout = if has_background && selected_tool != Tool::Crop {
+                super::motion_render::fit_tilted_static_layout(
+                    layout,
+                    preview_transform.motion_transform(),
+                )
+            } else {
+                layout
+            };
             apply_static_preview_transform(&mut t, canvas_t, layout, has_canvas, preview_transform);
             let quick_effect = interactive_preview.active()
                 && matches!(
@@ -2065,9 +2069,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 .max(context.target().device_scale().1)
                 .max(f64::from(widget.scale_factor()))
                 .max(1.0);
-            let device_scale = if quick_effect { 1.0 } else { device_scale };
             let target_edge = (image_width.max(image_height) * canvas_t.scale * device_scale * 1.15)
-                .clamp(256.0, if quick_effect { 1200.0 } else { 2048.0 })
+                .clamp(256.0, 2048.0)
                 .round() as i32;
             let editing_action_index = active_text_input
                 .as_ref()
@@ -2131,9 +2134,9 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         &working_image,
                         working_image_revision,
                         target_edge,
-                        quick_effect,
+                        false,
                     )?;
-                    let appearance = static_card_appearance(
+                    let mut appearance = static_card_appearance(
                         background_corner_radius,
                         frame_style,
                         border_thickness,
@@ -2147,6 +2150,10 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         shadow_blur,
                         (shadow_offset_x, shadow_offset_y),
                     );
+                    if has_background {
+                        appearance.background_fill_type =
+                            crate::recording::editor::model::MotionBackgroundFillType::Color;
+                    }
                     let _ = scene_context.save();
                     clip_static_scene(&scene_context);
                     paint_static_motion_card(
@@ -2225,9 +2232,9 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     &working_image,
                     working_image_revision,
                     target_edge,
-                    quick_effect,
+                    false,
                 ) {
-                    let appearance = static_card_appearance(
+                    let mut appearance = static_card_appearance(
                         background_corner_radius,
                         frame_style,
                         border_thickness,
@@ -2241,6 +2248,10 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         shadow_blur,
                         (shadow_offset_x, shadow_offset_y),
                     );
+                    if has_background {
+                        appearance.background_fill_type =
+                            crate::recording::editor::model::MotionBackgroundFillType::Color;
+                    }
                     paint_static_motion_card(
                         context,
                         &base.surface,

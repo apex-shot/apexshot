@@ -1197,9 +1197,16 @@ impl FillSlider {
         };
         area.set_draw_func({
             let slider = slider.clone();
+            let layout = area.create_pango_layout(None);
+            let mut font = gtk4::pango::FontDescription::new();
+            font.set_family(crate::typography::UI_FONT_FAMILY);
+            font.set_weight(gtk4::pango::Weight::Medium);
+            font.set_absolute_size(f64::from(ui_px(12.0) * gtk4::pango::SCALE));
+            layout.set_font_description(Some(&font));
+            layout.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            layout.set_single_paragraph_mode(true);
             move |widget, cr, width, height| {
-                let label = slider.label.borrow().clone();
-                slider.draw(widget, cr, width, height, &label);
+                slider.draw(widget, cr, width, height, &layout);
             }
         });
         let drag = GestureDrag::new();
@@ -1353,7 +1360,7 @@ impl FillSlider {
         cr: &gtk4::cairo::Context,
         width: i32,
         height: i32,
-        label: &str,
+        layout: &gtk4::pango::Layout,
     ) {
         let w = width as f64;
         let h = height as f64;
@@ -1413,22 +1420,27 @@ impl FillSlider {
         } else {
             cr.set_source_rgba(1.0, 1.0, 1.0, text_a * enabled);
         }
-        cr.select_font_face(
-            crate::typography::UI_FONT_FAMILY,
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(ui_px_f(12.0));
-        cr.move_to(ui_px_f(14.0), h * 0.66);
-        let _ = cr.show_text(label);
-        let text = (self.value_text)(self.value.get(), min, max);
-        if let Ok(ext) = cr.text_extents(&text) {
-            cr.move_to(w - ui_px_f(14.0) - ext.width(), h * 0.66);
-            let _ = cr.show_text(&text);
-        }
+        // Match GTK's shaping and keep the baseline on device pixels at fractional DPI.
+        let inset = ui_px(14.0);
+        layout.set_width(-1);
+        layout.set_text(&(self.value_text)(self.value.get(), min, max));
+        let (value_width, line_height) = layout.pixel_size();
+        let value_x = width - inset - value_width;
+        let y = f64::from((height - line_height) / 2);
+        cr.move_to(f64::from(value_x), y);
+        pangocairo::functions::show_layout(cr, layout);
+        let available = value_x - inset - ui_px(6.0);
+        let label_end = if available > 0 {
+            layout.set_width(available * gtk4::pango::SCALE);
+            layout.set_text(&self.label.borrow());
+            cr.move_to(f64::from(inset), y);
+            pangocairo::functions::show_layout(cr, layout);
+            inset + layout.pixel_size().0
+        } else {
+            inset
+        };
 
-        // Draw the marker after text so it can travel over the label/value
-        // instead of being trapped inside a reserved text gutter.
+        // Keep the handle visible without striking through either text run.
         cr.set_line_width(if hot { ui_px_f(2.0) } else { ui_px_f(1.5) });
         cr.set_line_cap(gtk4::cairo::LineCap::Round);
         if light {
@@ -1436,8 +1448,19 @@ impl FillSlider {
         } else {
             cr.set_source_rgba(1.0, 1.0, 1.0, handle_a * enabled);
         }
-        cr.move_to(tick_x, h * 0.28);
-        cr.line_to(tick_x, h * 0.72);
+        let x = tick_x.round() as i32;
+        let pad = ui_px(2.0);
+        if (inset - pad..=label_end + pad).contains(&x)
+            || (value_x - pad..=width - inset + pad).contains(&x)
+        {
+            cr.move_to(tick_x, h * 0.12);
+            cr.line_to(tick_x, h * 0.21);
+            cr.move_to(tick_x, h * 0.79);
+            cr.line_to(tick_x, h * 0.88);
+        } else {
+            cr.move_to(tick_x, h * 0.28);
+            cr.line_to(tick_x, h * 0.72);
+        }
         let _ = cr.stroke();
     }
 }

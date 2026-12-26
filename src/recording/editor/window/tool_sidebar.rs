@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::i18n::{t, tfmt};
 
-pub(super) const TOOL_SIDEBAR_WIDTH: i32 = 242;
+pub(super) const TOOL_SIDEBAR_WIDTH: i32 = 265;
 
 pub(super) type PausePlayback = Rc<dyn Fn()>;
 
@@ -948,65 +948,50 @@ mod tests {
         );
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains("VideoBackground::Wallpaper"),
-            "wallpaper picks must store VideoBackground::Wallpaper"
+            panel.contains("build_background_section()")
+                && panel.contains("attach_background_image_picker(")
+                && panel.contains("build_background_library("),
+            "Background must use the shared None/Color/Image cards, chooser, and library"
         );
         assert!(
-            panel.contains("VideoBackground::Plain"),
-            "Background panel must offer solid colors"
+            panel.contains("FillOps::for_video")
+                && panel.contains("build_custom_fill_popover(")
+                && panel.contains("&cards.color,"),
+            "the Color card must open the shared color/gradient popover"
         );
         assert!(
-            panel.contains("VideoBackground::Gradient"),
-            "the Custom source must be able to hold a hand-drawn gradient"
+            panel.contains("guard.background = VideoBackground::None;")
+                && panel.contains("guard.background = VideoBackground::Wallpaper("),
+            "cards must write None and Image picks to the editor state"
         );
-        assert!(
-            !panel.contains("bg_placeholder_section"),
-            "stroke and shadow were never rendered, so the panel must not advertise them"
-        );
-        assert!(
-            panel.contains("editor-motion-wallpaper-thumbnail"),
-            "wallpaper tiles must reuse the image editor chrome"
-        );
-        assert!(
-            panel.contains("WALLPAPER_THUMB_HEIGHT"),
-            "wallpaper tiles must use the image editor's compact landscape height"
-        );
-        // The redesigned panel picks a fill source up front rather than
-        // offering a separate mode row.
-        for tab in ["Wallpapers", "Custom", "Image"] {
-            assert!(
-                panel.contains(&format!("bg_tab_button(&t(\"{tab}\"))")),
-                "Background panel must offer a {tab} source tab"
-            );
-        }
         assert!(
             panel.contains("background_corner_radius"),
-            "Radius must be wired to the corner-radius state"
+            "Radius must stay wired to the corner-radius state"
         );
     }
 
     #[test]
     fn the_wallpaper_grid_is_not_gated_behind_a_picked_fill() {
-        // The grid used to show only once a wallpaper was already selected, so
-        // the Wallpaper tab opened on an empty page. The open page is view
-        // state and defaults to Wallpaper whatever the model's fill holds.
+        let library = include_str!("../../../capture/editor/window/background_sidebar.rs");
         assert!(
-            include_str!("tool_sidebar_background.rs")
-                .contains("Rc::new(Cell::new(BgPage::Wallpaper))"),
-            "the panel must open on the wallpaper page by default"
+            library.contains("pub(crate) fn build_background_library(")
+                && library.contains("pub(crate) fn attach_background_image_picker("),
+            "the library and image chooser must be shared with the image editor"
         );
     }
 
     #[test]
     fn wallpaper_tiles_come_from_the_image_editor_assets() {
         let panel = include_str!("tool_sidebar_background.rs");
+        let library = include_str!("../../../capture/editor/window/background_sidebar.rs");
         assert!(
             panel.contains("MOTION_WALLPAPER_FILES"),
-            "wallpaper tiles must reuse the image editor's bundled wallpapers"
+            "library picks must map back to the bundled wallpaper assets"
         );
         assert!(
-            panel.contains("editor-motion-wallpaper-thumbnail"),
-            "wallpaper tiles must reuse the image editor's tile chrome"
+            library.contains("MOTION_WALLPAPER_FILES")
+                && library.contains("motion_wallpaper_preview_asset_path"),
+            "the shared library must read the bundled wallpaper catalog and thumbs"
         );
     }
 
@@ -1056,19 +1041,18 @@ mod tests {
 
     #[test]
     fn the_shared_rows_follow_the_pages_inside_the_scroll() {
-        // The Custom page opens with its fill row; the shared Padding and
-        // Radius rows then follow the whole pages stack, inside the scroll, so
-        // a short page is not stretched to reach them.
+        // One scroll contains wallpapers, source cards and the frame controls.
         let panel = include_str!("tool_sidebar_background.rs");
         let order = [
-            "custom_page.append(&custom_row);",
-            "body.append(&pages);",
             "options.append(&padding_row.widget);",
             "options.append(&radius_row.widget);",
             "frame_section.body.append(&options);",
+            "body.append(&library.root);",
+            "body.append(&cards.root);",
             "body.append(&frame_section.root);",
             "scroll.set_child(Some(&body));",
             "panel.append(&scroll);",
+            "(refresh)();",
         ];
         let mut cursor = 0;
         for step in order {
@@ -1080,75 +1064,38 @@ mod tests {
     }
 
     #[test]
-    fn the_wallpaper_grid_scrolls_inside_its_own_capped_viewport() {
-        // The 60-tile catalog is taller than the panel, so the grid gets its
-        // own scroller with a content cap. Without the cap it would push the
-        // shared rows off screen; without its own scroller those rows would
-        // have to be chased past every tile.
-        let panel = include_str!("tool_sidebar_background.rs");
+    fn the_wallpaper_stack_expands_the_shared_grid() {
+        let library = include_str!("../../../capture/editor/window/background_sidebar.rs");
         assert!(
-            panel.contains(".height_request(ui_px_i(WALLPAPER_PAGE_HEIGHT))"),
-            "the grid viewport must keep the image editor's fixed four-row height"
+            library.contains("add_css_class(\"editor-bg-library-stack\")")
+                && library.contains("grid.remove(button);")
+                && library.contains("if expanded { tiles.len() } else { STACK_SLOT }"),
+            "the stack cell must expand and collapse the remaining wallpapers in place"
         );
         assert!(
-            panel.contains(".propagate_natural_height(false)"),
-            "the viewport must not grow with the catalog"
-        );
-        assert!(
-            panel.contains(".child(&grid)"),
-            "the grid, not the page, is what scrolls"
-        );
-        assert!(
-            !panel.contains("wallpaper_page.append(&grid);"),
-            "the grid must not sit bare in the page"
+            library.contains("grid.set_column_homogeneous(true)"),
+            "library rows must keep four equal columns"
         );
     }
 
     #[test]
-    fn the_none_row_clears_the_fill_from_every_tab() {
-        // "None" is an action, not a fourth source page: it belongs to the
-        // panel frame under the strip so every tab shows it, and clicking it
-        // writes the model rather than only recording a view state.
+    fn the_transparent_card_clears_the_fill() {
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains("let none_row = Button::with_label(&t(\"None\"));"),
-            "the panel must offer a None row"
+            panel.contains("cards.none.connect_clicked(")
+                && panel.contains("guard.background = VideoBackground::None;")
+                && panel.contains("if guard.background.is_none()"),
+            "Transparent must clear the fill without repeating an unchanged edit"
         );
         assert!(
-            panel.contains("none_row.add_css_class(\"recording-editor-bg-none-row\");"),
-            "the None row needs its own chrome"
+            !panel.contains("recording-editor-bg-none-row"),
+            "the old None row must leave the Background panel"
         );
+        let css = include_str!("../../../capture/editor/css/18-bg-redesign.css");
         assert!(
-            panel.contains("guard.background = VideoBackground::None;"),
-            "the None row must clear the fill, not just the page"
-        );
-        assert!(
-            panel.contains("none_row.add_css_class(\"active-background-option\");"),
-            "None must read as selected while no fill is set"
-        );
-        let tab_position = panel
-            .find("body.append(&source_row);")
-            .expect("the strip is part of the frame");
-        let none_position = panel
-            .find("body.append(&none_row);")
-            .expect("the None row is part of the frame");
-        let pages_position = panel
-            .find("body.append(&pages);")
-            .expect("the pages follow the frame controls");
-        assert!(
-            tab_position < none_position && none_position < pages_position,
-            "the None row must sit under the strip and outside the pages"
-        );
-        // The image editor reuses this class, so the rule has to exist here
-        // rather than being duplicated into the capture stylesheet.
-        let css = include_str!("../ui_support_css/09.css");
-        assert!(
-            css.contains("button.recording-editor-bg-none-row {"),
-            "the shared None row needs a resting rule"
-        );
-        assert!(
-            css.contains("button.recording-editor-bg-none-row.active-background-option,"),
-            "the shared None row needs its selected state"
+            css.contains("button.editor-bg-choice,")
+                && css.contains("button.editor-bg-choice.active-background-option"),
+            "the shared Background cards need their resting and selected rules"
         );
     }
 
@@ -1170,38 +1117,20 @@ mod tests {
 
     #[test]
     fn the_custom_row_summarizes_the_fill_and_its_edit_opens_the_dialog() {
-        // The row reads as a swatch, the fill's name, and an Edit pill. GTK
-        // will not nest one button inside another, so the row itself must be a
-        // plain box with the click living on the Edit button — a Button row
-        // would have to be the whole click target again.
+        // The Color card itself opens the shared fill popover; the panel has
+        // no separate Custom summary row anymore.
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains("let custom_row = GtkBox::new(Orientation::Horizontal, 10);"),
-            "the custom row must be a box, not a button, to hold the Edit pill"
+            panel.contains("build_custom_fill_popover(")
+                && panel.contains("&cards.color,")
+                && panel.contains("FillOps::for_video"),
+            "the Color card must open the shared fill popover with editor state"
         );
         assert!(
-            panel.contains("let custom_edit = Button::with_label(&t(\"Edit\"));"),
-            "the row needs its own Edit button"
+            !panel.contains("custom_row.connect_clicked(")
+                && !panel.contains("recording-editor-bg-custom-row"),
+            "the old Custom summary row must be gone"
         );
-        assert!(
-            panel.contains("build_custom_fill_popover(") && panel.contains("&custom_edit,"),
-            "Edit, not the whole row, is what opens the Custom Wallpaper dialog"
-        );
-        assert!(
-            !panel.contains("custom_row.connect_clicked("),
-            "the row must not also be a button, or Edit would sit inside a button"
-        );
-        // The name tracks the fill so the row summarizes rather than commands.
-        assert!(
-            panel.contains("custom_label.set_text(&kind);"),
-            "the row must name whichever custom fill is active"
-        );
-        for name in ["t(\"Color\")", "t(\"Gradient\")"] {
-            assert!(
-                panel.contains(name),
-                "the custom row must be able to show {name}"
-            );
-        }
     }
 
     #[test]
@@ -1233,42 +1162,18 @@ mod tests {
 
     #[test]
     fn the_fill_chip_shows_a_gradient_rather_than_a_flat_average() {
-        // The chip averaged a gradient's end stops, so every gradient previewed
-        // as one flat color that neither the live preview nor the exported still
-        // ever draws. It has to rasterize through the same renderer those two
-        // use, or the row becomes a third opinion about the fill.
-        let panel = include_str!("tool_sidebar_background.rs");
+        // The library paints real bundled previews and falls back to a
+        // deterministic gradient placeholder before a tile maps.
+        let library = include_str!("../../../capture/editor/window/background_sidebar.rs");
         assert!(
-            panel.contains("FillPreview::Gradient(gradient.clone())"),
-            "the Custom row's chip must be told when the fill is a gradient"
+            library.contains("paint_library_thumb(")
+                && library.contains("load_library_thumb(")
+                && library.contains("paint_library_placeholder("),
+            "library tiles must paint real previews with a stable placeholder"
         );
         assert!(
-            !panel.contains("stops.first().zip(stops.last())"),
-            "the chip must not flatten a gradient to the average of its ends"
-        );
-        assert!(
-            panel.contains("draw_color_chip(cr, width, height, *color, 7.0);"),
-            "a flat fill must still draw its exact color"
-        );
-        let start = panel
-            .find("fn draw_gradient_chip(")
-            .expect("the chip needs a gradient draw function");
-        let end = panel[start..]
-            .find("\nfn ")
-            .map(|at| start + at)
-            .unwrap_or(panel.len());
-        let body = &panel[start..end];
-        assert!(
-            body.contains("render_gradient("),
-            "the chip must rasterize through the shared gradient renderer"
-        );
-        assert!(
-            !body.contains("LinearGradient") && !body.contains("RadialGradient"),
-            "a Cairo gradient here would be a second description of the fill and could drift"
-        );
-        assert!(
-            body.contains("fill_slider_rounded_rect("),
-            "the chip must keep the flat color chip's rounded frame"
+            library.contains("draw_gradient_chip("),
+            "the Color card must preview the active gradient"
         );
     }
 
@@ -1519,8 +1424,8 @@ mod tests {
             "the card must read the Edit row's bounds so it tracks the panel's scroll"
         );
         assert!(
-            source.contains("popover.set_pointing_to("),
-            "the card must point at the panel's right edge, not at the row inside the panel"
+            source.contains("place_background_popover("),
+            "the card must stay within the editor when the row is near an edge"
         );
         assert!(
             source.contains("sidebar.width() + POPOVER_SIDEBAR_GAP"),
@@ -2005,15 +1910,26 @@ mod tests {
             "set_autohide back to true would unrealize the popover and close it mid-edit"
         );
         assert!(
-            production.contains("dismissal.set_propagation_phase(gtk4::PropagationPhase::Capture)"),
+            production.contains("preview_picker::dismissal_controller(&popover, sampler.as_ref())"),
+            "the fill popover must use the shared dismissal controller"
+        );
+        let dismissal = include_str!("custom_wallpaper_popover/preview_picker.rs")
+            .split_once("pub(crate) fn dismissal_controller(")
+            .unwrap()
+            .1
+            .split_once("pub(crate) fn cancel_on_unmap(")
+            .unwrap()
+            .0;
+        assert!(
+            dismissal.contains("dismissal.set_propagation_phase(gtk4::PropagationPhase::Capture)"),
             "dismissal must be decided before any widget under the press acts on it"
         );
         assert!(
-            production.contains("EventSequenceState::Claimed"),
+            dismissal.contains("EventSequenceState::Claimed"),
             "the dismissing press must be swallowed, not acted on behind the closing popovers"
         );
         assert!(
-            production.contains("if !popover.is_visible()"),
+            dismissal.contains("popover.upgrade().filter(WidgetExt::is_visible)"),
             "the controller is seated once and must be inert while the popover is down"
         );
         assert!(
@@ -2192,28 +2108,22 @@ mod tests {
 
     #[test]
     fn every_source_tab_refreshes_the_pages() {
-        // The Wallpaper tab only recorded the open page and never asked for a
-        // refresh, so going Custom and back left the custom page on screen.
-        // Every tab must route through the same change + refresh path.
+        // None / Color / Image are cards now; the shared refresh closure updates
+        // their selected state and the library ring from the model.
         let panel = include_str!("tool_sidebar_background.rs");
         assert!(
-            panel.contains("Rc::new(move |page: BgPage| {"),
-            "a tab switch must record the page and refresh"
+            panel.contains("set_active(&cards.none, matches!(background, VideoBackground::None));")
+                && panel.contains("VideoBackground::Plain { .. } | VideoBackground::Gradient(_)")
+                && panel.contains("set_active(&cards.image, matches!(background, VideoBackground::Wallpaper(_)));"),
+            "the Background refresh must map every fill kind back onto its card"
         );
-        for handler in [
-            "set_page(BgPage::Wallpaper)",
-            "set_page(BgPage::Custom)",
-            "set_page(BgPage::Image)",
-        ] {
-            assert!(
-                panel.contains(handler),
-                "every source tab must set its own page ({handler})"
-            );
-        }
-        // Browsing tabs must not quietly rewrite what gets exported.
         assert!(
-            !panel.contains("guard.background = VideoBackground::Plain {\n                r: 17,"),
-            "switching tabs must not write a fill"
+            panel.contains("(library.refresh)();"),
+            "the library ring must refresh with the cards"
+        );
+        assert!(
+            !panel.contains("source_stack"),
+            "the old source-page stack must be gone"
         );
     }
 

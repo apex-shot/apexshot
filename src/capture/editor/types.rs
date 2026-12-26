@@ -147,8 +147,8 @@ pub struct FrameOuterStroke {
 }
 
 /// One backing sheet behind the card (Stack looks): same size as the card,
-/// offset in fixed canvas px (not scaled with image size so the peek stays
-/// modest on fullscreen shots), slight rotation in degrees, flat fill.
+/// offset in frame units relative to the image's long edge, slight rotation
+/// in degrees, flat fill.
 /// Sheets with `center_pivot` fan diagonally (Stack: top-right and
 /// bottom-left peeks); the rest pivot at the hidden bottom-right corner and
 /// fan top-left (Stack2).
@@ -342,8 +342,8 @@ impl FrameStyle {
                 outer1: None,
                 outer2: None,
                 backing1: Some(FrameBacking {
-                    offset_x: 28.0,
-                    offset_y: 28.0,
+                    offset_x: 4.0,
+                    offset_y: 4.0,
                     rotation_deg: 0.0,
                     center_pivot: false,
                     // The light card used over a transparent export; over a

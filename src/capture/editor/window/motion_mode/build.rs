@@ -719,7 +719,6 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         (300u16, "Light", "editor-text-weight-light"),
         (400, "Regular", "editor-text-weight-regular"),
         (500, "Medium", "editor-text-weight-medium"),
-        (700, "Bold", "editor-text-weight-bold"),
     ] {
         let button = ToggleButton::new();
         button.add_css_class("editor-text-weight-btn");
@@ -805,13 +804,14 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     let text_palette = gtk4::Grid::new();
     text_palette.add_css_class("editor-color-palette");
     text_palette.add_css_class("editor-text-palette");
-    text_palette.set_column_spacing(3);
-    text_palette.set_row_spacing(3);
+    let tile_spacing = ui_px(6.0) as u32;
+    text_palette.set_column_spacing(tile_spacing);
+    text_palette.set_row_spacing(tile_spacing);
     text_palette.set_column_homogeneous(true);
     text_palette.set_row_homogeneous(true);
     text_palette.set_halign(Align::Fill);
     text_palette.set_hexpand(true);
-    let text_color_picker = MotionTextColorPicker::new();
+    let text_color_picker = MotionTextColorPicker::new(window, &preview);
     text_palette.attach(&text_color_picker.widget(), 0, 0, 1, 1);
     let mut text_color_swatches = Vec::new();
     for (index, (name, rgb)) in super::super::color_control::PALETTE
@@ -828,7 +828,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         ];
         let swatch = text_color_swatch_button(value, name);
         let slot = index + 1;
-        text_palette.attach(&swatch, (slot % 5) as i32, (slot / 5) as i32, 1, 1);
+        text_palette.attach(&swatch, (slot % 4) as i32, (slot / 4) as i32, 1, 1);
         text_color_swatches.push((value, swatch));
     }
     text_tools_card.append(&text_palette);
@@ -946,7 +946,59 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     ];
     for (index, (name, draw_icon)) in phases.into_iter().enumerate() {
         let name = t(name);
-        let icon = panel_line_icon(draw_icon);
+        let icon = DrawingArea::new();
+        icon.set_content_width(ui_px(18.0));
+        icon.set_content_height(ui_px(18.0));
+        icon.set_halign(Align::Center);
+        icon.set_valign(Align::Center);
+        icon.set_can_target(false);
+        icon.set_draw_func({
+            let runtime = session.runtime.clone();
+            move |widget, cr, width, height| {
+                let color = widget.color();
+                let effect = runtime.try_borrow().ok().and_then(|runtime| {
+                    runtime
+                        .motion
+                        .selected_text_segment()
+                        .or_else(|| runtime.motion.text_segments.first())
+                        .map(|segment| {
+                            let effect = segment.phase_effect(index as u8);
+                            if index == 2 && segment.format.mirror_enter_exit {
+                                effect.exit_counterpart()
+                            } else {
+                                effect
+                            }
+                        })
+                });
+                if let Some(effect) = effect.filter(|effect| {
+                    *effect != crate::recording::editor::model::MotionTextAnimation::None
+                }) {
+                    super::super::font_previews::paint_text_effect_glyph(
+                        cr,
+                        effect,
+                        f64::from(width) * 0.5,
+                        f64::from(height) * 0.5,
+                        f64::from(width.min(height)),
+                        color,
+                    );
+                } else {
+                    let _ = cr.save();
+                    cr.set_source_rgba(
+                        color.red().into(),
+                        color.green().into(),
+                        color.blue().into(),
+                        color.alpha().into(),
+                    );
+                    cr.scale(f64::from(width) / 18.0, f64::from(height) / 18.0);
+                    cr.set_line_width(ui_px_f(1.5));
+                    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+                    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+                    draw_icon(cr);
+                    let _ = cr.stroke();
+                    let _ = cr.restore();
+                }
+            }
+        });
         let content = GtkBox::new(Orientation::Vertical, 4);
         content.set_valign(Align::Center);
         content.append(&icon);
@@ -1095,8 +1147,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         ("animate", &text_animation_section),
     ] {
         let scroll = ScrolledWindow::new();
-        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-        scroll.set_overlay_scrolling(true);
+        scroll.set_policy(PolicyType::Never, PolicyType::External);
         scroll.add_css_class("editor-inspector-scroll");
         scroll.set_vexpand(true);
         scroll.set_propagate_natural_height(false);
@@ -1195,10 +1246,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
         move |widget, context, width, height| {
             // The cached surface contains pixels, while GTK allocates in
             // logical units. Keep the scene inset fixed at both resolutions.
-            let paused = session_runtime
-                .try_borrow()
-                .is_ok_and(|r| !r.playing && !r.live_preview && !r.gradient_drag_active);
-            let density = if paused && width > 96 && height > 96 {
+            let density = if width > 96 && height > 96 {
                 widget.scale_factor().clamp(1, 2)
             } else {
                 1
@@ -1501,27 +1549,31 @@ fn text_glyph_toggle_button(glyph: &str, tooltip: &str, class: &str) -> ToggleBu
 fn text_color_swatch_button(rgb: [f64; 3], name: &str) -> Button {
     let button = Button::new();
     button.set_has_frame(false);
-    button.set_halign(Align::Center);
-    button.set_valign(Align::Center);
-    button.add_css_class("editor-color-swatch");
+    button.set_hexpand(true);
     button.add_css_class("editor-text-color-swatch");
     button.set_tooltip_text(Some(&t(name)));
     button.update_property(&[gtk4::accessible::Property::Label(&t(name))]);
     let area = DrawingArea::new();
-    area.set_content_width(ui_px(22.0));
-    area.set_content_height(ui_px(22.0));
-    area.set_halign(Align::Center);
-    area.set_valign(Align::Center);
     area.set_can_target(false);
     area.set_draw_func(move |_, cr, width, height| {
-        let w = f64::from(width.max(1));
-        let h = f64::from(height.max(1));
-        let radius = ((w.min(h) * 0.5) - 0.5).max(1.0);
-        cr.arc(w * 0.5, h * 0.5, radius, 0.0, std::f64::consts::TAU);
+        let stroke = ui_px_f(1.0);
+        let inset = stroke * 0.5;
+        let w = f64::from(width) - inset;
+        let h = f64::from(height) - inset;
+        let r = ui_px_f(8.0).min((w.min(h) - inset) * 0.5);
+        if r <= 0.0 {
+            return;
+        }
+        let turn = std::f64::consts::FRAC_PI_2;
+        cr.arc(w - r, inset + r, r, -turn, 0.0);
+        cr.arc(w - r, h - r, r, 0.0, turn);
+        cr.arc(inset + r, h - r, r, turn, 2.0 * turn);
+        cr.arc(inset + r, inset + r, r, 2.0 * turn, 3.0 * turn);
+        cr.close_path();
         cr.set_source_rgb(rgb[0], rgb[1], rgb[2]);
         cr.fill_preserve().ok();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
-        cr.set_line_width(ui_px_f(0.8));
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+        cr.set_line_width(stroke);
         cr.stroke().ok();
     });
     button.set_child(Some(&area));

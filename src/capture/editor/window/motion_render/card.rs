@@ -22,7 +22,6 @@ fn draw_transformed_card(
     let stage = layout.stage;
     let ref_scale = motion_reference_scale(img_w, img_h);
     let fit = layout.source_fit();
-    let canvas_fit = layout.canvas_fit;
     // Stage-space corner radius of the rounded card image. Callers bake the
     // radius into the texture in source pixels and the mesh draws it at
     // `fit * scale`, so frame geometry must apply both factors to stay glued
@@ -69,6 +68,7 @@ fn draw_transformed_card(
             let hw = img_w * fit * transform.scale / 2.0;
             let hh = img_h * fit * transform.scale / 2.0;
             let radius = card_radius;
+            let backing_scale = ref_scale * fit * transform.scale;
             let rounded_outline = if flat {
                 Vec::new()
             } else {
@@ -95,13 +95,13 @@ fn draw_transformed_card(
                 if flat {
                     let _ = context.save();
                     if backing.center_pivot {
-                        context.translate(cx + backing.offset_x * canvas_fit, cy + backing.offset_y * canvas_fit);
+                        context.translate(cx + backing.offset_x * backing_scale, cy + backing.offset_y * backing_scale);
                         context.rotate(backing.rotation_deg.to_radians());
                         context.translate(-hw, -hh);
                     } else {
                         context.translate(
-                            cx - hw + backing.offset_x * canvas_fit + hw * 2.0,
-                            cy - hh + backing.offset_y * canvas_fit + hh * 2.0,
+                            cx - hw + backing.offset_x * backing_scale + hw * 2.0,
+                            cy - hh + backing.offset_y * backing_scale + hh * 2.0,
                         );
                         context.rotate(backing.rotation_deg.to_radians());
                         context.translate(-hw * 2.0, -hh * 2.0);
@@ -126,8 +126,8 @@ fn draw_transformed_card(
                     for point in &rounded_outline {
                         let rx = point.0 - px;
                         let ry = point.1 - py;
-                        let qx = px + backing.offset_x * canvas_fit + rx * cos - ry * sin;
-                        let qy = py + backing.offset_y * canvas_fit + rx * sin + ry * cos;
+                        let qx = px + backing.offset_x * backing_scale + rx * cos - ry * sin;
+                        let qy = py + backing.offset_y * backing_scale + rx * sin + ry * cos;
                         if first {
                             context.move_to(qx, qy);
                             first = false;
