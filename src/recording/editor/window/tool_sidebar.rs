@@ -1167,7 +1167,7 @@ mod tests {
         let library = include_str!("../../../capture/editor/window/background_sidebar.rs");
         assert!(
             library.contains("paint_library_thumb(")
-                && library.contains("load_library_thumb(")
+                && library.contains("load_library(")
                 && library.contains("paint_library_placeholder("),
             "library tiles must paint real previews with a stable placeholder"
         );

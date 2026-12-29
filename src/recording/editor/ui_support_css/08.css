@@ -105,8 +105,8 @@
             }
 
             .editor-theme-light .recording-editor-preview-canvas.recording-editor-preview-empty {
-                background: alpha(#111827, 0.025);
-                border: 1px solid alpha(#111827, 0.18);
+                background: #fafafd;
+                color: #1d2129;
             }
 
             /* The empty preview sits on the light stage, so its hint takes

@@ -590,7 +590,7 @@
                 border-radius: 7px;
                 box-shadow: none;
                 background: transparent;
-                color: alpha(white, 0.6);
+                color: alpha(white, 0.76);
             }
             .recording-editor-tool-section button.recording-editor-tool-section-btn:hover {
                 background: alpha(white, 0.06);
@@ -609,8 +609,8 @@
                 color: alpha(#1d2129, 0.96);
             }
             .recording-editor-tool-section button.recording-editor-tool-section-btn label {
-                font-size: 11px;
-                font-weight: 500;
+                font-size: 12px;
+                font-weight: 600;
                 color: inherit;
             }
             .video-clip-summary {
@@ -800,10 +800,50 @@
 
 
             .recording-editor-camera-clip-card {
-                padding: 10px;
-                border-radius: 10px;
-                background: alpha(currentColor, 0.045);
-                border: 1px solid alpha(currentColor, 0.07);
+                padding-bottom: 12px;
+                border-bottom: 1px solid alpha(currentColor, 0.09);
+            }
+
+            .camera-position-pad, .camera-percent {
+                border-radius: 8px;
+                background: #1b1b1b;
+                border: none;
+                box-shadow: none;
+                outline: none;
+            }
+
+            .camera-position-pad { background: #2b2b2b; }
+            .camera-percent:focus-within { background: #292929; }
+            .camera-percent:focus-within label { color: #ff670d; }
+            .editor-theme-light .camera-percent { background: alpha(#111827, 0.055); }
+            .editor-theme-light .camera-position-pad,
+            .editor-theme-light .camera-percent:focus-within { background: alpha(#111827, 0.10); }
+
+            .camera-percent {
+                padding: 0 7px;
+                min-height: 34px;
+                font-size: 11px;
+                font-weight: 500;
+            }
+
+            .camera-percent label { opacity: 0.72; }
+
+            .recording-editor-root .camera-percent entry,
+            .recording-editor-root .camera-percent entry text {
+                padding: 0;
+                min-width: 0;
+                border: none;
+                background: transparent;
+                box-shadow: none;
+                font-size: 12px;
+                font-weight: 600;
+                font-feature-settings: "tnum";
+            }
+
+            .recording-editor-camera-clip-card button.recording-editor-camera-clip-action {
+                min-height: 28px;
+                padding: 0 8px;
+                font-size: 11px;
             }
 
             .recording-editor-camera-thumb {
@@ -817,15 +857,25 @@
                 font-weight: 600;
             }
 
+            .recording-editor-tool-sidebar .recording-editor-zoom-hint {
+                font-size: 12px;
+                font-weight: 500;
+                color: alpha(white, 0.74);
+            }
+
+            .editor-theme-light .recording-editor-tool-sidebar .recording-editor-zoom-hint {
+                color: alpha(#1d2129, 0.76);
+            }
+
             button.recording-editor-camera-clip-action {
-                min-height: 32px;
+                min-height: 34px;
                 padding: 0 10px;
                 border: none;
                 border-radius: 8px;
                 background: alpha(currentColor, 0.055);
                 box-shadow: none;
-                font-size: 12px;
-                font-weight: 500;
+                font-size: 13px;
+                font-weight: 600;
             }
 
             button.recording-editor-camera-clip-action:hover {
@@ -837,39 +887,31 @@
             }
 
             button.recording-editor-webcam-layout-option {
-                min-height: 38px;
-                padding: 0 8px;
-                border: 1px solid alpha(currentColor, 0.08);
-                border-radius: 9px;
-                background: alpha(currentColor, 0.035);
+                min-height: 0;
+                min-width: 0;
+                padding: 0;
+                border: none;
+                background: transparent;
                 box-shadow: none;
-                font-size: 12px;
-                font-weight: 500;
             }
 
-            button.recording-editor-webcam-layout-option:hover {
-                background: alpha(currentColor, 0.06);
+            .recording-editor-webcam-thumbnail {
+                border-radius: 9px;
+                opacity: 0.72;
+                transition: opacity 120ms ease;
             }
 
-            button.recording-editor-webcam-layout-option:checked,
-            button.recording-editor-webcam-layout-option:checked:hover {
-                background: alpha(currentColor, 0.085);
-                border-color: alpha(currentColor, 0.14);
-            }
-
-            .recording-editor-webcam-layout-tick {
-                color: #ff670d;
-                font-size: 13px;
-                font-weight: 700;
-                opacity: 0;
-            }
-
-            button.recording-editor-webcam-layout-option:checked .recording-editor-webcam-layout-tick {
+            button.recording-editor-webcam-layout-option:hover .recording-editor-webcam-thumbnail,
+            button.recording-editor-webcam-layout-option:checked .recording-editor-webcam-thumbnail {
                 opacity: 1;
             }
 
-            .editor-theme-light .recording-editor-webcam-layout-tick {
-                color: #b44708;
+            button.recording-editor-webcam-layout-option:checked .recording-editor-webcam-thumbnail {
+                box-shadow: 0 0 0 2px #ff670d;
+            }
+
+            button.recording-editor-webcam-layout-option:checked .recording-editor-redaction-card-label {
+                color: #ff670d;
             }
 
             button.recording-editor-webcam-change-btn {
@@ -885,13 +927,4 @@
 
             button.recording-editor-webcam-change-btn:hover {
                 background: alpha(currentColor, 0.09);
-            }
-
-            button.recording-editor-webcam-change-btn.destructive {
-                color: #ff666b;
-                background: alpha(#f04449, 0.12);
-            }
-
-            button.recording-editor-webcam-change-btn.destructive:hover {
-                background: alpha(#f04449, 0.2);
             }

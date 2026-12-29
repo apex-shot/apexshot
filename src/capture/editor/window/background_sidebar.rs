@@ -5,7 +5,7 @@
 //! wallpaper grid. The editors keep ownership of what a pick writes to; this
 //! module only builds the widgets and reports picks through closures.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,7 +18,6 @@ use gtk4::{
     FileChooserNative, FileFilter, Grid, Label, Orientation, Popover, Window,
 };
 
-use crate::capture::editor::render::rgba_image_to_surface;
 use crate::capture::editor::ui_support::{ui_px, ui_px_f, ui_px_i};
 use crate::capture::editor::window::background_panel::{
     motion_wallpaper_preview_asset_path, MOTION_WALLPAPER_FILES,
@@ -440,8 +439,10 @@ pub(crate) fn build_background_library(
     grid.set_hexpand(true);
     root.append(&grid);
     let mut tiles = Vec::with_capacity(MOTION_WALLPAPER_FILES.len());
+    let mut previews = Vec::with_capacity(MOTION_WALLPAPER_FILES.len());
     for (index, &file_name) in MOTION_WALLPAPER_FILES.iter().enumerate() {
-        let button = library_tile(file_name, &on_pick);
+        let (button, preview) = library_tile(file_name, &on_pick);
+        previews.push(preview);
         if index < STACK_SLOT {
             attach_tile(&grid, &button, index);
         }
@@ -457,22 +458,15 @@ pub(crate) fn build_background_library(
     let icon = DrawingArea::new();
     icon.set_content_height(ui_px_i(LIBRARY_TILE_HEIGHT));
     icon.set_hexpand(true);
-    let covers = Rc::new(std::cell::OnceCell::new());
-    icon.connect_map({
-        let covers = covers.clone();
-        move |icon| {
-            if covers.get().is_none() {
-                let covers = covers.clone();
-                let icon = icon.downgrade();
-                glib::idle_add_local_once(move || {
-                    if let Some(icon) = icon.upgrade() {
-                        covers.get_or_init(|| {
-                            [0, 1, 2]
-                                .map(|i| load_library_thumb(MOTION_WALLPAPER_FILES[STACK_SLOT + i]))
-                        });
-                        icon.queue_draw();
-                    }
-                });
+    let covers = [0, 1, 2].map(|i| previews[STACK_SLOT + i].surface.clone());
+    // Video playback keeps the main loop busy. Do not gate loading on idle
+    // time or on individual tiles being mapped after expanding the grid.
+    root.connect_map({
+        let pending = RefCell::new(Some(previews));
+        let icon = icon.downgrade();
+        move |_| {
+            if let Some(previews) = pending.take() {
+                glib::MainContext::default().spawn_local(load_library(previews, icon.clone()));
             }
         }
     });
@@ -480,9 +474,8 @@ pub(crate) fn build_background_library(
         let stack = stack.downgrade();
         move |area, cr, width, height| {
             let expanded = stack.upgrade().is_some_and(|stack| stack.is_active());
-            if let Some(covers) = covers.get() {
-                paint_stack_glyph(area, cr, width, height, expanded, covers);
-            }
+            let images = covers.each_ref().map(|cover| cover.get().cloned());
+            paint_stack_glyph(area, cr, width, height, expanded, &images);
         }
     });
     stack.set_child(Some(&icon));
@@ -536,7 +529,12 @@ fn attach_tile(grid: &Grid, tile: &impl IsA<gtk4::Widget>, index: usize) {
     grid.attach(tile, (index % 4) as i32, (index / 4) as i32, 1, 1);
 }
 
-fn library_tile(file_name: &str, on_pick: &Rc<dyn Fn(String)>) -> Button {
+struct LibraryPreview {
+    area: glib::WeakRef<DrawingArea>,
+    surface: Rc<std::cell::OnceCell<ImageSurface>>,
+}
+
+fn library_tile(file_name: &str, on_pick: &Rc<dyn Fn(String)>) -> (Button, LibraryPreview) {
     let button = Button::new();
     button.add_css_class("editor-bg-library-tile");
     button.set_has_frame(false);
@@ -548,35 +546,18 @@ fn library_tile(file_name: &str, on_pick: &Rc<dyn Fn(String)>) -> Button {
     let area = DrawingArea::new();
     area.set_content_height(ui_px_i(LIBRARY_TILE_HEIGHT));
     area.set_hexpand(true);
-    let surface_slot: Rc<RefCell<Option<Option<ImageSurface>>>> = Rc::new(RefCell::new(None));
-    let loading = Rc::new(Cell::new(false));
-    let file_for_draw = name.clone();
+    let preview = LibraryPreview {
+        area: area.downgrade(),
+        surface: Rc::new(std::cell::OnceCell::new()),
+    };
     area.set_draw_func({
-        let surface_slot = surface_slot.clone();
-        move |_area, cr, width, height| {
-            let borrowed = surface_slot.borrow();
-            match borrowed.as_ref().and_then(|entry| entry.as_ref()) {
-                Some(surface) => paint_library_thumb(cr, surface, width, height, 8.0),
-                None => paint_library_placeholder(cr, width, height, &file_for_draw),
+        let surface = preview.surface.clone();
+        move |area, cr, width, height| {
+            if let Some(surface) = surface.get() {
+                paint_library_thumb(cr, surface, width, height, 8.0);
+            } else {
+                paint_library_placeholder(area, cr, width, height);
             }
-        }
-    });
-    area.connect_map({
-        let surface_slot = surface_slot.clone();
-        let loading = loading.clone();
-        let name = name.clone();
-        move |area| {
-            if loading.replace(true) {
-                return;
-            }
-            let area = area.clone();
-            let surface_slot = surface_slot.clone();
-            let name = name.clone();
-            glib::idle_add_local_once(move || {
-                let surface = load_library_thumb(&name);
-                *surface_slot.borrow_mut() = Some(surface);
-                area.queue_draw();
-            });
         }
     });
     button.set_child(Some(&area));
@@ -585,29 +566,24 @@ fn library_tile(file_name: &str, on_pick: &Rc<dyn Fn(String)>) -> Button {
         let name = name.clone();
         move |_| on_pick(name.clone())
     });
-    button
+    (button, preview)
 }
 
-fn paint_library_placeholder(cr: &gtk4::cairo::Context, width: i32, height: i32, name: &str) {
-    let seed = name.bytes().fold(17u32, |acc, byte| {
-        acc.wrapping_mul(31).wrapping_add(u32::from(byte))
-    });
-    let hue = (seed % 360) as f64 / 360.0;
-    let (r, g, b) = hue_to_rgb(hue);
-    let w = f64::from(width).max(1.0);
-    let h = f64::from(height).max(1.0);
-    rounded_rect_path(cr, 0.0, 0.0, w, h, 8.0);
-    cr.clip();
-    let ramp = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h);
-    ramp.add_color_stop_rgb(0.0, r, g, b);
-    ramp.add_color_stop_rgb(
-        1.0,
-        (r * 0.55).clamp(0.0, 1.0),
-        (g * 0.45).clamp(0.0, 1.0),
-        (b * 0.7 + 0.25).clamp(0.0, 1.0),
+fn paint_library_placeholder(
+    area: &DrawingArea,
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+) {
+    let ink = area.color();
+    rounded_rect_path(cr, 0.0, 0.0, f64::from(width), f64::from(height), 8.0);
+    cr.set_source_rgba(
+        ink.red().into(),
+        ink.green().into(),
+        ink.blue().into(),
+        0.07,
     );
-    let _ = cr.set_source(&ramp);
-    let _ = cr.paint();
+    let _ = cr.fill();
 }
 
 fn paint_library_thumb(
@@ -632,10 +608,67 @@ fn paint_library_thumb(
     let _ = cr.restore();
 }
 
-fn load_library_thumb(file_name: &str) -> Option<ImageSurface> {
-    let path = motion_wallpaper_preview_asset_path(file_name);
-    let image = image::open(path).ok()?.into_rgba8();
-    rgba_image_to_surface(&image)
+// Decode one group at a time, visible rows first. Only plain pixel buffers
+// cross threads; the main context wraps them in Cairo surfaces without copying.
+async fn load_library(previews: Vec<LibraryPreview>, stack: glib::WeakRef<DrawingArea>) {
+    const BATCH: usize = 8;
+    for (batch, slots) in previews.chunks(BATCH).enumerate() {
+        if stack.upgrade().is_none() {
+            return;
+        }
+        let start = batch * BATCH;
+        let names = &MOTION_WALLPAPER_FILES[start..start + slots.len()];
+        let Ok(images) = gio::spawn_blocking(move || {
+            names
+                .iter()
+                .map(|name| decode_library_thumb(name))
+                .collect::<Vec<_>>()
+        })
+        .await
+        else {
+            continue;
+        };
+        for (slot, image) in slots.iter().zip(images) {
+            let (Some(area), Some((w, h, bytes))) = (slot.area.upgrade(), image) else {
+                continue;
+            };
+            if let Ok(surface) =
+                ImageSurface::create_for_data(bytes, gtk4::cairo::Format::ARgb32, w, h, w * 4)
+            {
+                let _ = slot.surface.set(surface);
+                area.queue_draw();
+            }
+        }
+        if start <= STACK_SLOT + 2 && start + slots.len() > STACK_SLOT {
+            if let Some(icon) = stack.upgrade() {
+                icon.queue_draw();
+            }
+        }
+    }
+}
+
+fn decode_library_thumb(name: &str) -> Option<(i32, i32, Vec<u8>)> {
+    use super::background_panel::{background_gradient_asset_path, load_background_preview_image};
+    let mut image = image::open(motion_wallpaper_preview_asset_path(name))
+        .ok()
+        .map(image::DynamicImage::into_rgba8)
+        .or_else(|| load_background_preview_image(&background_gradient_asset_path(name), 200))?;
+    let (w, h) = image.dimensions();
+    // All catalog images are opaque JPEGs. Cairo stores ARGB in native order.
+    for pixel in image.pixels_mut() {
+        let [r, g, b, _] = pixel.0;
+        pixel.0 = u32::from_be_bytes([255, r, g, b]).to_ne_bytes();
+    }
+    Some((w as i32, h as i32, image.into_raw()))
+}
+
+#[test]
+fn expanded_library_decodes_every_bundled_preview() {
+    for name in MOTION_WALLPAPER_FILES {
+        let (w, h, bytes) = decode_library_thumb(name).unwrap_or_else(|| panic!("missing {name}"));
+        assert!(w > 0 && h > 0 && w <= 256 && h <= 256, "{name}");
+        assert_eq!(bytes.len(), (w * h * 4) as usize, "{name}");
+    }
 }
 
 fn paint_stack_glyph(
@@ -657,7 +690,7 @@ fn paint_stack_glyph(
             if let Some(surface) = surface {
                 paint_library_thumb(cr, surface, width, height, 9.0);
             } else {
-                paint_library_placeholder(cr, width, height, "stack");
+                paint_library_placeholder(area, cr, width, height);
             }
             rounded_rect(cr, 0.0, 0.0, w, h, 9.0);
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.36);
@@ -692,19 +725,6 @@ fn paint_stack_glyph(
         cr.line_to(cx + 6.0, cy - 3.0);
     }
     let _ = cr.stroke();
-}
-
-fn hue_to_rgb(hue: f64) -> (f64, f64, f64) {
-    let h = (hue - hue.floor()) * 6.0;
-    let x = 1.0 - (h % 2.0 - 1.0).abs();
-    match h.floor() as i32 {
-        0 => (1.0, x, 0.0),
-        1 => (x, 1.0, 0.0),
-        2 => (0.0, 1.0, x),
-        3 => (0.0, x, 1.0),
-        4 => (x, 0.0, 1.0),
-        _ => (1.0, 0.0, x),
-    }
 }
 
 fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {

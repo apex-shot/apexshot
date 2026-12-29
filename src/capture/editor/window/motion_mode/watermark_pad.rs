@@ -5,16 +5,10 @@ use std::rc::Rc;
 use super::MotionRuntime;
 use crate::i18n::t;
 
-/// Side of the placement pad, in CSS pixels. The inspector stacks Position,
-/// Size, and Inset on one compact row, so the pad has to hold its own at that
-/// width without a card thumbnail.
-const PAD_SIDE: i32 = 54;
-/// Half the handle plus a hair, so the bottom-centre and corner positions keep
-/// the whole handle inside the pad.
+use crate::capture::editor::ui_support::{ui_px, ui_px_f};
+
+/// Leave space to reach edge positions without having to hit the border.
 const PAD_INSET: f64 = 10.0;
-/// Side and corner radius of the single placement handle.
-const HANDLE_SIDE: f64 = 19.0;
-const HANDLE_RADIUS: f64 = 5.0;
 /// How close a pointer must be to an edge or the centre for it to snap.
 const SNAP: f64 = 0.06;
 
@@ -22,9 +16,7 @@ const SNAP: f64 = 0.06;
 ///
 /// The pad is a normalized canvas: a click or drag maps to `(0, 0)` at the
 /// top-left and `(1, 1)` at the bottom-right, the same space the compositor
-/// reads. It paints one subtle handle and leaves the rounded cell to the
-/// surrounding `editor-motion-content-field`, so the control stays a square at
-/// the compact sidebar width. Edges and the centre snap, and a double click
+/// reads. The mark itself is the handle. Edges and the centre snap, and a double click
 /// returns the mark to the centre.
 #[derive(Clone)]
 pub(in crate::capture::editor::window) struct MotionWatermarkPad {
@@ -40,9 +32,9 @@ pub(in crate::capture::editor::window) struct MotionWatermarkPad {
 impl MotionWatermarkPad {
     pub(super) fn new(runtime: Rc<RefCell<MotionRuntime>>) -> (Self, DrawingArea) {
         let area = DrawingArea::new();
-        area.set_size_request(PAD_SIDE, PAD_SIDE);
+        area.set_size_request(-1, ui_px(110.0));
         area.set_halign(gtk4::Align::Fill);
-        area.set_valign(gtk4::Align::Center);
+        area.set_valign(gtk4::Align::Fill);
         area.add_css_class("editor-motion-position-pad");
         area.add_css_class("editor-motion-watermark-pad");
         area.set_tooltip_text(Some(&t(
@@ -95,21 +87,30 @@ impl MotionWatermarkPad {
 
         let drag = GestureDrag::new();
         drag.set_button(1);
+        let origin = Rc::new(Cell::new((0.0, 0.0)));
         drag.connect_drag_begin({
             let pad = pad.clone();
+            let origin = origin.clone();
             move |_, _, _| {
+                origin.set(
+                    super::watermark::canvas_settings(&pad.runtime.borrow().motion.watermark)
+                        .position,
+                );
                 pad.dragged.set(false);
             }
         });
         drag.connect_drag_update({
             let pad = pad.clone();
             move |gesture, dx, dy| {
-                let Some((start_x, start_y)) = gesture.start_point() else {
-                    return;
-                };
+                let Some(area) = gesture.widget() else { return };
                 pad.dragged.set(true);
                 pad.pending.set(None);
-                let (x, y) = pad.point_to_normalized(start_x + dx, start_y + dy);
+                let inset = ui_px_f(PAD_INSET);
+                let (x, y) = origin.get();
+                let (x, y) = pad.point_to_normalized(
+                    inset + x * (f64::from(area.width()) - 2.0 * inset) + dx,
+                    inset + y * (f64::from(area.height()) - 2.0 * inset) + dy,
+                );
                 pad.notify(x, y);
             }
         });
@@ -165,47 +166,56 @@ impl MotionWatermarkPad {
         };
         let width = f64::from(area.width().max(1));
         let height = f64::from(area.height().max(1));
-        let inner_w = (width - PAD_INSET * 2.0).max(1.0);
-        let inner_h = (height - PAD_INSET * 2.0).max(1.0);
+        let inset = ui_px_f(PAD_INSET);
+        let inner_w = (width - inset * 2.0).max(1.0);
+        let inner_h = (height - inset * 2.0).max(1.0);
         (
-            snap(((point_x - PAD_INSET) / inner_w).clamp(0.0, 1.0)),
-            snap(((point_y - PAD_INSET) / inner_h).clamp(0.0, 1.0)),
+            snap(((point_x - inset) / inner_w).clamp(0.0, 1.0)),
+            snap(((point_y - inset) / inner_h).clamp(0.0, 1.0)),
         )
     }
 
     fn draw(&self, widget: &DrawingArea, context: &gtk4::cairo::Context, width: i32, height: i32) {
         let width = f64::from(width.max(1));
         let height = f64::from(height.max(1));
-        let color = widget.color();
-        let inner_w = (width - PAD_INSET * 2.0).max(1.0);
-        let inner_h = (height - PAD_INSET * 2.0).max(1.0);
-        let position = self
-            .runtime
-            .try_borrow()
-            .ok()
-            .map(|runtime| super::watermark::canvas_settings(&runtime.motion.watermark).position)
-            .unwrap_or((0.5, 0.5));
-        let px = PAD_INSET + position.0.clamp(0.0, 1.0) * inner_w;
-        let py = PAD_INSET + position.1.clamp(0.0, 1.0) * inner_h;
-        let half = HANDLE_SIDE * 0.5;
-
-        // The surrounding content field is the cell; the pad adds only one
-        // soft square so the chosen point reads without drawing a second field.
+        use super::super::motion_render::{paint_canvas_watermark, MotionStage};
+        let Ok(runtime) = self.runtime.try_borrow() else {
+            return;
+        };
+        let mut sample = super::watermark::canvas_settings(&runtime.motion.watermark);
+        // Magnify small marks in this positioning aid only. The main canvas
+        // and export continue to use the exact size typed by the user.
+        sample.size = sample.size.max(0.32);
+        sample.enabled = true;
         crate::capture::editor::render::rounded_rect_path(
             context,
-            px - half,
-            py - half,
-            HANDLE_SIDE,
-            HANDLE_SIDE,
-            HANDLE_RADIUS,
+            0.0,
+            0.0,
+            width,
+            height,
+            ui_px_f(9.0),
         );
-        context.set_source_rgba(
-            color.red().into(),
-            color.green().into(),
-            color.blue().into(),
-            0.15,
+        context.clip();
+        let base = if sample.dark { 0.85 } else { 0.17 };
+        context.set_source_rgb(base, base, base);
+        let _ = context.paint();
+        if widget.state_flags().contains(gtk4::StateFlags::PRELIGHT) || self.dragged.get() {
+            context.set_source_rgba(0.5, 0.5, 0.5, 0.55);
+            context.set_line_width(1.0);
+            context.set_dash(&[3.0, 4.0], 0.0);
+            context.move_to(width / 2.0, 0.0);
+            context.line_to(width / 2.0, height);
+            context.move_to(0.0, height / 2.0);
+            context.line_to(width, height / 2.0);
+            let _ = context.stroke();
+            context.set_dash(&[], 0.0);
+        }
+        paint_canvas_watermark(
+            context,
+            MotionStage::rect_at(0.0, 0.0, width, height),
+            &sample,
+            runtime.watermark_surface.as_ref(),
         );
-        context.fill().ok();
     }
 }
 

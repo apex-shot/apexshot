@@ -6690,3 +6690,25 @@ msgstr ""
 
 msgid "Webcam Settings"
 msgstr "Ajustes de webcam"
+
+msgid "Choose image…"
+msgstr "Elegir imagen…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "Arrastra para colocar la cámara o usa las teclas de flecha"
+
+msgid "Drop or Paste a Video"
+msgstr "Suelta o pega un vídeo"
+
+msgid "Replace"
+msgstr "Reemplazar"
+
+msgid "Tone"
+msgstr "Tono"
+
+msgid "Watermark position"
+msgstr "Posición de la marca de agua"
+
+msgid "or click to browse"
+msgstr "o haz clic para examinar"
+

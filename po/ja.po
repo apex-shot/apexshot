@@ -6584,3 +6584,25 @@ msgstr "カメラクリップはこのプロジェクトから削除されます
 
 msgid "Webcam Settings"
 msgstr "Webcam設定"
+
+msgid "Choose image…"
+msgstr "画像を選択…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "ドラッグしてカメラの位置を調整するか、矢印キーを使用します"
+
+msgid "Drop or Paste a Video"
+msgstr "動画をドロップまたは貼り付け"
+
+msgid "Replace"
+msgstr "置き換える"
+
+msgid "Tone"
+msgstr "トーン"
+
+msgid "Watermark position"
+msgstr "透かしの位置"
+
+msgid "or click to browse"
+msgstr "またはクリックして参照"
+

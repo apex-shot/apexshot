@@ -32,6 +32,38 @@ use std::time::Instant;
 use crate::capture::editor::window::icon_names;
 use crate::i18n::t;
 
+fn video_drop_hint() -> GtkBox {
+    let hint = GtkBox::new(Orientation::Vertical, ui_px(8.0));
+    hint.set_halign(Align::Center);
+    hint.set_valign(Align::Center);
+    let icon = DrawingArea::new();
+    icon.add_css_class("recording-editor-drop-plus");
+    icon.set_content_width(ui_px(48.0));
+    icon.set_content_height(ui_px(48.0));
+    icon.set_halign(Align::Center);
+    icon.set_margin_bottom(ui_px(6.0));
+    icon.set_draw_func(|area, cr, width, _| {
+        let scale = f64::from(width) / 48.0;
+        cr.scale(scale, scale);
+        cr.set_source_color(&area.style_context().color());
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_width(4.0);
+        cr.move_to(12.0, 24.0);
+        cr.line_to(36.0, 24.0);
+        cr.move_to(24.0, 12.0);
+        cr.line_to(24.0, 36.0);
+        let _ = cr.stroke();
+    });
+    let title = Label::new(Some(&t("Drop or Paste a Video")));
+    title.add_css_class("recording-editor-drop-title");
+    let subtitle = Label::new(Some(&t("or click to browse")));
+    subtitle.add_css_class("recording-editor-empty-preview-hint");
+    hint.append(&icon);
+    hint.append(&title);
+    hint.append(&subtitle);
+    hint
+}
+
 /// One corner of the selected hand-drawn mask, dragged to resize it.
 #[derive(Clone, Copy, Debug)]
 struct RedactionResize {
@@ -307,11 +339,7 @@ fn build_preview_inner(
     });
     overlay.add_overlay(&cursor_layer);
 
-    let empty_hint = Label::new(Some(&t("Click to open a video, or drop one here")));
-    empty_hint.add_css_class("recording-editor-empty-preview-hint");
-    empty_hint.set_halign(Align::Center);
-    empty_hint.set_valign(Align::Center);
-    empty_hint.set_wrap(true);
+    let empty_hint = video_drop_hint();
     empty_hint.set_can_target(false);
     empty_hint.set_visible(!has_video);
     overlay.add_overlay(&empty_hint);

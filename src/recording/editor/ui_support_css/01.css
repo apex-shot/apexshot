@@ -494,9 +494,40 @@
             }
 
             .recording-editor-preview-canvas.recording-editor-preview-empty {
-                background: alpha(white, 0.025);
-                border: 1px solid alpha(white, 0.20);
+                background: @recording-editor-surface;
+                border: none;
                 border-radius: 24px;
+                color: #f2f2f5;
+            }
+
+            .recording-editor-drop-title {
+                font-size: 26px;
+                font-weight: 600;
+            }
+
+            .recording-editor-preview-empty .recording-editor-empty-preview-hint {
+                font-size: 14px;
+                font-weight: 500;
+            }
+
+            .recording-editor-drop-plus {
+                border-radius: 50%;
+                background: alpha(currentColor, 0.10);
+            }
+
+            .recording-editor-preview-canvas.recording-editor-preview-empty .recording-editor-drop-plus,
+            .recording-editor-preview-canvas.recording-editor-preview-empty .recording-editor-drop-title,
+            .recording-editor-preview-canvas.recording-editor-preview-empty .recording-editor-empty-preview-hint {
+                color: inherit;
+                opacity: 0.65;
+                transition: color 140ms ease, opacity 140ms ease;
+            }
+
+            .recording-editor-preview-canvas.recording-editor-preview-empty:hover .recording-editor-drop-plus,
+            .recording-editor-preview-canvas.recording-editor-preview-empty:hover .recording-editor-drop-title,
+            .recording-editor-preview-canvas.recording-editor-preview-empty:hover .recording-editor-empty-preview-hint {
+                color: #ff670d;
+                opacity: 1;
             }
 
             .recording-editor-preview-clip {

@@ -2436,6 +2436,52 @@ mod tests {
     }
 
     #[test]
+    fn watermark_fits_the_whole_name_beside_a_wide_image() {
+        use crate::recording::editor::model::{WatermarkMode, WatermarkStyle};
+        let frame = ImageSurface::create(Format::ARgb32, 320, 180).unwrap();
+        let logo = ImageSurface::create(Format::ARgb32, 80, 20).unwrap();
+        let cr = Context::new(&frame).unwrap();
+        let stage = super::MotionStage::output(320.0, 180.0);
+        let mut mark = MotionState::default().watermark;
+        mark.mode = WatermarkMode::ImageText;
+        mark.size = 0.3;
+        mark.style = WatermarkStyle::Shadow;
+        for name in ["godwin", "a longer name that needs a smaller scale"] {
+            mark.text = name.into();
+            let layout = super::canvas_watermark_layout(&cr, stage, &mark, Some(&logo)).unwrap();
+            let (text, x, _) = layout.text.unwrap();
+            assert_eq!(text.layout.text().as_str(), name);
+            assert!(!text.layout.is_ellipsized());
+            assert!(x + text.width <= layout.content_x + 96.0 + 1e-6);
+            super::paint_canvas_watermark(&cr, stage, &mark, Some(&logo));
+            cr.status().unwrap();
+        }
+    }
+
+    #[test]
+    fn image_watermark_backing_covers_the_square_corners() {
+        use crate::recording::editor::model::WatermarkStyle;
+        let logo = ImageSurface::create(Format::ARgb32, 32, 32).unwrap();
+        let stage = super::MotionStage::output(200.0, 200.0);
+        let mut mark = MotionState::default().watermark;
+        mark.size = 0.5;
+        mark.inset = 0.0;
+        mark.position = (0.0, 0.0);
+        for style in [WatermarkStyle::Glass, WatermarkStyle::Badge] {
+            mark.style = style;
+            let mut frame = ImageSurface::create(Format::ARgb32, 200, 200).unwrap();
+            let cr = Context::new(&frame).unwrap();
+            super::paint_canvas_watermark(&cr, stage, &mark, Some(&logo));
+            drop(cr);
+            let data = frame.data().unwrap();
+            for (x, y) in [(3, 3), (96, 3), (3, 96), (96, 96)] {
+                let i = (y * 200 + x) * 4;
+                assert_ne!(&data[i..i+4], &[0; 4]);
+            }
+        }
+    }
+
+    #[test]
     fn watermark_travels_inside_the_inset_and_ignores_the_camera() {
         let card = ImageSurface::create(Format::ARgb32, 64, 64).unwrap();
         let logo = ImageSurface::create(Format::ARgb32, 20, 10).unwrap();

@@ -31,8 +31,11 @@ const WEBCAM_LAYOUTS: [(crate::recording::editor::webcam::CameraLayout, &str); 5
     ),
 ];
 
+type CameraPoster = Rc<RefCell<Option<(PathBuf, gtk4::cairo::ImageSurface)>>>;
+
 #[derive(Clone)]
 pub(super) struct WebcamBindings {
+    poster: CameraPoster,
     pub(super) state: Arc<Mutex<VideoEditState>>,
     pub(super) webcam: Rc<crate::recording::editor::webcam::WebcamModel>,
     pub(super) on_change: Rc<dyn Fn()>,
@@ -47,6 +50,7 @@ impl WebcamBindings {
         pause: PausePlayback,
     ) -> Self {
         Self {
+            poster: Rc::new(RefCell::new(None)),
             state,
             webcam,
             on_change,
@@ -78,7 +82,7 @@ impl WebcamBindings {
         (self.on_change)();
     }
 
-    pub(super) fn choose_clip(&self, anchor: &Button) {
+    fn choose_clip(&self, anchor: &impl IsA<Widget>, layout: Option<CameraLayout>) {
         let window = anchor.root().and_then(|root| root.downcast::<Window>().ok());
         let chooser = FileChooserNative::new(
             Some(&t("Choose camera clip")),
@@ -102,6 +106,12 @@ impl WebcamBindings {
             chooser.hide();
             if let Some(path) = path {
                 bindings.install_clip(path);
+                if bindings.webcam.has_track() {
+                    if let Some(layout) = layout {
+                        bindings.update_layouts(&|layouts| layouts.default_layout = layout);
+                    }
+                    bindings.select_camera();
+                }
             }
         });
         chooser.show();
@@ -230,8 +240,9 @@ impl WebcamBindings {
                     .position(|cue| (cue.at - at).abs() < 1e-6),
             );
         });
-        self.state.lock().unwrap().webcam_selected_cue = selected.get();
-        (self.on_change)();
+        if let Some(index) = selected.get() {
+            self.select_cue(index);
+        }
     }
 
     pub(super) fn delete_cue_at(&self, index: usize) {
@@ -302,6 +313,7 @@ fn load_camera_thumbnail(
     placeholder: DrawingArea,
     current: Rc<RefCell<Option<PathBuf>>>,
     cache: Rc<RefCell<Option<(PathBuf, gdk::Texture)>>>,
+    poster: CameraPoster,
 ) {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -315,6 +327,15 @@ fn load_camera_thumbnail(
                     return glib::ControlFlow::Break;
                 }
                 if let Ok(pixbuf) = Pixbuf::from_file(&file) {
+                    if let Ok(surface) = gtk4::cairo::ImageSurface::create(
+                        gtk4::cairo::Format::ARgb32, pixbuf.width(), pixbuf.height(),
+                    ) {
+                        if let Ok(cr) = gtk4::cairo::Context::new(&surface) {
+                            cr.set_source_pixbuf(&pixbuf, 0.0, 0.0);
+                            let _ = cr.paint();
+                            *poster.borrow_mut() = Some((path.clone(), surface));
+                        }
+                    }
                     let texture = gdk::Texture::for_pixbuf(&pixbuf);
                     picture.set_paintable(Some(&texture));
                     placeholder.set_visible(false);
@@ -334,39 +355,23 @@ struct ClipCard {
 }
 
 fn build_clip_card(bindings: &WebcamBindings) -> ClipCard {
-    let root = GtkBox::new(Orientation::Vertical, 8);
+    let root = GtkBox::new(Orientation::Horizontal, ui_px_i(8));
     root.set_hexpand(true);
-
-    let empty = Button::with_label(&t("Import camera clip…"));
-    empty.set_has_frame(false);
-    empty.add_css_class("recording-editor-camera-clip-action");
-    empty.set_hexpand(true);
-    empty.set_tooltip_text(Some(&t(
-        "Use a video file as the camera layer over this recording.",
-    )));
-    empty.connect_clicked({
-        let bindings = bindings.clone();
-        move |button| bindings.choose_clip(button)
-    });
-
-    let card = GtkBox::new(Orientation::Vertical, 8);
-    card.add_css_class("recording-editor-camera-clip-card");
-    card.set_hexpand(true);
-    let top = GtkBox::new(Orientation::Horizontal, 10);
-    top.set_hexpand(true);
+    root.set_valign(Align::Start);
+    root.add_css_class("recording-editor-camera-clip-card");
     let overlay = Overlay::new();
     overlay.add_css_class("recording-editor-camera-thumb");
-    overlay.set_size_request(ui_px_i(84), ui_px_i(54));
+    overlay.set_size_request(ui_px_i(56), ui_px_i(40));
+    overlay.set_overflow(gtk4::Overflow::Hidden);
     overlay.set_valign(Align::Center);
     let picture = Picture::new();
     picture.set_content_fit(ContentFit::Cover);
-    picture.set_hexpand(true);
-    picture.set_vexpand(true);
+    picture.set_can_shrink(true);
     let placeholder = Glyph::Webcam.widget();
     placeholder.set_halign(Align::Center);
     placeholder.set_valign(Align::Center);
     placeholder.set_opacity(0.45);
-    overlay.set_child(Some(&picture));
+    overlay.add_overlay(&picture);
     overlay.add_overlay(&placeholder);
     let info = GtkBox::new(Orientation::Vertical, 3);
     info.set_hexpand(true);
@@ -381,32 +386,18 @@ fn build_clip_card(bindings: &WebcamBindings) -> ClipCard {
     duration.set_xalign(0.0);
     info.append(&name);
     info.append(&duration);
-    top.append(&overlay);
-    top.append(&info);
-    card.append(&top);
-
-    let actions = GtkBox::new(Orientation::Vertical, 6);
-    let replace = Button::with_label(&t("Replace camera clip…"));
+    root.append(&overlay);
+    root.append(&info);
+    let replace = Button::with_label(&t("Replace"));
+    replace.set_tooltip_text(Some(&t("Replace camera clip…")));
     replace.set_has_frame(false);
     replace.add_css_class("recording-editor-camera-clip-action");
-    replace.set_hexpand(true);
+    replace.set_valign(Align::Center);
     replace.connect_clicked({
         let bindings = bindings.clone();
-        move |button| bindings.choose_clip(button)
+        move |button| bindings.choose_clip(button, None)
     });
-    let remove = Button::with_label(&t("Remove camera clip"));
-    remove.set_has_frame(false);
-    remove.add_css_class("recording-editor-camera-clip-action");
-    remove.set_hexpand(true);
-    remove.connect_clicked({
-        let bindings = bindings.clone();
-        move |button| bindings.confirm_remove_clip(button)
-    });
-    actions.append(&replace);
-    actions.append(&remove);
-    card.append(&actions);
-    root.append(&empty);
-    root.append(&card);
+    root.append(&replace);
 
     let current = Rc::new(RefCell::new(None::<PathBuf>));
     let requested = Rc::new(RefCell::new(None::<PathBuf>));
@@ -414,8 +405,7 @@ fn build_clip_card(bindings: &WebcamBindings) -> ClipCard {
     let refresh = {
         let state = bindings.state.clone();
         let webcam = bindings.webcam.clone();
-        let empty = empty.clone();
-        let card = card.clone();
+        let root = root.clone();
         let picture = picture.clone();
         let placeholder = placeholder.clone();
         let name = name.clone();
@@ -423,6 +413,7 @@ fn build_clip_card(bindings: &WebcamBindings) -> ClipCard {
         let current = current.clone();
         let requested = requested.clone();
         let cache = cache.clone();
+        let poster = bindings.poster.clone();
         Rc::new(move || {
             let has_track = webcam.has_track();
             let path = if has_track {
@@ -435,8 +426,7 @@ fn build_clip_card(bindings: &WebcamBindings) -> ClipCard {
             } else {
                 None
             };
-            empty.set_visible(path.is_none());
-            card.set_visible(path.is_some());
+            root.set_visible(path.is_some());
             if *current.borrow() != path {
                 *current.borrow_mut() = path.clone();
                 placeholder.set_visible(true);
@@ -472,6 +462,7 @@ fn build_clip_card(bindings: &WebcamBindings) -> ClipCard {
                         placeholder.clone(),
                         current.clone(),
                         cache.clone(),
+                        poster.clone(),
                     );
                 }
             }
@@ -610,7 +601,7 @@ fn build_camera_controls(bindings: &WebcamBindings) -> CameraControls {
             delay.set_value(settings.delay_seconds);
             sync_switch(&silence, settings.hide_during_silence.is_some());
             silence_seconds.set_value(settings.hide_during_silence.unwrap_or(5.0));
-            silence_seconds.set_sensitive(settings.hide_during_silence.is_some());
+            silence_seconds.widget().set_visible(settings.hide_during_silence.is_some());
             syncing.set(false);
         }) as Rc<dyn Fn(LayerSettings)>
     };
@@ -630,9 +621,9 @@ fn append_camera_controls(body: &GtkBox, controls: &CameraControls, include_show
         body.append(&controls.enabled_row);
     }
     body.append(&controls.mirror_row);
-    body.append(&controls.delay.widget());
     body.append(&controls.silence_row);
     body.append(&controls.silence_seconds.widget());
+    body.append(&controls.delay.widget());
 }
 
 fn build_webcam_panel(
@@ -651,46 +642,43 @@ fn build_webcam_panel(
     body.add_css_class("recording-editor-zoom-body");
     body.set_hexpand(true);
 
-    let card = build_clip_card(&bindings);
-    let no_camera = Label::new(Some(&t(
-        "This recording has no camera layer. Import a camera clip to add one.",
-    )));
-    no_camera.add_css_class("recording-editor-zoom-hint");
-    no_camera.set_wrap(true);
-    no_camera.set_xalign(0.0);
-    no_camera.set_max_width_chars(26);
+    let source = Button::new();
+    source.set_has_frame(false);
+    source.add_css_class("recording-editor-camera-clip-action");
+    source.connect_clicked({
+        let bindings = bindings.clone();
+        move |button| {
+            if bindings.webcam.has_track() {
+                bindings.select_camera();
+            } else {
+                bindings.choose_clip(button, None);
+            }
+        }
+    });
     let camera_error = Label::new(None);
     camera_error.add_css_class("recording-editor-zoom-hint");
     camera_error.set_wrap(true);
     camera_error.set_xalign(0.0);
     camera_error.set_visible(false);
 
-    let controls = build_camera_controls(&bindings);
-    let controls_box = GtkBox::new(Orientation::Vertical, 8);
-    controls_box.set_hexpand(true);
-    append_camera_controls(&controls_box, &controls, true);
-
-    body.append(&no_camera);
-    body.append(&card.root);
+    let layouts = build_layout_gallery(bindings);
+    body.append(&source);
     body.append(&camera_error);
-    body.append(&controls_box);
+    body.append(&layouts.widget);
 
     let refresh = {
         let webcam = webcam.clone();
-        let card = card.refresh.clone();
-        let controls = controls.refresh.clone();
-        let no_camera = no_camera.clone();
         let camera_error = camera_error.clone();
-        let controls_box = controls_box.clone();
+        let previous = Cell::new(None);
         Rc::new(move || {
             let has_track = webcam.has_track();
-            no_camera.set_visible(!has_track);
-            controls_box.set_visible(has_track);
+            (layouts.refresh)();
+            if previous.replace(Some(has_track)) != Some(has_track) {
+                source.set_label(&t(if has_track { "Camera settings →" } else { "Import camera clip…" }));
+            }
             let error = webcam.error();
             camera_error.set_visible(error.is_some());
             camera_error.set_text(error.as_deref().unwrap_or(""));
-            (card)();
-            (controls)(webcam.settings().unwrap_or_default());
         }) as Rc<dyn Fn()>
     };
     refresh();
@@ -712,14 +700,19 @@ fn build_camera_scope_page(bindings: WebcamBindings) -> ClipsPage {
 
     let card = build_clip_card(&bindings);
     let controls = build_camera_controls(&bindings);
+    body.set_valign(Align::Start);
+    let placement = build_webcam_scope_page(bindings.clone());
+    placement.widget.remove_css_class("recording-editor-zoom-body");
     body.append(&card.root);
     append_camera_controls(&body, &controls, true);
+    body.append(&placement.widget);
 
     let refresh = {
         let card = card.refresh.clone();
         let controls = controls.refresh.clone();
         let webcam = bindings.webcam.clone();
         Rc::new(move || {
+            (placement.refresh)();
             (card)();
             (controls)(webcam.settings().unwrap_or_default());
         }) as Rc<dyn Fn()>
@@ -731,47 +724,35 @@ fn build_camera_scope_page(bindings: WebcamBindings) -> ClipsPage {
     }
 }
 
-fn layout_option(layout: crate::recording::editor::webcam::CameraLayout) -> ToggleButton {
+#[path = "webcam_art.rs"]
+mod webcam_art;
+
+fn layout_option(layout: CameraLayout) -> ToggleButton {
     let button = ToggleButton::new();
     button.add_css_class("recording-editor-webcam-layout-option");
     button.set_has_frame(false);
     button.set_hexpand(true);
-    let row = GtkBox::new(Orientation::Horizontal, 8);
-    row.set_hexpand(true);
-    row.set_margin_start(ui_px_i(2));
-    row.set_margin_end(ui_px_i(2));
-    let icon = Glyph::Webcam.widget();
-    icon.set_opacity(0.72);
-    row.append(&icon);
-    let label = Label::new(Some(&webcam_layout_name(layout)));
-    label.set_hexpand(true);
-    label.set_xalign(0.0);
-    label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    row.append(&label);
-    let tick = Label::new(Some("✓"));
-    tick.add_css_class("recording-editor-webcam-layout-tick");
-    row.append(&tick);
-    button.set_child(Some(&row));
+    let name = webcam_layout_name(layout);
+    button.update_property(&[gtk4::accessible::Property::Label(&name)]);
+    let column = GtkBox::new(Orientation::Vertical, ui_px_i(5));
+    column.append(&webcam_art::thumbnail(layout));
+    let caption = Label::new(Some(&name));
+    caption.add_css_class("recording-editor-redaction-card-label");
+    caption.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    column.append(&caption);
+    button.set_child(Some(&column));
     button
 }
 
-fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
-    use crate::recording::editor::webcam::{
-        CameraLayout, LayoutSettings, MAX_CUTOUT_INSET, MAX_CUTOUT_SIZE, MAX_SIZE, MAX_SPLIT_RATIO,
-        MIN_CUTOUT_SIZE, MIN_SIZE, MIN_SPLIT_RATIO,
-    };
-
-    let body = GtkBox::new(Orientation::Vertical, 8);
-    body.add_css_class("recording-editor-zoom-body");
-    body.add_css_class("video-clip-controls");
-    body.set_hexpand(true);
-
-    let (summary, count, when) = clip_summary("");
-    body.append(&summary);
-
-    let options = GtkBox::new(Orientation::Vertical, 4);
-    options.add_css_class("recording-editor-webcam-layout-options");
-    options.set_hexpand(true);
+fn build_layout_gallery(bindings: WebcamBindings) -> ClipsPage {
+    let options = sidebar_section(&t("Layouts"));
+    let top = GtkBox::new(Orientation::Horizontal, ui_px_i(6));
+    let bottom = GtkBox::new(Orientation::Horizontal, ui_px_i(6));
+    for row in [&top, &bottom] {
+        row.set_homogeneous(true);
+        options.body.append(row);
+    }
+    let layout_syncing = Rc::new(Cell::new(false));
     let mut layout_buttons: Vec<(CameraLayout, ToggleButton)> = Vec::new();
     let mut first_layout: Option<ToggleButton> = None;
     for (layout, tooltip) in WEBCAM_LAYOUTS {
@@ -784,8 +765,14 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
         }
         button.connect_toggled({
             let bindings = bindings.clone();
+            let syncing = layout_syncing.clone();
             move |button| {
-                if !button.is_active() {
+                if syncing.get() || !button.is_active() {
+                    return;
+                }
+                if !bindings.webcam.has_track() {
+                    button.set_active(false);
+                    bindings.choose_clip(button, Some(layout));
                     return;
                 }
                 (bindings.pause)();
@@ -797,13 +784,62 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
                         layouts.default_layout = layout;
                     }
                 });
+                if selected.is_none() {
+                    bindings.select_camera();
+                }
             }
         });
-        options.append(&button);
+        if layout_buttons.len() < 3 {
+            top.append(&button);
+        } else {
+            bottom.append(&button);
+        }
         layout_buttons.push((layout, button));
     }
-    body.append(&options);
+    let add = Button::with_label(&t("Add change"));
+    add.set_has_frame(false);
+    add.add_css_class("recording-editor-webcam-change-btn");
+    add.set_tooltip_text(Some(&t("Add a layout change at the playhead.")));
+    add.connect_clicked({
+        let bindings = bindings.clone();
+        move |_| bindings.add_cue()
+    });
+    options.body.append(&add);
+    let refresh = Rc::new(move || {
+        let has_track = bindings.webcam.has_track();
+        let layouts = bindings.webcam.layouts();
+        let (selected, at) = {
+            let state = bindings.state.lock().unwrap();
+            (state.webcam_selected_cue, state.playhead_seconds)
+        };
+        let editing = selected.and_then(|index| layouts.cues.get(index))
+            .map_or(layouts.default_layout, |cue| cue.layout);
+        layout_syncing.set(true);
+        for (layout, button) in &layout_buttons {
+            button.set_active(has_track && *layout == editing);
+        }
+        layout_syncing.set(false);
+        add.set_visible(has_track);
+        add.set_sensitive(!layouts.cues.iter().any(|cue| (cue.at - at).abs() < 0.05));
+    });
+    ClipsPage { widget: options.root, refresh }
+}
 
+#[path = "webcam_placement.rs"]
+mod webcam_placement;
+
+fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
+    use crate::recording::editor::webcam::{
+        CameraLayout, LayoutSettings, MAX_CUTOUT_INSET, MAX_CUTOUT_SIZE, MAX_SPLIT_RATIO,
+        MIN_CUTOUT_SIZE, MIN_SPLIT_RATIO,
+    };
+    let body = GtkBox::new(Orientation::Vertical, 8);
+    body.add_css_class("recording-editor-zoom-body");
+    body.add_css_class("video-clip-controls");
+    body.set_valign(Align::Start);
+    body.set_hexpand(true);
+    let (summary, count, when) = clip_summary("");
+    body.append(&summary);
     let layout_syncing = Rc::new(Cell::new(false));
     let transition_slider = FillSlider::new(&t("Transition"));
     transition_slider.set_range(0.0, 3.0);
@@ -822,66 +858,8 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
     body.append(&transition_slider.widget());
 
     let settings_sync = Rc::new(Cell::new(false));
-    let bubble_section = sidebar_section(&t("Bubble"));
-    let position_x =
-        FillSlider::new_with_value_text(&t("Horizontal position"), |value, _, _| {
-            format!("{:.0}%", value * 100.0)
-        });
-    position_x.set_range(0.0, 1.0);
-    position_x.set_increments(0.01, 0.1);
-    let position_y = FillSlider::new_with_value_text(&t("Vertical position"), |value, _, _| {
-        format!("{:.0}%", value * 100.0)
-    });
-    position_y.set_range(0.0, 1.0);
-    position_y.set_increments(0.01, 0.1);
-    let size_w = FillSlider::new_with_value_text(&t("Width"), |value, _, _| {
-        format!("{:.0}%", value * 100.0)
-    });
-    size_w.set_range(MIN_SIZE, MAX_SIZE);
-    size_w.set_increments(0.01, 0.1);
-    let size_h = FillSlider::new_with_value_text(&t("Height"), |value, _, _| {
-        format!("{:.0}%", value * 100.0)
-    });
-    size_h.set_range(MIN_SIZE, MAX_SIZE);
-    size_h.set_increments(0.01, 0.1);
-    let radius = FillSlider::new_with_value_text(&t("Corner radius"), |value, _, _| {
-        format!("{:.0}%", value * 100.0)
-    });
-    radius.set_range(0.0, 1.0);
-    radius.set_increments(0.01, 0.1);
-    let zoomed_scale = FillSlider::new_with_value_text(&t("Size while zoomed"), |value, _, _| {
-        format!("{:.0}%", value * 100.0)
-    });
-    zoomed_scale.set_range(0.25, 1.0);
-    zoomed_scale.set_increments(0.01, 0.1);
-    for (slider, change) in [
-        (
-            &position_x,
-            (|settings: &mut crate::recording::editor::webcam::LayerSettings, value: f64| {
-                settings.x = value
-            }) as fn(&mut crate::recording::editor::webcam::LayerSettings, f64),
-        ),
-        (&position_y, |settings, value| settings.y = value),
-        (&size_w, |settings, value| settings.w = value),
-        (&size_h, |settings, value| settings.h = value),
-        (&radius, |settings, value| settings.radius = value),
-        (&zoomed_scale, |settings, value| settings.zoomed_scale = value),
-    ] {
-        slider.connect_value_changed({
-            let bindings = bindings.clone();
-            let syncing = settings_sync.clone();
-            move |slider| {
-                if syncing.get() {
-                    return;
-                }
-                let value = slider.value();
-                bindings.update_settings(&|settings| change(settings, value));
-                (bindings.on_change)();
-            }
-        });
-        bubble_section.body.append(&slider.widget());
-    }
-    body.append(&bubble_section.root);
+    let bubble = webcam_placement::build(&bindings);
+    body.append(&bubble.widget);
 
     let split_section = sidebar_section(&t("Split"));
     let split_ratio = FillSlider::new_with_value_text(&t("Screen share"), |value, _, _| {
@@ -988,64 +966,15 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
     }
     body.append(&cutout_section.root);
 
-    let style_hint = Label::new(Some(&t("No placement settings for this style.")));
-    style_hint.add_css_class("recording-editor-zoom-hint");
-    style_hint.set_xalign(0.0);
-    style_hint.set_wrap(true);
-    body.append(&style_hint);
-
-    let cue_row = GtkBox::new(Orientation::Horizontal, 6);
-    cue_row.set_hexpand(true);
-    let add_cue = Button::with_label(&t("Add change"));
-    add_cue.set_has_frame(false);
-    add_cue.add_css_class("recording-editor-webcam-change-btn");
-    add_cue.set_hexpand(true);
-    add_cue.set_tooltip_text(Some(&t("Add a layout change at the playhead.")));
-    add_cue.connect_clicked({
-        let bindings = bindings.clone();
-        move |_| bindings.add_cue()
-    });
-    let delete_cue = Button::with_label(&t("Delete change"));
-    delete_cue.set_has_frame(false);
-    delete_cue.add_css_class("recording-editor-webcam-change-btn");
-    delete_cue.add_css_class("destructive");
-    delete_cue.set_hexpand(true);
-    delete_cue.set_tooltip_text(Some(&t("Delete this layout change.")));
-    delete_cue.connect_clicked({
-        let bindings = bindings.clone();
-        move |_| {
-            if let Some(index) = bindings
-                .state
-                .lock()
-                .unwrap()
-                .webcam_selected_cue
-                .filter(|&index| index != WEBCAM_CAMERA_SELECTION)
-            {
-                bindings.delete_cue_at(index);
-            }
-        }
-    });
-    cue_row.append(&add_cue);
-    cue_row.append(&delete_cue);
-    body.append(&cue_row);
-
     let refresh = {
         let state = bindings.state.clone();
         let webcam = bindings.webcam.clone();
         let count = count.clone();
         let when = when.clone();
         let transition_slider = transition_slider.clone();
-        let bubble_section = bubble_section.root.clone();
+        let bubble_section = bubble.widget.clone();
         let split_section = split_section.root.clone();
         let cutout_section = cutout_section.root.clone();
-        let style_hint = style_hint.clone();
-        let delete_cue = delete_cue.clone();
-        let position_x = position_x.clone();
-        let position_y = position_y.clone();
-        let size_w = size_w.clone();
-        let size_h = size_h.clone();
-        let radius = radius.clone();
-        let zoomed_scale = zoomed_scale.clone();
         let split_ratio = split_ratio.clone();
         let split_auto = split_auto.clone();
         let split_flip = split_flip.clone();
@@ -1059,7 +988,6 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
         Rc::new(move || {
             let has_track = webcam.has_track();
             let layouts = webcam.layouts().clamped();
-            let settings = webcam.settings().unwrap_or_default();
             let selected = state.lock().unwrap().webcam_selected_cue;
             let selected_valid = selected
                 .filter(|&index| index != WEBCAM_CAMERA_SELECTION)
@@ -1081,27 +1009,15 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
                 when.set_text("");
             }
             layout_syncing.set(true);
-            for (layout, button) in &layout_buttons {
-                button.set_active(*layout == editing);
-            }
             transition_slider.set_value(layouts.transition_seconds);
-            transition_slider.set_sensitive(has_track && !layouts.cues.is_empty());
-            delete_cue.set_visible(selected_valid.is_some());
-            bubble_section.set_visible(editing == CameraLayout::CameraOverlay);
-            split_section.set_visible(editing == CameraLayout::SplitScreen);
-            cutout_section.set_visible(editing == CameraLayout::CameraCutout);
-            style_hint.set_visible(matches!(
-                editing,
-                CameraLayout::FullscreenCamera | CameraLayout::ScreenOnly
-            ));
-            settings_sync.set(true);
-            position_x.set_value(settings.x);
-            position_y.set_value(settings.y);
-            size_w.set_value(settings.w);
-            size_h.set_value(settings.h);
-            radius.set_value(settings.radius);
-            zoomed_scale.set_value(settings.zoomed_scale);
-            settings_sync.set(false);
+            summary.set_visible(selected_valid.is_some());
+            transition_slider.widget().set_visible(selected_valid.is_some());
+            bubble_section.set_visible(has_track && editing == CameraLayout::CameraOverlay);
+            split_section.set_visible(has_track && editing == CameraLayout::SplitScreen);
+            cutout_section.set_visible(has_track && editing == CameraLayout::CameraCutout);
+            if has_track && editing == CameraLayout::CameraOverlay {
+                (bubble.refresh)();
+            }
             let frame_aspect = {
                 let guard = state.lock().unwrap();
                 f64::from(guard.metadata.width.max(1)) / f64::from(guard.metadata.height.max(1))
@@ -1134,7 +1050,7 @@ fn build_webcam_scope_page(bindings: WebcamBindings) -> ClipsPage {
 #[cfg(test)]
 mod webcam_panel_tests {
     #[test]
-    fn the_webcam_panel_keeps_the_clip_card_and_camera_controls() {
+    fn the_webcam_panel_leaves_source_and_geometry_controls_to_the_inspector() {
         let source = include_str!("tool_sidebar_webcam.rs");
         for control in [
             "Import camera clip…",
@@ -1151,6 +1067,9 @@ mod webcam_panel_tests {
             assert!(source.contains(control), "the Webcam panel needs {control}");
         }
         let production = source.split("mod webcam_panel_tests").next().unwrap();
+        let left = production.split("fn build_webcam_panel(").nth(1).unwrap().split("fn build_camera_scope_page").next().unwrap();
+        assert!(left.contains("build_layout_gallery(bindings)"));
+        assert!(!left.contains("build_camera_controls(") && !left.contains("build_clip_card("));
         assert!(!production.contains("changes_section"));
         assert!(!production.contains("Select a change on the timeline"));
     }
@@ -1162,10 +1081,8 @@ mod webcam_panel_tests {
             "fn build_camera_scope_page",
             "fn build_webcam_scope_page",
             "recording-editor-webcam-layout-option",
-            "recording-editor-webcam-layout-tick",
-            "Horizontal position",
-            "Vertical position",
-            "Size while zoomed",
+            "webcam_art::thumbnail(layout)",
+            "webcam_placement::build(&bindings)",
             "Screen share",
             "Automatic split",
             "Swap sides",
@@ -1174,9 +1091,7 @@ mod webcam_panel_tests {
             "Cutout size",
             "Edge softness",
             "Edge inset",
-            "No placement settings for this style.",
             "Add change",
-            "Delete change",
             "Change {current} of {total}",
         ] {
             assert!(source.contains(control), "the right sidebar Webcam panel needs {control}");

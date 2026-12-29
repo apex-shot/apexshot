@@ -6703,3 +6703,25 @@ msgstr ""
 
 msgid "Webcam Settings"
 msgstr "Paramètres de la webcam"
+
+msgid "Choose image…"
+msgstr "Choisir une image…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "Faites glisser pour positionner la caméra ou utilisez les touches fléchées"
+
+msgid "Drop or Paste a Video"
+msgstr "Déposez ou collez une vidéo"
+
+msgid "Replace"
+msgstr "Remplacer"
+
+msgid "Tone"
+msgstr "Teinte"
+
+msgid "Watermark position"
+msgstr "Position du filigrane"
+
+msgid "or click to browse"
+msgstr "ou cliquez pour parcourir"
+

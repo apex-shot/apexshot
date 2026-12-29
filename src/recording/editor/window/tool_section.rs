@@ -1,6 +1,7 @@
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
 use crate::i18n::t;
+use crate::recording::editor::webcam::CameraLayout;
 use gtk4::{
     prelude::*, Align, Box as GtkBox, DrawingArea, Label, Orientation, Stack, ToggleButton,
 };
@@ -10,6 +11,7 @@ pub(super) enum Glyph {
     Canvas,
     Cursor,
     Webcam,
+    CameraCue(CameraLayout),
     Redact,
     Clips,
     Video,
@@ -70,16 +72,59 @@ impl Glyph {
                     let _ = cr.stroke();
                 }
                 Self::Webcam => {
-                    rect(2., 4., 12., 12., 2.5);
+                    rect(0.8, 2.1, 18.4, 11.8, 4.3);
+                    let _ = cr.fill();
+                    cr.set_line_width(1.9);
+                    line(10., 13., 10., 17.2);
+                    line(4.7, 17.2, 15.3, 17.2);
                     let _ = cr.stroke();
-                    cr.move_to(14., 8.);
-                    cr.line_to(18., 5.5);
-                    cr.line_to(18., 14.5);
-                    cr.line_to(14., 12.);
-                    cr.close_path();
-                    let _ = cr.stroke();
-                    cr.arc(8., 10., 2.3, 0., TAU);
-                    let _ = cr.stroke();
+                    cr.set_operator(Operator::Clear);
+                    cr.arc(10., 8., 4., 0., TAU);
+                    let _ = cr.fill();
+                    cr.arc(16.2, 6., 0.9, 0., TAU);
+                    let _ = cr.fill();
+                    cr.set_operator(Operator::Over);
+                    cr.arc(10., 8., 2.1, 0., TAU);
+                    let _ = cr.fill();
+                }
+                Self::CameraCue(layout) => {
+                    cr.set_line_width(1.6);
+                    match layout {
+                        CameraLayout::SplitScreen => {
+                            rect(2., 3.5, 8., 13., 1.8);
+                            let _ = cr.stroke();
+                            rect(12.5, 2.7, 6.3, 14.6, 2.);
+                            let _ = cr.fill();
+                        }
+                        CameraLayout::CameraOverlay => {
+                            rect(2., 3., 15.5, 12., 2.5);
+                            let _ = cr.stroke();
+                            cr.set_operator(Operator::Clear);
+                            cr.arc(14.8, 13.8, 5.7, 0., TAU);
+                            let _ = cr.fill();
+                            cr.set_operator(Operator::Over);
+                            cr.arc(14.8, 13.8, 4., 0., TAU);
+                            let _ = cr.fill();
+                        }
+                        CameraLayout::CameraCutout => {
+                            cr.arc(10., 6., 3.5, 0., TAU);
+                            let _ = cr.fill();
+                            cr.move_to(3., 17.);
+                            cr.curve_to(3., 8.5, 17., 8.5, 17., 17.);
+                            let _ = cr.fill();
+                        }
+                        CameraLayout::FullscreenCamera => {
+                            rect(2., 3.5, 16., 13., 2.5);
+                            let _ = cr.stroke();
+                            cr.arc(10., 10., 3.6, 0., TAU);
+                            let _ = cr.fill();
+                        }
+                        CameraLayout::ScreenOnly => {
+                            rect(2., 3., 16., 11., 2.);
+                            line(6., 17., 14., 17.);
+                            let _ = cr.stroke();
+                        }
+                    }
                 }
                 Self::Cursor => {
                     cr.move_to(3., 2.);

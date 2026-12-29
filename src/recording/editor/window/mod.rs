@@ -462,6 +462,65 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
     });
     preview_widget.add_controller(drop_target);
 
+    // Only the empty stage accepts file paste. Never replace an edit if a
+    // different video opens while the clipboard owner is responding.
+    let paste = EventControllerKey::new();
+    paste.connect_key_pressed({
+        let window = window.downgrade();
+        let state = state.clone();
+        let media = media.clone();
+        let webcam = webcam.clone();
+        let filmstrip = filmstrip.clone();
+        let ping = ping.clone();
+        let export_flow_active = export_flow_active.clone();
+        move |_, key, _, modifiers| {
+            if !matches!(key, gdk::Key::v | gdk::Key::V)
+                || modifiers & gtk4::accelerator_get_default_mod_mask()
+                    != gdk::ModifierType::CONTROL_MASK
+                || state.lock().unwrap().metadata.duration_seconds > 0.0
+            {
+                return glib::Propagation::Proceed;
+            }
+            let Some(editor) = window.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let window = window.clone();
+            let state = state.clone();
+            let media = media.clone();
+            let webcam = webcam.clone();
+            let filmstrip = filmstrip.clone();
+            let ping = ping.clone();
+            let export_flow_active = export_flow_active.clone();
+            editor.clipboard().read_value_async(
+                gdk::FileList::static_type(),
+                glib::Priority::DEFAULT,
+                None::<&gio::Cancellable>,
+                move |result| {
+                    let Some(window) = window.upgrade() else {
+                        return;
+                    };
+                    if export_flow_active.get()
+                        || dialogs::editor_root(&window).is_none_or(|root| !root.is_sensitive())
+                        || state.lock().unwrap().metadata.duration_seconds > 0.0
+                    {
+                        return;
+                    }
+                    let path = result
+                        .ok()
+                        .and_then(|value| value.get::<gdk::FileList>().ok())
+                        .and_then(|list| list.files().first()?.path());
+                    if let Some(path) = path.filter(|path| path.is_file()) {
+                        load_preview_video(
+                            path, &state, &media, &webcam, &filmstrip, &window, &ping,
+                        );
+                    }
+                },
+            );
+            glib::Propagation::Stop
+        }
+    });
+    window.add_controller(paste);
+
     let open_video_chooser = OpenVideoChooser::default();
     let open_click = GestureClick::new();
     open_click.set_button(1);

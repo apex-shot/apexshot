@@ -12,17 +12,16 @@ use gtk4::{
 };
 
 use crate::capture::editor::window::icon_names;
-use crate::capture::editor::window::motion_render::{paint_canvas_watermark, MotionStage};
 use crate::i18n::t;
 use crate::recording::editor::model::{MotionWatermark, WatermarkMode, WatermarkStyle};
 
 use super::session::MotionSession;
 use super::watermark_pad::MotionWatermarkPad;
 
-const PAGE_ORDER: [WatermarkMode; 3] = [
-    WatermarkMode::ImageText,
-    WatermarkMode::Image,
-    WatermarkMode::Text,
+const MODES: [(WatermarkMode, &str); 3] = [
+    (WatermarkMode::Text, "Text"),
+    (WatermarkMode::Image, "Image"),
+    (WatermarkMode::ImageText, "Both"),
 ];
 const STYLE_ORDER: [WatermarkStyle; 4] = [
     WatermarkStyle::Default,
@@ -30,28 +29,12 @@ const STYLE_ORDER: [WatermarkStyle; 4] = [
     WatermarkStyle::Glass,
     WatermarkStyle::Badge,
 ];
-const STYLE_LABELS: [&str; 4] = ["Default", "Shadow", "Glass", "Badge"];
-const STYLE_TILE_EDGE: f64 = 47.0;
-const STYLE_TILE_RADIUS: f64 = 10.0;
-const STYLE_SAMPLE_LEFT_INSET: f64 = 6.0;
-/// Wider than a tile so pango lays the whole wordmark out and the tile's own
-/// clip crops it, instead of the renderer ellipsizing it before the crop.
-const STYLE_SAMPLE_STAGE_WIDTH: f64 = 132.0;
-const STYLE_SAMPLE_STAGE_HEIGHT: f64 = 36.0;
-/// The stage height caps the font at 12px, which draws the logo at 15px, and
-/// the budget is small enough that pango also narrows the wordmark to about
-/// 10px instead of ellipsizing it.
-const STYLE_SAMPLE_SIZE: f64 = 0.50;
-const STYLE_LOGO_EDGE: u32 = 32;
-const STYLE_LOGO_PNG: &[u8] = include_bytes!("../../../../../media/apexshot-logo-400.png");
+const STYLE_LABELS: [&str; 4] = ["Plain", "Shadow", "Glass", "Badge"];
 
 /// Watermark coordinates are normalized to the canvas so placement remains
 /// stable between static and motion previews and exports.
 ///
-/// The page keeps the picker and the text field on every mode so an upload on
-/// the Text page and typing on the Image page both have a way to reach the
-/// combined mode. Nothing here stores a sample: the carousel shows the current
-/// resource and wordmark, and the style tiles draw their own previews.
+/// Switching modes hides unused fields without discarding their contents.
 pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     window: &ApplicationWindow,
     session: &MotionSession,
@@ -74,103 +57,18 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
 
     let initial_page = watermark.mode;
     let page = Rc::new(Cell::new(initial_page));
-    let active_dot = Rc::new(Cell::new(page_index(initial_page)));
-
-    // ── Mode carousel ──
-    let carousel = GtkBox::new(Orientation::Vertical, 8);
-    let carousel_row = GtkBox::new(Orientation::Horizontal, 6);
-    let prev = nav_button(
-        icon_names::custom::CHEVRON_LEFT_SYMBOLIC,
-        "Previous watermark mode",
-    );
-    let next = nav_button(
-        icon_names::shipped::CHEVRON_RIGHT_REGULAR,
-        "Next watermark mode",
-    );
-    let carousel_content = GtkBox::new(Orientation::Horizontal, 6);
-    carousel_content.set_hexpand(true);
-    carousel_content.set_halign(Align::Center);
-    carousel_content.set_valign(Align::Center);
-    carousel_content.set_can_target(false);
-
-    // An uploaded mark is shown as itself; with nothing uploaded, the mode
-    // shows a plain symbolic image icon instead of placeholder artwork.
-    let carousel_image = DrawingArea::new();
-    carousel_image.set_content_width(ui_px(22.0));
-    carousel_image.set_content_height(ui_px(22.0));
-    carousel_image.set_valign(Align::Center);
-    carousel_image.set_can_target(false);
-    carousel_image.set_visible(false);
-    carousel_image.set_draw_func({
-        let runtime = session.runtime.clone();
-        move |_, cr, width, height| {
-            let surface = runtime
-                .try_borrow()
-                .ok()
-                .and_then(|runtime| runtime.watermark_surface.clone());
-            if let Some(surface) = surface {
-                paint_thumbnail_surface(cr, width, height, &surface);
-            }
-        }
+    let modes = GtkBox::new(Orientation::Horizontal, 0);
+    modes.add_css_class("recording-editor-bg-tabs");
+    modes.set_homogeneous(true);
+    let mode_buttons = MODES.map(|(mode, label)| {
+        let button = tone_button(label);
+        modes.append(&button);
+        (mode, button)
     });
-
-    let carousel_icon = Image::from_icon_name("image-x-generic-symbolic");
-    carousel_icon.set_pixel_size(ui_px(15.0));
-    carousel_icon.set_valign(Align::Center);
-    carousel_icon.set_can_target(false);
-    carousel_icon.add_css_class("dim-label");
-
-    let carousel_label = Label::new(Some(&t("Watermark")));
-    carousel_label.set_valign(Align::Center);
-    carousel_label.set_xalign(0.5);
-    carousel_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    carousel_label.set_max_width_chars(14);
-    carousel_label.set_single_line_mode(true);
-    carousel_label.set_can_target(false);
-    carousel_label.add_css_class("editor-bg-mark-name");
-
-    carousel_content.append(&carousel_image);
-    carousel_content.append(&carousel_icon);
-    carousel_content.append(&carousel_label);
-
-    carousel_row.append(&prev);
-    carousel_row.append(&carousel_content);
-    carousel_row.append(&next);
-    carousel.append(&carousel_row);
-
-    let dots = DrawingArea::new();
-    dots.set_content_width(ui_px(40.0));
-    dots.set_content_height(ui_px(8.0));
-    dots.set_halign(Align::Center);
-    dots.set_can_target(false);
-    dots.set_draw_func({
-        let active_dot = active_dot.clone();
-        move |widget, cr, width, height| {
-            let color = widget.color();
-            let active = active_dot.get();
-            let gap = ui_px_f(12.0);
-            let start = (f64::from(width) - gap * 2.0) * 0.5;
-            for index in 0..PAGE_ORDER.len() {
-                let selected = index == active;
-                cr.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    if selected { 0.9 } else { 0.26 },
-                );
-                cr.arc(
-                    start + index as f64 * gap,
-                    f64::from(height) * 0.5,
-                    ui_px_f(3.0),
-                    0.0,
-                    std::f64::consts::TAU,
-                );
-                cr.fill().ok();
-            }
-        }
-    });
-    carousel.append(&dots);
-    body.append(&carousel);
+    for (_, button) in &mode_buttons[1..] {
+        button.set_group(Some(&mode_buttons[0].1));
+    }
+    body.append(&modes);
 
     // ── Image picker ──
     let selected_name = watermark
@@ -194,8 +92,10 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
             .as_deref()
             .unwrap_or(&t("Choose Watermark Image")),
     ));
-    let picker_inner = GtkBox::new(Orientation::Horizontal, 0);
-    picker_inner.set_halign(Align::Center);
+    picker.set_hexpand(true);
+    let picker_inner = GtkBox::new(Orientation::Horizontal, ui_px(7.0));
+    picker_inner.set_margin_start(ui_px(6.0));
+    picker_inner.set_margin_end(ui_px(8.0));
     let thumbnail = DrawingArea::new();
     thumbnail.add_css_class("recording-editor-bg-custom-swatch");
     thumbnail.set_content_width(ui_px(28.0));
@@ -225,17 +125,18 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     thumbnail_placeholder.set_visible(!initial_surface);
     picker_inner.append(&thumbnail);
     picker_inner.append(&thumbnail_placeholder);
+    let filename = Label::new(None);
+    filename.set_xalign(0.0);
+    filename.set_hexpand(true);
+    filename.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    filename.set_max_width_chars(14);
+    picker_inner.append(&filename);
     picker.set_child(Some(&picker_inner));
     picker_row.append(&picker);
 
-    let clear = Button::new();
-    clear.set_has_frame(false);
-    clear.add_css_class("editor-footer-icon-button");
-    clear.set_size_request(ui_px(28.0), ui_px(28.0));
+    let clear = Button::from_icon_name(icon_names::custom::USER_TRASH_SYMBOLIC);
+    clear.add_css_class("editor-mark-delete");
     clear.set_valign(Align::Center);
-    let clear_icon = Image::from_icon_name(icon_names::custom::USER_TRASH_SYMBOLIC);
-    clear_icon.set_pixel_size(ui_px(14.0));
-    clear.set_child(Some(&clear_icon));
     clear.set_tooltip_text(Some(&t("Remove the watermark image")));
     clear.set_sensitive(selected_name.is_some());
     clear.set_visible(selected_name.is_some());
@@ -259,68 +160,32 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     text_entry.set_tooltip_text(Some(&t("Watermark text")));
     text_row.append(&text_glyph);
     text_row.append(&text_entry);
-    picker_row.append(&text_row);
     picker_row.append(&clear);
-    body.append(&picker_row);
+    let content = GtkBox::new(Orientation::Vertical, ui_px(6.0));
+    content.append(&text_row);
+    content.append(&picker_row);
+    body.append(&content);
 
-    // ── Style tiles ──
-    let style_row = GtkBox::new(Orientation::Horizontal, 3);
-    style_row.set_homogeneous(true);
-    style_row.set_hexpand(true);
-    // The sample wordmark uses the shipped mark; decode it once for the whole
-    // panel so drawing a tile never touches disk.
-    let style_logo = style_logo_surface();
-    let style_buttons: Rc<RefCell<Vec<(WatermarkStyle, ToggleButton)>>> =
-        Rc::new(RefCell::new(Vec::new()));
-    let tile_areas: Rc<Vec<DrawingArea>> = Rc::new(
-        STYLE_ORDER
-            .iter()
-            .enumerate()
-            .map(|(index, style)| {
-                let (button, area) =
-                    style_tile(*style, session.runtime.clone(), style_logo.clone());
-                style_buttons.borrow_mut().push((*style, button.clone()));
-                let cell = GtkBox::new(Orientation::Vertical, 4);
-                cell.add_css_class("editor-frame-tile-cell");
-                cell.set_hexpand(true);
-                cell.set_halign(Align::Fill);
-                button.set_halign(Align::Center);
-                cell.append(&button);
-                // Both label classes exist across the two Motion style
-                // sheets; whichever sheet is installed styles the caption.
-                let label = Label::new(Some(&t(STYLE_LABELS[index])));
-                label.add_css_class("editor-frame-tile-label");
-                label.add_css_class("editor-frame-style-label");
-                label.set_xalign(0.5);
-                label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                label.set_max_width_chars(8);
-                cell.append(&label);
-                style_row.append(&cell);
-                area
-            })
-            .collect(),
-    );
-    let first_style: Option<ToggleButton> = style_buttons
-        .borrow()
-        .first()
-        .map(|(_, button)| button.clone());
-    if let Some(first_style) = first_style {
-        for (_, button) in style_buttons.borrow().iter().skip(1) {
-            button.set_group(Some(&first_style));
-        }
+    let style_row = gtk4::Grid::new();
+    style_row.set_column_homogeneous(true);
+    style_row.set_column_spacing(ui_px(6.0) as u32);
+    style_row.set_row_spacing(ui_px(6.0) as u32);
+    let styles = std::array::from_fn::<_, 4, _>(|index| {
+        let style = STYLE_ORDER[index];
+        let button = style_choice(style, &t(STYLE_LABELS[index]), session.runtime.clone());
+        style_row.attach(&button, (index % 2) as i32, (index / 2) as i32, 1, 1);
+        (style, button)
+    });
+    for (_, button) in &styles[1..] {
+        button.set_group(Some(&styles[0].1));
     }
-    for (style, button) in style_buttons.borrow().iter() {
-        if *style == watermark.style {
-            button.set_active(true);
-        }
+    for (style, button) in &styles {
+        button.set_active(*style == watermark.style);
     }
-    body.append(&style_row);
-
     // ── Light / Dark ──
     let tone_row = GtkBox::new(Orientation::Horizontal, 0);
     tone_row.add_css_class("recording-editor-bg-tabs");
     tone_row.set_homogeneous(true);
-    tone_row.set_hexpand(true);
     let light_button = tone_button("Light");
     let dark_button = tone_button("Dark");
     dark_button.set_group(Some(&light_button));
@@ -331,28 +196,26 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
     }
     tone_row.append(&light_button);
     tone_row.append(&dark_button);
-    body.append(&tone_row);
+    let appearance = GtkBox::new(Orientation::Horizontal, ui_px(8.0));
+    appearance.add_css_class("editor-mark-appearance");
+    let heading = Label::new(Some(&t("Tone")));
+    heading.set_xalign(0.0);
+    heading.set_hexpand(true);
+    appearance.append(&heading);
+    tone_row.set_hexpand(false);
+    appearance.append(&tone_row);
+    let details = GtkBox::new(Orientation::Vertical, ui_px(8.0));
+    body.append(&details);
 
     // ── Position / Size / Inset ──
     let (pad, pad_widget) = MotionWatermarkPad::new(session.runtime.clone());
-    let controls = GtkBox::new(Orientation::Horizontal, 6);
-    controls.add_css_class("editor-bg-mark-controls");
-    controls.set_homogeneous(true);
-    controls.set_hexpand(true);
-
-    let position_cell = GtkBox::new(Orientation::Vertical, 3);
-    position_cell.add_css_class("editor-frame-tile-cell");
-    position_cell.set_hexpand(true);
-    let position_field = GtkBox::new(Orientation::Horizontal, 0);
-    position_field.add_css_class("editor-motion-content-field");
-    position_field.set_hexpand(true);
-    position_field.set_size_request(-1, ui_px(54.0));
-    position_field.set_valign(Align::Center);
     pad_widget.set_hexpand(true);
-    position_field.append(&pad_widget);
-    position_cell.append(&position_field);
-    position_cell.append(&control_label("Position"));
-    controls.append(&position_cell);
+    pad_widget.update_property(&[gtk4::accessible::Property::Label(&t("Watermark position"))]);
+    details.append(&appearance);
+    details.append(&pad_widget);
+    let dimensions = GtkBox::new(Orientation::Horizontal, ui_px(8.0));
+    dimensions.set_homogeneous(true);
+    dimensions.add_css_class("editor-bg-mark-controls");
 
     let (size_cell, set_size_display) = compact_percent_cell(
         "Size",
@@ -384,7 +247,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
             move || end_live_preview(&runtime, &preview)
         }),
     );
-    controls.append(&size_cell);
+    dimensions.append(&size_cell);
 
     let (inset_cell, set_inset_display) = compact_percent_cell(
         "Inset",
@@ -416,63 +279,56 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
             move || end_live_preview(&runtime, &preview)
         }),
     );
-    controls.append(&inset_cell);
-    body.append(&controls);
+    dimensions.append(&inset_cell);
+    details.append(&dimensions);
+    details.append(&style_row);
 
     // ── Wiring ──
 
     let refresh_page: Rc<dyn Fn()> = Rc::new({
         let runtime = session.runtime.clone();
         let page = page.clone();
-        let active_dot = active_dot.clone();
-        let dots = dots.clone();
-        let prev = prev.downgrade();
-        let next = next.downgrade();
+        let buttons = mode_buttons
+            .each_ref()
+            .map(|(mode, button)| (*mode, button.downgrade()));
         let clear = clear.downgrade();
-        let carousel_image = carousel_image.clone();
-        let carousel_icon = carousel_icon.clone();
-        let carousel_label = carousel_label.clone();
+        let picker_row = picker_row.downgrade();
+        let text_row = text_row.downgrade();
+        let details = details.downgrade();
+        let appearance = appearance.downgrade();
         let pad_area = pad_widget;
         let set_size_display = set_size_display.clone();
         let set_inset_display = set_inset_display.clone();
         move || {
-            let (Some(prev), Some(next), Some(clear)) =
-                (prev.upgrade(), next.upgrade(), clear.upgrade())
+            let (Some(picker_row), Some(text_row), Some(clear)) =
+                (picker_row.upgrade(), text_row.upgrade(), clear.upgrade())
             else {
                 return;
             };
-            let index = page_index(page.get());
-            active_dot.set(index);
-            dots.queue_draw();
-            prev.set_sensitive(index > 0);
-            next.set_sensitive(index + 1 < PAGE_ORDER.len());
-            let (has_image, text, has_surface, size, inset) = runtime
-                .try_borrow()
-                .map(|runtime| {
-                    let watermark = canvas_settings(&runtime.motion.watermark);
-                    (
-                        watermark.image_file_name.is_some(),
-                        watermark.text,
-                        runtime.watermark_surface.is_some(),
-                        watermark.size,
-                        watermark.inset,
-                    )
-                })
-                .unwrap_or((false, String::new(), false, 0.0, 0.0));
+            let mark = canvas_settings(&runtime.borrow().motion.watermark);
+            let (size, inset) = (mark.size, mark.inset);
+            let has_image = mark.image_file_name.is_some();
             let mode = page.get();
-            let empty_text = t("Watermark");
-            carousel_label.set_text(if text.trim().is_empty() {
-                empty_text.as_str()
-            } else {
-                text.as_str()
-            });
-            carousel_label.set_visible(mode.uses_text());
-            let show_image = mode.uses_image() && has_surface;
-            carousel_image.set_visible(show_image);
-            if show_image {
-                carousel_image.queue_draw();
+            for (candidate, button) in &buttons {
+                if *candidate == mode {
+                    if let Some(button) = button.upgrade() {
+                        button.set_active(true);
+                    }
+                }
             }
-            carousel_icon.set_visible(mode.uses_image() && !has_surface);
+            picker_row.set_visible(mode.uses_image());
+            text_row.set_visible(mode.uses_text());
+            let has_text = mode.uses_text() && !mark.text.trim().is_empty();
+            if let Some(details) = details.upgrade() {
+                details.set_visible(
+                    has_text || (mode.uses_image() && runtime.borrow().watermark_surface.is_some()),
+                );
+            }
+            if let Some(appearance) = appearance.upgrade() {
+                appearance.set_visible(
+                    has_text || matches!(mark.style, WatermarkStyle::Glass | WatermarkStyle::Badge),
+                );
+            }
             clear.set_visible(has_image);
             clear.set_sensitive(has_image);
             // The controls follow the shared mark without rebuilding the panel.
@@ -502,6 +358,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
                         .and_then(|name| name.to_str())
                         .map(str::to_owned)
                 });
+            filename.set_text(selected_name.as_deref().unwrap_or(&t("Choose image…")));
             let empty_tooltip = t("Choose Watermark Image");
             picker.set_tooltip_text(Some(selected_name.as_deref().unwrap_or(&empty_tooltip)));
             let has_surface = runtime
@@ -535,62 +392,39 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
         }
     });
 
-    prev.connect_clicked({
-        let page = page.clone();
+    for (mode, button) in mode_buttons {
         let select_page = select_page.clone();
-        move |_| {
-            let index = page_index(page.get());
-            if index > 0 {
-                select_page(PAGE_ORDER[index - 1]);
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                select_page(mode);
             }
-        }
-    });
-    next.connect_clicked({
-        let page = page.clone();
-        let select_page = select_page.clone();
-        move |_| {
-            let index = page_index(page.get());
-            if index + 1 < PAGE_ORDER.len() {
-                select_page(PAGE_ORDER[index + 1]);
-            }
-        }
-    });
+        });
+    }
 
-    let select_style: Rc<dyn Fn(WatermarkStyle)> = Rc::new({
+    for &(style, ref button) in &styles {
         let runtime = session.runtime.clone();
         let preview = preview.clone();
-        let tile_areas = tile_areas.clone();
-        move |style| {
-            {
-                let mut runtime = runtime.borrow_mut();
-                if runtime.motion.watermark.style == style {
-                    return;
-                }
-                begin_watermark_edit(&mut runtime, false);
-                runtime.motion.watermark.style = style;
+        let refresh = refresh_page.clone();
+        button.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
             }
-            for area in tile_areas.iter() {
-                area.queue_draw();
+            let mut runtime = runtime.borrow_mut();
+            if runtime.motion.watermark.style == style {
+                return;
             }
+            begin_watermark_edit(&mut runtime, false);
+            runtime.motion.watermark.style = style;
+            drop(runtime);
+            refresh();
             preview.queue_draw();
-        }
-    });
-    for (style, button) in style_buttons.borrow().iter() {
-        button.connect_toggled({
-            let select_style = select_style.clone();
-            let style = *style;
-            move |button| {
-                if button.is_active() {
-                    select_style(style);
-                }
-            }
         });
     }
 
     let apply_dark: Rc<dyn Fn(bool)> = Rc::new({
         let runtime = session.runtime.clone();
         let preview = preview.clone();
-        let tile_areas = tile_areas.clone();
+        let refresh = refresh_page.clone();
         move |dark| {
             {
                 let mut runtime = runtime.borrow_mut();
@@ -601,9 +435,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
                 runtime.motion.watermark.dark = dark;
             }
             preview.queue_draw();
-            for area in tile_areas.iter() {
-                area.queue_draw();
-            }
+            refresh();
         }
     });
     light_button.connect_toggled({
@@ -778,7 +610,7 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
 
     // Static and Motion build separate inspectors around one mark. Refresh
     // on restore, undo and mode changes without writing stale fields back.
-    refresh_page();
+    refresh_content();
     panel.add_tick_callback({
         let runtime = session.runtime.clone();
         let previous = RefCell::new(None::<MotionWatermark>);
@@ -800,9 +632,12 @@ pub(in crate::capture::editor::window) fn build_motion_watermark_panel(
                 text_entry.set_text(&mark.text);
                 text_entry.unblock_signal(&text_changed);
             }
-            for (style, button) in style_buttons.borrow().iter() {
+            for (style, button) in &styles {
                 if *style == mark.style {
                     button.set_active(true);
+                }
+                if let Some(sample) = button.child() {
+                    sample.queue_draw();
                 }
             }
             if mark.dark {
@@ -844,25 +679,61 @@ fn begin_watermark_edit(runtime: &mut super::MotionRuntime, continuous: bool) {
     }
 }
 
-fn page_index(mode: WatermarkMode) -> usize {
-    PAGE_ORDER
-        .iter()
-        .position(|candidate| *candidate == mode)
-        .unwrap_or(0)
-}
-
-/// Decode and pre-scale the shipped mark once per panel. The renderer draws
-/// it at roughly 15px, so a small cached surface avoids both per-frame I/O
-/// and a 400px downscale on every tile repaint.
-fn style_logo_surface() -> Option<ImageSurface> {
-    let decoded = image::load_from_memory(STYLE_LOGO_PNG).ok()?.into_rgba8();
-    let scaled = image::imageops::resize(
-        &decoded,
-        STYLE_LOGO_EDGE,
-        STYLE_LOGO_EDGE,
-        image::imageops::FilterType::Lanczos3,
-    );
-    crate::capture::editor::render::rgba_image_to_surface(&scaled)
+/// Render each option's name in its own finish. The larger position pad is
+/// the only sample that needs the user's text or image.
+fn style_choice(
+    style: WatermarkStyle,
+    name: &str,
+    runtime: Rc<RefCell<super::MotionRuntime>>,
+) -> ToggleButton {
+    use super::super::motion_render::{paint_canvas_watermark, MotionStage};
+    let button = ToggleButton::new();
+    button.set_has_frame(false);
+    button.set_hexpand(true);
+    button.add_css_class("editor-mark-style");
+    button.update_property(&[gtk4::accessible::Property::Label(name)]);
+    let area = DrawingArea::new();
+    area.set_content_height(ui_px(40.0));
+    area.set_can_target(false);
+    let name = name.to_owned();
+    area.set_draw_func(move |_, cr, width, height| {
+        let Ok(runtime) = runtime.try_borrow() else {
+            return;
+        };
+        let dark = runtime.motion.watermark.dark;
+        let selected = runtime.motion.watermark.style == style;
+        let (w, h) = (f64::from(width), f64::from(height));
+        let base = if dark { 0.84 } else { 0.21 };
+        cr.set_source_rgb(base, base, base);
+        crate::capture::editor::render::rounded_rect_path(cr, 0.0, 0.0, w, h, ui_px_f(8.0));
+        let _ = cr.fill();
+        let sample = MotionWatermark {
+            enabled: true,
+            canvas: true,
+            style,
+            dark,
+            text: name.clone(),
+            mode: WatermarkMode::Text,
+            position: (0.5, 0.5),
+            inset: 0.0,
+            size: (ui_px_f(68.0) / w.max(1.0)).min(0.8),
+            ..Default::default()
+        };
+        paint_canvas_watermark(cr, MotionStage::rect_at(0.0, 0.0, w, h), &sample, None);
+        if selected {
+            cr.set_source_rgb(1.0, 0.404, 0.051);
+            cr.arc(
+                w - ui_px_f(8.0),
+                ui_px_f(8.0),
+                ui_px_f(2.5),
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        }
+    });
+    button.set_child(Some(&area));
+    button
 }
 
 fn end_live_preview(runtime: &Rc<RefCell<super::MotionRuntime>>, preview: &DrawingArea) {
@@ -907,114 +778,12 @@ fn text_glyph_icon() -> DrawingArea {
     area
 }
 
-fn nav_button(icon: &str, tooltip: &str) -> Button {
-    let button = Button::new();
-    button.set_has_frame(false);
-    button.add_css_class("editor-bg-mark-nav");
-    button.set_valign(Align::Center);
-    let image = Image::from_icon_name(icon);
-    image.set_pixel_size(ui_px(17.0));
-    button.set_child(Some(&image));
-    button.set_tooltip_text(Some(&t(tooltip)));
-    button
-}
-
 fn tone_button(label: &str) -> ToggleButton {
     let button = ToggleButton::with_label(&t(label));
     button.add_css_class("recording-editor-bg-tab");
     button.set_has_frame(false);
     button.set_hexpand(true);
     button
-}
-
-fn style_tile(
-    style: WatermarkStyle,
-    runtime: Rc<RefCell<super::MotionRuntime>>,
-    logo: Option<ImageSurface>,
-) -> (ToggleButton, DrawingArea) {
-    let button = ToggleButton::new();
-    button.set_has_frame(false);
-    button.add_css_class("editor-frame-style-tile");
-    button.set_tooltip_text(Some(&t("Watermark style")));
-    let area = DrawingArea::new();
-    area.set_content_width(ui_px(STYLE_TILE_EDGE));
-    area.set_content_height(ui_px(STYLE_TILE_EDGE));
-    area.set_can_target(false);
-    area.set_draw_func(move |widget, cr, width, height| {
-        let (dark, active) = runtime
-            .try_borrow()
-            .map(|runtime| {
-                let watermark = &runtime.motion.watermark;
-                (watermark.dark, watermark.style == style)
-            })
-            .unwrap_or((false, false));
-        let tile_w = f64::from(width.max(1));
-        let tile_h = f64::from(height.max(1));
-        let stage_w = STYLE_SAMPLE_STAGE_WIDTH.max(tile_w);
-        let stage_h = STYLE_SAMPLE_STAGE_HEIGHT.min(tile_h);
-        let stage_y = (tile_h - stage_h) * 0.5;
-        let _ = cr.save();
-        crate::capture::editor::render::rounded_rect_path(
-            cr,
-            2.5,
-            2.5,
-            tile_w - 5.0,
-            tile_h - 5.0,
-            STYLE_TILE_RADIUS,
-        );
-        cr.set_source_rgb(0.10, 0.19, 0.45);
-        cr.fill_preserve().ok();
-        cr.clip();
-        let mut sample = MotionWatermark::default();
-        sample.enabled = true;
-        sample.canvas = true;
-        sample.mode = WatermarkMode::ImageText;
-        sample.style = style;
-        sample.dark = dark;
-        sample.text = "ApexShot".into();
-        sample.size = STYLE_SAMPLE_SIZE;
-        // A zero x position pins the mark's left edge to the inset margin, so
-        // the sample begins just inside the tile and its tail falls off the
-        // right edge.
-        sample.inset = (STYLE_SAMPLE_LEFT_INSET / stage_w.min(stage_h)).clamp(0.0, 0.45);
-        sample.position = (0.0, 0.5);
-        paint_canvas_watermark(
-            cr,
-            MotionStage::rect_at(0.0, stage_y, stage_w, stage_h),
-            &sample,
-            logo.as_ref(),
-        );
-        let _ = cr.restore();
-        if active {
-            draw_style_tile_selection_ring(widget, cr, width, height);
-        }
-    });
-    button.set_child(Some(&area));
-    (button, area)
-}
-
-/// Keep a narrow gap between the preview and its selection ring.
-fn draw_style_tile_selection_ring(widget: &DrawingArea, cr: &Context, width: i32, height: i32) {
-    let color = widget.color();
-    let width = f64::from(width.max(1));
-    let height = f64::from(height.max(1));
-    let inset = 0.5;
-    crate::capture::editor::render::rounded_rect_path(
-        cr,
-        inset,
-        inset,
-        (width - inset * 2.0).max(1.0),
-        (height - inset * 2.0).max(1.0),
-        STYLE_TILE_RADIUS + 2.0,
-    );
-    cr.set_source_rgba(
-        f64::from(color.red()),
-        f64::from(color.green()),
-        f64::from(color.blue()),
-        0.9,
-    );
-    cr.set_line_width(ui_px_f(1.0));
-    cr.stroke().ok();
 }
 
 fn control_label(label: &str) -> Label {
@@ -1038,18 +807,20 @@ fn compact_percent_cell(
     on_change: Rc<dyn Fn(f64, bool)>,
     on_end: Rc<dyn Fn()>,
 ) -> (GtkBox, Rc<dyn Fn(f64)>) {
-    let cell = GtkBox::new(Orientation::Vertical, 3);
-    cell.add_css_class("editor-frame-tile-cell");
+    let cell = GtkBox::new(Orientation::Horizontal, ui_px(5.0));
     cell.set_hexpand(true);
-
+    let label = control_label(title);
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    cell.append(&label);
     let field = GtkBox::new(Orientation::Horizontal, 0);
     field.add_css_class("editor-motion-content-field");
-    field.set_hexpand(true);
-    field.set_size_request(-1, ui_px(54.0));
+    field.set_size_request(ui_px(58.0), ui_px(35.0));
     field.set_valign(Align::Center);
 
     let entry = Entry::new();
     let value = Rc::new(Cell::new(initial_percent.clamp(min_percent, max_percent)));
+    entry.update_property(&[gtk4::accessible::Property::Label(&t(tooltip))]);
     entry.set_text(&format!("{:.0}", value.get()));
     entry.set_width_chars(3);
     entry.set_max_width_chars(4);
@@ -1059,8 +830,11 @@ fn compact_percent_cell(
     entry.set_valign(Align::Center);
     entry.set_tooltip_text(Some(&t(tooltip)));
     field.append(&entry);
+    let unit = Label::new(Some("%"));
+    unit.add_css_class("dim-label");
+    unit.set_margin_end(ui_px(7.0));
+    field.append(&unit);
     cell.append(&field);
-    cell.append(&control_label(title));
 
     let commit: Rc<dyn Fn(f64, bool)> = Rc::new({
         let entry = entry.downgrade();

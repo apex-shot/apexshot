@@ -6672,3 +6672,25 @@ msgid ""
 "The camera clip is removed from this project. Your original files stay intact."
 msgstr ""
 "Клип камеры удаляется из этого проекта. Ваши исходные файлы остаются без изменений."
+
+msgid "Choose image…"
+msgstr "Выбрать изображение…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "Перетащите камеру, чтобы расположить её, или используйте клавиши со стрелками"
+
+msgid "Drop or Paste a Video"
+msgstr "Перетащите или вставьте видео"
+
+msgid "Replace"
+msgstr "Заменить"
+
+msgid "Tone"
+msgstr "Тон"
+
+msgid "Watermark position"
+msgstr "Положение водяного знака"
+
+msgid "or click to browse"
+msgstr "или нажмите, чтобы выбрать файл"
+

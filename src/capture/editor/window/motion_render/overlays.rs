@@ -3,6 +3,7 @@ use crate::recording::editor::model::{MotionWatermark, WatermarkStyle};
 /// A painted wordmark with its measured natural size.
 struct CanvasWatermarkText {
     layout: pango::Layout,
+    scale: f64,
     width: f64,
     height: f64,
 }
@@ -16,12 +17,12 @@ struct CanvasWatermarkLayout {
     content_height: f64,
     pad: f64,
     image: Option<(f64, f64, f64, f64)>,
-    text: Option<(pango::Layout, f64, f64)>,
+    text: Option<(CanvasWatermarkText, f64, f64)>,
 }
 
-/// Lay a wordmark out as a single ellipsized line at `font_px`. The returned
-/// width is the visible line width, so a short word does not reserve a full
-/// pill just because it could have been longer.
+/// Shape the complete name before fitting it. A second font-size request
+/// can round glyph advances back over the budget, especially beside an image.
+/// Use one uniform transform for both the ink and its shadow instead.
 fn canvas_watermark_text(
     context: &Context,
     text: &str,
@@ -37,24 +38,13 @@ fn canvas_watermark_text(
     layout.set_text(text);
     layout.set_single_paragraph_mode(true);
     let (_, logical) = layout.pixel_extents();
-    // Fit ordinary names beside a logo before shortening longer captions.
-    if f64::from(logical.width()) > max_width {
-        let scale = (max_width / f64::from(logical.width())).max(0.65);
-        description.set_absolute_size((font_px * scale).max(1.0) * f64::from(pango::SCALE));
-        layout.set_font_description(Some(&description));
-    }
-    let (_, logical) = layout.pixel_extents();
-    let natural_width = f64::from(logical.width());
-    let height = f64::from(logical.height()).max(1.0);
-    let max_width = max_width.max(1.0);
-    if natural_width > max_width + 0.5 {
-        layout.set_width((max_width * f64::from(pango::SCALE)).round().max(1.0) as i32);
-        layout.set_ellipsize(pango::EllipsizeMode::End);
-    }
+    let natural_width = f64::from(logical.width()).max(1.0);
+    let scale = (max_width.max(1.0) / natural_width).min(1.0);
     CanvasWatermarkText {
         layout,
-        width: natural_width.min(max_width).max(1.0),
-        height,
+        scale,
+        width: natural_width * scale,
+        height: f64::from(logical.height()).max(1.0) * scale,
     }
 }
 
@@ -168,11 +158,8 @@ fn canvas_watermark_layout(
         pad,
         image: image_box.map(|(x, y, width, height)| (content_x + x, content_y + y, width, height)),
         text: text_box.map(|(text, x)| {
-            (
-                text.layout,
-                content_x + x,
-                content_y + (content_height - text.height) * 0.5,
-            )
+            let y = content_y + (content_height - text.height) * 0.5;
+            (text, content_x + x, y)
         }),
     })
 }
@@ -222,8 +209,10 @@ pub(crate) fn paint_canvas_watermark(
     if let Some((text, x, y)) = layout.text.as_ref() {
         let ink = canvas_watermark_ink(mark);
         context.set_source_rgba(ink[0], ink[1], ink[2], ink[3]);
-        context.move_to(*x, *y);
-        pangocairo::functions::show_layout(context, text);
+        context.translate(*x, *y);
+        context.scale(text.scale, text.scale);
+        context.move_to(0.0, 0.0);
+        pangocairo::functions::show_layout(context, &text.layout);
     }
     let _ = context.restore();
 }
@@ -240,13 +229,14 @@ fn paint_canvas_watermark_pill(
     if width <= 0.0 || height <= 0.0 {
         return;
     }
+    // A bitmap has its own silhouette. Keep the backing rectangular so the
+    // glass lip cannot cross the image corners. Only a wordmark uses a pill.
+    let radius = if layout.image.is_some() { 0.0 } else { height * 0.5 };
     context.new_path();
-    rounded_rectangle(context, x, y, width, height, height * 0.5);
+    rounded_rectangle(context, x, y, width, height, radius);
     match mark.style {
         WatermarkStyle::Glass => {
             use gtk4::cairo::{Operator, RadialGradient};
-            let radius = height * 0.5;
-            rounded_rectangle(context, x, y, width, height, radius);
             let base = gtk4::cairo::LinearGradient::new(0.0, y, 0.0, y + height);
             if mark.dark {
                 base.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.74);
@@ -347,12 +337,13 @@ fn paint_canvas_watermark_shadow(
     }
     if let Some((text, x, y)) = layout.text.as_ref() {
         let _ = context.save();
-        context.translate(0.0, falloff);
+        context.translate(*x, *y + falloff);
+        context.scale(text.scale, text.scale);
         context.set_source_rgba(shadow_r, shadow_g, shadow_b, 0.34);
         context.set_line_join(gtk4::cairo::LineJoin::Round);
-        context.set_line_width(falloff * 1.4);
-        context.move_to(*x, *y);
-        pangocairo::functions::layout_path(context, text);
+        context.set_line_width(falloff * 1.4 / text.scale);
+        context.move_to(0.0, 0.0);
+        pangocairo::functions::layout_path(context, &text.layout);
         let _ = context.stroke_preserve();
         let _ = context.fill();
         let _ = context.restore();

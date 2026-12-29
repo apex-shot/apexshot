@@ -6576,3 +6576,25 @@ msgstr "相机片段将从此项目中移除。你的原始文件保持不变。
 
 msgid "Webcam Settings"
 msgstr "摄像头设置"
+
+msgid "Choose image…"
+msgstr "选择图片…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "拖动以放置摄像头，或使用方向键"
+
+msgid "Drop or Paste a Video"
+msgstr "拖放或粘贴视频"
+
+msgid "Replace"
+msgstr "替换"
+
+msgid "Tone"
+msgstr "色调"
+
+msgid "Watermark position"
+msgstr "水印位置"
+
+msgid "or click to browse"
+msgstr "或点击浏览"
+

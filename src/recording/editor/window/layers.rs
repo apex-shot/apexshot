@@ -273,7 +273,7 @@ fn populate_layers(
             let (glyph, label) = match kind {
                 RedactionKind::Face => (Glyph::Face, t("Face")),
                 RedactionKind::Text => (Glyph::Text, t("Text")),
-                RedactionKind::Manual => (Glyph::Mask, t("Mask")),
+                RedactionKind::Manual => (Glyph::Redact, t("Mask")),
             };
             let row = GtkBox::new(Orientation::Horizontal, 2);
             let (seek, _) = layer_row(
@@ -322,7 +322,7 @@ fn populate_layers(
         for &(index, layout, start) in cues {
             add(
                 &clips,
-                Some(Glyph::Webcam),
+                Some(Glyph::CameraCue(layout)),
                 webcam_layout_name(layout),
                 start,
                 Layer::WebcamCue(index),

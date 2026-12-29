@@ -6683,3 +6683,25 @@ msgid ""
 "The camera clip is removed from this project. Your original files stay intact."
 msgstr ""
 "O clipe da câmera é removido deste projeto. Seus arquivos originais permanecem intactos."
+
+msgid "Choose image…"
+msgstr "Escolher imagem…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "Arraste para posicionar a câmera ou use as teclas de seta"
+
+msgid "Drop or Paste a Video"
+msgstr "Solte ou cole um vídeo"
+
+msgid "Replace"
+msgstr "Substituir"
+
+msgid "Tone"
+msgstr "Tom"
+
+msgid "Watermark position"
+msgstr "Posição da marca d'água"
+
+msgid "or click to browse"
+msgstr "ou clique para procurar"
+

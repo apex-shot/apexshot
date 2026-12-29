@@ -3145,7 +3145,7 @@ impl WebcamModel {
 
     /// The stamp of the decoded frame the preview is showing, so the shadow
     /// cache can tell two cut-out frames apart.
-    fn frame_stamp(&self) -> Option<u64> {
+    pub(super) fn frame_stamp(&self) -> Option<u64> {
         self.state
             .shared
             .frame
@@ -3164,6 +3164,28 @@ impl WebcamModel {
         let track = track.as_ref()?;
         let clock = CameraClock::new(track.start, track.duration, track.video_seconds, delay);
         Some(clock.track_at(source_seconds).min(track.last_frame))
+    }
+
+    /// The inspector uses the same crop, shape and mirror as the canvas. A
+    /// hidden camera may not have requested a frame yet, so use its poster.
+    pub(super) fn draw_placement(
+        &self,
+        context: &Context,
+        rect: Rect,
+        settings: LayerSettings,
+        poster: Option<&ImageSurface>,
+    ) {
+        let frame = self.current_surface();
+        if let Some(image) = frame.as_ref().or(poster) {
+            draw_camera_cover(
+                context,
+                rect,
+                settings.radius_px(rect),
+                settings.mirror,
+                1.0,
+                image,
+            );
+        }
     }
 
     /// The newest decoded frame as a surface, rebuilt only when a new frame

@@ -127,23 +127,53 @@
                 margin-bottom: 6px;
             }
 
-            .editor-bg-mark-name {
-                font-size: 14px;
-                font-weight: 600;
+            .editor-mark-appearance, .editor-motion-watermark-section {
+                font-size: 12px;
+                font-weight: 500;
             }
 
-            button.editor-bg-mark-nav {
-                min-height: 40px;
-                min-width: 30px;
+            .editor-bg-tools .editor-mark-appearance button.recording-editor-bg-tab {
+                min-width: 42px;
+                min-height: 24px;
+                padding: 0 5px;
+            }
+
+            .editor-motion-watermark-section button.editor-mark-delete {
+                min-height: 32px;
+                min-width: 32px;
                 padding: 0;
+                border-radius: 9px;
                 border: none;
-                border-radius: 20px;
-                background: alpha(white, 0.06);
+                box-shadow: none;
+                background: alpha(#f04449, 0.12);
+                color: #ff666b;
+            }
+
+            .editor-motion-watermark-section button.editor-mark-delete image {
+                color: #ff666b;
+            }
+
+            .editor-motion-watermark-section button.editor-mark-delete:hover {
+                background: alpha(#f04449, 0.24);
+            }
+
+            .editor-motion-watermark-section button.editor-mark-style {
+                min-width: 0;
+                min-height: 0;
+                padding: 0;
+                background: transparent;
+                border: none;
+                border-radius: 8px;
                 box-shadow: none;
             }
 
-            button.editor-bg-mark-nav:disabled {
-                opacity: 0.25;
+            .editor-motion-watermark-section button.editor-mark-style drawingarea {
+                opacity: 0.78;
+            }
+
+            .editor-motion-watermark-section button.editor-mark-style:hover drawingarea,
+            .editor-motion-watermark-section button.editor-mark-style:checked drawingarea {
+                opacity: 1;
             }
 
             button.editor-bg-mark-image,
@@ -161,8 +191,7 @@
                 min-height: 40px;
             }
 
-            button.editor-bg-mark-image:hover,
-            button.editor-bg-mark-nav:hover {
+            button.editor-bg-mark-image:hover {
                 background: #292929;
             }
 
@@ -186,17 +215,19 @@
             }
 
             .editor-bg-mark-controls {
-                padding-top: 10px;
-                border-top: 1px solid alpha(white, 0.06);
+                padding-bottom: 10px;
+                border-bottom: 1px solid alpha(white, 0.08);
             }
 
             .editor-bg-tools .editor-bg-mark-controls .editor-motion-content-field {
-                min-height: 56px;
+                min-height: 34px;
+                border-radius: 8px;
             }
 
             .editor-bg-tools .editor-bg-mark-controls .editor-motion-content-field entry {
-                font-size: 16px;
-                font-weight: 700;
+                font-size: 13px;
+                font-weight: 600;
+                font-feature-settings: "tnum";
             }
 
             .recording-editor-custom-body.editor-bg-media-body {
@@ -264,7 +295,6 @@
             .editor-theme-light .editor-bg-tools .editor-motion-content-field,
             .editor-theme-light .editor-bg-tools .recording-editor-bg-tabs,
             .editor-theme-light button.editor-bg-mark-image,
-            .editor-theme-light button.editor-bg-mark-nav,
             .editor-theme-light .editor-bg-corner-preview,
             .editor-theme-light button.editor-bg-choice,
             .editor-theme-light button.editor-bg-media-drop {
@@ -275,8 +305,7 @@
             .editor-theme-light button.editor-bg-choice:hover,
             .editor-theme-light button.editor-bg-media-drop:hover,
             .editor-theme-light button.editor-border-corner-option:hover .editor-bg-corner-preview,
-            .editor-theme-light button.editor-bg-mark-image:hover,
-            .editor-theme-light button.editor-bg-mark-nav:hover {
+            .editor-theme-light button.editor-bg-mark-image:hover {
                 background: alpha(#111827, 0.10);
             }
 

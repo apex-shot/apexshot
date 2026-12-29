@@ -6611,3 +6611,25 @@ msgstr "تتم إزالة مقطع الكاميرا من هذا المشروع. 
 
 msgid "Webcam Settings"
 msgstr "إعدادات الكاميرا"
+
+msgid "Choose image…"
+msgstr "اختر صورة…"
+
+msgid "Drag to position the camera, or use the arrow keys"
+msgstr "اسحب لتحديد موضع الكاميرا، أو استخدم مفاتيح الأسهم"
+
+msgid "Drop or Paste a Video"
+msgstr "أفلت مقطع فيديو أو الصقه"
+
+msgid "Replace"
+msgstr "استبدال"
+
+msgid "Tone"
+msgstr "النغمة"
+
+msgid "Watermark position"
+msgstr "موضع العلامة المائية"
+
+msgid "or click to browse"
+msgstr "أو انقر للتصفح"
+

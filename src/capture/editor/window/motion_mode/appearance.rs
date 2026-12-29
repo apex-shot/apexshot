@@ -20,7 +20,7 @@ use crate::capture::editor::window::icon_names;
 use crate::i18n::{t, tfmt};
 use crate::recording::editor::model::{
     GradientStop, MotionAppearance, MotionBackgroundFillType, MotionFrame, MotionFramePreset,
-    MotionSceneShadow, MotionSceneShadowPreset, MotionTransform, VideoGradient,
+    MotionSceneShadow, MotionSceneShadowPreset, VideoGradient,
 };
 use crate::recording::editor::window::custom_wallpaper_popover::{
     build_custom_fill_popover_with_eyedropper, FillOps,
@@ -227,9 +227,8 @@ fn appearance_frame_size(runtime: &MotionRuntime, motion_export: bool) -> (i32, 
     }
 }
 
-/// Motion appearance is a scene-level inspector rather than an
 const SWATCH_INSET: f64 = 4.0;
-const SWATCH_RADIUS: f64 = 9.0;
+const SWATCH_RADIUS: f64 = 15.0;
 
 /// Cache the swatch artwork at the widget's scale. The selection ring sits
 /// just outside the artwork and can be redrawn without rendering it again.
@@ -296,131 +295,87 @@ fn render_frame_style_swatch(
 fn frame_style_preset_area(style: FrameStyle, session: &MotionSession) -> DrawingArea {
     let runtime = session.runtime.clone();
     swatch_area(
-        ui_px(36.0),
-        ui_px(33.0),
+        ui_px(54.0),
+        ui_px(51.0),
         move || runtime.borrow().motion.appearance.frame_style == style,
         move |cr, w, h| paint_frame_style_swatch(cr, style, w, h),
     )
 }
 
-/// Show the lower left corner of the card, where the rim and layers meet.
 fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
-    paint_preset_swatch(cr, w, h, 410.0 * h / 43.0, style, None);
+    let index = match style {
+        FrameStyle::Default => 0,
+        FrameStyle::GlassLight => 1,
+        FrameStyle::GlassDark => 2,
+        FrameStyle::Liquid => 3,
+        FrameStyle::InsetLight => 4,
+        FrameStyle::InsetDark => 5,
+        FrameStyle::Outline => 6,
+        FrameStyle::Border => 7,
+        FrameStyle::Retro => 8,
+        FrameStyle::Card => 9,
+        FrameStyle::Stack => 10,
+        FrameStyle::Stack2 => 11,
+    };
+    FRAME_MATERIALS.with(|sheet| paint_material(cr, sheet.as_ref(), index, (3, 4), w, h));
 }
 
-/// Source the sample composition is laid out at. The card texture below is
-/// half this size, like a downscaled preview the renderer scales back up.
-const SWATCH_SAMPLE_WIDTH: f64 = 1280.0;
-const SWATCH_SAMPLE_HEIGHT: f64 = 800.0;
-
-/// A flat, near-white card: the tile studies the preset's own material, so the
-/// sample image supplies no colour or detail of its own.
-fn swatch_sample_face() -> Option<ImageSurface> {
-    let width = (SWATCH_SAMPLE_WIDTH / 2.0) as i32;
-    let height = (SWATCH_SAMPLE_HEIGHT / 2.0) as i32;
-    let surface = ImageSurface::create(Format::ARgb32, width, height).ok()?;
-    let cr = Context::new(&surface).ok()?;
-    cr.set_source_rgb(0.95, 0.95, 0.96);
-    cr.paint().ok()?;
-    surface.flush();
-    Some(surface)
+fn material_sheet(bytes: &[u8]) -> Option<ImageSurface> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    crate::capture::editor::render::rgba_image_to_surface(&image)
 }
 
-/// Both tile families crop a real renderer composition, so backings, glass,
-/// rim strokes and blur are the production recipe rather than a redrawn
-/// approximation that could drift from the card it names.
-fn paint_preset_swatch(
+// Four-times resolution corner studies. Each sheet is decoded once; the
+// selection ring stays independent of the artwork and display scale.
+thread_local! {
+    static FRAME_MATERIALS: Option<ImageSurface> = material_sheet(include_bytes!("frame-materials.png"));
+    static SHADOW_MATERIALS: Option<ImageSurface> = material_sheet(include_bytes!("shadow-materials.png"));
+}
+
+fn paint_material(
     cr: &Context,
+    sheet: Option<&ImageSurface>,
+    index: i32,
+    (columns, rows): (i32, i32),
     w: f64,
     h: f64,
-    displayed_card_width: f64,
-    style: FrameStyle,
-    shadow_preset: Option<MotionSceneShadowPreset>,
 ) {
-    let ground = gtk4::cairo::LinearGradient::new(0.0, 0.0, w, h);
-    ground.add_color_stop_rgb(0.0, 0.87, 0.88, 0.89);
-    ground.add_color_stop_rgb(1.0, 0.59, 0.60, 0.62);
-    cr.set_source(ground).ok();
-    cr.paint().ok();
-    let Some(face) = swatch_sample_face() else {
-        return;
-    };
-    let mut appearance = MotionAppearance {
-        background_fill_type: MotionBackgroundFillType::Color,
-        background_padding: 60.0,
-        frame_style: style,
-        // The shadow tile squares a larger curve than the frame tile so the
-        // face and its cast silhouette read at the smaller crop.
-        border_radius: if shadow_preset.is_some() { 86.0 } else { 28.0 },
-        ..MotionAppearance::default()
-    };
-    if let Some(preset) = shadow_preset {
-        let mut layer = MotionSceneShadow::default();
-        layer.light = (0.65, -0.65);
-        layer.select_preset(preset);
-        let (opacity, blur, offset) = layer.resolved(SWATCH_SAMPLE_HEIGHT);
-        appearance.shadow_opacity = opacity;
-        appearance.shadow_blur = blur;
-        appearance.shadow_position = offset;
-    } else {
-        // A cast shadow would read as part of the preset; the frame tiles
-        // compare rims, backings and glass only.
-        let spec = style.spec();
-        appearance.border_thickness = spec.border_thickness;
-        appearance.border_fill_color = [
-            spec.border_color.r,
-            spec.border_color.g,
-            spec.border_color.b,
-            spec.border_color.a,
-        ];
-        appearance.shadow_opacity = 0.0;
-    }
-    let composition = super::super::motion_render::motion_canvas(
-        SWATCH_SAMPLE_WIDTH,
-        SWATCH_SAMPLE_HEIGHT,
-        &appearance,
-        &MotionFrame::default(),
-    );
-    // Crop onto the card's lower-left corner: the card is drawn far wider than
-    // the tile, so the corner arc stays bold instead of shrinking to a squircle.
-    let fit = displayed_card_width / composition.image_rect.width.max(1.0);
+    let Some(sheet) = sheet else { return };
+    let sw = f64::from(sheet.width() / columns);
+    let sh = f64::from(sheet.height() / rows);
     let _ = cr.save();
-    cr.translate(w * 0.22, h * 0.63);
-    cr.translate(
-        -fit * composition.image_rect.x,
-        -fit * (composition.image_rect.y + composition.image_rect.height),
+    cr.scale(w / sw, h / sh);
+    let _ = cr.set_source_surface(
+        sheet,
+        -f64::from(index % columns) * sw,
+        -f64::from(index / columns) * sh,
     );
-    let stage = super::super::motion_render::MotionStage::output(
-        composition.canvas_width * fit,
-        composition.canvas_height * fit,
-    );
-    super::super::motion_render::draw_frozen_card(
-        cr,
-        &face,
-        composition,
-        stage,
-        MotionTransform::default(),
-        &appearance,
-    );
-    cr.restore().ok();
+    cr.source().set_filter(gtk4::cairo::Filter::Good);
+    let _ = cr.paint();
+    let _ = cr.restore();
 }
 
 fn shadow_preset_area(preset: MotionSceneShadowPreset, session: &MotionSession) -> DrawingArea {
     let runtime = session.runtime.clone();
     swatch_area(
-        43,
-        38,
+        ui_px(36.0),
+        ui_px(45.0),
         move || runtime.borrow().motion.scene_shadow.preset == preset,
         move |cr, w, h| paint_shadow_preset_swatch(cr, preset, w, h),
     )
 }
 
 fn paint_shadow_preset_swatch(cr: &Context, preset: MotionSceneShadowPreset, w: f64, h: f64) {
-    paint_preset_swatch(cr, w, h, 104.0, FrameStyle::Default, Some(preset));
+    let index = match preset {
+        MotionSceneShadowPreset::None => 0,
+        MotionSceneShadowPreset::Spread => 1,
+        MotionSceneShadowPreset::Hug => 2,
+        MotionSceneShadowPreset::Adaptive => 3,
+    };
+    SHADOW_MATERIALS.with(|sheet| paint_material(cr, sheet.as_ref(), index, (4, 1), w, h));
 }
 
-/// animation clip. The five fill controls map one-to-one to the
-/// `BackgroundFillType` cases and only mutate the compositor state.
+/// Scene-level appearance controls shared by all animation clips.
 pub(in crate::capture::editor::window) fn build_motion_appearance_panel(
     window: &ApplicationWindow,
     session: &MotionSession,
@@ -845,7 +800,8 @@ fn build_appearance_panel(
     // preview, so only a preset change needs to redraw the tiles.
     let preset_grid = Grid::new();
     preset_grid.set_column_homogeneous(true);
-    preset_grid.set_column_spacing(2);
+    preset_grid.set_column_spacing(1);
+    preset_grid.add_css_class("editor-bg-style-grid");
     preset_grid.set_hexpand(true);
     for (index, preset) in MotionSceneShadowPreset::ALL.iter().enumerate() {
         let preset = *preset;
@@ -1017,7 +973,7 @@ fn build_appearance_panel(
             label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             label.set_max_width_chars(9);
             cell.append(&label);
-            style_grid.attach(&cell, (index % 4) as i32, (index / 4) as i32, 1, 1);
+            style_grid.attach(&cell, (index % 3) as i32, (index / 3) as i32, 1, 1);
         }
     }
     style_section.append(&style_grid);
@@ -2664,6 +2620,32 @@ use super::session::LookPanels;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preset_tiles_render_distinct_frames_and_shadows_at_sidebar_size() {
+        use super::{
+            paint_frame_style_swatch, paint_shadow_preset_swatch, render_frame_style_swatch,
+        };
+        let mut frames = std::collections::HashSet::new();
+        for style in super::FrameStyle::ALL {
+            let mut surface = render_frame_style_swatch(86, 59, 1, &|cr, w, h| {
+                paint_frame_style_swatch(cr, style, w, h);
+            })
+            .unwrap();
+            assert!(frames.insert(surface.data().unwrap().to_vec()), "{style:?}");
+        }
+        let mut shadows = std::collections::HashSet::new();
+        for preset in super::MotionSceneShadowPreset::ALL {
+            let mut surface = render_frame_style_swatch(128, 76, 1, &|cr, w, h| {
+                paint_shadow_preset_swatch(cr, preset, w, h);
+            })
+            .unwrap();
+            assert!(
+                shadows.insert(surface.data().unwrap().to_vec()),
+                "{preset:?}"
+            );
+        }
+    }
+
     #[test]
     fn motion_frame_readout_matches_export_after_appearance_changes() {
         use crate::recording::editor::model::MotionBackgroundFillType;
