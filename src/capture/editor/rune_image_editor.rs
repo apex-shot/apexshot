@@ -140,6 +140,12 @@ impl RuneImageEditorState {
         })
     }
 
+    fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
+        if let Some(path) = paths.iter().find(|path| is_supported_image(path)) {
+            self.load_path(path.clone());
+        }
+    }
+
     fn load_path(&mut self, path: PathBuf) {
         match load_editor_state(&path) {
             Ok((editor, pixels, preview_size)) => {
@@ -1218,6 +1224,16 @@ impl RuneImageEditorState {
     }
 }
 
+fn is_supported_image(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "bmp")
+    )
+}
+
 fn load_editor_state(
     path: &std::path::Path,
 ) -> Result<(EditorState, Pixels, (f32, f32)), EditorError> {
@@ -1274,6 +1290,10 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
             .w_full()
             .h_full()
             .fill(t.bg)
+            .accepts_files(is_supported_image)
+            .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
+                s.load_dropped_paths(paths)
+            })
             .child(canvas::canvas_area(s, &t, dark))
             .child(
                 row()
@@ -1296,6 +1316,10 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .accepts_files(is_supported_image)
+        .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
+            s.load_dropped_paths(paths)
+        })
         .child(sidebar::appearance_sidebar(s, &t))
         .child(canvas::canvas_area(s, &t, dark))
         .child(sidebar::transform_sidebar(s, &t))
@@ -1665,6 +1689,22 @@ mod tests {
         let editor = state.editor.as_ref().unwrap();
         assert_eq!(editor.base_image.dimensions(), (200, 151));
         assert_eq!(state.preview_size, (200.0, 151.0));
+    }
+
+    #[test]
+    fn dropped_image_paths_load_the_editor() {
+        let mut state = test_state();
+        let path =
+            std::env::temp_dir().join(format!("apexshot-rune-drop-{}.png", std::process::id()));
+        RgbaImage::from_pixel(24, 16, image::Rgba([10, 20, 30, 255]))
+            .save(&path)
+            .unwrap();
+        assert!(is_supported_image(&path));
+        state.load_dropped_paths(&[path.clone()]);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.base_image.dimensions(), (24, 16));
+        assert_eq!(state.preview_size, (24.0, 16.0));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
