@@ -104,7 +104,7 @@ tesseract-ocr = ["dep:tesseract"]
 # Build with: cargo build --features flatpak
 flatpak = []
 nix = []
-rune-editor = ["dep:rune"]
+rune-image-editor = ["dep:rune"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
 # itself is built for debugging.

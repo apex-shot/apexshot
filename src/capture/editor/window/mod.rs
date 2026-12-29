@@ -354,9 +354,9 @@ pub mod icon_names {
     include!(concat!(env!("OUT_DIR"), "/icon_names.rs"));
 }
 
-#[cfg(feature = "rune-editor")]
-fn rune_editor_requested() -> bool {
-    std::env::var("APEXSHOT_EDITOR_BACKEND")
+#[cfg(feature = "rune-image-editor")]
+fn rune_image_editor_requested() -> bool {
+    std::env::var("APEXSHOT_IMAGE_EDITOR_BACKEND")
         .map(|value| value.eq_ignore_ascii_case("rune"))
         .unwrap_or(false)
 }
@@ -366,9 +366,9 @@ pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {
         return Err(EditorError::MissingFile(path));
     }
 
-    #[cfg(feature = "rune-editor")]
-    if rune_editor_requested() {
-        return super::rune_editor::open_image_editor(Some(path));
+    #[cfg(feature = "rune-image-editor")]
+    if rune_image_editor_requested() {
+        return super::rune_image_editor::open_image_editor(Some(path));
     }
 
     crate::usage_telemetry::record_editor_opened();
@@ -390,9 +390,9 @@ pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {
 /// Open the image editor without a pre-selected file.
 /// Shows a drop-zone / file-picker window so the user can bring their own image.
 pub fn open_image_editor_empty() -> Result<(), EditorError> {
-    #[cfg(feature = "rune-editor")]
-    if rune_editor_requested() {
-        return super::rune_editor::open_image_editor(None);
+    #[cfg(feature = "rune-image-editor")]
+    if rune_image_editor_requested() {
+        return super::rune_image_editor::open_image_editor(None);
     }
 
     crate::usage_telemetry::record_editor_opened();

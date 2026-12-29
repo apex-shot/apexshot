@@ -1,20 +1,20 @@
 //! Experimental Rune shell for the image editor.
 //!
-//! This module is gated behind the `rune-editor` feature and selected with
-//! `APEXSHOT_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
+//! This module is gated behind the `rune-image-editor` feature and selected with
+//! `APEXSHOT_IMAGE_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
 //! Rune implementation is brought to parity.
 
-#[path = "rune_editor/canvas.rs"]
+#[path = "rune_image_editor/canvas.rs"]
 mod canvas;
-#[path = "rune_editor/icons.rs"]
+#[path = "rune_image_editor/icons.rs"]
 mod icons;
-#[path = "rune_editor/sidebar.rs"]
+#[path = "rune_image_editor/sidebar.rs"]
 mod sidebar;
-#[path = "rune_editor/theme.rs"]
+#[path = "rune_image_editor/theme.rs"]
 mod theme;
-#[path = "rune_editor/toolbar.rs"]
+#[path = "rune_image_editor/toolbar.rs"]
 mod toolbar;
-#[path = "rune_editor/widgets.rs"]
+#[path = "rune_image_editor/widgets.rs"]
 mod widgets;
 
 use rune::{
@@ -45,7 +45,7 @@ pub(super) struct Wallpaper {
     pub path: PathBuf,
 }
 
-pub(super) struct RuneEditorState {
+pub(super) struct RuneImageEditorState {
     editor: Option<EditorState>,
     pub pixels: Pixels,
     pub preview_size: (f32, f32),
@@ -68,7 +68,7 @@ pub(super) struct RuneEditorState {
     text_edit_height: f64,
 }
 
-impl RuneEditorState {
+impl RuneImageEditorState {
     fn load(path: Option<PathBuf>) -> Result<Self, EditorError> {
         let checker_dark = make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]);
         let checker_light = make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]);
@@ -605,11 +605,14 @@ impl RuneEditorState {
             ..FileDialogOptions::default()
         }
         .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
-        tx.open_file(options, |s: &mut RuneEditorState, result, _: &mut Tx| {
-            if let Ok(Some(path)) = result {
-                s.set_wallpaper_path(path);
-            }
-        });
+        tx.open_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    s.set_wallpaper_path(path);
+                }
+            },
+        );
     }
 
     pub(super) fn set_background_padding(&mut self, value: f32) {
@@ -786,11 +789,14 @@ impl RuneEditorState {
             ..FileDialogOptions::default()
         }
         .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
-        tx.open_file(options, |s: &mut RuneEditorState, result, _: &mut Tx| {
-            if let Ok(Some(path)) = result {
-                s.load_path(path);
-            }
-        });
+        tx.open_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    s.load_path(path);
+                }
+            },
+        );
     }
 
     pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
@@ -808,11 +814,14 @@ impl RuneEditorState {
             ..FileDialogOptions::default()
         }
         .filter("PNG image", &["png"]);
-        tx.save_file(options, |s: &mut RuneEditorState, result, _: &mut Tx| {
-            if let Ok(Some(path)) = result {
-                s.save_export(path);
-            }
-        });
+        tx.save_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    s.save_export(path);
+                }
+            },
+        );
     }
 
     fn save_export(&self, path: PathBuf) {
@@ -874,10 +883,10 @@ fn load_wallpapers() -> Vec<Wallpaper> {
 
 fn close_button(t: &theme::Theme) -> El {
     widgets::plain_icon_button("window-close", icons::Icon::Close, "Close", t)
-        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.close_window())
+        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window())
 }
 
-fn view(s: &RuneEditorState, cx: &mut Cx<RuneEditorState>) -> El {
+fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
     let dark = cx.system_dark();
     let t = theme::theme(dark);
     if s.empty {
@@ -915,7 +924,7 @@ fn view(s: &RuneEditorState, cx: &mut Cx<RuneEditorState>) -> El {
 
 pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError> {
     crate::usage_telemetry::record_editor_opened();
-    let state = RuneEditorState::load(path)?;
+    let state = RuneImageEditorState::load(path)?;
     let spec = AppSpec {
         min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
         ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
@@ -937,16 +946,16 @@ mod tests {
     use image::RgbaImage;
     use rune::{Env, Runtime};
 
-    fn test_state() -> RuneEditorState {
+    fn test_state() -> RuneImageEditorState {
         test_state_sized(2, 2)
     }
 
-    fn test_state_sized(image_width: u32, image_height: u32) -> RuneEditorState {
+    fn test_state_sized(image_width: u32, image_height: u32) -> RuneImageEditorState {
         let image = RgbaImage::from_pixel(image_width, image_height, image::Rgba([255, 0, 0, 255]));
         let editor = EditorState::new(image);
         let rendered = editor.render_final_image().unwrap();
         let (width, height) = rendered.dimensions();
-        RuneEditorState {
+        RuneImageEditorState {
             editor: Some(editor),
             pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
             preview_size: (width as f32, height as f32),

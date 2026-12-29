@@ -95,7 +95,7 @@ pretty_assertions = "1.4"
 
 [features]
 flatpak = []
-rune-editor = ["dep:rune"]
+rune-image-editor = ["dep:rune"]
 
 # The editor composites frames itself on export (crop, scale, ripple warp,
 # cursor), so an unoptimized build turns a few minutes of video into an

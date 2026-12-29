@@ -4,7 +4,7 @@ use rune::{el, row, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
 
 use super::icons::{self, Icon};
 use super::theme::Theme;
-use super::RuneEditorState;
+use super::RuneImageEditorState;
 
 pub(super) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
     text(s.to_string())
@@ -146,7 +146,7 @@ pub(super) fn slider_row(
     max: f32,
     value_text: String,
     t: &Theme,
-    apply: fn(&mut RuneEditorState, f32),
+    apply: fn(&mut RuneImageEditorState, f32),
 ) -> El {
     let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
     let track = el()
@@ -159,13 +159,13 @@ pub(super) fn slider_row(
         .cursor(Cursor::Pointer)
         .w_full()
         .h(20.0)
-        .on_drag(move |s: &mut RuneEditorState, d, _: &mut Tx| {
+        .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
             if d.w > 0.0 {
                 let f = (d.x / d.w).clamp(0.0, 1.0);
                 apply(s, min + f * (max - min));
             }
         })
-        .on_step(move |s: &mut RuneEditorState, steps, _: &mut Tx| {
+        .on_step(move |s: &mut RuneImageEditorState, steps, _: &mut Tx| {
             let step = (max - min) / 100.0;
             let next = (value + step * steps as f32).clamp(min, max);
             apply(s, next);

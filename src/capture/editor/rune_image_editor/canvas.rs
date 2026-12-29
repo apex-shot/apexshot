@@ -6,10 +6,10 @@ use rune::{el, row, text_input, Cursor, El, Phase, TextStyle, Tx};
 use super::icons::Icon;
 use super::theme::{self, Theme};
 use super::widgets;
-use super::{toolbar, RuneEditorState};
+use super::{toolbar, RuneImageEditorState};
 use crate::capture::editor::types::Tool;
 
-pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
+pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El {
     let cursor = if s.is_drawing_tool() {
         Cursor::Crosshair
     } else {
@@ -24,47 +24,49 @@ pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
         .fill(t.bg)
         .clip_rounded(0.0)
         .cursor(cursor)
-        .on_layout_tx(|s: &mut RuneEditorState, rect, _: &mut Tx| {
+        .on_layout_tx(|s: &mut RuneImageEditorState, rect, _: &mut Tx| {
             let size = [rect[2], rect[3]];
             if (s.canvas_size[0] - size[0]).abs() > 0.5 || (s.canvas_size[1] - size[1]).abs() > 0.5
             {
                 s.canvas_size = size;
             }
         })
-        .on_drag(|s: &mut RuneEditorState, d, tx: &mut Tx| match d.phase {
-            Phase::Down => match s.active_tool() {
-                Tool::Text => {
-                    s.click_text(d.x, d.y);
-                    if s.text_edit_active() {
-                        tx.focus("text-overlay", false);
+        .on_drag(
+            |s: &mut RuneImageEditorState, d, tx: &mut Tx| match d.phase {
+                Phase::Down => match s.active_tool() {
+                    Tool::Text => {
+                        s.click_text(d.x, d.y);
+                        if s.text_edit_active() {
+                            tx.focus("text-overlay", false);
+                        }
+                    }
+                    Tool::Number => s.click_number(d.x, d.y),
+                    _ => {
+                        if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
+                            s.pan_start = s.pan;
+                        }
+                    }
+                },
+                Phase::Move => {
+                    if s.is_dragging_annotation() {
+                        s.update_drawing(d.x, d.y);
+                    } else if !matches!(s.active_tool(), Tool::Text | Tool::Number) {
+                        s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
                     }
                 }
-                Tool::Number => s.click_number(d.x, d.y),
-                _ => {
-                    if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
-                        s.pan_start = s.pan;
+                Phase::Up => {
+                    if s.is_dragging_annotation() {
+                        s.finish_drawing(d.cancelled());
+                    } else if matches!(s.active_tool(), Tool::Text | Tool::Number) {
+                        // Text and Number place annotations on press; do not pan.
+                    } else if d.cancelled() {
+                        s.pan = s.pan_start;
+                    } else {
+                        s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
                     }
                 }
             },
-            Phase::Move => {
-                if s.is_dragging_annotation() {
-                    s.update_drawing(d.x, d.y);
-                } else if !matches!(s.active_tool(), Tool::Text | Tool::Number) {
-                    s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
-                }
-            }
-            Phase::Up => {
-                if s.is_dragging_annotation() {
-                    s.finish_drawing(d.cancelled());
-                } else if matches!(s.active_tool(), Tool::Text | Tool::Number) {
-                    // Text and Number place annotations on press; do not pan.
-                } else if d.cancelled() {
-                    s.pan = s.pan_start;
-                } else {
-                    s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
-                }
-            }
-        });
+        );
 
     let canvas = if s.empty {
         canvas.child(empty_state(t))
@@ -104,9 +106,9 @@ pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
                         .px(8.0)
                         .py(6.0)
                         .color(t.text)
-                        .on_edit(|s: &mut RuneEditorState| &mut s.text_edit)
-                        .on_submit(|s: &mut RuneEditorState, _: &mut Tx| s.commit_text_edit())
-                        .on_escape(|s: &mut RuneEditorState, _: &mut Tx| s.cancel_text_edit()),
+                        .on_edit(|s: &mut RuneImageEditorState| &mut s.text_edit)
+                        .on_submit(|s: &mut RuneImageEditorState, _: &mut Tx| s.commit_text_edit())
+                        .on_escape(|s: &mut RuneImageEditorState, _: &mut Tx| s.cancel_text_edit()),
                 ),
         )
     } else {
@@ -179,12 +181,12 @@ fn empty_state(t: &Theme) -> El {
                 ))
                 .child(
                     widgets::text_button("open-image", "Open image", t, true)
-                        .on_press(|s: &mut RuneEditorState, tx: &mut Tx| s.choose_image(tx)),
+                        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.choose_image(tx)),
                 ),
         )
 }
 
-fn zoom_control(s: &RuneEditorState, t: &Theme) -> El {
+fn zoom_control(s: &RuneImageEditorState, t: &Theme) -> El {
     let percent = s.zoom_percent();
     widgets::card_row(t)
         .key("zoom-control")
@@ -194,7 +196,7 @@ fn zoom_control(s: &RuneEditorState, t: &Theme) -> El {
         .items_center()
         .child(
             widgets::plain_icon_button("zoom-minus", Icon::Minus, "Zoom out", t)
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.zoom_out()),
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.zoom_out()),
         )
         .child(
             el().key("zoom-reset")
@@ -209,7 +211,7 @@ fn zoom_control(s: &RuneEditorState, t: &Theme) -> El {
                 .press(t.press)
                 .center()
                 .cursor(Cursor::Pointer)
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.zoom_fit())
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.zoom_fit())
                 .child(widgets::label(
                     &format!("{percent:.0}%"),
                     12.0,
@@ -219,11 +221,11 @@ fn zoom_control(s: &RuneEditorState, t: &Theme) -> El {
         )
         .child(
             widgets::plain_icon_button("zoom-plus", Icon::Plus, "Zoom in", t)
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.zoom_in()),
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.zoom_in()),
         )
 }
 
-fn history_control(s: &RuneEditorState, t: &Theme) -> El {
+fn history_control(s: &RuneImageEditorState, t: &Theme) -> El {
     let (can_undo, can_redo) = s.history_availability();
     let can_delete = s.can_delete_selected();
     widgets::card_row(t)
@@ -235,16 +237,16 @@ fn history_control(s: &RuneEditorState, t: &Theme) -> El {
         .child(
             widgets::plain_icon_button("history-undo", Icon::Undo, "Undo", t)
                 .opacity(if can_undo { 1.0 } else { 0.35 })
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.undo()),
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.undo()),
         )
         .child(
             widgets::plain_icon_button("history-redo", Icon::Redo, "Redo", t)
                 .opacity(if can_redo { 1.0 } else { 0.35 })
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.redo()),
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.redo()),
         )
         .child(
             widgets::plain_icon_button("history-delete", Icon::Trash, "Delete selected", t)
                 .opacity(if can_delete { 1.0 } else { 0.35 })
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.delete_selected()),
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.delete_selected()),
         )
 }

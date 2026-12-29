@@ -6,9 +6,9 @@ use rune::{col, el, row, Color, El, SurfaceFit, Tx};
 use super::icons::Icon;
 use super::theme::Theme;
 use super::widgets;
-use super::RuneEditorState;
+use super::RuneImageEditorState;
 
-pub(super) fn appearance_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+pub(super) fn appearance_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
     if s.tool_panel_visible() {
         return tool_sidebar(s, t);
     }
@@ -27,7 +27,7 @@ pub(super) fn appearance_sidebar(s: &RuneEditorState, t: &Theme) -> El {
         .child(widgets::sidebar_scroll(content))
 }
 
-fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+fn tool_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
     let tool = s.active_tool();
     let mut content = col()
         .key("tool-content")
@@ -52,7 +52,7 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 64.0,
                 format!("{stroke:.0}px"),
                 t,
-                RuneEditorState::set_stroke_size,
+                RuneImageEditorState::set_stroke_size,
             ));
         }
         crate::capture::editor::types::Tool::Obfuscate => {
@@ -70,9 +70,11 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                         )
                         .grow(1.0)
                         .justify_center()
-                        .on_press(|s: &mut RuneEditorState, _: &mut Tx| {
-                            s.set_obfuscate_method(ObfuscateMethod::Pixelate)
-                        }),
+                        .on_press(
+                            |s: &mut RuneImageEditorState, _: &mut Tx| {
+                                s.set_obfuscate_method(ObfuscateMethod::Pixelate)
+                            },
+                        ),
                     )
                     .child(
                         widgets::text_button(
@@ -83,9 +85,11 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                         )
                         .grow(1.0)
                         .justify_center()
-                        .on_press(|s: &mut RuneEditorState, _: &mut Tx| {
-                            s.set_obfuscate_method(ObfuscateMethod::Blur)
-                        }),
+                        .on_press(
+                            |s: &mut RuneImageEditorState, _: &mut Tx| {
+                                s.set_obfuscate_method(ObfuscateMethod::Blur)
+                            },
+                        ),
                     )
                     .child(
                         widgets::text_button(
@@ -96,9 +100,11 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                         )
                         .grow(1.0)
                         .justify_center()
-                        .on_press(|s: &mut RuneEditorState, _: &mut Tx| {
-                            s.set_obfuscate_method(ObfuscateMethod::Blackout)
-                        }),
+                        .on_press(
+                            |s: &mut RuneImageEditorState, _: &mut Tx| {
+                                s.set_obfuscate_method(ObfuscateMethod::Blackout)
+                            },
+                        ),
                     ),
             );
         }
@@ -112,7 +118,7 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 1.0,
                 format!("{:.0}%", intensity * 100.0),
                 t,
-                RuneEditorState::set_focus_intensity,
+                RuneImageEditorState::set_focus_intensity,
             ));
         }
         _ => {}
@@ -125,7 +131,9 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 s.inverse_arrow_direction(),
                 t,
             )
-            .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.toggle_inverse_arrow_direction()),
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+                s.toggle_inverse_arrow_direction()
+            }),
         );
     }
     widgets::sidebar(t)
@@ -133,7 +141,7 @@ fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
         .child(widgets::sidebar_scroll(content))
 }
 
-fn background_section(s: &RuneEditorState, t: &Theme) -> El {
+fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
     let is_none = s.background_is_none();
     let is_color = s.background_is_color();
     let is_image = s.background_is_image();
@@ -154,7 +162,7 @@ fn background_section(s: &RuneEditorState, t: &Theme) -> El {
                         t,
                         super::icons::icon(Icon::Background, 20.0, t.text_secondary),
                     )
-                    .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.background_none()),
+                    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.background_none()),
                 )
                 .child(
                     background_card(
@@ -167,7 +175,7 @@ fn background_section(s: &RuneEditorState, t: &Theme) -> El {
                             .fill(s.selected_color())
                             .border(1.0, t.swatch_ring),
                     )
-                    .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.apply_plain_color()),
+                    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.apply_plain_color()),
                 )
                 .child(
                     background_card(
@@ -177,7 +185,9 @@ fn background_section(s: &RuneEditorState, t: &Theme) -> El {
                         t,
                         super::icons::icon(Icon::Share, 20.0, t.text_secondary),
                     )
-                    .on_press(|s: &mut RuneEditorState, tx: &mut Tx| s.choose_background_image(tx)),
+                    .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| {
+                        s.choose_background_image(tx)
+                    }),
                 ),
         )
 }
@@ -210,7 +220,7 @@ fn background_card(
         )))
 }
 
-fn wallpaper_section(s: &RuneEditorState, t: &Theme) -> El {
+fn wallpaper_section(s: &RuneImageEditorState, t: &Theme) -> El {
     let mut grid = col().key("wallpaper-grid").w_full().gap(8.0);
     for (row_index, chunk) in s.wallpapers.chunks(4).enumerate() {
         let mut line = row().w_full().gap(8.0);
@@ -231,7 +241,9 @@ fn wallpaper_section(s: &RuneEditorState, t: &Theme) -> El {
                     .padding(2.0)
                     .hover(t.hover)
                     .press(t.press)
-                    .on_press(move |s: &mut RuneEditorState, _: &mut Tx| s.apply_wallpaper(index))
+                    .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                        s.apply_wallpaper(index)
+                    })
                     .child(
                         el().w_full()
                             .h_full()
@@ -251,7 +263,7 @@ fn wallpaper_section(s: &RuneEditorState, t: &Theme) -> El {
         .child(grid)
 }
 
-fn slider_section(s: &RuneEditorState, t: &Theme) -> El {
+fn slider_section(s: &RuneImageEditorState, t: &Theme) -> El {
     let (padding, blur, radius, noise) = s.background_values();
     col()
         .key("background-sliders")
@@ -265,7 +277,7 @@ fn slider_section(s: &RuneEditorState, t: &Theme) -> El {
             200.0,
             format!("{padding:.0}%"),
             t,
-            RuneEditorState::set_background_padding,
+            RuneImageEditorState::set_background_padding,
         ))
         .child(widgets::slider_row(
             "blur-slider",
@@ -275,7 +287,7 @@ fn slider_section(s: &RuneEditorState, t: &Theme) -> El {
             1.0,
             format!("{:.0}%", blur * 100.0),
             t,
-            RuneEditorState::set_background_blur,
+            RuneImageEditorState::set_background_blur,
         ))
         .child(widgets::slider_row(
             "radius-slider",
@@ -285,7 +297,7 @@ fn slider_section(s: &RuneEditorState, t: &Theme) -> El {
             100.0,
             format!("{radius:.0}%"),
             t,
-            RuneEditorState::set_background_radius,
+            RuneImageEditorState::set_background_radius,
         ))
         .child(widgets::slider_row(
             "noise-slider",
@@ -295,11 +307,11 @@ fn slider_section(s: &RuneEditorState, t: &Theme) -> El {
             1.0,
             format!("{:.0}%", noise * 100.0),
             t,
-            RuneEditorState::set_background_noise,
+            RuneImageEditorState::set_background_noise,
         ))
 }
 
-pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
     let top = row()
         .key("sidebar-utility")
         .w_full()
@@ -315,19 +327,21 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 .gap(4.0)
                 .child(
                     widgets::text_button("export-button", "Export", t, true)
-                        .on_press(|s: &mut RuneEditorState, tx: &mut Tx| s.export_dialog(tx)),
+                        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.export_dialog(tx)),
                 )
                 .child(
                     widgets::plain_icon_button("window-minimize", Icon::Minimize, "Minimize", t)
-                        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.minimize()),
+                        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.minimize()),
                 )
                 .child(
                     widgets::plain_icon_button("window-maximize", Icon::Maximize, "Maximize", t)
-                        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.toggle_maximized()),
+                        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| {
+                            tx.toggle_maximized()
+                        }),
                 )
                 .child(
                     widgets::plain_icon_button("window-close", Icon::Close, "Close", t)
-                        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.close_window()),
+                        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window()),
                 ),
         );
 
@@ -365,7 +379,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
             4.0,
             format!("{:.0}%", transform.zoom * 100.0),
             t,
-            RuneEditorState::set_transform_zoom,
+            RuneImageEditorState::set_transform_zoom,
         ));
     } else {
         controls = controls
@@ -377,7 +391,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 180.0,
                 format!("{:.0}°", transform.roll),
                 t,
-                RuneEditorState::set_transform_roll,
+                RuneImageEditorState::set_transform_roll,
             ))
             .child(widgets::slider_row(
                 "perspective-slider",
@@ -387,7 +401,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 1.0,
                 format!("{:.0}%", transform.perspective * 100.0),
                 t,
-                RuneEditorState::set_transform_perspective,
+                RuneImageEditorState::set_transform_perspective,
             ));
     }
     controls = controls
@@ -400,7 +414,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
             1.0,
             format!("{:.0}", transform.pos_x * 1000.0),
             t,
-            RuneEditorState::set_transform_pos_x,
+            RuneImageEditorState::set_transform_pos_x,
         ))
         .child(widgets::slider_row(
             "pos-y-slider",
@@ -410,7 +424,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
             1.0,
             format!("{:.0}", transform.pos_y * 1000.0),
             t,
-            RuneEditorState::set_transform_pos_y,
+            RuneImageEditorState::set_transform_pos_y,
         ))
         .child(
             widgets::text_button("reset-transform", "Reset transforms", t, false)
@@ -418,7 +432,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
                 .justify_center()
                 .disabled(transform.is_identity())
                 .opacity(if transform.is_identity() { 0.45 } else { 1.0 })
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.reset_transform()),
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.reset_transform()),
         );
 
     let content = col().w_full().px(16.0).py(12.0).child(controls);
@@ -429,7 +443,7 @@ pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
         .child(widgets::sidebar_scroll(content))
 }
 
-fn color_status(s: &RuneEditorState, t: &Theme) -> El {
+fn color_status(s: &RuneImageEditorState, t: &Theme) -> El {
     let color = s.selected_color();
     row()
         .key("color-status")
@@ -481,5 +495,5 @@ fn transform_tab_button(
             500.0,
             if active { t.text } else { t.text_secondary },
         ))
-        .on_press(move |s: &mut RuneEditorState, _: &mut Tx| s.set_transform_tab(tab))
+        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_transform_tab(tab))
 }

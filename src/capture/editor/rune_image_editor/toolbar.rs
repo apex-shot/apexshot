@@ -6,13 +6,13 @@ use rune::{row, El, Tx};
 use super::icons::Icon;
 use super::theme::Theme;
 use super::widgets;
-use super::RuneEditorState;
+use super::RuneImageEditorState;
 
-pub(super) fn toolbar(s: &RuneEditorState, t: &Theme) -> El {
+pub(super) fn toolbar(s: &RuneImageEditorState, t: &Theme) -> El {
     let active = s.active_tool();
     let tool = |key: &'static str, kind: Icon, label: &'static str, tool: Tool| {
         let button = widgets::icon_button(key, kind, label, active == tool, t);
-        button.on_press(move |s: &mut RuneEditorState, _: &mut Tx| s.select_tool(tool))
+        button.on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.select_tool(tool))
     };
     let color = s.selected_color();
     row()
@@ -60,7 +60,7 @@ pub(super) fn toolbar(s: &RuneEditorState, t: &Theme) -> El {
                 active == Tool::Background,
                 t,
             )
-            .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.select_tool(Tool::Background)),
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.select_tool(Tool::Background)),
         )
         .child(
             rune::el()
@@ -74,7 +74,7 @@ pub(super) fn toolbar(s: &RuneEditorState, t: &Theme) -> El {
                 .radius(6.0)
                 .hover(t.hover)
                 .press(t.press)
-                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.apply_plain_color())
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.apply_plain_color())
                 .child(
                     rune::el()
                         .size(18.0, 18.0)
