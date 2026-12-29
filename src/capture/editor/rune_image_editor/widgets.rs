@@ -5,6 +5,16 @@ use rune::{el, row, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
 use super::icons::{self, Icon};
 use super::theme::Theme;
 use super::RuneImageEditorState;
+use crate::capture::editor::types::DrawColor;
+
+pub(super) fn draw_color(color: DrawColor) -> Color {
+    Color::srgba_u8(
+        (color.r.clamp(0.0, 1.0) * 255.0) as u8,
+        (color.g.clamp(0.0, 1.0) * 255.0) as u8,
+        (color.b.clamp(0.0, 1.0) * 255.0) as u8,
+        (color.a.clamp(0.0, 1.0) * 255.0) as u8,
+    )
+}
 
 pub(super) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
     text(s.to_string())
@@ -155,6 +165,20 @@ pub(super) fn slider_row(
     t: &Theme,
     apply: fn(&mut RuneImageEditorState, f32),
 ) -> El {
+    slider_row_enabled(key, title, value, min, max, value_text, t, apply, true)
+}
+
+pub(super) fn slider_row_enabled(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    apply: fn(&mut RuneImageEditorState, f32),
+    enabled: bool,
+) -> El {
     let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
     let track = el()
         .key(key)
@@ -166,16 +190,19 @@ pub(super) fn slider_row(
         .cursor(Cursor::Pointer)
         .w_full()
         .h(20.0)
+        .opacity(if enabled { 1.0 } else { 0.45 })
         .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
-            if d.w > 0.0 {
+            if enabled && d.w > 0.0 {
                 let f = (d.x / d.w).clamp(0.0, 1.0);
                 apply(s, min + f * (max - min));
             }
         })
         .on_step(move |s: &mut RuneImageEditorState, steps, _: &mut Tx| {
-            let step = (max - min) / 100.0;
-            let next = (value + step * steps as f32).clamp(min, max);
-            apply(s, next);
+            if enabled {
+                let step = (max - min) / 100.0;
+                let next = (value + step * steps as f32).clamp(min, max);
+                apply(s, next);
+            }
         })
         .child(
             el().absolute(0.0, 8.0)
@@ -203,6 +230,8 @@ pub(super) fn slider_row(
         .key(format!("{key}-row"))
         .w_full()
         .gap(4.0)
+        .disabled(!enabled)
+        .opacity(if enabled { 1.0 } else { 0.6 })
         .child(
             row()
                 .w_full()

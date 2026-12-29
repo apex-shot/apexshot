@@ -4,8 +4,12 @@
 //! `APEXSHOT_IMAGE_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
 //! Rune implementation is brought to parity.
 
+#[path = "rune_image_editor/appearance.rs"]
+mod appearance;
 #[path = "rune_image_editor/canvas.rs"]
 mod canvas;
+#[path = "rune_image_editor/colors.rs"]
+mod colors;
 #[path = "rune_image_editor/icons.rs"]
 mod icons;
 #[path = "rune_image_editor/sidebar.rs"]
@@ -23,15 +27,17 @@ use rune::{
 };
 use std::path::PathBuf;
 
+use super::color::{load_persisted_custom_slot_colors, save_persisted_custom_slot_colors};
 use super::image_transform::StaticImageTransform;
 use super::numbering_style::{NumberSize, NumberingStyle};
 use super::state::EditorState;
 use super::types::{
-    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, ObfuscateMethod, Point, Rect,
-    Tool, ViewTransform,
+    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,
+    Point, Rect, Tool, ViewTransform,
 };
 use super::window::background_panel;
 use super::EditorError;
+use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
 
 const DEFAULT_WIDTH: f32 = 1560.0;
 const DEFAULT_HEIGHT: f32 = 900.0;
@@ -42,6 +48,20 @@ const MIN_HEIGHT: f32 = 560.0;
 pub(super) enum TransformTab {
     Zoom,
     Tilt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LeftTab {
+    Background,
+    Colors,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AppearanceSection {
+    Border,
+    Style,
+    Shadow,
+    Watermark,
 }
 
 pub(super) struct Wallpaper {
@@ -75,6 +95,13 @@ pub(super) struct RuneImageEditorState {
     crop_drag_active: bool,
     preview_dirty: bool,
     last_preview_render: f64,
+    left_tab: LeftTab,
+    wallpaper_expanded: bool,
+    open_section: Option<AppearanceSection>,
+    custom_colors: Vec<Option<DrawColor>>,
+    pub(super) watermark_text: TextEdit,
+    eyedropper_active: bool,
+    eyedropper_dragging: bool,
 }
 
 impl RuneImageEditorState {
@@ -109,6 +136,13 @@ impl RuneImageEditorState {
                 crop_drag_active: false,
                 preview_dirty: false,
                 last_preview_render: 0.0,
+                left_tab: LeftTab::Background,
+                wallpaper_expanded: false,
+                open_section: None,
+                custom_colors: load_persisted_custom_slot_colors(10),
+                watermark_text: TextEdit::default(),
+                eyedropper_active: false,
+                eyedropper_dragging: false,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -117,7 +151,7 @@ impl RuneImageEditorState {
             .and_then(|name| name.to_str())
             .map(|name| format!("{name} — ApexShot Editor"))
             .unwrap_or_else(|| "ApexShot Editor".to_string());
-        Ok(Self {
+        let mut state = Self {
             editor: Some(editor),
             pixels,
             preview_size,
@@ -143,7 +177,20 @@ impl RuneImageEditorState {
             crop_drag_active: false,
             preview_dirty: false,
             last_preview_render: 0.0,
-        })
+            left_tab: LeftTab::Background,
+            wallpaper_expanded: false,
+            open_section: None,
+            custom_colors: load_persisted_custom_slot_colors(10),
+            watermark_text: TextEdit::default(),
+            eyedropper_active: false,
+            eyedropper_dragging: false,
+        };
+        state.watermark_text.text = state
+            .editor
+            .as_ref()
+            .map(|e| e.watermark.text.clone())
+            .unwrap_or_default();
+        Ok(state)
     }
 
     fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
@@ -155,6 +202,9 @@ impl RuneImageEditorState {
     fn load_path(&mut self, path: PathBuf) {
         match load_editor_state(&path) {
             Ok((editor, pixels, preview_size)) => {
+                let mut watermark_text = TextEdit::default();
+                watermark_text.text = editor.watermark.text.clone();
+                self.watermark_text = watermark_text;
                 self.editor = Some(editor);
                 self.pixels = pixels;
                 self.preview_size = preview_size;
@@ -223,6 +273,7 @@ impl RuneImageEditorState {
         if let Some(editor) = &mut self.editor {
             editor.set_tool(tool);
         }
+        self.left_tab = LeftTab::Background;
     }
 
     pub(super) fn is_drawing_tool(&self) -> bool {
@@ -844,9 +895,397 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn set_color_index(&mut self, index: usize) {
+        if let Some(color) = super::color::DRAW_COLORS.get(index).copied() {
+            self.apply_color(color);
+        }
+    }
+
+    pub(super) fn left_tab(&self) -> LeftTab {
+        self.left_tab
+    }
+
+    pub(super) fn set_left_tab(&mut self, tab: LeftTab) {
+        self.left_tab = tab;
+    }
+
+    pub(super) fn wallpaper_expanded(&self) -> bool {
+        self.wallpaper_expanded
+    }
+
+    pub(super) fn toggle_wallpaper_expanded(&mut self) {
+        self.wallpaper_expanded = !self.wallpaper_expanded;
+    }
+
+    pub(super) fn section_open(&self, section: AppearanceSection) -> bool {
+        self.open_section == Some(section)
+    }
+
+    pub(super) fn toggle_section(&mut self, section: AppearanceSection) {
+        self.open_section = if self.open_section == Some(section) {
+            None
+        } else {
+            Some(section)
+        };
+    }
+
+    pub(super) fn active_color(&self) -> DrawColor {
+        let Some(editor) = &self.editor else {
+            return DrawColor::new(1.0, 1.0, 1.0, 1.0);
+        };
+        if editor.selected_tool == Tool::Background {
+            if let BackgroundStyle::PlainColor(color) = editor.background_style {
+                return color;
+            }
+        }
+        editor.selected_color
+    }
+
+    pub(super) fn apply_color(&mut self, color: DrawColor) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.selected_tool == Tool::Background {
+            editor.background_style = BackgroundStyle::PlainColor(color);
+        } else {
+            editor.selected_color = color;
+            if editor.active_text_input.is_some() {
+                let _ = editor.set_selected_action_color(color);
+            }
+        }
+        self.request_preview();
+    }
+
+    pub(super) fn set_color_opacity(&mut self, value: f32) {
+        let color = self
+            .active_color()
+            .with_alpha(f64::from(value).clamp(0.0, 1.0));
+        self.apply_color(color);
+    }
+
+    pub(super) fn custom_colors(&self) -> &[Option<DrawColor>] {
+        &self.custom_colors
+    }
+
+    pub(super) fn add_current_color(&mut self) {
+        let color = self.active_color();
+        if let Some(slot) = self.custom_colors.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(color);
+            save_persisted_custom_slot_colors(&self.custom_colors);
+        }
+    }
+
+    pub(super) fn remove_custom_color(&mut self, index: usize) {
+        if let Some(slot) = self.custom_colors.get_mut(index) {
+            *slot = None;
+            save_persisted_custom_slot_colors(&self.custom_colors);
+        }
+    }
+
+    pub(super) fn apply_custom_color(&mut self, index: usize) {
+        if let Some(Some(color)) = self.custom_colors.get(index).copied() {
+            self.apply_color(color);
+        }
+    }
+
+    pub(super) fn background_is_gradient(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::Gradient(_))
+        )
+    }
+
+    pub(super) fn background_is_blurrable(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(
+                BackgroundStyle::Gradient(_)
+                    | BackgroundStyle::Wallpaper(_)
+                    | BackgroundStyle::Blurred(_)
+            )
+        )
+    }
+
+    pub(super) fn background_blur_hint(&self) -> Option<&'static str> {
+        if self.background_is_none() {
+            return None;
+        }
+        if self.background_is_blurrable() {
+            None
+        } else {
+            Some("Background blur needs a gradient, wallpaper, or image.")
+        }
+    }
+
+    pub(super) fn frame_style(&self) -> FrameStyle {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.frame_style)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_frame_style(&mut self, style: FrameStyle) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let spec = style.spec();
+        editor.frame_style = style;
+        editor.border_thickness = spec.border_thickness;
+        editor.border_color = spec.border_color;
+        if spec.liquid && editor.background_corner_radius < 12.0 {
+            editor.background_corner_radius = 20.0;
+        }
+        self.request_preview();
+    }
+
+    pub(super) fn scene_shadow_preset(&self) -> MotionSceneShadowPreset {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.scene_shadow.preset)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn scene_shadow_opacity(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.scene_shadow.opacity as f32)
+            .unwrap_or(1.0)
+    }
+
+    pub(super) fn scene_shadow_light(&self) -> (f32, f32) {
+        self.editor
+            .as_ref()
+            .map(|editor| {
+                (
+                    editor.scene_shadow.light.0 as f32,
+                    editor.scene_shadow.light.1 as f32,
+                )
+            })
+            .unwrap_or((0.65, 0.65))
+    }
+
+    fn apply_scene_shadow(&mut self) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.scene_shadow = editor.scene_shadow.clamped();
+        let short = f64::from(editor.base_image.width().min(editor.base_image.height())).max(1.0);
+        let (opacity, blur, offset) = editor.scene_shadow.resolved(short);
+        editor.shadow_opacity = opacity;
+        editor.shadow_blur = blur;
+        editor.shadow_offset_x = offset.0;
+        editor.shadow_offset_y = offset.1;
+        self.request_preview();
+    }
+
+    pub(super) fn set_shadow_preset(&mut self, preset: MotionSceneShadowPreset) {
         if let Some(editor) = &mut self.editor {
-            editor.set_color_index(index);
+            editor.scene_shadow.select_preset(preset);
+        }
+        self.apply_scene_shadow();
+    }
+
+    pub(super) fn set_shadow_opacity(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.scene_shadow.opacity = f64::from(value).clamp(0.0, 1.0);
+        }
+        self.apply_scene_shadow();
+    }
+
+    pub(super) fn set_shadow_light(&mut self, x: f32, y: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.scene_shadow.light =
+                (f64::from(x).clamp(-1.0, 1.0), f64::from(y).clamp(-1.0, 1.0));
+        }
+        self.apply_scene_shadow();
+    }
+
+    pub(super) fn watermark_mode(&self) -> WatermarkMode {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.mode)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_watermark_mode(&mut self, mode: WatermarkMode) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.mode = mode;
             self.request_preview();
+        }
+    }
+
+    pub(super) fn sync_watermark_text(&mut self) {
+        let text = self.watermark_text.text.clone();
+        if let Some(editor) = &mut self.editor {
+            if editor.watermark.text == text {
+                return;
+            }
+            editor.watermark.text = text.clone();
+            if !text.trim().is_empty() && editor.watermark.mode == WatermarkMode::Image {
+                editor.watermark.mode = WatermarkMode::ImageText;
+            }
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_style(&self) -> WatermarkStyle {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.style)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_watermark_style(&mut self, style: WatermarkStyle) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.style = style;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_dark(&self) -> bool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.dark)
+            .unwrap_or(false)
+    }
+
+    pub(super) fn set_watermark_dark(&mut self, dark: bool) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.dark = dark;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_position(&self) -> (f32, f32) {
+        self.editor
+            .as_ref()
+            .map(|editor| {
+                (
+                    editor.watermark.position.0 as f32,
+                    editor.watermark.position.1 as f32,
+                )
+            })
+            .unwrap_or((0.9, 0.9))
+    }
+
+    pub(super) fn set_watermark_position(&mut self, x: f32, y: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.position =
+                (f64::from(x).clamp(0.0, 1.0), f64::from(y).clamp(0.0, 1.0));
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_size(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.size as f32)
+            .unwrap_or(0.18)
+    }
+
+    pub(super) fn set_watermark_size(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.size = f64::from(value).clamp(0.02, 0.8);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_inset(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.inset as f32)
+            .unwrap_or(0.04)
+    }
+
+    pub(super) fn set_watermark_inset(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.inset = f64::from(value).clamp(0.0, 0.45);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_image_name(&self) -> Option<String> {
+        self.editor
+            .as_ref()?
+            .watermark
+            .image_file_name
+            .as_ref()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+    }
+
+    pub(super) fn choose_watermark_image(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Choose Watermark Image".to_string(),
+            ..FileDialogOptions::default()
+        }
+        .filter("Images", &["png", "jpg", "jpeg", "webp"]);
+        tx.open_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    if let Some(editor) = &mut s.editor {
+                        editor.watermark.image_file_name =
+                            Some(path.to_string_lossy().into_owned());
+                        editor.watermark.mode = WatermarkMode::Image;
+                        s.request_preview();
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn clear_watermark_image(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.image_file_name = None;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn eyedropper_active(&self) -> bool {
+        self.eyedropper_active
+    }
+
+    pub(super) fn start_eyedropper(&mut self) {
+        self.eyedropper_active = true;
+        self.eyedropper_dragging = false;
+    }
+
+    pub(super) fn eyedropper_dragging(&self) -> bool {
+        self.eyedropper_dragging
+    }
+
+    pub(super) fn begin_eyedropper_sample(&mut self, x: f32, y: f32) {
+        self.eyedropper_dragging = true;
+        self.sample_color_at(x, y);
+    }
+
+    pub(super) fn end_eyedropper(&mut self) {
+        self.eyedropper_dragging = false;
+        self.eyedropper_active = false;
+    }
+
+    pub(super) fn sample_color_at(&mut self, x: f32, y: f32) {
+        let Some((rx, ry, rw, rh)) = self.image_rect() else {
+            return;
+        };
+        if x < rx || y < ry || x >= rx + rw || y >= ry + rh {
+            return;
+        }
+        let Some((width, height, bytes)) = self.pixels.to_rgba() else {
+            return;
+        };
+        let px = (((x - rx) / rw) * width as f32).clamp(0.0, width as f32 - 1.0) as u32;
+        let py = (((y - ry) / rh) * height as f32).clamp(0.0, height as f32 - 1.0) as u32;
+        let offset = ((py * width + px) * 4) as usize;
+        if let Some(pixel) = bytes.get(offset..offset + 4) {
+            let color = DrawColor::new(
+                f64::from(pixel[0]) / 255.0,
+                f64::from(pixel[1]) / 255.0,
+                f64::from(pixel[2]) / 255.0,
+                f64::from(pixel[3]) / 255.0,
+            );
+            self.apply_color(color);
         }
     }
 
@@ -974,7 +1413,7 @@ impl RuneImageEditorState {
 
     pub(super) fn set_background_radius(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
-            editor.background_corner_radius = f64::from(value).clamp(0.0, 100.0);
+            editor.background_corner_radius = f64::from(value).clamp(0.0, 40.0);
             self.request_preview();
         }
     }
@@ -1301,7 +1740,6 @@ fn make_checker(a: [u8; 3], b: [u8; 3]) -> Pixels {
 fn load_wallpapers() -> Vec<Wallpaper> {
     background_panel::MOTION_WALLPAPER_FILES
         .iter()
-        .take(16)
         .filter_map(|file_name| {
             let preview = background_panel::motion_wallpaper_preview_asset_path(file_name);
             let image = image::open(&preview).ok()?.to_rgba8();
@@ -1359,7 +1797,7 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
             s.load_dropped_paths(paths)
         })
-        .child(sidebar::appearance_sidebar(s, &t))
+        .child(appearance::appearance_sidebar(s, &t))
         .child(canvas::canvas_area(s, &t, dark))
         .child(sidebar::transform_sidebar(s, &t))
 }
@@ -1440,7 +1878,29 @@ mod tests {
             crop_drag_active: false,
             preview_dirty: false,
             last_preview_render: 0.0,
+            left_tab: LeftTab::Background,
+            wallpaper_expanded: false,
+            open_section: None,
+            custom_colors: vec![None; 10],
+            watermark_text: TextEdit::default(),
+            eyedropper_active: false,
+            eyedropper_dragging: false,
         }
+    }
+
+    fn test_wallpapers(count: usize) -> Vec<Wallpaper> {
+        (0..count)
+            .map(|index| Wallpaper {
+                pixels: Pixels::from_rgba(
+                    2,
+                    2,
+                    vec![
+                        40, 40, 40, 255, 80, 80, 80, 255, 120, 120, 120, 255, 160, 160, 160, 255,
+                    ],
+                ),
+                path: PathBuf::from(format!("wallpaper-{index}.png")),
+            })
+            .collect()
     }
 
     #[test]
@@ -1614,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn text_and_number_panels_edit_their_options() {
+    fn left_sidebar_keeps_appearance_across_tools_and_tabs() {
         let state = test_state();
         let mut rt = Runtime::new(
             state,
@@ -1623,20 +2083,84 @@ mod tests {
             Env::new(true, 1.0),
         );
         rt.frame(0.0);
+        assert!(rt.find("tab-background").is_some());
+        assert!(rt.find("tab-colors").is_some());
+        assert!(rt.find("appearance-content").is_some());
         rt.click("tool-text");
-        assert!(rt.find("text-size-24").is_some());
-        rt.click("text-size-24");
-        assert_eq!(rt.state.text_size(), 24.0);
-        rt.click("text-font-Serif");
-        assert_eq!(rt.state.text_font_family(), "Serif");
-        rt.click("tool-number");
-        assert!(rt.find("number-style-1").is_some());
-        rt.click("number-style-1");
-        assert_eq!(rt.state.active_numbering_style(), NumberingStyle::Uppercase);
-        rt.click("number-size-2");
-        assert_eq!(rt.state.active_number_size(), NumberSize::Large);
-        rt.click("number-start-inc");
-        assert_eq!(rt.state.active_number_start(), 2);
+        assert!(rt.find("appearance-content").is_some());
+        assert!(rt.find("text-size-24").is_none());
+        rt.click("tab-colors");
+        assert!(rt.find("colors-content").is_some());
+        assert!(rt.find("colors-palette-0").is_some());
+        assert!(rt.find("add-current-color").is_some());
+        assert!(rt.find("pick-from-screen").is_some());
+        rt.click("colors-palette-1");
+        assert_eq!(rt.state.selected_color_hex(), "#0A84FF");
+        rt.click("tab-background");
+        assert!(rt.find("appearance-content").is_some());
+    }
+
+    #[test]
+    fn appearance_sections_and_controls_match_the_gtk_sidebar() {
+        let mut state = test_state();
+        state.wallpapers = test_wallpapers(20);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("wallpaper-0").is_some());
+        assert!(rt.find("wallpaper-14").is_some());
+        assert!(rt.find("wallpaper-15").is_none());
+        assert!(rt.find("wallpaper-more").is_some());
+        rt.click("wallpaper-more");
+        assert!(rt.find("wallpaper-19").is_some());
+        rt.click("wallpaper-more");
+        assert!(rt.find("wallpaper-15").is_none());
+        rt.click("appearance-toggle-border");
+        assert!(rt.find("radius-slider").is_some());
+        rt.click("appearance-toggle-style");
+        assert!(rt.find("frame-style-prism").is_some());
+        rt.click("frame-style-prism");
+        assert_eq!(rt.state.frame_style(), FrameStyle::Liquid);
+        rt.update(|_, tx| tx.scroll_to_instant("sidebar-scroll", 0.0, 640.0));
+        rt.frame(0.016);
+        rt.click("appearance-toggle-shadow");
+        assert!(rt.find("shadow-light-pad").is_some());
+        rt.click("shadow-preset-spread");
+        assert_eq!(
+            rt.state.scene_shadow_preset(),
+            MotionSceneShadowPreset::Spread
+        );
+        rt.update(|_, tx| tx.scroll_to_instant("sidebar-scroll", 0.0, 1200.0));
+        rt.frame(0.016);
+        rt.click("appearance-toggle-watermark");
+        assert!(rt.find("watermark-pad").is_some());
+        rt.click("watermark-mode-text");
+        assert!(rt.find("watermark-text").is_some());
+        rt.click("watermark-style-glass");
+        assert_eq!(rt.state.watermark_style(), WatermarkStyle::Glass);
+    }
+
+    #[test]
+    fn colors_tab_adds_and_removes_custom_colors() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tab-colors");
+        assert!(rt.find("custom-color-remove-0").is_none());
+        rt.click("add-current-color");
+        assert!(rt.state.custom_colors()[0].is_some());
+        assert!(rt.find("custom-color-remove-0").is_some());
+        rt.click("custom-color-remove-0");
+        assert!(rt.state.custom_colors()[0].is_none());
     }
 
     #[test]
@@ -1649,6 +2173,7 @@ mod tests {
             Env::new(true, 1.0),
         );
         rt.frame(0.0);
+        rt.click("tool-pen");
         rt.click("color-status");
         assert!(rt.find("color-swatch-1").is_some());
         rt.click("color-swatch-1");
@@ -1756,6 +2281,36 @@ mod tests {
         assert_eq!(editor.base_image.dimensions(), (24, 16));
         assert_eq!(state.preview_size, (24.0, 16.0));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn dragging_the_padding_slider_previews_without_replacing_pixels() {
+        let state = test_state_sized(200, 150);
+        let pixels_id = state.pixels.id();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let (x, y) = rt.find("padding-slider").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        for step in 1..=12 {
+            rt.pointer_move(x + step as f32 * 4.0, y);
+            rt.frame(0.016);
+        }
+        rt.pointer_up(x + 48.0, y);
+        rt.frame(0.016);
+        let (padding, _, _, _) = rt.state.background_values();
+        assert!(
+            padding > 50.0,
+            "expected slider drag to change padding, got {padding}"
+        );
+        assert_eq!(rt.state.pixels.id(), pixels_id);
+        assert!(rt.state.preview_size.0 > 0.0);
     }
 
     #[test]

@@ -18,12 +18,16 @@ const CROP_RATIOS: [CropAspectRatio; 5] = [
 ];
 
 pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El {
-    let cursor = match s.active_tool() {
-        Tool::Text => Cursor::Text,
-        Tool::Select => Cursor::Default,
-        Tool::Number => Cursor::Crosshair,
-        _ if s.is_drawing_tool() => Cursor::Crosshair,
-        _ => Cursor::Grab,
+    let cursor = if s.eyedropper_active() || s.eyedropper_dragging() {
+        Cursor::Crosshair
+    } else {
+        match s.active_tool() {
+            Tool::Text => Cursor::Text,
+            Tool::Select => Cursor::Default,
+            Tool::Number => Cursor::Crosshair,
+            _ if s.is_drawing_tool() => Cursor::Crosshair,
+            _ => Cursor::Grab,
+        }
     };
     let canvas = el()
         .key("canvas")
@@ -43,28 +47,36 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
         })
         .on_drag(
             |s: &mut RuneImageEditorState, d, tx: &mut Tx| match d.phase {
-                Phase::Down => match s.active_tool() {
-                    Tool::Text => {
-                        s.click_text(d.x, d.y);
-                        if s.text_edit_active() {
-                            tx.focus("text-overlay", false);
+                Phase::Down => {
+                    if s.eyedropper_active() {
+                        s.begin_eyedropper_sample(d.x, d.y);
+                    } else {
+                        match s.active_tool() {
+                            Tool::Text => {
+                                s.click_text(d.x, d.y);
+                                if s.text_edit_active() {
+                                    tx.focus("text-overlay", false);
+                                }
+                            }
+                            Tool::Number => s.click_number(d.x, d.y),
+                            Tool::Select => {
+                                s.begin_selection_drag(d.x, d.y);
+                            }
+                            Tool::Crop => {
+                                s.begin_crop_drag(d.x, d.y);
+                            }
+                            _ => {
+                                if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
+                                    s.pan_start = s.pan;
+                                }
+                            }
                         }
                     }
-                    Tool::Number => s.click_number(d.x, d.y),
-                    Tool::Select => {
-                        s.begin_selection_drag(d.x, d.y);
-                    }
-                    Tool::Crop => {
-                        s.begin_crop_drag(d.x, d.y);
-                    }
-                    _ => {
-                        if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
-                            s.pan_start = s.pan;
-                        }
-                    }
-                },
+                }
                 Phase::Move => {
-                    if s.is_dragging_annotation() {
+                    if s.eyedropper_dragging() {
+                        s.sample_color_at(d.x, d.y);
+                    } else if s.is_dragging_annotation() {
                         s.update_drawing(d.x, d.y);
                     } else if s.is_selection_dragging() {
                         s.update_selection_drag(d.x, d.y);
@@ -78,7 +90,9 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                     }
                 }
                 Phase::Up => {
-                    if s.is_dragging_annotation() {
+                    if s.eyedropper_dragging() {
+                        s.end_eyedropper();
+                    } else if s.is_dragging_annotation() {
                         s.finish_drawing(d.cancelled());
                     } else if s.is_selection_dragging() {
                         s.finish_selection_drag();
