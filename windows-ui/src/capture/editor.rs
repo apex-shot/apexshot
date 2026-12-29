@@ -61,6 +61,10 @@ pub(crate) mod upscale;
 #[path = "../../../src/capture/editor/window/mod.rs"]
 pub mod window;
 
+#[cfg(feature = "rune-editor")]
+#[path = "../../../src/capture/editor/rune_editor.rs"]
+pub(crate) mod rune_editor;
+
 pub use types::EditorError;
 pub use window::{open_image_editor, open_image_editor_empty};
 

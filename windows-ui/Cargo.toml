@@ -36,6 +36,8 @@ path = "src/bin/apexshot-organize.rs"
 
 [dependencies]
 gtk4 = { version = "0.10", features = ["v4_10"] }
+# Experimental Rune image-editor backend; pinned to a dev revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "daaccd1eabb4b63e551785b6e8fa4eec2abb89dc", optional = true }
 relm4-icons = "0.10.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_yml = "0.0.12"
@@ -92,6 +94,7 @@ pretty_assertions = "1.4"
 
 [features]
 flatpak = []
+rune-editor = ["dep:rune"]
 
 # The editor composites frames itself on export (crop, scale, ripple warp,
 # cursor), so an unoptimized build turns a few minutes of video into an

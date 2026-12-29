@@ -354,9 +354,21 @@ pub mod icon_names {
     include!(concat!(env!("OUT_DIR"), "/icon_names.rs"));
 }
 
+#[cfg(feature = "rune-editor")]
+fn rune_editor_requested() -> bool {
+    std::env::var("APEXSHOT_EDITOR_BACKEND")
+        .map(|value| value.eq_ignore_ascii_case("rune"))
+        .unwrap_or(false)
+}
+
 pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {
     if !path.exists() {
         return Err(EditorError::MissingFile(path));
+    }
+
+    #[cfg(feature = "rune-editor")]
+    if rune_editor_requested() {
+        return super::rune_editor::open_image_editor(Some(path));
     }
 
     crate::usage_telemetry::record_editor_opened();
@@ -378,6 +390,11 @@ pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {
 /// Open the image editor without a pre-selected file.
 /// Shows a drop-zone / file-picker window so the user can bring their own image.
 pub fn open_image_editor_empty() -> Result<(), EditorError> {
+    #[cfg(feature = "rune-editor")]
+    if rune_editor_requested() {
+        return super::rune_editor::open_image_editor(None);
+    }
+
     crate::usage_telemetry::record_editor_opened();
 
     let app = Application::builder()
@@ -676,7 +693,7 @@ fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathB
     window.present();
 }
 
-fn load_editor_image(path: &std::path::Path) -> Result<image::RgbaImage, String> {
+pub(super) fn load_editor_image(path: &std::path::Path) -> Result<image::RgbaImage, String> {
     if let Ok(Some(original)) = crate::annotations::load_original_image(path) {
         return Ok(original);
     }
