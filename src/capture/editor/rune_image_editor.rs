@@ -26,7 +26,10 @@ use std::path::PathBuf;
 use super::image_transform::StaticImageTransform;
 use super::numbering_style::{NumberSize, NumberingStyle};
 use super::state::EditorState;
-use super::types::{AnnotationAction, BackgroundStyle, DrawColor, ObfuscateMethod, Point, Tool};
+use super::types::{
+    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, ObfuscateMethod, Point, Rect,
+    Tool, ViewTransform,
+};
 use super::window::background_panel;
 use super::EditorError;
 
@@ -69,6 +72,7 @@ pub(super) struct RuneImageEditorState {
     text_edit_height: f64,
     select_drag_active: bool,
     color_picker_open: bool,
+    crop_drag_active: bool,
 }
 
 impl RuneImageEditorState {
@@ -100,6 +104,7 @@ impl RuneImageEditorState {
                 text_edit_height: 0.0,
                 select_drag_active: false,
                 color_picker_open: false,
+                crop_drag_active: false,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -131,6 +136,7 @@ impl RuneImageEditorState {
             text_edit_height: 0.0,
             select_drag_active: false,
             color_picker_open: false,
+            crop_drag_active: false,
         })
     }
 
@@ -506,6 +512,149 @@ impl RuneImageEditorState {
         if let Some(editor) = &mut self.editor {
             editor.cancel_text_input();
         }
+    }
+
+    fn crop_view_transform(&self) -> Option<ViewTransform> {
+        let (rx, ry, rw, rh) = self.image_rect()?;
+        let editor = self.editor.as_ref()?;
+        if !editor.static_image_transform.is_identity() {
+            return None;
+        }
+        let layout = editor.background_layout_for(&editor.working_image);
+        let (width, height) = editor.working_image.dimensions();
+        if width == 0 || height == 0 || layout.canvas_width <= 0.0 || layout.canvas_height <= 0.0 {
+            return None;
+        }
+        let scale = rw as f64 / layout.canvas_width * layout.image_rect.width / width as f64;
+        let origin_x = rx as f64 + layout.image_rect.x / layout.canvas_width * rw as f64;
+        let origin_y = ry as f64 + layout.image_rect.y / layout.canvas_height * rh as f64;
+        Some(ViewTransform {
+            scale,
+            offset_x: origin_x,
+            offset_y: origin_y,
+            image_width: width as f64,
+            image_height: height as f64,
+            has_background: false,
+            canvas_offset_x: origin_x,
+            canvas_offset_y: origin_y,
+            canvas_scale: scale,
+            canvas_width: width as f64,
+            canvas_height: height as f64,
+            image_rect_x: 0.0,
+            image_rect_y: 0.0,
+            canvas_draw_scale: 1.0,
+            static_preview: None,
+        })
+    }
+
+    pub(super) fn crop_ratio(&self) -> CropAspectRatio {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.crop_ratio)
+            .unwrap_or(CropAspectRatio::Freeform)
+    }
+
+    pub(super) fn set_crop_ratio(&mut self, ratio: CropAspectRatio) {
+        if let Some(editor) = &mut self.editor {
+            editor.set_crop_ratio(ratio);
+        }
+    }
+
+    pub(super) fn crop_rect(&self) -> Option<Rect> {
+        self.editor.as_ref()?.crop_rect
+    }
+
+    pub(super) fn crop_dimensions_label(&self) -> String {
+        self.crop_rect()
+            .map(|rect| format!("{} × {}", rect.width, rect.height))
+            .unwrap_or_else(|| "—".to_string())
+    }
+
+    pub(super) fn can_apply_crop(&self) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let Some(rect) = editor.crop_rect else {
+            return false;
+        };
+        let (width, height) = editor.base_image.dimensions();
+        rect.x != 0 || rect.y != 0 || rect.width != width as i32 || rect.height != height as i32
+    }
+
+    pub(super) fn apply_crop(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.apply_pending_crop() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn cancel_crop(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.cancel_crop();
+        }
+    }
+
+    pub(super) fn crop_screen_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let rect = self.crop_rect()?;
+        let (x0, y0) = self.image_to_view(Point {
+            x: f64::from(rect.x),
+            y: f64::from(rect.y),
+        })?;
+        let (x1, y1) = self.image_to_view(Point {
+            x: f64::from(rect.x + rect.width),
+            y: f64::from(rect.y + rect.height),
+        })?;
+        Some((x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)))
+    }
+
+    pub(super) fn begin_crop_drag(&mut self, x: f32, y: f32) -> bool {
+        let Some(t) = self.crop_view_transform() else {
+            return false;
+        };
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        editor.begin_crop_drag_in_view(
+            Point {
+                x: f64::from(x),
+                y: f64::from(y),
+            },
+            t,
+        );
+        self.crop_drag_active = true;
+        true
+    }
+
+    pub(super) fn update_crop_drag(&mut self, x: f32, y: f32, shift: bool) {
+        if !self.crop_drag_active {
+            return;
+        }
+        let Some(t) = self.crop_view_transform() else {
+            return;
+        };
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let point = t.view_to_image_clamped(Point {
+            x: f64::from(x),
+            y: f64::from(y),
+        });
+        editor.update_crop_drag(point, shift);
+    }
+
+    pub(super) fn finish_crop_drag(&mut self) {
+        if !self.crop_drag_active {
+            return;
+        }
+        self.crop_drag_active = false;
+        if let Some(editor) = &mut self.editor {
+            editor.end_crop_drag();
+        }
+    }
+
+    pub(super) fn is_crop_dragging(&self) -> bool {
+        self.crop_drag_active
     }
 
     pub(super) fn begin_selection_drag(&mut self, x: f32, y: f32) -> bool {
@@ -932,6 +1081,16 @@ impl RuneImageEditorState {
     }
 
     fn handle_key(&mut self, key: &Key, mods: Mods) -> bool {
+        if self.active_tool() == Tool::Crop {
+            if key == &Key::Enter {
+                self.apply_crop();
+                return true;
+            }
+            if key == &Key::Escape {
+                self.cancel_crop();
+                return true;
+            }
+        }
         if key == &Key::Escape {
             if self.color_picker_open {
                 self.color_picker_open = false;
@@ -1206,6 +1365,7 @@ mod tests {
             text_edit_height: 0.0,
             select_drag_active: false,
             color_picker_open: false,
+            crop_drag_active: false,
         }
     }
 
@@ -1487,6 +1647,24 @@ mod tests {
             }
         ));
         assert_eq!(state.zoom, 1.0);
+    }
+
+    #[test]
+    fn crop_drag_and_apply_resize_the_image() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(Tool::Crop);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        assert!(state.begin_crop_drag(x + width * 0.25, y + height * 0.25));
+        state.update_crop_drag(x + width * 0.75, y + height * 0.75, false);
+        state.finish_crop_drag();
+        let rect = state.crop_rect().expect("crop rect should exist");
+        assert_eq!((rect.width, rect.height), (200, 151));
+        assert!(state.can_apply_crop());
+        state.apply_crop();
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.base_image.dimensions(), (200, 151));
+        assert_eq!(state.preview_size, (200.0, 151.0));
     }
 
     #[test]
