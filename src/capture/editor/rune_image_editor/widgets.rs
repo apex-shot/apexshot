@@ -81,7 +81,14 @@ pub(super) fn toggle_button(key: &'static str, label_text: &str, on: bool, t: &T
         )
 }
 
-pub(super) fn text_button(key: &'static str, label_text: &str, t: &Theme, primary: bool) -> El {
+pub(super) fn text_button(
+    key: impl Into<String>,
+    label_text: impl Into<String>,
+    t: &Theme,
+    primary: bool,
+) -> El {
+    let key = key.into();
+    let label_text = label_text.into();
     let (fill, hover, color) = if primary {
         (t.accent, t.accent_hover, t.accent_text)
     } else {
@@ -89,7 +96,7 @@ pub(super) fn text_button(key: &'static str, label_text: &str, t: &Theme, primar
     };
     el().key(key)
         .role("button")
-        .label(label_text.to_string())
+        .label(label_text.clone())
         .focusable(true)
         .h(28.0)
         .px(12.0)
@@ -99,7 +106,7 @@ pub(super) fn text_button(key: &'static str, label_text: &str, t: &Theme, primar
         .press(t.press)
         .center()
         .cursor(Cursor::Pointer)
-        .child(label(label_text, 13.0, 500.0, color))
+        .child(label(&label_text, 13.0, 500.0, color))
 }
 
 pub(super) fn card(t: &Theme) -> El {

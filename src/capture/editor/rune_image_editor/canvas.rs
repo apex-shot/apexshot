@@ -10,10 +10,12 @@ use super::{toolbar, RuneImageEditorState};
 use crate::capture::editor::types::Tool;
 
 pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El {
-    let cursor = if s.is_drawing_tool() {
-        Cursor::Crosshair
-    } else {
-        Cursor::Grab
+    let cursor = match s.active_tool() {
+        Tool::Text => Cursor::Text,
+        Tool::Select => Cursor::Default,
+        Tool::Number => Cursor::Crosshair,
+        _ if s.is_drawing_tool() => Cursor::Crosshair,
+        _ => Cursor::Grab,
     };
     let canvas = el()
         .key("canvas")
@@ -41,6 +43,9 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                         }
                     }
                     Tool::Number => s.click_number(d.x, d.y),
+                    Tool::Select => {
+                        s.begin_selection_drag(d.x, d.y);
+                    }
                     _ => {
                         if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
                             s.pan_start = s.pan;
@@ -50,15 +55,19 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 Phase::Move => {
                     if s.is_dragging_annotation() {
                         s.update_drawing(d.x, d.y);
-                    } else if !matches!(s.active_tool(), Tool::Text | Tool::Number) {
+                    } else if s.is_selection_dragging() {
+                        s.update_selection_drag(d.x, d.y);
+                    } else if !matches!(s.active_tool(), Tool::Text | Tool::Number | Tool::Select) {
                         s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
                     }
                 }
                 Phase::Up => {
                     if s.is_dragging_annotation() {
                         s.finish_drawing(d.cancelled());
-                    } else if matches!(s.active_tool(), Tool::Text | Tool::Number) {
-                        // Text and Number place annotations on press; do not pan.
+                    } else if s.is_selection_dragging() {
+                        s.finish_selection_drag();
+                    } else if matches!(s.active_tool(), Tool::Text | Tool::Number | Tool::Select) {
+                        // Text, Number, and Select act on press; do not pan.
                     } else if d.cancelled() {
                         s.pan = s.pan_start;
                     } else {

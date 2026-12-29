@@ -210,7 +210,8 @@ use super::ui_support::{
 };
 
 const TEXT_SIZE_OPTIONS: [i32; 12] = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
-const TEXT_FONT_FAMILIES: [&str; 5] = ["Sans", "Serif", "Monospace", "Fantasy", "Cursive"];
+pub(crate) const TEXT_FONT_FAMILIES: [&str; 5] =
+    ["Sans", "Serif", "Monospace", "Fantasy", "Cursive"];
 const OBFUSCATE_METHOD_OPTIONS: [(super::types::ObfuscateMethod, &str); 3] = [
     (super::types::ObfuscateMethod::Pixelate, "Pixelate"),
     (super::types::ObfuscateMethod::Blur, "Blur"),

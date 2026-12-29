@@ -24,6 +24,7 @@ use rune::{
 use std::path::PathBuf;
 
 use super::image_transform::StaticImageTransform;
+use super::numbering_style::{NumberSize, NumberingStyle};
 use super::state::EditorState;
 use super::types::{AnnotationAction, BackgroundStyle, DrawColor, ObfuscateMethod, Point, Tool};
 use super::window::background_panel;
@@ -66,6 +67,7 @@ pub(super) struct RuneImageEditorState {
     text_edit_point: Option<Point>,
     text_edit_width: f64,
     text_edit_height: f64,
+    select_drag_active: bool,
 }
 
 impl RuneImageEditorState {
@@ -95,6 +97,7 @@ impl RuneImageEditorState {
                 text_edit_point: None,
                 text_edit_width: 0.0,
                 text_edit_height: 0.0,
+                select_drag_active: false,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -124,6 +127,7 @@ impl RuneImageEditorState {
             text_edit_point: None,
             text_edit_width: 0.0,
             text_edit_height: 0.0,
+            select_drag_active: false,
         })
     }
 
@@ -205,7 +209,7 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn tool_panel_visible(&self) -> bool {
-        self.is_drawing_tool()
+        self.is_drawing_tool() || matches!(self.active_tool(), Tool::Text | Tool::Number)
     }
 
     pub(super) fn tool_title(&self) -> &'static str {
@@ -236,6 +240,86 @@ impl RuneImageEditorState {
     pub(super) fn set_stroke_size(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             if editor.set_stroke_size(f64::from(value)) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn text_size(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.text_size as f32)
+            .unwrap_or(32.0)
+    }
+
+    pub(super) fn set_text_size(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_text_size(f64::from(value)) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn text_font_family(&self) -> String {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.text_font_family.clone())
+            .unwrap_or_else(|| "Sans".to_string())
+    }
+
+    pub(super) fn set_text_font_family(&mut self, family: &'static str) {
+        if let Some(editor) = &mut self.editor {
+            editor.text_font_family = family.to_string();
+            if editor.set_selected_text_font_family(family.to_string()) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn active_numbering_style(&self) -> NumberingStyle {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.active_numbering_style())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_numbering_style(&mut self, style: NumberingStyle) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_numbering_style(style) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn active_number_size(&self) -> NumberSize {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.active_number_size())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_number_size(&mut self, size: NumberSize) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_number_size(size) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn active_number_start(&self) -> u32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.active_number_start())
+            .unwrap_or(1)
+    }
+
+    pub(super) fn step_number_start(&mut self, delta: i32) {
+        let next = self
+            .active_number_start()
+            .saturating_add_signed(delta)
+            .max(1);
+        if let Some(editor) = &mut self.editor {
+            if editor.set_active_number_start(next) {
                 self.refresh_preview();
             }
         }
@@ -365,14 +449,16 @@ impl RuneImageEditorState {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if editor.select_action_at_point_with_scale(point, view_scale)
-            && matches!(
+        if editor.begin_select_drag_with_scale(point, view_scale) {
+            if matches!(
                 editor.selected_action(),
                 Some(AnnotationAction::Text { .. })
-            )
-        {
-            self.refresh_preview();
-            return;
+            ) {
+                self.select_drag_active = true;
+                self.refresh_preview();
+                return;
+            }
+            editor.end_select_drag_without_rebuild();
         }
         editor.clear_selection();
         let text_px = editor.text_pixel_size();
@@ -417,6 +503,51 @@ impl RuneImageEditorState {
         if let Some(editor) = &mut self.editor {
             editor.cancel_text_input();
         }
+    }
+
+    pub(super) fn begin_selection_drag(&mut self, x: f32, y: f32) -> bool {
+        let Some(point) = self.view_to_image(x, y) else {
+            return false;
+        };
+        let view_scale = self.image_to_view_scale().map(f64::from).unwrap_or(1.0);
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        self.select_drag_active = editor.begin_select_drag_with_scale(point, view_scale);
+        self.refresh_preview();
+        self.select_drag_active
+    }
+
+    pub(super) fn update_selection_drag(&mut self, x: f32, y: f32) {
+        if !self.select_drag_active {
+            return;
+        }
+        let Some(point) = self.view_to_image(x, y) else {
+            return;
+        };
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.update_select_drag(point) {
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn finish_selection_drag(&mut self) {
+        if !self.select_drag_active {
+            return;
+        }
+        self.select_drag_active = false;
+        if let Some(editor) = &mut self.editor {
+            if editor.end_select_drag_without_rebuild_and_check_effect() {
+                editor.rebuild_effect_layer();
+            }
+        }
+        self.refresh_preview();
+    }
+
+    pub(super) fn is_selection_dragging(&self) -> bool {
+        self.select_drag_active
     }
 
     pub(super) fn click_number(&mut self, x: f32, y: f32) {
@@ -976,6 +1107,7 @@ mod tests {
             text_edit_point: None,
             text_edit_width: 0.0,
             text_edit_height: 0.0,
+            select_drag_active: false,
         }
     }
 
@@ -1147,6 +1279,59 @@ mod tests {
         rt.pointer_up(px, py);
         rt.frame(0.016);
         assert_eq!(rt.state.editor.as_ref().unwrap().actions.len(), 1);
+    }
+
+    #[test]
+    fn text_and_number_panels_edit_their_options() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-text");
+        assert!(rt.find("text-size-24").is_some());
+        rt.click("text-size-24");
+        assert_eq!(rt.state.text_size(), 24.0);
+        rt.click("text-font-Serif");
+        assert_eq!(rt.state.text_font_family(), "Serif");
+        rt.click("tool-number");
+        assert!(rt.find("number-style-1").is_some());
+        rt.click("number-style-1");
+        assert_eq!(rt.state.active_numbering_style(), NumberingStyle::Uppercase);
+        rt.click("number-size-2");
+        assert_eq!(rt.state.active_number_size(), NumberSize::Large);
+        rt.click("number-start-inc");
+        assert_eq!(rt.state.active_number_start(), 2);
+    }
+
+    #[test]
+    fn select_drag_moves_a_number_marker() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(Tool::Number);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        let start_x = x + width * 0.3;
+        let start_y = y + height * 0.3;
+        state.click_number(start_x, start_y);
+        let before = match &state.editor.as_ref().unwrap().actions[0] {
+            AnnotationAction::Number { position, .. } => *position,
+            other => panic!("expected number marker, got {other:?}"),
+        };
+        state.select_tool(Tool::Select);
+        assert!(state.begin_selection_drag(start_x, start_y));
+        state.update_selection_drag(start_x + 40.0, start_y + 20.0);
+        state.finish_selection_drag();
+        let editor = state.editor.as_ref().unwrap();
+        let after = match &editor.actions[0] {
+            AnnotationAction::Number { position, .. } => *position,
+            other => panic!("expected number marker, got {other:?}"),
+        };
+        assert!(after.x > before.x);
+        assert!(after.y > before.y);
+        assert!(editor.history_availability().0);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Left Appearance panel and right Transform panel.
 
+use crate::capture::editor::color::OFFERED_TEXT_SIZES;
+use crate::capture::editor::numbering_style::{NumberSize, NumberingStyle};
 use crate::capture::editor::types::ObfuscateMethod;
 use rune::{col, el, row, Color, El, SurfaceFit, Tx};
 
@@ -120,6 +122,123 @@ fn tool_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
                 t,
                 RuneImageEditorState::set_focus_intensity,
             ));
+        }
+        crate::capture::editor::types::Tool::Text => {
+            let size = s.text_size();
+            let family = s.text_font_family();
+            let mut sizes = row().w_full().gap(6.0);
+            for offered in OFFERED_TEXT_SIZES {
+                let active = (size - offered as f32).abs() < 0.5;
+                sizes = sizes.child(
+                    widgets::text_button(
+                        format!("text-size-{}", offered as i32),
+                        format!("{}", offered as i32),
+                        t,
+                        active,
+                    )
+                    .grow(1.0)
+                    .justify_center()
+                    .on_press(
+                        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.set_text_size(offered as f32)
+                        },
+                    ),
+                );
+            }
+            let mut families = col().w_full().gap(6.0);
+            for offered in super::super::window::TEXT_FONT_FAMILIES {
+                families = families.child(
+                    widgets::text_button(
+                        format!("text-font-{offered}"),
+                        offered,
+                        t,
+                        family == offered,
+                    )
+                    .w_full()
+                    .justify_center()
+                    .on_press(
+                        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.set_text_font_family(offered)
+                        },
+                    ),
+                );
+            }
+            content = content
+                .child(widgets::label("Size", 12.0, 600.0, t.text_secondary))
+                .child(sizes)
+                .child(widgets::label("Font", 12.0, 600.0, t.text_secondary))
+                .child(families);
+        }
+        crate::capture::editor::types::Tool::Number => {
+            let current_style = s.active_numbering_style();
+            let current_size = s.active_number_size();
+            let start = s.active_number_start();
+            let mut styles = col().w_full().gap(6.0);
+            for style in NumberingStyle::ALL {
+                styles = styles.child(
+                    widgets::text_button(
+                        format!("number-style-{}", style.index()),
+                        style.label(),
+                        t,
+                        current_style == style,
+                    )
+                    .w_full()
+                    .justify_center()
+                    .on_press(
+                        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.set_numbering_style(style)
+                        },
+                    ),
+                );
+            }
+            let mut sizes = col().w_full().gap(6.0);
+            for size in NumberSize::ALL {
+                sizes = sizes.child(
+                    widgets::text_button(
+                        format!("number-size-{}", size.index()),
+                        size.label(),
+                        t,
+                        current_size == size,
+                    )
+                    .w_full()
+                    .justify_center()
+                    .on_press(
+                        move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_number_size(size),
+                    ),
+                );
+            }
+            let start_row = row()
+                .key("number-start")
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(widgets::label("Start with", 12.0, 600.0, t.text_secondary))
+                .child(
+                    widgets::text_button("number-start-dec", "-", t, false)
+                        .justify_center()
+                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.step_number_start(-1)
+                        }),
+                )
+                .child(widgets::label(
+                    &current_style.format(start),
+                    13.0,
+                    600.0,
+                    t.text,
+                ))
+                .child(
+                    widgets::text_button("number-start-inc", "+", t, false)
+                        .justify_center()
+                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.step_number_start(1)
+                        }),
+                );
+            content = content
+                .child(widgets::label("Style", 12.0, 600.0, t.text_secondary))
+                .child(styles)
+                .child(widgets::label("Size", 12.0, 600.0, t.text_secondary))
+                .child(sizes)
+                .child(start_row);
         }
         _ => {}
     }
