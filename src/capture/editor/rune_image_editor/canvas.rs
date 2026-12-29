@@ -117,6 +117,11 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
         } else {
             canvas
         };
+        let canvas = if let Some((x, y, w, h, handles)) = s.selection_overlay() {
+            canvas.child(selection_overlay(t, x, y, w, h, &handles))
+        } else {
+            canvas
+        };
         let canvas = if s.active_tool() == Tool::Crop {
             if let Some((x, y, w, h)) = s.crop_screen_rect() {
                 canvas.child(crop_overlay(s, t, x, y, w, h))
@@ -205,6 +210,21 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                     )
                     .child(history_control(s, t)),
             );
+    }
+    overlay
+}
+
+fn selection_overlay(t: &Theme, x: f32, y: f32, w: f32, h: f32, handles: &[(f32, f32)]) -> El {
+    let mut overlay = el().key("selection-overlay").absolute(x, y).size(w, h);
+    overlay = overlay.child(el().absolute(0.0, 0.0).size(w, h).border(1.5, t.accent));
+    for &(hx, hy) in handles {
+        overlay = overlay.child(
+            el().absolute(hx - x - 4.0, hy - y - 4.0)
+                .size(8.0, 8.0)
+                .radius(2.0)
+                .fill(t.accent)
+                .border(1.0, Color::srgba_u8(255, 255, 255, 255)),
+        );
     }
     overlay
 }

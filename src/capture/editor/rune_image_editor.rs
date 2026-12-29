@@ -663,6 +663,25 @@ impl RuneImageEditorState {
         self.crop_drag_active
     }
 
+    pub(super) fn selection_overlay(&self) -> Option<(f32, f32, f32, f32, Vec<(f32, f32)>)> {
+        let editor = self.editor.as_ref()?;
+        let action = editor.selected_action()?;
+        let rect = super::selection::action_bounds_with_padding(action, 0.0)?;
+        let (x0, y0) = self.image_to_view(Point {
+            x: f64::from(rect.x),
+            y: f64::from(rect.y),
+        })?;
+        let (x1, y1) = self.image_to_view(Point {
+            x: f64::from(rect.x + rect.width),
+            y: f64::from(rect.y + rect.height),
+        })?;
+        let handles = super::selection::action_resize_handles(action)
+            .into_iter()
+            .filter_map(|(_, point)| self.image_to_view(point))
+            .collect();
+        Some((x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0), handles))
+    }
+
     pub(super) fn begin_selection_drag(&mut self, x: f32, y: f32) -> bool {
         let Some(point) = self.view_to_image(x, y) else {
             return false;
@@ -1620,6 +1639,7 @@ mod tests {
         };
         state.select_tool(Tool::Select);
         assert!(state.begin_selection_drag(start_x, start_y));
+        assert!(state.selection_overlay().is_some());
         state.update_selection_drag(start_x + 40.0, start_y + 20.0);
         state.finish_selection_drag();
         let editor = state.editor.as_ref().unwrap();
