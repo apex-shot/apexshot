@@ -1,0 +1,187 @@
+//! Small shared Rune controls used by the editor chrome.
+
+use rune::{el, row, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
+
+use super::icons::{self, Icon};
+use super::theme::Theme;
+use super::RuneEditorState;
+
+pub(super) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
+    text(s.to_string())
+        .font(TextStyle::new(size, weight))
+        .color(color)
+}
+
+pub(super) fn icon_button(
+    key: &'static str,
+    kind: Icon,
+    label: &'static str,
+    active: bool,
+    t: &Theme,
+) -> El {
+    let fill = if active {
+        t.selected
+    } else {
+        Color::TRANSPARENT
+    };
+    let hover = if active { t.selected_hover } else { t.hover };
+    let color = if active { t.text } else { t.text_secondary };
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .radius(6.0)
+        .fill(fill)
+        .hover(hover)
+        .press(t.press)
+        .center()
+        .cursor(Cursor::Pointer)
+        .child(icons::icon(kind, 18.0, color))
+}
+
+pub(super) fn plain_icon_button(
+    key: &'static str,
+    kind: Icon,
+    label: &'static str,
+    t: &Theme,
+) -> El {
+    icon_button(key, kind, label, false, t)
+}
+
+pub(super) fn text_button(key: &'static str, label_text: &str, t: &Theme, primary: bool) -> El {
+    let (fill, hover, color) = if primary {
+        (t.accent, t.accent_hover, t.accent_text)
+    } else {
+        (t.hover, t.press, t.text)
+    };
+    el().key(key)
+        .role("button")
+        .label(label_text.to_string())
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .radius(6.0)
+        .fill(fill)
+        .hover(hover)
+        .press(t.press)
+        .center()
+        .cursor(Cursor::Pointer)
+        .child(label(label_text, 13.0, 500.0, color))
+}
+
+pub(super) fn card(t: &Theme) -> El {
+    el().radius(9.0)
+        .fill(t.panel)
+        .border(1.0, t.border)
+        .shadow(8.0, 24.0, t.shadow)
+}
+
+pub(super) fn card_row(t: &Theme) -> El {
+    row()
+        .radius(9.0)
+        .fill(t.panel)
+        .border(1.0, t.border)
+        .shadow(8.0, 24.0, t.shadow)
+}
+
+pub(super) fn divider(t: &Theme) -> El {
+    el().w(1.0).h(22.0).mx(6.0).fill(t.border)
+}
+
+pub(super) fn vdivider(t: &Theme) -> El {
+    el().w_full().h(1.0).fill(t.border)
+}
+
+pub(super) fn sidebar(t: &Theme) -> El {
+    rune::col()
+        .h_full()
+        .w(super::theme::SIDEBAR_WIDTH)
+        .min_h(0.0)
+        .fill(t.sidebar)
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+}
+
+pub(super) fn section_heading(s: &str, t: &Theme) -> El {
+    label(s, 13.0, 600.0, t.text)
+}
+
+pub(super) fn slider_row(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    apply: fn(&mut RuneEditorState, f32),
+) -> El {
+    let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let track = el()
+        .key(key)
+        .role("slider")
+        .label(title)
+        .focusable(true)
+        .range_value(value as f64, min as f64, max as f64)
+        .range_step(((max - min) / 100.0) as f64)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(20.0)
+        .on_drag(move |s: &mut RuneEditorState, d, _: &mut Tx| {
+            if d.w > 0.0 {
+                let f = (d.x / d.w).clamp(0.0, 1.0);
+                apply(s, min + f * (max - min));
+            }
+        })
+        .on_step(move |s: &mut RuneEditorState, steps, _: &mut Tx| {
+            let step = (max - min) / 100.0;
+            let next = (value + step * steps as f32).clamp(min, max);
+            apply(s, next);
+        })
+        .child(
+            el().absolute(0.0, 8.0)
+                .w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(t.control_track),
+        )
+        .child(
+            row().absolute(0.0, 0.0).w_full().h(20.0).child(
+                row()
+                    .w_frac(frac.max(0.02))
+                    .h(20.0)
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        el().size(12.0, 12.0)
+                            .radius(6.0)
+                            .fill(t.text)
+                            .border(2.0, t.accent),
+                    ),
+            ),
+        );
+    rune::col()
+        .key(format!("{key}-row"))
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(label(title, 12.0, 500.0, t.text_secondary))
+                .child(label(&value_text, 12.0, 500.0, t.text_secondary)),
+        )
+        .child(track)
+}
+
+pub(super) fn sidebar_scroll(content: El) -> El {
+    rune::col()
+        .key("sidebar-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(content)
+}

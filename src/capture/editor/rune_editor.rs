@@ -4,105 +4,584 @@
 //! `APEXSHOT_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
 //! Rune implementation is brought to parity.
 
-use rune::{col, el, row, text, App, AppSpec, Color, Cx, El, Pixels, SurfaceFit, Titlebar, Tx};
+#[path = "rune_editor/canvas.rs"]
+mod canvas;
+#[path = "rune_editor/icons.rs"]
+mod icons;
+#[path = "rune_editor/sidebar.rs"]
+mod sidebar;
+#[path = "rune_editor/theme.rs"]
+mod theme;
+#[path = "rune_editor/toolbar.rs"]
+mod toolbar;
+#[path = "rune_editor/widgets.rs"]
+mod widgets;
+
+use rune::{
+    el, row, text, App, AppSpec, Color, Cx, El, FileDialogOptions, Pixels, TextStyle, Titlebar, Tx,
+};
 use std::path::PathBuf;
 
+use super::image_transform::StaticImageTransform;
+use super::state::EditorState;
+use super::types::{BackgroundStyle, DrawColor, Tool};
+use super::window::background_panel;
 use super::EditorError;
 
 const DEFAULT_WIDTH: f32 = 1560.0;
 const DEFAULT_HEIGHT: f32 = 900.0;
 const MIN_WIDTH: f32 = 980.0;
 const MIN_HEIGHT: f32 = 560.0;
-const TOP_CHROME_HEIGHT: f32 = 56.0;
 
-struct RuneEditorState {
-    pixels: Pixels,
-    title: String,
-    empty: bool,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TransformTab {
+    Zoom,
+    Tilt,
+}
+
+pub(super) struct Wallpaper {
+    pub pixels: Pixels,
+    pub path: PathBuf,
+}
+
+pub(super) struct RuneEditorState {
+    editor: Option<EditorState>,
+    pub pixels: Pixels,
+    pub preview_size: (f32, f32),
+    pub title: String,
+    pub empty: bool,
+    pub path: Option<PathBuf>,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub pan_start: [f32; 2],
+    pub canvas_size: [f32; 2],
+    checker_dark: Pixels,
+    checker_light: Pixels,
+    pub wallpapers: Vec<Wallpaper>,
+    transform_tab: TransformTab,
 }
 
 impl RuneEditorState {
     fn load(path: Option<PathBuf>) -> Result<Self, EditorError> {
+        let checker_dark = make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]);
+        let checker_light = make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]);
+        let wallpapers = load_wallpapers();
         let Some(path) = path else {
             return Ok(Self {
+                editor: None,
                 pixels: Pixels::new(),
+                preview_size: (0.0, 0.0),
                 title: "ApexShot Editor".to_string(),
                 empty: true,
+                path: None,
+                zoom: 1.0,
+                pan: [0.0, 0.0],
+                pan_start: [0.0, 0.0],
+                canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
+                checker_dark,
+                checker_light,
+                wallpapers,
+                transform_tab: TransformTab::Zoom,
             });
         };
-        if !path.exists() {
-            return Err(EditorError::MissingFile(path));
-        }
-        let image = super::window::load_editor_image(&path).map_err(EditorError::ImageLoad)?;
-        let (width, height) = image.dimensions();
+        let (editor, pixels, preview_size) = load_editor_state(&path)?;
         let title = path
             .file_name()
             .and_then(|name| name.to_str())
             .map(|name| format!("{name} — ApexShot Editor"))
             .unwrap_or_else(|| "ApexShot Editor".to_string());
         Ok(Self {
-            pixels: Pixels::from_rgba(width, height, image.into_raw()),
+            editor: Some(editor),
+            pixels,
+            preview_size,
             title,
             empty: false,
+            path: Some(path),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            pan_start: [0.0, 0.0],
+            canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
+            checker_dark,
+            checker_light,
+            wallpapers,
+            transform_tab: TransformTab::Zoom,
         })
     }
+
+    fn load_path(&mut self, path: PathBuf) {
+        match load_editor_state(&path) {
+            Ok((editor, pixels, preview_size)) => {
+                self.editor = Some(editor);
+                self.pixels = pixels;
+                self.preview_size = preview_size;
+                self.path = Some(path.clone());
+                self.empty = false;
+                self.title = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| format!("{name} — ApexShot Editor"))
+                    .unwrap_or_else(|| "ApexShot Editor".to_string());
+                self.zoom = 1.0;
+                self.pan = [0.0, 0.0];
+                self.pan_start = [0.0, 0.0];
+            }
+            Err(error) => eprintln!("Failed to load image for editing: {error}"),
+        }
+    }
+
+    fn refresh_preview(&mut self) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        match editor.render_final_image() {
+            Ok(image) => {
+                let (width, height) = image.dimensions();
+                self.pixels = Pixels::from_rgba(width, height, image.into_raw());
+                self.preview_size = (width as f32, height as f32);
+            }
+            Err(error) => eprintln!("Failed to render editor preview: {error}"),
+        }
+    }
+
+    pub(super) fn checker(&self, dark: bool) -> &Pixels {
+        if dark {
+            &self.checker_dark
+        } else {
+            &self.checker_light
+        }
+    }
+
+    pub(super) fn active_tool(&self) -> Tool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.selected_tool)
+            .unwrap_or(Tool::Background)
+    }
+
+    pub(super) fn select_tool(&mut self, tool: Tool) {
+        if let Some(editor) = &mut self.editor {
+            editor.set_tool(tool);
+        }
+    }
+
+    pub(super) fn selected_color(&self) -> Color {
+        let color = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.selected_color)
+            .unwrap_or_else(|| DrawColor::new(1.0, 1.0, 1.0, 1.0));
+        Color::srgba_u8(
+            (color.r.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.g.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.b.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.a.clamp(0.0, 1.0) * 255.0) as u8,
+        )
+    }
+
+    pub(super) fn selected_color_hex(&self) -> String {
+        let color = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.selected_color)
+            .unwrap_or_else(|| DrawColor::new(1.0, 1.0, 1.0, 1.0));
+        format!(
+            "#{:02X}{:02X}{:02X}",
+            (color.r.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.g.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.b.clamp(0.0, 1.0) * 255.0) as u8
+        )
+    }
+
+    pub(super) fn background_is_none(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::None) | None
+        )
+    }
+
+    pub(super) fn background_is_color(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::PlainColor(_) | BackgroundStyle::Gradient(_))
+        )
+    }
+
+    pub(super) fn background_is_image(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::Wallpaper(_) | BackgroundStyle::Blurred(_))
+        )
+    }
+
+    pub(super) fn wallpaper_selected(&self, index: usize) -> bool {
+        let Some(wallpaper) = self.wallpapers.get(index) else {
+            return false;
+        };
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::Wallpaper(path)) if path == &wallpaper.path
+        )
+    }
+
+    pub(super) fn background_values(&self) -> (f32, f32, f32, f32) {
+        let Some(editor) = &self.editor else {
+            return (0.0, 0.0, 0.0, 0.0);
+        };
+        (
+            editor.background_padding as f32,
+            editor.background_blur as f32,
+            editor.background_corner_radius as f32,
+            editor.background_noise as f32,
+        )
+    }
+
+    pub(super) fn background_none(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_style = BackgroundStyle::None;
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn apply_plain_color(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_style = BackgroundStyle::PlainColor(editor.selected_color);
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn apply_wallpaper(&mut self, index: usize) {
+        let Some(path) = self
+            .wallpapers
+            .get(index)
+            .map(|wallpaper| wallpaper.path.clone())
+        else {
+            return;
+        };
+        if let Some(editor) = &mut self.editor {
+            editor.background_style = BackgroundStyle::Wallpaper(path);
+            self.refresh_preview();
+        }
+    }
+
+    fn set_wallpaper_path(&mut self, path: PathBuf) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_style = BackgroundStyle::Wallpaper(path);
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn choose_background_image(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Choose background image".to_string(),
+            ..FileDialogOptions::default()
+        }
+        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        tx.open_file(options, |s: &mut RuneEditorState, result, _: &mut Tx| {
+            if let Ok(Some(path)) = result {
+                s.set_wallpaper_path(path);
+            }
+        });
+    }
+
+    pub(super) fn set_background_padding(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_padding = f64::from(value).clamp(0.0, 200.0);
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn set_background_blur(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_blur = f64::from(value).clamp(0.0, 1.0);
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn set_background_radius(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_corner_radius = f64::from(value).clamp(0.0, 100.0);
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn set_background_noise(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_noise = f64::from(value).clamp(0.0, 1.0);
+            self.refresh_preview();
+        }
+    }
+
+    pub(super) fn transform(&self) -> StaticImageTransform {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.static_image_transform)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn transform_tab(&self) -> TransformTab {
+        self.transform_tab
+    }
+
+    pub(super) fn set_transform_tab(&mut self, tab: TransformTab) {
+        self.transform_tab = tab;
+    }
+
+    fn set_transform(&mut self, transform: StaticImageTransform) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_static_image_transform(transform) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn set_transform_zoom(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.zoom = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_roll(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.roll = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_perspective(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.perspective = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_pos_x(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.pos_x = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_pos_y(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.pos_y = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn reset_transform(&mut self) {
+        self.set_transform(StaticImageTransform::default());
+    }
+
+    pub(super) fn image_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (canvas_width, canvas_height) = (self.canvas_size[0], self.canvas_size[1]);
+        let (image_width, image_height) = self.preview_size;
+        if canvas_width < 1.0 || canvas_height < 1.0 || image_width <= 0.0 || image_height <= 0.0 {
+            return None;
+        }
+        let fit = ((canvas_width - 48.0) / image_width)
+            .min((canvas_height - 48.0) / image_height)
+            .max(0.01);
+        let scale = fit * self.zoom;
+        let width = image_width * scale;
+        let height = image_height * scale;
+        let x = (canvas_width - width) / 2.0 + self.pan[0];
+        let y = (canvas_height - height) / 2.0 + self.pan[1];
+        Some((x, y, width, height))
+    }
+
+    pub(super) fn zoom_percent(&self) -> f32 {
+        let fit = if self.canvas_size[0] > 1.0
+            && self.canvas_size[1] > 1.0
+            && self.preview_size.0 > 0.0
+            && self.preview_size.1 > 0.0
+        {
+            ((self.canvas_size[0] - 48.0) / self.preview_size.0)
+                .min((self.canvas_size[1] - 48.0) / self.preview_size.1)
+                .max(0.01)
+        } else {
+            1.0
+        };
+        fit * self.zoom * 100.0
+    }
+
+    pub(super) fn zoom_in(&mut self) {
+        self.zoom = (self.zoom * 1.1).clamp(0.1, 8.0);
+    }
+
+    pub(super) fn zoom_out(&mut self) {
+        self.zoom = (self.zoom / 1.1).clamp(0.1, 8.0);
+    }
+
+    pub(super) fn zoom_fit(&mut self) {
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+
+    pub(super) fn history_availability(&self) -> (bool, bool) {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.history_availability())
+            .unwrap_or((false, false))
+    }
+
+    pub(super) fn can_delete_selected(&self) -> bool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.can_remove_selected_action())
+            .unwrap_or(false)
+    }
+
+    pub(super) fn undo(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.undo() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn redo(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.redo() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn delete_selected(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.remove_selected_action() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn choose_image(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Open image".to_string(),
+            ..FileDialogOptions::default()
+        }
+        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        tx.open_file(options, |s: &mut RuneEditorState, result, _: &mut Tx| {
+            if let Ok(Some(path)) = result {
+                s.load_path(path);
+            }
+        });
+    }
+
+    pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
+        let file_name = self
+            .path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|stem| stem.to_str())
+            .map(|stem| format!("{stem}-edited.png"))
+            .unwrap_or_else(|| "apexshot-export.png".to_string());
+        let options = FileDialogOptions {
+            title: "Export image".to_string(),
+            file_name: Some(file_name),
+            confirm_label: Some("Export".to_string()),
+            ..FileDialogOptions::default()
+        }
+        .filter("PNG image", &["png"]);
+        tx.save_file(options, |s: &mut RuneEditorState, result, _: &mut Tx| {
+            if let Ok(Some(path)) = result {
+                s.save_export(path);
+            }
+        });
+    }
+
+    fn save_export(&self, path: PathBuf) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        match editor.to_final_image() {
+            Ok(image) => {
+                if let Err(error) = image.save(&path) {
+                    eprintln!("Failed to export image to {}: {error}", path.display());
+                }
+            }
+            Err(error) => eprintln!("Failed to render image for export: {error}"),
+        }
+    }
+}
+
+fn load_editor_state(
+    path: &std::path::Path,
+) -> Result<(EditorState, Pixels, (f32, f32)), EditorError> {
+    let image = super::window::load_editor_image(path).map_err(EditorError::ImageLoad)?;
+    let editor = EditorState::new(image);
+    let rendered = editor.render_final_image()?;
+    let (width, height) = rendered.dimensions();
+    Ok((
+        editor,
+        Pixels::from_rgba(width, height, rendered.into_raw()),
+        (width as f32, height as f32),
+    ))
+}
+
+fn make_checker(a: [u8; 3], b: [u8; 3]) -> Pixels {
+    let mut rgba = Vec::with_capacity(24 * 24 * 4);
+    for y in 0..24 {
+        for x in 0..24 {
+            let color = if ((x / 12) + (y / 12)) % 2 == 0 { a } else { b };
+            rgba.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    Pixels::from_rgba(24, 24, rgba)
+}
+
+fn load_wallpapers() -> Vec<Wallpaper> {
+    background_panel::MOTION_WALLPAPER_FILES
+        .iter()
+        .take(16)
+        .filter_map(|file_name| {
+            let preview = background_panel::motion_wallpaper_preview_asset_path(file_name);
+            let image = image::open(&preview).ok()?.to_rgba8();
+            let thumb =
+                image::imageops::resize(&image, 96, 64, image::imageops::FilterType::Triangle);
+            Some(Wallpaper {
+                pixels: Pixels::from_rgba(96, 64, thumb.into_raw()),
+                path: background_panel::background_gradient_asset_path(file_name),
+            })
+        })
+        .collect()
+}
+
+fn close_button(t: &theme::Theme) -> El {
+    widgets::plain_icon_button("window-close", icons::Icon::Close, "Close", t)
+        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.close_window())
 }
 
 fn view(s: &RuneEditorState, cx: &mut Cx<RuneEditorState>) -> El {
     let dark = cx.system_dark();
-    let t = rune::tok::theme(dark);
-    let close = el()
-        .key("close")
-        .role("button")
-        .label("Close")
-        .focusable(true)
-        .size(28.0, 28.0)
-        .radius(14.0)
-        .fill(rune::tok::accent(0, dark))
-        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.close_window())
-        .child(text("×").color(Color::WHITE));
-    let chrome = row()
-        .key("top-chrome")
-        .w_full()
-        .h(TOP_CHROME_HEIGHT)
-        .px(16.0)
-        .items_center()
-        .justify_between()
-        .window_drag()
-        .child(text(s.title.as_str()).color(t.text))
-        .child(close);
-    let body = if s.empty {
-        col()
-            .key("empty-state")
-            .grow(1.0)
+    let t = theme::theme(dark);
+    if s.empty {
+        return el()
+            .key("root")
             .w_full()
-            .center()
-            .gap(8.0)
-            .child(text("Drop an image here").color(t.text))
-            .child(text("or launch with an image path").color(t.text))
-    } else {
-        col()
-            .key("canvas")
-            .grow(1.0)
-            .w_full()
-            .min_h(0.0)
-            .px(24.0)
-            .py(16.0)
+            .h_full()
+            .fill(t.bg)
+            .child(canvas::canvas_area(s, &t, dark))
             .child(
-                el().key("image")
-                    .grow(1.0)
-                    .w_full()
-                    .min_h(0.0)
-                    .pixels_fit(&s.pixels, SurfaceFit::Fit),
-            )
-    };
-    col()
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                    .h(56.0)
+                    .px(16.0)
+                    .items_center()
+                    .justify_between()
+                    .window_drag()
+                    .child(
+                        text(s.title.as_str())
+                            .font(TextStyle::new(14.0, 500.0))
+                            .color(t.text),
+                    )
+                    .child(close_button(&t)),
+            );
+    }
+    row()
         .key("root")
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(chrome)
-        .child(body)
+        .child(sidebar::appearance_sidebar(s, &t))
+        .child(canvas::canvas_area(s, &t, dark))
+        .child(sidebar::transform_sidebar(s, &t))
 }
 
 pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError> {
@@ -115,7 +594,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     App::new(spec)
         .with_state(state)
         .titlebar(
-            Titlebar::new(TOP_CHROME_HEIGHT)
+            Titlebar::new(theme::TOP_CHROME_HEIGHT)
                 .own_frame(true)
                 .controls(false),
         )
@@ -126,15 +605,35 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::RgbaImage;
     use rune::{Env, Runtime};
 
-    #[test]
-    fn renders_the_image_canvas_headlessly() {
-        let state = RuneEditorState {
-            pixels: Pixels::from_rgba(2, 2, vec![255; 16]),
+    fn test_state() -> RuneEditorState {
+        let image = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let editor = EditorState::new(image);
+        let rendered = editor.render_final_image().unwrap();
+        let (width, height) = rendered.dimensions();
+        RuneEditorState {
+            editor: Some(editor),
+            pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
+            preview_size: (width as f32, height as f32),
             title: "test.png — ApexShot Editor".to_string(),
             empty: false,
-        };
+            path: None,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            pan_start: [0.0, 0.0],
+            canvas_size: [1000.0, 700.0],
+            checker_dark: make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]),
+            checker_light: make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]),
+            wallpapers: Vec::new(),
+            transform_tab: TransformTab::Zoom,
+        }
+    }
+
+    #[test]
+    fn renders_the_editor_chrome_headlessly() {
+        let state = test_state();
         let mut rt = Runtime::new(
             state,
             view,
@@ -143,6 +642,58 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("image").is_some());
-        assert!(rt.find("close").is_some());
+        assert!(rt.find("toolbar").is_some());
+        assert!(rt.find("left-sidebar").is_some());
+        assert!(rt.find("right-sidebar").is_some());
+        assert!(rt.find("zoom-control").is_some());
+        assert!(rt.find("history-control").is_some());
+        assert!(rt.find("export-button").is_some());
+    }
+
+    #[test]
+    fn toolbar_and_panel_controls_change_editor_state() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        assert_eq!(rt.state.active_tool(), Tool::Pen);
+        rt.click("tool-select");
+        assert_eq!(rt.state.active_tool(), Tool::Select);
+        rt.click("zoom-plus");
+        assert!(rt.state.zoom > 1.0);
+        rt.click("zoom-reset");
+        assert_eq!(rt.state.zoom, 1.0);
+        rt.click("background-color");
+        assert!(rt.state.background_is_color());
+        rt.click("background-none");
+        assert!(rt.state.background_is_none());
+        rt.click("tab-tilt");
+        assert_eq!(rt.state.transform_tab(), TransformTab::Tilt);
+        rt.click("tab-zoom");
+        assert_eq!(rt.state.transform_tab(), TransformTab::Zoom);
+    }
+
+    #[test]
+    fn zoom_scales_around_the_fit_rect() {
+        let mut state = test_state();
+        state.preview_size = (1000.0, 500.0);
+        state.canvas_size = [1000.0, 700.0];
+        let (x, y, width, height) = state.image_rect().unwrap();
+        assert!((width - 952.0).abs() < 0.01);
+        assert!((height - 476.0).abs() < 0.01);
+        assert!((x - 24.0).abs() < 0.01);
+        assert!((y - 112.0).abs() < 0.01);
+        state.zoom = 2.0;
+        let (_, _, width, height) = state.image_rect().unwrap();
+        assert!((width - 1904.0).abs() < 0.01);
+        assert!((height - 952.0).abs() < 0.01);
+        state.zoom_fit();
+        assert_eq!(state.zoom, 1.0);
+        assert_eq!(state.pan, [0.0, 0.0]);
     }
 }

@@ -1,0 +1,375 @@
+//! Left Appearance panel and right Transform panel.
+
+use rune::{col, el, row, Color, El, SurfaceFit, Tx};
+
+use super::icons::Icon;
+use super::theme::Theme;
+use super::widgets;
+use super::RuneEditorState;
+
+pub(super) fn appearance_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+    let content = col()
+        .key("appearance-content")
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
+        .child(widgets::label("Appearance", 16.0, 600.0, t.text))
+        .child(background_section(s, t))
+        .child(wallpaper_section(s, t))
+        .child(slider_section(s, t));
+    widgets::sidebar(t)
+        .key("left-sidebar")
+        .child(widgets::sidebar_scroll(content))
+}
+
+fn background_section(s: &RuneEditorState, t: &Theme) -> El {
+    let is_none = s.background_is_none();
+    let is_color = s.background_is_color();
+    let is_image = s.background_is_image();
+    col()
+        .key("background-section")
+        .w_full()
+        .gap(8.0)
+        .child(widgets::label("Background", 12.0, 600.0, t.text_secondary))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    background_card(
+                        "background-none",
+                        "None",
+                        is_none,
+                        t,
+                        super::icons::icon(Icon::Background, 20.0, t.text_secondary),
+                    )
+                    .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.background_none()),
+                )
+                .child(
+                    background_card(
+                        "background-color",
+                        "Color",
+                        is_color,
+                        t,
+                        el().size(18.0, 18.0)
+                            .radius(9.0)
+                            .fill(s.selected_color())
+                            .border(1.0, t.swatch_ring),
+                    )
+                    .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.apply_plain_color()),
+                )
+                .child(
+                    background_card(
+                        "background-image",
+                        "Image",
+                        is_image,
+                        t,
+                        super::icons::icon(Icon::Share, 20.0, t.text_secondary),
+                    )
+                    .on_press(|s: &mut RuneEditorState, tx: &mut Tx| s.choose_background_image(tx)),
+                ),
+        )
+}
+
+fn background_card(
+    key: &'static str,
+    label_text: &'static str,
+    active: bool,
+    t: &Theme,
+    glyph: El,
+) -> El {
+    let ring = if active { t.accent } else { t.card_border };
+    el().key(key)
+        .role("button")
+        .label(label_text)
+        .focusable(true)
+        .grow(1.0)
+        .h(46.0)
+        .radius(8.0)
+        .fill(if active { t.selected } else { t.card })
+        .border(1.0, ring)
+        .hover(t.hover)
+        .press(t.press)
+        .center()
+        .child(col().center().gap(4.0).child(glyph).child(widgets::label(
+            label_text,
+            11.0,
+            500.0,
+            if active { t.text } else { t.text_secondary },
+        )))
+}
+
+fn wallpaper_section(s: &RuneEditorState, t: &Theme) -> El {
+    let mut grid = col().key("wallpaper-grid").w_full().gap(8.0);
+    for (row_index, chunk) in s.wallpapers.chunks(4).enumerate() {
+        let mut line = row().w_full().gap(8.0);
+        for (col_index, wallpaper) in chunk.iter().enumerate() {
+            let index = row_index * 4 + col_index;
+            let active = s.wallpaper_selected(index);
+            let ring = if active { t.accent } else { Color::TRANSPARENT };
+            line = line.child(
+                el().key(format!("wallpaper-{index}"))
+                    .role("button")
+                    .label(format!("Wallpaper {}", index + 1))
+                    .help("Use this wallpaper")
+                    .focusable(true)
+                    .grow(1.0)
+                    .h(42.0)
+                    .radius(9.0)
+                    .border(2.0, ring)
+                    .padding(2.0)
+                    .hover(t.hover)
+                    .press(t.press)
+                    .on_press(move |s: &mut RuneEditorState, _: &mut Tx| s.apply_wallpaper(index))
+                    .child(
+                        el().w_full()
+                            .h_full()
+                            .radius(7.0)
+                            .clip_rounded(7.0)
+                            .pixels_fit(&wallpaper.pixels, SurfaceFit::Fill),
+                    ),
+            );
+        }
+        grid = grid.child(line);
+    }
+    col()
+        .key("wallpaper-section")
+        .w_full()
+        .gap(8.0)
+        .child(widgets::label("Wallpapers", 12.0, 600.0, t.text_secondary))
+        .child(grid)
+}
+
+fn slider_section(s: &RuneEditorState, t: &Theme) -> El {
+    let (padding, blur, radius, noise) = s.background_values();
+    col()
+        .key("background-sliders")
+        .w_full()
+        .gap(12.0)
+        .child(widgets::slider_row(
+            "padding-slider",
+            "Padding",
+            padding,
+            0.0,
+            200.0,
+            format!("{padding:.0}%"),
+            t,
+            RuneEditorState::set_background_padding,
+        ))
+        .child(widgets::slider_row(
+            "blur-slider",
+            "Background blur",
+            blur,
+            0.0,
+            1.0,
+            format!("{:.0}%", blur * 100.0),
+            t,
+            RuneEditorState::set_background_blur,
+        ))
+        .child(widgets::slider_row(
+            "radius-slider",
+            "Corner radius",
+            radius,
+            0.0,
+            100.0,
+            format!("{radius:.0}%"),
+            t,
+            RuneEditorState::set_background_radius,
+        ))
+        .child(widgets::slider_row(
+            "noise-slider",
+            "Noise",
+            noise,
+            0.0,
+            1.0,
+            format!("{:.0}%", noise * 100.0),
+            t,
+            RuneEditorState::set_background_noise,
+        ))
+}
+
+pub(super) fn transform_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+    let top = row()
+        .key("sidebar-utility")
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .items_center()
+        .justify_between()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(color_status(s, t))
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(
+                    widgets::text_button("export-button", "Export", t, true)
+                        .on_press(|s: &mut RuneEditorState, tx: &mut Tx| s.export_dialog(tx)),
+                )
+                .child(
+                    widgets::plain_icon_button("window-minimize", Icon::Minimize, "Minimize", t)
+                        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.minimize()),
+                )
+                .child(
+                    widgets::plain_icon_button("window-maximize", Icon::Maximize, "Maximize", t)
+                        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.toggle_maximized()),
+                )
+                .child(
+                    widgets::plain_icon_button("window-close", Icon::Close, "Close", t)
+                        .on_press(|_: &mut RuneEditorState, tx: &mut Tx| tx.close_window()),
+                ),
+        );
+
+    let transform = s.transform();
+    let tab = s.transform_tab();
+    let tabs = row()
+        .key("transform-tabs")
+        .w_full()
+        .gap(6.0)
+        .child(transform_tab_button(
+            "tab-zoom",
+            "Zoom",
+            tab == super::TransformTab::Zoom,
+            t,
+        ))
+        .child(transform_tab_button(
+            "tab-tilt",
+            "Tilt",
+            tab == super::TransformTab::Tilt,
+            t,
+        ));
+
+    let mut controls = col()
+        .key("transform-controls")
+        .w_full()
+        .gap(12.0)
+        .child(widgets::label("Transform", 16.0, 600.0, t.text))
+        .child(tabs);
+    if tab == super::TransformTab::Zoom {
+        controls = controls.child(widgets::slider_row(
+            "zoom-slider",
+            "Zoom",
+            transform.zoom as f32,
+            1.0,
+            4.0,
+            format!("{:.0}%", transform.zoom * 100.0),
+            t,
+            RuneEditorState::set_transform_zoom,
+        ));
+    } else {
+        controls = controls
+            .child(widgets::slider_row(
+                "rotation-slider",
+                "Rotation",
+                transform.roll as f32,
+                -180.0,
+                180.0,
+                format!("{:.0}°", transform.roll),
+                t,
+                RuneEditorState::set_transform_roll,
+            ))
+            .child(widgets::slider_row(
+                "perspective-slider",
+                "Perspective",
+                transform.perspective as f32,
+                0.0,
+                1.0,
+                format!("{:.0}%", transform.perspective * 100.0),
+                t,
+                RuneEditorState::set_transform_perspective,
+            ));
+    }
+    controls = controls
+        .child(widgets::vdivider(t))
+        .child(widgets::slider_row(
+            "pos-x-slider",
+            "Position X",
+            transform.pos_x as f32,
+            -1.0,
+            1.0,
+            format!("{:.0}", transform.pos_x * 1000.0),
+            t,
+            RuneEditorState::set_transform_pos_x,
+        ))
+        .child(widgets::slider_row(
+            "pos-y-slider",
+            "Position Y",
+            transform.pos_y as f32,
+            -1.0,
+            1.0,
+            format!("{:.0}", transform.pos_y * 1000.0),
+            t,
+            RuneEditorState::set_transform_pos_y,
+        ))
+        .child(
+            widgets::text_button("reset-transform", "Reset transforms", t, false)
+                .w_full()
+                .justify_center()
+                .disabled(transform.is_identity())
+                .opacity(if transform.is_identity() { 0.45 } else { 1.0 })
+                .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.reset_transform()),
+        );
+
+    let content = col().w_full().px(16.0).py(12.0).child(controls);
+    widgets::sidebar(t)
+        .key("right-sidebar")
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+        .child(top)
+        .child(widgets::sidebar_scroll(content))
+}
+
+fn color_status(s: &RuneEditorState, t: &Theme) -> El {
+    let color = s.selected_color();
+    row()
+        .key("color-status")
+        .items_center()
+        .gap(8.0)
+        .child(
+            el().size(14.0, 14.0)
+                .radius(4.0)
+                .fill(color)
+                .border(1.0, t.swatch_ring),
+        )
+        .child(widgets::label(
+            &s.selected_color_hex(),
+            12.0,
+            500.0,
+            t.text_secondary,
+        ))
+}
+
+fn transform_tab_button(
+    key: &'static str,
+    label_text: &'static str,
+    active: bool,
+    t: &Theme,
+) -> El {
+    let tab = if label_text == "Zoom" {
+        super::TransformTab::Zoom
+    } else {
+        super::TransformTab::Tilt
+    };
+    el().key(key)
+        .role("button")
+        .label(label_text)
+        .focusable(true)
+        .grow(1.0)
+        .h(28.0)
+        .radius(6.0)
+        .fill(if active {
+            t.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if active { t.selected_hover } else { t.hover })
+        .press(t.press)
+        .center()
+        .child(widgets::label(
+            label_text,
+            12.0,
+            500.0,
+            if active { t.text } else { t.text_secondary },
+        ))
+        .on_press(move |s: &mut RuneEditorState, _: &mut Tx| s.set_transform_tab(tab))
+}
