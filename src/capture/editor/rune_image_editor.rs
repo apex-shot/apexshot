@@ -73,6 +73,8 @@ pub(super) struct RuneImageEditorState {
     select_drag_active: bool,
     color_picker_open: bool,
     crop_drag_active: bool,
+    preview_dirty: bool,
+    last_preview_render: f64,
 }
 
 impl RuneImageEditorState {
@@ -105,6 +107,8 @@ impl RuneImageEditorState {
                 select_drag_active: false,
                 color_picker_open: false,
                 crop_drag_active: false,
+                preview_dirty: false,
+                last_preview_render: 0.0,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -137,6 +141,8 @@ impl RuneImageEditorState {
             select_drag_active: false,
             color_picker_open: false,
             crop_drag_active: false,
+            preview_dirty: false,
+            last_preview_render: 0.0,
         })
     }
 
@@ -167,6 +173,20 @@ impl RuneImageEditorState {
         }
     }
 
+    fn request_preview(&mut self) {
+        self.preview_dirty = true;
+    }
+
+    fn poll_preview(&mut self, now: f64) -> bool {
+        if !self.preview_dirty || now - self.last_preview_render < 1.0 / 30.0 {
+            return false;
+        }
+        self.preview_dirty = false;
+        self.last_preview_render = now;
+        self.refresh_preview();
+        true
+    }
+
     fn refresh_preview(&mut self) {
         let Some(editor) = &self.editor else {
             return;
@@ -174,7 +194,7 @@ impl RuneImageEditorState {
         match editor.render_final_image() {
             Ok(image) => {
                 let (width, height) = image.dimensions();
-                self.pixels = Pixels::from_rgba(width, height, image.into_raw());
+                self.pixels.set(width, height, image.into_raw());
                 self.preview_size = (width as f32, height as f32);
             }
             Err(error) => eprintln!("Failed to render editor preview: {error}"),
@@ -255,7 +275,7 @@ impl RuneImageEditorState {
     pub(super) fn set_stroke_size(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             if editor.set_stroke_size(f64::from(value)) {
-                self.refresh_preview();
+                self.request_preview();
             }
         }
     }
@@ -270,7 +290,7 @@ impl RuneImageEditorState {
     pub(super) fn set_text_size(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             if editor.set_text_size(f64::from(value)) {
-                self.refresh_preview();
+                self.request_preview();
             }
         }
     }
@@ -794,7 +814,7 @@ impl RuneImageEditorState {
         match editor.render_preview_with_draft(draft.as_ref()) {
             Ok(image) => {
                 let (width, height) = image.dimensions();
-                self.pixels = Pixels::from_rgba(width, height, image.into_raw());
+                self.pixels.set(width, height, image.into_raw());
                 self.preview_size = (width as f32, height as f32);
             }
             Err(error) => eprintln!("Failed to render editor draft: {error}"),
@@ -826,7 +846,7 @@ impl RuneImageEditorState {
     pub(super) fn set_color_index(&mut self, index: usize) {
         if let Some(editor) = &mut self.editor {
             editor.set_color_index(index);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
@@ -941,28 +961,28 @@ impl RuneImageEditorState {
     pub(super) fn set_background_padding(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             editor.background_padding = f64::from(value).clamp(0.0, 200.0);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
     pub(super) fn set_background_blur(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             editor.background_blur = f64::from(value).clamp(0.0, 1.0);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
     pub(super) fn set_background_radius(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             editor.background_corner_radius = f64::from(value).clamp(0.0, 100.0);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
     pub(super) fn set_background_noise(&mut self, value: f32) {
         if let Some(editor) = &mut self.editor {
             editor.background_noise = f64::from(value).clamp(0.0, 1.0);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
@@ -984,7 +1004,7 @@ impl RuneImageEditorState {
     fn set_transform(&mut self, transform: StaticImageTransform) {
         if let Some(editor) = &mut self.editor {
             if editor.set_static_image_transform(transform) {
-                self.refresh_preview();
+                self.request_preview();
             }
         }
     }
@@ -1344,6 +1364,14 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .child(sidebar::transform_sidebar(s, &t))
 }
 
+fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
+    let changed = s.poll_preview(now);
+    if s.preview_dirty && !changed {
+        tx.request_poll();
+    }
+    changed
+}
+
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     if s.text_edit_active() {
         return false;
@@ -1357,6 +1385,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     let spec = AppSpec {
         min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
         on_key: Some(on_key),
+        poll: Some(poll),
         ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
     };
     App::new(spec)
@@ -1409,6 +1438,8 @@ mod tests {
             select_drag_active: false,
             color_picker_open: false,
             crop_drag_active: false,
+            preview_dirty: false,
+            last_preview_render: 0.0,
         }
     }
 
@@ -1725,6 +1756,21 @@ mod tests {
         assert_eq!(editor.base_image.dimensions(), (24, 16));
         assert_eq!(state.preview_size, (24.0, 16.0));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn slider_previews_are_coalesced_and_reuse_the_pixels_handle() {
+        let mut state = test_state_sized(200, 150);
+        let pixels_id = state.pixels.id();
+        state.preview_size = (0.0, 0.0);
+        state.set_background_padding(40.0);
+        assert_eq!(state.preview_size, (0.0, 0.0));
+        assert!(state.poll_preview(1.0));
+        assert!(state.preview_size.0 > 0.0);
+        assert_eq!(state.pixels.id(), pixels_id);
+        state.set_background_padding(60.0);
+        assert!(!state.poll_preview(1.01));
+        assert!(state.poll_preview(1.04));
     }
 
     #[test]
