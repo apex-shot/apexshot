@@ -1,6 +1,6 @@
 //! Left Appearance panel and right Transform panel.
 
-use crate::capture::editor::color::OFFERED_TEXT_SIZES;
+use crate::capture::editor::color::{DRAW_COLORS, OFFERED_TEXT_SIZES};
 use crate::capture::editor::numbering_style::{NumberSize, NumberingStyle};
 use crate::capture::editor::types::ObfuscateMethod;
 use rune::{col, el, row, Color, El, SurfaceFit, Tx};
@@ -555,19 +555,76 @@ pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
         );
 
     let content = col().w_full().px(16.0).py(12.0).child(controls);
-    widgets::sidebar(t)
+    let mut sidebar = widgets::sidebar(t)
         .key("right-sidebar")
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
-        .child(top)
-        .child(widgets::sidebar_scroll(content))
+        .child(top);
+    if s.color_picker_open() {
+        sidebar = sidebar.child(color_picker_section(s, t));
+    }
+    sidebar.child(widgets::sidebar_scroll(content))
+}
+
+fn color_picker_section(s: &RuneImageEditorState, t: &Theme) -> El {
+    let selected = s
+        .editor
+        .as_ref()
+        .map(|editor| editor.selected_color)
+        .unwrap_or_else(|| DRAW_COLORS[0]);
+    let mut grid = col().key("color-palette").w_full().gap(6.0);
+    for (row_index, chunk) in DRAW_COLORS.chunks(6).enumerate() {
+        let mut line = row().w_full().gap(6.0);
+        for (col_index, color) in chunk.iter().enumerate() {
+            let index = row_index * 6 + col_index;
+            let active = *color == selected;
+            line = line.child(
+                el().key(format!("color-swatch-{index}"))
+                    .role("button")
+                    .label(format!("Color {}", index + 1))
+                    .focusable(true)
+                    .grow(1.0)
+                    .h(28.0)
+                    .radius(7.0)
+                    .fill(Color::srgba_u8(
+                        (color.r.clamp(0.0, 1.0) * 255.0) as u8,
+                        (color.g.clamp(0.0, 1.0) * 255.0) as u8,
+                        (color.b.clamp(0.0, 1.0) * 255.0) as u8,
+                        (color.a.clamp(0.0, 1.0) * 255.0) as u8,
+                    ))
+                    .border(
+                        if active { 2.0 } else { 1.0 },
+                        if active { t.accent } else { t.swatch_ring },
+                    )
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                        s.set_color_index(index)
+                    }),
+            );
+        }
+        grid = grid.child(line);
+    }
+    col()
+        .key("color-picker")
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(8.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(widgets::label("Color", 12.0, 600.0, t.text_secondary))
+        .child(grid)
 }
 
 fn color_status(s: &RuneImageEditorState, t: &Theme) -> El {
     let color = s.selected_color();
     row()
         .key("color-status")
+        .role("button")
+        .label("Colors")
+        .focusable(true)
         .items_center()
         .gap(8.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.toggle_color_picker())
         .child(
             el().size(14.0, 14.0)
                 .radius(4.0)

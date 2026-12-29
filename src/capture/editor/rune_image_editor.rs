@@ -18,8 +18,8 @@ mod toolbar;
 mod widgets;
 
 use rune::{
-    el, row, text, App, AppSpec, Color, Cx, El, FileDialogOptions, Pixels, TextEdit, TextStyle,
-    Titlebar, Tx,
+    el, row, text, App, AppSpec, Color, Cx, El, FileDialogOptions, Key, KeyEvent, Mods, Pixels,
+    TextEdit, TextStyle, Titlebar, Tx,
 };
 use std::path::PathBuf;
 
@@ -68,6 +68,7 @@ pub(super) struct RuneImageEditorState {
     text_edit_width: f64,
     text_edit_height: f64,
     select_drag_active: bool,
+    color_picker_open: bool,
 }
 
 impl RuneImageEditorState {
@@ -98,6 +99,7 @@ impl RuneImageEditorState {
                 text_edit_width: 0.0,
                 text_edit_height: 0.0,
                 select_drag_active: false,
+                color_picker_open: false,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -128,6 +130,7 @@ impl RuneImageEditorState {
             text_edit_width: 0.0,
             text_edit_height: 0.0,
             select_drag_active: false,
+            color_picker_open: false,
         })
     }
 
@@ -638,6 +641,21 @@ impl RuneImageEditorState {
         )
     }
 
+    pub(super) fn color_picker_open(&self) -> bool {
+        self.color_picker_open
+    }
+
+    pub(super) fn toggle_color_picker(&mut self) {
+        self.color_picker_open = !self.color_picker_open;
+    }
+
+    pub(super) fn set_color_index(&mut self, index: usize) {
+        if let Some(editor) = &mut self.editor {
+            editor.set_color_index(index);
+            self.refresh_preview();
+        }
+    }
+
     pub(super) fn selected_color_hex(&self) -> String {
         let color = self
             .editor
@@ -906,6 +924,77 @@ impl RuneImageEditorState {
         }
     }
 
+    pub(super) fn clear_selection(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.clear_selection();
+            self.refresh_preview();
+        }
+    }
+
+    fn handle_key(&mut self, key: &Key, mods: Mods) -> bool {
+        if key == &Key::Escape {
+            if self.color_picker_open {
+                self.color_picker_open = false;
+                return true;
+            }
+            if self.select_drag_active {
+                self.finish_selection_drag();
+                return true;
+            }
+            if self.active_tool() == Tool::Select {
+                self.clear_selection();
+                return true;
+            }
+            return false;
+        }
+        if mods.cmd {
+            match key {
+                Key::Command('z') => {
+                    if mods.shift {
+                        self.redo();
+                    } else {
+                        self.undo();
+                    }
+                    return true;
+                }
+                Key::Command('y') => {
+                    self.redo();
+                    return true;
+                }
+                Key::Command('=') | Key::Command('+') => {
+                    self.zoom_in();
+                    return true;
+                }
+                Key::Command('-') => {
+                    self.zoom_out();
+                    return true;
+                }
+                Key::Command('0') => {
+                    self.zoom_fit();
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        if mods.ctrl || mods.alt || mods.logo {
+            return false;
+        }
+        if let Key::Text(text) = key {
+            let mut chars = text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if let Some((tool, _)) = super::types::tool_shortcut_target(ch) {
+                    self.select_tool(tool);
+                    return true;
+                }
+            }
+        }
+        if matches!(key, Key::Delete | Key::Backspace) && self.can_delete_selected() {
+            self.delete_selected();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn delete_selected(&mut self) {
         if let Some(editor) = &mut self.editor {
             if editor.remove_selected_action() {
@@ -1053,11 +1142,19 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .child(sidebar::transform_sidebar(s, &t))
 }
 
+fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if s.text_edit_active() {
+        return false;
+    }
+    s.handle_key(&ev.key, ev.mods)
+}
+
 pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError> {
     crate::usage_telemetry::record_editor_opened();
     let state = RuneImageEditorState::load(path)?;
     let spec = AppSpec {
         min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
+        on_key: Some(on_key),
         ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
     };
     App::new(spec)
@@ -1108,6 +1205,7 @@ mod tests {
             text_edit_width: 0.0,
             text_edit_height: 0.0,
             select_drag_active: false,
+            color_picker_open: false,
         }
     }
 
@@ -1308,6 +1406,22 @@ mod tests {
     }
 
     #[test]
+    fn color_picker_applies_a_palette_swatch() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("color-status");
+        assert!(rt.find("color-swatch-1").is_some());
+        rt.click("color-swatch-1");
+        assert_eq!(rt.state.selected_color_hex(), "#0A84FF");
+    }
+
+    #[test]
     fn select_drag_moves_a_number_marker() {
         let mut state = test_state_sized(400, 300);
         state.canvas_size = [1000.0, 700.0];
@@ -1332,6 +1446,47 @@ mod tests {
         assert!(after.x > before.x);
         assert!(after.y > before.y);
         assert!(editor.history_availability().0);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_select_tools_and_undo() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        assert!(state.handle_key(&Key::Text("p".to_string()), Mods::default()));
+        assert_eq!(state.active_tool(), Tool::Pen);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        assert!(state.begin_drawing(x + width * 0.2, y + height * 0.2));
+        state.update_drawing(x + width * 0.5, y + height * 0.5);
+        state.finish_drawing(false);
+        assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);
+        assert!(state.handle_key(
+            &Key::Command('z'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            }
+        ));
+        assert!(state.editor.as_ref().unwrap().actions.is_empty());
+        assert!(state.handle_key(
+            &Key::Command('z'),
+            Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            }
+        ));
+        assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);
+        assert!(state.handle_key(&Key::Text("t".to_string()), Mods::default()));
+        assert_eq!(state.active_tool(), Tool::Text);
+        state.zoom = 2.0;
+        assert!(state.handle_key(
+            &Key::Command('0'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            }
+        ));
+        assert_eq!(state.zoom, 1.0);
     }
 
     #[test]
