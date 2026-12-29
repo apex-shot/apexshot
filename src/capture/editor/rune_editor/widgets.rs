@@ -50,6 +50,37 @@ pub(super) fn plain_icon_button(
     icon_button(key, kind, label, false, t)
 }
 
+pub(super) fn toggle_button(key: &'static str, label_text: &str, on: bool, t: &Theme) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label_text.to_string())
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .radius(6.0)
+        .fill(if on { t.selected } else { t.hover })
+        .hover(if on { t.selected_hover } else { t.press })
+        .press(t.press)
+        .items_center()
+        .justify_between()
+        .cursor(Cursor::Pointer)
+        .child(label(label_text, 12.0, 500.0, t.text))
+        .child(
+            el().size(16.0, 16.0)
+                .radius(4.0)
+                .fill(if on { t.accent } else { t.control_track })
+                .center()
+                .child(if on {
+                    icons::icon(Icon::Check, 12.0, t.accent_text)
+                } else {
+                    el()
+                }),
+        )
+}
+
 pub(super) fn text_button(key: &'static str, label_text: &str, t: &Theme, primary: bool) -> El {
     let (fill, hover, color) = if primary {
         (t.accent, t.accent_hover, t.accent_text)

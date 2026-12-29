@@ -9,6 +9,11 @@ use super::widgets;
 use super::{toolbar, RuneEditorState};
 
 pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
+    let cursor = if s.is_drawing_tool() {
+        Cursor::Crosshair
+    } else {
+        Cursor::Grab
+    };
     let canvas = el()
         .key("canvas")
         .grow(1.0)
@@ -17,7 +22,7 @@ pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
         .min_w(0.0)
         .fill(t.bg)
         .clip_rounded(0.0)
-        .cursor(Cursor::Grab)
+        .cursor(cursor)
         .on_layout_tx(|s: &mut RuneEditorState, rect, _: &mut Tx| {
             let size = [rect[2], rect[3]];
             if (s.canvas_size[0] - size[0]).abs() > 0.5 || (s.canvas_size[1] - size[1]).abs() > 0.5
@@ -27,13 +32,21 @@ pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
         })
         .on_drag(|s: &mut RuneEditorState, d, _: &mut Tx| match d.phase {
             Phase::Down => {
-                s.pan_start = s.pan;
+                if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
+                    s.pan_start = s.pan;
+                }
             }
             Phase::Move => {
-                s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
+                if s.is_dragging_annotation() {
+                    s.update_drawing(d.x, d.y);
+                } else {
+                    s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
+                }
             }
             Phase::Up => {
-                if d.cancelled() {
+                if s.is_dragging_annotation() {
+                    s.finish_drawing(d.cancelled());
+                } else if d.cancelled() {
                     s.pan = s.pan_start;
                 } else {
                     s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];

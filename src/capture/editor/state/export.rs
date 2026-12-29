@@ -816,6 +816,7 @@ impl EditorState {
         &self,
         canvas: RgbaImage,
         layout: &CompositionLayout,
+        draft: Option<&AnnotationAction>,
     ) -> Result<RgbaImage, EditorError> {
         let (width, height) = (canvas.width(), canvas.height());
         if width == 0 || height == 0 {
@@ -848,6 +849,9 @@ impl EditorState {
             for action in self.vector_annotation_actions() {
                 super::super::render::draw_annotation_action(&context, action);
             }
+            if let Some(draft) = draft {
+                super::super::render::draw_annotation_action(&context, draft);
+            }
         }
         surface.flush();
         let stride = cairo::Format::ARgb32
@@ -868,10 +872,36 @@ impl EditorState {
         &self,
         clean_screenshot: &RgbaImage,
     ) -> Result<RgbaImage, EditorError> {
+        self.render_with_background_and_annotations_with_draft(clean_screenshot, None)
+    }
+
+    fn render_with_background_and_annotations_with_draft(
+        &self,
+        clean_screenshot: &RgbaImage,
+        draft: Option<&AnnotationAction>,
+    ) -> Result<RgbaImage, EditorError> {
         let canvas = self.render_with_background(clean_screenshot)?;
         let layout = self.background_layout_for(clean_screenshot);
-        let canvas = self.paint_vector_annotations_on_canvas(canvas, &layout)?;
+        let canvas = self.paint_vector_annotations_on_canvas(canvas, &layout, draft)?;
         Ok(canvas)
+    }
+
+    /// Preview the still with an in-progress annotation drawn on top, without
+    /// committing it to the document. Used by the Rune canvas while dragging.
+    pub(crate) fn render_preview_with_draft(
+        &self,
+        draft: Option<&AnnotationAction>,
+    ) -> Result<RgbaImage, EditorError> {
+        if draft.is_none()
+            || self.source_upscale.factor() > 1
+            || !self.static_image_transform.is_identity()
+            || self.has_custom_watermark()
+        {
+            return self.render_final_image();
+        }
+        self.validate_upscale_export(self.source_upscale)
+            .map_err(EditorError::ImageSave)?;
+        self.render_with_background_and_annotations_with_draft(&self.working_image, draft)
     }
 
     pub(crate) fn background_layout_for(&self, screenshot: &RgbaImage) -> CompositionLayout {

@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use super::image_transform::StaticImageTransform;
 use super::state::EditorState;
-use super::types::{BackgroundStyle, DrawColor, Tool};
+use super::types::{BackgroundStyle, DrawColor, ObfuscateMethod, Point, Tool};
 use super::window::background_panel;
 use super::EditorError;
 
@@ -59,6 +59,7 @@ pub(super) struct RuneEditorState {
     checker_light: Pixels,
     pub wallpapers: Vec<Wallpaper>,
     transform_tab: TransformTab,
+    drag_active: bool,
 }
 
 impl RuneEditorState {
@@ -82,6 +83,7 @@ impl RuneEditorState {
                 checker_light,
                 wallpapers,
                 transform_tab: TransformTab::Zoom,
+                drag_active: false,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -105,6 +107,7 @@ impl RuneEditorState {
             checker_light,
             wallpapers,
             transform_tab: TransformTab::Zoom,
+            drag_active: false,
         })
     }
 
@@ -161,6 +164,183 @@ impl RuneEditorState {
     pub(super) fn select_tool(&mut self, tool: Tool) {
         if let Some(editor) = &mut self.editor {
             editor.set_tool(tool);
+        }
+    }
+
+    pub(super) fn is_drawing_tool(&self) -> bool {
+        matches!(
+            self.active_tool(),
+            Tool::Pen
+                | Tool::Highlighter
+                | Tool::Arrow
+                | Tool::Line
+                | Tool::Box
+                | Tool::Circle
+                | Tool::Obfuscate
+                | Tool::Focus
+        )
+    }
+
+    pub(super) fn is_dragging_annotation(&self) -> bool {
+        self.drag_active
+    }
+
+    pub(super) fn tool_panel_visible(&self) -> bool {
+        self.is_drawing_tool()
+    }
+
+    pub(super) fn tool_title(&self) -> &'static str {
+        match self.active_tool() {
+            Tool::Pen => "Pen",
+            Tool::Highlighter => "Highlighter",
+            Tool::Arrow => "Arrow",
+            Tool::Line => "Line",
+            Tool::Box => "Box",
+            Tool::Circle => "Circle",
+            Tool::Obfuscate => "Obfuscate",
+            Tool::Focus => "Focus",
+            Tool::Text => "Text",
+            Tool::Number => "Number",
+            Tool::Crop => "Crop",
+            Tool::Select => "Select",
+            Tool::Background => "Background",
+        }
+    }
+
+    pub(super) fn stroke_size(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.stroke_size as f32)
+            .unwrap_or(4.0)
+    }
+
+    pub(super) fn set_stroke_size(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_stroke_size(f64::from(value)) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn obfuscate_method(&self) -> ObfuscateMethod {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.obfuscate_method)
+            .unwrap_or(ObfuscateMethod::Pixelate)
+    }
+
+    pub(super) fn set_obfuscate_method(&mut self, method: ObfuscateMethod) {
+        if let Some(editor) = &mut self.editor {
+            editor.set_obfuscate_method(method);
+        }
+    }
+
+    pub(super) fn focus_intensity(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.focus_intensity as f32)
+            .unwrap_or(0.65)
+    }
+
+    pub(super) fn set_focus_intensity(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.focus_intensity = f64::from(value).clamp(0.0, 1.0);
+        }
+    }
+
+    pub(super) fn inverse_arrow_direction(&self) -> bool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.inverse_arrow_direction)
+            .unwrap_or(false)
+    }
+
+    pub(super) fn toggle_inverse_arrow_direction(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.inverse_arrow_direction = !editor.inverse_arrow_direction;
+        }
+    }
+
+    fn view_to_image(&self, x: f32, y: f32) -> Option<Point> {
+        let (rx, ry, rw, rh) = self.image_rect()?;
+        if rw <= 0.0 || rh <= 0.0 {
+            return None;
+        }
+        let editor = self.editor.as_ref()?;
+        if !editor.static_image_transform.is_identity() {
+            return None;
+        }
+        let layout = editor.background_layout_for(&editor.working_image);
+        let preview_x = f64::from(((x - rx) / rw).clamp(0.0, 1.0)) * layout.canvas_width;
+        let preview_y = f64::from(((y - ry) / rh).clamp(0.0, 1.0)) * layout.canvas_height;
+        let image_x =
+            ((preview_x - layout.image_rect.x) / layout.image_rect.width.max(1.0)).clamp(0.0, 1.0);
+        let image_y =
+            ((preview_y - layout.image_rect.y) / layout.image_rect.height.max(1.0)).clamp(0.0, 1.0);
+        let (width, height) = editor.working_image.dimensions();
+        Some(Point {
+            x: image_x * f64::from(width),
+            y: image_y * f64::from(height),
+        })
+    }
+
+    pub(super) fn begin_drawing(&mut self, x: f32, y: f32) -> bool {
+        let Some(point) = self.view_to_image(x, y) else {
+            return false;
+        };
+        if let Some(editor) = &mut self.editor {
+            editor.begin_drag(point);
+            self.drag_active = true;
+            self.refresh_preview_with_draft();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn update_drawing(&mut self, x: f32, y: f32) {
+        if !self.drag_active {
+            return;
+        }
+        let Some(point) = self.view_to_image(x, y) else {
+            return;
+        };
+        if let Some(editor) = &mut self.editor {
+            editor.update_drag(point);
+            self.refresh_preview_with_draft();
+        }
+    }
+
+    pub(super) fn finish_drawing(&mut self, cancelled: bool) {
+        if !self.drag_active {
+            return;
+        }
+        self.drag_active = false;
+        if let Some(editor) = &mut self.editor {
+            if cancelled {
+                editor.clear_drag();
+            } else if let Some(action) = editor.finalize_drag_action() {
+                let needs_rebuild = EditorState::action_requires_effect_rebuild(&action);
+                editor.push_action(action);
+                if needs_rebuild {
+                    editor.rebuild_effect_layer();
+                }
+            }
+            self.refresh_preview();
+        }
+    }
+
+    fn refresh_preview_with_draft(&mut self) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let draft = editor.draft_action();
+        match editor.render_preview_with_draft(draft.as_ref()) {
+            Ok(image) => {
+                let (width, height) = image.dimensions();
+                self.pixels = Pixels::from_rgba(width, height, image.into_raw());
+                self.preview_size = (width as f32, height as f32);
+            }
+            Err(error) => eprintln!("Failed to render editor draft: {error}"),
         }
     }
 
@@ -628,6 +808,7 @@ mod tests {
             checker_light: make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]),
             wallpapers: Vec::new(),
             transform_tab: TransformTab::Zoom,
+            drag_active: false,
         }
     }
 
@@ -676,6 +857,49 @@ mod tests {
         assert_eq!(rt.state.transform_tab(), TransformTab::Tilt);
         rt.click("tab-zoom");
         assert_eq!(rt.state.transform_tab(), TransformTab::Zoom);
+    }
+
+    #[test]
+    fn pointer_drag_on_the_canvas_commits_a_pen_stroke() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        rt.pointer_move(600.0, 400.0);
+        rt.pointer_down(600.0, 400.0);
+        rt.frame(0.016);
+        rt.pointer_move(700.0, 450.0);
+        rt.frame(0.016);
+        rt.pointer_move(800.0, 500.0);
+        rt.frame(0.016);
+        rt.pointer_up(800.0, 500.0);
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor.as_ref().unwrap().actions.len(), 1);
+    }
+
+    #[test]
+    fn pen_drag_commits_an_annotation() {
+        let mut state = test_state();
+        state.preview_size = (200.0, 200.0);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(Tool::Pen);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        assert!(state.begin_drawing(x + width * 0.2, y + height * 0.2));
+        state.update_drawing(x + width * 0.5, y + height * 0.5);
+        state.update_drawing(x + width * 0.7, y + height * 0.6);
+        state.finish_drawing(false);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.actions.len(), 1);
+        assert!(matches!(
+            editor.actions[0],
+            super::super::types::AnnotationAction::Pen { .. }
+        ));
+        assert!(editor.history_availability().0);
     }
 
     #[test]

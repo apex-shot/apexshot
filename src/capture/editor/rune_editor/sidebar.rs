@@ -1,5 +1,6 @@
 //! Left Appearance panel and right Transform panel.
 
+use crate::capture::editor::types::ObfuscateMethod;
 use rune::{col, el, row, Color, El, SurfaceFit, Tx};
 
 use super::icons::Icon;
@@ -8,6 +9,9 @@ use super::widgets;
 use super::RuneEditorState;
 
 pub(super) fn appearance_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+    if s.tool_panel_visible() {
+        return tool_sidebar(s, t);
+    }
     let content = col()
         .key("appearance-content")
         .w_full()
@@ -18,6 +22,112 @@ pub(super) fn appearance_sidebar(s: &RuneEditorState, t: &Theme) -> El {
         .child(background_section(s, t))
         .child(wallpaper_section(s, t))
         .child(slider_section(s, t));
+    widgets::sidebar(t)
+        .key("left-sidebar")
+        .child(widgets::sidebar_scroll(content))
+}
+
+fn tool_sidebar(s: &RuneEditorState, t: &Theme) -> El {
+    let tool = s.active_tool();
+    let mut content = col()
+        .key("tool-content")
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
+        .child(widgets::label(s.tool_title(), 16.0, 600.0, t.text));
+    match tool {
+        crate::capture::editor::types::Tool::Pen
+        | crate::capture::editor::types::Tool::Highlighter
+        | crate::capture::editor::types::Tool::Arrow
+        | crate::capture::editor::types::Tool::Line
+        | crate::capture::editor::types::Tool::Box
+        | crate::capture::editor::types::Tool::Circle => {
+            let stroke = s.stroke_size();
+            content = content.child(widgets::slider_row(
+                "stroke-size-slider",
+                "Stroke size",
+                stroke,
+                1.0,
+                64.0,
+                format!("{stroke:.0}px"),
+                t,
+                RuneEditorState::set_stroke_size,
+            ));
+        }
+        crate::capture::editor::types::Tool::Obfuscate => {
+            let current = s.obfuscate_method();
+            content = content.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        widgets::text_button(
+                            "obfuscate-pixelate",
+                            "Pixelate",
+                            t,
+                            current == ObfuscateMethod::Pixelate,
+                        )
+                        .grow(1.0)
+                        .justify_center()
+                        .on_press(|s: &mut RuneEditorState, _: &mut Tx| {
+                            s.set_obfuscate_method(ObfuscateMethod::Pixelate)
+                        }),
+                    )
+                    .child(
+                        widgets::text_button(
+                            "obfuscate-blur",
+                            "Blur",
+                            t,
+                            current == ObfuscateMethod::Blur,
+                        )
+                        .grow(1.0)
+                        .justify_center()
+                        .on_press(|s: &mut RuneEditorState, _: &mut Tx| {
+                            s.set_obfuscate_method(ObfuscateMethod::Blur)
+                        }),
+                    )
+                    .child(
+                        widgets::text_button(
+                            "obfuscate-blackout",
+                            "Blackout",
+                            t,
+                            current == ObfuscateMethod::Blackout,
+                        )
+                        .grow(1.0)
+                        .justify_center()
+                        .on_press(|s: &mut RuneEditorState, _: &mut Tx| {
+                            s.set_obfuscate_method(ObfuscateMethod::Blackout)
+                        }),
+                    ),
+            );
+        }
+        crate::capture::editor::types::Tool::Focus => {
+            let intensity = s.focus_intensity();
+            content = content.child(widgets::slider_row(
+                "focus-intensity-slider",
+                "Focus intensity",
+                intensity,
+                0.0,
+                1.0,
+                format!("{:.0}%", intensity * 100.0),
+                t,
+                RuneEditorState::set_focus_intensity,
+            ));
+        }
+        _ => {}
+    }
+    if tool == crate::capture::editor::types::Tool::Arrow {
+        content = content.child(
+            widgets::toggle_button(
+                "arrow-reverse",
+                "Reverse direction",
+                s.inverse_arrow_direction(),
+                t,
+            )
+            .on_press(|s: &mut RuneEditorState, _: &mut Tx| s.toggle_inverse_arrow_direction()),
+        );
+    }
     widgets::sidebar(t)
         .key("left-sidebar")
         .child(widgets::sidebar_scroll(content))
