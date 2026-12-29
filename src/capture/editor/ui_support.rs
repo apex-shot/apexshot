@@ -469,7 +469,7 @@ fn icon_stroke_color(widget: &DrawingArea) -> gdk::RGBA {
         .unwrap_or_else(|| gdk::RGBA::new(1.0, 1.0, 1.0, 1.0))
 }
 
-fn draw_arrow_icon(context: &gtk4::cairo::Context, width: f64, height: f64, style: ArrowStyle) {
+fn draw_arrow_icon(context: &cairo::Context, width: f64, height: f64, style: ArrowStyle) {
     let start_x = width * 0.22;
     let start_y = height * 0.78;
     let end_x = width * 0.78;
@@ -536,8 +536,8 @@ fn custom_tool_icon_widget(icon: EditorToolIcon, size: i32) -> Widget {
             color.alpha() as f64,
         );
         context.set_line_width(ui_px_f(1.55));
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
-        context.set_line_join(gtk4::cairo::LineJoin::Round);
+        context.set_line_cap(cairo::LineCap::Round);
+        context.set_line_join(cairo::LineJoin::Round);
 
         let width = (width as f64 - (inset * 2.0)).max(1.0);
         let height = (height as f64 - (inset * 2.0)).max(1.0);

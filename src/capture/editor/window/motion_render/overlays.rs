@@ -236,8 +236,8 @@ fn paint_canvas_watermark_pill(
     rounded_rectangle(context, x, y, width, height, radius);
     match mark.style {
         WatermarkStyle::Glass => {
-            use gtk4::cairo::{Operator, RadialGradient};
-            let base = gtk4::cairo::LinearGradient::new(0.0, y, 0.0, y + height);
+            use cairo::{Operator, RadialGradient};
+            let base = cairo::LinearGradient::new(0.0, y, 0.0, y + height);
             if mark.dark {
                 base.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.74);
                 base.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.46);
@@ -270,7 +270,7 @@ fn paint_canvas_watermark_pill(
                 height - 1.5,
                 (radius - 0.75).max(0.0),
             );
-            let lip = gtk4::cairo::LinearGradient::new(0.0, y, 0.0, y + height);
+            let lip = cairo::LinearGradient::new(0.0, y, 0.0, y + height);
             if mark.dark {
                 lip.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.88);
                 lip.add_color_stop_rgba(1.0, 0.45, 0.45, 0.5, 0.24);
@@ -340,7 +340,7 @@ fn paint_canvas_watermark_shadow(
         context.translate(*x, *y + falloff);
         context.scale(text.scale, text.scale);
         context.set_source_rgba(shadow_r, shadow_g, shadow_b, 0.34);
-        context.set_line_join(gtk4::cairo::LineJoin::Round);
+        context.set_line_join(cairo::LineJoin::Round);
         context.set_line_width(falloff * 1.4 / text.scale);
         context.move_to(0.0, 0.0);
         pangocairo::functions::layout_path(context, &text.layout);

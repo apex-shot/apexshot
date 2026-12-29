@@ -760,8 +760,8 @@ impl MotionTextPlacement {
         context.new_path();
         context.transform(self.to_stage);
         self.reveal.clip(context);
-        context.set_line_join(gtk4::cairo::LineJoin::Round);
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        context.set_line_join(cairo::LineJoin::Round);
+        context.set_line_cap(cairo::LineCap::Round);
         let outline = self.format.outline_width * self.font_size;
         context.set_line_width(outline.max(0.0));
         let has_word_paint = self
@@ -1632,14 +1632,14 @@ pub(in crate::capture::editor::window) fn draw_text_caret(
     cr.line_to(x1, y1);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
     cr.set_line_width(3.6);
-    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
     let _ = cr.stroke();
     cr.new_path();
     cr.move_to(x0, y0);
     cr.line_to(x1, y1);
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
     cr.set_line_width(1.9);
-    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
     let _ = cr.stroke();
     let _ = cr.restore();
 }

@@ -1,6 +1,6 @@
 use crate::capture::editor::ui_support::ui_px_f;
 use crate::capture::editor::ui_support::{ui_px, ui_px_i};
-use gtk4::cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface};
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry,
     FileChooserAction, FileChooserNative, FileFilter, GestureClick, GestureDrag, Grid, Image,
@@ -350,7 +350,7 @@ fn paint_material(
         -f64::from(index % columns) * sw,
         -f64::from(index / columns) * sh,
     );
-    cr.source().set_filter(gtk4::cairo::Filter::Good);
+    cr.source().set_filter(cairo::Filter::Good);
     let _ = cr.paint();
     let _ = cr.restore();
 }
@@ -1003,7 +1003,7 @@ fn build_appearance_panel(
                 f64::from(color.alpha()),
             );
             context.set_line_width(ui_px_f(1.8));
-            context.set_line_cap(gtk4::cairo::LineCap::Round);
+            context.set_line_cap(cairo::LineCap::Round);
             let cx = f64::from(width) * 0.5 + 8.0;
             let cy = f64::from(height) * 0.5 - 6.0;
             match corner_label {
@@ -2084,7 +2084,7 @@ fn motion_tool_row(title: &str, body: &GtkBox, reveal: Option<&RevealAction>) ->
 // Main-thread only (GTK), so thread-local: cairo surfaces are !Sync.
 // ponytail: one cache, not per-panel decode.
 thread_local! {
-    static WALLPAPER_PREVIEW_CACHE: RefCell<HashMap<String, gtk4::cairo::ImageSurface>> =
+    static WALLPAPER_PREVIEW_CACHE: RefCell<HashMap<String, cairo::ImageSurface>> =
         RefCell::new(HashMap::new());
 }
 
@@ -2100,7 +2100,7 @@ const WALLPAPER_PAGE_HEIGHT: i32 = WALLPAPER_VISIBLE_ROWS * (WALLPAPER_THUMB_HEI
 
 pub(in crate::capture::editor::window) fn cached_wallpaper_preview_surface(
     path: &str,
-) -> Option<gtk4::cairo::ImageSurface> {
+) -> Option<cairo::ImageSurface> {
     if let Some(hit) = WALLPAPER_PREVIEW_CACHE.with(|cache| cache.borrow().get(path).cloned()) {
         return Some(hit);
     }
@@ -2287,7 +2287,7 @@ fn motion_wallpaper_thumbnail(
 
 fn paint_wallpaper_thumb(
     context: &Context,
-    surface: &gtk4::cairo::ImageSurface,
+    surface: &cairo::ImageSurface,
     width: i32,
     height: i32,
 ) {
@@ -2320,7 +2320,7 @@ fn paint_wallpaper_thumb(
     context.restore().ok();
 }
 
-fn motion_wallpaper_thumbnail_area(surface: Option<gtk4::cairo::ImageSurface>) -> DrawingArea {
+fn motion_wallpaper_thumbnail_area(surface: Option<cairo::ImageSurface>) -> DrawingArea {
     let thumbnail = DrawingArea::new();
     // The tile's 2px border sits outside the picture, so the picture is
     // 4px shorter than the tile row the grid budgets for.
@@ -2594,8 +2594,8 @@ fn motion_image_section(
 /// Paint the picked file into the Image row's chip: cover-cropped like the
 /// wallpaper cards, so a portrait shot still fills the square.
 fn paint_image_row_thumb(
-    cr: &gtk4::cairo::Context,
-    surface: &gtk4::cairo::ImageSurface,
+    cr: &cairo::Context,
+    surface: &cairo::ImageSurface,
     width: i32,
     height: i32,
 ) {
@@ -2673,7 +2673,7 @@ mod tests {
 
     #[test]
     fn wallpaper_thumbnail_corners_match_the_circular_selection_border() {
-        use gtk4::cairo::{Context, Format, ImageSurface};
+        use cairo::{Context, Format, ImageSurface};
 
         let source = ImageSurface::create(Format::ARgb32, 112, 56).unwrap();
         let source_context = Context::new(&source).unwrap();

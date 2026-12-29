@@ -846,10 +846,9 @@ fn attached_outside_borders_have_no_background_seam_at_rounded_corners() {
 
 #[test]
 fn attached_inset_borders_cover_the_images_rounded_corner_edge() {
-    let mut mask =
-        gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 800, 800).expect("mask");
+    let mut mask = cairo::ImageSurface::create(cairo::Format::ARgb32, 800, 800).expect("mask");
     {
-        let context = gtk4::cairo::Context::new(&mask).expect("mask context");
+        let context = cairo::Context::new(&mask).expect("mask context");
         rounded_rect_path(&context, 0.0, 0.0, 800.0, 800.0, 40.0);
         context.set_source_rgb(1.0, 1.0, 1.0);
         context.fill().expect("mask fill");

@@ -1,4 +1,4 @@
-use gtk4::cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface};
 use gtk4::prelude::*;
 use std::borrow::Cow;
 use std::cell::RefCell;

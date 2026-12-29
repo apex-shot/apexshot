@@ -40,15 +40,15 @@ pub(super) fn set_action_face(button: &Button, label: &str) {
             color.alpha().into(),
         );
         cr.set_line_width(ui_px_f(1.35));
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
         if upgrade {
             // Cut the arrow out of the disc so the gradient shows through.
             cr.push_group();
             cr.set_source_rgb(1.0, 1.0, 1.0);
             cr.arc(8.0, 8.0, 7.5, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
-            cr.set_operator(gtk4::cairo::Operator::Clear);
+            cr.set_operator(cairo::Operator::Clear);
             cr.move_to(8.0, 11.5);
             cr.line_to(8.0, 4.5);
             cr.move_to(4.9, 7.6);

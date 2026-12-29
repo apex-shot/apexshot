@@ -188,7 +188,7 @@ fn crop_hover_cursor_name(state: &EditorState, point: Point, t: ViewTransform) -
 pub fn create_highlighter_cursor_surface(
     height: f64,
     _color: (f64, f64, f64, f64),
-) -> Option<gtk4::cairo::ImageSurface> {
+) -> Option<cairo::ImageSurface> {
     let clamped_height = clamp_cursor_size(height);
     let height = clamped_height;
     let width = clamped_height * CURSOR_WIDTH_RATIO;
@@ -197,20 +197,16 @@ pub fn create_highlighter_cursor_surface(
     let surface_width = (width + pad * 2.0).ceil() as i32;
     let surface_height = (height + pad * 2.0).ceil() as i32;
 
-    let surface = gtk4::cairo::ImageSurface::create(
-        gtk4::cairo::Format::ARgb32,
-        surface_width,
-        surface_height,
-    )
-    .ok()?;
+    let surface =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, surface_width, surface_height).ok()?;
 
-    let context = gtk4::cairo::Context::new(&surface).ok()?;
+    let context = cairo::Context::new(&surface).ok()?;
 
     let x = pad;
     let y = pad;
     let radius = CURSOR_CORNER_RADIUS.min(width / 2.0).min(height / 2.0);
 
-    fn rounded_rect(ctx: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    fn rounded_rect(ctx: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
         ctx.new_sub_path();
         ctx.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
         ctx.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
@@ -235,16 +231,16 @@ pub fn create_highlighter_cursor_surface(
     rounded_rect(&context, x, y, width, height, radius);
     context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
     context.set_line_width(3.5);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
     let _ = context.stroke();
 
     // Black stripe on top
     rounded_rect(&context, x, y, width, height, radius);
     context.set_source_rgba(0.0, 0.0, 0.0, 1.0);
     context.set_line_width(1.5);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
     let _ = context.stroke();
 
     Some(surface)
@@ -252,7 +248,7 @@ pub fn create_highlighter_cursor_surface(
 
 /// Create a cursor that indicates text detection is in progress.
 /// Shows a dashed-outline rounded rectangle at the default size.
-pub fn create_highlighter_detecting_cursor() -> Option<gtk4::cairo::ImageSurface> {
+pub fn create_highlighter_detecting_cursor() -> Option<cairo::ImageSurface> {
     let height = DEFAULT_HIGHLIGHTER_CURSOR_SIZE;
     let width = DEFAULT_HIGHLIGHTER_CURSOR_SIZE * CURSOR_WIDTH_RATIO;
 
@@ -260,20 +256,16 @@ pub fn create_highlighter_detecting_cursor() -> Option<gtk4::cairo::ImageSurface
     let surface_width = (width + pad * 2.0).ceil() as i32;
     let surface_height = (height + pad * 2.0).ceil() as i32;
 
-    let surface = gtk4::cairo::ImageSurface::create(
-        gtk4::cairo::Format::ARgb32,
-        surface_width,
-        surface_height,
-    )
-    .ok()?;
+    let surface =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, surface_width, surface_height).ok()?;
 
-    let context = gtk4::cairo::Context::new(&surface).ok()?;
+    let context = cairo::Context::new(&surface).ok()?;
 
     let x = pad;
     let y = pad;
     let radius = CURSOR_CORNER_RADIUS.min(width / 2.0).min(height / 2.0);
 
-    fn rounded_rect(ctx: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    fn rounded_rect(ctx: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
         ctx.new_sub_path();
         ctx.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
         ctx.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
@@ -299,7 +291,7 @@ pub fn create_highlighter_detecting_cursor() -> Option<gtk4::cairo::ImageSurface
     context.set_source_rgba(0.5, 0.5, 0.5, 0.8);
     context.set_line_width(2.0);
     context.set_dash(&[4.0, 4.0], 0.0);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
+    context.set_line_cap(cairo::LineCap::Round);
     let _ = context.stroke();
 
     Some(surface)
@@ -309,17 +301,16 @@ pub fn create_highlighter_detecting_cursor() -> Option<gtk4::cairo::ImageSurface
 pub fn create_pen_cursor_surface(
     size: f64,
     _color: (f64, f64, f64, f64),
-) -> Option<gtk4::cairo::ImageSurface> {
+) -> Option<cairo::ImageSurface> {
     let size = clamp_cursor_size(size);
 
     let pad = 6.0;
     let surface_size = (size + pad * 2.0).ceil() as i32;
 
     let surface =
-        gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, surface_size, surface_size)
-            .ok()?;
+        cairo::ImageSurface::create(cairo::Format::ARgb32, surface_size, surface_size).ok()?;
 
-    let context = gtk4::cairo::Context::new(&surface).ok()?;
+    let context = cairo::Context::new(&surface).ok()?;
 
     let center = pad + size / 2.0;
     let radius = size / 2.0;
@@ -492,7 +483,7 @@ pub fn update_cursor_for_position(
 }
 
 /// Convert cairo surface to gdk Texture
-fn surface_to_texture(mut surface: gtk4::cairo::ImageSurface) -> Option<gdk::Texture> {
+fn surface_to_texture(mut surface: cairo::ImageSurface) -> Option<gdk::Texture> {
     let width = surface.width();
     let height = surface.height();
     let stride = surface.stride();

@@ -939,7 +939,7 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
     phase_row.add_css_class("editor-border-corner-row");
     let mut phase_buttons = Vec::new();
     let mut phase_first: Option<ToggleButton> = None;
-    let phases: [(&str, fn(&gtk4::cairo::Context)); 3] = [
+    let phases: [(&str, fn(&cairo::Context)); 3] = [
         ("Enter", draw_text_enter_icon),
         ("Emphasis", draw_text_emphasis_icon),
         ("Exit", draw_text_exit_icon),
@@ -991,8 +991,8 @@ pub(in crate::capture::editor::window) fn build_motion_mode(
                     );
                     cr.scale(f64::from(width) / 18.0, f64::from(height) / 18.0);
                     cr.set_line_width(ui_px_f(1.5));
-                    cr.set_line_cap(gtk4::cairo::LineCap::Round);
-                    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+                    cr.set_line_cap(cairo::LineCap::Round);
+                    cr.set_line_join(cairo::LineJoin::Round);
                     draw_icon(cr);
                     let _ = cr.stroke();
                     let _ = cr.restore();
@@ -1589,7 +1589,7 @@ fn text_animation_caption(label: &str) -> Label {
     caption
 }
 
-fn draw_type_icon(cr: &gtk4::cairo::Context, center_x: f64) {
+fn draw_type_icon(cr: &cairo::Context, center_x: f64) {
     cr.move_to(center_x - 4.5, 14.0);
     cr.line_to(center_x, 4.0);
     cr.line_to(center_x + 4.5, 14.0);
@@ -1597,7 +1597,7 @@ fn draw_type_icon(cr: &gtk4::cairo::Context, center_x: f64) {
     cr.line_to(center_x + 2.9, 10.5);
 }
 
-fn draw_text_enter_icon(cr: &gtk4::cairo::Context) {
+fn draw_text_enter_icon(cr: &cairo::Context) {
     draw_type_icon(cr, 7.0);
     cr.move_to(14.5, 2.5);
     cr.line_to(14.5, 15.5);
@@ -1607,7 +1607,7 @@ fn draw_text_enter_icon(cr: &gtk4::cairo::Context) {
     cr.line_to(16.0, 15.5);
 }
 
-fn draw_text_emphasis_icon(cr: &gtk4::cairo::Context) {
+fn draw_text_emphasis_icon(cr: &cairo::Context) {
     cr.move_to(1.0, 9.0);
     cr.line_to(5.0, 9.0);
     cr.line_to(7.5, 3.0);
@@ -1616,7 +1616,7 @@ fn draw_text_emphasis_icon(cr: &gtk4::cairo::Context) {
     cr.line_to(17.0, 9.0);
 }
 
-fn draw_text_exit_icon(cr: &gtk4::cairo::Context) {
+fn draw_text_exit_icon(cr: &cairo::Context) {
     cr.move_to(8.0, 3.0);
     cr.line_to(3.0, 3.0);
     cr.line_to(3.0, 15.0);
@@ -1647,7 +1647,7 @@ fn text_italic_icon() -> DrawingArea {
         let scale = f64::from(width.min(height)) / 18.0;
         cr.translate(f64::from(width) / 2.0, f64::from(height) / 2.0);
         cr.scale(scale, scale);
-        cr.set_line_cap(gtk4::cairo::LineCap::Butt);
+        cr.set_line_cap(cairo::LineCap::Butt);
         cr.set_line_width(2.1);
         cr.move_to(1.5, -7.0);
         cr.line_to(-1.5, 7.0);
@@ -1709,7 +1709,7 @@ fn text_alignment_icon(alignment: MotionTextAlignment) -> DrawingArea {
             f64::from(color.blue()),
             f64::from(color.alpha()),
         );
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_width(ui_px_f(1.6));
         for (index, length) in [11.0_f64, 11.0, 7.0].iter().enumerate() {
             let y = 3.5 + f64::from(index as i32) * 3.5;
@@ -1726,14 +1726,7 @@ fn text_alignment_icon(alignment: MotionTextAlignment) -> DrawingArea {
     area
 }
 
-fn icon_rounded_rect(
-    cr: &gtk4::cairo::Context,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    radius: f64,
-) {
+fn icon_rounded_rect(cr: &cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
     let radius = radius.min(width / 2.0).min(height / 2.0);
     cr.new_sub_path();
     cr.move_to(x + radius, y);
@@ -1806,11 +1799,7 @@ fn text_position_anchor_icon(anchor: TextPositionAnchor) -> DrawingArea {
             f64::from(color.blue()),
             f64::from(color.alpha()),
         );
-        cr.select_font_face(
-            "Sans",
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Bold,
-        );
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(ui_px_f(10.0));
         if let Ok(extents) = cr.text_extents("Aa") {
             cr.move_to(
@@ -1860,7 +1849,7 @@ fn text_direction_icon(glyph: TextDirectionGlyph) -> DrawingArea {
             f64::from(color.blue()),
             f64::from(color.alpha()),
         );
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_width(ui_px_f(1.6));
         match glyph {
             TextDirectionGlyph::Horizontal => {

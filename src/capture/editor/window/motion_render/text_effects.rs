@@ -551,7 +551,7 @@ fn paint_text_effect_layered(
         }
         if motion.shimmer || motion.reveal {
             let (x0, x1) = gradient_span;
-            let gradient = gtk4::cairo::LinearGradient::new(x0, 0.0, x1, 0.0);
+            let gradient = cairo::LinearGradient::new(x0, 0.0, x1, 0.0);
             const STEPS: usize = 24;
             for step in 0..=STEPS {
                 let t = step as f64 / STEPS as f64;

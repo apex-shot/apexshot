@@ -435,11 +435,11 @@ impl EditorState {
         let skip_index = input.editing_action_index;
         let text = input.text.clone();
         let family = self.text_font_family.clone();
-        let surface = match gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1) {
+        let surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) {
             Ok(surface) => surface,
             Err(_) => return,
         };
-        let context = match gtk4::cairo::Context::new(&surface) {
+        let context = match cairo::Context::new(&surface) {
             Ok(context) => context,
             Err(_) => return,
         };
@@ -639,11 +639,11 @@ impl EditorState {
         let family = self.text_font_family.clone();
         let size = self.text_pixel_size();
 
-        let surface = match gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1) {
+        let surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) {
             Ok(s) => s,
             Err(_) => return,
         };
-        let context = match gtk4::cairo::Context::new(&surface) {
+        let context = match cairo::Context::new(&surface) {
             Ok(c) => c,
             Err(_) => return,
         };
@@ -696,11 +696,11 @@ impl EditorState {
             _ => return,
         };
 
-        let surface = match gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1) {
+        let surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) {
             Ok(s) => s,
             Err(_) => return,
         };
-        let context = match gtk4::cairo::Context::new(&surface) {
+        let context = match cairo::Context::new(&surface) {
             Ok(c) => c,
             Err(_) => return,
         };
@@ -742,11 +742,11 @@ impl EditorState {
             _ => return 50.0,
         };
 
-        let surface = match gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1) {
+        let surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) {
             Ok(s) => s,
             Err(_) => return 50.0,
         };
-        let context = match gtk4::cairo::Context::new(&surface) {
+        let context = match cairo::Context::new(&surface) {
             Ok(c) => c,
             Err(_) => return 50.0,
         };
@@ -967,9 +967,9 @@ impl EditorState {
             x: position.x,
             y: position.y - font.size - padding_y,
         };
-        let height = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1)
+        let height = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1)
             .ok()
-            .and_then(|surface| gtk4::cairo::Context::new(&surface).ok())
+            .and_then(|surface| cairo::Context::new(&surface).ok())
             .map(|context| {
                 let content_width = (width - 20.0).max(font.size * 0.8);
                 let layout = layout_wrapped_text(&context, &text, &font, content_width);
@@ -1035,7 +1035,6 @@ impl EditorState {
 
     pub fn cancel_text_edit(&mut self) {
         self.active_text_edit = None;
-        self.active_text_entry = None;
         self.active_text_bounds = None;
         self.active_text_is_dragging = false;
         self.active_text_drag_handle = None;

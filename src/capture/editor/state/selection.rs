@@ -254,12 +254,11 @@ fn clamp_action_to_canvas(action: &mut AnnotationAction, bounds: (f64, f64, f64,
             max_width,
             ..
         } => {
-            let surface = match gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1)
-            {
+            let surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) {
                 Ok(s) => s,
                 Err(_) => return,
             };
-            let context = match gtk4::cairo::Context::new(&surface) {
+            let context = match cairo::Context::new(&surface) {
                 Ok(c) => c,
                 Err(_) => return,
             };

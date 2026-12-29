@@ -7,7 +7,7 @@
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
 use crate::capture::editor::ui_support::ui_px_i;
-use gtk4::cairo::{Context, Filter, ImageSurface, Matrix};
+use cairo::{Context, Filter, ImageSurface, Matrix};
 use gtk4::{
     prelude::*, Align, Box as GtkBox, Button, DrawingArea, Image, Label, Orientation, Overlay,
 };
@@ -243,7 +243,7 @@ fn draw_source_track(cr: &Context, width: i32, height: i32, runtime: &Rc<RefCell
             );
             cr.scale(scale, scale);
             cr.set_source_surface(card, 0.0, 0.0).ok();
-            cr.source().set_filter(gtk4::cairo::Filter::Bilinear);
+            cr.source().set_filter(cairo::Filter::Bilinear);
             let _ = cr.paint();
             let _ = cr.restore();
             thumbnail_x += thumbnail_w;
@@ -276,7 +276,7 @@ fn badge_shadow() -> Option<ImageSurface> {
 
 fn build_badge_shadow() -> Option<ImageSurface> {
     let size = (BADGE_SHADOW_ICON + BADGE_SHADOW_PAD * 2.0) as i32;
-    let mut surface = ImageSurface::create(gtk4::cairo::Format::ARgb32, size, size).ok()?;
+    let mut surface = ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
     {
         let cr = Context::new(&surface).ok()?;
         rounded_rect(
@@ -319,8 +319,8 @@ fn draw_source_chip(cr: &Context, width: f64, y: f64, clip_h: f64, duration: f64
     let duration_label = format!("{}s", duration.round().max(0.0) as i64);
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Bold,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Bold,
     );
     cr.set_font_size(ui_px_f(11.0));
     let title_w = cr
@@ -329,8 +329,8 @@ fn draw_source_chip(cr: &Context, width: f64, y: f64, clip_h: f64, duration: f64
         .unwrap_or(0.0);
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
     );
     cr.set_font_size(ui_px_f(10.0));
     let duration_w = cr
@@ -409,11 +409,11 @@ fn paint_outlined_text(
 ) {
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
+        cairo::FontSlant::Normal,
         if bold {
-            gtk4::cairo::FontWeight::Bold
+            cairo::FontWeight::Bold
         } else {
-            gtk4::cairo::FontWeight::Normal
+            cairo::FontWeight::Normal
         },
     );
     cr.set_font_size(size);
@@ -472,8 +472,8 @@ fn draw_ruler(
 
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
     );
     cr.set_font_size(ui_px_f(11.0));
     cr.set_line_width(ui_px_f(1.0));
@@ -579,8 +579,8 @@ fn draw_add_track(
 
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
     );
     cr.set_font_size(ui_px_f(11.0));
     let label_ext = cr.text_extents(label).ok();
@@ -1447,8 +1447,8 @@ fn draw_motion_clip_labels(
     let center_y = y + clip_h / 2.0;
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
     );
     cr.set_font_size(ui_px_f(10.0));
     cr.set_source_rgba(0.84, 0.92, 1.0, 0.82 * opacity);
@@ -1598,8 +1598,8 @@ fn draw_empty_text_lane(cr: &Context, w: f64, h: f64) {
 
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Normal,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Normal,
     );
     cr.set_font_size(ui_px_f(11.0));
     let label = t("Hover to Add Text");
@@ -1639,8 +1639,8 @@ fn draw_intro_suggestion(cr: &Context, w: f64, h: f64, duration: f64, start: f64
 
     cr.select_font_face(
         UI_FONT_FAMILY,
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Bold,
+        cairo::FontSlant::Normal,
+        cairo::FontWeight::Bold,
     );
     cr.set_font_size(ui_px_f(12.0));
     let label = t("Intro");
@@ -1660,7 +1660,7 @@ fn draw_intro_suggestion(cr: &Context, w: f64, h: f64, duration: f64, start: f64
     let icon_y = cy - 5.0;
     cr.set_source_rgba(0.82, 0.84, 0.88, 0.78);
     cr.set_line_width(ui_px_f(1.3));
-    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
     // Two chevrons beside a small diamond, the reference's leading mark.
     for offset in [0.0, 3.4] {
         cr.move_to(icon_x + offset + 3.6, icon_y);

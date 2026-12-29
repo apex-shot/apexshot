@@ -6,7 +6,7 @@
 //! background. The static canvas, the static export, and the Motion renderer
 //! share one radius, so all three previews match.
 
-use gtk4::cairo::{Context, Filter, Format, ImageSurface};
+use cairo::{Context, Filter, Format, ImageSurface};
 use image::RgbaImage;
 
 use super::cairo_argb_to_rgba_image;

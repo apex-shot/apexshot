@@ -156,11 +156,11 @@ const LOOKS: [Look; 4] = [
 ];
 
 /// The wallpaper pixels the canvas was showing when the snapshot was taken.
-/// Cloning a `gtk4::cairo::ImageSurface` is a refcount, not a decode, so
+/// Cloning a `cairo::ImageSurface` is a refcount, not a decode, so
 /// saving and restoring one never touches the image files.
 #[derive(Clone, Default)]
 struct LookSurface {
-    surface: Option<gtk4::cairo::ImageSurface>,
+    surface: Option<cairo::ImageSurface>,
     /// Path whose pixels `surface` holds.
     path: Option<String>,
     /// True while `surface` only holds the cached thumbnail, which the restore
@@ -233,7 +233,7 @@ impl LookSnapshot {
 /// preview uses, so switching looks never waits on a decode. Bounded to the
 /// preview edge, all four together cost a few tens of megabytes.
 struct PreparedWallpapers {
-    surfaces: RefCell<[Option<gtk4::cairo::ImageSurface>; LOOKS.len()]>,
+    surfaces: RefCell<[Option<cairo::ImageSurface>; LOOKS.len()]>,
     receiver: mpsc::Receiver<(usize, image::RgbaImage)>,
 }
 
@@ -267,7 +267,7 @@ impl PreparedWallpapers {
     }
 
     /// Look `index`'s finished wallpaper, if its decode is done.
-    fn surface(&self, index: usize) -> Option<gtk4::cairo::ImageSurface> {
+    fn surface(&self, index: usize) -> Option<cairo::ImageSurface> {
         let mut surfaces = self.surfaces.borrow_mut();
         while let Ok((done, image)) = self.receiver.try_recv() {
             if let Some(slot) = surfaces.get_mut(done) {
@@ -683,7 +683,7 @@ fn start_look(
     preview: &DrawingArea,
     snapshot: &Rc<RefCell<Option<LookSnapshot>>>,
     index: usize,
-    prepared: Option<gtk4::cairo::ImageSurface>,
+    prepared: Option<cairo::ImageSurface>,
 ) -> Option<LookPanels> {
     let Some(look) = LOOKS.get(index) else {
         return None;
@@ -745,7 +745,7 @@ fn apply_look(
     state: &Arc<Mutex<EditorState>>,
     preview: &DrawingArea,
     index: usize,
-    prepared: Option<gtk4::cairo::ImageSurface>,
+    prepared: Option<cairo::ImageSurface>,
 ) -> bool {
     let Some(look) = LOOKS.get(index) else {
         return false;

@@ -183,8 +183,8 @@ fn stroke_preview(kind: Rc<Cell<StrokeKind>>, weight: Rc<Cell<Option<usize>>>) -
         );
         let widths = [1.5, 2.7, 4.1, 6.0];
         cr.set_line_width(widths[weight.get().unwrap_or(1).min(3)]);
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
         let w = f64::from(width);
         let h = f64::from(height);
         if kind.get() == StrokeKind::Shape {

@@ -5,7 +5,7 @@
 
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
-use gtk4::cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface};
 use gtk4::{prelude::*, Button, DrawingArea, GestureDrag};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
@@ -495,7 +495,7 @@ fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMod
             vh,
             8.0,
         );
-        cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+        cr.set_fill_rule(cairo::FillRule::EvenOdd);
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.51);
         let _ = cr.fill();
     }

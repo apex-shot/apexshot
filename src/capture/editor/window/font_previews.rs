@@ -6,7 +6,7 @@ use crate::recording::editor::model::{
     MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextScale,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
-use gtk4::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
+use cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
 use gtk4::{gdk, glib, prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleButton};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;

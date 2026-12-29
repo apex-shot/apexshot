@@ -34,7 +34,7 @@ fn paint_frame_backings(
     if backings.iter().any(|b| b.is_some()) || underlay.is_some() {
         if let Some(mut surface) = rgba_image_to_surface(&canvas) {
             {
-                let context = gtk4::cairo::Context::new(&surface)
+                let context = cairo::Context::new(&surface)
                     .map_err(|e| EditorError::ImageSave(e.to_string()))?;
                 for backing in backings.into_iter().flatten() {
                     let _ = context.save();
@@ -75,7 +75,7 @@ fn paint_frame_backings(
                 }
             }
             surface.flush();
-            let stride = gtk4::cairo::Format::ARgb32
+            let stride = cairo::Format::ARgb32
                 .stride_for_width(canvas.width())
                 .map_err(|e| EditorError::ImageSave(e.to_string()))?;
             let surface_data = surface
@@ -96,7 +96,7 @@ fn paint_frame_backings(
 /// centered on an expanded path so the inner edge aligns with the image
 /// edge and the outer edge carries the radius outward.
 fn stroke_frame_border(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     image_rect: &FloatRect,
     unit: f64,
     base_radius: f64,
@@ -109,7 +109,7 @@ fn stroke_frame_border(
         // Glass presets blend a band over the composited canvas instead of
         // stroking a flat border; see `LiquidFrame::paint`.
         if let Some(glass) = LiquidFrame::resolve(style, border_thickness, unit) {
-            let path = |path_context: &gtk4::cairo::Context, expand: f64| {
+            let path = |path_context: &cairo::Context, expand: f64| {
                 draw_rounded_rect_path(
                     path_context,
                     image_rect.x - expand,
@@ -154,38 +154,33 @@ fn stroke_frame_border(
         return;
     }
     let mut expand = 0.0;
-    let stroke_outside = |context: &gtk4::cairo::Context,
-                          thickness: f64,
-                          r: f64,
-                          g: f64,
-                          b: f64,
-                          a: f64,
-                          extra: f64| {
-        let lw = (thickness * unit).max(0.0);
-        if lw <= 0.01 {
-            return extra;
-        }
-        let e = extra + lw / 2.0;
-        context.set_source_rgba(r, g, b, a);
-        context.set_line_width(lw);
-        // A zero radius stays a sharp mitered frame: the expanded path must
-        // not inherit half the line width as corner rounding.
-        let path_radius = if base_radius <= 0.0 {
-            0.0
-        } else {
-            base_radius + e
+    let stroke_outside =
+        |context: &cairo::Context, thickness: f64, r: f64, g: f64, b: f64, a: f64, extra: f64| {
+            let lw = (thickness * unit).max(0.0);
+            if lw <= 0.01 {
+                return extra;
+            }
+            let e = extra + lw / 2.0;
+            context.set_source_rgba(r, g, b, a);
+            context.set_line_width(lw);
+            // A zero radius stays a sharp mitered frame: the expanded path must
+            // not inherit half the line width as corner rounding.
+            let path_radius = if base_radius <= 0.0 {
+                0.0
+            } else {
+                base_radius + e
+            };
+            draw_rounded_rect_path(
+                context,
+                image_rect.x - e,
+                image_rect.y - e,
+                image_rect.width + e * 2.0,
+                image_rect.height + e * 2.0,
+                path_radius,
+            );
+            let _ = context.stroke();
+            extra + lw
         };
-        draw_rounded_rect_path(
-            context,
-            image_rect.x - e,
-            image_rect.y - e,
-            image_rect.width + e * 2.0,
-            image_rect.height + e * 2.0,
-            path_radius,
-        );
-        let _ = context.stroke();
-        extra + lw
-    };
     if border_thickness > 0.0 && !spec.inset_border {
         expand = stroke_outside(
             context,
@@ -292,7 +287,7 @@ impl EditorState {
         };
         let unit = layout.scale_factor * layout.draw_scale;
         {
-            let context = gtk4::cairo::Context::new(&surface)
+            let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
             paint_attached_frame_border(
                 &context,
@@ -330,14 +325,14 @@ impl EditorState {
             return self.to_framed_image_without_background();
         }
 
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
 
         let data = super::super::render::rgba_to_cairo_argb_bytes(&self.working_image);
-        let mut surface = gtk4::cairo::ImageSurface::create_for_data(
+        let mut surface = cairo::ImageSurface::create_for_data(
             data,
-            gtk4::cairo::Format::ARgb32,
+            cairo::Format::ARgb32,
             width as i32,
             height as i32,
             stride,
@@ -345,8 +340,8 @@ impl EditorState {
         .map_err(|e| EditorError::ImageSave(e.to_string()))?;
 
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
 
             if self.border_thickness > 0.0 {
                 let thickness = self.border_thickness.max(0.0) * self.export_scale;
@@ -451,8 +446,8 @@ impl EditorState {
             return Ok(canvas);
         };
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
             let unit = layout.scale_factor * layout.draw_scale;
             stroke_frame_border(
                 &context,
@@ -471,7 +466,7 @@ impl EditorState {
             }
         }
         surface.flush();
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         let surface_data = surface
@@ -628,7 +623,7 @@ impl EditorState {
             .and_then(|path| image::open(path).ok())
             .and_then(|image| rgba_image_to_surface(&image.into_rgba8()));
         {
-            let context = gtk4::cairo::Context::new(&surface)
+            let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
             paint_canvas_watermark(
                 &context,
@@ -715,7 +710,7 @@ impl EditorState {
         let mut surface = rgba_image_to_surface(&background)
             .ok_or_else(|| EditorError::ImageSave("could not create background surface".into()))?;
         {
-            let context = gtk4::cairo::Context::new(&surface)
+            let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
             let mut appearance = static_card_appearance(
                 self.background_corner_radius,
@@ -748,7 +743,7 @@ impl EditorState {
             );
         }
         surface.flush();
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(canvas_width)
             .map_err(|error| EditorError::ImageSave(error.to_string()))?;
         let surface_data = surface
@@ -776,21 +771,21 @@ impl EditorState {
                 "image has invalid dimensions".into(),
             ));
         }
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         let data = super::super::render::rgba_to_cairo_argb_bytes(&self.working_image);
-        let mut surface = gtk4::cairo::ImageSurface::create_for_data(
+        let mut surface = cairo::ImageSurface::create_for_data(
             data,
-            gtk4::cairo::Format::ARgb32,
+            cairo::Format::ARgb32,
             width as i32,
             height as i32,
             stride,
         )
         .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
             context.scale(self.export_scale, self.export_scale);
             for action in self.vector_annotation_actions() {
                 super::super::render::draw_annotation_action(&context, action);
@@ -830,8 +825,8 @@ impl EditorState {
             return Ok(canvas);
         };
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
             // Frame preset: outside border around the image plus accent strokes.
             {
                 let unit = layout.scale_factor * layout.draw_scale;
@@ -855,7 +850,7 @@ impl EditorState {
             }
         }
         surface.flush();
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         let surface_data = surface
@@ -1239,7 +1234,7 @@ fn paint_still_shadow(
     radius: f64,
 ) -> Result<(), EditorError> {
     use super::super::render::scene_shadow::{paint_shadow, SceneShadowGeometry};
-    use gtk4::cairo::{Context, Format, ImageSurface};
+    use cairo::{Context, Format, ImageSurface};
     use image::Pixel;
 
     let (width, height) = canvas.dimensions();
@@ -1274,7 +1269,7 @@ fn paint_still_shadow(
 }
 
 fn draw_rounded_rect_path(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     x: f64,
     y: f64,
     width: f64,
@@ -1298,24 +1293,21 @@ fn apply_corner_radius(image: &mut RgbaImage, radius: f64) {
     let Some(source_surface) = rgba_image_to_surface(image) else {
         return;
     };
-    let stride = match gtk4::cairo::Format::ARgb32.stride_for_width(width) {
+    let stride = match cairo::Format::ARgb32.stride_for_width(width) {
         Ok(stride) => stride,
         Err(_) => return,
     };
-    let mut clipped_surface = match gtk4::cairo::ImageSurface::create(
-        gtk4::cairo::Format::ARgb32,
-        width as i32,
-        height as i32,
-    ) {
-        Ok(surface) => surface,
-        Err(_) => return,
-    };
+    let mut clipped_surface =
+        match cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32) {
+            Ok(surface) => surface,
+            Err(_) => return,
+        };
     {
-        let context = match gtk4::cairo::Context::new(&clipped_surface) {
+        let context = match cairo::Context::new(&clipped_surface) {
             Ok(context) => context,
             Err(_) => return,
         };
-        context.set_antialias(gtk4::cairo::Antialias::Best);
+        context.set_antialias(cairo::Antialias::Best);
         draw_rounded_rect_path(&context, 0.0, 0.0, width as f64, height as f64, radius);
         context.clip();
         if context

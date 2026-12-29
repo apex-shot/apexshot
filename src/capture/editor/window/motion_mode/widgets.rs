@@ -1,5 +1,5 @@
 use crate::capture::editor::ui_support::ui_px_f;
-use gtk4::cairo::LineCap;
+use cairo::LineCap;
 use gtk4::{gdk, prelude::*, Align, Box as GtkBox, DrawingArea, Label, Orientation};
 
 use crate::i18n::t;
@@ -238,7 +238,7 @@ pub(super) fn timing_curve_icon(
         );
         context.set_line_width(ui_px_f(1.6));
         context.set_line_cap(LineCap::Round);
-        context.set_line_join(gtk4::cairo::LineJoin::Round);
+        context.set_line_join(cairo::LineJoin::Round);
         for (index, value) in values.iter().enumerate() {
             let (x, y) = point(index as f64 / SAMPLES as f64, *value);
             if index == 0 {

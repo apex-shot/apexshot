@@ -5,7 +5,7 @@
 //! effect routine the compositor uses, so a hover shows the real motion
 //! without touching the project.
 
-use gtk4::cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{

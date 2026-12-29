@@ -1,6 +1,6 @@
 use crate::capture::editor::ui_support::ui_px_f;
 use crate::capture::editor::ui_support::ui_px_i;
-use gtk4::cairo::{Antialias, FontSlant, FontWeight};
+use cairo::{Antialias, FontSlant, FontWeight};
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Orientation, Overlay, ScrolledWindow};
 use image::RgbaImage;
 use std::cell::{Cell, RefCell};
@@ -313,7 +313,7 @@ pub(super) fn eyedropper_loupe_position(cursor_x: f64, cursor_y: f64) -> (i32, i
 }
 
 pub(super) fn draw_eyedropper_loupe(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     width: i32,
     height: i32,
     rendered: &RgbaImage,
@@ -440,7 +440,7 @@ pub(super) fn draw_eyedropper_loupe(
 /// The picked colour as hex, on a badge in the ring's lower interior: the
 /// loupe magnifies pixels but never says which colour a click would take.
 fn draw_eyedropper_loupe_readout(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     rendered: &RgbaImage,
     center_x: f64,
     center_y: f64,

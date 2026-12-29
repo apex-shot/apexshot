@@ -65,7 +65,7 @@ pub(super) fn build_arrow_thickness_preview(
         } else {
             context.set_source_rgba(241.0 / 255.0, 241.0 / 255.0, 243.0 / 255.0, 0.92);
         }
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        context.set_line_cap(cairo::LineCap::Round);
         context.set_line_width(stroke_width);
         let center_y = f64::from(height) / 2.0;
         context.move_to(3.0, center_y);

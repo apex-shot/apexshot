@@ -31,7 +31,6 @@ use super::types::{
     FrameStyle, MoveHandle, ObfuscateMethod, Point, Rect, TextEditBounds, Tool,
 };
 use crate::recording::editor::model::{MotionSceneShadow, MotionWatermark};
-use gtk4;
 use image::RgbaImage;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -80,7 +79,6 @@ pub struct EditorState {
     pub select_effect_rebuild_dirty: bool,
     pub select_drag_effect_dirty: bool,
     pub active_text_edit: Option<()>,
-    pub active_text_entry: Option<gtk4::Entry>,
     pub active_text_bounds: Option<TextEditBounds>,
     pub active_text_is_dragging: bool,
     pub active_text_drag_handle: Option<MoveHandle>,
@@ -274,7 +272,6 @@ impl EditorState {
             select_effect_rebuild_dirty: false,
             select_drag_effect_dirty: false,
             active_text_edit: None,
-            active_text_entry: None,
             active_text_bounds: None,
             active_text_is_dragging: false,
             active_text_drag_handle: None,

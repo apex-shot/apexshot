@@ -7,7 +7,7 @@
 
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
-use gtk4::cairo::{Context, Filter, Format, ImageSurface, LineCap, LineJoin};
+use cairo::{Context, Filter, Format, ImageSurface, LineCap, LineJoin};
 use gtk4::glib::Propagation;
 use gtk4::{
     gdk, gio, glib, prelude::*, Adjustment, Align, Box as GtkBox, Button, DrawingArea,

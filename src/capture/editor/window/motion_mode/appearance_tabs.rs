@@ -1,7 +1,7 @@
 //! Shared text tabs and line icons for inspector tools.
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
-use gtk4::cairo::{Context, LineCap, LineJoin};
+use cairo::{Context, LineCap, LineJoin};
 use gtk4::{prelude::*, Box as GtkBox, DrawingArea, Label, Orientation, ToggleButton};
 
 use crate::i18n::t;

@@ -175,7 +175,7 @@ impl MotionWatermarkPad {
         )
     }
 
-    fn draw(&self, widget: &DrawingArea, context: &gtk4::cairo::Context, width: i32, height: i32) {
+    fn draw(&self, widget: &DrawingArea, context: &cairo::Context, width: i32, height: i32) {
         let width = f64::from(width.max(1));
         let height = f64::from(height.max(1));
         use super::super::motion_render::{paint_canvas_watermark, MotionStage};

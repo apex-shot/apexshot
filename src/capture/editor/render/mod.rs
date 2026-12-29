@@ -34,21 +34,21 @@ pub use text::{
     text_action_bounds, TextLayout, TextLayoutLine,
 };
 
-pub fn draw_rgba_to_context(context: &gtk4::cairo::Context, image: &RgbaImage) {
+pub fn draw_rgba_to_context(context: &cairo::Context, image: &RgbaImage) {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return;
     }
 
-    let stride = match gtk4::cairo::Format::ARgb32.stride_for_width(width) {
+    let stride = match cairo::Format::ARgb32.stride_for_width(width) {
         Ok(v) => v,
         Err(_) => return,
     };
 
     let data = rgba_to_cairo_argb_bytes(image);
-    let surface = match gtk4::cairo::ImageSurface::create_for_data(
+    let surface = match cairo::ImageSurface::create_for_data(
         data,
-        gtk4::cairo::Format::ARgb32,
+        cairo::Format::ARgb32,
         width as i32,
         height as i32,
         stride,
@@ -57,11 +57,11 @@ pub fn draw_rgba_to_context(context: &gtk4::cairo::Context, image: &RgbaImage) {
         Err(_) => return,
     };
 
-    paint_surface_with_filter(context, &surface, 0.0, 0.0, gtk4::cairo::Filter::Nearest);
+    paint_surface_with_filter(context, &surface, 0.0, 0.0, cairo::Filter::Nearest);
 }
 
 /// Clip vector annotations and drafts to the visible screenshot/background canvas.
-pub fn clip_annotation_content_to_canvas(context: &gtk4::cairo::Context, transform: ViewTransform) {
+pub fn clip_annotation_content_to_canvas(context: &cairo::Context, transform: ViewTransform) {
     let (min_x, min_y, max_x, max_y) = transform.canvas_bounds_in_image_coords();
     context.rectangle(
         min_x,
@@ -71,18 +71,18 @@ pub fn clip_annotation_content_to_canvas(context: &gtk4::cairo::Context, transfo
     );
     context.clip();
 }
-pub fn rgba_image_to_surface(image: &RgbaImage) -> Option<gtk4::cairo::ImageSurface> {
+pub fn rgba_image_to_surface(image: &RgbaImage) -> Option<cairo::ImageSurface> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return None;
     }
 
-    let stride = gtk4::cairo::Format::ARgb32.stride_for_width(width).ok()?;
+    let stride = cairo::Format::ARgb32.stride_for_width(width).ok()?;
     let data = rgba_to_cairo_argb_bytes(image);
 
-    gtk4::cairo::ImageSurface::create_for_data(
+    cairo::ImageSurface::create_for_data(
         data,
-        gtk4::cairo::Format::ARgb32,
+        cairo::Format::ARgb32,
         width as i32,
         height as i32,
         stride,
@@ -90,11 +90,11 @@ pub fn rgba_image_to_surface(image: &RgbaImage) -> Option<gtk4::cairo::ImageSurf
     .ok()
 }
 pub fn paint_surface_with_filter(
-    context: &gtk4::cairo::Context,
-    surface: &gtk4::cairo::ImageSurface,
+    context: &cairo::Context,
+    surface: &cairo::ImageSurface,
     x: f64,
     y: f64,
-    filter: gtk4::cairo::Filter,
+    filter: cairo::Filter,
 ) {
     if context.set_source_surface(surface, x, y).is_ok() {
         let source = context.source();
@@ -102,8 +102,8 @@ pub fn paint_surface_with_filter(
         let _ = context.paint();
     }
 }
-pub fn editor_image_filter_for_scale(_scale: f64) -> gtk4::cairo::Filter {
-    gtk4::cairo::Filter::Good
+pub fn editor_image_filter_for_scale(_scale: f64) -> cairo::Filter {
+    cairo::Filter::Good
 }
 
 /// Filter for interactive frames (drags, drafts).
@@ -113,10 +113,10 @@ pub fn editor_image_filter_for_scale(_scale: f64) -> gtk4::cairo::Filter {
 /// dragging feel laggy. Interactive frames trade a little resample quality for a
 /// cheap frame; the resting repaint still uses [`editor_image_filter_for_scale`],
 /// so nothing stays soft once the pointer is released.
-pub fn editor_interactive_image_filter() -> gtk4::cairo::Filter {
-    gtk4::cairo::Filter::Bilinear
+pub fn editor_interactive_image_filter() -> cairo::Filter {
+    cairo::Filter::Bilinear
 }
-pub fn draw_annotation_action(context: &gtk4::cairo::Context, action: &AnnotationAction) {
+pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationAction) {
     match action {
         AnnotationAction::Pen {
             points,
@@ -223,7 +223,7 @@ pub fn draw_annotation_action(context: &gtk4::cairo::Context, action: &Annotatio
         AnnotationAction::Focus { .. } => {}
     }
 }
-pub fn draw_draft_action(context: &gtk4::cairo::Context, action: &AnnotationAction) {
+pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
     match action {
         AnnotationAction::Pen {
             points,
@@ -348,7 +348,7 @@ pub fn draw_draft_action(context: &gtk4::cairo::Context, action: &AnnotationActi
     }
 }
 
-fn draw_effect_draft_rect(context: &gtk4::cairo::Context, rect: Rect) {
+fn draw_effect_draft_rect(context: &cairo::Context, rect: Rect) {
     context.set_source_rgba(0.18, 0.48, 0.94, 0.18);
     context.rectangle(
         rect.x as f64,
@@ -364,7 +364,7 @@ fn draw_effect_draft_rect(context: &gtk4::cairo::Context, rect: Rect) {
 #[allow(dead_code)]
 /// Paint the crop mask, thirds guides, and resize handles in image space.
 pub fn draw_crop_overlay(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     image_width: f64,
     image_height: f64,
     rect: Rect,
@@ -385,7 +385,7 @@ pub fn draw_crop_overlay(
 /// Map the source-pixel crop through the same camera as the screenshot.
 /// Only the guide positions change; the handle sizes stay in screen pixels.
 pub(crate) fn draw_mapped_crop_overlay(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     image_width: f64,
     image_height: f64,
     rect: Rect,
@@ -412,11 +412,11 @@ pub(crate) fn draw_mapped_crop_overlay(
         context.close_path();
     };
     let _ = context.save();
-    context.set_operator(gtk4::cairo::Operator::Over);
+    context.set_operator(cairo::Operator::Over);
     context.new_path();
     outline(0.0, 0.0, image_width, image_height);
     outline(x, y, width, height);
-    context.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+    context.set_fill_rule(cairo::FillRule::EvenOdd);
     context.set_source_rgba(0.0, 0.0, 0.0, 0.48);
     let _ = context.fill();
     outline(x, y, width, height);
@@ -478,7 +478,7 @@ pub(crate) fn draw_mapped_crop_overlay(
 pub(super) fn selection_outline_stroke_width(view_scale: f64) -> f64 {
     TEXT_EDIT_BORDER_WIDTH / view_scale.max(0.01)
 }
-pub fn draw_selection_outline(context: &gtk4::cairo::Context, rect: Rect, view_scale: f64) {
+pub fn draw_selection_outline(context: &cairo::Context, rect: Rect, view_scale: f64) {
     let scale = view_scale.max(0.01);
     let width = rect.width.max(1) as f64;
     let height = rect.height.max(1) as f64;
@@ -538,7 +538,7 @@ pub fn draw_selection_outline(context: &gtk4::cairo::Context, rect: Rect, view_s
     let _ = context.restore();
 }
 pub fn draw_selection_handles(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     handles: &[(SelectHandle, Point)],
     active_handle: Option<SelectHandle>,
     view_scale: f64,
@@ -591,7 +591,7 @@ pub(super) const RESIZE_HANDLE_SIZE: f64 = 10.0;
 /// Uses midpoint quadratic segments (expressed as cubics for Cairo) so the
 /// stroke follows the hand without the faceted look of raw polylines, while
 /// still hitting the first and last sample exactly.
-fn append_smoothed_stroke_path(context: &gtk4::cairo::Context, points: &[Point]) {
+fn append_smoothed_stroke_path(context: &cairo::Context, points: &[Point]) {
     if points.is_empty() {
         return;
     }
@@ -629,29 +629,24 @@ fn append_smoothed_stroke_path(context: &gtk4::cairo::Context, points: &[Point])
     let prev = points[points.len() - 2];
     context.curve_to(prev.x, prev.y, prev.x, prev.y, last.x, last.y);
 }
-pub fn draw_pen(
-    context: &gtk4::cairo::Context,
-    points: &[Point],
-    color: DrawColor,
-    stroke_size: f64,
-) {
+pub fn draw_pen(context: &cairo::Context, points: &[Point], color: DrawColor, stroke_size: f64) {
     if points.len() < 2 {
         return;
     }
 
     let stroke = stroke_size.max(0.5);
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::Best);
+    context.set_antialias(cairo::Antialias::Best);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     context.set_line_width(stroke);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
     append_smoothed_stroke_path(context, points);
     let _ = context.stroke();
     let _ = context.restore();
 }
 pub fn draw_highlighter(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     points: &[Point],
     color: DrawColor,
     stroke_size: f64,
@@ -662,8 +657,8 @@ pub fn draw_highlighter(
 
     let stroke = highlighter_stroke_width(stroke_size);
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::Best);
-    context.set_operator(gtk4::cairo::Operator::Multiply);
+    context.set_antialias(cairo::Antialias::Best);
+    context.set_operator(cairo::Operator::Multiply);
     context.set_source_rgba(
         color.r,
         color.g,
@@ -671,8 +666,8 @@ pub fn draw_highlighter(
         (color.a * HIGHLIGHTER_ALPHA_SCALE).clamp(0.05, 0.95),
     );
     context.set_line_width(stroke);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
     append_smoothed_stroke_path(context, points);
     let _ = context.stroke();
     let _ = context.restore();
@@ -681,10 +676,10 @@ fn shadow_color_for(color: DrawColor) -> DrawColor {
     DrawColor::new(0.0, 0.0, 0.0, (color.a * 0.35).clamp(0.12, 0.35))
 }
 pub(super) fn draw_shadow_layer(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     shadow: bool,
     color: DrawColor,
-    draw: impl Fn(&gtk4::cairo::Context, DrawColor),
+    draw: impl Fn(&cairo::Context, DrawColor),
 ) {
     if shadow {
         let _ = context.save();
@@ -695,7 +690,7 @@ pub(super) fn draw_shadow_layer(
 
     draw(context, color);
 }
-pub fn draw_circle(context: &gtk4::cairo::Context, rect: Rect, color: DrawColor, stroke_size: f64) {
+pub fn draw_circle(context: &cairo::Context, rect: Rect, color: DrawColor, stroke_size: f64) {
     let width = rect.width as f64;
     let height = rect.height as f64;
     if width <= 1.0 || height <= 1.0 {
@@ -709,7 +704,7 @@ pub fn draw_circle(context: &gtk4::cairo::Context, rect: Rect, color: DrawColor,
     let min_radius = radius_x.min(radius_y);
 
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::Best);
+    context.set_antialias(cairo::Antialias::Best);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
 
     // When one dimension is much smaller than the stroke size, the
@@ -761,7 +756,7 @@ pub fn draw_circle(context: &gtk4::cairo::Context, rect: Rect, color: DrawColor,
     let _ = context.restore();
 }
 fn draw_circle_with_shadow(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     rect: Rect,
     color: DrawColor,
     stroke_size: f64,
@@ -772,25 +767,25 @@ fn draw_circle_with_shadow(
     });
 }
 pub fn draw_line(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     start: Point,
     end: Point,
     color: DrawColor,
     stroke_size: f64,
 ) {
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::Best);
+    context.set_antialias(cairo::Antialias::Best);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     context.set_line_width(stroke_size.max(0.5));
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
     context.move_to(start.x, start.y);
     context.line_to(end.x, end.y);
     let _ = context.stroke();
     let _ = context.restore();
 }
 fn draw_line_with_shadow(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     start: Point,
     end: Point,
     color: DrawColor,
@@ -801,13 +796,13 @@ fn draw_line_with_shadow(
         draw_line(ctx, start, end, draw_color, stroke_size);
     });
 }
-pub fn draw_box(context: &gtk4::cairo::Context, rect: Rect, color: DrawColor, stroke_size: f64) {
+pub fn draw_box(context: &cairo::Context, rect: Rect, color: DrawColor, stroke_size: f64) {
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::Best);
+    context.set_antialias(cairo::Antialias::Best);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     context.set_line_width(stroke_size.max(0.5));
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
     context.rectangle(
         rect.x as f64,
         rect.y as f64,
@@ -818,7 +813,7 @@ pub fn draw_box(context: &gtk4::cairo::Context, rect: Rect, color: DrawColor, st
     let _ = context.restore();
 }
 fn draw_box_with_shadow(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     rect: Rect,
     color: DrawColor,
     stroke_size: f64,
@@ -829,7 +824,7 @@ fn draw_box_with_shadow(
     });
 }
 pub fn draw_number(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     number: u32,
     color: DrawColor,
@@ -868,11 +863,7 @@ pub fn draw_number(
     // Draw text
     context.new_path();
     context.set_source_rgba(text_r, text_g, text_b, 0.98);
-    context.select_font_face(
-        "Sans",
-        gtk4::cairo::FontSlant::Normal,
-        gtk4::cairo::FontWeight::Bold,
-    );
+    context.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     context.set_font_size(font_size);
 
     if let Ok(extents) = context.text_extents(&label) {
@@ -888,7 +879,7 @@ pub fn draw_number(
 }
 #[allow(clippy::too_many_arguments)]
 fn draw_number_with_shadow(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     number: u32,
     color: DrawColor,
@@ -913,7 +904,7 @@ fn draw_number_with_shadow(
     let _ = context.restore();
 }
 pub fn draw_canvas_checkerboard_background(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     width: i32,
     height: i32,
     tint: Option<DrawColor>,
@@ -955,14 +946,13 @@ pub fn draw_canvas_checkerboard_background(
 
     // Use a pattern fill for the checkerboard instead of a loop of rectangles.
     // This is much more efficient, especially for large areas.
-    let surface = gtk4::cairo::ImageSurface::create(
-        gtk4::cairo::Format::Rgb24,
+    let surface = cairo::ImageSurface::create(
+        cairo::Format::Rgb24,
         (tile_size * 2.0) as i32,
         (tile_size * 2.0) as i32,
     )
     .expect("failed to create checkerboard surface");
-    let pattern_ctx =
-        gtk4::cairo::Context::new(&surface).expect("failed to create pattern context");
+    let pattern_ctx = cairo::Context::new(&surface).expect("failed to create pattern context");
 
     // Fill background
     pattern_ctx.set_source_rgb(base_r, base_g, base_b);
@@ -976,8 +966,8 @@ pub fn draw_canvas_checkerboard_background(
     pattern_ctx.rectangle(tile_size, tile_size, tile_size, tile_size);
     pattern_ctx.fill().expect("failed to fill pattern tiles");
 
-    let pattern = gtk4::cairo::SurfacePattern::create(&surface);
-    pattern.set_extend(gtk4::cairo::Extend::Repeat);
+    let pattern = cairo::SurfacePattern::create(&surface);
+    pattern.set_extend(cairo::Extend::Repeat);
 
     context
         .set_source(&pattern)
@@ -1080,7 +1070,7 @@ pub fn squircle_rounded_rect_contains(
 /// that leaves the edge with zero curvature and peaks mid-corner, so the edge
 /// flows into the curve the way modern window frames do.
 pub fn rounded_rect_path(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     x: f64,
     y: f64,
     width: f64,
@@ -1144,7 +1134,7 @@ pub fn frame_has_attached_border(style: FrameStyle) -> bool {
 /// Fill a band using the image's exact corner outline. Outside bands paint
 /// before the image and overlap its antialiased edge by one pixel.
 pub fn paint_attached_frame_border(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     image_rect: &super::composition::FloatRect,
     radius: f64,
     thickness: f64,
@@ -1158,7 +1148,7 @@ pub fn paint_attached_frame_border(
     let inner = if inset { thickness } else { 1.0 };
     let _ = context.save();
     context.new_path();
-    context.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+    context.set_fill_rule(cairo::FillRule::EvenOdd);
     rounded_rect_path(
         context,
         image_rect.x - outer,
@@ -1199,7 +1189,7 @@ pub fn pearl_inner_line_width(unit: f64) -> f64 {
 /// along the band's inner edge keeps it visible on any picture. No-op for
 /// every other style.
 pub fn paint_inset_inner_line(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     image_rect: &super::composition::FloatRect,
     radius: f64,
     thickness: f64,
@@ -1223,7 +1213,7 @@ pub fn paint_inset_inner_line(
     let inner = inset(thickness + line);
     let _ = context.save();
     context.new_path();
-    context.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+    context.set_fill_rule(cairo::FillRule::EvenOdd);
     rounded_rect_path(
         context,
         outer.x,
@@ -1262,7 +1252,7 @@ pub fn frame_needs_underlay(style: FrameStyle, border_thickness: f64) -> bool {
 /// behind it and the rounded corners show a rough seam of background between
 /// picture and border; over this band the rim blends into the border instead.
 pub fn paint_frame_underlay(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     rect: &super::composition::FloatRect,
     radius: f64,
     thickness: f64,
@@ -1273,7 +1263,7 @@ pub fn paint_frame_underlay(
     }
     let _ = context.save();
     context.new_path();
-    context.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+    context.set_fill_rule(cairo::FillRule::EvenOdd);
     rounded_rect_path(
         context,
         rect.x - thickness,
@@ -1345,12 +1335,12 @@ impl LiquidFrame {
     /// expanded outward by its argument (negative insets it), so the static
     /// renderers' rounded rects and the Motion renderer's projected quads
     /// share one recipe.
-    pub fn paint<F>(&self, context: &gtk4::cairo::Context, top: f64, bottom: f64, path: F)
+    pub fn paint<F>(&self, context: &cairo::Context, top: f64, bottom: f64, path: F)
     where
-        F: Fn(&gtk4::cairo::Context, f64),
+        F: Fn(&cairo::Context, f64),
     {
         use crate::capture::editor::types::FrameStyle;
-        use gtk4::cairo::{FillRule, LinearGradient, Operator};
+        use cairo::{FillRule, LinearGradient, Operator};
         let gap = self.gap;
         let (top, bottom) = (top - gap, bottom.max(top + 1.0) + gap);
         let lit = |high: f64, low: f64| {
@@ -1361,7 +1351,7 @@ impl LiquidFrame {
         };
         // The band starts just under the card so it covers the card's own
         // antialiased edge instead of leaving a seam beside it.
-        let band = |context: &gtk4::cairo::Context| {
+        let band = |context: &cairo::Context| {
             context.new_path();
             context.set_fill_rule(FillRule::EvenOdd);
             path(context, gap);
@@ -1429,9 +1419,9 @@ impl LiquidFrame {
 mod tests {
     #[test]
     fn dump_checkerboard_for_artifact_debug() {
-        let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 560, 300)
-            .expect("surface");
-        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 560, 300).expect("surface");
+        let context = cairo::Context::new(&surface).expect("context");
         draw_canvas_checkerboard_background(&context, 560, 300, None, false);
         surface.flush();
         drop(context);
@@ -1473,9 +1463,8 @@ mod tests {
         for scale in [0.1, 0.5, 1.0, 2.0] {
             for background in [0.0, 1.0] {
                 let mut surface =
-                    gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 300, 300)
-                        .expect("surface");
-                let context = gtk4::cairo::Context::new(&surface).expect("context");
+                    cairo::ImageSurface::create(cairo::Format::ARgb32, 300, 300).expect("surface");
+                let context = cairo::Context::new(&surface).expect("context");
                 context.set_source_rgb(background, background, background);
                 context.paint().unwrap();
                 context.translate(40.0, 40.0);
@@ -1523,9 +1512,9 @@ mod tests {
         transform.image_rect_x = 4.0;
         transform.image_rect_y = 4.0;
 
-        let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 32, 32)
-            .expect("surface");
-        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 32, 32).expect("surface");
+        let context = cairo::Context::new(&surface).expect("context");
         context.save().unwrap();
         clip_annotation_content_to_canvas(&context, transform);
         draw_annotation_action(
@@ -1552,20 +1541,19 @@ mod tests {
 
     #[test]
     fn paint_surface_with_filter_sets_requested_filter() {
-        let surface =
-            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 4, 4).expect("surface");
-        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 4, 4).expect("surface");
+        let context = cairo::Context::new(&surface).expect("context");
 
-        paint_surface_with_filter(&context, &surface, 0.0, 0.0, gtk4::cairo::Filter::Nearest);
+        paint_surface_with_filter(&context, &surface, 0.0, 0.0, cairo::Filter::Nearest);
 
-        assert_eq!(context.source().filter(), gtk4::cairo::Filter::Nearest);
+        assert_eq!(context.source().filter(), cairo::Filter::Nearest);
     }
 
     #[test]
     fn frost_paints_one_even_veil_across_the_band() {
-        let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 200, 200)
-            .expect("surface");
-        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 200).expect("surface");
+        let context = cairo::Context::new(&surface).expect("context");
         context.set_source_rgb(60.0 / 255.0, 90.0 / 255.0, 200.0 / 255.0);
         context.paint().expect("fill");
         let frame = LiquidFrame::resolve(FrameStyle::GlassLight, 2.5, 1.0).expect("frost frame");
@@ -1614,21 +1602,15 @@ mod tests {
 
     #[test]
     fn editor_image_filter_uses_good_when_downscaling() {
-        assert_eq!(
-            editor_image_filter_for_scale(0.75),
-            gtk4::cairo::Filter::Good
-        );
-        assert_eq!(
-            editor_image_filter_for_scale(0.25),
-            gtk4::cairo::Filter::Good
-        );
+        assert_eq!(editor_image_filter_for_scale(0.75), cairo::Filter::Good);
+        assert_eq!(editor_image_filter_for_scale(0.25), cairo::Filter::Good);
     }
 
     #[test]
     fn interactive_frames_use_a_cheap_image_filter() {
         assert_eq!(
             editor_interactive_image_filter(),
-            gtk4::cairo::Filter::Bilinear,
+            cairo::Filter::Bilinear,
             "Dragging must not pay the multi-millisecond `Good` resample per frame"
         );
     }
@@ -1638,18 +1620,18 @@ mod tests {
         // Guards the reason the interactive filter exists: if a future change makes
         // `Good` cheap again this can be relaxed, but the pointer-rate path must not
         // silently fall back to the quality resample.
-        let source = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 3840, 2160)
-            .expect("source surface");
+        let source =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 3840, 2160).expect("source surface");
         {
-            let context = gtk4::cairo::Context::new(&source).expect("source context");
-            let gradient = gtk4::cairo::LinearGradient::new(0.0, 0.0, 3840.0, 2160.0);
+            let context = cairo::Context::new(&source).expect("source context");
+            let gradient = cairo::LinearGradient::new(0.0, 0.0, 3840.0, 2160.0);
             gradient.add_color_stop_rgb(0.0, 0.2, 0.3, 0.5);
             gradient.add_color_stop_rgb(1.0, 0.8, 0.6, 0.4);
             context.set_source(&gradient).unwrap();
             context.paint().unwrap();
         }
-        let target = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1400, 800)
-            .expect("target surface");
+        let target =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 1400, 800).expect("target surface");
         let scale = 1400.0 / 3840.0;
 
         // Best of a few passes per filter, with a throwaway warm-up first. A cold
@@ -1658,10 +1640,10 @@ mod tests {
         // resample this test is about — a single sample then measures the setup
         // cost rather than the filter. The minimum over repeated passes is the
         // filter's own cost, because noise only ever adds time.
-        let time_blit = |filter: gtk4::cairo::Filter| {
+        let time_blit = |filter: cairo::Filter| {
             let mut best = std::time::Duration::MAX;
             for pass in 0..4 {
-                let context = gtk4::cairo::Context::new(&target).expect("target context");
+                let context = cairo::Context::new(&target).expect("target context");
                 let start = std::time::Instant::now();
                 for _ in 0..3 {
                     context.save().unwrap();
@@ -1689,23 +1671,14 @@ mod tests {
 
     #[test]
     fn editor_image_filter_stays_smooth_at_full_scale_and_above() {
-        assert_eq!(
-            editor_image_filter_for_scale(1.0),
-            gtk4::cairo::Filter::Good
-        );
-        assert_eq!(
-            editor_image_filter_for_scale(1.2),
-            gtk4::cairo::Filter::Good
-        );
-        assert_eq!(
-            editor_image_filter_for_scale(2.0),
-            gtk4::cairo::Filter::Good
-        );
+        assert_eq!(editor_image_filter_for_scale(1.0), cairo::Filter::Good);
+        assert_eq!(editor_image_filter_for_scale(1.2), cairo::Filter::Good);
+        assert_eq!(editor_image_filter_for_scale(2.0), cairo::Filter::Good);
     }
 
     #[test]
     fn number_presets_remain_legible_in_a_quarter_scale_preview() {
-        use gtk4::cairo::{Context, Format, ImageSurface};
+        use cairo::{Context, Format, ImageSurface};
 
         for size in NumberSize::ALL {
             let mut surface = ImageSurface::create(Format::ARgb32, 64, 64).unwrap();
@@ -1735,9 +1708,9 @@ mod tests {
 
     #[test]
     fn selection_handles_do_not_stroke_a_line_to_a_previous_number() {
-        let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 220, 220)
-            .expect("surface");
-        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 220, 220).expect("surface");
+        let context = cairo::Context::new(&surface).expect("context");
 
         draw_number(
             &context,
@@ -1791,9 +1764,9 @@ mod tests {
             (0.0, 80.0, 8.0),
             (100.0, 0.0, 8.0),
         ] {
-            let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 120, 100)
-                .expect("surface");
-            let context = gtk4::cairo::Context::new(&surface).expect("context");
+            let surface =
+                cairo::ImageSurface::create(cairo::Format::ARgb32, 120, 100).expect("surface");
+            let context = cairo::Context::new(&surface).expect("context");
             rounded_rect_path(&context, 10.0, 10.0, w, h, r);
             context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
             let _ = context.fill();
@@ -1809,9 +1782,9 @@ mod tests {
         // 200x200 card, radius 40: a circular arc already cuts the diagonal
         // at ~(12,12); the smooth corner keeps material there and only cuts
         // the extreme corner, so the edge flows into the curve.
-        let mut surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 200, 200)
-            .expect("surface");
-        let context = gtk4::cairo::Context::new(&surface).expect("context");
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, 200, 200).expect("surface");
+        let context = cairo::Context::new(&surface).expect("context");
         rounded_rect_path(&context, 0.0, 0.0, 200.0, 200.0, 40.0);
         context.set_source_rgba(1.0, 1.0, 1.0, 1.0);
         let _ = context.fill();

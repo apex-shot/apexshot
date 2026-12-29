@@ -3,7 +3,7 @@
 //! Shared by the position, anchor, and text pads, so every point the Motion
 //! inspector lets you choose is drawn the same way.
 
-use gtk4::cairo;
+use cairo;
 
 /// Half the handle's side.
 pub(super) const HANDLE_HALF: f64 = 13.0;

@@ -104,7 +104,7 @@ fn repositioned_title_replays_its_authored_phase() {
 /// Everything needed to map between preview view coordinates and a title's
 /// own reference rectangle.
 struct TextPlacementContext {
-    card: gtk4::cairo::ImageSurface,
+    card: cairo::ImageSurface,
     layout: super::super::super::motion_render::CardLayout,
 }
 
@@ -114,7 +114,7 @@ impl TextPlacementContext {
         segment: &MotionTextSegment,
         time: f64,
     ) -> Option<super::super::super::motion_render::MotionTextPlacement> {
-        let context = gtk4::cairo::Context::new(&self.card).ok()?;
+        let context = cairo::Context::new(&self.card).ok()?;
         super::super::super::motion_render::motion_text_placement(
             &context,
             self.layout,
@@ -230,7 +230,7 @@ pub(super) fn install(
             let Some(placement) = preview_placement_context(&session, &preview) else {
                 return;
             };
-            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+            let Ok(cr) = cairo::Context::new(&placement.card) else {
                 return;
             };
             let (hit, cursor) = {
@@ -653,7 +653,7 @@ pub(super) fn install(
                 let previous = drag.target;
                 if let Some((dx, dy)) = pending_point.take() {
                     if let Some(placement) = preview_placement_context(&session, widget) {
-                        if let Ok(cr) = gtk4::cairo::Context::new(&placement.card) {
+                        if let Ok(cr) = cairo::Context::new(&placement.card) {
                             let runtime = session.borrow();
                             let time = super::super::preview::preview_time(&runtime);
                             drag.update(&cr, placement.layout, &runtime.motion, time, dx, dy);
@@ -687,7 +687,7 @@ pub(super) fn install(
             let Some(placement) = preview_placement_context(&session, &preview) else {
                 return;
             };
-            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+            let Ok(cr) = cairo::Context::new(&placement.card) else {
                 return;
             };
             let runtime = session.borrow();
@@ -765,7 +765,7 @@ pub(super) fn install(
             let Some(placement) = preview_placement_context(&runtime, &preview) else {
                 return;
             };
-            let Ok(cr) = gtk4::cairo::Context::new(&placement.card) else {
+            let Ok(cr) = cairo::Context::new(&placement.card) else {
                 return;
             };
             let mut runtime = runtime.borrow_mut();

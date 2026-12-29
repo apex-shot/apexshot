@@ -316,10 +316,10 @@ pub(super) fn wire_canvas_drag(
                 }) = st.actions.get(index)
                 {
                     let surface =
-                        gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).ok();
+                        cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok();
                     surface
                         .as_ref()
-                        .and_then(|s| gtk4::cairo::Context::new(s).ok())
+                        .and_then(|s| cairo::Context::new(s).ok())
                         .map(|c| {
                             let aw = max_width.unwrap_or_else(|| {
                                 (st.base_image.width() as f64 - position.x).max(font.size * 1.8)

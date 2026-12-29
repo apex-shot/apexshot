@@ -439,7 +439,7 @@ impl MotionTextColorPicker {
                     h / f64::from(spectrum.height()),
                 );
                 if context.set_source_surface(&spectrum, 0.0, 0.0).is_ok() {
-                    context.source().set_extend(gtk4::cairo::Extend::Pad);
+                    context.source().set_extend(cairo::Extend::Pad);
                     context.paint().ok();
                 }
                 context.restore().ok();
@@ -551,9 +551,9 @@ impl MotionTextColorPicker {
     }
 }
 
-fn color_spectrum_tile() -> Option<gtk4::cairo::ImageSurface> {
+fn color_spectrum_tile() -> Option<cairo::ImageSurface> {
     use crate::capture::editor::types::hsv_to_rgb;
-    use gtk4::cairo::{Format, ImageSurface};
+    use cairo::{Format, ImageSurface};
     const SIZE: i32 = 65;
     let normalized = |p: i32| 2.0 * f64::from(p) / f64::from(SIZE - 1) - 1.0;
     let pixels: Vec<u8> = (0..SIZE)

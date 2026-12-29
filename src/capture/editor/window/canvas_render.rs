@@ -6,7 +6,7 @@
 //! `window/mod.rs`.
 
 use crate::capture::editor::ui_support::ui_px_i;
-use gtk4::cairo::{Context, ImageSurface};
+use cairo::{Context, ImageSurface};
 use gtk4::{prelude::*, Button, DrawingArea};
 use image::RgbaImage;
 use std::cell::{Cell, RefCell};
@@ -176,7 +176,7 @@ fn offscreen_surface(width: i32, height: i32, device_scale: f64) -> Option<Image
         return None;
     }
     let surface = ImageSurface::create(
-        gtk4::cairo::Format::ARgb32,
+        cairo::Format::ARgb32,
         pixel_width as i32,
         pixel_height as i32,
     )
@@ -450,7 +450,7 @@ fn paint_static_motion_card(
     context.clip();
     context.translate(canvas.offset_x, canvas.offset_y);
     context.scale(canvas.scale, canvas.scale);
-    context.set_operator(gtk4::cairo::Operator::Over);
+    context.set_operator(cairo::Operator::Over);
     super::motion_render::draw_frozen_card_filtered(
         context,
         surface,
@@ -458,7 +458,7 @@ fn paint_static_motion_card(
         stage,
         transform.motion_transform(),
         appearance,
-        gtk4::cairo::Filter::Good,
+        cairo::Filter::Good,
     );
     let _ = context.restore();
 }
@@ -492,7 +492,7 @@ fn apply_static_preview_transform(
 fn preview_local_affine(
     t: ViewTransform,
     point: crate::capture::editor::types::Point,
-) -> gtk4::cairo::Matrix {
+) -> cairo::Matrix {
     use crate::capture::editor::types::Point;
     let origin = t.image_to_view(point);
     let unit_x = t.image_to_view(Point {
@@ -507,7 +507,7 @@ fn preview_local_affine(
     let b = unit_x.y - origin.y;
     let c = unit_y.x - origin.x;
     let d = unit_y.y - origin.y;
-    gtk4::cairo::Matrix::new(
+    cairo::Matrix::new(
         a,
         b,
         c,
@@ -560,8 +560,8 @@ fn draw_projected_stroke_path(
     }
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     context.set_line_width(line_width.max(0.5));
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
     let _ = context.stroke();
     let _ = context.restore();
 }
@@ -698,8 +698,8 @@ fn draw_projected_action(context: &Context, t: ViewTransform, action: &Annotatio
                     // the pen separately so round caps follow the tilted surface.
                     cr.transform(pen);
                     cr.set_line_width(geometry.line_width);
-                    cr.set_line_join(gtk4::cairo::LineJoin::Round);
-                    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+                    cr.set_line_join(cairo::LineJoin::Round);
+                    cr.set_line_cap(cairo::LineCap::Round);
                     cr.set_source_rgba(ink.r, ink.g, ink.b, ink.a);
                     let _ = cr.stroke();
                     let _ = cr.restore();
@@ -824,7 +824,7 @@ fn draw_projected_annotations(
 ) {
     use crate::capture::editor::types::Point;
     let _ = context.save();
-    context.set_operator(gtk4::cairo::Operator::Over);
+    context.set_operator(cairo::Operator::Over);
     // Project the rounded source boundary as well as clipping to the stage.
     let radius = (corner_radius * image_width.max(image_height) / 400.0)
         .clamp(0.0, image_width.min(image_height) * 0.5);
@@ -909,7 +909,7 @@ fn draw_static_selection_overlay(
     arrow_editing_controls: bool,
 ) {
     let _ = context.save();
-    context.set_operator(gtk4::cairo::Operator::Over);
+    context.set_operator(cairo::Operator::Over);
     let project_rect = |context: &Context, rect| projected_rect_path(context, t, rect);
     let draw_handle =
         |context: &Context, center: crate::capture::editor::types::Point, active: bool| {
@@ -1434,14 +1434,14 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 }
             };
 
-            context.set_operator(gtk4::cairo::Operator::Source);
+            context.set_operator(cairo::Operator::Source);
             draw_canvas_checkerboard_background(context, width, height, None, !prefers_dark);
 
             if !has_background && has_canvas {
                 // The same checkerboard sits inside and outside the scene, so
                 // mark the transparent output frame the way the Motion preview
                 // does: a faint white lift and a hairline edge on the scene.
-                context.set_operator(gtk4::cairo::Operator::Over);
+                context.set_operator(cairo::Operator::Over);
                 let scene_x = canvas_t.offset_x;
                 let scene_y = canvas_t.offset_y;
                 let scene_w = virtual_w * canvas_t.scale;
@@ -1475,7 +1475,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             }
 
             if has_canvas {
-                context.set_operator(gtk4::cairo::Operator::Over);
+                context.set_operator(cairo::Operator::Over);
                 // Wallpaper fill only exists with a background; frame-only mode
                 // keeps the checkerboard surround and just adds the window.
                 if has_background {
@@ -1699,8 +1699,8 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         );
                         context.set_source_surface(surface, 0.0, 0.0).unwrap();
                         if gradient_drag_reduced {
-                            context.source().set_filter(gtk4::cairo::Filter::Bilinear);
-                            context.source().set_extend(gtk4::cairo::Extend::Pad);
+                            context.source().set_filter(cairo::Filter::Bilinear);
+                            context.source().set_extend(cairo::Extend::Pad);
                         } else {
                             context
                                 .source()
@@ -1852,7 +1852,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             if fill_only {
                 return resolved;
             }
-            context.set_operator(gtk4::cairo::Operator::Over);
+            context.set_operator(cairo::Operator::Over);
 
             let _ = context.save();
             context.translate(t.offset_x, t.offset_y);
@@ -1902,7 +1902,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                     unit,
                 ) {
                     // Glass presets: blended bands instead of flat strokes.
-                    let path = |path_context: &gtk4::cairo::Context, expand: f64| {
+                    let path = |path_context: &cairo::Context, expand: f64| {
                         crate::capture::editor::render::rounded_rect_path(
                             path_context,
                             t.offset_x - expand,
@@ -2031,7 +2031,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             if !has_canvas {
                 return paint_base_inner(context, interactive, fill_only);
             }
-            context.set_operator(gtk4::cairo::Operator::Source);
+            context.set_operator(cairo::Operator::Source);
             draw_canvas_checkerboard_background(context, width, height, None, !prefers_dark);
             let _ = context.save();
             clip_static_scene(context);
@@ -2224,9 +2224,9 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             });
             if let Some(scene_surface) = scene_surface {
                 let _ = context.save();
-                context.set_operator(gtk4::cairo::Operator::Source);
+                context.set_operator(cairo::Operator::Source);
                 if context.set_source_surface(&scene_surface, 0.0, 0.0).is_ok() {
-                    context.source().set_filter(gtk4::cairo::Filter::Bilinear);
+                    context.source().set_filter(cairo::Filter::Bilinear);
                     let _ = context.paint();
                 }
                 let _ = context.restore();
@@ -2422,10 +2422,10 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                         let frame = offscreen_surface(width, height, device_scale)?;
                         {
                             let drawing = Context::new(&frame).ok()?;
-                            drawing.set_operator(gtk4::cairo::Operator::Source);
+                            drawing.set_operator(cairo::Operator::Source);
                             drawing.set_source_surface(&base, 0.0, 0.0).ok()?;
                             drawing.paint().ok()?;
-                            drawing.set_operator(gtk4::cairo::Operator::Over);
+                            drawing.set_operator(cairo::Operator::Over);
                             let _ = drawing.save();
                             clip_static_scene(&drawing);
                             drawing.translate(t.offset_x, t.offset_y);
@@ -2449,9 +2449,9 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             };
             if let Some(frame) = frame {
                 let _ = context.save();
-                context.set_operator(gtk4::cairo::Operator::Source);
+                context.set_operator(cairo::Operator::Source);
                 if context.set_source_surface(&frame, 0.0, 0.0).is_ok() {
-                    context.source().set_filter(gtk4::cairo::Filter::Bilinear);
+                    context.source().set_filter(cairo::Filter::Bilinear);
                     let _ = context.paint();
                     base_painted = true;
                 }
@@ -2462,7 +2462,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
             annotations_baked = false;
             paint_base(context, interactive_frame, false);
         }
-        context.set_operator(gtk4::cairo::Operator::Over);
+        context.set_operator(cairo::Operator::Over);
         let _ = context.save();
         clip_static_scene(context);
         context.translate(t.offset_x, t.offset_y);
@@ -2763,7 +2763,7 @@ fn blurred_preview_background(
 }
 
 fn draw_rounded_rect_path(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     width: f64,
     height: f64,
     corner_radius: f64,
@@ -2846,8 +2846,7 @@ mod tests {
         ];
         use crate::capture::editor::types::{ArrowStyle, DrawColor};
         // Zoom and roll can put the ends outside the original viewport.
-        let mut surface =
-            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1600, 1200).unwrap();
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1600, 1200).unwrap();
         let cr = Context::new(&surface).unwrap();
         cr.translate(400.0, 300.0);
         let controls = Some(points.to_vec());
@@ -3007,12 +3006,10 @@ mod tests {
             };
             let width = static_layout.canvas_width as i32;
             let height = static_layout.canvas_height as i32;
-            let mut static_surface =
-                ImageSurface::create(gtk4::cairo::Format::ARgb32, width, height)
-                    .expect("static preview surface");
-            let mut motion_surface =
-                ImageSurface::create(gtk4::cairo::Format::ARgb32, width, height)
-                    .expect("Motion preview surface");
+            let mut static_surface = ImageSurface::create(cairo::Format::ARgb32, width, height)
+                .expect("static preview surface");
+            let mut motion_surface = ImageSurface::create(cairo::Format::ARgb32, width, height)
+                .expect("Motion preview surface");
             let appearance = static_card_appearance(
                 8.0,
                 frame_style,
@@ -3171,7 +3168,7 @@ mod tests {
             stroke_size: 2.0,
             shadow: false,
         };
-        let surface = ImageSurface::create(gtk4::cairo::Format::ARgb32, 20, 10).unwrap();
+        let surface = ImageSurface::create(cairo::Format::ARgb32, 20, 10).unwrap();
         {
             let context = Context::new(&surface).unwrap();
             draw_committed_annotations(&context, &[line(4.0), line(14.0)], Some(1));

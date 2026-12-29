@@ -4,7 +4,7 @@
 //! `APEXSHOT_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
 //! Rune implementation is brought to parity.
 
-use rune::{App, AppSpec, Color, Cx, El, Pixels, SurfaceFit, Titlebar, Tx, col, el, row, text};
+use rune::{col, el, row, text, App, AppSpec, Color, Cx, El, Pixels, SurfaceFit, Titlebar, Tx};
 use std::path::PathBuf;
 
 use super::EditorError;
@@ -33,8 +33,7 @@ impl RuneEditorState {
         if !path.exists() {
             return Err(EditorError::MissingFile(path));
         }
-        let image =
-            super::window::load_editor_image(&path).map_err(EditorError::ImageLoad)?;
+        let image = super::window::load_editor_image(&path).map_err(EditorError::ImageLoad)?;
         let (width, height) = image.dimensions();
         let title = path
             .file_name()
@@ -90,8 +89,7 @@ fn view(s: &RuneEditorState, cx: &mut Cx<RuneEditorState>) -> El {
             .px(24.0)
             .py(16.0)
             .child(
-                el()
-                    .key("image")
+                el().key("image")
                     .grow(1.0)
                     .w_full()
                     .min_h(0.0)

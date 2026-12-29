@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gtk4::cairo::ImageSurface;
+use cairo::ImageSurface;
 use gtk4::gio;
 use gtk4::prelude::*;
 use gtk4::{
@@ -206,7 +206,7 @@ fn choice_icon(glyph: BackgroundChoiceGlyph, size: f64) -> DrawingArea {
             color.blue().into(),
             color.alpha().into(),
         );
-        cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+        cr.set_fill_rule(cairo::FillRule::EvenOdd);
         match glyph {
             BackgroundChoiceGlyph::None => {
                 rounded_rect(cr, -10.0, -10.0, 20.0, 20.0, 4.0);
@@ -234,8 +234,8 @@ fn choice_icon(glyph: BackgroundChoiceGlyph, size: f64) -> DrawingArea {
             BackgroundChoiceGlyph::Add => {
                 cr.arc(0.0, 0.0, 11.0, 0.0, TAU);
                 let _ = cr.fill();
-                cr.set_operator(gtk4::cairo::Operator::Clear);
-                cr.set_fill_rule(gtk4::cairo::FillRule::Winding);
+                cr.set_operator(cairo::Operator::Clear);
+                cr.set_fill_rule(cairo::FillRule::Winding);
                 rounded_rect(cr, -6.0, -1.0, 12.0, 2.0, 1.0);
                 rounded_rect(cr, -1.0, -6.0, 2.0, 12.0, 1.0);
             }
@@ -569,12 +569,7 @@ fn library_tile(file_name: &str, on_pick: &Rc<dyn Fn(String)>) -> (Button, Libra
     (button, preview)
 }
 
-fn paint_library_placeholder(
-    area: &DrawingArea,
-    cr: &gtk4::cairo::Context,
-    width: i32,
-    height: i32,
-) {
+fn paint_library_placeholder(area: &DrawingArea, cr: &cairo::Context, width: i32, height: i32) {
     let ink = area.color();
     rounded_rect_path(cr, 0.0, 0.0, f64::from(width), f64::from(height), 8.0);
     cr.set_source_rgba(
@@ -587,7 +582,7 @@ fn paint_library_placeholder(
 }
 
 fn paint_library_thumb(
-    cr: &gtk4::cairo::Context,
+    cr: &cairo::Context,
     surface: &ImageSurface,
     width: i32,
     height: i32,
@@ -633,7 +628,7 @@ async fn load_library(previews: Vec<LibraryPreview>, stack: glib::WeakRef<Drawin
                 continue;
             };
             if let Ok(surface) =
-                ImageSurface::create_for_data(bytes, gtk4::cairo::Format::ARgb32, w, h, w * 4)
+                ImageSurface::create_for_data(bytes, cairo::Format::ARgb32, w, h, w * 4)
             {
                 let _ = slot.surface.set(surface);
                 area.queue_draw();
@@ -673,7 +668,7 @@ fn expanded_library_decodes_every_bundled_preview() {
 
 fn paint_stack_glyph(
     area: &DrawingArea,
-    cr: &gtk4::cairo::Context,
+    cr: &cairo::Context,
     width: i32,
     height: i32,
     expanded: bool,
@@ -711,8 +706,8 @@ fn paint_stack_glyph(
         );
     }
     cr.set_line_width(ui_px_f(1.8));
-    cr.set_line_cap(gtk4::cairo::LineCap::Round);
-    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
     let cx = w / 2.0;
     let cy = h / 2.0;
     if expanded {
@@ -727,7 +722,7 @@ fn paint_stack_glyph(
     let _ = cr.stroke();
 }
 
-fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
+fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
     let r = radius.min(width / 2.0).min(height / 2.0);
     cr.new_sub_path();
     cr.arc(x + width - r, y + r, r, -FRAC_PI_2, 0.0);
@@ -737,13 +732,6 @@ fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, width: f64, height: f
     cr.close_path();
 }
 
-fn rounded_rect_path(
-    cr: &gtk4::cairo::Context,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    radius: f64,
-) {
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
     rounded_rect(cr, x, y, width, height, radius);
 }
