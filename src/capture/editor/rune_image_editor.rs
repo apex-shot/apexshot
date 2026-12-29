@@ -51,12 +51,6 @@ pub(super) enum TransformTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum LeftTab {
-    Background,
-    Colors,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum AppearanceSection {
     Border,
     Style,
@@ -83,6 +77,8 @@ pub(super) struct RuneImageEditorState {
     checker_dark: Pixels,
     checker_light: Pixels,
     pub wallpapers: Vec<Wallpaper>,
+    pub frame_previews: Vec<Pixels>,
+    pub shadow_previews: Vec<Pixels>,
     transform_tab: TransformTab,
     drag_active: bool,
     pub(super) text_edit: TextEdit,
@@ -95,7 +91,6 @@ pub(super) struct RuneImageEditorState {
     crop_drag_active: bool,
     preview_dirty: bool,
     last_preview_render: f64,
-    left_tab: LeftTab,
     wallpaper_expanded: bool,
     open_section: Option<AppearanceSection>,
     custom_colors: Vec<Option<DrawColor>>,
@@ -109,6 +104,7 @@ impl RuneImageEditorState {
         let checker_dark = make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]);
         let checker_light = make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]);
         let wallpapers = load_wallpapers();
+        let (frame_previews, shadow_previews) = load_material_previews();
         let Some(path) = path else {
             return Ok(Self {
                 editor: None,
@@ -124,6 +120,8 @@ impl RuneImageEditorState {
                 checker_dark,
                 checker_light,
                 wallpapers,
+                frame_previews,
+                shadow_previews,
                 transform_tab: TransformTab::Zoom,
                 drag_active: false,
                 text_edit: TextEdit::default(),
@@ -136,7 +134,6 @@ impl RuneImageEditorState {
                 crop_drag_active: false,
                 preview_dirty: false,
                 last_preview_render: 0.0,
-                left_tab: LeftTab::Background,
                 wallpaper_expanded: false,
                 open_section: None,
                 custom_colors: load_persisted_custom_slot_colors(10),
@@ -165,6 +162,8 @@ impl RuneImageEditorState {
             checker_dark,
             checker_light,
             wallpapers,
+            frame_previews,
+            shadow_previews,
             transform_tab: TransformTab::Zoom,
             drag_active: false,
             text_edit: TextEdit::default(),
@@ -177,7 +176,6 @@ impl RuneImageEditorState {
             crop_drag_active: false,
             preview_dirty: false,
             last_preview_render: 0.0,
-            left_tab: LeftTab::Background,
             wallpaper_expanded: false,
             open_section: None,
             custom_colors: load_persisted_custom_slot_colors(10),
@@ -273,7 +271,6 @@ impl RuneImageEditorState {
         if let Some(editor) = &mut self.editor {
             editor.set_tool(tool);
         }
-        self.left_tab = LeftTab::Background;
     }
 
     pub(super) fn is_drawing_tool(&self) -> bool {
@@ -900,14 +897,6 @@ impl RuneImageEditorState {
         }
     }
 
-    pub(super) fn left_tab(&self) -> LeftTab {
-        self.left_tab
-    }
-
-    pub(super) fn set_left_tab(&mut self, tab: LeftTab) {
-        self.left_tab = tab;
-    }
-
     pub(super) fn wallpaper_expanded(&self) -> bool {
         self.wallpaper_expanded
     }
@@ -1349,14 +1338,14 @@ impl RuneImageEditorState {
     pub(super) fn background_none(&mut self) {
         if let Some(editor) = &mut self.editor {
             editor.background_style = BackgroundStyle::None;
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
     pub(super) fn apply_plain_color(&mut self) {
         if let Some(editor) = &mut self.editor {
             editor.background_style = BackgroundStyle::PlainColor(editor.selected_color);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
@@ -1370,14 +1359,14 @@ impl RuneImageEditorState {
         };
         if let Some(editor) = &mut self.editor {
             editor.background_style = BackgroundStyle::Wallpaper(path);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
     fn set_wallpaper_path(&mut self, path: PathBuf) {
         if let Some(editor) = &mut self.editor {
             editor.background_style = BackgroundStyle::Wallpaper(path);
-            self.refresh_preview();
+            self.request_preview();
         }
     }
 
@@ -1753,6 +1742,40 @@ fn load_wallpapers() -> Vec<Wallpaper> {
         .collect()
 }
 
+fn load_sheet(bytes: &[u8], columns: u32, rows: u32) -> Vec<Pixels> {
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return Vec::new();
+    };
+    let image = image.into_rgba8();
+    let (width, height) = image.dimensions();
+    let cell_w = width / columns.max(1);
+    let cell_h = height / rows.max(1);
+    let mut tiles = Vec::new();
+    for row in 0..rows {
+        for column in 0..columns {
+            let cell =
+                image::imageops::crop_imm(&image, column * cell_w, row * cell_h, cell_w, cell_h)
+                    .to_image();
+            tiles.push(Pixels::from_rgba(cell_w, cell_h, cell.into_raw()));
+        }
+    }
+    tiles
+}
+
+fn load_material_previews() -> (Vec<Pixels>, Vec<Pixels>) {
+    let frame = load_sheet(
+        include_bytes!("window/motion_mode/frame-materials.png"),
+        3,
+        4,
+    );
+    let shadow = load_sheet(
+        include_bytes!("window/motion_mode/shadow-materials.png"),
+        4,
+        1,
+    );
+    (frame, shadow)
+}
+
 fn close_button(t: &theme::Theme) -> El {
     widgets::plain_icon_button("window-close", icons::Icon::Close, "Close", t)
         .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window())
@@ -1866,6 +1889,8 @@ mod tests {
             checker_dark: make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]),
             checker_light: make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]),
             wallpapers: Vec::new(),
+            frame_previews: load_material_previews().0,
+            shadow_previews: load_material_previews().1,
             transform_tab: TransformTab::Zoom,
             drag_active: false,
             text_edit: TextEdit::default(),
@@ -1878,7 +1903,6 @@ mod tests {
             crop_drag_active: false,
             preview_dirty: false,
             last_preview_render: 0.0,
-            left_tab: LeftTab::Background,
             wallpaper_expanded: false,
             open_section: None,
             custom_colors: vec![None; 10],
@@ -2074,7 +2098,7 @@ mod tests {
     }
 
     #[test]
-    fn left_sidebar_keeps_appearance_across_tools_and_tabs() {
+    fn left_sidebar_keeps_appearance_across_tools() {
         let state = test_state();
         let mut rt = Runtime::new(
             state,
@@ -2083,20 +2107,13 @@ mod tests {
             Env::new(true, 1.0),
         );
         rt.frame(0.0);
-        assert!(rt.find("tab-background").is_some());
-        assert!(rt.find("tab-colors").is_some());
         assert!(rt.find("appearance-content").is_some());
+        assert!(rt.find("tab-background").is_none());
+        assert!(rt.find("tab-colors").is_none());
         rt.click("tool-text");
         assert!(rt.find("appearance-content").is_some());
         assert!(rt.find("text-size-24").is_none());
-        rt.click("tab-colors");
-        assert!(rt.find("colors-content").is_some());
-        assert!(rt.find("colors-palette-0").is_some());
-        assert!(rt.find("add-current-color").is_some());
-        assert!(rt.find("pick-from-screen").is_some());
-        rt.click("colors-palette-1");
-        assert_eq!(rt.state.selected_color_hex(), "#0A84FF");
-        rt.click("tab-background");
+        rt.click("tool-pen");
         assert!(rt.find("appearance-content").is_some());
     }
 
@@ -2125,7 +2142,7 @@ mod tests {
         assert!(rt.find("frame-style-prism").is_some());
         rt.click("frame-style-prism");
         assert_eq!(rt.state.frame_style(), FrameStyle::Liquid);
-        rt.update(|_, tx| tx.scroll_to_instant("sidebar-scroll", 0.0, 640.0));
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 640.0));
         rt.frame(0.016);
         rt.click("appearance-toggle-shadow");
         assert!(rt.find("shadow-light-pad").is_some());
@@ -2134,18 +2151,27 @@ mod tests {
             rt.state.scene_shadow_preset(),
             MotionSceneShadowPreset::Spread
         );
-        rt.update(|_, tx| tx.scroll_to_instant("sidebar-scroll", 0.0, 1200.0));
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 1200.0));
         rt.frame(0.016);
         rt.click("appearance-toggle-watermark");
-        assert!(rt.find("watermark-pad").is_some());
+        assert!(rt.find("watermark-image").is_some());
+        assert!(rt.find("watermark-pad").is_none());
         rt.click("watermark-mode-text");
         assert!(rt.find("watermark-text").is_some());
+        rt.state.watermark_text.insert("Mark");
+        rt.state.sync_watermark_text();
+        rt.frame(0.016);
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 1500.0));
+        rt.frame(0.016);
+        assert!(rt.find("watermark-pad").is_some());
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 1900.0));
+        rt.frame(0.016);
         rt.click("watermark-style-glass");
         assert_eq!(rt.state.watermark_style(), WatermarkStyle::Glass);
     }
 
     #[test]
-    fn colors_tab_adds_and_removes_custom_colors() {
+    fn color_picker_adds_and_removes_custom_colors() {
         let state = test_state();
         let mut rt = Runtime::new(
             state,
@@ -2154,7 +2180,8 @@ mod tests {
             Env::new(true, 1.0),
         );
         rt.frame(0.0);
-        rt.click("tab-colors");
+        rt.click("tool-pen");
+        rt.click("color-status");
         assert!(rt.find("custom-color-remove-0").is_none());
         rt.click("add-current-color");
         assert!(rt.state.custom_colors()[0].is_some());
@@ -2175,8 +2202,8 @@ mod tests {
         rt.frame(0.0);
         rt.click("tool-pen");
         rt.click("color-status");
-        assert!(rt.find("color-swatch-1").is_some());
-        rt.click("color-swatch-1");
+        assert!(rt.find("colors-palette-1").is_some());
+        rt.click("colors-palette-1");
         assert_eq!(rt.state.selected_color_hex(), "#0A84FF");
     }
 
@@ -2281,6 +2308,24 @@ mod tests {
         assert_eq!(editor.base_image.dimensions(), (24, 16));
         assert_eq!(state.preview_size, (24.0, 16.0));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn selecting_a_bundled_wallpaper_renders_the_preview() {
+        let mut state = test_state_sized(980, 650);
+        state.wallpapers = load_wallpapers();
+        assert_eq!(state.wallpapers.len(), 70);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("wallpaper-0");
+        assert!(rt.state.background_is_image());
+        assert!(rt.state.wallpaper_selected(0));
+        assert!(rt.state.preview_size.0 > 0.0);
     }
 
     #[test]

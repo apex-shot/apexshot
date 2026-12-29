@@ -180,7 +180,10 @@ pub(super) fn slider_row_enabled(
     enabled: bool,
 ) -> El {
     let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
-    let track = el()
+    let light = t.bg == Color::srgb(0xFFFFFF);
+    let ink = if light { t.text } else { Color::WHITE };
+    let handle_frac = frac.clamp(0.035, 0.965);
+    let mut slider = el()
         .key(key)
         .role("slider")
         .label(title)
@@ -189,8 +192,11 @@ pub(super) fn slider_row_enabled(
         .range_step(((max - min) / 100.0) as f64)
         .cursor(Cursor::Pointer)
         .w_full()
-        .h(20.0)
-        .opacity(if enabled { 1.0 } else { 0.45 })
+        .h(32.0)
+        .radius(8.0)
+        .fill(ink.alpha(0.07))
+        .disabled(!enabled)
+        .opacity(if enabled { 1.0 } else { 0.42 })
         .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
             if enabled && d.w > 0.0 {
                 let f = (d.x / d.w).clamp(0.0, 1.0);
@@ -203,49 +209,50 @@ pub(super) fn slider_row_enabled(
                 let next = (value + step * steps as f32).clamp(min, max);
                 apply(s, next);
             }
-        })
-        .child(
-            el().absolute(0.0, 8.0)
-                .w_full()
-                .h(4.0)
-                .radius(2.0)
-                .fill(t.control_track),
-        )
-        .child(
-            row().absolute(0.0, 0.0).w_full().h(20.0).child(
-                row()
-                    .w_frac(frac.max(0.02))
-                    .h(20.0)
-                    .items_center()
-                    .justify_end()
-                    .child(
-                        el().size(12.0, 12.0)
-                            .radius(6.0)
-                            .fill(t.text)
-                            .border(2.0, t.accent),
-                    ),
-            ),
+        });
+    if frac > 0.0 {
+        slider = slider.child(
+            el().absolute(0.0, 0.0)
+                .w_frac(frac)
+                .h_full()
+                .radius(8.0)
+                .fill(ink.alpha(0.12))
+                .inert(),
         );
-    rune::col()
-        .key(format!("{key}-row"))
-        .w_full()
-        .gap(4.0)
-        .disabled(!enabled)
-        .opacity(if enabled { 1.0 } else { 0.6 })
+    }
+    slider
         .child(
             row()
+                .absolute(0.0, 0.0)
                 .w_full()
+                .h_full()
+                .child(
+                    row()
+                        .w_frac(handle_frac)
+                        .h_full()
+                        .items_center()
+                        .justify_end()
+                        .child(el().size(2.0, 14.0).radius(1.0).fill(ink.alpha(0.82))),
+                )
+                .inert(),
+        )
+        .child(
+            row()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .px(14.0)
                 .items_center()
                 .justify_between()
-                .child(label(title, 12.0, 500.0, t.text_secondary))
-                .child(label(&value_text, 12.0, 500.0, t.text_secondary)),
+                .inert()
+                .child(label(title, 12.0, 500.0, ink.alpha(0.72)))
+                .child(label(&value_text, 12.0, 500.0, ink.alpha(0.72))),
         )
-        .child(track)
 }
 
-pub(super) fn sidebar_scroll(content: El) -> El {
+pub(super) fn sidebar_scroll(key: &'static str, content: El) -> El {
     rune::col()
-        .key("sidebar-scroll")
+        .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)

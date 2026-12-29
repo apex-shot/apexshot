@@ -29,6 +29,7 @@ pub(super) enum Icon {
     Reset,
     Check,
     ChevronDown,
+    ChevronUp,
     Plus,
     Minus,
 }
@@ -73,6 +74,7 @@ fn shape(kind: Icon, color: Color) -> Shape {
         Icon::Reset => stroke("M4 12a8 8 0 111.8 5M4 12V7M4 12h5"),
         Icon::Check => stroke("M5 12l5 5L20 7"),
         Icon::ChevronDown => stroke("M6 9l6 6 6-6"),
+        Icon::ChevronUp => stroke("M6 15l6-6 6 6"),
         Icon::Plus => stroke("M12 5v14M5 12h14"),
         Icon::Minus => stroke("M5 12h14"),
     }
