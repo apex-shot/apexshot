@@ -1,12 +1,13 @@
 //! Canvas workspace: checkerboard, rendered preview, floating toolbar and
 //! floating zoom/history controls.
 
-use rune::{el, row, Cursor, El, Phase, Tx};
+use rune::{el, row, text_input, Cursor, El, Phase, TextStyle, Tx};
 
 use super::icons::Icon;
 use super::theme::{self, Theme};
 use super::widgets;
 use super::{toolbar, RuneEditorState};
+use crate::capture::editor::types::Tool;
 
 pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
     let cursor = if s.is_drawing_tool() {
@@ -30,22 +31,33 @@ pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
                 s.canvas_size = size;
             }
         })
-        .on_drag(|s: &mut RuneEditorState, d, _: &mut Tx| match d.phase {
-            Phase::Down => {
-                if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
-                    s.pan_start = s.pan;
+        .on_drag(|s: &mut RuneEditorState, d, tx: &mut Tx| match d.phase {
+            Phase::Down => match s.active_tool() {
+                Tool::Text => {
+                    s.click_text(d.x, d.y);
+                    if s.text_edit_active() {
+                        tx.focus("text-overlay", false);
+                    }
                 }
-            }
+                Tool::Number => s.click_number(d.x, d.y),
+                _ => {
+                    if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
+                        s.pan_start = s.pan;
+                    }
+                }
+            },
             Phase::Move => {
                 if s.is_dragging_annotation() {
                     s.update_drawing(d.x, d.y);
-                } else {
+                } else if !matches!(s.active_tool(), Tool::Text | Tool::Number) {
                     s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
                 }
             }
             Phase::Up => {
                 if s.is_dragging_annotation() {
                     s.finish_drawing(d.cancelled());
+                } else if matches!(s.active_tool(), Tool::Text | Tool::Number) {
+                    // Text and Number place annotations on press; do not pan.
                 } else if d.cancelled() {
                     s.pan = s.pan_start;
                 } else {
@@ -73,6 +85,31 @@ pub(super) fn canvas_area(s: &RuneEditorState, t: &Theme, dark: bool) -> El {
         } else {
             canvas
         };
+        canvas
+    };
+
+    let canvas = if let Some((x, y, w, h)) = s.text_overlay_rect() {
+        canvas.child(
+            el().absolute(x, y)
+                .w(w)
+                .h(h)
+                .fill(t.card)
+                .radius(6.0)
+                .border(1.0, t.accent)
+                .child(
+                    text_input(&s.text_edit, TextStyle::new(14.0, 400.0))
+                        .key("text-overlay")
+                        .w_full()
+                        .h_full()
+                        .px(8.0)
+                        .py(6.0)
+                        .color(t.text)
+                        .on_edit(|s: &mut RuneEditorState| &mut s.text_edit)
+                        .on_submit(|s: &mut RuneEditorState, _: &mut Tx| s.commit_text_edit())
+                        .on_escape(|s: &mut RuneEditorState, _: &mut Tx| s.cancel_text_edit()),
+                ),
+        )
+    } else {
         canvas
     };
 

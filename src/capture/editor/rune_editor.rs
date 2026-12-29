@@ -18,13 +18,14 @@ mod toolbar;
 mod widgets;
 
 use rune::{
-    el, row, text, App, AppSpec, Color, Cx, El, FileDialogOptions, Pixels, TextStyle, Titlebar, Tx,
+    el, row, text, App, AppSpec, Color, Cx, El, FileDialogOptions, Pixels, TextEdit, TextStyle,
+    Titlebar, Tx,
 };
 use std::path::PathBuf;
 
 use super::image_transform::StaticImageTransform;
 use super::state::EditorState;
-use super::types::{BackgroundStyle, DrawColor, ObfuscateMethod, Point, Tool};
+use super::types::{AnnotationAction, BackgroundStyle, DrawColor, ObfuscateMethod, Point, Tool};
 use super::window::background_panel;
 use super::EditorError;
 
@@ -60,6 +61,11 @@ pub(super) struct RuneEditorState {
     pub wallpapers: Vec<Wallpaper>,
     transform_tab: TransformTab,
     drag_active: bool,
+    pub(super) text_edit: TextEdit,
+    text_edit_active: bool,
+    text_edit_point: Option<Point>,
+    text_edit_width: f64,
+    text_edit_height: f64,
 }
 
 impl RuneEditorState {
@@ -84,6 +90,11 @@ impl RuneEditorState {
                 wallpapers,
                 transform_tab: TransformTab::Zoom,
                 drag_active: false,
+                text_edit: TextEdit::default(),
+                text_edit_active: false,
+                text_edit_point: None,
+                text_edit_width: 0.0,
+                text_edit_height: 0.0,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -108,6 +119,11 @@ impl RuneEditorState {
             wallpapers,
             transform_tab: TransformTab::Zoom,
             drag_active: false,
+            text_edit: TextEdit::default(),
+            text_edit_active: false,
+            text_edit_point: None,
+            text_edit_width: 0.0,
+            text_edit_height: 0.0,
         })
     }
 
@@ -162,6 +178,9 @@ impl RuneEditorState {
     }
 
     pub(super) fn select_tool(&mut self, tool: Tool) {
+        if self.text_edit_active && tool != Tool::Text {
+            self.commit_text_edit();
+        }
         if let Some(editor) = &mut self.editor {
             editor.set_tool(tool);
         }
@@ -282,6 +301,136 @@ impl RuneEditorState {
             x: image_x * f64::from(width),
             y: image_y * f64::from(height),
         })
+    }
+
+    fn image_to_view(&self, point: Point) -> Option<(f32, f32)> {
+        let (rx, ry, rw, rh) = self.image_rect()?;
+        let editor = self.editor.as_ref()?;
+        if !editor.static_image_transform.is_identity() {
+            return None;
+        }
+        let layout = editor.background_layout_for(&editor.working_image);
+        let (width, height) = editor.working_image.dimensions();
+        let image_x = (point.x / f64::from(width)).clamp(0.0, 1.0);
+        let image_y = (point.y / f64::from(height)).clamp(0.0, 1.0);
+        let preview_x = layout.image_rect.x + image_x * layout.image_rect.width;
+        let preview_y = layout.image_rect.y + image_y * layout.image_rect.height;
+        let x = rx + (preview_x / layout.canvas_width) as f32 * rw;
+        let y = ry + (preview_y / layout.canvas_height) as f32 * rh;
+        Some((x, y))
+    }
+
+    fn image_to_view_scale(&self) -> Option<f32> {
+        let (_, _, rw, _) = self.image_rect()?;
+        let editor = self.editor.as_ref()?;
+        let layout = editor.background_layout_for(&editor.working_image);
+        let (width, _) = editor.working_image.dimensions();
+        if width == 0 || layout.canvas_width <= 0.0 {
+            return None;
+        }
+        Some((rw as f64 / layout.canvas_width * layout.image_rect.width / width as f64) as f32)
+    }
+
+    pub(super) fn text_edit_active(&self) -> bool {
+        self.text_edit_active
+    }
+
+    pub(super) fn text_overlay_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        if !self.text_edit_active {
+            return None;
+        }
+        let editor = self.editor.as_ref()?;
+        let bounds = editor.active_text_bounds.as_ref()?;
+        let scale = self.image_to_view_scale()?;
+        let (x, y) = self.image_to_view(Point {
+            x: f64::from(bounds.rect.x),
+            y: f64::from(bounds.rect.y),
+        })?;
+        Some((
+            x,
+            y,
+            (bounds.rect.width as f32 * scale).max(220.0),
+            (bounds.rect.height as f32 * scale).max(44.0),
+        ))
+    }
+
+    pub(super) fn click_text(&mut self, x: f32, y: f32) {
+        let Some(point) = self.view_to_image(x, y) else {
+            return;
+        };
+        if self.text_edit_active {
+            self.commit_text_edit();
+        }
+        let view_scale = self.image_to_view_scale().map(f64::from).unwrap_or(1.0);
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.select_action_at_point_with_scale(point, view_scale)
+            && matches!(
+                editor.selected_action(),
+                Some(AnnotationAction::Text { .. })
+            )
+        {
+            self.refresh_preview();
+            return;
+        }
+        editor.clear_selection();
+        let text_px = editor.text_pixel_size();
+        let initial_width = (text_px * 3.2).max(220.0);
+        let initial_height = (text_px * 1.45 + 16.0).max(44.0);
+        editor.begin_text_input(point, initial_width, initial_height);
+        self.text_edit = TextEdit::default();
+        self.text_edit_active = true;
+        self.text_edit_point = Some(point);
+        self.text_edit_width = initial_width;
+        self.text_edit_height = initial_height;
+    }
+
+    pub(super) fn commit_text_edit(&mut self) {
+        if !self.text_edit_active {
+            return;
+        }
+        let text = self.text_edit.text.clone();
+        let point = self.text_edit_point;
+        let width = self.text_edit_width;
+        let height = self.text_edit_height;
+        self.text_edit_active = false;
+        self.text_edit = TextEdit::default();
+        self.text_edit_point = None;
+        if let Some(editor) = &mut self.editor {
+            editor.cancel_text_input();
+            if let Some(point) = point {
+                if !text.trim().is_empty() {
+                    editor.begin_text_input(point, width, height);
+                    editor.insert_text_input_str(&text);
+                    editor.commit_active_text_input();
+                }
+            }
+        }
+        self.refresh_preview();
+    }
+
+    pub(super) fn cancel_text_edit(&mut self) {
+        self.text_edit_active = false;
+        self.text_edit = TextEdit::default();
+        self.text_edit_point = None;
+        if let Some(editor) = &mut self.editor {
+            editor.cancel_text_input();
+        }
+    }
+
+    pub(super) fn click_number(&mut self, x: f32, y: f32) {
+        let Some(point) = self.view_to_image(x, y) else {
+            return;
+        };
+        let view_scale = self.image_to_view_scale().map(f64::from).unwrap_or(1.0);
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if !editor.select_number_action_at_point_with_scale(point, view_scale) {
+            editor.add_number_marker(point);
+        }
+        self.refresh_preview();
     }
 
     pub(super) fn begin_drawing(&mut self, x: f32, y: f32) -> bool {
@@ -789,7 +938,11 @@ mod tests {
     use rune::{Env, Runtime};
 
     fn test_state() -> RuneEditorState {
-        let image = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        test_state_sized(2, 2)
+    }
+
+    fn test_state_sized(image_width: u32, image_height: u32) -> RuneEditorState {
+        let image = RgbaImage::from_pixel(image_width, image_height, image::Rgba([255, 0, 0, 255]));
         let editor = EditorState::new(image);
         let rendered = editor.render_final_image().unwrap();
         let (width, height) = rendered.dimensions();
@@ -809,6 +962,11 @@ mod tests {
             wallpapers: Vec::new(),
             transform_tab: TransformTab::Zoom,
             drag_active: false,
+            text_edit: TextEdit::default(),
+            text_edit_active: false,
+            text_edit_point: None,
+            text_edit_width: 0.0,
+            text_edit_height: 0.0,
         }
     }
 
@@ -900,6 +1058,86 @@ mod tests {
             super::super::types::AnnotationAction::Pen { .. }
         ));
         assert!(editor.history_availability().0);
+    }
+
+    #[test]
+    fn text_click_commits_an_annotation() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(Tool::Text);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        state.click_text(x + width * 0.3, y + height * 0.4);
+        assert!(state.text_edit_active());
+        assert!(state.text_overlay_rect().is_some());
+        state.text_edit.insert("Hello");
+        state.commit_text_edit();
+        assert!(!state.text_edit_active());
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.actions.len(), 1);
+        match &editor.actions[0] {
+            AnnotationAction::Text { text, .. } => assert_eq!(text, "Hello"),
+            other => panic!("expected text action, got {other:?}"),
+        }
+        assert!(editor.history_availability().0);
+    }
+
+    #[test]
+    fn cancelling_text_edit_discards_the_annotation() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(Tool::Text);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        state.click_text(x + width * 0.3, y + height * 0.4);
+        state.text_edit.insert("Discard me");
+        state.cancel_text_edit();
+        assert!(!state.text_edit_active());
+        assert!(state.editor.as_ref().unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn number_click_places_and_reselects_markers() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(Tool::Number);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        state.click_number(x + width * 0.25, y + height * 0.3);
+        state.click_number(x + width * 0.75, y + height * 0.7);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.actions.len(), 2);
+        assert!(matches!(
+            editor.actions[0],
+            AnnotationAction::Number { number: 1, .. }
+        ));
+        assert!(matches!(
+            editor.actions[1],
+            AnnotationAction::Number { number: 2, .. }
+        ));
+        state.click_number(x + width * 0.25, y + height * 0.3);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.actions.len(), 2);
+        assert_eq!(editor.selected_action_index, Some(0));
+    }
+
+    #[test]
+    fn pointer_click_on_the_canvas_places_a_number_marker() {
+        let state = test_state_sized(400, 300);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-number");
+        let (x, y, width, height) = rt.state.image_rect().unwrap();
+        let px = theme::SIDEBAR_WIDTH + x + width * 0.4;
+        let py = y + height * 0.4;
+        rt.pointer_move(px, py);
+        rt.pointer_down(px, py);
+        rt.frame(0.016);
+        rt.pointer_up(px, py);
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor.as_ref().unwrap().actions.len(), 1);
     }
 
     #[test]
