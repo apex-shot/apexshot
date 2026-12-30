@@ -317,6 +317,56 @@ pub(super) fn choices<T: Copy + PartialEq + 'static>(
     tray
 }
 
+/// The same drag field as the image inspector. Keep video model values in
+/// their native units; only the displayed text is formatted.
+pub(super) fn slider(
+    key: &'static str,
+    title: &'static str,
+    value: f64,
+    range: (f64, f64),
+    text: String,
+    t: &Theme,
+    apply: fn(&mut Clip, f64),
+) -> El {
+    w::property_row(
+        title,
+        w::value_field(
+            key,
+            title,
+            value as f32,
+            range.0 as f32,
+            range.1 as f32,
+            text,
+            t,
+            true,
+            move |s: &mut Editor, v, _| {
+                if let Some(c) = &mut s.clip {
+                    apply(c, f64::from(v));
+                }
+            },
+        ),
+        t,
+    )
+}
+
+pub(super) fn percent(
+    key: &'static str,
+    title: &'static str,
+    value: f64,
+    t: &Theme,
+    apply: fn(&mut Clip, f64),
+) -> El {
+    slider(
+        key,
+        title,
+        value,
+        (0.0, 1.0),
+        format!("{:.0}%", value * 100.0),
+        t,
+        apply,
+    )
+}
+
 fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
     let m = &c.model;
     let mut swatches = row().w_full().gap(7.0);
@@ -386,30 +436,26 @@ fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
         ))
         .child(swatches)
         .child(
-            w::property_row(
+            slider(
+                "padding-slider",
                 "Padding",
-                choices(
-                    "padding",
-                    &[("8", 8.), ("24", 24.), ("40", 40.), ("64", 64.)],
-                    m.background_padding,
-                    |c, v| c.model.background_padding = v,
-                    t,
-                ),
+                m.background_padding,
+                (0., 200.),
+                format!("{:.0}%", m.background_padding / 4.),
                 t,
+                |c, v| c.model.background_padding = v,
             )
             .disabled(m.background.is_none())
-            .opacity(if m.background.is_none() { 0.4 } else { 1.0 }),
+            .opacity(if m.background.is_none() { 0.42 } else { 1.0 }),
         )
-        .child(w::property_row(
-            "Corners",
-            choices(
-                "corners",
-                &[("0", 0.), ("4", 4.), ("8", 8.), ("16", 16.)],
-                m.background_corner_radius,
-                |c, v| c.model.background_corner_radius = v,
-                t,
-            ),
+        .child(super::image_editor::appearance::corner_controls(
             t,
+            m.background_corner_radius as f32,
+            |s: &mut Editor, v| {
+                if let Some(c) = &mut s.clip {
+                    c.model.background_corner_radius = f64::from(v);
+                }
+            },
         ));
     col()
         .w_full()
@@ -417,9 +463,12 @@ fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
         .child(frame)
         .child(w::group_divider(t))
         .child(background)
-        .child(super::image_editor::appearance::wallpaper_grid(&s.wallpapers,s.expanded,
-            |i|matches!(&m.background,VideoBackground::Wallpaper(path) if *path==s.wallpapers[i].path),
-            |s:&mut Editor|s.expanded=!s.expanded, Editor::wallpaper,t))
+        .child(super::image_editor::appearance::wallpaper_grid(
+            &s.wallpapers, s.expanded,
+            |i| matches!(&m.background, VideoBackground::Wallpaper(path) if *path == s.wallpapers[i].path),
+            |s: &mut Editor| s.expanded = !s.expanded,
+            Editor::wallpaper,t,
+        ))
 }
 
 fn camera(c: &Clip, t: &Theme) -> El {
@@ -461,6 +510,15 @@ fn camera(c: &Clip, t: &Theme) -> El {
             ));
         }
         panel = panel
+            .child(slider(
+                "zoom-scale",
+                "Zoom",
+                z.scale,
+                (1.2, 5.0),
+                format!("{:.2}×", z.scale),
+                t,
+                |c, v| c.model.set_selected_zoom_scale(v),
+            ))
             .child(choices(
                 "magnification",
                 &[
@@ -531,7 +589,39 @@ fn camera(c: &Clip, t: &Theme) -> El {
                 }),
         );
     }
-    panel.child(actions)
+    panel = panel.child(actions);
+    if !m.zoom_clips.is_empty() {
+        let camera = m.zoom_camera;
+        panel = panel
+            .child(slider(
+                "camera-speed",
+                "Speed",
+                camera.speed,
+                (0.25, 3.0),
+                format!("{:.2}×", camera.speed),
+                t,
+                |c, v| c.model.set_zoom_camera_speed(v),
+            ))
+            .child(percent(
+                "camera-smooth",
+                "Smooth",
+                camera.smoothness,
+                t,
+                |c, v| c.model.set_zoom_camera_smoothness(v),
+            ))
+            .child(w::property_row(
+                "Start",
+                choices(
+                    "camera-lead",
+                    &[("On time", false), ("Early", true)],
+                    camera.start_early,
+                    |c, v| c.model.set_zoom_camera_start_early(v),
+                    t,
+                ),
+                t,
+            ));
+    }
+    panel
 }
 
 fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
@@ -662,6 +752,10 @@ fn inspector(c: &Clip, t: &Theme) -> El {
             t,
         ));
     if m.metadata.has_audio {
+        output = output.child(percent("volume", "Volume", m.sound.volume, t, |c, v| {
+            c.model.sound.volume = v;
+            c.player.set_volume(v as f32);
+        }));
         output = output.child(w::property_row(
             "Sound",
             choices(

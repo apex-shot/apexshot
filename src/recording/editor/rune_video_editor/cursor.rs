@@ -1,7 +1,11 @@
 //! Cursor art and motion come from the same recording sidecar as export.
 //! Only the small area around a sprite or active click is rasterized.
 use super::raster;
-use super::{theme::Theme, view::choices, widgets as w, Clip, Editor, VideoEditState};
+use super::{
+    theme::Theme,
+    view::{choices, percent, slider},
+    widgets as w, Clip, Editor, VideoEditState,
+};
 use crate::recording::editor::{
     cursor_sprite,
     model::{
@@ -189,28 +193,18 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
         style = style.child(line);
     }
     style = style
-        .child(w::property_row(
+        .child(slider(
+            "cursor-size",
             "Size",
-            choices(
-                "cursor-size",
-                &[("1×", 1.), ("1.5×", 1.5), ("2×", 2.), ("3×", 3.)],
-                settings.size,
-                |c, v| c.model.cursor.size = v,
-                t,
-            ),
+            settings.size,
+            (0.5, 3.0),
+            format!("{:.2}×", settings.size),
             t,
+            |c, v| c.model.cursor.size = v,
         ))
-        .child(w::property_row(
-            "Shadow",
-            choices(
-                "shadow",
-                &[("Off", 0.), ("Soft", 0.4), ("Deep", 1.)],
-                settings.shadow,
-                |c, v| c.model.cursor.shadow = v,
-                t,
-            ),
-            t,
-        ))
+        .child(percent("shadow", "Shadow", settings.shadow, t, |c, v| {
+            c.model.cursor.shadow = v
+        }))
         .child(w::property_row(
             "Shape",
             choices(
@@ -250,18 +244,30 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             ),
             t,
         ))
-        .child(w::property_row(
-            "Tilt",
-            choices(
-                "cursor-tilt",
-                &[("Off", 0.), ("Soft", 0.5), ("Full", 1.)],
-                settings.rotate_on_x_movement_ratio,
-                |c, v| c.model.cursor.rotate_on_x_movement_ratio = v,
-                t,
-            ),
+        .child(slider(
+            "cursor-speed",
+            "Speed",
+            settings.speed,
+            (0.25, 3.0),
+            format!("{:.2}×", settings.speed),
             t,
+            |c, v| c.model.cursor.speed = v,
+        ))
+        .child(percent(
+            "cursor-smooth",
+            "Smooth",
+            settings.smooth,
+            t,
+            |c, v| c.model.cursor.smooth = v,
+        ))
+        .child(percent(
+            "cursor-tilt",
+            "Tilt",
+            settings.rotate_on_x_movement_ratio,
+            t,
+            |c, v| c.model.cursor.rotate_on_x_movement_ratio = v,
         ));
-    let effects = w::section("clicks", t)
+    let mut effects = w::section("clicks", t)
         .gap(6.0)
         .child(w::section_header("Click effect", t))
         .child(choices(
@@ -285,6 +291,37 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             |c, v| c.model.cursor.click_effect = v,
             t,
         ));
+    if matches!(
+        settings.click_effect,
+        ClickEffect::Spotlight | ClickEffect::Echo
+    ) {
+        effects = effects
+            .child(percent(
+                "click-opacity",
+                "Opacity",
+                settings.click_opacity,
+                t,
+                |c, v| c.model.cursor.click_opacity = v,
+            ))
+            .child(slider(
+                "click-size",
+                "Size",
+                settings.click_scale,
+                (0.5, 2.),
+                format!("{:.2}×", settings.click_scale),
+                t,
+                |c, v| c.model.cursor.click_scale = v,
+            ))
+            .child(slider(
+                "click-duration",
+                "Duration",
+                settings.click_duration_ms as f64,
+                (200., 1200.),
+                format!("{} ms", settings.click_duration_ms),
+                t,
+                |c, v| c.model.cursor.click_duration_ms = v.round() as u32,
+            ));
+    }
     col()
         .w_full()
         .gap(12.0)

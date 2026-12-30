@@ -369,6 +369,39 @@ pub(super) fn slider_field(
     enabled: bool,
     history: bool,
 ) -> El {
+    value_field(
+        key,
+        title,
+        value,
+        min,
+        max,
+        value_text,
+        t,
+        enabled,
+        move |s: &mut RuneImageEditorState, v, phase| {
+            // Keep a continuous image edit in a single undo step.
+            if history && phase == Some(Phase::Down) {
+                s.begin_gesture();
+            }
+            apply(s, v);
+            if history && phase == Some(Phase::Up) {
+                s.end_gesture();
+            }
+        },
+    )
+}
+
+pub(crate) fn value_field<S: 'static>(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    enabled: bool,
+    apply: impl Fn(&mut S, f32, Option<Phase>) + Copy + 'static,
+) -> El {
     let ink = ink_color(t);
     let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
     let step = (max - min) / 100.0;
@@ -385,22 +418,15 @@ pub(super) fn slider_field(
         .radius(FIELD_RADIUS)
         .fill(field_fill(t))
         .disabled(!enabled)
-        .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
+        .on_drag(move |s: &mut S, d, _: &mut Tx| {
             if enabled && d.w > 0.0 {
-                // The whole drag is one undo step.
-                if history && d.phase == Phase::Down {
-                    s.begin_gesture();
-                }
                 let f = (d.x / d.w).clamp(0.0, 1.0);
-                apply(s, min + f * (max - min));
-                if history && d.phase == Phase::Up {
-                    s.end_gesture();
-                }
+                apply(s, min + f * (max - min), Some(d.phase));
             }
         })
-        .on_step(move |s: &mut RuneImageEditorState, steps, _: &mut Tx| {
+        .on_step(move |s: &mut S, steps, _: &mut Tx| {
             if enabled {
-                apply(s, (value + step * steps as f32).clamp(min, max));
+                apply(s, (value + step * steps as f32).clamp(min, max), None);
             }
         });
     if frac > 0.0 {

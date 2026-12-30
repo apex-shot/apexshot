@@ -499,6 +499,10 @@ fn section_key(section: AppearanceSection) -> &'static str {
 }
 
 fn border_body(t: &Theme, radius: f32) -> El {
+    corner_controls(t, radius, RuneImageEditorState::set_background_radius)
+}
+
+pub(crate) fn corner_controls<S: 'static>(t: &Theme, radius: f32, set: fn(&mut S, f32)) -> El {
     let mut corners = widgets::segment_tray("corner-presets", t);
     for (label, value, path) in [
         ("Sharp", 0.0_f32, "M4 4H20V20"),
@@ -512,9 +516,7 @@ fn border_body(t: &Theme, radius: f32) -> El {
                 .help(label)
                 .grow(1.0)
                 .w_full()
-                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                    s.set_background_radius(value)
-                })
+                .on_press(move |s: &mut S, _: &mut Tx| set(s, value))
                 .child(
                     canvas(
                         Shape::new()
@@ -530,17 +532,20 @@ fn border_body(t: &Theme, radius: f32) -> El {
         .w_full()
         .gap(8.0)
         .child(widgets::property_row("Corners", corners, t))
-        .child(widgets::field_slider(
-            "radius-slider",
+        .child(widgets::property_row(
             "Radius",
-            radius,
-            0.0,
-            40.0,
-            format!("{radius:.0}"),
+            widgets::value_field(
+                "radius-slider",
+                "Radius",
+                radius,
+                0.0,
+                40.0,
+                format!("{radius:.0}"),
+                t,
+                true,
+                move |s: &mut S, v, _| set(s, v),
+            ),
             t,
-            RuneImageEditorState::set_background_radius,
-            true,
-            false,
         ))
 }
 

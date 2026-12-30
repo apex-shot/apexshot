@@ -266,6 +266,7 @@ impl Clip {
         let path = model.footage_path();
         let player = Player::file(path.clone());
         player.set_waker(wake.clone());
+        player.set_volume(model.sound.volume as f32);
         player.preload();
         let duration = model.metadata.duration_seconds;
         let count = (duration.ceil() as usize).clamp(8, 32);

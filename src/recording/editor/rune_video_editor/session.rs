@@ -38,7 +38,11 @@ fn supported(file: &VideoProjectFile) -> bool {
         || file.zoom_hidden
         || file.zoom_locked
         || file.audio_mode == AudioFile::Mono
-        || file.sound != Default::default()
+        || file.sound
+            != (crate::recording::editor::sound::SoundSettings {
+                volume: file.sound.volume,
+                ..Default::default()
+            })
         || (file.dimension_preset == DimensionFile::Custom
             && (!(16..=7680).contains(&file.custom_width)
                 || !(16..=7680).contains(&file.custom_height)))
@@ -195,12 +199,14 @@ mod tests {
         let mut m = example();
         m.set_crop(103., 51., 801., 601.);
         m.apply_aspect_ratio(1000, 1500);
+        m.sound.volume = 0.65;
         let file = m.to_project();
         assert!(supported(&file));
         let mut restored = example();
         restored.apply_project(file);
         assert_eq!(restored.crop_or_full(), (102., 50., 800., 600.));
         assert_eq!(restored.output_dimensions(), (1000, 1500));
+        assert_eq!(restored.sound.volume, 0.65);
     }
 
     #[test]
