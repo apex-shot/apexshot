@@ -318,7 +318,7 @@ mod color_control;
 pub mod color_picker;
 pub mod colors_panel;
 #[allow(dead_code)]
-mod cursor;
+pub(in crate::capture::editor) mod cursor;
 mod custom_color;
 mod effects;
 mod empty_state;
@@ -339,7 +339,7 @@ mod number_bar;
 mod obfuscate_bar;
 mod picker_placement;
 mod static_transform_panel;
-mod static_transform_preview;
+pub(in crate::capture::editor) mod static_transform_preview;
 mod stroke_bar;
 mod studio_mark;
 mod text_bar;

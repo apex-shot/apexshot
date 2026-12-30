@@ -8,22 +8,40 @@
 mod appearance;
 #[path = "rune_image_editor/canvas.rs"]
 mod canvas;
-#[path = "rune_image_editor/colors.rs"]
-mod colors;
+#[path = "rune_image_editor/cursor.rs"]
+mod cursor;
+#[path = "rune_image_editor/fill.rs"]
+mod fill;
 #[path = "rune_image_editor/icons.rs"]
 mod icons;
+#[path = "rune_image_editor/interaction.rs"]
+mod interaction;
+#[path = "rune_image_editor/modal.rs"]
+mod modal;
+#[path = "rune_image_editor/options.rs"]
+mod options;
+#[path = "rune_image_editor/output.rs"]
+mod output;
+#[path = "rune_image_editor/overlay.rs"]
+mod overlay;
+#[path = "rune_image_editor/picker.rs"]
+mod picker;
+#[path = "rune_image_editor/render.rs"]
+mod render;
 #[path = "rune_image_editor/sidebar.rs"]
 mod sidebar;
 #[path = "rune_image_editor/theme.rs"]
 mod theme;
 #[path = "rune_image_editor/toolbar.rs"]
 mod toolbar;
+#[path = "rune_image_editor/transform.rs"]
+mod transform;
 #[path = "rune_image_editor/widgets.rs"]
 mod widgets;
 
 use rune::{
-    el, row, text, App, AppSpec, Color, Cx, El, FileDialogOptions, Key, KeyEvent, Mods, Pixels,
-    TextEdit, TextStyle, Titlebar, Tx,
+    el, row, text, App, AppSpec, Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent, Mods,
+    Pixels, TextEdit, TextStyle, Titlebar, Tx,
 };
 use std::path::PathBuf;
 
@@ -39,6 +57,8 @@ use super::window::background_panel;
 use super::EditorError;
 use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
 
+/// Wallpapers shown before the grid is expanded.
+const SCREEN_WALLPAPERS: usize = 15;
 const DEFAULT_WIDTH: f32 = 1560.0;
 const DEFAULT_HEIGHT: f32 = 900.0;
 const MIN_WIDTH: f32 = 980.0;
@@ -80,23 +100,50 @@ pub(super) struct RuneImageEditorState {
     pub frame_previews: Vec<Pixels>,
     pub shadow_previews: Vec<Pixels>,
     transform_tab: TransformTab,
-    drag_active: bool,
-    pub(super) text_edit: TextEdit,
-    text_edit_active: bool,
-    text_edit_point: Option<Point>,
-    text_edit_width: f64,
-    text_edit_height: f64,
-    select_drag_active: bool,
-    color_picker_open: bool,
-    crop_drag_active: bool,
+    transform_views: transform::TransformViews,
+    copy_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    share_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Space turns a canvas drag into a pan, as in the GTK editor.
+    space_held: bool,
+    /// None renders inline, which keeps tests deterministic.
+    renderer: Option<render::Renderer>,
+    /// The annotation layer, redrawn on every view.
+    overlay: Pixels,
+    gesture: interaction::Gesture,
+    /// Where the pointer last was over the canvas, and its shape there.
+    pointer: [f32; 2],
+    cursor: Cursor,
+    /// The last frame was a rough one.
+    needs_sharp: bool,
+    /// The canvas is `backdrop` with `pixels` over it, not `pixels` alone.
+    layered: bool,
+    backdrop: Pixels,
+    /// Wallpapers already handed to the GPU, so switching back is free.
+    wallpaper_layers: std::collections::HashMap<PathBuf, Pixels>,
+    backdrop_overridden: bool,
+    last_backdrop: Option<String>,
+    /// Effects shown on screen are ahead of the committed picture.
+    effects_live: bool,
+    last_blink: f64,
+    /// The open tool-bar dropdown.
+    menu: Option<options::Menu>,
+    /// The floating custom colour panel.
+    picker: Option<picker::Picker>,
+    /// The Background tile popover that is open.
+    fill: Option<fill::Fill>,
+    /// The modal card raised over the editor, if any.
+    modal: Option<modal::Modal>,
+    /// Where a background Share reports its finished card.
+    output_inbox: Option<std::sync::mpsc::Receiver<modal::OutputModal>>,
+    /// Wakes the window when a background output finishes.
+    waker: Option<rune::Waker>,
+    frame_width: TextEdit,
+    frame_height: TextEdit,
     preview_dirty: bool,
     last_preview_render: f64,
     wallpaper_expanded: bool,
     open_section: Option<AppearanceSection>,
-    custom_colors: Vec<Option<DrawColor>>,
     pub(super) watermark_text: TextEdit,
-    eyedropper_active: bool,
-    eyedropper_dragging: bool,
 }
 
 impl RuneImageEditorState {
@@ -123,23 +170,36 @@ impl RuneImageEditorState {
                 frame_previews,
                 shadow_previews,
                 transform_tab: TransformTab::Zoom,
-                drag_active: false,
-                text_edit: TextEdit::default(),
-                text_edit_active: false,
-                text_edit_point: None,
-                text_edit_width: 0.0,
-                text_edit_height: 0.0,
-                select_drag_active: false,
-                color_picker_open: false,
-                crop_drag_active: false,
+                transform_views: Default::default(),
+                copy_busy: Default::default(),
+                share_busy: Default::default(),
+                space_held: false,
+                renderer: None,
+                overlay: Pixels::new(),
+                gesture: Default::default(),
+                pointer: [-1.0, -1.0],
+                cursor: Cursor::Default,
+                needs_sharp: false,
+                layered: false,
+                backdrop: Pixels::new(),
+                wallpaper_layers: Default::default(),
+                backdrop_overridden: false,
+                last_backdrop: None,
+                effects_live: false,
+                last_blink: 0.0,
+                menu: None,
+                picker: None,
+                fill: None,
+                modal: None,
+                output_inbox: None,
+                waker: None,
+                frame_width: TextEdit::default(),
+                frame_height: TextEdit::default(),
                 preview_dirty: false,
                 last_preview_render: 0.0,
                 wallpaper_expanded: false,
                 open_section: None,
-                custom_colors: load_persisted_custom_slot_colors(10),
                 watermark_text: TextEdit::default(),
-                eyedropper_active: false,
-                eyedropper_dragging: false,
             });
         };
         let (editor, pixels, preview_size) = load_editor_state(&path)?;
@@ -165,29 +225,43 @@ impl RuneImageEditorState {
             frame_previews,
             shadow_previews,
             transform_tab: TransformTab::Zoom,
-            drag_active: false,
-            text_edit: TextEdit::default(),
-            text_edit_active: false,
-            text_edit_point: None,
-            text_edit_width: 0.0,
-            text_edit_height: 0.0,
-            select_drag_active: false,
-            color_picker_open: false,
-            crop_drag_active: false,
+            transform_views: Default::default(),
+            copy_busy: Default::default(),
+            share_busy: Default::default(),
+            space_held: false,
+            renderer: None,
+            overlay: Pixels::new(),
+            gesture: Default::default(),
+            pointer: [-1.0, -1.0],
+            cursor: Cursor::Default,
+            needs_sharp: false,
+            layered: false,
+            backdrop: Pixels::new(),
+            wallpaper_layers: Default::default(),
+            backdrop_overridden: false,
+            last_backdrop: None,
+            effects_live: false,
+            last_blink: 0.0,
+            menu: None,
+            picker: None,
+            fill: None,
+            modal: None,
+            output_inbox: None,
+            waker: None,
+            frame_width: TextEdit::default(),
+            frame_height: TextEdit::default(),
             preview_dirty: false,
             last_preview_render: 0.0,
             wallpaper_expanded: false,
             open_section: None,
-            custom_colors: load_persisted_custom_slot_colors(10),
             watermark_text: TextEdit::default(),
-            eyedropper_active: false,
-            eyedropper_dragging: false,
         };
         state.watermark_text.text = state
             .editor
             .as_ref()
             .map(|e| e.watermark.text.clone())
             .unwrap_or_default();
+        state.sync_transform_views();
         Ok(state)
     }
 
@@ -216,6 +290,8 @@ impl RuneImageEditorState {
                 self.zoom = 1.0;
                 self.pan = [0.0, 0.0];
                 self.pan_start = [0.0, 0.0];
+                self.transform_views.mark_stale();
+                self.sync_transform_views();
             }
             Err(error) => eprintln!("Failed to load image for editing: {error}"),
         }
@@ -223,30 +299,185 @@ impl RuneImageEditorState {
 
     fn request_preview(&mut self) {
         self.preview_dirty = true;
+        self.transform_views.mark_stale();
     }
 
     fn poll_preview(&mut self, now: f64) -> bool {
-        if !self.preview_dirty || now - self.last_preview_render < 1.0 / 30.0 {
-            return false;
+        let received = self.receive_renders();
+        // The worker skips superseded jobs; inline rendering has to throttle.
+        let throttled = self.renderer.is_none() && now - self.last_preview_render < 1.0 / 30.0;
+        if !self.preview_dirty || throttled {
+            let rested = self.needs_sharp
+                && !self.preview_dirty
+                && now - self.last_preview_render > 0.3
+                && self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|renderer| !renderer.busy);
+            if rested {
+                self.needs_sharp = false;
+                self.render_job(None, true, false);
+            }
+            return received;
         }
         self.preview_dirty = false;
         self.last_preview_render = now;
-        self.refresh_preview();
+        if self.renderer.is_some() {
+            self.needs_sharp = true;
+            self.render_job(None, true, true);
+        } else {
+            self.render_preview(None);
+        }
         true
     }
 
+    fn receive_renders(&mut self) -> bool {
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
+        let mut changed = false;
+        for output in renderer.take() {
+            match output {
+                render::Output::Canvas {
+                    image,
+                    size,
+                    layering,
+                } => {
+                    self.apply_layering(layering);
+                    let (width, height) = image.dimensions();
+                    self.pixels.set(width, height, image.into_raw());
+                    self.preview_size = size;
+                    changed = true;
+                }
+                render::Output::Views(update) => {
+                    self.transform_views.apply(update);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn render_job(&mut self, draft: Option<AnnotationAction>, canvas: bool, interactive: bool) {
+        let (Some(editor), Some(renderer)) = (&self.editor, &mut self.renderer) else {
+            return;
+        };
+        let rebuild_views = self.transform_views.take_stale();
+        let resend_backdrop = canvas && std::mem::take(&mut self.backdrop_overridden);
+        let job = |draft| render::Job {
+            snapshot: Box::new(editor.export_snapshot()),
+            draft,
+            interactive,
+            rebuild_views,
+            rebuild_effects: self.effects_live,
+            resend_backdrop,
+        };
+        if draft.is_none() {
+            renderer.submit_views(job(None));
+        }
+        if canvas {
+            renderer.submit_canvas(job(draft));
+        }
+    }
+
+    /// Redraws whichever thumbnails no longer match, without touching the canvas.
+    pub(super) fn sync_transform_views(&mut self) {
+        if self.renderer.is_some() {
+            self.render_job(None, false, false);
+        } else {
+            self.build_transform_views();
+        }
+    }
+
     fn refresh_preview(&mut self) {
+        self.transform_views.mark_stale();
+        self.render_preview(None);
+    }
+
+    fn render_preview(&mut self, draft: Option<AnnotationAction>) {
+        if self.renderer.is_some() {
+            self.render_job(draft, true, false);
+            return;
+        }
         let Some(editor) = &self.editor else {
             return;
         };
-        match editor.render_final_image() {
-            Ok(image) => {
-                let (width, height) = image.dimensions();
-                self.pixels.set(width, height, image.into_raw());
-                self.preview_size = (width as f32, height as f32);
-            }
-            Err(error) => eprintln!("Failed to render editor preview: {error}"),
+        let mut document = editor.export_snapshot()();
+        if self.effects_live {
+            document.rebuild_effect_layer();
         }
+        let resend = std::mem::take(&mut self.backdrop_overridden);
+        let frame = render::compose(&document, draft.as_ref(), &mut self.last_backdrop, resend);
+        if let Some((image, layering)) = frame {
+            let (width, height) = image.dimensions();
+            self.apply_layering(layering);
+            self.pixels.set(width, height, image.into_raw());
+            self.preview_size = (width as f32, height as f32);
+        }
+        if draft.is_none() {
+            self.build_transform_views();
+        }
+    }
+
+    fn wallpaper_layer(&mut self, path: &std::path::Path) -> Option<Pixels> {
+        if let Some(layer) = self.wallpaper_layers.get(path) {
+            return Some(layer.clone());
+        }
+        let image = super::state::export::cached_screen_background(path)?;
+        let layer = Pixels::from_rgba(image.width(), image.height(), image.as_raw().clone());
+        self.wallpaper_layers
+            .insert(path.to_path_buf(), layer.clone());
+        Some(layer)
+    }
+
+    fn apply_layering(&mut self, layering: render::Layering) {
+        match layering {
+            render::Layering::Single => self.layered = false,
+            render::Layering::Keep => self.layered = true,
+            render::Layering::Over(backdrop) => {
+                let layer = match backdrop {
+                    render::Backdrop::Wallpaper(path) => self.wallpaper_layer(&path),
+                    render::Backdrop::Raster(image) => {
+                        let (width, height) = image.dimensions();
+                        Some(Pixels::from_rgba(width, height, image.into_raw()))
+                    }
+                };
+                if let Some(layer) = layer {
+                    self.backdrop = layer;
+                    self.layered = true;
+                }
+            }
+        }
+    }
+
+    /// Changes the fill. When it is already a layer of its own, the new one is
+    /// put up at once and the renderer catches up behind it.
+    pub(super) fn set_background_style(&mut self, style: BackgroundStyle) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.background_style = style;
+        let cheap = match &editor.background_style {
+            BackgroundStyle::PlainColor(_) => editor.background_noise <= 0.0,
+            BackgroundStyle::Gradient(_) | BackgroundStyle::Wallpaper(_) => {
+                editor.background_blur <= 0.0 && editor.background_noise <= 0.0
+            }
+            _ => false,
+        };
+        // A wallpaper not yet decoded is left to the renderer.
+        let ready = match &editor.background_style {
+            BackgroundStyle::Wallpaper(path) => {
+                super::state::export::cached_screen_background(path).is_some()
+            }
+            _ => true,
+        };
+        if self.layered && cheap && ready && editor.layerable() {
+            if let Some(backdrop) = render::backdrop(editor) {
+                self.apply_layering(render::Layering::Over(backdrop));
+                self.backdrop_overridden = true;
+            }
+        }
+        self.request_preview();
     }
 
     pub(super) fn checker(&self, dark: bool) -> &Pixels {
@@ -265,52 +496,14 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn select_tool(&mut self, tool: Tool) {
-        if self.text_edit_active && tool != Tool::Text {
+        self.close_menu();
+        if self.text_edit_active() && tool != Tool::Text {
             self.commit_text_edit();
         }
         if let Some(editor) = &mut self.editor {
             editor.set_tool(tool);
         }
-    }
-
-    pub(super) fn is_drawing_tool(&self) -> bool {
-        matches!(
-            self.active_tool(),
-            Tool::Pen
-                | Tool::Highlighter
-                | Tool::Arrow
-                | Tool::Line
-                | Tool::Box
-                | Tool::Circle
-                | Tool::Obfuscate
-                | Tool::Focus
-        )
-    }
-
-    pub(super) fn is_dragging_annotation(&self) -> bool {
-        self.drag_active
-    }
-
-    pub(super) fn tool_panel_visible(&self) -> bool {
-        self.is_drawing_tool() || matches!(self.active_tool(), Tool::Text | Tool::Number)
-    }
-
-    pub(super) fn tool_title(&self) -> &'static str {
-        match self.active_tool() {
-            Tool::Pen => "Pen",
-            Tool::Highlighter => "Highlighter",
-            Tool::Arrow => "Arrow",
-            Tool::Line => "Line",
-            Tool::Box => "Box",
-            Tool::Circle => "Circle",
-            Tool::Obfuscate => "Obfuscate",
-            Tool::Focus => "Focus",
-            Tool::Text => "Text",
-            Tool::Number => "Number",
-            Tool::Crop => "Crop",
-            Tool::Select => "Select",
-            Tool::Background => "Background",
-        }
+        self.refresh_cursor();
     }
 
     pub(super) fn stroke_size(&self) -> f32 {
@@ -434,193 +627,6 @@ impl RuneImageEditorState {
         }
     }
 
-    pub(super) fn inverse_arrow_direction(&self) -> bool {
-        self.editor
-            .as_ref()
-            .map(|editor| editor.inverse_arrow_direction)
-            .unwrap_or(false)
-    }
-
-    pub(super) fn toggle_inverse_arrow_direction(&mut self) {
-        if let Some(editor) = &mut self.editor {
-            editor.inverse_arrow_direction = !editor.inverse_arrow_direction;
-        }
-    }
-
-    fn view_to_image(&self, x: f32, y: f32) -> Option<Point> {
-        let (rx, ry, rw, rh) = self.image_rect()?;
-        if rw <= 0.0 || rh <= 0.0 {
-            return None;
-        }
-        let editor = self.editor.as_ref()?;
-        if !editor.static_image_transform.is_identity() {
-            return None;
-        }
-        let layout = editor.background_layout_for(&editor.working_image);
-        let preview_x = f64::from(((x - rx) / rw).clamp(0.0, 1.0)) * layout.canvas_width;
-        let preview_y = f64::from(((y - ry) / rh).clamp(0.0, 1.0)) * layout.canvas_height;
-        let image_x =
-            ((preview_x - layout.image_rect.x) / layout.image_rect.width.max(1.0)).clamp(0.0, 1.0);
-        let image_y =
-            ((preview_y - layout.image_rect.y) / layout.image_rect.height.max(1.0)).clamp(0.0, 1.0);
-        let (width, height) = editor.working_image.dimensions();
-        Some(Point {
-            x: image_x * f64::from(width),
-            y: image_y * f64::from(height),
-        })
-    }
-
-    fn image_to_view(&self, point: Point) -> Option<(f32, f32)> {
-        let (rx, ry, rw, rh) = self.image_rect()?;
-        let editor = self.editor.as_ref()?;
-        if !editor.static_image_transform.is_identity() {
-            return None;
-        }
-        let layout = editor.background_layout_for(&editor.working_image);
-        let (width, height) = editor.working_image.dimensions();
-        let image_x = (point.x / f64::from(width)).clamp(0.0, 1.0);
-        let image_y = (point.y / f64::from(height)).clamp(0.0, 1.0);
-        let preview_x = layout.image_rect.x + image_x * layout.image_rect.width;
-        let preview_y = layout.image_rect.y + image_y * layout.image_rect.height;
-        let x = rx + (preview_x / layout.canvas_width) as f32 * rw;
-        let y = ry + (preview_y / layout.canvas_height) as f32 * rh;
-        Some((x, y))
-    }
-
-    fn image_to_view_scale(&self) -> Option<f32> {
-        let (_, _, rw, _) = self.image_rect()?;
-        let editor = self.editor.as_ref()?;
-        let layout = editor.background_layout_for(&editor.working_image);
-        let (width, _) = editor.working_image.dimensions();
-        if width == 0 || layout.canvas_width <= 0.0 {
-            return None;
-        }
-        Some((rw as f64 / layout.canvas_width * layout.image_rect.width / width as f64) as f32)
-    }
-
-    pub(super) fn text_edit_active(&self) -> bool {
-        self.text_edit_active
-    }
-
-    pub(super) fn text_overlay_rect(&self) -> Option<(f32, f32, f32, f32)> {
-        if !self.text_edit_active {
-            return None;
-        }
-        let editor = self.editor.as_ref()?;
-        let bounds = editor.active_text_bounds.as_ref()?;
-        let scale = self.image_to_view_scale()?;
-        let (x, y) = self.image_to_view(Point {
-            x: f64::from(bounds.rect.x),
-            y: f64::from(bounds.rect.y),
-        })?;
-        Some((
-            x,
-            y,
-            (bounds.rect.width as f32 * scale).max(220.0),
-            (bounds.rect.height as f32 * scale).max(44.0),
-        ))
-    }
-
-    pub(super) fn click_text(&mut self, x: f32, y: f32) {
-        let Some(point) = self.view_to_image(x, y) else {
-            return;
-        };
-        if self.text_edit_active {
-            self.commit_text_edit();
-        }
-        let view_scale = self.image_to_view_scale().map(f64::from).unwrap_or(1.0);
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        if editor.begin_select_drag_with_scale(point, view_scale) {
-            if matches!(
-                editor.selected_action(),
-                Some(AnnotationAction::Text { .. })
-            ) {
-                self.select_drag_active = true;
-                self.refresh_preview();
-                return;
-            }
-            editor.end_select_drag_without_rebuild();
-        }
-        editor.clear_selection();
-        let text_px = editor.text_pixel_size();
-        let initial_width = (text_px * 3.2).max(220.0);
-        let initial_height = (text_px * 1.45 + 16.0).max(44.0);
-        editor.begin_text_input(point, initial_width, initial_height);
-        self.text_edit = TextEdit::default();
-        self.text_edit_active = true;
-        self.text_edit_point = Some(point);
-        self.text_edit_width = initial_width;
-        self.text_edit_height = initial_height;
-    }
-
-    pub(super) fn commit_text_edit(&mut self) {
-        if !self.text_edit_active {
-            return;
-        }
-        let text = self.text_edit.text.clone();
-        let point = self.text_edit_point;
-        let width = self.text_edit_width;
-        let height = self.text_edit_height;
-        self.text_edit_active = false;
-        self.text_edit = TextEdit::default();
-        self.text_edit_point = None;
-        if let Some(editor) = &mut self.editor {
-            editor.cancel_text_input();
-            if let Some(point) = point {
-                if !text.trim().is_empty() {
-                    editor.begin_text_input(point, width, height);
-                    editor.insert_text_input_str(&text);
-                    editor.commit_active_text_input();
-                }
-            }
-        }
-        self.refresh_preview();
-    }
-
-    pub(super) fn cancel_text_edit(&mut self) {
-        self.text_edit_active = false;
-        self.text_edit = TextEdit::default();
-        self.text_edit_point = None;
-        if let Some(editor) = &mut self.editor {
-            editor.cancel_text_input();
-        }
-    }
-
-    fn crop_view_transform(&self) -> Option<ViewTransform> {
-        let (rx, ry, rw, rh) = self.image_rect()?;
-        let editor = self.editor.as_ref()?;
-        if !editor.static_image_transform.is_identity() {
-            return None;
-        }
-        let layout = editor.background_layout_for(&editor.working_image);
-        let (width, height) = editor.working_image.dimensions();
-        if width == 0 || height == 0 || layout.canvas_width <= 0.0 || layout.canvas_height <= 0.0 {
-            return None;
-        }
-        let scale = rw as f64 / layout.canvas_width * layout.image_rect.width / width as f64;
-        let origin_x = rx as f64 + layout.image_rect.x / layout.canvas_width * rw as f64;
-        let origin_y = ry as f64 + layout.image_rect.y / layout.canvas_height * rh as f64;
-        Some(ViewTransform {
-            scale,
-            offset_x: origin_x,
-            offset_y: origin_y,
-            image_width: width as f64,
-            image_height: height as f64,
-            has_background: false,
-            canvas_offset_x: origin_x,
-            canvas_offset_y: origin_y,
-            canvas_scale: scale,
-            canvas_width: width as f64,
-            canvas_height: height as f64,
-            image_rect_x: 0.0,
-            image_rect_y: 0.0,
-            canvas_draw_scale: 1.0,
-            static_preview: None,
-        })
-    }
-
     pub(super) fn crop_ratio(&self) -> CropAspectRatio {
         self.editor
             .as_ref()
@@ -669,206 +675,6 @@ impl RuneImageEditorState {
         }
     }
 
-    pub(super) fn crop_screen_rect(&self) -> Option<(f32, f32, f32, f32)> {
-        let rect = self.crop_rect()?;
-        let (x0, y0) = self.image_to_view(Point {
-            x: f64::from(rect.x),
-            y: f64::from(rect.y),
-        })?;
-        let (x1, y1) = self.image_to_view(Point {
-            x: f64::from(rect.x + rect.width),
-            y: f64::from(rect.y + rect.height),
-        })?;
-        Some((x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)))
-    }
-
-    pub(super) fn begin_crop_drag(&mut self, x: f32, y: f32) -> bool {
-        let Some(t) = self.crop_view_transform() else {
-            return false;
-        };
-        let Some(editor) = &mut self.editor else {
-            return false;
-        };
-        editor.begin_crop_drag_in_view(
-            Point {
-                x: f64::from(x),
-                y: f64::from(y),
-            },
-            t,
-        );
-        self.crop_drag_active = true;
-        true
-    }
-
-    pub(super) fn update_crop_drag(&mut self, x: f32, y: f32, shift: bool) {
-        if !self.crop_drag_active {
-            return;
-        }
-        let Some(t) = self.crop_view_transform() else {
-            return;
-        };
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        let point = t.view_to_image_clamped(Point {
-            x: f64::from(x),
-            y: f64::from(y),
-        });
-        editor.update_crop_drag(point, shift);
-    }
-
-    pub(super) fn finish_crop_drag(&mut self) {
-        if !self.crop_drag_active {
-            return;
-        }
-        self.crop_drag_active = false;
-        if let Some(editor) = &mut self.editor {
-            editor.end_crop_drag();
-        }
-    }
-
-    pub(super) fn is_crop_dragging(&self) -> bool {
-        self.crop_drag_active
-    }
-
-    pub(super) fn selection_overlay(&self) -> Option<(f32, f32, f32, f32, Vec<(f32, f32)>)> {
-        let editor = self.editor.as_ref()?;
-        let action = editor.selected_action()?;
-        let rect = super::selection::action_bounds_with_padding(action, 0.0)?;
-        let (x0, y0) = self.image_to_view(Point {
-            x: f64::from(rect.x),
-            y: f64::from(rect.y),
-        })?;
-        let (x1, y1) = self.image_to_view(Point {
-            x: f64::from(rect.x + rect.width),
-            y: f64::from(rect.y + rect.height),
-        })?;
-        let handles = super::selection::action_resize_handles(action)
-            .into_iter()
-            .filter_map(|(_, point)| self.image_to_view(point))
-            .collect();
-        Some((x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0), handles))
-    }
-
-    pub(super) fn begin_selection_drag(&mut self, x: f32, y: f32) -> bool {
-        let Some(point) = self.view_to_image(x, y) else {
-            return false;
-        };
-        let view_scale = self.image_to_view_scale().map(f64::from).unwrap_or(1.0);
-        let Some(editor) = &mut self.editor else {
-            return false;
-        };
-        self.select_drag_active = editor.begin_select_drag_with_scale(point, view_scale);
-        self.refresh_preview();
-        self.select_drag_active
-    }
-
-    pub(super) fn update_selection_drag(&mut self, x: f32, y: f32) {
-        if !self.select_drag_active {
-            return;
-        }
-        let Some(point) = self.view_to_image(x, y) else {
-            return;
-        };
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        if editor.update_select_drag(point) {
-            self.refresh_preview();
-        }
-    }
-
-    pub(super) fn finish_selection_drag(&mut self) {
-        if !self.select_drag_active {
-            return;
-        }
-        self.select_drag_active = false;
-        if let Some(editor) = &mut self.editor {
-            if editor.end_select_drag_without_rebuild_and_check_effect() {
-                editor.rebuild_effect_layer();
-            }
-        }
-        self.refresh_preview();
-    }
-
-    pub(super) fn is_selection_dragging(&self) -> bool {
-        self.select_drag_active
-    }
-
-    pub(super) fn click_number(&mut self, x: f32, y: f32) {
-        let Some(point) = self.view_to_image(x, y) else {
-            return;
-        };
-        let view_scale = self.image_to_view_scale().map(f64::from).unwrap_or(1.0);
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        if !editor.select_number_action_at_point_with_scale(point, view_scale) {
-            editor.add_number_marker(point);
-        }
-        self.refresh_preview();
-    }
-
-    pub(super) fn begin_drawing(&mut self, x: f32, y: f32) -> bool {
-        let Some(point) = self.view_to_image(x, y) else {
-            return false;
-        };
-        if let Some(editor) = &mut self.editor {
-            editor.begin_drag(point);
-            self.drag_active = true;
-            self.refresh_preview_with_draft();
-            return true;
-        }
-        false
-    }
-
-    pub(super) fn update_drawing(&mut self, x: f32, y: f32) {
-        if !self.drag_active {
-            return;
-        }
-        let Some(point) = self.view_to_image(x, y) else {
-            return;
-        };
-        if let Some(editor) = &mut self.editor {
-            editor.update_drag(point);
-            self.refresh_preview_with_draft();
-        }
-    }
-
-    pub(super) fn finish_drawing(&mut self, cancelled: bool) {
-        if !self.drag_active {
-            return;
-        }
-        self.drag_active = false;
-        if let Some(editor) = &mut self.editor {
-            if cancelled {
-                editor.clear_drag();
-            } else if let Some(action) = editor.finalize_drag_action() {
-                let needs_rebuild = EditorState::action_requires_effect_rebuild(&action);
-                editor.push_action(action);
-                if needs_rebuild {
-                    editor.rebuild_effect_layer();
-                }
-            }
-            self.refresh_preview();
-        }
-    }
-
-    fn refresh_preview_with_draft(&mut self) {
-        let Some(editor) = &self.editor else {
-            return;
-        };
-        let draft = editor.draft_action();
-        match editor.render_preview_with_draft(draft.as_ref()) {
-            Ok(image) => {
-                let (width, height) = image.dimensions();
-                self.pixels.set(width, height, image.into_raw());
-                self.preview_size = (width as f32, height as f32);
-            }
-            Err(error) => eprintln!("Failed to render editor draft: {error}"),
-        }
-    }
-
     pub(super) fn selected_color(&self) -> Color {
         let color = self
             .editor
@@ -881,20 +687,6 @@ impl RuneImageEditorState {
             (color.b.clamp(0.0, 1.0) * 255.0) as u8,
             (color.a.clamp(0.0, 1.0) * 255.0) as u8,
         )
-    }
-
-    pub(super) fn color_picker_open(&self) -> bool {
-        self.color_picker_open
-    }
-
-    pub(super) fn toggle_color_picker(&mut self) {
-        self.color_picker_open = !self.color_picker_open;
-    }
-
-    pub(super) fn set_color_index(&mut self, index: usize) {
-        if let Some(color) = super::color::DRAW_COLORS.get(index).copied() {
-            self.apply_color(color);
-        }
     }
 
     pub(super) fn wallpaper_expanded(&self) -> bool {
@@ -937,43 +729,12 @@ impl RuneImageEditorState {
             editor.background_style = BackgroundStyle::PlainColor(color);
         } else {
             editor.selected_color = color;
-            if editor.active_text_input.is_some() {
-                let _ = editor.set_selected_action_color(color);
+            if let Some(input) = editor.active_text_input.as_mut() {
+                input.color = color;
             }
+            let _ = editor.set_selected_action_color(color);
         }
         self.request_preview();
-    }
-
-    pub(super) fn set_color_opacity(&mut self, value: f32) {
-        let color = self
-            .active_color()
-            .with_alpha(f64::from(value).clamp(0.0, 1.0));
-        self.apply_color(color);
-    }
-
-    pub(super) fn custom_colors(&self) -> &[Option<DrawColor>] {
-        &self.custom_colors
-    }
-
-    pub(super) fn add_current_color(&mut self) {
-        let color = self.active_color();
-        if let Some(slot) = self.custom_colors.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(color);
-            save_persisted_custom_slot_colors(&self.custom_colors);
-        }
-    }
-
-    pub(super) fn remove_custom_color(&mut self, index: usize) {
-        if let Some(slot) = self.custom_colors.get_mut(index) {
-            *slot = None;
-            save_persisted_custom_slot_colors(&self.custom_colors);
-        }
-    }
-
-    pub(super) fn apply_custom_color(&mut self, index: usize) {
-        if let Some(Some(color)) = self.custom_colors.get(index).copied() {
-            self.apply_color(color);
-        }
     }
 
     pub(super) fn background_is_gradient(&self) -> bool {
@@ -1231,67 +992,6 @@ impl RuneImageEditorState {
         }
     }
 
-    pub(super) fn eyedropper_active(&self) -> bool {
-        self.eyedropper_active
-    }
-
-    pub(super) fn start_eyedropper(&mut self) {
-        self.eyedropper_active = true;
-        self.eyedropper_dragging = false;
-    }
-
-    pub(super) fn eyedropper_dragging(&self) -> bool {
-        self.eyedropper_dragging
-    }
-
-    pub(super) fn begin_eyedropper_sample(&mut self, x: f32, y: f32) {
-        self.eyedropper_dragging = true;
-        self.sample_color_at(x, y);
-    }
-
-    pub(super) fn end_eyedropper(&mut self) {
-        self.eyedropper_dragging = false;
-        self.eyedropper_active = false;
-    }
-
-    pub(super) fn sample_color_at(&mut self, x: f32, y: f32) {
-        let Some((rx, ry, rw, rh)) = self.image_rect() else {
-            return;
-        };
-        if x < rx || y < ry || x >= rx + rw || y >= ry + rh {
-            return;
-        }
-        let Some((width, height, bytes)) = self.pixels.to_rgba() else {
-            return;
-        };
-        let px = (((x - rx) / rw) * width as f32).clamp(0.0, width as f32 - 1.0) as u32;
-        let py = (((y - ry) / rh) * height as f32).clamp(0.0, height as f32 - 1.0) as u32;
-        let offset = ((py * width + px) * 4) as usize;
-        if let Some(pixel) = bytes.get(offset..offset + 4) {
-            let color = DrawColor::new(
-                f64::from(pixel[0]) / 255.0,
-                f64::from(pixel[1]) / 255.0,
-                f64::from(pixel[2]) / 255.0,
-                f64::from(pixel[3]) / 255.0,
-            );
-            self.apply_color(color);
-        }
-    }
-
-    pub(super) fn selected_color_hex(&self) -> String {
-        let color = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.selected_color)
-            .unwrap_or_else(|| DrawColor::new(1.0, 1.0, 1.0, 1.0));
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            (color.r.clamp(0.0, 1.0) * 255.0) as u8,
-            (color.g.clamp(0.0, 1.0) * 255.0) as u8,
-            (color.b.clamp(0.0, 1.0) * 255.0) as u8
-        )
-    }
-
     pub(super) fn background_is_none(&self) -> bool {
         matches!(
             self.editor.as_ref().map(|editor| &editor.background_style),
@@ -1350,24 +1050,17 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn apply_wallpaper(&mut self, index: usize) {
-        let Some(path) = self
+        if let Some(path) = self
             .wallpapers
             .get(index)
             .map(|wallpaper| wallpaper.path.clone())
-        else {
-            return;
-        };
-        if let Some(editor) = &mut self.editor {
-            editor.background_style = BackgroundStyle::Wallpaper(path);
-            self.request_preview();
+        {
+            self.set_background_style(BackgroundStyle::Wallpaper(path));
         }
     }
 
     fn set_wallpaper_path(&mut self, path: PathBuf) {
-        if let Some(editor) = &mut self.editor {
-            editor.background_style = BackgroundStyle::Wallpaper(path);
-            self.request_preview();
-        }
+        self.set_background_style(BackgroundStyle::Wallpaper(path));
     }
 
     pub(super) fn choose_background_image(&mut self, tx: &mut Tx) {
@@ -1427,12 +1120,14 @@ impl RuneImageEditorState {
 
     pub(super) fn set_transform_tab(&mut self, tab: TransformTab) {
         self.transform_tab = tab;
+        self.sync_transform_views();
     }
 
     fn set_transform(&mut self, transform: StaticImageTransform) {
         if let Some(editor) = &mut self.editor {
             if editor.set_static_image_transform(transform) {
-                self.request_preview();
+                // The pose leaves the thumbnails' layers untouched.
+                self.preview_dirty = true;
             }
         }
     }
@@ -1465,6 +1160,18 @@ impl RuneImageEditorState {
         let mut transform = self.transform();
         transform.pos_y = f64::from(value);
         self.set_transform(transform);
+    }
+
+    pub(super) fn begin_gesture(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.begin_history_interaction();
+        }
+    }
+
+    pub(super) fn end_gesture(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.finish_history_interaction();
+        }
     }
 
     pub(super) fn reset_transform(&mut self) {
@@ -1565,12 +1272,11 @@ impl RuneImageEditorState {
             }
         }
         if key == &Key::Escape {
-            if self.color_picker_open {
-                self.color_picker_open = false;
+            if self.stop_sampling() {
                 return true;
             }
-            if self.select_drag_active {
-                self.finish_selection_drag();
+            if self.menu.is_some() || self.picker.is_some() || self.fill.is_some() {
+                self.close_menu();
                 return true;
             }
             if self.active_tool() == Tool::Select {
@@ -1652,6 +1358,17 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
+        let Some(capabilities) = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.studio_capabilities())
+        else {
+            return;
+        };
+        if !self.studio_gate(capabilities, |s, tx| s.export_dialog(tx), None) {
+            return;
+        }
+        let access = crate::studio_entitlement::studio_access(capabilities);
         let file_name = self
             .path
             .as_ref()
@@ -1668,25 +1385,41 @@ impl RuneImageEditorState {
         .filter("PNG image", &["png"]);
         tx.save_file(
             options,
-            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+            move |s: &mut RuneImageEditorState, result, _: &mut Tx| {
                 if let Ok(Some(path)) = result {
-                    s.save_export(path);
+                    s.save_export(path, access);
                 }
             },
         );
     }
 
-    fn save_export(&self, path: PathBuf) {
-        let Some(editor) = &self.editor else {
-            return;
+    fn save_export(&mut self, path: PathBuf, access: crate::studio_entitlement::StudioAccess) {
+        let outcome = match &self.editor {
+            Some(editor) => editor
+                .to_final_image()
+                .map_err(|error| error.to_string())
+                .and_then(|image| {
+                    image.save(&path).map_err(|error| {
+                        format!("Failed to export image to {}: {error}", path.display())
+                    })
+                }),
+            None => return,
         };
-        match editor.to_final_image() {
-            Ok(image) => {
-                if let Err(error) = image.save(&path) {
-                    eprintln!("Failed to export image to {}: {error}", path.display());
-                }
+        match outcome {
+            Ok(()) => {
+                let remaining = crate::studio_entitlement::finish_trial_export(access);
+                self.open_modal(modal::Modal::output(
+                    crate::i18n::t("Export complete"),
+                    path.display().to_string(),
+                    remaining,
+                    crate::i18n::t("Open folder"),
+                    modal::OutputAction::OpenFolder(path),
+                ));
             }
-            Err(error) => eprintln!("Failed to render image for export: {error}"),
+            Err(error) => crate::utils::notify::desktop_notification_important(
+                &crate::i18n::t("Export failed"),
+                &error,
+            ),
         }
     }
 }
@@ -1705,8 +1438,27 @@ fn load_editor_state(
     path: &std::path::Path,
 ) -> Result<(EditorState, Pixels, (f32, f32)), EditorError> {
     let image = super::window::load_editor_image(path).map_err(EditorError::ImageLoad)?;
-    let editor = EditorState::new(image);
-    let rendered = editor.render_final_image()?;
+    let mut editor = EditorState::new(image);
+    // Tests must not depend on this machine's saved preferences.
+    if !cfg!(test) {
+        super::preferences::load_editor_prefs().apply_to_state(&mut editor);
+    }
+    let mark = &mut editor.watermark;
+    if !mark.canvas && mark.image_file_name.is_none() && mark.text.is_empty() {
+        mark.mode = WatermarkMode::ImageText;
+        mark.size = 0.14;
+        mark.inset = 0.05;
+        mark.position = (0.5, 1.0);
+    }
+    mark.canvas = true;
+    if !cfg!(test) {
+        editor.restart_text_detection();
+    }
+    let rendered = {
+        let mut base = editor.export_snapshot()();
+        render::strip_overlay_annotations(&mut base);
+        base.render_final_image()?
+    };
     let (width, height) = rendered.dimensions();
     Ok((
         editor,
@@ -1809,13 +1561,21 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
                             .color(t.text),
                     )
                     .child(close_button(&t)),
-            );
+            )
+            .children(modal::view(s, &t, dark));
     }
     row()
         .key("root")
         .w_full()
         .h_full()
         .fill(t.bg)
+        .on_key_up(|s: &mut RuneImageEditorState, ev: &KeyEvent, _: &mut Tx| {
+            let space = matches!(&ev.key, Key::Text(text) if text == " ");
+            if space {
+                s.space_held = false;
+            }
+            space
+        })
         .accepts_files(is_supported_image)
         .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
             s.load_dropped_paths(paths)
@@ -1823,30 +1583,86 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .child(appearance::appearance_sidebar(s, &t))
         .child(canvas::canvas_area(s, &t, dark))
         .child(sidebar::transform_sidebar(s, &t))
+        .children(options::intensity(s, &t))
+        .children(picker::panel(s, &t))
+        .children(fill::popover(s, &t))
+        .children(fill::loupe(s, &t))
+        .children(options::menu(s, &t))
+        .children(modal::view(s, &t, dark))
 }
 
 fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
-    let changed = s.poll_preview(now);
-    if s.preview_dirty && !changed {
+    let mut changed = s.poll_preview(now);
+    let mut outputs = Vec::new();
+    if let Some(inbox) = &s.output_inbox {
+        while let Ok(output) = inbox.try_recv() {
+            outputs.push(output);
+        }
+    }
+    if !outputs.is_empty() {
+        s.output_inbox = None;
+        for output in outputs {
+            s.open_modal(modal::Modal::Output(output));
+            changed = true;
+        }
+    }
+    let typing = s.text_edit_active();
+    if typing && now - s.last_blink > 0.5 {
+        s.last_blink = now;
+        if let Some(editor) = &mut s.editor {
+            editor.tick_cursor_blink();
+        }
+        changed = true;
+    }
+    let rendering = s.renderer.as_ref().is_some_and(|renderer| renderer.busy);
+    if (s.preview_dirty && !changed) || rendering || s.needs_sharp || typing {
         tx.request_poll();
     }
     changed
 }
 
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    if s.text_edit_active() {
+    if s.modal.is_some() {
         return false;
+    }
+    if s.text_key(&ev.key, ev.mods) {
+        return true;
+    }
+    if matches!(&ev.key, Key::Text(text) if text == " ") {
+        s.space_held = true;
+        return true;
     }
     s.handle_key(&ev.key, ev.mods)
 }
 
 pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError> {
     crate::usage_telemetry::record_editor_opened();
-    let state = RuneImageEditorState::load(path)?;
+    let mut state = RuneImageEditorState::load(path)?;
+    state.renderer = Some(render::Renderer::new());
+    let visible: Vec<PathBuf> = state
+        .wallpapers
+        .iter()
+        .take(SCREEN_WALLPAPERS)
+        .map(|wallpaper| wallpaper.path.clone())
+        .collect();
+    std::thread::spawn(move || {
+        for path in visible {
+            let _ = super::state::export::screen_background(&path);
+        }
+    });
+    // The worker keeps its own thumbnail layers, so hand it the first document.
+    state.transform_views.mark_stale();
+    state.sync_transform_views();
     let spec = AppSpec {
         min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
         on_key: Some(on_key),
         poll: Some(poll),
+        setup: Some(|s: &mut RuneImageEditorState, waker| {
+            s.waker = Some(waker.clone());
+            if let Some(renderer) = &s.renderer {
+                renderer.set_waker(waker);
+            }
+        }),
         ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
     };
     App::new(spec)
@@ -1865,6 +1681,7 @@ mod tests {
     use super::*;
     use image::RgbaImage;
     use rune::{Env, Runtime};
+    use rune::{Key, Mods};
 
     fn test_state() -> RuneImageEditorState {
         test_state_sized(2, 2)
@@ -1892,23 +1709,36 @@ mod tests {
             frame_previews: load_material_previews().0,
             shadow_previews: load_material_previews().1,
             transform_tab: TransformTab::Zoom,
-            drag_active: false,
-            text_edit: TextEdit::default(),
-            text_edit_active: false,
-            text_edit_point: None,
-            text_edit_width: 0.0,
-            text_edit_height: 0.0,
-            select_drag_active: false,
-            color_picker_open: false,
-            crop_drag_active: false,
+            transform_views: Default::default(),
+            copy_busy: Default::default(),
+            share_busy: Default::default(),
+            space_held: false,
+            renderer: None,
+            overlay: Pixels::new(),
+            gesture: Default::default(),
+            pointer: [-1.0, -1.0],
+            cursor: Cursor::Default,
+            needs_sharp: false,
+            layered: false,
+            backdrop: Pixels::new(),
+            wallpaper_layers: Default::default(),
+            backdrop_overridden: false,
+            last_backdrop: None,
+            effects_live: false,
+            last_blink: 0.0,
+            menu: None,
+            picker: None,
+            fill: None,
+            modal: None,
+            output_inbox: None,
+            waker: None,
+            frame_width: TextEdit::default(),
+            frame_height: TextEdit::default(),
             preview_dirty: false,
             last_preview_render: 0.0,
             wallpaper_expanded: false,
             open_section: None,
-            custom_colors: vec![None; 10],
             watermark_text: TextEdit::default(),
-            eyedropper_active: false,
-            eyedropper_dragging: false,
         }
     }
 
@@ -1965,6 +1795,8 @@ mod tests {
         rt.click("zoom-reset");
         assert_eq!(rt.state.zoom, 1.0);
         rt.click("background-color");
+        assert!(rt.find("fill-popover").is_some());
+        rt.click("fill-square");
         assert!(rt.state.background_is_color());
         rt.click("background-none");
         assert!(rt.state.background_is_none());
@@ -1972,6 +1804,414 @@ mod tests {
         assert_eq!(rt.state.transform_tab(), TransformTab::Tilt);
         rt.click("tab-zoom");
         assert_eq!(rt.state.transform_tab(), TransformTab::Zoom);
+    }
+
+    #[test]
+    fn a_finished_render_wakes_the_window() {
+        let mut state = test_state_sized(400, 300);
+        let renderer = render::Renderer::new();
+        let (sender, woken) = std::sync::mpsc::channel();
+        renderer.set_waker(std::sync::Arc::new(move || {
+            let _ = sender.send(());
+        }));
+        state.renderer = Some(renderer);
+        state.refresh_preview();
+        woken
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the worker never woke the window");
+    }
+
+    #[test]
+    fn the_fill_popovers_write_the_background() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        let fill =
+            |state: &RuneImageEditorState| state.editor.as_ref().unwrap().background_style.clone();
+        rt.frame(0.0);
+        rt.click("background-color");
+        // Opening the popover changes nothing until a value is picked.
+        assert!(rt.state.background_is_none());
+        rt.click("fill-square");
+        assert!(matches!(fill(&rt.state), BackgroundStyle::PlainColor(_)));
+        rt.click("fill-tab-gradient");
+        let points = |state: &RuneImageEditorState| match fill(state) {
+            BackgroundStyle::Gradient(gradient) => gradient.stops.len(),
+            other => panic!("expected a gradient, got {other:?}"),
+        };
+        assert_eq!(points(&rt.state), 2);
+        rt.click("gradient-add");
+        assert_eq!(points(&rt.state), 3);
+        rt.click("gradient-remove");
+        assert_eq!(points(&rt.state), 2);
+        rt.click("background-image");
+        assert!(rt.find("fill-choose-image").is_some());
+        rt.click("background-image");
+        assert!(rt.find("fill-popover").is_none());
+    }
+
+    #[test]
+    fn the_eyedropper_hides_the_popover_and_names_what_it_is_over() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("background-color");
+        rt.click("fill-eyedropper");
+        assert!(rt.find("fill-popover").is_none());
+        let (x, y, width, height) = rt.state.image_rect().unwrap();
+        let (x, y) = (x + width * 0.5, y + height * 0.5);
+        rt.pointer_move(theme::SIDEBAR_WIDTH + x, y);
+        rt.frame(0.016);
+        assert!(rt.find("eyedropper-loupe").is_some());
+        assert_eq!(rt.state.sampled(), Some(((255, 0, 0), "Red")));
+        let (wx, wy) = (theme::SIDEBAR_WIDTH + x, y);
+        rt.pointer_down(wx, wy);
+        rt.frame(0.024);
+        rt.pointer_up(wx, wy);
+        rt.frame(0.032);
+        assert!(rt.find("fill-popover").is_some());
+        assert!(rt.find("eyedropper-loupe").is_none());
+        assert!(rt.state.background_is_color());
+    }
+
+    #[test]
+    fn the_obfuscate_slider_redraws_the_region_before_release() {
+        let mut state = canvas_state(Tool::Obfuscate);
+        // A picture with detail for the pixelation to change.
+        let editor = state.editor.as_mut().unwrap();
+        let detail = RgbaImage::from_fn(400, 300, |x, y| {
+            image::Rgba([(x * 37 % 251) as u8, (y * 53 % 241) as u8, 0, 255])
+        });
+        editor.base_image = std::sync::Arc::new(detail);
+        editor.working_image = editor.base_image.clone();
+        drag(&mut state, (0.2, 0.2), (0.7, 0.7));
+        let committed = state.editor.as_ref().unwrap().working_image.clone();
+        let before = state.pixels.to_rgba().unwrap().2;
+        state.set_tool_intensity(1.0);
+        assert!(state.poll_preview(10.0));
+        assert_ne!(state.pixels.to_rgba().unwrap().2, before, "no live redraw");
+        // The committed picture only changes on release.
+        assert!(std::sync::Arc::ptr_eq(
+            &committed,
+            &state.editor.as_ref().unwrap().working_image
+        ));
+        state.commit_intensity();
+        assert_ne!(
+            committed.as_raw(),
+            state.editor.as_ref().unwrap().working_image.as_raw()
+        );
+    }
+
+    #[test]
+    fn stacked_layers_match_the_exported_picture() {
+        use crate::capture::editor::types::{CropAspectRatio, FrameStyle};
+        let mut checked = 0;
+        for style in FrameStyle::ALL {
+            let mut editor = EditorState::new(RgbaImage::from_fn(200, 150, |x, y| {
+                image::Rgba([(x % 200) as u8, (y % 150) as u8, 90, 255])
+            }));
+            editor.frame_style = style;
+            let spec = style.spec();
+            editor.border_thickness = spec.border_thickness;
+            editor.border_color = spec.border_color;
+            editor.background_style = BackgroundStyle::Gradient(Default::default());
+            editor.background_aspect_ratio = CropAspectRatio::Square;
+            editor.background_padding = 30.0;
+            editor.background_corner_radius = 20.0;
+            editor.background_noise = 0.4;
+            editor.shadow_opacity = 0.6;
+            editor.shadow_blur = 24.0;
+            editor.shadow_offset_y = 10.0;
+            if !editor.layerable() {
+                continue;
+            }
+            let full = editor.render_final_image().unwrap();
+            let mut stacked = editor.render_backdrop().unwrap();
+            let top = editor.export_snapshot()().into_foreground().unwrap();
+            assert_eq!(stacked.dimensions(), top.dimensions(), "{style:?}");
+            assert_eq!(stacked.dimensions(), full.dimensions(), "{style:?}");
+            image::imageops::overlay(&mut stacked, &top, 0, 0);
+            let worst = stacked
+                .as_raw()
+                .iter()
+                .zip(full.as_raw())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(worst <= 3, "{style:?} differs by {worst}");
+            checked += 1;
+        }
+        assert!(checked >= 6, "only {checked} frame styles can be layered");
+    }
+
+    #[test]
+    fn a_new_fill_shows_before_the_card_is_recomposed() {
+        let mut state = test_state_sized(400, 300);
+        state.set_background_style(BackgroundStyle::PlainColor(DrawColor::new(
+            1.0, 0.0, 0.0, 1.0,
+        )));
+        assert!(state.poll_preview(10.0));
+        assert!(state.layered);
+        // The next colour is on screen at once, with no render in between.
+        state.set_background_style(BackgroundStyle::PlainColor(DrawColor::new(
+            0.0, 0.0, 1.0, 1.0,
+        )));
+        assert_eq!(state.backdrop.to_rgba().unwrap().2, vec![0, 0, 255, 255]);
+        state.set_background_style(BackgroundStyle::None);
+        assert!(state.poll_preview(20.0));
+        assert!(!state.layered);
+    }
+
+    #[test]
+    fn annotations_outside_the_screenshot_are_exported() {
+        use crate::capture::editor::types::CropAspectRatio;
+        for tool in [Tool::Line, Tool::Box, Tool::Pen] {
+            let mut state = test_state_sized(400, 300);
+            state.editor.as_mut().unwrap().background_aspect_ratio = CropAspectRatio::Square;
+            state.refresh_preview();
+            state.canvas_size = [1000.0, 700.0];
+            state.select_tool(tool);
+            state.editor.as_mut().unwrap().selected_color = DrawColor::new(0.0, 1.0, 0.0, 1.0);
+            let (x, y, width, height) = state.image_rect().unwrap();
+            // Both ends sit in the empty band above the picture.
+            state.pointer_down(x + width * 0.2, y + height * 0.03, 1);
+            state.pointer_move(x + width * 0.8, y + height * 0.08, false);
+            state.pointer_up(x + width * 0.8, y + height * 0.08, false);
+            let editor = state.editor.as_ref().unwrap();
+            let layout = editor.background_layout_for(&editor.working_image);
+            let image = editor.render_final_image().unwrap();
+            let top = layout.image_rect.y as u32;
+            let green = image
+                .enumerate_pixels()
+                .filter(|(_, y, p)| *y + 4 < top && p[1] > 150 && p[0] < 100 && p[3] > 150)
+                .count();
+            assert!(green > 0, "{tool:?} is missing from the export");
+        }
+    }
+
+    #[test]
+    fn the_render_worker_delivers_a_screen_sized_preview() {
+        let mut state = test_state_sized(3200, 2000);
+        state.renderer = Some(render::Renderer::new());
+        state.pixels = Pixels::new();
+        state.refresh_preview();
+        let started = std::time::Instant::now();
+        let mut now = 0.0;
+        while state
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.busy)
+        {
+            assert!(started.elapsed().as_secs() < 60, "render worker stalled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            now += 1.0;
+            state.poll_preview(now);
+        }
+        let (width, height, _) = state.pixels.to_rgba().unwrap();
+        assert!(width <= 1600 && height <= 1600);
+        // The canvas still measures the picture at its full size.
+        assert_eq!(state.preview_size, (3200.0, 2000.0));
+    }
+
+    /// A state with a 400x300 picture and no frame ratio, so view points map
+    /// plainly onto it.
+    fn canvas_state(tool: Tool) -> RuneImageEditorState {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(tool);
+        state
+    }
+
+    fn at(state: &RuneImageEditorState, fx: f32, fy: f32) -> (f32, f32) {
+        let (x, y, width, height) = state.image_rect().unwrap();
+        (x + width * fx, y + height * fy)
+    }
+
+    fn drag(state: &mut RuneImageEditorState, from: (f32, f32), to: (f32, f32)) {
+        let (x, y) = at(state, from.0, from.1);
+        state.pointer_down(x, y, 1);
+        let (x, y) = at(state, to.0, to.1);
+        state.pointer_move(x, y, false);
+        state.pointer_up(x, y, false);
+    }
+
+    fn actions(state: &RuneImageEditorState) -> &[AnnotationAction] {
+        &state.editor.as_ref().unwrap().actions
+    }
+
+    #[test]
+    fn dragging_draws_the_armed_tool_and_shows_it_while_drawing() {
+        let mut state = canvas_state(Tool::Obfuscate);
+        let (x, y) = at(&state, 0.2, 0.2);
+        state.pointer_down(x, y, 1);
+        let (x, y) = at(&state, 0.6, 0.5);
+        state.pointer_move(x, y, false);
+        assert!(matches!(
+            state.editor.as_ref().unwrap().draft_action(),
+            Some(AnnotationAction::Obfuscate { .. })
+        ));
+        state.pointer_up(x, y, false);
+        assert_eq!(actions(&state).len(), 1);
+    }
+
+    #[test]
+    fn a_curved_arrow_bends_by_its_middle_handle() {
+        let mut state = canvas_state(Tool::Arrow);
+        state.editor.as_mut().unwrap().arrow_style =
+            crate::capture::editor::types::ArrowStyle::Curved;
+        drag(&mut state, (0.2, 0.5), (0.8, 0.5));
+        assert_eq!(actions(&state).len(), 1);
+        // Pressing the arrow selects it, then the middle handle pulls it.
+        let (x, y) = at(&state, 0.35, 0.5);
+        state.pointer_down(x, y, 1);
+        state.pointer_up(x, y, false);
+        drag(&mut state, (0.5, 0.5), (0.5, 0.2));
+        match &actions(&state)[0] {
+            AnnotationAction::Arrow {
+                control_points: Some(points),
+                ..
+            } => assert!(points[1].y < 120.0, "{points:?}"),
+            other => panic!("expected a bent arrow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typed_text_is_committed_and_escape_discards_it() {
+        let mut state = canvas_state(Tool::Text);
+        let (x, y) = at(&state, 0.2, 0.3);
+        state.pointer_down(x, y, 1);
+        state.pointer_up(x, y, false);
+        assert!(state.text_edit_active());
+        assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
+        state.commit_text_edit();
+        assert!(matches!(&actions(&state)[0], AnnotationAction::Text { text, .. } if text == "Hi"));
+
+        let (x, y) = at(&state, 0.2, 0.8);
+        state.pointer_down(x, y, 1);
+        state.text_key(&Key::Text("no".into()), Mods::default());
+        state.text_key(&Key::Escape, Mods::default());
+        assert!(!state.text_edit_active());
+        assert_eq!(actions(&state).len(), 1);
+    }
+
+    #[test]
+    fn numbers_are_placed_and_reselected() {
+        let mut state = canvas_state(Tool::Number);
+        for (fx, fy) in [(0.25, 0.3), (0.75, 0.7), (0.25, 0.3)] {
+            let (x, y) = at(&state, fx, fy);
+            state.pointer_down(x, y, 1);
+            state.pointer_up(x, y, false);
+        }
+        assert_eq!(actions(&state).len(), 2);
+        assert_eq!(
+            state.editor.as_ref().unwrap().selected_action_index,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_crop_drag_applies_to_the_picture() {
+        let mut state = canvas_state(Tool::Crop);
+        drag(&mut state, (0.0, 0.0), (0.5, 0.5));
+        assert!(state.can_apply_crop());
+        state.apply_crop();
+        let (width, height) = state.editor.as_ref().unwrap().base_image.dimensions();
+        assert!(width < 400 && height < 300);
+    }
+
+    #[test]
+    fn the_pointer_follows_the_tool_and_what_is_under_it() {
+        let mut state = canvas_state(Tool::Box);
+        let (x, y) = at(&state, 0.5, 0.5);
+        state.hover(x, y);
+        assert_eq!(state.cursor, Cursor::Crosshair);
+        drag(&mut state, (0.3, 0.3), (0.7, 0.7));
+        let (x, y) = at(&state, 0.7, 0.7);
+        state.hover(x, y);
+        assert_eq!(state.cursor, Cursor::ResizeNwse);
+        state.select_tool(Tool::Text);
+        let (x, y) = at(&state, 0.1, 0.1);
+        state.hover(x, y);
+        assert_eq!(state.cursor, Cursor::Text);
+        state.select_tool(Tool::Pen);
+        state.refresh_cursor();
+        assert!(matches!(state.cursor, Cursor::Image(_)));
+    }
+
+    #[test]
+    fn the_custom_colour_panel_recolours_and_closes() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        rt.click("option-color");
+        rt.click("palette-custom");
+        assert!(rt.find("color-picker").is_some());
+        assert!(rt.find("colors-content").is_none());
+        rt.click("picker-square");
+        rt.click("picker-close");
+        assert!(rt.find("color-picker").is_none());
+    }
+
+    #[test]
+    fn tool_menus_open_apply_and_close() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-arrow");
+        rt.click("option-arrow-style");
+        rt.click("arrow-style-2");
+        assert!(rt.state.menu.is_none());
+        assert_eq!(
+            rt.state.editor.as_ref().unwrap().arrow_style,
+            crate::capture::editor::types::ArrowStyle::Curved
+        );
+        rt.click("tool-text");
+        rt.click("option-text-size");
+        rt.click("text-size-2");
+        assert_eq!(rt.state.text_size(), 16.0);
+        rt.click("frame-ratio");
+        rt.click("frame-4");
+        assert_eq!(
+            rt.state.editor.as_ref().unwrap().background_aspect_ratio,
+            crate::capture::editor::types::CropAspectRatio::Square
+        );
+    }
+
+    #[test]
+    fn transform_panel_previews_and_applies_layouts() {
+        let mut state = test_state_sized(400, 300);
+        state.sync_transform_views();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("color-status").is_none());
+        assert!(rt.find("transform-preview").is_some());
+        assert!(rt.find("layout-0").is_some());
+        assert!(rt.find("layout-8").is_some());
+        rt.click("layout-1");
+        assert_eq!(rt.state.transform().yaw, -15.0);
+        rt.click("reset-transform");
+        assert!(rt.state.transform().is_identity());
     }
 
     #[test]
@@ -1995,84 +2235,6 @@ mod tests {
         rt.pointer_up(800.0, 500.0);
         rt.frame(0.016);
         assert_eq!(rt.state.editor.as_ref().unwrap().actions.len(), 1);
-    }
-
-    #[test]
-    fn pen_drag_commits_an_annotation() {
-        let mut state = test_state();
-        state.preview_size = (200.0, 200.0);
-        state.canvas_size = [1000.0, 700.0];
-        state.select_tool(Tool::Pen);
-        let (x, y, width, height) = state.image_rect().unwrap();
-        assert!(state.begin_drawing(x + width * 0.2, y + height * 0.2));
-        state.update_drawing(x + width * 0.5, y + height * 0.5);
-        state.update_drawing(x + width * 0.7, y + height * 0.6);
-        state.finish_drawing(false);
-        let editor = state.editor.as_ref().unwrap();
-        assert_eq!(editor.actions.len(), 1);
-        assert!(matches!(
-            editor.actions[0],
-            super::super::types::AnnotationAction::Pen { .. }
-        ));
-        assert!(editor.history_availability().0);
-    }
-
-    #[test]
-    fn text_click_commits_an_annotation() {
-        let mut state = test_state_sized(400, 300);
-        state.canvas_size = [1000.0, 700.0];
-        state.select_tool(Tool::Text);
-        let (x, y, width, height) = state.image_rect().unwrap();
-        state.click_text(x + width * 0.3, y + height * 0.4);
-        assert!(state.text_edit_active());
-        assert!(state.text_overlay_rect().is_some());
-        state.text_edit.insert("Hello");
-        state.commit_text_edit();
-        assert!(!state.text_edit_active());
-        let editor = state.editor.as_ref().unwrap();
-        assert_eq!(editor.actions.len(), 1);
-        match &editor.actions[0] {
-            AnnotationAction::Text { text, .. } => assert_eq!(text, "Hello"),
-            other => panic!("expected text action, got {other:?}"),
-        }
-        assert!(editor.history_availability().0);
-    }
-
-    #[test]
-    fn cancelling_text_edit_discards_the_annotation() {
-        let mut state = test_state_sized(400, 300);
-        state.canvas_size = [1000.0, 700.0];
-        state.select_tool(Tool::Text);
-        let (x, y, width, height) = state.image_rect().unwrap();
-        state.click_text(x + width * 0.3, y + height * 0.4);
-        state.text_edit.insert("Discard me");
-        state.cancel_text_edit();
-        assert!(!state.text_edit_active());
-        assert!(state.editor.as_ref().unwrap().actions.is_empty());
-    }
-
-    #[test]
-    fn number_click_places_and_reselects_markers() {
-        let mut state = test_state_sized(400, 300);
-        state.canvas_size = [1000.0, 700.0];
-        state.select_tool(Tool::Number);
-        let (x, y, width, height) = state.image_rect().unwrap();
-        state.click_number(x + width * 0.25, y + height * 0.3);
-        state.click_number(x + width * 0.75, y + height * 0.7);
-        let editor = state.editor.as_ref().unwrap();
-        assert_eq!(editor.actions.len(), 2);
-        assert!(matches!(
-            editor.actions[0],
-            AnnotationAction::Number { number: 1, .. }
-        ));
-        assert!(matches!(
-            editor.actions[1],
-            AnnotationAction::Number { number: 2, .. }
-        ));
-        state.click_number(x + width * 0.25, y + height * 0.3);
-        let editor = state.editor.as_ref().unwrap();
-        assert_eq!(editor.actions.len(), 2);
-        assert_eq!(editor.selected_action_index, Some(0));
     }
 
     #[test]
@@ -2171,80 +2333,15 @@ mod tests {
     }
 
     #[test]
-    fn color_picker_adds_and_removes_custom_colors() {
-        let state = test_state();
-        let mut rt = Runtime::new(
-            state,
-            view,
-            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
-            Env::new(true, 1.0),
-        );
-        rt.frame(0.0);
-        rt.click("tool-pen");
-        rt.click("color-status");
-        assert!(rt.find("custom-color-remove-0").is_none());
-        rt.click("add-current-color");
-        assert!(rt.state.custom_colors()[0].is_some());
-        assert!(rt.find("custom-color-remove-0").is_some());
-        rt.click("custom-color-remove-0");
-        assert!(rt.state.custom_colors()[0].is_none());
-    }
-
-    #[test]
-    fn color_picker_applies_a_palette_swatch() {
-        let state = test_state();
-        let mut rt = Runtime::new(
-            state,
-            view,
-            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
-            Env::new(true, 1.0),
-        );
-        rt.frame(0.0);
-        rt.click("tool-pen");
-        rt.click("color-status");
-        assert!(rt.find("colors-palette-1").is_some());
-        rt.click("colors-palette-1");
-        assert_eq!(rt.state.selected_color_hex(), "#0A84FF");
-    }
-
-    #[test]
-    fn select_drag_moves_a_number_marker() {
-        let mut state = test_state_sized(400, 300);
-        state.canvas_size = [1000.0, 700.0];
-        state.select_tool(Tool::Number);
-        let (x, y, width, height) = state.image_rect().unwrap();
-        let start_x = x + width * 0.3;
-        let start_y = y + height * 0.3;
-        state.click_number(start_x, start_y);
-        let before = match &state.editor.as_ref().unwrap().actions[0] {
-            AnnotationAction::Number { position, .. } => *position,
-            other => panic!("expected number marker, got {other:?}"),
-        };
-        state.select_tool(Tool::Select);
-        assert!(state.begin_selection_drag(start_x, start_y));
-        assert!(state.selection_overlay().is_some());
-        state.update_selection_drag(start_x + 40.0, start_y + 20.0);
-        state.finish_selection_drag();
-        let editor = state.editor.as_ref().unwrap();
-        let after = match &editor.actions[0] {
-            AnnotationAction::Number { position, .. } => *position,
-            other => panic!("expected number marker, got {other:?}"),
-        };
-        assert!(after.x > before.x);
-        assert!(after.y > before.y);
-        assert!(editor.history_availability().0);
-    }
-
-    #[test]
     fn keyboard_shortcuts_select_tools_and_undo() {
         let mut state = test_state_sized(400, 300);
         state.canvas_size = [1000.0, 700.0];
         assert!(state.handle_key(&Key::Text("p".to_string()), Mods::default()));
         assert_eq!(state.active_tool(), Tool::Pen);
         let (x, y, width, height) = state.image_rect().unwrap();
-        assert!(state.begin_drawing(x + width * 0.2, y + height * 0.2));
-        state.update_drawing(x + width * 0.5, y + height * 0.5);
-        state.finish_drawing(false);
+        state.pointer_down(x + width * 0.2, y + height * 0.2, 1);
+        state.pointer_move(x + width * 0.5, y + height * 0.5, false);
+        state.pointer_up(x + width * 0.5, y + height * 0.5, false);
         assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);
         assert!(state.handle_key(
             &Key::Command('z'),
@@ -2274,24 +2371,6 @@ mod tests {
             }
         ));
         assert_eq!(state.zoom, 1.0);
-    }
-
-    #[test]
-    fn crop_drag_and_apply_resize_the_image() {
-        let mut state = test_state_sized(400, 300);
-        state.canvas_size = [1000.0, 700.0];
-        state.select_tool(Tool::Crop);
-        let (x, y, width, height) = state.image_rect().unwrap();
-        assert!(state.begin_crop_drag(x + width * 0.25, y + height * 0.25));
-        state.update_crop_drag(x + width * 0.75, y + height * 0.75, false);
-        state.finish_crop_drag();
-        let rect = state.crop_rect().expect("crop rect should exist");
-        assert_eq!((rect.width, rect.height), (200, 151));
-        assert!(state.can_apply_crop());
-        state.apply_crop();
-        let editor = state.editor.as_ref().unwrap();
-        assert_eq!(editor.base_image.dimensions(), (200, 151));
-        assert_eq!(state.preview_size, (200.0, 151.0));
     }
 
     #[test]
@@ -2390,5 +2469,181 @@ mod tests {
         state.zoom_fit();
         assert_eq!(state.zoom, 1.0);
         assert_eq!(state.pan, [0.0, 0.0]);
+    }
+
+    fn modal_runtime() -> Runtime<RuneImageEditorState> {
+        Runtime::new(
+            test_state(),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        )
+    }
+
+    #[test]
+    fn the_confirm_card_skips_and_runs_its_action() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let flag = seen.clone();
+        rt.state.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Destructive,
+            "Delete motion clip?",
+            "This cannot be undone.",
+            "Delete",
+            Some("Don't show this again"),
+            move |_, skip, _| flag.set(Some(skip)),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("confirm-modal").is_some());
+        assert!(rt.find("modal-skip").is_some());
+        rt.click("modal-skip");
+        rt.frame(0.032);
+        rt.click("confirm-primary");
+        rt.frame(0.048);
+        assert_eq!(seen.get(), Some(true));
+        assert!(rt.find("confirm-modal").is_none());
+    }
+
+    #[test]
+    fn the_confirm_card_cancels_without_running_its_action() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran.clone();
+        rt.state.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Warning,
+            "Switch to Motion?",
+            "Motion uses a snapshot.",
+            "Continue",
+            None,
+            move |_, _, _| flag.set(true),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.click("confirm-cancel");
+        rt.frame(0.032);
+        assert!(!ran.get());
+        assert!(rt.find("confirm-modal").is_none());
+
+        let flag = ran.clone();
+        rt.state.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Warning,
+            "Switch to Motion?",
+            "Motion uses a snapshot.",
+            "Continue",
+            None,
+            move |_, _, _| flag.set(true),
+        ));
+        rt.invalidate();
+        rt.frame(0.048);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.064);
+        assert!(!ran.get());
+        assert!(rt.find("confirm-modal").is_none());
+    }
+
+    #[test]
+    fn a_modal_blocks_editor_shortcuts_behind_it() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.open_modal(modal::Modal::output(
+            "Export complete",
+            "/tmp/apexshot-export.png",
+            None,
+            "Open folder",
+            modal::OutputAction::OpenFolder(PathBuf::from("/tmp/apexshot-export.png")),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.key(KeyEvent {
+            key: Key::Text("p".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.032);
+        assert_eq!(rt.state.active_tool(), Tool::Background);
+    }
+
+    #[test]
+    fn the_output_card_names_the_result_and_closes() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.open_modal(modal::Modal::output(
+            "Export complete",
+            "/tmp/apexshot-export.png",
+            Some(2),
+            "Open folder",
+            modal::OutputAction::OpenFolder(PathBuf::from("/tmp/apexshot-export.png")),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("output-modal").is_some());
+        assert!(rt.find("output-action").is_some());
+        rt.click("output-done");
+        rt.frame(0.032);
+        assert!(rt.find("output-modal").is_none());
+
+        rt.state.open_modal(modal::Modal::output(
+            "Link copied",
+            "https://apexshot.org/s/abc",
+            None,
+            "Copy link",
+            modal::OutputAction::CopyLink("https://apexshot.org/s/abc".to_string()),
+        ));
+        rt.invalidate();
+        rt.frame(0.048);
+        assert!(rt.find("output-modal").is_some());
+        rt.click("modal-close");
+        rt.frame(0.064);
+        assert!(rt.find("output-modal").is_none());
+    }
+
+    #[test]
+    fn the_studio_gate_raises_the_offer_card_for_studio_styles() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.editor.as_mut().unwrap().border_thickness = 2.0;
+        rt.click("export-button");
+        rt.frame(0.016);
+        assert!(rt.find("studio-modal").is_some());
+        assert!(rt.find("studio-cta").is_some());
+        rt.click("studio-have-license");
+        rt.frame(0.032);
+        assert!(rt.find("studio-license").is_some());
+        rt.click("studio-keep");
+        rt.frame(0.048);
+        assert!(rt.find("studio-modal").is_none());
+    }
+
+    #[test]
+    fn the_studio_license_entry_reports_an_unverifiable_license() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.open_modal(modal::Modal::studio(
+            crate::studio_entitlement::StudioEntitlementError::InvalidEntitlement,
+            crate::studio_entitlement::StudioCapabilities::default(),
+            None,
+            None,
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("studio-license").is_some());
+        if let Some(modal::Modal::Studio(studio)) = rt.state.modal.as_mut() {
+            studio.license.text = "not-a-license".to_string();
+        }
+        rt.invalidate();
+        rt.frame(0.032);
+        rt.click("studio-activate");
+        rt.frame(0.048);
+        let feedback = match &rt.state.modal {
+            Some(modal::Modal::Studio(studio)) => studio.feedback.clone(),
+            _ => None,
+        };
+        assert!(feedback.is_some(), "activation should report the failure");
+        assert!(rt.find("studio-modal").is_some());
     }
 }

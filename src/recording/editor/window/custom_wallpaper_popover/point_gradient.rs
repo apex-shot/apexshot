@@ -148,7 +148,7 @@ fn point_at(
 
 /// A colour as a pure colour washed toward white: `t` is the wash, 0 = the
 /// pure colour, 1 = white. It is the exact inverse of `tint_mix`.
-fn tint_split(color: (u8, u8, u8)) -> ((u8, u8, u8), f64) {
+pub(crate) fn tint_split(color: (u8, u8, u8)) -> ((u8, u8, u8), f64) {
     let low = color.0.min(color.1).min(color.2);
     let t = f64::from(low) / 255.0;
     let (hue, _, value) = rgb_to_hsv(color.0, color.1, color.2);
@@ -160,7 +160,7 @@ fn tint_split(color: (u8, u8, u8)) -> ((u8, u8, u8), f64) {
     (hsv_to_rgb(hue, 1.0, base_value), t)
 }
 
-fn tint_mix(base: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
+pub(crate) fn tint_mix(base: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
     let t = t.clamp(0.0, 1.0);
     let mix = |channel: u8| (f64::from(channel) * (1.0 - t) + 255.0 * t).round() as u8;
     (mix(base.0), mix(base.1), mix(base.2))
@@ -336,7 +336,7 @@ fn draw_tint_bar(cr: &gtk4::cairo::Context, w: f64, h: f64, color: (u8, u8, u8))
 
 /// A soft, related palette: one random hue with its neighbours, light enough
 /// to sit behind a screenshot.
-fn shuffled_points(count: usize) -> Vec<GradientStop> {
+pub(crate) fn shuffled_points(count: usize) -> Vec<GradientStop> {
     let random = |low: f64, high: f64| gtk4::glib::random_double_range(low, high);
     let base = random(0.0, 1.0);
     (0..count)
@@ -351,7 +351,7 @@ fn shuffled_points(count: usize) -> Vec<GradientStop> {
 
 /// A deeper neighbour of `color`: a touch more saturated and a little darker,
 /// so a gradient seeded from one colour still reads as a gradient.
-fn companion_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
+pub(crate) fn companion_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
     let (hue, saturation, value) = rgb_to_hsv(color.0, color.1, color.2);
     hsv_to_rgb(
         (hue - 0.03).rem_euclid(1.0),
@@ -362,7 +362,7 @@ fn companion_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
 
 /// Where a new point goes: the spot on a coarse grid farthest from every
 /// point already there.
-fn free_spot(gradient: &VideoGradient) -> (f64, f64) {
+pub(crate) fn free_spot(gradient: &VideoGradient) -> (f64, f64) {
     let mut best = (0.5, 0.5);
     let mut best_distance = -1.0;
     for gx in 0..5 {

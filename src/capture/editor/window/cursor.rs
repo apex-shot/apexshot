@@ -23,7 +23,10 @@ const CURSOR_WIDTH_RATIO: f64 = 1.0;
 /// Corner radius for highlighter cursor
 const CURSOR_CORNER_RADIUS: f64 = 4.0;
 
-fn highlighter_cursor_height_for_view(image_height: f64, view_scale: f64) -> f64 {
+pub(in crate::capture::editor) fn highlighter_cursor_height_for_view(
+    image_height: f64,
+    view_scale: f64,
+) -> f64 {
     clamp_cursor_size(image_height * view_scale.max(0.0001))
 }
 

@@ -1,8 +1,8 @@
 //! Left Appearance panel and right Transform panel.
 
-use rune::{col, el, row, Color, El, Tx};
+use rune::{col, row, El, Tx};
 
-use super::icons::Icon;
+use super::icons::{self, Icon};
 use super::theme::Theme;
 use super::widgets;
 use super::RuneImageEditorState;
@@ -12,19 +12,16 @@ pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
         .key("sidebar-utility")
         .w_full()
         .px(16.0)
-        .py(10.0)
+        .pt(12.0)
+        .pb(10.0)
         .items_center()
         .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(color_status(s, t))
+        .child(export_button(t))
         .child(
             row()
                 .items_center()
-                .gap(4.0)
-                .child(
-                    widgets::text_button("export-button", "Export", t, true)
-                        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.export_dialog(tx)),
-                )
+                .gap(6.0)
                 .child(
                     widgets::plain_icon_button("window-minimize", Icon::Minimize, "Minimize", t)
                         .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.minimize()),
@@ -41,163 +38,36 @@ pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
                 ),
         );
 
-    let transform = s.transform();
-    let tab = s.transform_tab();
-    let tabs = row()
-        .key("transform-tabs")
+    let content = col()
         .w_full()
-        .gap(6.0)
-        .child(transform_tab_button(
-            "tab-zoom",
-            "Zoom",
-            tab == super::TransformTab::Zoom,
-            t,
-        ))
-        .child(transform_tab_button(
-            "tab-tilt",
-            "Tilt",
-            tab == super::TransformTab::Tilt,
-            t,
-        ));
-
-    let mut controls = col()
-        .key("transform-controls")
-        .w_full()
-        .gap(12.0)
-        .child(widgets::label("Transform", 16.0, 600.0, t.text))
-        .child(tabs);
-    if tab == super::TransformTab::Zoom {
-        controls = controls.child(widgets::slider_row(
-            "zoom-slider",
-            "Zoom",
-            transform.zoom as f32,
-            1.0,
-            4.0,
-            format!("{:.0}%", transform.zoom * 100.0),
-            t,
-            RuneImageEditorState::set_transform_zoom,
-        ));
-    } else {
-        controls = controls
-            .child(widgets::slider_row(
-                "rotation-slider",
-                "Rotation",
-                transform.roll as f32,
-                -180.0,
-                180.0,
-                format!("{:.0}°", transform.roll),
-                t,
-                RuneImageEditorState::set_transform_roll,
-            ))
-            .child(widgets::slider_row(
-                "perspective-slider",
-                "Perspective",
-                transform.perspective as f32,
-                0.0,
-                1.0,
-                format!("{:.0}%", transform.perspective * 100.0),
-                t,
-                RuneImageEditorState::set_transform_perspective,
-            ));
-    }
-    controls = controls
-        .child(widgets::vdivider(t))
-        .child(widgets::slider_row(
-            "pos-x-slider",
-            "Position X",
-            transform.pos_x as f32,
-            -1.0,
-            1.0,
-            format!("{:.0}", transform.pos_x * 1000.0),
-            t,
-            RuneImageEditorState::set_transform_pos_x,
-        ))
-        .child(widgets::slider_row(
-            "pos-y-slider",
-            "Position Y",
-            transform.pos_y as f32,
-            -1.0,
-            1.0,
-            format!("{:.0}", transform.pos_y * 1000.0),
-            t,
-            RuneImageEditorState::set_transform_pos_y,
-        ))
-        .child(
-            widgets::text_button("reset-transform", "Reset transforms", t, false)
-                .w_full()
-                .justify_center()
-                .disabled(transform.is_identity())
-                .opacity(if transform.is_identity() { 0.45 } else { 1.0 })
-                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.reset_transform()),
-        );
-
-    let content = col().w_full().px(16.0).py(12.0).child(controls);
-    let mut sidebar = widgets::sidebar(t)
+        .px(16.0)
+        .pt(18.0)
+        .pb(12.0)
+        .child(super::transform::transform_panel(s, t));
+    let sidebar = widgets::sidebar(t)
         .key("right-sidebar")
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
         .child(top);
-    if s.color_picker_open() {
-        sidebar = sidebar.child(super::colors::colors_panel(s, t));
-    }
     sidebar.child(widgets::sidebar_scroll("right-sidebar-scroll", content))
 }
 
-fn color_status(s: &RuneImageEditorState, t: &Theme) -> El {
-    let color = s.selected_color();
+fn export_button(t: &Theme) -> El {
     row()
-        .key("color-status")
+        .key("export-button")
         .role("button")
-        .label("Colors")
+        .label("Export")
         .focusable(true)
-        .items_center()
-        .gap(8.0)
-        .cursor(rune::Cursor::Pointer)
-        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.toggle_color_picker())
-        .child(
-            el().size(14.0, 14.0)
-                .radius(4.0)
-                .fill(color)
-                .border(1.0, t.swatch_ring),
-        )
-        .child(widgets::label(
-            &s.selected_color_hex(),
-            12.0,
-            500.0,
-            t.text_secondary,
-        ))
-}
-
-fn transform_tab_button(
-    key: &'static str,
-    label_text: &'static str,
-    active: bool,
-    t: &Theme,
-) -> El {
-    let tab = if label_text == "Zoom" {
-        super::TransformTab::Zoom
-    } else {
-        super::TransformTab::Tilt
-    };
-    el().key(key)
-        .role("button")
-        .label(label_text)
-        .focusable(true)
-        .grow(1.0)
+        .w(96.0)
         .h(28.0)
-        .radius(6.0)
-        .fill(if active {
-            t.selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if active { t.selected_hover } else { t.hover })
+        .gap(6.0)
+        .radius(8.0)
+        .items_center()
+        .justify_center()
+        .fill(t.accent)
+        .hover(t.accent_hover)
         .press(t.press)
-        .center()
-        .child(widgets::label(
-            label_text,
-            12.0,
-            500.0,
-            if active { t.text } else { t.text_secondary },
-        ))
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_transform_tab(tab))
+        .cursor(rune::Cursor::Pointer)
+        .child(icons::icon(Icon::Export, 16.0, t.accent_text))
+        .child(widgets::label("Export", 13.0, 500.0, t.accent_text))
+        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.export_dialog(tx))
 }

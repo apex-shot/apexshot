@@ -1,6 +1,6 @@
 //! Small shared Rune controls used by the editor chrome.
 
-use rune::{el, row, text, Color, Cursor, El, ScrollSpec, TextStyle, Tx};
+use rune::{el, row, text, Color, Cursor, El, Phase, ScrollSpec, TextStyle, Tx};
 
 use super::icons::{self, Icon};
 use super::theme::Theme;
@@ -120,18 +120,11 @@ pub(super) fn text_button(
 }
 
 pub(super) fn card(t: &Theme) -> El {
-    el().radius(9.0)
-        .fill(t.panel)
-        .border(1.0, t.border)
-        .shadow(8.0, 24.0, t.shadow)
+    el().radius(9.0).fill(t.panel)
 }
 
 pub(super) fn card_row(t: &Theme) -> El {
-    row()
-        .radius(9.0)
-        .fill(t.panel)
-        .border(1.0, t.border)
-        .shadow(8.0, 24.0, t.shadow)
+    row().radius(9.0).fill(t.panel)
 }
 
 pub(super) fn divider(t: &Theme) -> El {
@@ -179,6 +172,40 @@ pub(super) fn slider_row_enabled(
     apply: fn(&mut RuneImageEditorState, f32),
     enabled: bool,
 ) -> El {
+    slider_body(
+        key, title, value, min, max, value_text, t, apply, enabled, false,
+    )
+}
+
+/// A slider whose whole drag is one undo step.
+pub(super) fn history_slider_row(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    apply: fn(&mut RuneImageEditorState, f32),
+    enabled: bool,
+) -> El {
+    slider_body(
+        key, title, value, min, max, value_text, t, apply, enabled, true,
+    )
+}
+
+fn slider_body(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    apply: fn(&mut RuneImageEditorState, f32),
+    enabled: bool,
+    history: bool,
+) -> El {
     let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
     let light = t.bg == Color::srgb(0xFFFFFF);
     let ink = if light { t.text } else { Color::WHITE };
@@ -199,8 +226,14 @@ pub(super) fn slider_row_enabled(
         .opacity(if enabled { 1.0 } else { 0.42 })
         .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
             if enabled && d.w > 0.0 {
+                if history && d.phase == Phase::Down {
+                    s.begin_gesture();
+                }
                 let f = (d.x / d.w).clamp(0.0, 1.0);
                 apply(s, min + f * (max - min));
+                if history && d.phase == Phase::Up {
+                    s.end_gesture();
+                }
             }
         })
         .on_step(move |s: &mut RuneImageEditorState, steps, _: &mut Tx| {

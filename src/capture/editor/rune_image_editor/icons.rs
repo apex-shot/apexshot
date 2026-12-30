@@ -1,7 +1,13 @@
 //! Line icons drawn as vector shapes, so the Rune editor does not depend on
 //! GTK's icon theme.
 
-use rune::{canvas, Color, El, LineCap, Shape};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use gtk4::{gdk_pixbuf, gio, glib, prelude::*};
+use rune::{canvas, el, Color, El, LineCap, Pixels, Shape, SurfaceFit};
+
+use crate::capture::editor::window::icon_names;
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
@@ -32,10 +38,154 @@ pub(super) enum Icon {
     ChevronUp,
     Plus,
     Minus,
+    Zoom,
+    Tilt,
+    Export,
+    ShareNodes,
+    CopyFilled,
+    Checker,
+    Eyedropper,
+    TextField,
+    Image,
+    Warning,
+    Success,
+    Info,
+}
+
+/// The icon the GTK editor uses for the same control, where it packages one.
+fn packaged(kind: Icon) -> Option<&'static str> {
+    use icon_names::custom;
+    Some(match kind {
+        Icon::Select => custom::SELECT_MODE_SYMBOLIC,
+        Icon::Crop => custom::CROP_SYMBOLIC,
+        Icon::Pencil => custom::PENCIL_SYMBOLIC,
+        Icon::Marker => custom::MARKER_SYMBOLIC,
+        Icon::Arrow => custom::ARROW2_TOP_RIGHT_SYMBOLIC,
+        Icon::Line => custom::FUNCTION_LINEAR_SYMBOLIC,
+        Icon::Box => custom::SQUARE_OUTLINE_THIN_SYMBOLIC,
+        Icon::Circle => custom::CIRCLE_OUTLINE_THIN_SYMBOLIC,
+        Icon::Text => custom::FONT_X_GENERIC_SYMBOLIC,
+        Icon::Number => icon_names::NUMBER_CIRCLE_1_REGULAR,
+        Icon::Obfuscate => custom::BLUR_ALT_SYMBOLIC,
+        Icon::Focus => custom::BACKGROUND_APP_RECTANGULAR_SYMBOLIC,
+        Icon::Undo => custom::EDIT_UNDO_SYMBOLIC,
+        Icon::Redo => custom::EDIT_UNDO_RTL_SYMBOLIC,
+        Icon::Trash => custom::USER_TRASH_SYMBOLIC,
+        Icon::CopyFilled => custom::COPY_SYMBOLIC,
+        Icon::Eyedropper => custom::PIPETTE_SYMBOLIC,
+        Icon::Check => custom::CHECK_SYMBOLIC,
+        Icon::ChevronDown => icon_names::CHEVRON_DOWN_REGULAR,
+        Icon::Close => icon_names::DISMISS_REGULAR,
+        _ => return None,
+    })
+}
+
+/// Device pixels per logical point in the rasterized icons.
+const DENSITY: f32 = 2.0;
+
+/// Finds `name` in the icon bundle compiled into the app.
+fn bundled_svg(name: &str) -> Option<glib::Bytes> {
+    thread_local! {
+        static FILES: HashMap<String, String> = {
+            let mut files = HashMap::new();
+            let data = glib::Bytes::from_static(icon_names::GRESOURCE_BYTES);
+            if let Ok(resource) = gio::Resource::from_data(&data) {
+                gio::resources_register(&resource);
+            }
+            let mut folders = vec![icon_names::RESOURCE_PREFIX.to_string()];
+            while let Some(folder) = folders.pop() {
+                let Ok(children) =
+                    gio::resources_enumerate_children(&folder, gio::ResourceLookupFlags::NONE)
+                else {
+                    continue;
+                };
+                for child in children {
+                    let path = format!("{}/{child}", folder.trim_end_matches('/'));
+                    match child.strip_suffix('/') {
+                        Some(_) => folders.push(path),
+                        None => {
+                            let stem = child.trim_end_matches(".svg");
+                            files.insert(stem.to_string(), path);
+                        }
+                    }
+                }
+            }
+            files
+        };
+    }
+    let path = FILES.with(|files| {
+        files
+            .get(name)
+            .or_else(|| files.get(&format!("{name}-symbolic")))
+            .cloned()
+    })?;
+    gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE).ok()
+}
+
+/// A symbolic icon painted in one colour: the SVG supplies only its coverage.
+fn rasterize(name: &str, edge: i32, color: [u8; 4]) -> Option<Pixels> {
+    let svg = bundled_svg(name)?;
+    let loader = gdk_pixbuf::PixbufLoader::new();
+    loader.set_size(edge, edge);
+    loader.write(&svg).ok()?;
+    loader.close().ok()?;
+    let pixbuf = loader.pixbuf()?;
+    let (width, height) = (pixbuf.width() as usize, pixbuf.height() as usize);
+    let (stride, channels) = (pixbuf.rowstride() as usize, pixbuf.n_channels() as usize);
+    let bytes = pixbuf.read_pixel_bytes();
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let coverage = if channels == 4 {
+                bytes[y * stride + x * channels + 3]
+            } else {
+                255
+            };
+            let alpha = u16::from(coverage) * u16::from(color[3]) / 255;
+            rgba.extend_from_slice(&[color[0], color[1], color[2], alpha as u8]);
+        }
+    }
+    Some(Pixels::from_rgba(width as u32, height as u32, rgba))
+}
+
+fn raster(name: &'static str, size: f32, color: Color) -> Option<Pixels> {
+    type Key = (&'static str, i32, [u8; 4]);
+    thread_local! {
+        static CACHE: RefCell<HashMap<Key, Pixels>> = RefCell::default();
+    }
+    let edge = (size * DENSITY).round() as i32;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // Rune colours are linear light; pixels are stored sRGB-encoded.
+    let encode = |v: f32| {
+        byte(if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        })
+    };
+    let color = [
+        encode(color.r),
+        encode(color.g),
+        encode(color.b),
+        byte(color.a),
+    ];
+    let key = (name, edge, color);
+    if let Some(pixels) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return Some(pixels);
+    }
+    let pixels = rasterize(name, edge, color)?;
+    CACHE.with(|cache| cache.borrow_mut().insert(key, pixels.clone()));
+    Some(pixels)
 }
 
 pub(super) fn icon(kind: Icon, size: f32, color: Color) -> El {
-    canvas(shape(kind, color)).size(size, size)
+    match packaged(kind).and_then(|name| raster(name, size, color)) {
+        Some(pixels) => el()
+            .size(size, size)
+            .pixels_fit(&pixels, SurfaceFit::Fit)
+            .inert(),
+        None => canvas(shape(kind, color)).size(size, size),
+    }
 }
 
 fn shape(kind: Icon, color: Color) -> Shape {
@@ -77,5 +227,63 @@ fn shape(kind: Icon, color: Color) -> Shape {
         Icon::ChevronUp => stroke("M6 15l6-6 6 6"),
         Icon::Plus => stroke("M12 5v14M5 12h14"),
         Icon::Minus => stroke("M5 12h14"),
+        Icon::Export => stroke("M12 15V3M8 7l4-4 4 4M7 10H5v11h14V10h-2"),
+        Icon::ShareNodes => stroke(
+            "M5 9a3 3 0 100 6 3 3 0 000-6zM18 2a3 3 0 100 6 3 3 0 000-6zM18 16a3 3 0 100 6 3 3 0 000-6zM8 11l7-4M8 13l7 4",
+        ),
+        Icon::CopyFilled => fill(
+            "M5 3h9a2 2 0 012 2v1H9a3 3 0 00-3 3v7H5a2 2 0 01-2-2V5a2 2 0 012-2zM10 8h9a2 2 0 012 2v9a2 2 0 01-2 2h-9a2 2 0 01-2-2v-9a2 2 0 012-2z",
+        ),
+        Icon::Checker => fill(
+            "M5 2h2v5H2V5a3 3 0 013-3zM12 2h5v5h-5zM7 7h5v5H7zM17 7h5v5h-5zM2 12h5v5H2zM12 12h5v5h-5zM7 17h5v5H7zM17 17h5v2a3 3 0 01-3 3h-2z",
+        ),
+        Icon::Eyedropper => stroke(
+            "M13 7l4 4M15 9l-9 9-3 3 1-4 9-10M14 6l3-3a2.8 2.8 0 014 4l-3 3",
+        ),
+        Icon::TextField => stroke("M3 19L8.5 5 14 19M5 14h7M20 4v16"),
+        Icon::Image => stroke("M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2zM4 18l6-6 4 4 3-3 4 4M15.5 8.5h.01"),
+        Icon::Zoom => stroke("M10 2a8 8 0 100 16 8 8 0 000-16zM16 16l6 6M7 10h6M10 7v6"),
+        Icon::Tilt => stroke(
+            "M12 2a10 10 0 100 20 10 10 0 000-20zM12 2c-5 4-5 16 0 20M2 12c5 3.5 15 3.5 20 0",
+        ),
+        Icon::Warning => stroke("M12 3l10 18H2zM12 10v5M12 18h.01"),
+        Icon::Success => stroke("M12 3a9 9 0 100 18 9 9 0 000-18zM8 12l3 3 5-6"),
+        Icon::Info => stroke("M12 3a9 9 0 100 18 9 9 0 000-18zM12 11v6M12 7h.01"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_packaged_icon_rasterizes_from_the_app_bundle() {
+        for kind in [
+            Icon::Select,
+            Icon::Crop,
+            Icon::Pencil,
+            Icon::Marker,
+            Icon::Arrow,
+            Icon::Line,
+            Icon::Box,
+            Icon::Circle,
+            Icon::Text,
+            Icon::Number,
+            Icon::Obfuscate,
+            Icon::Focus,
+            Icon::Undo,
+            Icon::Redo,
+            Icon::Trash,
+            Icon::CopyFilled,
+            Icon::Eyedropper,
+            Icon::Check,
+            Icon::ChevronDown,
+            Icon::Close,
+        ] {
+            let name = packaged(kind).expect("a packaged icon");
+            let pixels = rasterize(name, 32, [255; 4]).unwrap_or_else(|| panic!("{name}"));
+            let (_, _, rgba) = pixels.to_rgba().expect("pixels");
+            assert!(rgba.chunks(4).any(|pixel| pixel[3] > 0), "{name} is blank");
+        }
     }
 }

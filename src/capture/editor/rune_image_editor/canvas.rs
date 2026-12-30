@@ -1,34 +1,14 @@
 //! Canvas workspace: checkerboard, rendered preview, floating toolbar and
 //! floating zoom/history controls.
 
-use rune::{el, row, text_input, Color, Cursor, El, Phase, TextStyle, Tx};
+use rune::{el, row, Cursor, El, Phase, Pixels, SurfaceFit, Tx};
 
 use super::icons::Icon;
 use super::theme::{self, Theme};
 use super::widgets;
 use super::{toolbar, RuneImageEditorState};
-use crate::capture::editor::types::{CropAspectRatio, Tool};
-
-const CROP_RATIOS: [CropAspectRatio; 5] = [
-    CropAspectRatio::Freeform,
-    CropAspectRatio::Original,
-    CropAspectRatio::Square,
-    CropAspectRatio::FourThree,
-    CropAspectRatio::SixteenNine,
-];
 
 pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El {
-    let cursor = if s.eyedropper_active() || s.eyedropper_dragging() {
-        Cursor::Crosshair
-    } else {
-        match s.active_tool() {
-            Tool::Text => Cursor::Text,
-            Tool::Select => Cursor::Default,
-            Tool::Number => Cursor::Crosshair,
-            _ if s.is_drawing_tool() => Cursor::Crosshair,
-            _ => Cursor::Grab,
-        }
-    };
     let canvas = el()
         .key("canvas")
         .grow(1.0)
@@ -37,7 +17,12 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
         .min_w(0.0)
         .fill(t.bg)
         .clip_rounded(0.0)
-        .cursor(cursor)
+        .cursor(if s.space_held { Cursor::Grab } else { s.cursor })
+        .on_pointer_move_local(|s: &mut RuneImageEditorState, p, tx: &mut Tx| {
+            if !s.hover(p.x, p.y) {
+                tx.live_only();
+            }
+        })
         .on_layout_tx(|s: &mut RuneImageEditorState, rect, _: &mut Tx| {
             let size = [rect[2], rect[3]];
             if (s.canvas_size[0] - size[0]).abs() > 0.5 || (s.canvas_size[1] - size[1]).abs() > 0.5
@@ -46,67 +31,31 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             }
         })
         .on_drag(
-            |s: &mut RuneImageEditorState, d, tx: &mut Tx| match d.phase {
+            |s: &mut RuneImageEditorState, d, _: &mut Tx| match d.phase {
                 Phase::Down => {
-                    if s.eyedropper_active() {
-                        s.begin_eyedropper_sample(d.x, d.y);
+                    if s.space_held {
+                        s.close_menu();
+                        s.pan_start = s.pan;
+                        d.data = 1.0;
                     } else {
-                        match s.active_tool() {
-                            Tool::Text => {
-                                s.click_text(d.x, d.y);
-                                if s.text_edit_active() {
-                                    tx.focus("text-overlay", false);
-                                }
-                            }
-                            Tool::Number => s.click_number(d.x, d.y),
-                            Tool::Select => {
-                                s.begin_selection_drag(d.x, d.y);
-                            }
-                            Tool::Crop => {
-                                s.begin_crop_drag(d.x, d.y);
-                            }
-                            _ => {
-                                if !(s.is_drawing_tool() && s.begin_drawing(d.x, d.y)) {
-                                    s.pan_start = s.pan;
-                                }
-                            }
-                        }
+                        s.pointer_down(d.x, d.y, d.clicks);
+                        s.hover(d.x, d.y);
                     }
                 }
                 Phase::Move => {
-                    if s.eyedropper_dragging() {
-                        s.sample_color_at(d.x, d.y);
-                    } else if s.is_dragging_annotation() {
-                        s.update_drawing(d.x, d.y);
-                    } else if s.is_selection_dragging() {
-                        s.update_selection_drag(d.x, d.y);
-                    } else if s.is_crop_dragging() {
-                        s.update_crop_drag(d.x, d.y, d.press_mods.shift);
-                    } else if !matches!(
-                        s.active_tool(),
-                        Tool::Text | Tool::Number | Tool::Select | Tool::Crop
-                    ) {
+                    if d.data == 1.0 {
                         s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
+                    } else {
+                        s.pointer_move(d.x, d.y, d.press_mods.shift);
+                        s.hover(d.x, d.y);
                     }
                 }
                 Phase::Up => {
-                    if s.eyedropper_dragging() {
-                        s.end_eyedropper();
-                    } else if s.is_dragging_annotation() {
-                        s.finish_drawing(d.cancelled());
-                    } else if s.is_selection_dragging() {
-                        s.finish_selection_drag();
-                    } else if s.is_crop_dragging() {
-                        s.finish_crop_drag();
-                    } else if matches!(
-                        s.active_tool(),
-                        Tool::Text | Tool::Number | Tool::Select | Tool::Crop
-                    ) {
-                        // Text, Number, Select, and Crop act on press; do not pan.
+                    if d.data != 1.0 {
+                        s.pointer_up(d.x, d.y, d.cancelled());
+                        s.hover(d.x, d.y);
                     } else if d.cancelled() {
                         s.pan = s.pan_start;
-                    } else {
-                        s.pan = [s.pan_start[0] + d.dx, s.pan_start[1] + d.dy];
                     }
                 }
             },
@@ -122,55 +71,32 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 .pixels_tile(s.checker(dark), [24.0, 24.0]),
         );
         let canvas = if let Some((x, y, w, h)) = s.image_rect() {
-            canvas.child(
-                el().key("image")
+            let layer = |key: &'static str, pixels: &Pixels| {
+                el().key(key)
                     .absolute(x, y)
                     .size(w, h)
-                    .pixels(&s.pixels),
-            )
-        } else {
-            canvas
-        };
-        let canvas = if let Some((x, y, w, h, handles)) = s.selection_overlay() {
-            canvas.child(selection_overlay(t, x, y, w, h, &handles))
-        } else {
-            canvas
-        };
-        let canvas = if s.active_tool() == Tool::Crop {
-            if let Some((x, y, w, h)) = s.crop_screen_rect() {
-                canvas.child(crop_overlay(s, t, x, y, w, h))
+                    .radius(s.frame_radius())
+                    .pixels_fit(pixels, SurfaceFit::Stretch)
+            };
+            let canvas = if s.layered {
+                canvas.child(layer("backdrop", &s.backdrop))
             } else {
                 canvas
-            }
+            };
+            canvas.child(layer("image", &s.pixels))
         } else {
             canvas
         };
-        canvas
-    };
-
-    let canvas = if let Some((x, y, w, h)) = s.text_overlay_rect() {
-        canvas.child(
-            el().absolute(x, y)
-                .w(w)
-                .h(h)
-                .fill(t.card)
-                .radius(6.0)
-                .border(1.0, t.accent)
-                .child(
-                    text_input(&s.text_edit, TextStyle::new(14.0, 400.0))
-                        .key("text-overlay")
-                        .w_full()
-                        .h_full()
-                        .px(8.0)
-                        .py(6.0)
-                        .color(t.text)
-                        .on_edit(|s: &mut RuneImageEditorState| &mut s.text_edit)
-                        .on_submit(|s: &mut RuneImageEditorState, _: &mut Tx| s.commit_text_edit())
-                        .on_escape(|s: &mut RuneImageEditorState, _: &mut Tx| s.cancel_text_edit()),
-                ),
-        )
-    } else {
-        canvas
+        match s.paint_overlay() {
+            Some(layer) => canvas.child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(layer, SurfaceFit::Fill)
+                    .inert(),
+            ),
+            None => canvas,
+        }
     };
 
     let mut overlay = el()
@@ -195,14 +121,20 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 .justify_center()
                 .child(toolbar::toolbar(s, t)),
         );
-        if s.active_tool() == Tool::Crop {
+        if let Some(bar) = super::options::bar(s, t) {
             overlay = overlay.child(
                 row()
-                    .pin(Some(0.0), Some(theme::TOOLBAR_TOP + 54.0), Some(0.0), None)
+                    .pin(Some(0.0), Some(super::options::BAR_TOP), Some(0.0), None)
                     .justify_center()
-                    .child(crop_controls(s, t)),
+                    .child(bar),
             );
         }
+        overlay = overlay.child(
+            row()
+                .pin(Some(0.0), None, Some(0.0), Some(theme::FLOAT_MARGIN))
+                .justify_center()
+                .child(super::options::frame_bar(s, t)),
+        );
         overlay = overlay
             .child(
                 row()
@@ -226,102 +158,6 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             );
     }
     overlay
-}
-
-fn selection_overlay(t: &Theme, x: f32, y: f32, w: f32, h: f32, handles: &[(f32, f32)]) -> El {
-    let mut overlay = el().key("selection-overlay").absolute(x, y).size(w, h);
-    overlay = overlay.child(el().absolute(0.0, 0.0).size(w, h).border(1.5, t.accent));
-    for &(hx, hy) in handles {
-        overlay = overlay.child(
-            el().absolute(hx - x - 4.0, hy - y - 4.0)
-                .size(8.0, 8.0)
-                .radius(2.0)
-                .fill(t.accent)
-                .border(1.0, Color::srgba_u8(255, 255, 255, 255)),
-        );
-    }
-    overlay
-}
-
-fn crop_overlay(s: &RuneImageEditorState, t: &Theme, x: f32, y: f32, w: f32, h: f32) -> El {
-    let (canvas_w, canvas_h) = (s.canvas_size[0], s.canvas_size[1]);
-    let dim = Color::srgba_u8(0, 0, 0, 120);
-    let right = (x + w).min(canvas_w);
-    let bottom = (y + h).min(canvas_h);
-    let mut overlay = el()
-        .key("crop-overlay")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full();
-    if y > 0.0 {
-        overlay = overlay.child(el().absolute(0.0, 0.0).w(canvas_w).h(y).fill(dim));
-    }
-    if bottom < canvas_h {
-        overlay = overlay.child(
-            el().absolute(0.0, bottom)
-                .w(canvas_w)
-                .h((canvas_h - bottom).max(0.0))
-                .fill(dim),
-        );
-    }
-    if x > 0.0 {
-        overlay = overlay.child(
-            el().absolute(0.0, y)
-                .w(x)
-                .h((bottom - y).max(0.0))
-                .fill(dim),
-        );
-    }
-    if right < canvas_w {
-        overlay = overlay.child(
-            el().absolute(right, y)
-                .w((canvas_w - right).max(0.0))
-                .h((bottom - y).max(0.0))
-                .fill(dim),
-        );
-    }
-    overlay.child(
-        el().absolute(x, y)
-            .size(w.max(1.0), h.max(1.0))
-            .border(2.0, t.accent),
-    )
-}
-
-fn crop_controls(s: &RuneImageEditorState, t: &Theme) -> El {
-    let current = s.crop_ratio();
-    let mut bar = widgets::card_row(t)
-        .key("crop-controls")
-        .px(8.0)
-        .py(6.0)
-        .gap(6.0)
-        .items_center();
-    for (index, ratio) in CROP_RATIOS.iter().enumerate() {
-        bar = bar.child(
-            widgets::text_button(
-                format!("crop-ratio-{index}"),
-                ratio.label(),
-                t,
-                current == *ratio,
-            )
-            .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_crop_ratio(*ratio)),
-        );
-    }
-    bar.child(widgets::label(
-        &s.crop_dimensions_label(),
-        12.0,
-        500.0,
-        t.text_secondary,
-    ))
-    .child(
-        widgets::text_button("crop-cancel", "Cancel", t, false)
-            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.cancel_crop()),
-    )
-    .child(
-        widgets::text_button("crop-apply", "Apply", t, true)
-            .disabled(!s.can_apply_crop())
-            .opacity(if s.can_apply_crop() { 1.0 } else { 0.45 })
-            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.apply_crop()),
-    )
 }
 
 fn empty_state(t: &Theme) -> El {
