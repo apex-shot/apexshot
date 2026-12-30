@@ -1,6 +1,7 @@
 //! Opt-in Rune frontend for single-source MP4 edits.
 //! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
 //! Keep the project and export formats owned by the recording editor.
+mod cursor;
 mod sequence;
 mod timeline;
 mod view;
@@ -77,6 +78,8 @@ struct Editor {
 
 struct Clip {
     model: VideoEditState,
+    cursor_tab: bool,
+    cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
     // The ruler spans the original recording, even outside the kept range.
     source_time: f64,
@@ -235,7 +238,7 @@ impl Editor {
 
 impl Clip {
     fn new(model: VideoEditState, wake: Waker) -> Self {
-        let path = model.metadata.path.clone();
+        let path = model.footage_path();
         let player = Player::file(path.clone());
         player.set_waker(wake.clone());
         player.preload();
@@ -252,6 +255,8 @@ impl Clip {
             .has_audio
             .then(|| background(wake, move || sound_peaks::measure_peaks(&path)));
         Self {
+            cursor_tiles: cursor::thumbnails(&model),
+            cursor_tab: false,
             model,
             player,
             strip,

@@ -76,15 +76,28 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                     .child(open),
             );
     };
-    let left = w::sidebar(t)
+    let mut left = w::sidebar(t)
         .key("left-sidebar")
         .child(
             header
-                .child(w::label("Appearance", 14.0, 600.0, t.text))
+                .child(w::label("Video", 14.0, 600.0, t.text))
                 .child(open),
         )
-        .child(w::group_divider(t))
-        .child(w::sidebar_scroll("appearance", appearance(s, c, t)));
+        .child(w::group_divider(t));
+    if super::cursor::available(&c.model) {
+        left = left.child(w::section("tools", t).child(choices(
+            "left-tabs",
+            &[("Appearance", false), ("Cursor", true)],
+            c.cursor_tab,
+            |c, v| c.cursor_tab = v,
+            t,
+        )));
+    }
+    left = left.child(if c.cursor_tab {
+        w::sidebar_scroll("cursor-scroll", super::cursor::panel(c, t))
+    } else {
+        w::sidebar_scroll("appearance", appearance(s, c, t))
+    });
     let export = w::text_button(
         "export",
         if s.export.is_some() {
@@ -220,6 +233,7 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
                 .video(&c.player, SurfaceFit::Stretch)
                 .inert(),
         );
+    viewport = viewport.children(super::cursor::overlay(c, (x, y, cw, ch), w, h));
     if m.add_zoom_tool {
         viewport = viewport
             .cursor(Cursor::Crosshair)
@@ -245,7 +259,7 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     stage.child(frame.child(viewport))
 }
 
-fn choices<T: Copy + PartialEq + 'static>(
+pub(super) fn choices<T: Copy + PartialEq + 'static>(
     key: &'static str,
     options: &[(&'static str, T)],
     current: T,
@@ -499,6 +513,19 @@ fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
         ),
     );
     if kept {
+        if super::cursor::available(m) {
+            panel = panel.child(w::property_row(
+                "Pointer",
+                choices(
+                    "clip-cursor",
+                    &[("Show", false), ("Hide", true)],
+                    m.segment_is_cursor_hidden(i),
+                    |c, v| c.model.set_selected_clip_cursor_hidden(v),
+                    t,
+                ),
+                t,
+            ));
+        }
         panel = panel.child(w::property_row(
             "Speed",
             choices(
