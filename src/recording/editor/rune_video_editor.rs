@@ -1,6 +1,7 @@
 //! Opt-in Rune frontend for single-source MP4 edits.
 //! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
 //! Keep the project and export formats owned by the recording editor.
+mod sequence;
 mod timeline;
 mod view;
 
@@ -84,6 +85,7 @@ struct Clip {
     waveform: Option<rune::Pixels>,
     measuring: Option<mpsc::Receiver<Option<sound_peaks::Peaks>>>,
     drag: Option<timeline::Drag>,
+    playing: Option<usize>,
     wallpaper: Option<rune::Pixels>,
     decoding: Option<mpsc::Receiver<Option<rune::Pixels>>>,
     last_frame: Option<(PlayerState, usize, f64, bool)>,
@@ -124,8 +126,8 @@ impl Editor {
         let Some(wake) = self.wake.clone() else {
             return;
         };
-        if let Some(c) = &self.clip {
-            c.player.pause();
+        if let Some(c) = &mut self.clip {
+            c.pause();
         }
         self.status = "Opening recording…".into();
         self.loading = Some(background(wake, move || {
@@ -139,7 +141,13 @@ impl Editor {
                 meta.duration_seconds.is_finite() && meta.duration_seconds > 0.0,
                 "Recording has no playable duration"
             );
-            Ok(VideoEditState::new(meta))
+            let mut model = VideoEditState::new(meta);
+            model.selected_segment = Some(0);
+            model.suggest_zooms_on_open(
+                crate::config::load_config().rec_video_auto_zoom_on_import,
+                false,
+            );
+            Ok(model)
         }));
     }
 
@@ -176,8 +184,8 @@ impl Editor {
             self.status = "Cancelling export…".into();
             return;
         }
-        let Some(c) = &self.clip else { return };
-        c.player.pause();
+        let Some(c) = &mut self.clip else { return };
+        c.pause();
         let options = FileDialogOptions {
             title: "Export video".into(),
             file_name: c
@@ -252,30 +260,11 @@ impl Clip {
             peaks: None,
             waveform: None,
             drag: None,
+            playing: None,
             wallpaper: None,
             decoding: None,
             last_frame: None,
         }
-    }
-
-    fn seek(&mut self, at: f64) {
-        self.player.pause();
-        self.source_time = at.clamp(0.0, self.model.metadata.duration_seconds);
-        self.player.seek(self.source_time);
-    }
-
-    fn toggle(&mut self, tx: &mut Tx) {
-        if self.player.is_playing() {
-            self.player.pause();
-            return;
-        }
-        if self.source_time < self.model.trim_start_seconds
-            || self.source_time >= self.model.trim_end_seconds
-        {
-            self.seek(self.model.trim_start_seconds);
-        }
-        self.player.play();
-        tx.request_poll();
     }
 
     fn mute(&mut self, muted: bool) {
@@ -284,7 +273,7 @@ impl Clip {
         } else {
             AudioMode::Unchanged
         };
-        self.player.set_muted(muted);
+        self.sync_audio();
     }
 }
 
@@ -344,14 +333,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.status = "Could not load wallpaper".into();
             }
         }
-        if c.player.is_playing() && !c.player.is_seeking() {
-            c.source_time = c.player.time();
-            if c.source_time >= c.model.trim_end_seconds {
-                c.seek(c.model.trim_end_seconds);
-            }
-        } else if matches!(c.player.state(), PlayerState::Ended) {
-            c.source_time = c.model.trim_end_seconds;
-        }
+        c.tick();
         let frame = (
             c.player.state(),
             c.strip.completed(),
@@ -360,7 +342,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         );
         changed |= c.last_frame.as_ref() != Some(&frame);
         c.last_frame = Some(frame);
-        if c.player.is_playing() || c.player.is_seeking() {
+        if c.playing.is_some() || c.player.is_seeking() {
             tx.wake_after(Duration::from_millis(16));
         }
     }
@@ -372,8 +354,20 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let frame = 1.0 / c.model.metadata.export_frame_rate();
     match &ev.key {
         Key::Text(k) if k == " " => c.toggle(tx),
-        Key::Left => c.seek(c.source_time - frame),
-        Key::Right => c.seek(c.source_time + frame),
+        Key::Left => c.seek_edit(c.model.playhead_seconds - frame),
+        Key::Right => c.seek_edit(c.model.playhead_seconds + frame),
+        Key::Escape => {
+            c.model.set_add_zoom_tool(false);
+            c.model.selected_zoom = None;
+        }
+        Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
+        Key::Delete | Key::Backspace => {
+            if c.model.selected_zoom.is_some() {
+                c.model.remove_selected_zoom();
+            } else {
+                c.keep(false);
+            }
+        }
         _ => return false,
     }
     true

@@ -5,7 +5,9 @@ use super::{
     widgets as w, AudioMode, Clip, Editor,
 };
 use crate::capture::editor::rune_image_editor::icons::{icon, Icon};
-use crate::recording::editor::model::{DimensionPreset, ExportQuality, VideoBackground};
+use crate::recording::editor::model::{
+    float_crop_rect, DimensionPreset, ExportQuality, VideoBackground, ZoomMode,
+};
 use rune::{col, el, row, Color, Cursor, Cx, El, PlayerState, SurfaceFit, Tx};
 
 pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
@@ -134,8 +136,10 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         )
         .child(preview(s, c, t))
         .child(row().w_full().min_h(40.0).px(16.0).center().child(w::label(
-            if s.status.is_empty() {
-                "Space to play  ·  ← → to step one frame"
+            if c.model.add_zoom_tool {
+                "Click the recording to place a zoom  ·  Esc to cancel"
+            } else if s.status.is_empty() {
+                "Space to play  ·  S to split  ·  Drag clips to reorder"
             } else {
                 &s.status
             },
@@ -194,14 +198,51 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
             frame = frame.pixels_fit(pixels, SurfaceFit::Fill);
         }
     }
-    stage.child(
-        frame.child(
-            el().key("footage")
-                .size(vw as f32 * scale, vh as f32 * scale)
-                .clip_rounded(c.model.background_corner_radius_px() as f32 * scale)
-                .video(&c.player, SurfaceFit::Fit),
-        ),
-    )
+    let m = &c.model;
+    let (w, h) = (vw as f32 * scale, vh as f32 * scale);
+    let (sw, sh) = (m.metadata.width, m.metadata.height);
+    let (x, y, cw, ch) = if m.add_zoom_tool || m.zoom_clips.is_empty() {
+        (0.0, 0.0, sw as f64, sh as f64)
+    } else {
+        let (zoom, center) = m.eval_zoom_at(m.playhead_seconds, c.source_time);
+        float_crop_rect(zoom, center, sw, sh)
+    };
+    let sx = w / cw.max(1.0) as f32;
+    let sy = h / ch.max(1.0) as f32;
+    let mut viewport = el()
+        .key("footage")
+        .size(w, h)
+        .clip_rounded(m.background_corner_radius_px() as f32 * scale)
+        .child(
+            el().key("video-surface")
+                .absolute(-x as f32 * sx, -y as f32 * sy)
+                .size(sw as f32 * sx, sh as f32 * sy)
+                .video(&c.player, SurfaceFit::Stretch)
+                .inert(),
+        );
+    if m.add_zoom_tool {
+        viewport = viewport
+            .cursor(Cursor::Crosshair)
+            .on_drag(|s: &mut Editor, d, _: &mut Tx| {
+                if d.phase != rune::Phase::Down || d.w <= 0.0 || d.h <= 0.0 {
+                    return;
+                }
+                let Some(c) = &mut s.clip else { return };
+                let m = &mut c.model;
+                let target = (
+                    (d.x / d.w).clamp(0.0, 1.0) as f64 * m.metadata.width as f64,
+                    (d.y / d.h).clamp(0.0, 1.0) as f64 * m.metadata.height as f64,
+                );
+                if m.place_manual_zoom_at_playhead(target).is_some() {
+                    m.set_add_zoom_tool(false);
+                    s.status.clear();
+                } else {
+                    s.status = "Move the playhead to leave room for the zoom".into();
+                    m.set_add_zoom_tool(false);
+                }
+            });
+    }
+    stage.child(frame.child(viewport))
 }
 
 fn choices<T: Copy + PartialEq + 'static>(
@@ -331,6 +372,164 @@ fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
             |s:&mut Editor|s.expanded=!s.expanded, Editor::wallpaper,t))
 }
 
+fn camera(c: &Clip, t: &Theme) -> El {
+    let m = &c.model;
+    let mut panel = w::section("camera-inspector", t).gap(6.0).child(
+        w::section_header("Camera", t).child(
+            row()
+                .gap(2.0)
+                .child(
+                    w::plain_icon_button("undo-camera", Icon::Undo, "Undo camera edit", t)
+                        .on_press(|s: &mut Editor, _: &mut Tx| {
+                            if let Some(c) = &mut s.clip {
+                                c.model.undo_zoom_edit();
+                            }
+                        }),
+                )
+                .child(
+                    w::plain_icon_button("redo-camera", Icon::Redo, "Redo camera edit", t)
+                        .on_press(|s: &mut Editor, _: &mut Tx| {
+                            if let Some(c) = &mut s.clip {
+                                c.model.redo_zoom_edit();
+                            }
+                        }),
+                ),
+        ),
+    );
+    if let Some(z) = m.selected_zoom_clip() {
+        if m.supports_auto_zoom() {
+            panel = panel.child(w::property_row(
+                "Focus",
+                choices(
+                    "mode",
+                    &[("Follow", ZoomMode::Auto), ("Fixed", ZoomMode::Manual)],
+                    z.mode,
+                    |c, v| c.model.set_selected_zoom_mode(v),
+                    t,
+                ),
+                t,
+            ));
+        }
+        panel = panel
+            .child(choices(
+                "magnification",
+                &[
+                    ("1.25×", 1.25),
+                    ("1.5×", 1.5),
+                    ("2×", 2.),
+                    ("3×", 3.),
+                    ("5×", 5.),
+                ],
+                z.scale,
+                |c, v| c.model.set_selected_zoom_scale(v),
+                t,
+            ))
+            .child(w::property_row(
+                "Motion",
+                choices(
+                    "instant",
+                    &[("Glide", false), ("Snap", true)],
+                    z.instant,
+                    |c, v| c.model.set_selected_zoom_instant(v),
+                    t,
+                ),
+                t,
+            ))
+            .child(
+                w::text_button("delete-zoom", "Remove zoom", t, false).on_press(
+                    |s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.model.remove_selected_zoom();
+                        }
+                    },
+                ),
+            );
+    }
+    let mut actions = row().w_full().gap(6.0).child(
+        w::text_button(
+            "aim",
+            if m.add_zoom_tool {
+                "Cancel"
+            } else {
+                "Add zoom"
+            },
+            t,
+            m.add_zoom_tool,
+        )
+        .grow(1.0)
+        .on_press(|s: &mut Editor, _: &mut Tx| {
+            if let Some(c) = &mut s.clip {
+                c.pause();
+                c.model.set_add_zoom_tool(!c.model.add_zoom_tool);
+            }
+        }),
+    );
+    if m.supports_auto_zoom() {
+        actions = actions.child(
+            w::text_button("detect", "Auto zoom", t, false)
+                .grow(1.0)
+                .on_press(|s: &mut Editor, _: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        c.pause();
+                        c.model.set_add_zoom_tool(false);
+                        if c.model.redetect_zoom_clips() {
+                            s.status.clear();
+                        } else {
+                            s.status = "No new zooms found".into();
+                        }
+                    }
+                }),
+        );
+    }
+    panel.child(actions)
+}
+
+fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
+    let m = &c.model;
+    let kept = m.segments_kept[i];
+    let mut panel = w::section("clip-inspector", t).gap(6.0).child(
+        w::section_header(&format!("Clip {}", i + 1), t).child(
+            w::text_button("keep", if kept { "Remove" } else { "Restore" }, t, !kept)
+                .disabled(kept && m.segments_kept.iter().filter(|&&k| k).count() == 1)
+                .on_press(move |s: &mut Editor, _: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        c.keep(!kept)
+                    }
+                }),
+        ),
+    );
+    if kept {
+        panel = panel.child(w::property_row(
+            "Speed",
+            choices(
+                "speed",
+                &[("½×", 0.5), ("1×", 1.), ("2×", 2.), ("4×", 4.)],
+                m.segment_speed(i),
+                Clip::speed,
+                t,
+            ),
+            t,
+        ));
+        if m.metadata.has_audio {
+            panel = panel.child(w::property_row(
+                "Clip audio",
+                choices(
+                    "clip-audio",
+                    &[("Keep", false), ("Mute", true)],
+                    m.segment_is_muted(i),
+                    |c, v| {
+                        c.model.set_selected_clip_muted(v);
+                        c.sync_audio();
+                    },
+                    t,
+                ),
+                t,
+            ));
+        }
+    }
+    panel
+}
+
 fn inspector(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
     let (width, height) = m.output_dimensions();
@@ -352,13 +551,15 @@ fn inspector(c: &Clip, t: &Theme) -> El {
                     if let Some(c) = &mut s.clip {
                         c.model.set_trim_start(0.0);
                         c.model.set_trim_end(c.model.metadata.duration_seconds);
+                        super::sequence::pack(&mut c.model);
+                        c.seek(c.source_time);
                     }
                 },
             ),
         ))
         .child(detail("Start", clock(m.trim_start_seconds)))
         .child(detail("End", clock(m.trim_end_seconds)))
-        .child(detail("Duration", clock(m.trim_duration())))
+        .child(detail("Edit length", clock(m.content_end_seconds())))
         .child(
             row()
                 .w_full()
@@ -410,9 +611,15 @@ fn inspector(c: &Clip, t: &Theme) -> El {
             t,
         ));
     }
-    col()
-        .w_full()
-        .gap(12.0)
+    let mut content = col().w_full().gap(12.0);
+    if let Some(i) = m.selected_segment.filter(|_| m.selected_zoom.is_none()) {
+        content = content
+            .child(clip_panel(c, i, t))
+            .child(w::group_divider(t));
+    }
+    content
+        .child(camera(c, t))
+        .child(w::group_divider(t))
         .child(trim)
         .child(w::group_divider(t))
         .child(output)

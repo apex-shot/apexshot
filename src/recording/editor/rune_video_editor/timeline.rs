@@ -1,4 +1,13 @@
-use super::{theme::Theme, transport::*, widgets::label, AudioMode, Clip, Editor};
+use super::{
+    sequence,
+    theme::Theme,
+    transport::*,
+    widgets::{label, text_button},
+    AudioMode, Clip, Editor, VideoEditState,
+};
+const EDIT: f32 = RULER;
+const CAMERA: f32 = EDIT + ROW;
+const SOURCE: f32 = CAMERA + ROW;
 use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -6,6 +15,25 @@ pub(super) enum Drag {
     Start,
     End,
     Scrub,
+    SeekEdit,
+    Arrange {
+        index: usize,
+        origin: f32,
+        target: usize,
+    },
+    Zoom {
+        index: usize,
+        origin: f32,
+        start: f64,
+        end: f64,
+        edge: Edge,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Edge {
+    Left,
+    Right,
+    Body,
 }
 
 fn hit(x: f32, start: f32, end: f32) -> Drag {
@@ -28,12 +56,129 @@ impl Clip {
     pub(super) fn trim(&mut self, start: bool, at: f64) {
         if start {
             self.model.set_trim_start(at);
-            self.seek(self.model.trim_start_seconds);
         } else {
             self.model.set_trim_end(at);
-            self.seek(self.model.trim_end_seconds);
+        }
+        sequence::pack(&mut self.model);
+        self.seek(if start {
+            self.model.trim_start_seconds
+        } else {
+            self.model.trim_end_seconds
+        });
+    }
+
+    fn begin_drag(&mut self, x: f32, y: f32, width: f32) -> Drag {
+        self.pause();
+        let m = &mut self.model;
+        let duration = m.composition_duration();
+        let at = seconds(x, width, duration);
+        if y >= SOURCE {
+            let scale = width / m.source_duration() as f32;
+            return hit(
+                x,
+                m.trim_start_seconds as f32 * scale,
+                m.trim_end_seconds as f32 * scale,
+            );
+        }
+        if y >= CAMERA {
+            m.selected_zoom = m.zoom_clip_index_at(at);
+            if let Some(index) = m.selected_zoom {
+                m.selected_segment = None;
+                let z = &m.zoom_clips[index];
+                let left = (at - z.start) / duration * width as f64;
+                let right = (z.end - at) / duration * width as f64;
+                let edge = if left.min(right) > 7.0 {
+                    Edge::Body
+                } else if left <= right {
+                    Edge::Left
+                } else {
+                    Edge::Right
+                };
+                return Drag::Zoom {
+                    index,
+                    origin: x,
+                    start: z.start,
+                    end: z.end,
+                    edge,
+                };
+            }
+        } else if y >= EDIT {
+            let index = edit_index(m, at);
+            m.selected_segment = Some(index);
+            m.selected_zoom = None;
+            return Drag::Arrange {
+                index,
+                origin: x,
+                target: index,
+            };
+        }
+        Drag::SeekEdit
+    }
+
+    fn drag_at(&mut self, phase: Phase, x: f32, y: f32, width: f32) {
+        if phase == Phase::Down {
+            self.drag = Some(self.begin_drag(x, y, width));
+        }
+        let duration = self.model.composition_duration();
+        let at = seconds(x, width, duration);
+        let source = seconds(x, width, self.model.source_duration());
+        match self.drag {
+            Some(Drag::Start) => self.trim(true, source),
+            Some(Drag::End) => self.trim(false, source),
+            Some(Drag::Scrub) => self.select_source(source),
+            Some(Drag::SeekEdit) => self.seek_edit(at),
+            Some(Drag::Arrange { index, origin, .. }) => {
+                if (x - origin).abs() < 4.0 {
+                    self.drag = Some(Drag::Arrange {
+                        index,
+                        origin,
+                        target: index,
+                    });
+                    self.seek_edit(at);
+                } else {
+                    let target = edit_index(&self.model, at);
+                    self.drag = Some(Drag::Arrange {
+                        index,
+                        origin,
+                        target,
+                    });
+                    if phase == Phase::Up && target != index {
+                        self.reorder(index, target);
+                    }
+                }
+            }
+            Some(Drag::Zoom {
+                index,
+                origin,
+                start,
+                end,
+                edge,
+            }) => {
+                let delta = (x - origin) as f64 / width.max(1.0) as f64 * duration;
+                if (x - origin).abs() >= 2.0 {
+                    match edge {
+                        Edge::Left => self.model.set_zoom_range(index, start + delta, end),
+                        Edge::Right => self.model.set_zoom_range(index, start, end + delta),
+                        Edge::Body => self.model.move_zoom_clip(index, start + delta),
+                    }
+                }
+                self.seek_edit(at);
+            }
+            None => {}
+        }
+        if phase == Phase::Up {
+            self.drag = None;
         }
     }
+}
+
+fn edit_index(m: &VideoEditState, at: f64) -> usize {
+    m.segment_order
+        .iter()
+        .rev()
+        .copied()
+        .find(|&i| m.segments_kept[i] && m.segment_start(i) <= at)
+        .unwrap_or(0)
 }
 
 fn controls(c: &Clip, t: &Theme) -> El {
@@ -42,11 +187,11 @@ fn controls(c: &Clip, t: &Theme) -> El {
             .child(filled(path, 17.0, t.text_secondary))
             .on_press(move |s: &mut Editor, _: &mut Tx| {
                 if let Some(c) = &mut s.clip {
-                    c.seek(c.source_time + by)
+                    c.seek_edit(c.model.playhead_seconds + by)
                 }
             })
     };
-    let (name, path) = if c.player.is_playing() {
+    let (name, path) = if c.playing.is_some() {
         ("Pause", "M6 4h4v16H6zM14 4h4v16h-4z")
     } else {
         ("Play", "M7 4l13 8l-13 8z")
@@ -73,12 +218,12 @@ fn controls(c: &Clip, t: &Theme) -> El {
             "M16 5h3v14h-3zM4 5v14l10-7z",
             1.0,
         ))
-        .child(label(&clock(c.source_time), 13.0, 500.0, t.text))
+        .child(label(&clock(c.model.playhead_seconds), 13.0, 500.0, t.text))
 }
 
 fn film(c: &Clip, width: f32) -> El {
     let mut strip = el()
-        .absolute(0.0, RULER)
+        .absolute(0.0, SOURCE)
         .size(width, CLIP)
         .clip_rounded(6.0)
         .fill(Color::srgb(0x23272e))
@@ -125,7 +270,7 @@ pub(super) fn draw_peaks(
 
 fn waveform(c: &Clip, width: f32) -> El {
     let mut lane = el()
-        .absolute(0.0, RULER + ROW)
+        .absolute(0.0, SOURCE + ROW)
         .size(width, CLIP)
         .clip_rounded(6.0)
         .fill(Color::srgb(0x15443e))
@@ -140,11 +285,90 @@ fn waveform(c: &Clip, width: f32) -> El {
     })
 }
 
+fn block(left: f32, y: f32, width: f32, title: &str, fill: Color, selected: bool, t: &Theme) -> El {
+    let mut clip = el()
+        .absolute(left, y)
+        .size((width - 1.0).max(1.0), CLIP)
+        .fill(fill)
+        .clip_rounded(6.0)
+        .border(if selected { 2.0 } else { 0.0 }, t.accent)
+        .inert();
+    if width > 32.0 {
+        clip = clip.child(row().h_full().px(9.0).items_center().child(label(
+            title,
+            12.0,
+            500.0,
+            Color::WHITE,
+        )));
+    }
+    clip
+}
+
+fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
+    let m = &c.model;
+    let scale = width / m.composition_duration() as f32;
+    let mut insertion = None;
+    for (i, start, a, b) in m.placed_segment_slots() {
+        let x = start as f32 * scale;
+        let speed = m.segment_speed(i);
+        let w = ((b - a) / speed) as f32 * scale;
+        let mut name = format!("Clip {}", i + 1);
+        if speed != 1.0 {
+            name.push_str(&format!("  {speed}×"));
+        }
+        if m.segment_is_muted(i) {
+            name.push_str("  ·  Muted");
+        }
+        tracks = tracks.child(block(
+            x,
+            EDIT,
+            w,
+            &name,
+            Color::srgb(0x3b414b),
+            m.selected_segment == Some(i),
+            t,
+        ));
+        if let Some(Drag::Arrange { index, target, .. }) = c.drag {
+            if target == i && index != i {
+                insertion = Some(if m.segment_start(index) < start {
+                    x + w
+                } else {
+                    x
+                });
+            }
+        }
+    }
+    if let Some(x) = insertion {
+        tracks = tracks.child(
+            el().absolute(x - 1.5, EDIT)
+                .size(3.0, CLIP)
+                .fill(t.accent)
+                .inert(),
+        );
+    }
+    for (i, z) in m.zoom_clips.iter().enumerate() {
+        let x = z.start as f32 * scale;
+        let w = (z.end - z.start) as f32 * scale;
+        let name = format!("{:.2}×", z.scale);
+        tracks = tracks.child(block(
+            x,
+            CAMERA,
+            w,
+            &name,
+            Color::srgb(0x1d3f73),
+            m.selected_zoom == Some(i),
+            t,
+        ));
+    }
+    let x = m.playhead_seconds as f32 * scale;
+    playhead(tracks, x.clamp(1.0, width.max(2.0) - 1.0), SOURCE)
+}
+
 pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
     let meta = &c.model.metadata;
     let duration = meta.duration_seconds;
     let lanes = if meta.has_audio { 2.0 } else { 1.0 } * ROW;
-    let height = RULER + lanes + FOOT;
+    let height = SOURCE + lanes + FOOT;
     let name = |title: &str| {
         row()
             .w_full()
@@ -159,7 +383,39 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
         .h(height)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
         .child(controls(c, t))
-        .child(name("Recording"));
+        .child(name("Edit").justify_between().child(
+            text_button("split", "Split  ·  S", t, false).on_press(|s: &mut Editor, _: &mut Tx| {
+                if let Some(c) = &mut s.clip {
+                    c.split()
+                }
+            }),
+        ))
+        .child(
+            name("Camera").justify_between().child(
+                text_button(
+                    "add-zoom",
+                    if c.model.add_zoom_tool {
+                        "Cancel"
+                    } else {
+                        "+ Zoom"
+                    },
+                    t,
+                    c.model.add_zoom_tool,
+                )
+                .on_press(|s: &mut Editor, _: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        c.pause();
+                        c.model.set_add_zoom_tool(!c.model.add_zoom_tool);
+                    }
+                }),
+            ),
+        )
+        .child(name("Source").justify_between().child(label(
+            &clock(c.source_time),
+            12.0,
+            500.0,
+            t.text_muted,
+        )));
     if meta.has_audio {
         names = names.child(name(if c.model.audio_mode == AudioMode::Muted {
             "Sound · muted"
@@ -185,36 +441,57 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 tx.request_poll();
             }
         })
-        .on_drag(move |s: &mut Editor, d, _: &mut Tx| {
-            let Some(c) = &mut s.clip else { return };
-            if d.phase == Phase::Down {
-                c.drag = Some(if d.y < RULER {
-                    Drag::Scrub
-                } else {
-                    hit(d.x, start, end)
-                });
-            }
-            let at = seconds(d.x, d.w, duration);
-            match c.drag {
-                Some(Drag::Start) => c.trim(true, at),
-                Some(Drag::End) => c.trim(false, at),
-                Some(Drag::Scrub) => c.seek(at),
-                None => {}
-            }
-            if d.phase == Phase::Up {
-                c.drag = None;
+        .on_drag(|s: &mut Editor, d, _: &mut Tx| {
+            if let Some(c) = &mut s.clip {
+                c.drag_at(d.phase, d.x, d.y, d.w);
             }
         });
     if width > 0.0 {
         tracks = tracks
-            .child(ruler(duration, width, t).inert())
+            .child(ruler(c.model.composition_duration(), width, t).inert())
             .child(film(c, width));
         if meta.has_audio {
             tracks = tracks.child(waveform(c, width));
         }
+        tracks = composition(tracks, c, width, t);
+        for (i, (a, b)) in c.model.segment_boundaries().into_iter().enumerate() {
+            let left = x(a);
+            let w = x(b) - left;
+            if !c.model.segments_kept[i] {
+                tracks = tracks.child(
+                    el().absolute(left, SOURCE)
+                        .size(w, lanes)
+                        .fill(t.bg.alpha(0.87))
+                        .inert(),
+                );
+            } else if c.model.segment_is_muted(i) && meta.has_audio {
+                tracks = tracks.child(
+                    el().absolute(left, SOURCE + ROW)
+                        .size(w, CLIP)
+                        .fill(t.bg.alpha(0.7))
+                        .inert(),
+                );
+            }
+            if i > 0 {
+                tracks = tracks.child(
+                    el().absolute(left - 1.0, SOURCE)
+                        .size(2.0, lanes)
+                        .fill(t.bg)
+                        .inert(),
+                );
+            }
+            if c.model.selected_segment == Some(i) {
+                tracks = tracks.child(
+                    el().absolute(left, SOURCE)
+                        .size(w, lanes)
+                        .border(1.5, t.accent)
+                        .inert(),
+                );
+            }
+        }
         for (left, w) in [(0.0, start), (end, width - end)] {
             tracks = tracks.child(
-                el().absolute(left, RULER)
+                el().absolute(left, SOURCE)
                     .size(w, lanes)
                     .fill(t.bg.alpha(0.8))
                     .inert(),
@@ -222,17 +499,18 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
         }
         for edge in [start, (end - 6.0).max(start)] {
             tracks = tracks.child(
-                el().absolute(edge, RULER)
+                el().absolute(edge, SOURCE)
                     .size(6.0, lanes)
                     .radius(3.0)
                     .fill(t.accent)
                     .inert(),
             );
         }
-        tracks = playhead(
-            tracks,
-            x(c.source_time).clamp(1.0, width.max(2.0) - 1.0),
-            height,
+        tracks = tracks.child(
+            el().absolute(x(c.source_time).min(width - 2.0), SOURCE)
+                .size(2.0, lanes)
+                .fill(t.accent)
+                .inert(),
         );
     }
     row()
