@@ -291,6 +291,9 @@ pub struct Preset {
     pub cursor: CursorFile,
     #[serde(default)]
     pub camera: Option<serde_json::Value>,
+    /// Optional motion settings, never the recording's zoom clips or anchors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom_camera: Option<super::model::ZoomCameraSettings>,
     #[serde(default)]
     pub captions: CaptionsFile,
     /// The click sound by its catalog name; only the shipped one survives.
@@ -315,6 +318,7 @@ impl Preset {
             name: self.name.trim().to_owned(),
             stage: sanitized_stage(&self.stage),
             cursor: CursorFile::from_settings(self.cursor.settings()),
+            zoom_camera: self.zoom_camera.map(|v| v.clamped()),
             camera: None,
             captions: CaptionsFile::default(),
             click_sound: shipped_click_sound(self.click_sound.as_deref()),
@@ -528,6 +532,7 @@ fn captured(
         name: name.to_owned(),
         stage: stage_from_background(background, padding, radius),
         cursor: CursorFile::from_settings(cursor),
+        zoom_camera: None,
         camera: None,
         captions: CaptionsFile::default(),
         click_sound,
@@ -915,6 +920,7 @@ mod tests {
             name: name.to_owned(),
             stage: PresetStage::default(),
             cursor: CursorFile::default(),
+            zoom_camera: None,
             camera: None,
             captions: CaptionsFile::default(),
             click_sound: None,

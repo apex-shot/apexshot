@@ -72,7 +72,12 @@ impl Clip {
         let m = &mut self.model;
         let duration = m.composition_duration();
         let at = seconds(x, width, duration);
+        if y >= SOURCE + ROW && m.metadata.has_audio {
+            self.tool = super::view::Tool::Audio;
+            return Drag::Scrub;
+        }
         if y >= SOURCE {
+            m.selected_zoom = None;
             let scale = width / m.source_duration() as f32;
             return hit(
                 x,
@@ -81,6 +86,7 @@ impl Clip {
             );
         }
         if y >= CAMERA {
+            self.tool = super::view::Tool::Camera;
             m.selected_zoom = m.zoom_clip_index_at(at);
             if let Some(index) = m.selected_zoom {
                 m.selected_segment = None;

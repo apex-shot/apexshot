@@ -3,7 +3,106 @@
 use super::{project, VideoEditState};
 use crate::recording::editor::model::{MAX_CLIP_SPEED, MIN_CLIP_SPEED};
 use project::{AudioFile, BackgroundFile, DimensionFile, VideoProjectFile};
-use std::path::Path;
+use rune::Tx;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+fn edits(m: &VideoEditState) -> VideoProjectFile {
+    let mut file = m.to_project();
+    // Navigation alone must not create or rewrite a project.
+    file.playhead_seconds = 0.;
+    file.selected_zoom = None;
+    file.timeline_scroll_seconds = 0.;
+    file
+}
+
+pub(super) struct Autosave {
+    saved: VideoProjectFile,
+    observed: Option<VideoProjectFile>,
+    deadline: Option<Instant>,
+    next_check: Instant,
+}
+
+impl Autosave {
+    pub(super) fn new(m: &VideoEditState) -> Self {
+        Self {
+            saved: edits(m),
+            observed: None,
+            deadline: None,
+            next_check: Instant::now(),
+        }
+    }
+
+    pub(super) fn poll(&mut self, m: &mut VideoEditState, tx: &mut Tx) -> anyhow::Result<()> {
+        let now = Instant::now();
+        // Sampling avoids a filesystem probe for every frame of playback.
+        if now < self.next_check {
+            tx.wake_after(self.next_check - now);
+            return Ok(());
+        }
+        self.next_check = now + Duration::from_millis(250);
+        let current = edits(m);
+        if current == self.saved {
+            self.observed = None;
+            self.deadline = None;
+            return Ok(());
+        }
+        if self.observed.as_ref() != Some(&current) {
+            self.observed = Some(current);
+            self.deadline = Some(now + Duration::from_millis(750));
+        }
+        if let Some(deadline) = self.deadline {
+            if now >= deadline {
+                self.persist(m, false)?;
+            } else {
+                tx.wake_after(deadline - now);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn persist(&mut self, m: &mut VideoEditState, force: bool) -> anyhow::Result<()> {
+        let current = edits(m);
+        self.deadline = None;
+        if !force && current == self.saved {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            self.saved.source_path == current.source_path
+                && self.saved.source_size == current.source_size
+                && self.saved.source_mtime_secs == current.source_mtime_secs,
+            "The recording changed on disk. Reopen it before saving."
+        );
+        save(m)?;
+        self.saved = current;
+        self.observed = None;
+        Ok(())
+    }
+}
+
+impl super::Editor {
+    pub(super) fn flush(&mut self) -> bool {
+        let Some(c) = &mut self.clip else { return true };
+        if let Err(e) = c.autosave.persist(&mut c.model, false) {
+            self.status = format!("Not saved: {e}");
+            return false;
+        }
+        true
+    }
+}
+
+// Also cover a compositor close, which bypasses the titlebar button.
+impl Drop for super::Clip {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            if let Err(e) = self.autosave.persist(&mut self.model, false) {
+                eprintln!("Could not autosave recording: {e}");
+            }
+        }
+    }
+}
 
 pub(super) fn read(path: &Path) -> anyhow::Result<Option<VideoProjectFile>> {
     let saved = project::load_project(path);
@@ -17,7 +116,7 @@ pub(super) fn read(path: &Path) -> anyhow::Result<Option<VideoProjectFile>> {
     Ok(saved)
 }
 
-fn supported(file: &VideoProjectFile) -> bool {
+pub(super) fn supported(file: &VideoProjectFile) -> bool {
     if file.version != project::VIDEO_PROJECT_VERSION
         || !file.redactions.is_empty()
         || file.crop.is_some_and(|crop| {
@@ -179,6 +278,17 @@ mod tests {
             frame_rate: 30.0,
             has_audio: true,
         })
+    }
+
+    #[test]
+    fn navigation_is_not_an_edit_but_changing_the_look_is() {
+        let mut m = example();
+        let before = edits(&m);
+        m.playhead_seconds = 2.;
+        m.timeline_scroll_seconds = 1.;
+        assert_eq!(edits(&m), before);
+        m.background_padding += 1.;
+        assert_ne!(edits(&m), before);
     }
 
     #[test]

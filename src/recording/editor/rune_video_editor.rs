@@ -5,6 +5,7 @@ mod crop;
 mod cursor;
 mod fills;
 mod frame;
+mod menus;
 mod sequence;
 mod session;
 mod timeline;
@@ -87,6 +88,7 @@ struct Editor {
     export: Option<Export>,
     status: String,
     frame: frame::Picker,
+    menus: menus::Menus,
     fill: Option<image_editor::fill::Fill>,
     crop: Option<crop::Crop>,
     canvas: [f32; 2],
@@ -98,7 +100,9 @@ struct Editor {
 
 struct Clip {
     model: VideoEditState,
-    cursor_tab: bool,
+    tool: view::Tool,
+    autosave: session::Autosave,
+    output: menus::Output,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
     // The source strip spans the full recording, even outside the kept range.
@@ -150,6 +154,8 @@ impl Editor {
             || self.crop.is_some()
             || self.frame.open
             || self.fill.is_some()
+            || self.menus.open.is_some()
+            || !self.flush()
         {
             return;
         }
@@ -201,7 +207,7 @@ impl Editor {
         if c.custom_image.is_some() {
             return;
         }
-        self.status = match session::save(&mut c.model) {
+        self.status = match c.autosave.persist(&mut c.model, true) {
             Ok(()) => "Project saved".into(),
             Err(e) => format!("Save failed: {e}"),
         };
@@ -264,7 +270,9 @@ impl Editor {
             self.status = "Choose a new file name to avoid replacing an existing file".into();
             return;
         }
-        let model = c.model.clone();
+        let mut model = c.model.clone();
+        model.quality = c.output.quality;
+        model.dimension_preset = c.output.size;
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         self.status = "Exporting MP4…".into();
@@ -308,7 +316,9 @@ impl Clip {
             .then(|| background(wake, move || sound_peaks::measure_peaks(&path)));
         let mut clip = Self {
             cursor_tiles: cursor::thumbnails(&model),
-            cursor_tab: false,
+            tool: view::Tool::Appearance,
+            autosave: session::Autosave::new(&model),
+            output: menus::Output::new(&model),
             model,
             player,
             strip,
@@ -348,6 +358,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         match result {
             Ok(model) => {
                 s.frame = frame::Picker::default();
+                s.menus = Default::default();
                 s.crop = None;
                 s.fill = None;
                 s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
@@ -400,6 +411,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         }
         changed |= c.poll_background(&mut s.status);
         c.tick();
+        if let Err(e) = c.autosave.poll(&mut c.model, tx) {
+            s.status = format!("Not saved: {e}");
+            changed = true;
+        }
         let frame = (
             c.player.state(),
             c.strip.completed(),
@@ -416,6 +431,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.menus.open.is_some() {
+        if ev.key == Key::Escape {
+            s.menus.open = None;
+            return true;
+        }
+        return false;
+    }
     if s.fill.is_some() {
         if ev.key == Key::Escape {
             s.fill = None;
@@ -436,6 +458,10 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Enter => s.apply_crop(),
             _ => return false,
         }
+        return true;
+    }
+    if ev.mods.cmd && matches!(&ev.key,Key::Text(k) if k.eq_ignore_ascii_case("o")) {
+        s.choose(tx);
         return true;
     }
     if ev.mods.cmd && matches!(&ev.key,Key::Text(k) if k.eq_ignore_ascii_case("s")) {

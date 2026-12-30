@@ -5,9 +5,7 @@ use super::{
     widgets as w, AudioMode, Clip, Editor,
 };
 use crate::capture::editor::rune_image_editor::icons::{icon, Icon};
-use crate::recording::editor::model::{
-    float_crop_rect, DimensionPreset, ExportQuality, VideoBackground, ZoomMode,
-};
+use crate::recording::editor::model::{float_crop_rect, VideoBackground, ZoomMode};
 use rune::{col, el, row, Color, Cursor, Cx, El, PlayerState, SurfaceFit, Tx};
 
 pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
@@ -46,8 +44,13 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .on_press(|_: &mut Editor, tx: &mut Tx| tx.toggle_maximized()),
         )
         .child(
-            w::plain_icon_button("close", Icon::Close, "Close", t)
-                .on_press(|_: &mut Editor, tx: &mut Tx| tx.close_window()),
+            w::plain_icon_button("close", Icon::Close, "Close", t).on_press(
+                |s: &mut Editor, tx: &mut Tx| {
+                    if s.flush() {
+                        tx.close_window()
+                    }
+                },
+            ),
         );
     let Some(c) = &s.clip else {
         return root
@@ -80,27 +83,18 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     let mut left = w::sidebar(t)
         .key("left-sidebar")
         .child(
-            header.child(open).child(
-                w::text_button("save-project", "Save project", t, false)
-                    .disabled(s.loading.is_some() || s.export.is_some() || c.custom_image.is_some())
-                    .on_press(Editor::save),
-            ),
+            header
+                .child(super::menus::button(s, super::menus::Menu::Presets, t))
+                .child(super::menus::button(s, super::menus::Menu::File, t)),
         )
-        .child(w::group_divider(t));
-    if super::cursor::available(&c.model) {
-        left = left.child(w::section("tools", t).child(choices(
-            "left-tabs",
-            &[("Appearance", false), ("Cursor", true)],
-            c.cursor_tab,
-            |c, v| c.cursor_tab = v,
-            t,
-        )));
-    }
-    left = left.child(if c.cursor_tab {
-        w::sidebar_scroll("cursor-scroll", super::cursor::panel(c, t))
-    } else {
-        w::sidebar_scroll("appearance", appearance(s, c, t))
-    });
+        .child(w::group_divider(t))
+        .child(tools(c, t))
+        .child(match c.tool {
+            Tool::Appearance => w::sidebar_scroll("appearance", appearance(s, c, t)),
+            Tool::Cursor => w::sidebar_scroll("cursor-scroll", super::cursor::panel(c, t)),
+            Tool::Camera => w::sidebar_scroll("camera-scroll", camera(c, t)),
+            Tool::Audio => w::sidebar_scroll("audio-scroll", audio(c, t)),
+        });
     if cropping {
         left = left.inert().opacity(0.55);
     }
@@ -115,7 +109,13 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         true,
     )
     .disabled(s.loading.is_some() || cropping || (c.custom_image.is_some() && s.export.is_none()))
-    .on_press(Editor::export_dialog);
+    .on_press(|s: &mut Editor, tx: &mut Tx| {
+        if s.export.is_some() {
+            s.export_dialog(tx)
+        } else {
+            s.open_menu(super::menus::Menu::Export)
+        }
+    });
     let right = w::sidebar(t)
         .key("right-sidebar")
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
@@ -197,6 +197,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     })
     .children(super::frame::menu(s, c, t))
     .children(super::fills::menu(s, t))
+    .children(super::menus::popup(s, c, t))
 }
 
 fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
@@ -373,21 +374,6 @@ pub(super) fn percent(
 
 fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
     let m = &c.model;
-    let frame = w::section("frame-size", t)
-        .gap(6.0)
-        .child(w::section_header("Frame", t))
-        .child(choices(
-            "size",
-            &[
-                ("Auto", DimensionPreset::Original),
-                ("1080p", DimensionPreset::P1080),
-                ("720p", DimensionPreset::P720),
-                ("480p", DimensionPreset::P480),
-            ],
-            m.dimension_preset,
-            |c, v| c.model.dimension_preset = v,
-            t,
-        ));
     let background = w::section("background", t)
         .gap(10.0)
         .child(w::section_header("Background", t))
@@ -417,8 +403,6 @@ fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
     col()
         .w_full()
         .gap(12.0)
-        .child(frame)
-        .child(w::group_divider(t))
         .child(background)
         .child(super::image_editor::appearance::wallpaper_grid(
             &s.wallpapers, s.expanded,
@@ -428,10 +412,48 @@ fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
         ))
 }
 
-fn camera(c: &Clip, t: &Theme) -> El {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Tool {
+    Appearance,
+    Cursor,
+    Camera,
+    Audio,
+}
+
+fn tools(c: &Clip, t: &Theme) -> El {
+    let mut items = vec![("Appearance", Tool::Appearance)];
+    if super::cursor::available(&c.model) {
+        items.push(("Cursor", Tool::Cursor));
+    }
+    items.push(("Camera", Tool::Camera));
+    if c.model.metadata.has_audio {
+        items.push(("Audio", Tool::Audio));
+    }
+    let mut group = w::section("tools", t).gap(5.);
+    for pair in items.chunks(2) {
+        let mut line = row().w_full().gap(5.);
+        for &(name, tool) in pair {
+            line = line.child(
+                w::text_button(format!("tool-{name}"), name, t, c.tool == tool)
+                    .grow(1.)
+                    .w(0.)
+                    .on_press(move |s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.tool = tool;
+                            c.model.set_add_zoom_tool(false);
+                        }
+                    }),
+            );
+        }
+        group = group.child(line);
+    }
+    group
+}
+
+fn zoom(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
     let mut panel = w::section("camera-inspector", t).gap(6.0).child(
-        w::section_header("Camera", t).child(
+        w::section_header("Selected zoom", t).child(
             row()
                 .gap(2.0)
                 .child(
@@ -510,6 +532,14 @@ fn camera(c: &Clip, t: &Theme) -> El {
                 ),
             );
     }
+    panel
+}
+
+fn camera(c: &Clip, t: &Theme) -> El {
+    let m = &c.model;
+    let mut panel = w::section("camera-settings", t)
+        .gap(8.)
+        .child(w::section_header("Camera", t));
     let mut actions = row().w_full().gap(6.0).child(
         w::text_button(
             "aim",
@@ -547,7 +577,7 @@ fn camera(c: &Clip, t: &Theme) -> El {
         );
     }
     panel = panel.child(actions);
-    if !m.zoom_clips.is_empty() {
+    {
         let camera = m.zoom_camera;
         panel = panel
             .child(slider(
@@ -642,7 +672,9 @@ fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
 
 fn inspector(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
-    let (width, height) = m.output_dimensions();
+    if m.selected_zoom_clip().is_some() {
+        return zoom(c, t);
+    }
     let detail = |name: &str, value: String| {
         w::property_row(
             name,
@@ -693,48 +725,38 @@ fn inspector(c: &Clip, t: &Theme) -> El {
                         }),
                 ),
         );
-    let mut output = w::section("output", t)
-        .gap(8.0)
-        .child(w::section_header("MP4 output", t))
-        .child(detail("Size", format!("{width} × {height}")))
-        .child(choices(
-            "quality",
-            &[
-                ("Balanced", ExportQuality::Balanced),
-                ("High", ExportQuality::High),
-                ("Ultra", ExportQuality::Ultra),
-            ],
-            m.quality,
-            |c, v| c.model.quality = v,
-            t,
-        ));
-    if m.metadata.has_audio {
-        output = output.child(percent("volume", "Volume", m.sound.volume, t, |c, v| {
-            c.model.sound.volume = v;
-            c.player.set_volume(v as f32);
-        }));
-        output = output.child(w::property_row(
-            "Sound",
-            choices(
-                "audio",
-                &[("Keep", false), ("Mute", true)],
-                m.audio_mode == AudioMode::Muted,
-                Clip::mute,
-                t,
-            ),
-            t,
-        ));
-    }
-    let mut content = col().w_full().gap(12.0);
-    if let Some(i) = m.selected_segment.filter(|_| m.selected_zoom.is_none()) {
-        content = content
+    if let Some(i) = m.selected_segment.filter(|&i| i < m.segments_kept.len()) {
+        col()
+            .w_full()
+            .gap(12.)
             .child(clip_panel(c, i, t))
-            .child(w::group_divider(t));
+            .child(w::group_divider(t))
+            .child(trim)
+    } else {
+        trim
     }
-    content
-        .child(camera(c, t))
-        .child(w::group_divider(t))
-        .child(trim)
-        .child(w::group_divider(t))
-        .child(output)
+}
+
+fn audio(c: &Clip, t: &Theme) -> El {
+    let m = &c.model;
+    let mut output = w::section("audio", t)
+        .gap(8.)
+        .child(w::section_header("Recording audio", t));
+    output = output.child(percent("volume", "Volume", m.sound.volume, t, |c, v| {
+        c.model.sound.volume = v;
+        c.player.set_volume(v as f32);
+    }));
+    output = output.child(w::property_row(
+        "Sound",
+        choices(
+            "audio",
+            &[("Keep", false), ("Mute", true)],
+            m.audio_mode == AudioMode::Muted,
+            Clip::mute,
+            t,
+        ),
+        t,
+    ));
+
+    output
 }
