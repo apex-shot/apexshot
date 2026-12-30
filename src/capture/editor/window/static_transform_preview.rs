@@ -408,10 +408,13 @@ impl CardTexture {
                 None,
             );
         } else {
-            let composition = if !gallery
-                && motion.appearance.background_fill_type != MotionBackgroundFillType::None
-            {
-                motion_render::fit_tilted_static_layout(composition, transform)
+            let composition = if !gallery {
+                let reach = motion_render::static_card_reach(
+                    &composition,
+                    &motion.appearance,
+                    card.surface.width() as u32,
+                );
+                motion_render::fit_tilted_static_layout(composition, transform, reach)
             } else {
                 composition
             };

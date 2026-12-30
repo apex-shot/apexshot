@@ -159,12 +159,39 @@ impl RuneImageEditorState {
     }
 }
 
-pub(super) fn knob(x: f32, y: f32) -> El {
-    el().absolute(x - 8.0, y - 8.0)
+/// The handle on a colour field, filled with its colour and held inside the
+/// field so it never hangs off a corner.
+pub(super) fn knob(x: f32, y: f32, field: [f32; 2], color: Color) -> El {
+    let inside = |at: f32, extent: f32| {
+        if extent >= 16.0 {
+            at.clamp(8.0, extent - 8.0)
+        } else {
+            extent * 0.5
+        }
+    };
+    el().absolute(inside(x, field[0]) - 8.0, inside(y, field[1]) - 8.0)
         .size(16.0, 16.0)
         .radius(8.0)
-        .border(2.0, Color::WHITE)
+        .border(1.0, Color::BLACK.alpha(0.45))
         .inert()
+        .child(
+            el().absolute(1.0, 1.0)
+                .size(14.0, 14.0)
+                .radius(7.0)
+                .fill(color)
+                .border(2.0, Color::WHITE),
+        )
+}
+
+pub(super) fn swatch_of(picker: &Picker) -> Color {
+    let [r, g, b] =
+        hsv_to_rgb(picker.hue, picker.saturation, picker.value).map(|c| (c * 255.0).round() as u8);
+    Color::srgba_u8(r, g, b, 255)
+}
+
+pub(super) fn hue_color(hue: f32) -> Color {
+    let [r, g, b] = hsv_to_rgb(hue.min(0.999), 1.0, 1.0).map(|c| (c * 255.0).round() as u8);
+    Color::srgba_u8(r, g, b, 255)
 }
 
 pub(super) fn panel(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
@@ -208,6 +235,8 @@ pub(super) fn panel(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
         .child(knob(
             picker.saturation * FIELD,
             (1.0 - picker.value) * SQUARE,
+            [FIELD, SQUARE],
+            swatch_of(picker),
         ));
     let spectrum = el()
         .key("picker-hue")
@@ -229,7 +258,12 @@ pub(super) fn panel(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 .pixels_fit(&picker.spectrum, SurfaceFit::Stretch)
                 .inert(),
         )
-        .child(knob(picker.hue * FIELD, 8.0));
+        .child(knob(
+            picker.hue * FIELD,
+            8.0,
+            [FIELD, 16.0],
+            hue_color(picker.hue),
+        ));
     let hex = row()
         .w_full()
         .h(34.0)

@@ -3,7 +3,8 @@ use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionTextAnimation as Effect, MotionTextSegment, TextDirection, TextMovement, TextScale,
+    MotionEdgeAnimation, MotionTextAnimation as Effect, MotionTextSegment, TextDirection,
+    TextMovement, TextScale,
 };
 use crate::recording::editor::window::tool_sidebar::FillSlider;
 use cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin, Operator};
@@ -188,7 +189,10 @@ fn example_lines() -> Vec<MotionTextSegment> {
 
 /// The previews show the text being edited as soon as it has content; an
 /// empty or brand-new title keeps the neutral Title placeholder.
-fn preview_lines(segments: &[MotionTextSegment], selected: usize) -> Vec<MotionTextSegment> {
+pub(in crate::capture::editor) fn preview_lines(
+    segments: &[MotionTextSegment],
+    selected: usize,
+) -> Vec<MotionTextSegment> {
     let mut source = Vec::new();
     if let Some(text) = segments.get(selected) {
         source.extend(
@@ -431,6 +435,63 @@ impl Gallery {
     }
 }
 
+pub(in crate::capture::editor) const EFFECTS: [MotionEdgeAnimation; 14] = [
+    MotionEdgeAnimation::None,
+    MotionEdgeAnimation::Fade,
+    MotionEdgeAnimation::Focus,
+    MotionEdgeAnimation::ZoomIn,
+    MotionEdgeAnimation::ZoomOut,
+    MotionEdgeAnimation::Left,
+    MotionEdgeAnimation::Right,
+    MotionEdgeAnimation::Top,
+    MotionEdgeAnimation::Bottom,
+    MotionEdgeAnimation::Rise,
+    MotionEdgeAnimation::Drop,
+    MotionEdgeAnimation::Pop,
+    MotionEdgeAnimation::Emerge,
+    MotionEdgeAnimation::Reveal,
+];
+
+pub(in crate::capture::editor) fn effect_label(effect: MotionEdgeAnimation) -> &'static str {
+    match effect {
+        MotionEdgeAnimation::None => "None",
+        MotionEdgeAnimation::Fade => "Fade",
+        MotionEdgeAnimation::Focus => "Focus",
+        MotionEdgeAnimation::ZoomIn => "Zoom In",
+        MotionEdgeAnimation::ZoomOut => "Zoom Out",
+        MotionEdgeAnimation::Left => "Left",
+        MotionEdgeAnimation::Right => "Right",
+        MotionEdgeAnimation::Top => "Top",
+        MotionEdgeAnimation::Bottom => "Bottom",
+        MotionEdgeAnimation::Rise => "Rise",
+        MotionEdgeAnimation::Drop => "Drop",
+        MotionEdgeAnimation::Pop => "Pop",
+        MotionEdgeAnimation::Emerge => "Emerge",
+        MotionEdgeAnimation::Reveal => "Reveal",
+    }
+}
+
+pub(in crate::capture::editor) fn effect_glyph(effect: MotionEdgeAnimation) -> Effect {
+    // Use the same visual vocabulary in both animation pickers, without
+    // coupling the camera's playback or persisted effects to text.
+    match effect {
+        MotionEdgeAnimation::None => Effect::None,
+        MotionEdgeAnimation::Fade => Effect::Fade,
+        MotionEdgeAnimation::Focus => Effect::Focus,
+        MotionEdgeAnimation::ZoomIn => Effect::ZoomIn,
+        MotionEdgeAnimation::ZoomOut => Effect::ZoomOut,
+        MotionEdgeAnimation::Left => Effect::SlideFromRight,
+        MotionEdgeAnimation::Right => Effect::SlideFromLeft,
+        MotionEdgeAnimation::Top => Effect::FadeUp,
+        MotionEdgeAnimation::Bottom => Effect::FadeDown,
+        MotionEdgeAnimation::Rise => Effect::Lift,
+        MotionEdgeAnimation::Drop => Effect::Sink,
+        MotionEdgeAnimation::Pop => Effect::Pop,
+        MotionEdgeAnimation::Emerge => Effect::Twinkle,
+        MotionEdgeAnimation::Reveal => Effect::Reveal,
+    }
+}
+
 fn set_source(cr: &Context, color: gdk::RGBA, alpha: f64) {
     cr.set_source_rgba(
         f64::from(color.red()),
@@ -455,7 +516,7 @@ fn arrow(cr: &Context, x1: f64, y1: f64, x2: f64, y2: f64) {
 
 /// A 24px line icon for each text animation, drawn in the same stroke
 /// language as the Motion Enter/Exit gallery's effect glyphs.
-pub(super) fn paint_text_effect_glyph(
+pub(in crate::capture::editor) fn paint_text_effect_glyph(
     cr: &Context,
     effect: Effect,
     cx: f64,

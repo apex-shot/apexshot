@@ -29,12 +29,19 @@ impl RuneImageEditorState {
         let filled = self.editor.as_ref().is_some_and(|editor| {
             editor.background_style != BackgroundStyle::None
                 || !editor.static_image_transform.is_identity()
+                || self.motion.active()
         });
         if filled {
             CANVAS_RADIUS as f32
         } else {
             0.0
         }
+    }
+
+    pub(super) fn transparent_frame(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.background_style == BackgroundStyle::None)
     }
 
     /// A tilted or zoomed still bakes its annotations into the card, and the
@@ -49,7 +56,7 @@ impl RuneImageEditorState {
     pub(super) fn view_transform(&self) -> Option<ViewTransform> {
         let (x, y, width, _) = self.image_rect()?;
         let editor = self.editor.as_ref()?;
-        if !editor.static_image_transform.is_identity() {
+        if !self.transform().is_identity() {
             return None;
         }
         let layout = editor.background_layout_for(&editor.working_image);
@@ -76,8 +83,14 @@ impl RuneImageEditorState {
     /// Redraws the layer into `self.overlay`, sized to the canvas.
     pub(super) fn paint_overlay(&self) -> Option<&Pixels> {
         let editor = self.editor.as_ref()?;
-        // A posed still with a fill has nothing to draw, so skip the upload.
-        if !editor.static_image_transform.is_identity() {
+        // A played frame holds everything itself.
+        if self.motion.live() {
+            return None;
+        }
+        let titles = self.motion.titles();
+        let posed = !self.transform().is_identity();
+        let filled = editor.background_style != BackgroundStyle::None;
+        if posed && titles.is_none() && !self.motion.active() && filled {
             return None;
         }
         let width = self.canvas_size[0].round().max(1.0) as i32;
@@ -85,9 +98,24 @@ impl RuneImageEditorState {
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
         {
             let context = cairo::Context::new(&surface).ok()?;
-            self.draw_frame_edge(&context, editor);
-            if let Some(t) = self.view_transform() {
-                draw_document(&context, editor, t);
+            // Motion keeps the frame's outline while the card is posed.
+            if !posed || self.motion.active() || !filled {
+                self.draw_frame_edge(&context, editor);
+            }
+            if !posed {
+                if let Some(mut t) = self.view_transform() {
+                    if let Some(fit) = self.motion.card_fit(self.title_scene()) {
+                        t.offset_x = t.offset_x * fit.scale + fit.x;
+                        t.offset_y = t.offset_y * fit.scale + fit.y;
+                        t.scale *= fit.scale;
+                    }
+                    draw_document(&context, editor, t, self.motion.active());
+                }
+            }
+            if let (Some(scene), Some((x, y, w, h))) = (self.title_scene(), self.image_rect()) {
+                context.rectangle(x.into(), y.into(), w.into(), h.into());
+                context.clip();
+                self.motion.paint_titles(&context, scene);
             }
         }
         surface.flush();
@@ -107,9 +135,7 @@ impl RuneImageEditorState {
     /// With no background the frame is transparent, so a faint lift and a
     /// hairline show where it ends.
     fn draw_frame_edge(&self, context: &cairo::Context, editor: &EditorState) {
-        if editor.background_style != BackgroundStyle::None
-            || !editor.static_image_transform.is_identity()
-        {
+        if editor.background_style != BackgroundStyle::None {
             return;
         }
         let Some((x, y, w, h)) = self.image_rect() else {
@@ -128,7 +154,7 @@ impl RuneImageEditorState {
     }
 }
 
-fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransform) {
+fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransform, motion: bool) {
     let editing = editor
         .active_text_input
         .as_ref()
@@ -156,6 +182,10 @@ fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransfor
     }
     let _ = context.restore();
 
+    if motion {
+        let _ = context.restore();
+        return;
+    }
     draw_selection(context, editor, t);
     draw_text_box(context, editor, t);
     if editor.selected_tool == Tool::Crop {

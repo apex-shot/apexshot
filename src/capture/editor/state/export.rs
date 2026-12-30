@@ -10,7 +10,7 @@ use super::super::types::{
 };
 use super::super::window::motion_render::{
     draw_frozen_card, fit_tilted_static_layout, paint_canvas_watermark, static_card_appearance,
-    CardLayout, MotionStage,
+    static_card_reach, CardLayout, MotionStage,
 };
 use super::EditorState;
 use crate::recording::editor::model::background_render::render_gradient;
@@ -18,11 +18,20 @@ use image::RgbaImage;
 use std::path::Path;
 
 pub(crate) struct PoseScene {
+    /// The card's entrance or exit in a played Motion frame.
+    pub(crate) edge: std::cell::Cell<
+        Option<(
+            crate::recording::editor::model::MotionEdgeAnimation,
+            bool,
+            f64,
+        )>,
+    >,
+    /// Drawing for playback: cheaper filtering and shadow.
+    pub(crate) playing: std::cell::Cell<bool>,
     layout: CompositionLayout,
     background: RgbaImage,
     card: cairo::ImageSurface,
     appearance: crate::recording::editor::model::MotionAppearance,
-    has_background: bool,
     /// The backdrop at recently drawn sizes; resizing it costs more than a pose.
     resized: std::cell::RefCell<Vec<RgbaImage>>,
     watermark: crate::recording::editor::model::MotionWatermark,
@@ -70,12 +79,31 @@ impl PoseScene {
         height: u32,
         gallery: bool,
     ) -> Option<RgbaImage> {
-        let background = self.backdrop(width.max(1), height.max(1));
-        let mut surface = rgba_image_to_surface(&background)?;
+        self.render_titled(pose, width, height, gallery, None)
+    }
+
+    /// As `render`, with a Motion project's titles and the room they take.
+    pub(crate) fn render_titled(
+        &self,
+        pose: crate::capture::editor::image_transform::StaticImageTransform,
+        width: u32,
+        height: u32,
+        gallery: bool,
+        titles: Option<&crate::recording::editor::model::MotionState>,
+    ) -> Option<RgbaImage> {
+        // The canvas never shrinks a titled card, so neither does its tile.
+        let gallery = gallery && titles.is_none();
+        // Without a backdrop of its own the frame starts transparent.
+        let mut surface = if self.background.dimensions() == (1, 1) {
+            cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).ok()?
+        } else {
+            rgba_image_to_surface(&self.backdrop(width.max(1), height.max(1)))?
+        };
         let mut transform = pose.motion_transform();
         let mut layout = self.layout;
-        if !gallery && self.has_background {
-            layout = fit_tilted_static_layout(layout, transform);
+        if !gallery {
+            let reach = static_card_reach(&layout, &self.appearance, self.card.width() as u32);
+            layout = fit_tilted_static_layout(layout, transform, reach);
         }
         let stage = MotionStage::frame(layout.canvas_width, layout.canvas_height);
         if gallery {
@@ -93,20 +121,81 @@ impl PoseScene {
                 f64::from(width) / layout.canvas_width.max(1.0),
                 f64::from(height) / layout.canvas_height.max(1.0),
             );
-            draw_frozen_card(
-                &context,
-                &self.card,
-                layout,
-                stage,
-                transform,
-                &self.appearance,
-            );
+            #[cfg(feature = "rune-image-editor")]
+            let drawn = titles.is_some_and(|motion| {
+                use crate::capture::editor::window::motion_render;
+                let fitted = || {
+                    motion_render::draw_fitted_card(
+                        &context,
+                        &self.card,
+                        self.layout,
+                        layout,
+                        static_card_reach(
+                            &self.layout,
+                            &self.appearance,
+                            self.card.width() as u32,
+                        ),
+                        stage,
+                        transform,
+                        &self.appearance,
+                        motion,
+                        self.playing.get(),
+                    );
+                };
+                match self.edge.get() {
+                    Some((effect, exit, progress)) => motion_render::paint_edge_animation(
+                        &context, stage, effect, exit, progress, fitted,
+                    ),
+                    None => fitted(),
+                }
+                true
+            });
+            #[cfg(not(feature = "rune-image-editor"))]
+            let drawn = false;
+            let paint_card = || {
+                if self.playing.get() {
+                    crate::capture::editor::window::motion_render::draw_frozen_card_live(
+                        &context,
+                        &self.card,
+                        layout,
+                        stage,
+                        transform,
+                        &self.appearance,
+                    );
+                } else {
+                    draw_frozen_card(
+                        &context,
+                        &self.card,
+                        layout,
+                        stage,
+                        transform,
+                        &self.appearance,
+                    );
+                }
+            };
+            if !drawn {
+                match self.edge.get() {
+                    #[cfg(feature = "rune-image-editor")]
+                    Some((effect, exit, progress)) => {
+                        crate::capture::editor::window::motion_render::paint_edge_animation(
+                            &context, stage, effect, exit, progress, paint_card,
+                        );
+                    }
+                    _ => paint_card(),
+                }
+            }
             paint_canvas_watermark(
                 &context,
                 stage,
                 &self.watermark,
                 self.watermark_image.as_ref(),
             );
+            #[cfg(feature = "rune-image-editor")]
+            if let Some(motion) = titles {
+                crate::capture::editor::window::motion_render::paint_title_overlay(
+                    &context, stage, layout, motion,
+                );
+            }
         }
         surface.flush();
         let stride = surface.stride() as usize;
@@ -167,7 +256,7 @@ fn paint_frame_backings(
                         image_rect.height,
                         radius.max(0.0),
                     );
-                    let color = style.backing_color(&backing, over_fill);
+                    let color = backing.color;
                     context.set_source_rgba(color.r, color.g, color.b, color.a);
                     let _ = context.fill();
                     let _ = context.restore();
@@ -886,11 +975,12 @@ impl EditorState {
                 crate::recording::editor::model::MotionBackgroundFillType::Color;
         }
         Ok(PoseScene {
+            edge: Default::default(),
+            playing: Default::default(),
             layout,
             background,
             card,
             appearance,
-            has_background,
             resized: Default::default(),
             watermark: self.watermark.clone(),
             watermark_image: self
@@ -904,13 +994,37 @@ impl EditorState {
 
     fn to_static_transformed_image(&self) -> Result<RgbaImage, EditorError> {
         let screenshot = self.working_image.as_ref();
-        let mut layout = self.background_layout_for(screenshot);
+        let mut appearance = static_card_appearance(
+            self.background_corner_radius,
+            self.frame_style,
+            self.border_thickness,
+            [
+                self.border_color.r,
+                self.border_color.g,
+                self.border_color.b,
+                self.border_color.a,
+            ],
+            self.shadow_opacity,
+            self.shadow_blur * self.export_scale,
+            (
+                self.shadow_offset_x * self.export_scale,
+                self.shadow_offset_y * self.export_scale,
+            ),
+        );
         if self.background_style != BackgroundStyle::None {
-            layout = super::super::window::motion_render::fit_tilted_static_layout(
-                layout,
-                self.static_image_transform.motion_transform(),
-            );
+            appearance.background_fill_type =
+                crate::recording::editor::model::MotionBackgroundFillType::Color;
         }
+        let flat = self.background_layout_for(screenshot);
+        let layout = super::super::window::motion_render::fit_tilted_static_layout(
+            flat,
+            self.static_image_transform.motion_transform(),
+            super::super::window::motion_render::static_card_reach(
+                &flat,
+                &appearance,
+                screenshot.width(),
+            ),
+        );
         let mut background = self.render_background_base(screenshot, &layout)?;
         let canvas_width = background.width();
         let canvas_height = background.height();
@@ -922,27 +1036,6 @@ impl EditorState {
         {
             let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
-            let mut appearance = static_card_appearance(
-                self.background_corner_radius,
-                self.frame_style,
-                self.border_thickness,
-                [
-                    self.border_color.r,
-                    self.border_color.g,
-                    self.border_color.b,
-                    self.border_color.a,
-                ],
-                self.shadow_opacity,
-                self.shadow_blur * self.export_scale,
-                (
-                    self.shadow_offset_x * self.export_scale,
-                    self.shadow_offset_y * self.export_scale,
-                ),
-            );
-            if self.background_style != BackgroundStyle::None {
-                appearance.background_fill_type =
-                    crate::recording::editor::model::MotionBackgroundFillType::Color;
-            }
             draw_frozen_card(
                 &context,
                 &card_surface,

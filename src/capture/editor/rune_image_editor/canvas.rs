@@ -17,9 +17,16 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
         .min_w(0.0)
         .fill(t.bg)
         .clip_rounded(0.0)
-        .cursor(if s.space_held { Cursor::Grab } else { s.cursor })
+        .cursor(if s.motion.active() && !s.sampling_fill() {
+            s.motion.title_cursor()
+        } else if s.space_held {
+            Cursor::Grab
+        } else {
+            s.cursor
+        })
         .on_pointer_move_local(|s: &mut RuneImageEditorState, p, tx: &mut Tx| {
-            if !s.hover(p.x, p.y) {
+            let title = s.motion.active() && s.hover_title(p.x, p.y);
+            if !s.hover(p.x, p.y) && !title {
                 tx.live_only();
             }
         })
@@ -30,8 +37,18 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 s.canvas_size = size;
             }
         })
-        .on_drag(
-            |s: &mut RuneImageEditorState, d, _: &mut Tx| match d.phase {
+        .on_drag(|s: &mut RuneImageEditorState, d, tx: &mut Tx| {
+            if s.motion.active() {
+                if d.phase == Phase::Down {
+                    if s.sample_fill_color(d.x, d.y) {
+                        return;
+                    }
+                    s.close_menu();
+                }
+                s.drag_title(d.phase, (d.x, d.y), (d.dx, d.dy), d.cancelled(), tx);
+                return;
+            }
+            match d.phase {
                 Phase::Down => {
                     if s.space_held {
                         s.close_menu();
@@ -58,8 +75,8 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                         s.pan = s.pan_start;
                     }
                 }
-            },
-        );
+            }
+        });
 
     let canvas = if s.empty {
         canvas.child(empty_state(t))
@@ -73,19 +90,53 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
         let canvas = if let Some((x, y, w, h)) = s.image_rect() {
             let layer = |key: &'static str, pixels: &Pixels| {
                 el().key(key)
-                    .absolute(x, y)
                     .size(w, h)
                     .radius(s.frame_radius())
                     .pixels_fit(pixels, SurfaceFit::Stretch)
             };
             let canvas = if s.layered {
-                canvas.child(layer("backdrop", &s.backdrop))
+                canvas.child(layer("backdrop", &s.backdrop).absolute(x, y))
             } else {
                 canvas
             };
-            canvas.child(layer("image", &s.pixels))
+            // In Motion the card shrinks into the room the titles leave, and a
+            // zoomed card is cropped there.
+            let fit = s.motion.card_fit(s.title_scene());
+            let zoomed = s.transform().zoom > 1.001;
+            let (scale, left, top) = fit.map_or((1.0, x, y), |fit| {
+                (
+                    fit.scale as f32,
+                    x * fit.scale as f32 + fit.x as f32,
+                    y * fit.scale as f32 + fit.y as f32,
+                )
+            });
+            let [clip_x, clip_y, clip_w, clip_h] = fit
+                .filter(|_| zoomed)
+                .map_or([x, y, w, h], |fit| fit.region.map(|v| v as f32));
+            canvas.child(
+                el().key("card-frame")
+                    .absolute(clip_x, clip_y)
+                    .size(clip_w, clip_h)
+                    .clip_rounded(s.frame_radius())
+                    .child(
+                        layer("image", &s.pixels)
+                            .size(w * scale, h * scale)
+                            .absolute(left - clip_x, top - clip_y),
+                    ),
+            )
         } else {
             canvas
+        };
+        // A played frame skips the overlay, so its outline is an element.
+        let canvas = match s.image_rect() {
+            Some((x, y, w, h)) if s.motion.live() && s.transparent_frame() => canvas.child(
+                el().absolute(x, y)
+                    .size(w, h)
+                    .radius(24.0)
+                    .border(1.0, rune::Color::WHITE.alpha(0.2))
+                    .inert(),
+            ),
+            _ => canvas,
         };
         match s.paint_overlay() {
             Some(layer) => canvas.child(
@@ -119,8 +170,15 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             row()
                 .pin(Some(0.0), Some(theme::TOOLBAR_TOP), Some(0.0), None)
                 .justify_center()
-                .child(toolbar::toolbar(s, t)),
+                .child(if s.motion.active() {
+                    super::options::frame_bar(s, t)
+                } else {
+                    toolbar::toolbar(s, t)
+                }),
         );
+        if s.motion.active() {
+            return overlay;
+        }
         if let Some(bar) = super::options::bar(s, t) {
             overlay = overlay.child(
                 row()

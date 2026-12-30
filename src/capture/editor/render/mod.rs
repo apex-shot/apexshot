@@ -1006,6 +1006,10 @@ pub fn cairo_argb_to_rgba_image(width: u32, height: u32, stride: usize, data: &[
                 out.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
+            if a == 255 {
+                out.extend_from_slice(&[chunk[2], chunk[1], chunk[0], 255]);
+                continue;
+            }
 
             let rr = ((r * 255 + (a / 2)) / a).min(255) as u8;
             let gg = ((g * 255 + (a / 2)) / a).min(255) as u8;

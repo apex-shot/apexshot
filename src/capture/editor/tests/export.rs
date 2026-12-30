@@ -472,7 +472,7 @@ fn retro_backing_is_solid_down_right(
     backing.offset_x > 0.0
         && backing.offset_y > 0.0
         && backing.rotation_deg.abs() < f64::EPSILON
-        && backing.color == DrawColor::new(0.75, 0.75, 0.77, 1.0)
+        && backing.color == DrawColor::new(0.0, 0.0, 0.0, 1.0)
 }
 
 #[test]
@@ -493,9 +493,8 @@ fn retro_draws_thin_border_with_solid_window_behind_card() {
     let (w, h) = (final_image.width(), final_image.height());
     let x = w / 2;
     let is_gray = |px: &image::Rgba<u8>| px[0] == 100 && px[1] == 100 && px[2] == 100;
-    // Over a fill the sheet is a solid black drop; a transparent export keeps
-    // the light card instead (see `FrameStyle::backing_color`).
-    let sheet = FrameStyle::Retro.backing_color(&spec.backing1.expect("retro sheet"), true);
+    // The sheet is a solid black drop, with or without a fill.
+    let sheet = spec.backing1.expect("retro sheet").color;
     assert_eq!(sheet, DrawColor::new(0.0, 0.0, 0.0, 1.0));
     let is_sheet = |px: &image::Rgba<u8>| {
         let channel = |value: f64| (value * 255.0).round() as u8;

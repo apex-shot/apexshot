@@ -1,5 +1,4 @@
-//! The popovers behind the Background tiles: a colour or point gradient, and a
-//! picked or dropped image.
+//! Background and Motion text fills share the compact colour picker and canvas sampler.
 
 use rune::{
     col, el, row, text_input, Align, Color, Cursor, El, Pixels, Side, SurfaceFit, TextStyle, Tx,
@@ -23,9 +22,12 @@ use crate::recording::editor::window::custom_wallpaper_popover::point_gradient::
 const WIDTH: f32 = 210.0;
 const FIELD: f32 = WIDTH - 18.0;
 const SQUARE: f32 = 150.0;
+/// From a background field to the popover, clear of the sidebar.
+const GAP: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum FillKind {
+    Text,
     Color,
     Image,
 }
@@ -123,6 +125,21 @@ impl RuneImageEditorState {
         if open {
             return;
         }
+        if kind == FillKind::Text {
+            let Some(color) = self.motion.text_color() else {
+                return;
+            };
+            self.fill = Some(Fill {
+                kind,
+                tab: Tab::Color,
+                picker: Picker::new(color),
+                point: 0,
+                plane: Pixels::new(),
+                sampling: false,
+                hovered: None,
+            });
+            return;
+        }
         let style = self.fill_style();
         let color = match &style {
             BackgroundStyle::PlainColor(color) => *color,
@@ -194,7 +211,10 @@ impl RuneImageEditorState {
         let Some(fill) = &self.fill else {
             return;
         };
-        if fill.tab == Tab::Gradient {
+        if fill.kind == FillKind::Text {
+            let c = draw_color(color);
+            self.motion.apply_text_color([c.r, c.g, c.b]);
+        } else if fill.tab == Tab::Gradient {
             let index = fill.point;
             self.edit_gradient(|gradient| {
                 if let Some(stop) = gradient.stops.get_mut(index) {
@@ -219,7 +239,7 @@ impl RuneImageEditorState {
         }
         picker.sync_hex();
         let color = bytes(picker.color());
-        self.write_fill(BackgroundStyle::PlainColor(draw_color(color)));
+        self.set_fill_color(color);
     }
 
     fn submit_fill_hex(&mut self) {
@@ -252,12 +272,13 @@ impl RuneImageEditorState {
             return None;
         }
         let read = |pixels: &Pixels, fx: f32, fy: f32| {
-            let (columns, rows, rgba) = pixels.to_rgba()?;
-            let px = ((fx * columns as f32) as u32).min(columns.checked_sub(1)?);
-            let py = ((fy * rows as f32) as u32).min(rows.checked_sub(1)?);
-            let offset = ((py * columns + px) * 4) as usize;
-            let pixel = rgba.get(offset..offset + 4)?;
-            Some([pixel[0], pixel[1], pixel[2], pixel[3]])
+            pixels.with_rgba(|columns, rows, rgba| {
+                let px = ((fx * columns as f32) as u32).min(columns.checked_sub(1)?);
+                let py = ((fy * rows as f32) as u32).min(rows.checked_sub(1)?);
+                let offset = ((py * columns + px) * 4) as usize;
+                let pixel = rgba.get(offset..offset + 4)?;
+                Some([pixel[0], pixel[1], pixel[2], pixel[3]])
+            })?
         };
         let (fx, fy) = ((x - left) / width, (y - top) / height);
         let mut color = read(&self.pixels, fx, fy)?;
@@ -462,6 +483,8 @@ fn color_page(fill: &Fill) -> [El; 2] {
         .child(knob(
             picker.saturation * FIELD,
             (1.0 - picker.value) * SQUARE,
+            [FIELD, SQUARE],
+            picker::swatch_of(picker),
         ));
     let spectrum = el()
         .key("fill-hue")
@@ -483,7 +506,12 @@ fn color_page(fill: &Fill) -> [El; 2] {
                 .pixels_fit(&picker.spectrum, SurfaceFit::Stretch)
                 .inert(),
         )
-        .child(knob(picker.hue * FIELD, 8.0));
+        .child(knob(
+            picker.hue * FIELD,
+            8.0,
+            [FIELD, 16.0],
+            picker::hue_color(picker.hue),
+        ));
     [field, spectrum]
 }
 
@@ -653,7 +681,12 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
                 .pixels_fit(&Pixels::from_rgba(64, 1, ramp), SurfaceFit::Stretch)
                 .inert(),
         )
-        .child(knob(amount as f32 * FIELD, 8.0));
+        .child(knob(
+            amount as f32 * FIELD,
+            8.0,
+            [FIELD, 16.0],
+            swatch((stop.r, stop.g, stop.b)),
+        ));
     [plane, tint]
 }
 
@@ -805,7 +838,22 @@ pub(super) fn popover(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
     let fill = s.fill.as_ref().filter(|fill| !fill.sampling)?;
     let _ = options::track;
     let (content, anchor, gap) = match fill.kind {
-        FillKind::Image => (image_card(t), "background-image", 24.0),
+        FillKind::Text => {
+            let popup = sheet(t)
+                .key("motion-color-popover")
+                .fill(t.card)
+                .children(color_page(fill))
+                .child(hex_row(fill, t))
+                .anchored("motion-custom-color", Side::Left, Align::Center, 24.0);
+            return Some(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.close_menu())
+                    .child(popup),
+            );
+        }
+        FillKind::Image => (image_card(t), "background-image-field", GAP),
         FillKind::Color => {
             let tabs = row()
                 .key("fill-tabs")
@@ -833,7 +881,7 @@ pub(super) fn popover(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 Tab::Gradient => gradient_page(s, fill, t),
             };
             let content = sheet(t).child(tabs).children(page).child(hex_row(fill, t));
-            (content, "background-color", 104.0)
+            (content, "background-color-field", GAP)
         }
     };
     Some(content.anchored(anchor, Side::Right, Align::Start, gap))

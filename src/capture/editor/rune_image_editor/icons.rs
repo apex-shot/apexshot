@@ -7,10 +7,73 @@ use std::collections::HashMap;
 use gtk4::{gdk_pixbuf, gio, glib, prelude::*};
 use rune::{canvas, el, Color, El, LineCap, Pixels, Shape, SurfaceFit};
 
-use crate::capture::editor::window::icon_names;
+use crate::capture::editor::window::{font_previews, icon_names};
+use crate::recording::editor::model::MotionTextAnimation;
+
+pub(super) fn effect(effect: MotionTextAnimation, t: &super::theme::Theme) -> El {
+    thread_local! {
+        static GLYPHS: RefCell<HashMap<(u8, bool), Pixels>> = RefCell::default();
+    }
+    let light = t.bg == Color::WHITE;
+    let key = (effect as u8, light);
+    let pixels = GLYPHS.with(|cache| {
+        if let Some(pixels) = cache.borrow().get(&key) {
+            return Some(pixels.clone());
+        }
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 48, 48).ok()?;
+        let cr = cairo::Context::new(&surface).ok()?;
+        cr.scale(2.0, 2.0);
+        let ink = if light { 0.14 } else { 0.94 };
+        font_previews::paint_text_effect_glyph(
+            &cr,
+            effect,
+            12.0,
+            12.0,
+            22.0,
+            gtk4::gdk::RGBA::new(ink, ink, ink, 1.0),
+        );
+        drop(cr);
+        let stride = surface.stride() as usize;
+        let image = crate::capture::editor::render::cairo_argb_to_rgba_image(
+            48,
+            48,
+            stride,
+            surface.data().ok()?.as_ref(),
+        );
+        let pixels = Pixels::from_rgba(48, 48, image.into_raw());
+        cache.borrow_mut().insert(key, pixels.clone());
+        Some(pixels)
+    });
+    match pixels {
+        Some(pixels) => el()
+            .size(24.0, 24.0)
+            .pixels_fit(&pixels, SurfaceFit::Fit)
+            .inert(),
+        None => icon(Icon::Motion, 24.0, t.text),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
+    Motion,
+    Warning,
+    Success,
+    Info,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignStart,
+    Horizontal,
+    AlignEnd,
+    TextEnter,
+    Emphasis,
+    TextExit,
+    Italic,
+    Shadow,
+    Enter,
+    Exit,
+    MotionText,
+    Canvas,
     Select,
     Crop,
     Pencil,
@@ -36,6 +99,7 @@ pub(super) enum Icon {
     Check,
     ChevronDown,
     ChevronUp,
+    ChevronLeft,
     Plus,
     Minus,
     Zoom,
@@ -43,13 +107,9 @@ pub(super) enum Icon {
     Export,
     ShareNodes,
     CopyFilled,
-    Checker,
     Eyedropper,
     TextField,
     Image,
-    Warning,
-    Success,
-    Info,
 }
 
 /// The icon the GTK editor uses for the same control, where it packages one.
@@ -196,6 +256,25 @@ fn shape(kind: Icon, color: Color) -> Shape {
     };
     let fill = |d: &str| Shape::new().fill_svg(d, color).view_box(24.0, 24.0);
     match kind {
+        Icon::Motion => stroke("M8 18.5a2.7 2.7 0 1 1-5.4 0 2.7 2.7 0 1 1 5.4 0M21.4 5.4a2.7 2.7 0 1 1-5.4 0 2.7 2.7 0 1 1 5.4 0M7.2 16.8C14.7 15.2 9.3 8.8 16.8 7.2"),
+        Icon::TextEnter => stroke("M3 8V5H15V8M9 5V19M6 19H12M19 3V21M17 3H21M17 21H21"),
+        Icon::Emphasis => stroke("M1.5 12H6.7L10 4L14 20L17.3 12H22.5"),
+        Icon::TextExit => stroke("M10.7 4H4V20H10.7M8.7 12H21M16.7 7.3L21.3 12L16.7 16.7"),
+        Icon::AlignLeft => stroke("M3 5H21M3 10H15M3 15H21M3 20H12"),
+        Icon::AlignCenter => stroke("M3 5H21M6 10H18M3 15H21M7 20H17"),
+        Icon::AlignRight => stroke("M3 5H21M9 10H21M3 15H21M12 20H21"),
+        Icon::AlignStart => stroke("M2 5H22M6 9V16M12 9V19M18 9V14"),
+        Icon::Horizontal => stroke("M5 8H19M5 12H19M8 16H16"),
+        Icon::AlignEnd => stroke("M2 19H22M6 15V8M12 15V5M18 15V10"),
+        Icon::Italic => stroke("M10 4h9M5 20h9M15 4L9 20"),
+        Icon::Shadow => stroke("M3 17L9 4l6 13M5 13h8M12 20h9L15 7"),
+        Icon::Enter => stroke("M10 3.3H2.7V20.7H10M8.7 12H22M17.3 7.3L22 12L17.3 16.7"),
+        Icon::Exit => stroke("M14 3.3H21.3V20.7H14M2 12H15.3M10.6 7.3L15.3 12L10.6 16.7"),
+        Icon::MotionText => stroke("M4 8.5V5.3H20V8.5M12 5.3V18.7M8.3 18.7H15.7"),
+        Icon::Canvas => stroke("M3.3 14V6.7Q3.3 3.3 6.7 3.3H15.3M10 8H18Q20.7 8 20.7 10.7V16.7Q20.7 19.4 18 19.4H10Q7.3 19.4 7.3 16.7V10.7Q7.3 8 10 8Z"),
+        Icon::Warning => stroke("M12 3l10 18H2zM12 10v5M12 18h.01"),
+        Icon::Success => stroke("M12 3a9 9 0 100 18 9 9 0 000-18zM8 12l3 3 5-6"),
+        Icon::Info => stroke("M12 3a9 9 0 100 18 9 9 0 000-18zM12 11v6M12 7h.01"),
         Icon::Select => fill("M5 3l14 8-6 1.5L10 20z"),
         Icon::Crop => stroke("M6 2v16h16M2 6h16v16"),
         Icon::Pencil => stroke("M4 20l4-1 11-11-3-3L5 16zM14 5l3 3"),
@@ -225,6 +304,7 @@ fn shape(kind: Icon, color: Color) -> Shape {
         Icon::Check => stroke("M5 12l5 5L20 7"),
         Icon::ChevronDown => stroke("M6 9l6 6 6-6"),
         Icon::ChevronUp => stroke("M6 15l6-6 6 6"),
+        Icon::ChevronLeft => stroke("M15 6l-6 6 6 6"),
         Icon::Plus => stroke("M12 5v14M5 12h14"),
         Icon::Minus => stroke("M5 12h14"),
         Icon::Export => stroke("M12 15V3M8 7l4-4 4 4M7 10H5v11h14V10h-2"),
@@ -233,9 +313,6 @@ fn shape(kind: Icon, color: Color) -> Shape {
         ),
         Icon::CopyFilled => fill(
             "M5 3h9a2 2 0 012 2v1H9a3 3 0 00-3 3v7H5a2 2 0 01-2-2V5a2 2 0 012-2zM10 8h9a2 2 0 012 2v9a2 2 0 01-2 2h-9a2 2 0 01-2-2v-9a2 2 0 012-2z",
-        ),
-        Icon::Checker => fill(
-            "M5 2h2v5H2V5a3 3 0 013-3zM12 2h5v5h-5zM7 7h5v5H7zM17 7h5v5h-5zM2 12h5v5H2zM12 12h5v5h-5zM7 17h5v5H7zM17 17h5v2a3 3 0 01-3 3h-2z",
         ),
         Icon::Eyedropper => stroke(
             "M13 7l4 4M15 9l-9 9-3 3 1-4 9-10M14 6l3-3a2.8 2.8 0 014 4l-3 3",
@@ -246,9 +323,6 @@ fn shape(kind: Icon, color: Color) -> Shape {
         Icon::Tilt => stroke(
             "M12 2a10 10 0 100 20 10 10 0 000-20zM12 2c-5 4-5 16 0 20M2 12c5 3.5 15 3.5 20 0",
         ),
-        Icon::Warning => stroke("M12 3l10 18H2zM12 10v5M12 18h.01"),
-        Icon::Success => stroke("M12 3a9 9 0 100 18 9 9 0 000-18zM8 12l3 3 5-6"),
-        Icon::Info => stroke("M12 3a9 9 0 100 18 9 9 0 000-18zM12 11v6M12 7h.01"),
     }
 }
 

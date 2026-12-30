@@ -1,6 +1,8 @@
 //! Rendering off the UI thread. The UI hands over the latest document; anything
 //! superseded before the worker reaches it is skipped, so input never waits.
 
+use crate::capture::editor::image_transform::StaticImageTransform;
+use crate::recording::editor::model::{MotionEdgeAnimation, MotionState};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -12,23 +14,53 @@ use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{AnnotationAction, BackgroundStyle};
 use crate::recording::editor::model::background_render::render_gradient;
 
-/// Longest edge of the image composited for the canvas, settled and while a
-/// gesture is still moving. Export stays full size.
-const PREVIEW_EDGE: u32 = 1600;
-const INTERACTIVE_EDGE: u32 = 900;
-const THUMBNAIL_EDGE: u32 = 640;
+/// Bounds on the source edge composited for the canvas. Export stays full size.
+const MIN_PREVIEW_EDGE: u32 = 640;
+pub(super) const MAX_PREVIEW_EDGE: u32 = 2048;
+/// Sizes are rounded up to this, so a small resize keeps the cached layers.
+const EDGE_STEP: u32 = 64;
+
+/// The source edge that matches `wanted` pixels on screen. Moving and settled
+/// frames share it, so the picture never changes sharpness under a gesture.
+pub(super) fn preview_edge(wanted: f32) -> u32 {
+    (wanted.max(0.0).ceil() as u32)
+        .next_multiple_of(EDGE_STEP)
+        .clamp(MIN_PREVIEW_EDGE, MAX_PREVIEW_EDGE)
+}
+pub(super) const THUMBNAIL_EDGE: u32 = 640;
+
+/// A moment of the Motion timeline, drawn whole by the worker.
+#[derive(Clone)]
+pub(super) struct Frame {
+    /// The card's entrance or exit just then.
+    pub edge: Option<(MotionEdgeAnimation, bool, f64)>,
+    /// The titles, with the playhead at the moment.
+    pub titles: Option<MotionState>,
+}
+
+/// What a played frame shows. Frames that match need no redraw.
+type Shown = (
+    u32,
+    StaticImageTransform,
+    Option<(MotionEdgeAnimation, bool, f64)>,
+    Option<f64>,
+);
 
 pub(super) struct Job {
     pub snapshot: Box<dyn FnOnce() -> EditorState + Send>,
     pub draft: Option<AnnotationAction>,
-    /// A rougher frame now; a sharp one follows once the gesture rests.
-    pub interactive: bool,
+    /// Source edge for the canvas frame, from `preview_edge`.
+    pub edge: u32,
     /// The layers behind the thumbnails changed.
     pub rebuild_views: bool,
     /// An obfuscate or focus region is being edited: redo the effects first.
     pub rebuild_effects: bool,
     /// The UI put its own backdrop up, so the next one must be sent.
     pub resend_backdrop: bool,
+    /// Set while Motion frames are shown.
+    pub frame: Option<Frame>,
+    /// The Motion project whose titles the thumbnails show.
+    pub titles: Option<MotionState>,
 }
 
 /// The fill, drawn as its own layer under the card.
@@ -59,6 +91,10 @@ pub(super) fn backdrop_key(editor: &EditorState) -> String {
     )
 }
 
+/// A gradient is smooth enough to stretch from this, and a small one draws in
+/// a couple of milliseconds, so a drag keeps up with the pointer.
+const GRADIENT_WIDTH: u32 = 160;
+
 /// Draws the fill alone. Plain fills and clean gradients are tiny rasters the
 /// GPU stretches; only blur and grain need the full-size pass.
 pub(super) fn backdrop(editor: &EditorState) -> Option<Backdrop> {
@@ -81,7 +117,8 @@ pub(super) fn backdrop(editor: &EditorState) -> Option<Backdrop> {
         BackgroundStyle::Gradient(gradient) if clean => {
             let layout = editor.background_layout_for(&editor.working_image);
             let aspect = layout.canvas_width / layout.canvas_height.max(1.0);
-            let bitmap = render_gradient(gradient, 480, (480.0 / aspect).round().max(1.0) as u32);
+            let height = (f64::from(GRADIENT_WIDTH) / aspect).round().max(1.0) as u32;
+            let bitmap = render_gradient(gradient, GRADIENT_WIDTH, height);
             let rgba = bitmap
                 .pixels
                 .chunks_exact(3)
@@ -265,7 +302,7 @@ fn finish(lane: &Lane) {
     wake(lane);
 }
 
-type Proxies = Vec<(u32, Arc<RgbaImage>, Arc<RgbaImage>)>;
+pub(super) type Proxies = Vec<(u32, Arc<RgbaImage>, Arc<RgbaImage>)>;
 
 #[derive(Default)]
 struct Worker {
@@ -275,13 +312,17 @@ struct Worker {
     posed: Vec<(u32, PoseScene)>,
     /// The backdrop last sent.
     backdrop: Option<String>,
+    /// The played frame last sent.
+    shown: Option<Shown>,
 }
 
 impl Worker {
     fn canvas(&mut self, job: &Job, editor: &EditorState, scale: f64, edge: u32) -> Option<Output> {
         let pose = editor.static_image_transform;
         let size = |width: f64, height: f64| ((width / scale) as f32, (height / scale) as f32);
-        if job.draft.is_none() && !pose.is_identity() && editor.source_upscale.factor() == 1 {
+        // Played frames all take this path, so the card never switches renderer.
+        let posed = !pose.is_identity() || job.frame.is_some();
+        if job.draft.is_none() && posed && editor.source_upscale.factor() == 1 {
             if !self.posed.iter().any(|(built, _)| *built == edge) {
                 match editor.pose_scene(edge, !editor.layerable()) {
                     Ok(scene) => self.posed.push((edge, scene)),
@@ -292,13 +333,33 @@ impl Worker {
                 }
             }
             let (_, scene) = self.posed.iter().find(|(built, _)| *built == edge)?;
+            let frame = job.frame.as_ref();
+            // While the camera holds and no title moves, the frame stands.
+            let shown = frame.map(|frame| {
+                let titles = frame.titles.as_ref().and_then(|motion| {
+                    let time = motion.playhead;
+                    motion
+                        .text_segments
+                        .iter()
+                        .any(|line| time > line.start - 0.5 && time < line.end + 0.5)
+                        .then_some(time)
+                });
+                (edge, pose, frame.edge, titles)
+            });
+            if shown.is_some() && shown == self.shown && !job.resend_backdrop {
+                return None;
+            }
+            self.shown = shown;
             let (width, height) = scene.canvas_size();
             let fit = (f64::from(edge) / width.max(height)).min(1.0);
-            let image = scene.render(
+            scene.edge.set(frame.and_then(|frame| frame.edge));
+            scene.playing.set(frame.is_some());
+            let image = scene.render_titled(
                 pose,
                 (width * fit).round().max(1.0) as u32,
                 (height * fit).round().max(1.0) as u32,
                 false,
+                frame.and_then(|frame| frame.titles.as_ref()),
             )?;
             let layering = if editor.layerable() {
                 let key = backdrop_key(editor);
@@ -319,6 +380,7 @@ impl Worker {
                 size: size(width, height),
             });
         }
+        self.shown = None;
         let (image, layering) = compose(
             editor,
             job.draft.as_ref(),
@@ -367,12 +429,10 @@ fn canvas_work(lane: &Lane, sender: &Sender<Output>) {
         let started = std::time::Instant::now();
         if job.rebuild_views {
             worker.posed.clear();
+            worker.shown = None;
         }
-        let edge = if job.interactive {
-            INTERACTIVE_EDGE
-        } else {
-            PREVIEW_EDGE
-        };
+        // Playing and still frames share a size, so nothing pops when one ends.
+        let edge = job.edge;
         let snapshot = std::mem::replace(&mut job.snapshot, Box::new(|| unreachable!()));
         let (editor, scale) = preview_proxy(
             current(snapshot, job.rebuild_effects),
@@ -404,15 +464,15 @@ fn view_work(lane: &Lane, sender: &Sender<Output>) {
             THUMBNAIL_EDGE,
             &mut proxies,
         );
-        let density = if job.interactive { 1.0 } else { 2.0 };
-        views.build(&editor, job.rebuild_views, density, &mut |update| {
+        let titles = job.titles.as_ref();
+        views.build(&editor, job.rebuild_views, titles, &mut |update| {
             if sender.send(Output::Views(update)).is_ok() {
                 wake(lane);
             }
         });
         if trace {
             eprintln!(
-                "rune-perf views density={density} rebuild={} {:?}",
+                "rune-perf views rebuild={} {:?}",
                 job.rebuild_views,
                 started.elapsed()
             );
@@ -423,7 +483,11 @@ fn view_work(lane: &Lane, sender: &Sender<Output>) {
 
 /// Swaps in a smaller copy of the source. `export_scale` keeps the layout and
 /// annotations where they are, so only the pixel count changes.
-fn preview_proxy(editor: EditorState, edge: u32, cache: &mut Proxies) -> (EditorState, f64) {
+pub(super) fn preview_proxy(
+    editor: EditorState,
+    edge: u32,
+    cache: &mut Proxies,
+) -> (EditorState, f64) {
     let source = editor.working_image.clone();
     let longest = source.width().max(source.height());
     if longest <= edge {

@@ -1,34 +1,44 @@
-//! Left Appearance sidebar, matching the GTK editor's Background and Colors tabs.
+//! Left Appearance sidebar, laid out as an inspector: divided sections, a muted
+//! label column, and compact filled fields.
 
 use rune::{
-    canvas, col, el, row, text_input, Color, Cursor, El, LineCap, Phase, Shape, SurfaceFit,
+    canvas, col, el, row, text_input, Color, Cursor, El, LineCap, Phase, Pixels, Shape, SurfaceFit,
     TextStyle, Tx,
 };
 
-use crate::capture::editor::types::FrameStyle;
-use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
+use crate::capture::editor::types::{BackgroundStyle, FrameStyle};
+use crate::recording::editor::model::background_render::render_gradient;
+use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode};
 
 use super::icons::{self, Icon};
+use super::previews::{self, WATERMARK_STYLES};
 use super::theme::Theme;
 use super::widgets;
 use super::{AppearanceSection, RuneImageEditorState};
 
-/// Four tiles and three 6px gaps across the 233px content column.
-const WALLPAPER_WIDTH: f32 = 53.75;
-const PAD_SIZE: f32 = 136.0;
-const PAD_TRAVEL: f32 = 48.0;
-const WATERMARK_PAD_WIDTH: f32 = 233.0;
-const WATERMARK_PAD_HEIGHT: f32 = 110.0;
-const WATERMARK_PAD_INSET: f32 = 10.0;
+/// Horizontal padding of the header and every section.
+use super::widgets::{FIELD_HEIGHT, FIELD_RADIUS, INSET};
+/// Sidebar width less its border and both insets.
+const CONTENT_WIDTH: f32 = 232.0;
+const WALLPAPER_COLUMNS: usize = 5;
+/// Five tiles and four 6px gaps across the content column.
+const WALLPAPER_WIDTH: f32 = (CONTENT_WIDTH - 24.0) / WALLPAPER_COLUMNS as f32;
+const WALLPAPER_HEIGHT: f32 = 32.0;
+const PAD_SIZE: f32 = 112.0;
+const PAD_TRAVEL: f32 = 40.0;
 
 pub(super) fn appearance_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
-    widgets::sidebar(t)
-        .key("left-sidebar")
-        .child(share_row(t))
-        .child(widgets::sidebar_scroll(
-            "left-sidebar-scroll",
-            background_tab(s, t),
-        ))
+    let mut sidebar = widgets::sidebar(t).key("left-sidebar").child(share_row(t));
+    if s.motion.active() {
+        sidebar = sidebar.child(super::motion::navigation(s, t));
+        if let Some(page) = super::motion::left_page(s, t) {
+            return sidebar.child(page);
+        }
+    }
+    sidebar.child(widgets::sidebar_scroll(
+        "left-sidebar-scroll",
+        background_tab(s, t),
+    ))
 }
 
 fn share_row(t: &Theme) -> El {
@@ -36,7 +46,7 @@ fn share_row(t: &Theme) -> El {
     row()
         .key("share-row")
         .w_full()
-        .px(16.0)
+        .px(INSET)
         .pt(12.0)
         .pb(10.0)
         .items_center()
@@ -81,118 +91,17 @@ fn share_row(t: &Theme) -> El {
 }
 
 fn background_tab(s: &RuneImageEditorState, t: &Theme) -> El {
-    let (padding, blur, radius, noise) = s.background_values();
-    let none = s.background_is_none();
-    let blurrable = s.background_is_blurrable();
+    let (_, _, radius, _) = s.background_values();
     col()
         .key("appearance-content")
         .w_full()
-        .px(16.0)
-        .pt(16.0)
-        .pb(16.0)
-        .gap(14.0)
         .child(wallpapers_section(s, t))
-        .child(
-            col()
-                .key("background-section")
-                .w_full()
-                .gap(8.0)
-                .child(section_title("Background", t))
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .child(background_choice(
-                            "background-none",
-                            "None",
-                            none,
-                            t,
-                            icons::icon(
-                                Icon::Checker,
-                                22.0,
-                                if none { t.text } else { t.text_secondary },
-                            ),
-                            |s: &mut RuneImageEditorState, _: &mut Tx| s.background_none(),
-                        ))
-                        .child(background_choice(
-                            "background-color",
-                            "Color",
-                            s.background_is_color(),
-                            t,
-                            icons::icon(
-                                Icon::Eyedropper,
-                                22.0,
-                                if s.background_is_color() {
-                                    t.text
-                                } else {
-                                    t.text_secondary
-                                },
-                            ),
-                            |s: &mut RuneImageEditorState, _: &mut Tx| {
-                                s.toggle_fill(super::fill::FillKind::Color)
-                            },
-                        ))
-                        .child(background_choice(
-                            "background-image",
-                            "Image",
-                            s.background_is_image(),
-                            t,
-                            icons::icon(
-                                Icon::Image,
-                                22.0,
-                                if s.background_is_image() {
-                                    t.text
-                                } else {
-                                    t.text_secondary
-                                },
-                            ),
-                            |s: &mut RuneImageEditorState, _: &mut Tx| {
-                                s.toggle_fill(super::fill::FillKind::Image)
-                            },
-                        )),
-                )
-                .child(widgets::slider_row(
-                    "padding-slider",
-                    "Padding",
-                    padding,
-                    0.0,
-                    200.0,
-                    format!("{padding:.0}%"),
-                    t,
-                    RuneImageEditorState::set_background_padding,
-                ))
-                .child(widgets::slider_row_enabled(
-                    "blur-slider",
-                    "Background blur",
-                    blur,
-                    0.0,
-                    1.0,
-                    format!("{:.0}%", blur * 100.0),
-                    t,
-                    RuneImageEditorState::set_background_blur,
-                    blurrable,
-                ))
-                .child(widgets::slider_row_enabled(
-                    "noise-slider",
-                    "Background noise",
-                    noise,
-                    0.0,
-                    1.0,
-                    format!("{:.0}%", noise * 100.0),
-                    t,
-                    RuneImageEditorState::set_background_noise,
-                    !none,
-                ))
-                .children(
-                    s.background_blur_hint()
-                        .map(|hint| widgets::label(hint, 11.0, 400.0, t.text_secondary).wrap()),
-                ),
-        )
+        .child(background_section(s, t))
         .child(
             col()
                 .key("appearance-tools")
                 .w_full()
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                .child(widgets::group_divider(t))
                 .child(tool_row(
                     s,
                     t,
@@ -224,183 +133,342 @@ fn background_tab(s: &RuneImageEditorState, t: &Theme) -> El {
         )
 }
 
-fn section_title(title: &str, t: &Theme) -> El {
-    widgets::label(title, 14.0, 700.0, t.text.alpha(0.66))
+fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
+    let (padding, blur, _, noise) = s.background_values();
+    let none = s.background_is_none();
+    widgets::section("background-section", t)
+        .pb(12.0)
+        .gap(8.0)
+        .child(widgets::section_header("Background", t).h(32.0))
+        .child(color_row(s, t))
+        .child(image_row(s, t))
+        .child(widgets::field_slider(
+            "padding-slider",
+            "Padding",
+            padding,
+            0.0,
+            200.0,
+            format!("{padding:.0}%"),
+            t,
+            RuneImageEditorState::set_background_padding,
+            true,
+            false,
+        ))
+        .child(widgets::field_slider(
+            "blur-slider",
+            "Blur",
+            blur,
+            0.0,
+            1.0,
+            format!("{:.0}%", blur * 100.0),
+            t,
+            RuneImageEditorState::set_background_blur,
+            s.background_is_blurrable(),
+            false,
+        ))
+        .child(widgets::field_slider(
+            "noise-slider",
+            "Noise",
+            noise,
+            0.0,
+            1.0,
+            format!("{:.0}%", noise * 100.0),
+            t,
+            RuneImageEditorState::set_background_noise,
+            !none,
+            false,
+        ))
+        .children(
+            s.background_blur_hint()
+                .map(|hint| widgets::label(hint, 11.0, 400.0, t.text_muted).wrap()),
+        )
+}
+
+fn color_row(s: &RuneImageEditorState, t: &Theme) -> El {
+    let style = s.editor.as_ref().map(|editor| &editor.background_style);
+    let chosen = match style {
+        Some(BackgroundStyle::PlainColor(color)) => {
+            let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let (r, g, b) = (byte(color.r), byte(color.g), byte(color.b));
+            Some((
+                swatch().fill(widgets::draw_color(*color)),
+                format!("#{r:02X}{g:02X}{b:02X}"),
+            ))
+        }
+        Some(BackgroundStyle::Gradient(gradient)) => {
+            let bitmap = render_gradient(gradient, 36, 36);
+            let rgba = bitmap
+                .pixels
+                .chunks_exact(3)
+                .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
+                .collect();
+            let pixels = Pixels::from_rgba(bitmap.width, bitmap.height, rgba);
+            Some((
+                swatch().pixels_fit(&pixels, SurfaceFit::Fill),
+                "Gradient".to_string(),
+            ))
+        }
+        _ => None,
+    };
+    source_row(
+        "background-color",
+        "Color",
+        chosen,
+        "Choose color",
+        t,
+        super::fill::FillKind::Color,
+    )
+}
+
+fn image_row(s: &RuneImageEditorState, t: &Theme) -> El {
+    let style = s.editor.as_ref().map(|editor| &editor.background_style);
+    let chosen = match style {
+        Some(BackgroundStyle::Wallpaper(path)) => {
+            let bundled = s.wallpapers.iter().position(|w| &w.path == path);
+            let pixels = match bundled {
+                Some(index) => Some(&s.wallpapers[index].pixels),
+                None => s
+                    .image_thumb
+                    .as_ref()
+                    .filter(|(thumb, _)| thumb == path)
+                    .map(|(_, pixels)| pixels),
+            };
+            let name = match bundled {
+                Some(index) => format!("Wallpaper {}", index + 1),
+                None => short_name(path),
+            };
+            let thumb = match pixels {
+                Some(pixels) => swatch().pixels_fit(pixels, SurfaceFit::Fill),
+                None => swatch().fill(t.hover),
+            };
+            Some((thumb, name))
+        }
+        Some(BackgroundStyle::Blurred(_)) => Some((swatch().fill(t.hover), "Blurred".to_string())),
+        _ => None,
+    };
+    source_row(
+        "background-image",
+        "Image",
+        chosen,
+        "Choose image",
+        t,
+        super::fill::FillKind::Image,
+    )
+}
+
+fn swatch() -> El {
+    el().size(18.0, 18.0).radius(4.0)
+}
+
+fn short_name(path: &std::path::Path) -> String {
+    const LIMIT: usize = 18;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.chars().count() <= LIMIT {
+        return name;
+    }
+    let head: String = name.chars().take(LIMIT - 1).collect();
+    format!("{head}…")
+}
+
+/// A background source: it opens its popover, and × removes the background.
+fn source_row(
+    key: &'static str,
+    title: &'static str,
+    chosen: Option<(El, String)>,
+    empty: &'static str,
+    t: &Theme,
+    kind: super::fill::FillKind,
+) -> El {
+    let field = picker_field(
+        key,
+        title,
+        chosen,
+        empty,
+        "background-none",
+        t,
+        move |s, _| s.toggle_fill(kind),
+        |s| s.background_none(),
+    );
+    widgets::property_row(title, field, t)
+}
+
+/// A field showing what is picked, with × to clear it.
+fn picker_field(
+    key: &'static str,
+    title: &'static str,
+    chosen: Option<(El, String)>,
+    empty: &'static str,
+    clear_key: &'static str,
+    t: &Theme,
+    open: impl Fn(&mut RuneImageEditorState, &mut Tx) + 'static,
+    clear: fn(&mut RuneImageEditorState),
+) -> El {
+    let active = chosen.is_some();
+    let (thumb, text, color) = match chosen {
+        Some((thumb, text)) => (thumb, text, t.text),
+        None => (
+            swatch()
+                .border(1.0, t.border_strong)
+                .center()
+                .child(icons::icon(Icon::Plus, 11.0, t.text_muted)),
+            empty.to_string(),
+            t.text_muted,
+        ),
+    };
+    let ink = widgets::ink_color(t);
+    // Popovers hang off the whole field, which keeps its width when × appears.
+    let mut field = row()
+        .key(format!("{key}-field"))
+        .w_full()
+        .h(FIELD_HEIGHT)
+        .radius(FIELD_RADIUS)
+        .fill(if active {
+            ink.alpha(0.11)
+        } else {
+            widgets::field_fill(t)
+        })
+        .child(
+            row()
+                .key(key)
+                .role("button")
+                .label(title)
+                .checked(active)
+                .focusable(true)
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .px(5.0)
+                .gap(8.0)
+                .radius(FIELD_RADIUS)
+                .items_center()
+                .hover(t.hover)
+                .press(t.press)
+                .cursor(Cursor::Pointer)
+                .on_press(open)
+                .child(thumb)
+                .child(widgets::label(&text, 12.0, 500.0, color)),
+        );
+    if active {
+        field = field.child(
+            el().key(clear_key)
+                .role("button")
+                .label("Remove")
+                .help("Remove")
+                .focusable(true)
+                .size(FIELD_HEIGHT, FIELD_HEIGHT)
+                .radius(FIELD_RADIUS)
+                .center()
+                .hover(t.hover)
+                .press(t.press)
+                .cursor(Cursor::Pointer)
+                .child(icons::icon(Icon::Close, 11.0, t.text_secondary))
+                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| clear(s)),
+        );
+    }
+    field
+}
+
+/// The square icon action at the right of a section header.
+fn header_glyph(kind: Icon, t: &Theme) -> El {
+    el().size(22.0, 22.0)
+        .radius(FIELD_RADIUS)
+        .center()
+        .child(icons::icon(kind, 14.0, t.text_secondary))
 }
 
 fn wallpapers_section(s: &RuneImageEditorState, t: &Theme) -> El {
     let expanded = s.wallpaper_expanded();
     let len = s.wallpapers.len();
-    let tile_count = if expanded { len } else { len.min(15) };
-    let slots = if expanded {
-        len + 1
-    } else if len > 15 {
-        16
-    } else {
+    let shown = if expanded {
         len
+    } else {
+        len.min(super::SCREEN_WALLPAPERS)
     };
+    let mut header = widgets::section_header("Wallpapers", t);
+    if len > super::SCREEN_WALLPAPERS {
+        let title = if expanded { "Show less" } else { "Show more" };
+        header = header.child(
+            header_glyph(
+                if expanded {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                },
+                t,
+            )
+            .key("wallpaper-more")
+            .role("button")
+            .label(title)
+            .help(title)
+            .checked(expanded)
+            .focusable(true)
+            .hover(t.hover)
+            .press(t.press)
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.toggle_wallpaper_expanded()),
+        );
+    }
     let mut grid = col().key("wallpaper-grid").w_full().gap(6.0);
-    let mut start = 0;
-    while start < slots {
+    for start in (0..shown).step_by(WALLPAPER_COLUMNS) {
         let mut line = row().w_full().gap(6.0);
-        for index in start..(start + 4).min(slots) {
-            if index < tile_count {
-                let wallpaper = &s.wallpapers[index];
-                let active = s.wallpaper_selected(index);
-                line = line.child(
-                    el().key(format!("wallpaper-{index}"))
-                        .role("button")
-                        .label(format!("Wallpaper {}", index + 1))
-                        .help("Use this wallpaper")
-                        .focusable(true)
-                        .w(WALLPAPER_WIDTH)
-                        .h(42.0)
-                        .radius(8.0)
-                        .border(if active { 2.0 } else { 0.0 }, t.accent)
-                        .hover(t.hover)
-                        .press(t.press)
-                        .cursor(Cursor::Pointer)
-                        .pixels_fit(&wallpaper.pixels, SurfaceFit::Fill)
-                        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.apply_wallpaper(index)
-                        }),
-                );
-            } else {
-                let mut stack = el().w_full().h_full();
-                if let Some(wallpaper) = s.wallpapers.get(15) {
-                    stack = stack.child(
-                        el().absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .radius(8.0)
-                            .pixels_fit(&wallpaper.pixels, SurfaceFit::Fill),
-                    );
-                }
-                stack = stack.child(el().absolute(0.0, 0.0).w_full().h_full().center().child(
-                    icons::icon(
-                        if expanded {
-                            Icon::ChevronUp
-                        } else {
-                            Icon::ChevronDown
-                        },
-                        18.0,
-                        Color::WHITE.alpha(0.92),
-                    ),
-                ));
-                line = line.child(
-                    el().key("wallpaper-more")
-                        .role("button")
-                        .label(if expanded { "Show less" } else { "Show more" })
-                        .checked(expanded)
-                        .focusable(true)
-                        .w(WALLPAPER_WIDTH)
-                        .h(42.0)
-                        .radius(8.0)
-                        .fill(if expanded {
-                            t.panel
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover(Color::TRANSPARENT)
-                        .press(t.press)
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.toggle_wallpaper_expanded()
-                        })
-                        .child(stack),
-                );
-            }
+        for index in start..(start + WALLPAPER_COLUMNS).min(shown) {
+            let wallpaper = &s.wallpapers[index];
+            let active = s.wallpaper_selected(index);
+            line = line.child(
+                el().key(format!("wallpaper-{index}"))
+                    .role("button")
+                    .label(format!("Wallpaper {}", index + 1))
+                    .help("Use this wallpaper")
+                    .focusable(true)
+                    .w(WALLPAPER_WIDTH)
+                    .h(WALLPAPER_HEIGHT)
+                    .radius(FIELD_RADIUS)
+                    .border(if active { 2.0 } else { 0.0 }, t.accent)
+                    .hover(t.hover)
+                    .press(t.press)
+                    .cursor(Cursor::Pointer)
+                    .pixels_fit(&wallpaper.pixels, SurfaceFit::Fill)
+                    .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                        s.apply_wallpaper(index)
+                    }),
+            );
         }
         grid = grid.child(line);
-        start += 4;
     }
-    col()
-        .key("wallpaper-section")
-        .w_full()
-        .gap(8.0)
-        .child(section_title("Wallpapers", t))
+    widgets::section("wallpaper-section", t)
+        .pb(12.0)
+        .child(header)
         .child(grid)
-}
-
-fn background_choice(
-    key: &'static str,
-    title: &'static str,
-    active: bool,
-    t: &Theme,
-    glyph: El,
-    apply: impl Fn(&mut RuneImageEditorState, &mut Tx) + 'static,
-) -> El {
-    col()
-        .grow(1.0)
-        .items_center()
-        .gap(6.0)
-        .child(
-            el().key(key)
-                .role("button")
-                .label(title)
-                .checked(active)
-                .focusable(true)
-                .w_full()
-                .h(42.0)
-                .radius(12.0)
-                .fill(t.card)
-                .border(if active { 2.0 } else { 0.0 }, t.accent)
-                .hover(t.hover)
-                .press(t.press)
-                .center()
-                .cursor(Cursor::Pointer)
-                .on_press(apply)
-                .child(glyph),
-        )
-        .child(widgets::label(
-            title,
-            12.0,
-            600.0,
-            if active {
-                t.accent_hover
-            } else {
-                t.text_secondary
-            },
-        ))
 }
 
 fn tool_row(
     s: &RuneImageEditorState,
     t: &Theme,
-    section: AppearanceSection,
+    kind: AppearanceSection,
     title: &'static str,
     body: El,
 ) -> El {
-    let open = s.section_open(section);
-    let key = section_key(section);
-    col()
-        .key(format!("appearance-section-{key}"))
-        .w_full()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+    let open = s.section_open(kind);
+    let key = section_key(kind);
+    widgets::section(format!("appearance-section-{key}"), t)
         .child(
-            el().key(format!("appearance-toggle-{key}"))
+            widgets::section_header(title, t)
+                .key(format!("appearance-toggle-{key}"))
                 .role("button")
                 .label(title)
                 .checked(open)
                 .focusable(true)
-                .w_full()
-                .h(40.0)
-                .items_center()
-                .justify_between()
                 .hover(Color::TRANSPARENT)
                 .press(Color::TRANSPARENT)
                 .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.toggle_section(section))
-                .child(widgets::label(title, 13.0, 600.0, t.text.alpha(0.9)))
-                .child(widgets::label(
-                    if open { "−" } else { "+" },
-                    21.0,
-                    400.0,
-                    t.text.alpha(0.6),
-                )),
+                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.toggle_section(kind))
+                .child(header_glyph(if open { Icon::Minus } else { Icon::Plus }, t)),
         )
         .child(if open {
-            col().w_full().pb(14.0).child(body)
+            col().w_full().pb(12.0).child(body)
         } else {
             el()
         })
@@ -416,59 +484,38 @@ fn section_key(section: AppearanceSection) -> &'static str {
 }
 
 fn border_body(t: &Theme, radius: f32) -> El {
-    let mut corners = row().w_full().gap(7.0);
+    let mut corners = widgets::segment_tray("corner-presets", t);
     for (label, value, path) in [
         ("Sharp", 0.0_f32, "M4 4H20V20"),
         ("Curved", 20.0_f32, "M4 4C14 4 20 10 20 20"),
         ("Round", 40.0_f32, "M4 4H10A10 10 0 0 1 20 14V20"),
     ] {
         let active = (radius - value).abs() < 0.5;
-        let color = if active {
-            t.accent_hover
-        } else {
-            t.text_secondary
-        };
+        let color = if active { t.text } else { t.text_muted };
         corners = corners.child(
-            col()
+            widgets::segment(format!("corner-{}", label.to_lowercase()), label, active, t)
+                .help(label)
                 .grow(1.0)
-                .items_center()
-                .gap(6.0)
+                .w_full()
+                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                    s.set_background_radius(value)
+                })
                 .child(
-                    el().key(format!("corner-{}", label.to_lowercase()))
-                        .role("button")
-                        .label(label)
-                        .checked(active)
-                        .focusable(true)
-                        .w_full()
-                        .h(42.0)
-                        .radius(10.0)
-                        .fill(t.card)
-                        .border(if active { 2.0 } else { 0.0 }, t.accent)
-                        .hover(t.hover)
-                        .press(t.press)
-                        .center()
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.set_background_radius(value)
-                        })
-                        .child(
-                            canvas(
-                                Shape::new()
-                                    .stroke_svg(path, 1.8, LineCap::Round, color)
-                                    .view_box(24.0, 24.0),
-                            )
-                            .size(28.0, 20.0),
-                        ),
-                )
-                .child(widgets::label(label, 12.0, 600.0, color)),
+                    canvas(
+                        Shape::new()
+                            .stroke_svg(path, 2.0, LineCap::Round, color)
+                            .view_box(24.0, 24.0),
+                    )
+                    .size(14.0, 14.0),
+                ),
         );
     }
     col()
         .key("border-body")
         .w_full()
-        .gap(10.0)
-        .child(corners)
-        .child(widgets::slider_row(
+        .gap(8.0)
+        .child(widgets::property_row("Corners", corners, t))
+        .child(widgets::field_slider(
             "radius-slider",
             "Radius",
             radius,
@@ -477,6 +524,56 @@ fn border_body(t: &Theme, radius: f32) -> El {
             format!("{radius:.0}"),
             t,
             RuneImageEditorState::set_background_radius,
+            true,
+            false,
+        ))
+}
+
+const TILE_COLUMNS: usize = 4;
+/// Four tiles and three 6px gaps across the content column.
+const TILE_WIDTH: f32 = (CONTENT_WIDTH - 18.0) / TILE_COLUMNS as f32;
+
+/// A preview with its name underneath, ringed when picked.
+fn preview_tile(
+    key: String,
+    title: &'static str,
+    active: bool,
+    pixels: Option<&Pixels>,
+    t: &Theme,
+    pick: impl Fn(&mut RuneImageEditorState) + 'static,
+) -> El {
+    let mut art = el()
+        .key(key)
+        .role("button")
+        .label(title)
+        .checked(active)
+        .focusable(true)
+        .size(
+            TILE_WIDTH,
+            TILE_WIDTH * previews::ART_HEIGHT / previews::ART_WIDTH,
+        )
+        .radius(FIELD_RADIUS)
+        .border(
+            if active { 2.0 } else { 0.0 },
+            if active { t.text } else { Color::TRANSPARENT },
+        )
+        .hover(t.hover)
+        .press(t.press)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| pick(s));
+    if let Some(pixels) = pixels {
+        art = art.pixels_fit(pixels, SurfaceFit::Fill);
+    }
+    col()
+        .w(TILE_WIDTH)
+        .items_center()
+        .gap(4.0)
+        .child(art)
+        .child(widgets::label(
+            title,
+            10.0,
+            if active { 600.0 } else { 400.0 },
+            if active { t.text } else { t.text_muted },
         ))
 }
 
@@ -484,52 +581,18 @@ fn style_body(s: &RuneImageEditorState, t: &Theme) -> El {
     let current = s.frame_style();
     let mut grid = col().key("frame-style-grid").w_full().gap(8.0);
     let styles = FrameStyle::ALL;
-    for row_start in (0..styles.len()).step_by(3) {
-        let mut line = row().w_full().gap(4.0);
-        for index in row_start..(row_start + 3).min(styles.len()) {
+    for start in (0..styles.len()).step_by(TILE_COLUMNS) {
+        let mut line = row().w_full().gap(6.0);
+        for index in start..(start + TILE_COLUMNS).min(styles.len()) {
             let style = styles[index];
-            let active = style == current;
-            let preview = if let Some(pixels) = s.frame_previews.get(index) {
-                el().size(66.0, 51.0)
-                    .radius(8.0)
-                    .border(if active { 2.0 } else { 0.0 }, t.accent)
-                    .pixels_fit(pixels, SurfaceFit::Fit)
-            } else {
-                el().size(66.0, 51.0)
-                    .radius(8.0)
-                    .fill(t.panel)
-                    .border(if active { 2.0 } else { 1.0 }, t.accent)
-            };
-            line = line.child(
-                col()
-                    .grow(1.0)
-                    .items_center()
-                    .gap(6.0)
-                    .child(
-                        el().key(format!("frame-style-{}", style.label().to_lowercase()))
-                            .role("button")
-                            .label(style.label())
-                            .checked(active)
-                            .focusable(true)
-                            .w_full()
-                            .h(55.0)
-                            .fill(Color::TRANSPARENT)
-                            .hover(Color::TRANSPARENT)
-                            .press(Color::TRANSPARENT)
-                            .center()
-                            .cursor(Cursor::Pointer)
-                            .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                                s.set_frame_style(style)
-                            })
-                            .child(preview),
-                    )
-                    .child(widgets::label(
-                        style.label(),
-                        11.0,
-                        if active { 600.0 } else { 500.0 },
-                        if active { t.text } else { t.text_secondary },
-                    )),
-            );
+            line = line.child(preview_tile(
+                format!("frame-style-{}", style.label().to_lowercase()),
+                style.label(),
+                style == current,
+                s.previews.frames.get(index),
+                t,
+                move |s| s.set_frame_style(style),
+            ));
         }
         grid = grid.child(line);
     }
@@ -540,58 +603,24 @@ fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {
     let current = s.scene_shadow_preset();
     let opacity = s.scene_shadow_opacity();
     let (lx, ly) = s.scene_shadow_light();
-    let mut presets = row().w_full().gap(2.0);
+    let mut presets = row().w_full().gap(6.0);
     for (index, preset) in MotionSceneShadowPreset::ALL.iter().enumerate() {
         let preset = *preset;
-        let active = preset == current;
-        let preview = if let Some(pixels) = s.shadow_previews.get(index) {
-            el().size(50.0, 45.0)
-                .radius(8.0)
-                .border(if active { 2.0 } else { 0.0 }, t.accent)
-                .pixels_fit(pixels, SurfaceFit::Fit)
-        } else {
-            el().size(50.0, 45.0)
-                .radius(8.0)
-                .fill(t.panel)
-                .border(if active { 2.0 } else { 1.0 }, t.accent)
-        };
-        presets = presets.child(
-            col()
-                .grow(1.0)
-                .items_center()
-                .gap(4.0)
-                .child(
-                    el().key(format!("shadow-preset-{}", preset.label().to_lowercase()))
-                        .role("button")
-                        .label(preset.label())
-                        .checked(active)
-                        .focusable(true)
-                        .w_full()
-                        .h(49.0)
-                        .fill(Color::TRANSPARENT)
-                        .hover(Color::TRANSPARENT)
-                        .press(Color::TRANSPARENT)
-                        .center()
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.set_shadow_preset(preset)
-                        })
-                        .child(preview),
-                )
-                .child(widgets::label(
-                    preset.label(),
-                    11.0,
-                    if active { 600.0 } else { 500.0 },
-                    if active { t.text } else { t.text_secondary },
-                )),
-        );
+        presets = presets.child(preview_tile(
+            format!("shadow-preset-{}", preset.label().to_lowercase()),
+            preset.label(),
+            preset == current,
+            s.previews.shadows.get(index),
+            t,
+            move |s| s.set_shadow_preset(preset),
+        ));
     }
     col()
         .key("shadow-body")
         .w_full()
-        .gap(10.0)
+        .gap(8.0)
         .child(presets)
-        .child(widgets::slider_row(
+        .child(widgets::field_slider(
             "shadow-opacity-slider",
             "Opacity",
             opacity,
@@ -600,53 +629,60 @@ fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {
             format!("{:.0}%", opacity * 100.0),
             t,
             RuneImageEditorState::set_shadow_opacity,
+            true,
+            false,
         ))
-        .child(widgets::label(
-            "Adjust Light",
-            12.0,
-            600.0,
-            t.text_secondary,
-        ))
-        .child(row().w_full().justify_center().child(light_pad(lx, ly)))
+        .child(
+            row()
+                .w_full()
+                .child(widgets::property_label("Light", t))
+                .child(light_pad(lx, ly, t)),
+        )
 }
 
-fn light_pad(lx: f32, ly: f32) -> El {
-    let dot = 18.0;
-    let dot_x = PAD_SIZE * 0.5 + lx.clamp(-1.0, 1.0) * PAD_TRAVEL - dot * 0.5;
-    let dot_y = PAD_SIZE * 0.5 + ly.clamp(-1.0, 1.0) * PAD_TRAVEL - dot * 0.5;
+fn light_pad(lx: f32, ly: f32, t: &Theme) -> El {
+    let dot = 14.0;
+    let centre = PAD_SIZE * 0.5;
+    let dot_x = centre + lx.clamp(-1.0, 1.0) * PAD_TRAVEL - dot * 0.5;
+    let dot_y = centre + ly.clamp(-1.0, 1.0) * PAD_TRAVEL - dot * 0.5;
+    let guide = widgets::ink_color(t).alpha(0.10);
     el().key("shadow-light-pad")
         .role("slider")
         .label("Adjust light")
         .range_value(0.0, 0.0, 1.0)
         .focusable(true)
         .size(PAD_SIZE, PAD_SIZE)
-        .radius(14.0)
-        .fill(Color::srgb(0x3C3C3E))
+        .radius(FIELD_RADIUS + 2.0)
+        .fill(widgets::field_fill(t))
         .cursor(Cursor::Pointer)
         .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
             if matches!(d.phase, Phase::Down | Phase::Move) {
                 let size = d.w.min(d.h).max(1.0);
-                let travel = (size * 0.5 - size * 0.144).max(1.0);
+                let travel = (size * PAD_TRAVEL / PAD_SIZE).max(1.0);
                 let x = ((d.x - size * 0.5) / travel).clamp(-1.0, 1.0);
                 let y = ((d.y - size * 0.5) / travel).clamp(-1.0, 1.0);
                 s.set_shadow_light(x, y);
             }
         })
         .child(
+            el().absolute(centre - 0.5, centre - PAD_TRAVEL)
+                .size(1.0, PAD_TRAVEL * 2.0)
+                .fill(guide)
+                .inert(),
+        )
+        .child(
+            el().absolute(centre - PAD_TRAVEL, centre - 0.5)
+                .size(PAD_TRAVEL * 2.0, 1.0)
+                .fill(guide)
+                .inert(),
+        )
+        .child(
             el().absolute(dot_x, dot_y)
                 .size(dot, dot)
                 .radius(dot * 0.5)
-                .fill(Color::srgb(0xDBDBE0))
-                .border(1.0, Color::BLACK.alpha(0.35)),
+                .fill(t.accent)
+                .border(2.0, Color::WHITE),
         )
-}
-
-fn ink_color(t: &Theme) -> Color {
-    if t.bg == Color::srgb(0xFFFFFF) {
-        t.text
-    } else {
-        Color::WHITE
-    }
 }
 
 fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
@@ -655,25 +691,15 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
     let dark = s.watermark_dark();
     let size = s.watermark_size();
     let inset = s.watermark_inset();
-    let has_image = s.watermark_image_name().is_some();
-    let has_text = mode.uses_text() && !s.watermark_text.text.trim().is_empty();
-    let details_visible = has_text || (mode.uses_image() && has_image);
-    let appearance_visible =
-        has_text || matches!(style, WatermarkStyle::Glass | WatermarkStyle::Badge);
-    let ink = ink_color(t);
-    let mut modes = row()
-        .key("watermark-modes")
-        .w_full()
-        .padding(3.0)
-        .radius(8.0)
-        .fill(ink.alpha(0.06));
+
+    let mut modes = widgets::segment_tray("watermark-modes", t);
     for (mode_value, label) in [
         (WatermarkMode::Text, "Text"),
         (WatermarkMode::Image, "Image"),
         (WatermarkMode::ImageText, "Both"),
     ] {
         modes = modes.child(
-            segment_button(
+            widgets::segment_button(
                 format!("watermark-mode-{}", label.to_lowercase()),
                 label,
                 mode == mode_value,
@@ -686,328 +712,161 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
             }),
         );
     }
-    let mut content = col().w_full().gap(6.0);
-    if mode.uses_text() {
-        content = content.child(
-            row()
-                .key("watermark-text-row")
-                .w_full()
-                .h(40.0)
-                .px(9.0)
-                .gap(7.0)
-                .radius(12.0)
-                .fill(t.card)
-                .items_center()
-                .child(icons::icon(Icon::TextField, 16.0, t.text_secondary))
-                .child(
-                    text_input(&s.watermark_text, TextStyle::new(13.0, 400.0))
-                        .key("watermark-text")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .px(0.0)
-                        .color(t.text)
-                        .placeholder("Watermark", t.text_muted)
-                        .on_edit(|s: &mut RuneImageEditorState| &mut s.watermark_text)
-                        .on_input_change(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.sync_watermark_text()
-                        }),
-                ),
+    let text_field = row()
+        .key("watermark-text-row")
+        .w_full()
+        .h(FIELD_HEIGHT)
+        .px(9.0)
+        .gap(8.0)
+        .radius(FIELD_RADIUS)
+        .fill(widgets::field_fill(t))
+        .items_center()
+        .child(icons::icon(Icon::TextField, 14.0, t.text_muted))
+        .child(
+            text_input(&s.watermark_text, TextStyle::new(12.0, 400.0))
+                .key("watermark-text")
+                .grow(1.0)
+                .min_w(0.0)
+                .px(0.0)
+                .color(t.text)
+                .placeholder("Watermark", t.text_muted)
+                .on_edit(|s: &mut RuneImageEditorState| &mut s.watermark_text)
+                .on_input_change(|s: &mut RuneImageEditorState, _: &mut Tx| {
+                    s.sync_watermark_text()
+                }),
         );
+    let chosen = s.watermark_image_name().map(|name| {
+        let thumb = match &s.watermark_thumb {
+            Some((_, pixels)) => swatch().pixels_fit(pixels, SurfaceFit::Fit),
+            None => swatch().fill(t.hover),
+        };
+        (thumb, short_name(std::path::Path::new(&name)))
+    });
+    let image_field = picker_field(
+        "watermark-image",
+        "Choose Watermark Image",
+        chosen,
+        "Choose image",
+        "watermark-clear-image",
+        t,
+        |s, tx| s.choose_watermark_image(tx),
+        |s| s.clear_watermark_image(),
+    );
+
+    let mut finishes = row().key("watermark-styles").w_full().gap(6.0);
+    for (index, &(value, label)) in WATERMARK_STYLES.iter().enumerate() {
+        finishes = finishes.child(preview_tile(
+            format!("watermark-style-{}", label.to_lowercase()),
+            label,
+            style == value,
+            s.previews.marks[usize::from(dark)].get(index),
+            t,
+            move |s| s.set_watermark_style(value),
+        ));
     }
-    if mode.uses_image() {
-        let image_name = s.watermark_image_name();
-        let picker_label = image_name
-            .clone()
-            .unwrap_or_else(|| "Choose image…".to_string());
-        let picker = el()
-            .key("watermark-image")
-            .role("button")
-            .label("Choose Watermark Image")
-            .help("Choose Watermark Image")
-            .focusable(true)
-            .grow(1.0)
-            .h(40.0)
-            .px(9.0)
-            .gap(7.0)
-            .radius(12.0)
-            .fill(t.card)
-            .hover(t.hover)
-            .press(t.press)
-            .items_center()
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.choose_watermark_image(tx))
-            .child(icons::icon(Icon::Image, 16.0, t.text_secondary))
-            .child(widgets::label(&picker_label, 12.0, 500.0, t.text));
-        let mut picker_row = row().w_full().gap(6.0).items_center().child(picker);
-        if image_name.is_some() {
-            picker_row = picker_row.child(
-                el().key("watermark-clear-image")
-                    .role("button")
-                    .label("Remove the watermark image")
-                    .help("Remove the watermark image")
-                    .focusable(true)
-                    .size(32.0, 32.0)
-                    .radius(9.0)
-                    .fill(t.danger.alpha(0.12))
-                    .hover(t.danger.alpha(0.24))
-                    .press(t.danger.alpha(0.3))
-                    .center()
-                    .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.clear_watermark_image())
-                    .child(icons::icon(Icon::Trash, 16.0, t.danger)),
-            );
-        }
-        content = content.child(picker_row);
-    }
-    let mut body = col()
+
+    let tone = widgets::segment_tray("watermark-tone", t)
+        .child(
+            widgets::segment_button("watermark-tone-light", "Light", !dark, t)
+                .grow(1.0)
+                .w_full()
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.set_watermark_dark(false)),
+        )
+        .child(
+            widgets::segment_button("watermark-tone-dark", "Dark", dark, t)
+                .grow(1.0)
+                .w_full()
+                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.set_watermark_dark(true)),
+        );
+
+    col()
         .key("watermark-body")
         .w_full()
-        .gap(10.0)
-        .child(modes)
-        .child(content);
-    if details_visible {
-        if appearance_visible {
-            let mut tone = row().w_full().gap(8.0).items_center().child(
-                row()
-                    .grow(1.0)
-                    .child(widgets::label("Tone", 12.0, 500.0, t.text_secondary)),
-            );
-            let mut tray = row()
-                .key("watermark-tone")
-                .padding(3.0)
-                .radius(8.0)
-                .fill(ink.alpha(0.06));
-            tray = tray
-                .child(
-                    segment_button("watermark-tone-light", "Light", !dark, t)
-                        .w(42.0)
-                        .h(24.0)
-                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.set_watermark_dark(false)
-                        }),
-                )
-                .child(
-                    segment_button("watermark-tone-dark", "Dark", dark, t)
-                        .w(42.0)
-                        .h(24.0)
-                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                            s.set_watermark_dark(true)
-                        }),
-                );
-            tone = tone.child(tray);
-            body = body.child(tone);
-        }
-        body = body.child(watermark_pad(s, t)).child(
+        .gap(8.0)
+        .child(widgets::property_row("Show", modes, t))
+        .child(widgets::property_row("Text", text_field, t))
+        .child(widgets::property_row("Image", image_field, t))
+        .child(finishes)
+        .child(widgets::property_row("Tone", tone, t))
+        .child(
             row()
-                .key("watermark-dimensions")
                 .w_full()
-                .gap(8.0)
-                .pb(10.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-                .child(percent_cell(
-                    "watermark-size",
-                    "Size",
-                    size,
-                    0.02,
-                    0.8,
-                    t,
-                    RuneImageEditorState::set_watermark_size,
-                ))
-                .child(percent_cell(
-                    "watermark-inset",
-                    "Inset",
-                    inset,
-                    0.0,
-                    0.45,
-                    t,
-                    RuneImageEditorState::set_watermark_inset,
-                )),
-        );
-        let mut styles = col().key("watermark-styles").w_full().gap(6.0);
-        for chunk in [
-            (WatermarkStyle::Default, "Plain"),
-            (WatermarkStyle::Shadow, "Shadow"),
-            (WatermarkStyle::Glass, "Glass"),
-            (WatermarkStyle::Badge, "Badge"),
-        ]
-        .chunks(2)
-        {
-            let mut line = row().w_full().gap(6.0);
-            for (style_value, label) in chunk {
-                line = line.child(watermark_style_tile(
-                    *style_value,
-                    label,
-                    style == *style_value,
-                    dark,
-                    t,
-                ));
-            }
-            styles = styles.child(line);
-        }
-        body = body.child(styles);
-    }
-    body
-}
-
-fn segment_button(key: impl Into<String>, title: &'static str, active: bool, t: &Theme) -> El {
-    let ink = ink_color(t);
-    el().key(key.into())
-        .role("button")
-        .label(title)
-        .checked(active)
-        .focusable(true)
-        .h(30.0)
-        .px(6.0)
-        .radius(6.0)
-        .fill(if active {
-            ink.alpha(0.10)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if active {
-            ink.alpha(0.10)
-        } else {
-            Color::TRANSPARENT
-        })
-        .press(ink.alpha(0.14))
-        .center()
-        .cursor(Cursor::Pointer)
-        .child(widgets::label(
-            title,
-            11.0,
-            500.0,
-            ink.alpha(if active { 0.96 } else { 0.52 }),
+                .child(widgets::property_label("Position", t))
+                .child(watermark_pad(s, t)),
+        )
+        .child(widgets::field_slider(
+            "watermark-size",
+            "Size",
+            size,
+            0.02,
+            0.8,
+            format!("{:.0}%", size * 100.0),
+            t,
+            RuneImageEditorState::set_watermark_size,
+            true,
+            false,
+        ))
+        .child(widgets::field_slider(
+            "watermark-inset",
+            "Inset",
+            inset,
+            0.0,
+            0.45,
+            format!("{:.0}%", inset * 100.0),
+            t,
+            RuneImageEditorState::set_watermark_inset,
+            true,
+            false,
         ))
 }
 
-fn watermark_style_tile(
-    style: WatermarkStyle,
-    label: &'static str,
-    active: bool,
-    dark: bool,
-    t: &Theme,
-) -> El {
-    let base = if dark {
-        Color::srgb(0xD6D6D6)
-    } else {
-        Color::srgb(0x363636)
-    };
-    let ink = if dark { Color::BLACK } else { Color::WHITE };
-    let sample = match style {
-        WatermarkStyle::Default => widgets::label(label, 11.0, 600.0, ink),
-        WatermarkStyle::Shadow => el()
-            .size(80.0, 16.0)
-            .child(el().absolute(1.0, 1.0).child(widgets::label(
-                label,
-                11.0,
-                600.0,
-                Color::BLACK.alpha(0.55),
-            )))
-            .child(widgets::label(label, 11.0, 600.0, ink)),
-        WatermarkStyle::Glass => row()
-            .h(20.0)
-            .px(8.0)
-            .radius(10.0)
-            .fill(if dark {
-                Color::WHITE.alpha(0.62)
-            } else {
-                Color::BLACK.alpha(0.42)
-            })
-            .border(1.0, Color::WHITE.alpha(0.35))
-            .center()
-            .child(widgets::label(label, 11.0, 600.0, ink)),
-        WatermarkStyle::Badge => row()
-            .h(20.0)
-            .px(8.0)
-            .radius(10.0)
-            .fill(if dark { Color::WHITE } else { Color::BLACK })
-            .center()
-            .child(widgets::label(label, 11.0, 600.0, ink)),
-    };
-    let mut tile = el()
-        .key(format!("watermark-style-{}", label.to_lowercase()))
-        .role("button")
-        .label(label)
-        .checked(active)
+/// The mark's place on the canvas, on the same kind of pad as the light.
+fn watermark_pad(s: &RuneImageEditorState, t: &Theme) -> El {
+    const DOT: f32 = 14.0;
+    const EDGE: f32 = 8.0;
+    let (x, y) = s.watermark_position();
+    let (width, height) = (PAD_SIZE, PAD_SIZE * 0.64);
+    let (travel_x, travel_y) = (width - 2.0 * EDGE - DOT, height - 2.0 * EDGE - DOT);
+    let guide = widgets::ink_color(t).alpha(0.10);
+    el().key("watermark-pad")
+        .role("slider")
+        .label("Watermark position")
+        .range_value(0.0, 0.0, 1.0)
         .focusable(true)
-        .grow(1.0)
-        .w_full()
-        .h(40.0)
-        .radius(8.0)
-        .fill(base)
-        .hover(t.hover)
-        .press(t.press)
-        .center()
-        .opacity(if active { 1.0 } else { 0.82 })
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_watermark_style(style))
-        .child(sample);
-    if active {
-        tile = tile.child(
-            el().absolute(101.0, 5.0)
-                .size(5.0, 5.0)
-                .radius(2.5)
-                .fill(t.accent),
-        );
-    }
-    tile
-}
-
-fn percent_cell(
-    key: &'static str,
-    title: &'static str,
-    value: f32,
-    min: f32,
-    max: f32,
-    t: &Theme,
-    apply: fn(&mut RuneImageEditorState, f32),
-) -> El {
-    row()
-        .grow(1.0)
-        .gap(5.0)
-        .items_center()
+        .size(width, height)
+        .radius(FIELD_RADIUS + 2.0)
+        .fill(widgets::field_fill(t))
+        .cursor(Cursor::Crosshair)
+        .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
+            if matches!(d.phase, Phase::Down | Phase::Move) {
+                let inset = EDGE + DOT * 0.5;
+                let x = (d.x - inset) / (d.w - 2.0 * inset).max(1.0);
+                let y = (d.y - inset) / (d.h - 2.0 * inset).max(1.0);
+                s.set_watermark_position(snap(x.clamp(0.0, 1.0)), snap(y.clamp(0.0, 1.0)));
+            }
+        })
         .child(
-            row()
-                .grow(1.0)
-                .child(widgets::label(title, 11.0, 500.0, t.text_secondary)),
+            el().absolute(width * 0.5 - 0.5, EDGE)
+                .size(1.0, height - 2.0 * EDGE)
+                .fill(guide)
+                .inert(),
         )
         .child(
-            el().key(key)
-                .role("slider")
-                .label(title)
-                .focusable(true)
-                .range_value(value as f64, min as f64, max as f64)
-                .range_step(0.01)
-                .w(58.0)
-                .h(35.0)
-                .radius(8.0)
-                .fill(t.card)
-                .hover(t.hover)
-                .press(t.press)
-                .cursor(Cursor::Pointer)
-                .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
-                    if matches!(d.phase, Phase::Down | Phase::Move) {
-                        let next = (value - d.dy * 0.002).clamp(min, max);
-                        apply(s, next);
-                    }
-                })
-                .on_step(move |s: &mut RuneImageEditorState, steps, _: &mut Tx| {
-                    let next = (value + steps as f32 * 0.01).clamp(min, max);
-                    apply(s, next);
-                })
-                .center()
-                .child(
-                    row()
-                        .gap(2.0)
-                        .items_center()
-                        .child(widgets::label(
-                            &format!("{:.0}", value * 100.0),
-                            12.0,
-                            500.0,
-                            t.text,
-                        ))
-                        .child(widgets::label("%", 11.0, 500.0, t.text_muted)),
-                ),
+            el().absolute(EDGE, height * 0.5 - 0.5)
+                .size(width - 2.0 * EDGE, 1.0)
+                .fill(guide)
+                .inert(),
+        )
+        .child(
+            el().absolute(
+                EDGE + x.clamp(0.0, 1.0) * travel_x,
+                EDGE + y.clamp(0.0, 1.0) * travel_y,
+            )
+            .size(DOT, DOT)
+            .radius(DOT * 0.5)
+            .fill(t.accent)
+            .border(2.0, Color::WHITE)
+            .inert(),
         )
 }
 
@@ -1018,112 +877,4 @@ fn snap(v: f32) -> f32 {
         }
     }
     v
-}
-
-fn watermark_mark(
-    text: &str,
-    style: WatermarkStyle,
-    dark: bool,
-    with_image: bool,
-    t: &Theme,
-) -> El {
-    let ink = if dark { Color::BLACK } else { Color::WHITE };
-    let content = |color: Color| {
-        let mut row = row().gap(4.0).items_center();
-        if with_image {
-            row = row.child(icons::icon(Icon::Share, 13.0, color));
-        }
-        row.child(widgets::label(text, 11.0, 600.0, color))
-    };
-    match style {
-        WatermarkStyle::Default => content(ink),
-        WatermarkStyle::Shadow => el()
-            .size(150.0, 24.0)
-            .child(
-                el().absolute(1.0, 1.0)
-                    .child(content(Color::BLACK.alpha(0.55))),
-            )
-            .child(content(ink)),
-        WatermarkStyle::Glass => row()
-            .h(24.0)
-            .px(8.0)
-            .radius(12.0)
-            .fill(if dark {
-                Color::WHITE.alpha(0.62)
-            } else {
-                Color::BLACK.alpha(0.42)
-            })
-            .border(1.0, Color::WHITE.alpha(0.35))
-            .center()
-            .child(content(ink)),
-        WatermarkStyle::Badge => row()
-            .h(24.0)
-            .px(8.0)
-            .radius(12.0)
-            .fill(if dark { Color::WHITE } else { Color::BLACK })
-            .center()
-            .child(content(ink)),
-    }
-    .opacity(1.0)
-    .cursor(Cursor::Crosshair)
-    .hover(t.hover)
-    .inert()
-}
-
-fn watermark_pad(s: &RuneImageEditorState, t: &Theme) -> El {
-    let mode = s.watermark_mode();
-    let style = s.watermark_style();
-    let dark = s.watermark_dark();
-    let (px, py) = s.watermark_position();
-    let has_image = s.watermark_image_name().is_some();
-    let text = s.watermark_text.text.trim().to_string();
-    let has_text = mode.uses_text() && !text.is_empty();
-    let base = if dark {
-        Color::srgb(0xD9D9D9)
-    } else {
-        Color::srgb(0x2B2B2B)
-    };
-    let mut pad = el()
-        .key("watermark-pad")
-        .role("slider")
-        .label("Watermark position")
-        .range_value(0.0, 0.0, 1.0)
-        .focusable(true)
-        .w(WATERMARK_PAD_WIDTH)
-        .h(WATERMARK_PAD_HEIGHT)
-        .radius(9.0)
-        .fill(base)
-        .cursor(Cursor::Crosshair)
-        .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
-            if matches!(d.phase, Phase::Down | Phase::Move) {
-                let w = d.w.max(1.0);
-                let h = d.h.max(1.0);
-                let tx = (w - 2.0 * WATERMARK_PAD_INSET).max(1.0);
-                let ty = (h - 2.0 * WATERMARK_PAD_INSET).max(1.0);
-                let x = snap(((d.x - WATERMARK_PAD_INSET) / tx).clamp(0.0, 1.0));
-                let y = snap(((d.y - WATERMARK_PAD_INSET) / ty).clamp(0.0, 1.0));
-                s.set_watermark_position(x, y);
-            }
-        });
-    if has_text || (mode.uses_image() && has_image) {
-        let label = if has_text { text } else { "Image".to_string() };
-        let with_image = has_image && has_text;
-        let mark_w = (label.chars().count() as f32 * 6.5 + if with_image { 24.0 } else { 0.0 })
-            .clamp(36.0, 150.0);
-        let mark_h = 24.0;
-        let inner_w = WATERMARK_PAD_WIDTH - 2.0 * WATERMARK_PAD_INSET;
-        let inner_h = WATERMARK_PAD_HEIGHT - 2.0 * WATERMARK_PAD_INSET;
-        let center_x = WATERMARK_PAD_INSET + px.clamp(0.0, 1.0) * inner_w;
-        let center_y = WATERMARK_PAD_INSET + py.clamp(0.0, 1.0) * inner_h;
-        let x = (center_x - mark_w * 0.5).clamp(4.0, (WATERMARK_PAD_WIDTH - mark_w - 4.0).max(4.0));
-        let y =
-            (center_y - mark_h * 0.5).clamp(4.0, (WATERMARK_PAD_HEIGHT - mark_h - 4.0).max(4.0));
-        pad = pad.child(
-            el().absolute(x, y)
-                .size(mark_w, mark_h)
-                .center()
-                .child(watermark_mark(&label, style, dark, with_image, t)),
-        );
-    }
-    pad
 }

@@ -1742,6 +1742,295 @@ fn paint_animated_title(
     });
 }
 
+/// Paint the active titles over the Rune editor's already composed still.
+/// Use the same line positions, word runs and shadows as the motion compositor.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn paint_title_overlay(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    motion: &MotionState,
+) {
+    let time = motion.playhead;
+    let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+    if let Some(group) = outside_text_layout_at(context, stage, motion, time, composition) {
+        paint_outside_motion_text(context, card, stage, motion, time, &group);
+    }
+    for segment in &motion.text_segments {
+        if segment.format.free_position {
+            paint_free_motion_text(context, card, segment, time);
+        }
+    }
+}
+
+/// How a still's card is scaled and placed so that any tilt stays inside the
+/// frame and clear of the titles. A point of the card drawn in its untouched
+/// place moves to `point * scale + (x, y)`.
+#[cfg(feature = "rune-image-editor")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(in crate::capture::editor) struct CardFit {
+    pub scale: f64,
+    pub x: f64,
+    pub y: f64,
+    /// Where a zoomed card is cropped: the room the titles leave.
+    pub region: [f64; 4],
+}
+
+#[cfg(feature = "rune-image-editor")]
+impl CardFit {
+    pub fn lerp(self, to: Self, mix: f64) -> Self {
+        let at = |a: f64, b: f64| a + (b - a) * mix;
+        Self {
+            scale: at(self.scale, to.scale),
+            x: at(self.x, to.x),
+            y: at(self.y, to.y),
+            region: std::array::from_fn(|i| at(self.region[i], to.region[i])),
+        }
+    }
+}
+
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn still_card_fit(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    reach: f64,
+    transform: MotionTransform,
+    motion: Option<&MotionState>,
+) -> CardFit {
+    let frame = [
+        stage.center_x - stage.bounds_w / 2.0,
+        stage.center_y - stage.bounds_h / 2.0,
+        stage.bounds_w,
+        stage.bounds_h,
+    ];
+    let [mut left, mut top] = [frame[0], frame[1]];
+    let [mut right, mut bottom] = [frame[0] + frame[2], frame[1] + frame[3]];
+    let group = motion.and_then(|motion| {
+        outside_text_layout_at(context, stage, motion, motion.playhead, composition)
+            .map(|group| (motion, group))
+    });
+    if let Some((motion, group)) = &group {
+        let format = &motion.text_segments[group.indices[0]].format;
+        let gap = group.font_size * format.outside_gap.clamp(0.0, 300.0) / 100.0;
+        let margin = stage.bounds_w.min(stage.bounds_h) * 0.06;
+        (left, top, right, bottom) = (left + margin, top + margin, right - margin, bottom - margin);
+        let height: f64 = group.heights.iter().sum();
+        // However long the title, the card keeps a quarter of the frame.
+        match format.outside_anchor.min(3) {
+            0 => left = (group.x + group.text_width + gap).min(right - frame[2] * 0.25),
+            1 => top = (group.y + height + gap).min(bottom - frame[3] * 0.25),
+            2 => right = (group.x - gap).max(left + frame[2] * 0.25),
+            _ => bottom = (group.y - gap).max(top + frame[3] * 0.25),
+        }
+    }
+    let region = [left, top, right - left, bottom - top];
+    // Measured as `PoseScene` draws it: at rest, before zoom and pan.
+    let drawn = fit_tilted_static_layout(composition, transform, reach);
+    let rest = MotionTransform {
+        scale: 1.0,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        ..transform
+    };
+    let (x, y, w, h) = CardLayout::new(drawn, stage, rest, (0.5, 0.5)).view_bounds();
+    let slack = 0.5;
+    let inside = x >= left - slack
+        && y >= top - slack
+        && x + w <= right + slack
+        && y + h <= bottom + slack;
+    if group.is_none() && inside {
+        return CardFit {
+            scale: 1.0,
+            x: 0.0,
+            y: 0.0,
+            region,
+        };
+    }
+    let scale = (region[2] / w.max(1e-6))
+        .min(region[3] / h.max(1e-6))
+        .min(1.0);
+    CardFit {
+        scale,
+        x: left + region[2] / 2.0 - (x + w / 2.0) * scale,
+        y: top + region[3] / 2.0 - (y + h / 2.0) * scale,
+        region,
+    }
+}
+
+/// `still_card_fit` at the playhead, easing into a title's room shortly before
+/// it appears and back out after it leaves.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn eased_card_fit(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    reach: f64,
+    transform: MotionTransform,
+    motion: &MotionState,
+) -> CardFit {
+    const EASE: f64 = 0.4;
+    let fit = |motion| {
+        still_card_fit(
+            context,
+            stage,
+            composition,
+            reach,
+            transform,
+            motion,
+        )
+    };
+    let time = motion.playhead;
+    // How far the playhead is from each title, and where to measure it.
+    let nearest = motion
+        .text_segments
+        .iter()
+        .filter(|line| !line.is_disabled && !line.text.trim().is_empty())
+        .map(|line| {
+            let away = (line.start - time).max(time - line.end).max(0.0);
+            (away, time.clamp(line.start, line.end))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let clear = fit(None);
+    match nearest {
+        Some((away, _)) if away <= 0.0 => fit(Some(motion)),
+        Some((away, at)) if away < EASE => {
+            let mut near = motion.clone();
+            near.playhead = at;
+            let mix = 1.0 - away / EASE;
+            clear.lerp(fit(Some(&near)), mix * mix * (3.0 - 2.0 * mix))
+        }
+        _ => clear,
+    }
+}
+
+/// A still's card under `still_card_fit`.
+#[cfg(feature = "rune-image-editor")]
+#[allow(clippy::too_many_arguments)]
+pub(in crate::capture::editor) fn draw_fitted_card(
+    context: &Context,
+    surface: &ImageSurface,
+    composition: CompositionLayout,
+    drawn: CompositionLayout,
+    reach: f64,
+    stage: MotionStage,
+    transform: MotionTransform,
+    appearance: &crate::recording::editor::model::MotionAppearance,
+    motion: &MotionState,
+    playing: bool,
+) {
+    let fit = eased_card_fit(
+        context,
+        stage,
+        composition,
+        reach,
+        transform,
+        motion,
+    );
+    let radius = appearance.border_radius * f64::from(surface.width().max(surface.height())) / 400.0;
+    let rounded = rounded_preview_texture(surface, radius);
+    let _ = context.save();
+    let [x, y, w, h] = if transform.scale > 1.001 {
+        fit.region
+    } else {
+        [
+            stage.center_x - stage.bounds_w / 2.0,
+            stage.center_y - stage.bounds_h / 2.0,
+            stage.bounds_w,
+            stage.bounds_h,
+        ]
+    };
+    context.rectangle(x, y, w, h);
+    context.clip();
+    context.translate(fit.x, fit.y);
+    context.scale(fit.scale, fit.scale);
+    draw_transformed_card(
+        context,
+        rounded.as_ref().unwrap_or(surface),
+        CardLayout::new(drawn, stage, transform, (0.5, 0.5)),
+        appearance,
+        1.0,
+        CARD_MESH_DIVISIONS,
+        if playing {
+            Filter::Bilinear
+        } else {
+            Filter::Good
+        },
+    );
+    let _ = context.restore();
+}
+
+/// The title under the pointer, with the bounds of its outline.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn title_at(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    motion: &MotionState,
+    pointer: (f64, f64),
+) -> Option<(usize, [f64; 4])> {
+    let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+    hovered_text(context, card, motion, motion.playhead, pointer)
+}
+
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn paint_title_hover(context: &Context, bounds: [f64; 4]) {
+    draw_text_hover(context, bounds);
+    draw_text_drag_bar(context, bounds);
+}
+
+/// One pointer drag of a title between the stops around the card.
+#[cfg(feature = "rune-image-editor")]
+#[derive(Clone, Copy)]
+pub(in crate::capture::editor) struct TitleDrag(TextDrag);
+
+#[cfg(feature = "rune-image-editor")]
+impl TitleDrag {
+    pub fn begin(
+        context: &Context,
+        stage: MotionStage,
+        composition: CompositionLayout,
+        motion: &MotionState,
+        origin: (f64, f64),
+    ) -> Option<Self> {
+        let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+        TextDrag::begin(context, card, motion, motion.playhead, origin).map(Self)
+    }
+
+    pub fn update(
+        &mut self,
+        context: &Context,
+        stage: MotionStage,
+        composition: CompositionLayout,
+        motion: &MotionState,
+        dx: f64,
+        dy: f64,
+    ) {
+        let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+        self.0.update(context, card, motion, motion.playhead, dx, dy);
+    }
+
+    pub fn index(&self) -> usize {
+        self.0.index
+    }
+
+    pub fn target(&self) -> (u8, u8) {
+        self.0.target
+    }
+
+    /// The grabbed title at its stop, with the stops and the drop outline.
+    pub fn paint(
+        &self,
+        context: &Context,
+        stage: MotionStage,
+        composition: CompositionLayout,
+        motion: &MotionState,
+    ) {
+        let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+        self.0.draw(context, card, motion, motion.playhead);
+    }
+}
+
 fn paint_outside_motion_text(
     context: &Context,
     card: CardLayout,

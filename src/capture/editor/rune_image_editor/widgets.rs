@@ -1,6 +1,6 @@
 //! Small shared Rune controls used by the editor chrome.
 
-use rune::{el, row, text, Color, Cursor, El, Phase, ScrollSpec, TextStyle, Tx};
+use rune::{col, el, row, text, Color, Cursor, El, Phase, ScrollSpec, TextStyle, Tx};
 
 use super::icons::{self, Icon};
 use super::theme::Theme;
@@ -291,4 +291,190 @@ pub(super) fn sidebar_scroll(key: &'static str, content: El) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(content)
+}
+
+/// Horizontal padding of a sidebar section.
+pub(super) const INSET: f32 = 16.0;
+/// The label column of a property row.
+const LABEL_WIDTH: f32 = 72.0;
+pub(super) const FIELD_HEIGHT: f32 = 28.0;
+pub(super) const FIELD_RADIUS: f32 = 6.0;
+
+/// A block of the inspector. Spacing and its heading set it apart.
+pub(super) fn section(key: impl Into<String>, _t: &Theme) -> El {
+    col().key(key.into()).w_full().px(INSET)
+}
+
+/// A hairline above a block that starts a different kind of thing.
+pub(super) fn group_divider(t: &Theme) -> El {
+    el().w_full().h(1.0).my(4.0).fill(t.border)
+}
+
+pub(super) fn section_header(title: &str, t: &Theme) -> El {
+    row()
+        .w_full()
+        .h(40.0)
+        .items_center()
+        .justify_between()
+        .child(label(title, 12.0, 600.0, t.text))
+}
+
+pub(super) fn property_label(title: &str, t: &Theme) -> El {
+    row()
+        .w(LABEL_WIDTH)
+        .h(FIELD_HEIGHT)
+        .items_center()
+        .child(label(title, 12.0, 400.0, t.text_secondary))
+}
+
+pub(super) fn property_row(title: &str, control: El, t: &Theme) -> El {
+    row()
+        .w_full()
+        .child(property_label(title, t))
+        .child(row().grow(1.0).min_w(0.0).child(control))
+}
+
+pub(super) fn field_fill(t: &Theme) -> Color {
+    ink_color(t).alpha(0.065)
+}
+
+/// A labelled field that is dragged like a slider and reads like a value box.
+pub(super) fn field_slider(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    apply: fn(&mut RuneImageEditorState, f32),
+    enabled: bool,
+    history: bool,
+) -> El {
+    let field = slider_field(
+        key, title, value, min, max, value_text, t, apply, enabled, history,
+    );
+    property_row(title, field, t).opacity(if enabled { 1.0 } else { 0.42 })
+}
+
+pub(super) fn slider_field(
+    key: &'static str,
+    title: &'static str,
+    value: f32,
+    min: f32,
+    max: f32,
+    value_text: String,
+    t: &Theme,
+    apply: fn(&mut RuneImageEditorState, f32),
+    enabled: bool,
+    history: bool,
+) -> El {
+    let ink = ink_color(t);
+    let frac = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let step = (max - min) / 100.0;
+    let mut field = el()
+        .key(key)
+        .role("slider")
+        .label(title)
+        .focusable(true)
+        .range_value(value as f64, min as f64, max as f64)
+        .range_step(step as f64)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .h(FIELD_HEIGHT)
+        .radius(FIELD_RADIUS)
+        .fill(field_fill(t))
+        .disabled(!enabled)
+        .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
+            if enabled && d.w > 0.0 {
+                // The whole drag is one undo step.
+                if history && d.phase == Phase::Down {
+                    s.begin_gesture();
+                }
+                let f = (d.x / d.w).clamp(0.0, 1.0);
+                apply(s, min + f * (max - min));
+                if history && d.phase == Phase::Up {
+                    s.end_gesture();
+                }
+            }
+        })
+        .on_step(move |s: &mut RuneImageEditorState, steps, _: &mut Tx| {
+            if enabled {
+                apply(s, (value + step * steps as f32).clamp(min, max));
+            }
+        });
+    if frac > 0.0 {
+        field = field.child(
+            el().absolute(0.0, 0.0)
+                .w_frac(frac)
+                .h_full()
+                .radius(FIELD_RADIUS)
+                .fill(ink.alpha(0.08))
+                .inert(),
+        );
+    }
+    field = field.child(
+        row()
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .px(9.0)
+            .items_center()
+            .inert()
+            .child(label(&value_text, 12.0, 500.0, t.text)),
+    );
+    field
+}
+
+pub(super) fn segment_tray(key: &'static str, t: &Theme) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(FIELD_RADIUS + 2.0)
+        .fill(field_fill(t))
+}
+
+pub(super) fn segment(key: impl Into<String>, title: &'static str, active: bool, t: &Theme) -> El {
+    let ink = ink_color(t);
+    let fill = if active {
+        ink.alpha(0.11)
+    } else {
+        Color::TRANSPARENT
+    };
+    el().key(key.into())
+        .role("button")
+        .label(title)
+        .checked(active)
+        .focusable(true)
+        .h(FIELD_HEIGHT - 4.0)
+        .radius(FIELD_RADIUS)
+        .fill(fill)
+        .hover(if active { fill } else { ink.alpha(0.05) })
+        .press(ink.alpha(0.14))
+        .center()
+        .cursor(Cursor::Pointer)
+}
+
+pub(super) fn segment_button(
+    key: impl Into<String>,
+    title: &'static str,
+    active: bool,
+    t: &Theme,
+) -> El {
+    segment(key, title, active, t).child(label(
+        title,
+        12.0,
+        500.0,
+        if active { t.text } else { t.text_muted },
+    ))
+}
+
+pub(super) fn ink_color(t: &Theme) -> Color {
+    if t.bg == Color::srgb(0xFFFFFF) {
+        t.text
+    } else {
+        Color::WHITE
+    }
 }

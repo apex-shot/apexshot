@@ -82,14 +82,8 @@ fn draw_transformed_card(
                     cy,
                 )
             };
-            // Offset's sheet is a black drop over a fill, a light card
-            // over a transparent frame.
-            let over_fill = !matches!(
-                appearance.background_fill_type,
-                crate::recording::editor::model::MotionBackgroundFillType::None
-            );
             for backing in backings {
-                let c = appearance.frame_style.backing_color(&backing, over_fill);
+                let c = backing.color;
                 let a = (c.a * alpha).clamp(0.0, 1.0);
                 context.set_source_rgba(c.r, c.g, c.b, a);
                 if flat {
@@ -386,6 +380,26 @@ pub(crate) fn draw_frozen_card(
     draw_frozen_card_filtered(context, surface, composition, stage, transform, appearance, Filter::Good);
 }
 
+/// `draw_frozen_card` at the quality of a playing preview.
+pub(crate) fn draw_frozen_card_live(
+    context: &Context,
+    surface: &ImageSurface,
+    composition: CompositionLayout,
+    stage: MotionStage,
+    transform: MotionTransform,
+    appearance: &MotionAppearance,
+) {
+    draw_frozen_card_filtered(
+        context,
+        surface,
+        composition,
+        stage,
+        transform,
+        appearance,
+        Filter::Bilinear,
+    );
+}
+
 pub(super) fn draw_frozen_card_filtered(
     context: &Context,
     surface: &ImageSurface,
@@ -396,7 +410,8 @@ pub(super) fn draw_frozen_card_filtered(
     filter: Filter,
 ) {
     let surface_long = f64::from(surface.width().max(surface.height()).max(1));
-    let rounded = rounded_motion_surface(
+    // The rounded texture is kept with the card, so a frame does not redo it.
+    let rounded = rounded_preview_texture(
         surface,
         appearance.border_radius * surface_long / 400.0,
     );

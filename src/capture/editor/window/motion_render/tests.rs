@@ -313,7 +313,7 @@ mod tests {
             ..panned
         };
         let projected = |transform| {
-            let fitted = super::fit_tilted_static_layout(composition, transform);
+            let fitted = super::fit_tilted_static_layout(composition, transform, 0.0);
             let card = CardLayout::new(fitted, stage, transform, (0.5, 0.5));
             card.view_bounds()
         };

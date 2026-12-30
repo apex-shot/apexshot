@@ -216,17 +216,6 @@ impl FrameStyle {
         }
     }
 
-    /// The colour a backing sheet is painted in. Offset's sheet is a solid
-    /// black drop when the card sits on a fill; over a transparent export it
-    /// stays the light card from its spec, so it never reads as a black slab.
-    pub fn backing_color(self, backing: &FrameBacking, over_fill: bool) -> DrawColor {
-        if self == Self::Retro && over_fill {
-            DrawColor::new(0.0, 0.0, 0.0, 1.0)
-        } else {
-            backing.color
-        }
-    }
-
     pub fn spec(self) -> FrameSpec {
         match self {
             Self::Default => FrameSpec {
@@ -346,9 +335,7 @@ impl FrameStyle {
                     offset_y: 4.0,
                     rotation_deg: 0.0,
                     center_pivot: false,
-                    // The light card used over a transparent export; over a
-                    // fill the sheet is a black drop (see `backing_color`).
-                    color: DrawColor::new(0.75, 0.75, 0.77, 1.0),
+                    color: DrawColor::new(0.0, 0.0, 0.0, 1.0),
                 }),
                 backing2: None,
             },

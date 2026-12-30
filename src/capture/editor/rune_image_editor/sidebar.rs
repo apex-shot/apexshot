@@ -1,6 +1,6 @@
 //! Left Appearance panel and right Transform panel.
 
-use rune::{col, row, El, Tx};
+use rune::{row, El, Tx};
 
 use super::icons::{self, Icon};
 use super::theme::Theme;
@@ -38,12 +38,7 @@ pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
                 ),
         );
 
-    let content = col()
-        .w_full()
-        .px(16.0)
-        .pt(18.0)
-        .pb(12.0)
-        .child(super::transform::transform_panel(s, t));
+    let content = super::motion::right_page(s, t);
     let sidebar = widgets::sidebar(t)
         .key("right-sidebar")
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border)

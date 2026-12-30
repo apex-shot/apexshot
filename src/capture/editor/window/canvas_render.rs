@@ -1775,7 +1775,7 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                                     context.translate(-bw, -bh);
                                 }
                                 draw_rounded_rect_path(context, bw, bh, br.max(0.0), 0.0);
-                                let color = frame_style.backing_color(&backing, has_background);
+                                let color = backing.color;
                                 context.set_source_rgba(color.r, color.g, color.b, color.a);
                                 let _ = context.fill();
                                 let _ = context.restore();
@@ -2055,10 +2055,25 @@ pub(super) fn install_canvas_draw_func(input: CanvasDrawInputs<'_>) {
                 border_thickness,
             );
             let layout = preview_layout_for_tool(layout, preview_transform, selected_tool);
-            let layout = if has_background && selected_tool != Tool::Crop {
+            let layout = if selected_tool != Tool::Crop {
+                let appearance = super::motion_render::static_card_appearance(
+                    background_corner_radius,
+                    frame_style,
+                    border_thickness,
+                    [0.0; 4],
+                    shadow_opacity,
+                    shadow_blur,
+                    (shadow_offset_x, shadow_offset_y),
+                );
+                let reach = super::motion_render::static_card_reach(
+                    &layout,
+                    &appearance,
+                    image_width.max(1.0) as u32,
+                );
                 super::motion_render::fit_tilted_static_layout(
                     layout,
                     preview_transform.motion_transform(),
+                    reach,
                 )
             } else {
                 layout

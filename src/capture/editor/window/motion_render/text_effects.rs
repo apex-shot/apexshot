@@ -605,7 +605,7 @@ fn paint_text_effect_layered(
     }
 }
 
-pub(super) fn paint_text_tile(
+pub(in crate::capture::editor) fn paint_text_tile(
     cr: &Context,
     width: i32,
     height: i32,
@@ -670,7 +670,10 @@ pub(super) fn paint_text_tile(
                 movement: line.format.movement[index],
                 duration,
                 elapsed,
-                strength: 1.0,
+                // In the small gallery tile a short title can sit almost
+                // entirely inside the band. Increase the contrast of the
+                // sweep here only, leaving the composition unchanged.
+                strength: if effect == Effect::Shimmer { 1.8 } else { 1.0 },
             };
             paint_text_effect(cr, &layout, frame, font, paint);
         } else {

@@ -325,13 +325,13 @@ mod empty_state;
 mod events;
 mod floating_bar;
 mod focus_bar;
-mod font_previews;
+pub(super) mod font_previews;
 mod footer;
 mod highlighter_bar;
 mod inspectors;
 mod look_chip;
 mod motion_host;
-pub(in crate::capture::editor::window) mod motion_mode;
+pub(super) mod motion_mode;
 // Cast light painter is shared with the static preview/export paths.
 pub(crate) mod motion_render;
 mod motion_timeline;

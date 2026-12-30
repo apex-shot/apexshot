@@ -162,6 +162,14 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
     frame
 }
 
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn edge_at(
+    motion: &MotionState,
+    time: f64,
+) -> Option<(MotionEdgeAnimation, bool, f64)> {
+    edge_animation_at(motion, time)
+}
+
 /// The active card edge animation for the playhead, if the project has one.
 fn edge_animation_at(motion: &MotionState, time: f64) -> Option<(MotionEdgeAnimation, bool, f64)> {
     let duration = motion.duration.max(1e-6);
@@ -189,7 +197,7 @@ fn edge_animation_at(motion: &MotionState, time: f64) -> Option<(MotionEdgeAnima
 /// backdrop, titles, and watermark outside it. The context is saved and
 /// restored around the effect, and an identity frame paints directly so a
 /// fully settled card is pixel-identical to an unanimated one.
-pub(in crate::capture::editor::window) fn paint_edge_animation(
+pub(in crate::capture::editor) fn paint_edge_animation(
     cr: &cairo::Context,
     stage: MotionStage,
     effect: MotionEdgeAnimation,

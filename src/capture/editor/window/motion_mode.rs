@@ -17,6 +17,8 @@ mod session;
 mod text_pad;
 mod transition;
 mod typography;
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) use typography::{font_entries, font_matches_query, FontEntry};
 mod upscale_preview;
 pub(super) use upscale_preview::{choose_export_scale, show_output_result, OutputResult};
 mod watermark;

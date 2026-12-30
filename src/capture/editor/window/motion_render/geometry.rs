@@ -180,14 +180,62 @@ fn motion_composition_center(
     )
 }
 
+/// How far a still's frame and shadow reach past its card, in canvas pixels.
+/// `source_width` is the width of the card texture the appearance is measured in.
+pub(crate) fn static_card_reach(
+    composition: &CompositionLayout,
+    appearance: &MotionAppearance,
+    source_width: u32,
+) -> f64 {
+    let rect = composition.image_rect;
+    let long = rect.width.max(rect.height);
+    let unit = long / 400.0;
+    let spec = appearance.frame_style.spec();
+    let mut frame = if spec.inset_border {
+        0.0
+    } else {
+        appearance.border_thickness.max(0.0)
+    };
+    for outer in [spec.outer1, spec.outer2].into_iter().flatten() {
+        frame += outer.gap + outer.thickness;
+    }
+    let sheets = [spec.backing1, spec.backing2]
+        .into_iter()
+        .flatten()
+        .map(|sheet| {
+            sheet.offset_x.abs().max(sheet.offset_y.abs()) * unit
+                + sheet.rotation_deg.to_radians().sin().abs() * long / 2.0
+        })
+        .fold(0.0, f64::max);
+    let frame = frame * unit + sheets;
+    let shadow = if appearance.shadow_opacity > 0.0 {
+        let (x, y) = appearance.shadow_position;
+        // The blur's tail is too faint to need room past this.
+        (appearance.shadow_blur * 0.8 + x.abs().max(y.abs())) * rect.width
+            / f64::from(source_width.max(1))
+    } else {
+        0.0
+    };
+    let short = composition.canvas_width.min(composition.canvas_height);
+    frame.max(shadow.min(short * 0.18))
+}
+
 /// Fit the base tilt at 100% zoom; the user's pan and zoom are applied afterward.
+/// `reach` is what `static_card_reach` needs beyond the card itself.
 pub(crate) fn fit_tilted_static_layout(
     mut composition: CompositionLayout,
     transform: MotionTransform,
+    reach: f64,
 ) -> CompositionLayout {
-    if transform.rotation_x.abs() + transform.rotation_y.abs() + transform.rotation_z.abs() < 0.05 {
+    // The margin grows with the tilt from nothing, so a camera move that eases
+    // out of or back to flat never snaps the card to another size.
+    const FULL_MARGIN_TILT: f64 = 24.0;
+    let tilt =
+        transform.rotation_x.abs() + transform.rotation_y.abs() + transform.rotation_z.abs();
+    if tilt <= 0.0 {
         return composition;
     }
+    let ramp = (tilt / FULL_MARGIN_TILT).min(1.0);
     let w = composition.canvas_width;
     let h = composition.canvas_height;
     let base_tilt = MotionTransform {
@@ -203,7 +251,7 @@ pub(crate) fn fit_tilted_static_layout(
         (0.5, 0.5),
     );
     let (_, _, width, height) = card.view_bounds();
-    let margin = w.min(h) * 0.04;
+    let margin = (w.min(h) * 0.08).max(reach + w.min(h) * 0.02) * ramp;
     let fit = ((w - 2.0 * margin) / width.max(1e-6))
         .min((h - 2.0 * margin) / height.max(1e-6))
         .clamp(0.01, 1.0);

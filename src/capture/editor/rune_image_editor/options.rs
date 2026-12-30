@@ -24,7 +24,7 @@ use crate::capture::editor::types::{
 pub(super) const BAR_TOP: f32 = theme::TOOLBAR_TOP + 46.0 + 10.0;
 
 /// The GTK editor's picker palette, in its two rows.
-const PALETTE: [u32; 21] = [
+pub(super) const PALETTE: [u32; 21] = [
     0x121212, 0x777777, 0xf43d2b, 0xff963e, 0xffc83d, 0x5dce75, 0x57d0c4, 0x39a7ef, 0x8950f7,
     0xf13dae, 0xffffff, 0xaaaaaa, 0xd9d9d9, 0xffc4c4, 0xffd9b7, 0xffe9a8, 0xc6efcc, 0xbaf1eb,
     0xbce2ff, 0xdac7fa, 0xffc2e7,
@@ -122,6 +122,7 @@ fn weight_width(tool: Tool, weight: PenWeight) -> f64 {
 impl RuneImageEditorState {
     pub(super) fn close_menu(&mut self) {
         self.menu = None;
+        self.motion.close_fonts();
         self.picker = None;
         self.fill = None;
     }
@@ -301,6 +302,9 @@ pub(super) fn track(key: &'static str, name: &str, fraction: f32, width: f32, t:
 /// The obfuscate or focus strength, under the region being drawn or selected.
 pub(super) fn intensity(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
     const WIDTH: f32 = 220.0;
+    if s.motion.active() {
+        return None;
+    }
     let editor = s.editor.as_ref()?;
     let tool = subject(editor);
     let (name, fraction) = if tool == Tool::Focus {
@@ -529,9 +533,34 @@ pub(super) fn frame_bar(s: &RuneImageEditorState, t: &Theme) -> El {
                 .border(1.0, t.text_secondary),
         )
         .child(caption(ratio, t));
-    pill(t)
-        .key("frame-bar")
-        .child(chip(s, t, Menu::Frame, "Canvas ratio", face).h(34.0))
+    let frame = chip(s, t, Menu::Frame, "Canvas ratio", face).h(34.0);
+    let motion = s.motion.active();
+    let (key, name) = if motion {
+        ("switch-static", "Static")
+    } else {
+        ("switch-motion", "Motion")
+    };
+    let switch = row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .help(format!("Switch to {name}"))
+        .focusable(true)
+        .h(34.0)
+        .px(10.0)
+        .radius(6.0)
+        .items_center()
+        .hover(t.hover)
+        .press(t.press)
+        .cursor(Cursor::Pointer)
+        .child(widgets::label(name, 13.0, 500.0, t.text))
+        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.switch_mode(tx));
+    let bar = pill(t).key("frame-bar").gap(0.0);
+    if motion {
+        bar.child(switch).child(widgets::divider(t)).child(frame)
+    } else {
+        bar.child(frame).child(widgets::divider(t)).child(switch)
+    }
 }
 
 fn sheet(t: &Theme) -> El {
@@ -1116,7 +1145,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
             list
         }
     };
-    let side = if menu == Menu::Frame {
+    let side = if menu == Menu::Frame && !s.motion.active() {
         Side::Top
     } else {
         Side::Bottom
