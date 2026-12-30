@@ -57,7 +57,12 @@ fn supported(file: &VideoProjectFile) -> bool {
         return false;
     }
     match &file.background {
-        BackgroundFile::None | BackgroundFile::Plain { .. } => {}
+        BackgroundFile::None
+        | BackgroundFile::Plain { .. }
+        | BackgroundFile::GradientSpec {
+            kind: project::GradientKindFile::Points,
+            ..
+        } => {}
         BackgroundFile::Wallpaper { path } if path.is_file() => {}
         _ => return false,
     }
@@ -207,6 +212,31 @@ mod tests {
         assert_eq!(restored.crop_or_full(), (102., 50., 800., 600.));
         assert_eq!(restored.output_dimensions(), (1000, 1500));
         assert_eq!(restored.sound.volume, 0.65);
+    }
+
+    #[test]
+    fn gradient_points_survive_a_project_round_trip() {
+        use crate::recording::editor::model::{
+            GradientKind, GradientStop, VideoBackground, VideoGradient,
+        };
+        let mut m = example();
+        m.background = VideoBackground::Gradient(VideoGradient {
+            kind: GradientKind::Points,
+            stops: vec![
+                GradientStop::point(0.2, 0.3, 1, 2, 3),
+                GradientStop::point(0.8, 0.7, 80, 90, 100),
+            ],
+            angle_degrees: 0.,
+            reversed: false,
+        });
+        let file = m.to_project();
+        assert!(supported(&file));
+        let mut restored = example();
+        restored.apply_project(file);
+        assert_eq!(restored.background, m.background);
+        // Other gradient kinds cannot be edited as points without losing their stops.
+        m.background = VideoBackground::Gradient(VideoGradient::default());
+        assert!(!supported(&m.to_project()));
     }
 
     #[test]

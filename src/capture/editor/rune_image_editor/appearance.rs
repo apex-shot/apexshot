@@ -260,7 +260,7 @@ fn swatch() -> El {
     el().size(18.0, 18.0).radius(4.0)
 }
 
-fn short_name(path: &std::path::Path) -> String {
+pub(crate) fn short_name(path: &std::path::Path) -> String {
     const LIMIT: usize = 18;
     let name = path
         .file_name()
@@ -289,22 +289,22 @@ fn source_row(
         empty,
         "background-none",
         t,
-        move |s, _| s.toggle_fill(kind),
+        move |s: &mut RuneImageEditorState, _| s.toggle_fill(kind),
         |s| s.background_none(),
     );
     widgets::property_row(title, field, t)
 }
 
 /// A field showing what is picked, with × to clear it.
-fn picker_field(
+pub(crate) fn picker_field<S: 'static>(
     key: &'static str,
     title: &'static str,
     chosen: Option<(El, String)>,
     empty: &'static str,
     clear_key: &'static str,
     t: &Theme,
-    open: impl Fn(&mut RuneImageEditorState, &mut Tx) + 'static,
-    clear: fn(&mut RuneImageEditorState),
+    open: impl Fn(&mut S, &mut Tx) + 'static,
+    clear: fn(&mut S),
 ) -> El {
     let active = chosen.is_some();
     let (thumb, text, color) = match chosen {
@@ -365,7 +365,7 @@ fn picker_field(
                 .press(t.press)
                 .cursor(Cursor::Pointer)
                 .child(icons::icon(Icon::Close, 11.0, t.text_secondary))
-                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| clear(s)),
+                .on_press(move |s: &mut S, _: &mut Tx| clear(s)),
         );
     }
     field
@@ -769,7 +769,7 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
         "Choose image",
         "watermark-clear-image",
         t,
-        |s, tx| s.choose_watermark_image(tx),
+        |s: &mut RuneImageEditorState, tx| s.choose_watermark_image(tx),
         |s| s.clear_watermark_image(),
     );
 

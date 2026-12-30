@@ -3,6 +3,7 @@
 //! Keep the project and export formats owned by the recording editor.
 mod crop;
 mod cursor;
+mod fills;
 mod frame;
 mod sequence;
 mod session;
@@ -86,6 +87,7 @@ struct Editor {
     export: Option<Export>,
     status: String,
     frame: frame::Picker,
+    fill: Option<image_editor::fill::Fill>,
     crop: Option<crop::Crop>,
     canvas: [f32; 2],
     width: f32,
@@ -108,6 +110,8 @@ struct Clip {
     drag: Option<timeline::Drag>,
     playing: Option<usize>,
     wallpaper: Option<rune::Pixels>,
+    custom_image: Option<(PathBuf, mpsc::Receiver<Option<Pixels>>)>,
+    gradient: Option<fills::GradientPreview>,
     decoding: Option<mpsc::Receiver<Option<rune::Pixels>>>,
     last_frame: Option<(PlayerState, usize, f64, bool)>,
 }
@@ -141,7 +145,11 @@ fn background<T: Send + 'static>(
 
 impl Editor {
     fn load(&mut self, path: PathBuf) {
-        if self.export.is_some() || self.loading.is_some() || self.crop.is_some() || self.frame.open
+        if self.export.is_some()
+            || self.loading.is_some()
+            || self.crop.is_some()
+            || self.frame.open
+            || self.fill.is_some()
         {
             return;
         }
@@ -176,6 +184,7 @@ impl Editor {
         ) else {
             return;
         };
+        c.custom_image = None;
         let path = tile.path.clone();
         c.model.background = super::model::VideoBackground::Wallpaper(path.clone());
         c.wallpaper = Some(tile.pixels.clone());
@@ -189,6 +198,9 @@ impl Editor {
             return;
         }
         let Some(c) = &mut self.clip else { return };
+        if c.custom_image.is_some() {
+            return;
+        }
         self.status = match session::save(&mut c.model) {
             Ok(()) => "Project saved".into(),
             Err(e) => format!("Save failed: {e}"),
@@ -213,6 +225,9 @@ impl Editor {
             return;
         }
         let Some(c) = &mut self.clip else { return };
+        if c.custom_image.is_some() {
+            return;
+        }
         c.pause();
         let options = FileDialogOptions {
             title: "Export video".into(),
@@ -239,6 +254,9 @@ impl Editor {
         let (Some(c), Some(wake)) = (&self.clip, self.wake.clone()) else {
             return;
         };
+        if c.custom_image.is_some() {
+            return;
+        }
         if !supported(&path) {
             path.set_extension("mp4");
         }
@@ -301,6 +319,8 @@ impl Clip {
             drag: None,
             playing: None,
             wallpaper: None,
+            custom_image: None,
+            gradient: None,
             decoding,
             last_frame: None,
         };
@@ -329,6 +349,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             Ok(model) => {
                 s.frame = frame::Picker::default();
                 s.crop = None;
+                s.fill = None;
                 s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
                 s.status.clear();
             }
@@ -377,6 +398,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.status = "Could not preview this wallpaper. Choose a different fill.".into();
             }
         }
+        changed |= c.poll_background(&mut s.status);
         c.tick();
         let frame = (
             c.player.state(),
@@ -394,6 +416,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.fill.is_some() {
+        if ev.key == Key::Escape {
+            s.fill = None;
+            return true;
+        }
+        return false;
+    }
     if s.frame.open {
         if ev.key == Key::Escape {
             s.frame.open = false;

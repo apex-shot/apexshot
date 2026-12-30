@@ -26,7 +26,7 @@ const SQUARE: f32 = 150.0;
 const GAP: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum FillKind {
+pub(crate) enum FillKind {
     Text,
     Color,
     Image,
@@ -38,7 +38,7 @@ enum Tab {
     Gradient,
 }
 
-pub(super) struct Fill {
+pub(crate) struct Fill {
     kind: FillKind,
     tab: Tab,
     /// Holds the colour field and hex box for whichever colour is being edited.
@@ -52,12 +52,12 @@ pub(super) struct Fill {
     hovered: Option<(u8, u8, u8)>,
 }
 
-fn draw_color((r, g, b): (u8, u8, u8)) -> DrawColor {
+pub(crate) fn draw_color((r, g, b): (u8, u8, u8)) -> DrawColor {
     let channel = |v: u8| f64::from(v) / 255.0;
     DrawColor::new(channel(r), channel(g), channel(b), 1.0)
 }
 
-fn bytes(color: DrawColor) -> (u8, u8, u8) {
+pub(crate) fn bytes(color: DrawColor) -> (u8, u8, u8) {
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     (byte(color.r), byte(color.g), byte(color.b))
 }
@@ -106,7 +106,39 @@ fn gradient_of(style: &BackgroundStyle) -> VideoGradient {
     }
 }
 
-impl RuneImageEditorState {
+/// Both editors use the same picker, but own their preview and document writes.
+pub(crate) trait FillHost: Sized + 'static {
+    const SAMPLER: bool;
+    fn fill_state(&self) -> &Option<Fill>;
+    fn fill_mut(&mut self) -> &mut Option<Fill>;
+    fn fill_style(&self) -> BackgroundStyle;
+    fn write_fill(&mut self, style: BackgroundStyle);
+    fn choose_fill_image(&mut self, tx: &mut Tx);
+    fn drop_fill_image(&mut self, paths: &[std::path::PathBuf]);
+    fn write_text_color(&mut self, _color: DrawColor) {}
+    fn close_fill(&mut self) {
+        *self.fill_mut() = None;
+    }
+}
+
+impl FillHost for RuneImageEditorState {
+    const SAMPLER: bool = true;
+    fn fill_state(&self) -> &Option<Fill> {
+        &self.fill
+    }
+    fn fill_mut(&mut self) -> &mut Option<Fill> {
+        &mut self.fill
+    }
+    fn close_fill(&mut self) {
+        self.close_menu();
+    }
+    fn write_text_color(&mut self, c: DrawColor) {
+        self.motion.apply_text_color([c.r, c.g, c.b]);
+    }
+    fn choose_fill_image(&mut self, tx: &mut Tx) {
+        self.close_menu();
+        self.choose_background_image(tx);
+    }
     fn fill_style(&self) -> BackgroundStyle {
         self.editor
             .as_ref()
@@ -119,6 +151,15 @@ impl RuneImageEditorState {
         self.set_background_style(style);
     }
 
+    fn drop_fill_image(&mut self, paths: &[std::path::PathBuf]) {
+        if let Some(path) = paths.iter().find(|path| super::is_supported_image(path)) {
+            self.set_wallpaper_path(path.clone());
+            self.close_menu();
+        }
+    }
+}
+
+impl RuneImageEditorState {
     pub(super) fn toggle_fill(&mut self, kind: FillKind) {
         let open = self.fill.as_ref().is_some_and(|fill| fill.kind == kind);
         self.close_menu();
@@ -140,31 +181,38 @@ impl RuneImageEditorState {
             });
             return;
         }
-        let style = self.fill_style();
-        let color = match &style {
-            BackgroundStyle::PlainColor(color) => *color,
-            _ => DrawColor::new(0.0, 0.0, 0.0, 1.0),
-        };
-        let tab = match style {
-            BackgroundStyle::Gradient(_) => Tab::Gradient,
-            _ => Tab::Color,
-        };
-        self.fill = Some(Fill {
-            kind,
-            tab,
-            picker: Picker::new(color),
-            point: 0,
-            plane: plane_pixels(&gradient_of(&style)),
-            sampling: false,
-            hovered: None,
-        });
-        if tab == Tab::Gradient {
-            self.show_point(0);
-        }
+        open_background(self, kind);
     }
+}
 
+pub(crate) fn open_background(s: &mut impl FillHost, kind: FillKind) {
+    let style = s.fill_style();
+    let color = match &style {
+        BackgroundStyle::PlainColor(color) => *color,
+        _ => DrawColor::new(0.0, 0.0, 0.0, 1.0),
+    };
+    let tab = match style {
+        BackgroundStyle::Gradient(_) => Tab::Gradient,
+        _ => Tab::Color,
+    };
+    *s.fill_mut() = Some(Fill {
+        kind,
+        tab,
+        picker: Picker::new(color),
+        point: 0,
+        plane: plane_pixels(&gradient_of(&style)),
+        sampling: false,
+        hovered: None,
+    });
+    if tab == Tab::Gradient {
+        s.show_point(0);
+    }
+}
+
+impl<S: FillHost> FillActions for S {}
+trait FillActions: FillHost {
     fn set_fill_tab(&mut self, tab: Tab) {
-        let Some(fill) = &mut self.fill else {
+        let Some(fill) = self.fill_mut() else {
             return;
         };
         fill.tab = tab;
@@ -178,7 +226,7 @@ impl RuneImageEditorState {
                 BackgroundStyle::PlainColor(color) => color,
                 _ => DrawColor::new(0.0, 0.0, 0.0, 1.0),
             };
-            if let Some(fill) = &mut self.fill {
+            if let Some(fill) = self.fill_mut() {
                 fill.picker = Picker::new(color);
             }
         }
@@ -188,7 +236,7 @@ impl RuneImageEditorState {
         let mut gradient = gradient_of(&self.fill_style());
         edit(&mut gradient);
         let gradient = gradient.normalized();
-        if let Some(fill) = &mut self.fill {
+        if let Some(fill) = self.fill_mut() {
             fill.point = fill.point.min(gradient.stops.len() - 1);
             fill.plane = plane_pixels(&gradient);
         }
@@ -200,7 +248,7 @@ impl RuneImageEditorState {
         let gradient = gradient_of(&self.fill_style());
         let index = index.min(gradient.stops.len() - 1);
         let stop = gradient.stops[index];
-        if let Some(fill) = &mut self.fill {
+        if let Some(fill) = self.fill_mut() {
             fill.point = index;
             fill.picker = Picker::new(draw_color((stop.r, stop.g, stop.b)));
         }
@@ -208,12 +256,12 @@ impl RuneImageEditorState {
 
     /// Writes a colour to the fill, or to the selected gradient point.
     fn set_fill_color(&mut self, color: (u8, u8, u8)) {
-        let Some(fill) = &self.fill else {
+        let Some(fill) = self.fill_state() else {
             return;
         };
         if fill.kind == FillKind::Text {
             let c = draw_color(color);
-            self.motion.apply_text_color([c.r, c.g, c.b]);
+            self.write_text_color(c);
         } else if fill.tab == Tab::Gradient {
             let index = fill.point;
             self.edit_gradient(|gradient| {
@@ -228,7 +276,7 @@ impl RuneImageEditorState {
     }
 
     fn drag_fill_field(&mut self, edit: impl FnOnce(&mut Picker)) {
-        let Some(fill) = &mut self.fill else {
+        let Some(fill) = self.fill_mut() else {
             return;
         };
         let picker = &mut fill.picker;
@@ -243,7 +291,7 @@ impl RuneImageEditorState {
     }
 
     fn submit_fill_hex(&mut self) {
-        let Some(fill) = &self.fill else {
+        let Some(fill) = self.fill_state() else {
             return;
         };
         let text = fill.picker.hex.text.trim().trim_start_matches('#');
@@ -254,12 +302,13 @@ impl RuneImageEditorState {
             return;
         };
         let [_, r, g, b] = rgb.to_be_bytes();
-        if let Some(fill) = &mut self.fill {
+        if let Some(fill) = self.fill_mut() {
             fill.picker = Picker::new(draw_color((r, g, b)));
         }
         self.set_fill_color((r, g, b));
     }
-
+}
+impl RuneImageEditorState {
     pub(super) fn sampling_fill(&self) -> bool {
         self.fill.as_ref().is_some_and(|fill| fill.sampling)
     }
@@ -356,16 +405,9 @@ impl RuneImageEditorState {
         }
         true
     }
-
-    fn drop_fill_image(&mut self, paths: &[std::path::PathBuf]) {
-        if let Some(path) = paths.iter().find(|path| super::is_supported_image(path)) {
-            self.set_wallpaper_path(path.clone());
-            self.close_menu();
-        }
-    }
 }
 
-fn sheet(t: &Theme) -> El {
+fn sheet<S: FillHost>(t: &Theme) -> El {
     col()
         .key("fill-popover")
         .w(WIDTH)
@@ -375,10 +417,16 @@ fn sheet(t: &Theme) -> El {
         .radius(12.0)
         .fill(t.panel)
         .border(1.0, t.border)
-        .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
+        .on_press(|_: &mut S, _: &mut Tx| {})
 }
 
-fn tab_button(key: &'static str, name: &'static str, tab: Tab, current: Tab, t: &Theme) -> El {
+fn tab_button<S: FillHost>(
+    key: &'static str,
+    name: &'static str,
+    tab: Tab,
+    current: Tab,
+    t: &Theme,
+) -> El {
     let active = tab == current;
     el().key(key)
         .role("button")
@@ -401,11 +449,11 @@ fn tab_button(key: &'static str, name: &'static str, tab: Tab, current: Tab, t: 
             500.0,
             if active { t.text } else { t.text_muted },
         ))
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_fill_tab(tab))
+        .on_press(move |s: &mut S, _: &mut Tx| s.set_fill_tab(tab))
 }
 
-fn hex_row(fill: &Fill, t: &Theme) -> El {
-    row()
+fn hex_row<S: FillHost>(fill: &Fill, t: &Theme) -> El {
+    let hex = row()
         .key("fill-hex-row")
         .w_full()
         .gap(8.0)
@@ -426,35 +474,38 @@ fn hex_row(fill: &Fill, t: &Theme) -> El {
                         .min_w(0.0)
                         .px(0.0)
                         .color(t.text)
-                        .on_edit(|s: &mut RuneImageEditorState| {
+                        .on_edit(|s: &mut S| {
                             // The field is only mounted while the popover is.
                             &mut s
-                                .fill
+                                .fill_mut()
                                 .as_mut()
                                 .expect("the fill popover is open")
                                 .picker
                                 .hex
                         })
-                        .on_submit(|s: &mut RuneImageEditorState, _: &mut Tx| s.submit_fill_hex()),
+                        .on_submit(|s: &mut S, _: &mut Tx| s.submit_fill_hex()),
                 ),
+        );
+    if !S::SAMPLER {
+        return hex;
+    }
+    hex.child(
+        widgets::icon_button(
+            "fill-eyedropper",
+            Icon::Eyedropper,
+            "Pick from the picture",
+            fill.sampling,
+            t,
         )
-        .child(
-            widgets::icon_button(
-                "fill-eyedropper",
-                Icon::Eyedropper,
-                "Pick from the picture",
-                fill.sampling,
-                t,
-            )
-            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                if let Some(fill) = &mut s.fill {
-                    fill.sampling = !fill.sampling;
-                }
-            }),
-        )
+        .on_press(|s: &mut S, _: &mut Tx| {
+            if let Some(fill) = s.fill_mut() {
+                fill.sampling = !fill.sampling;
+            }
+        }),
+    )
 }
 
-fn color_page(fill: &Fill) -> [El; 2] {
+fn color_page<S: FillHost>(fill: &Fill) -> [El; 2] {
     let picker = &fill.picker;
     let field = el()
         .key("fill-square")
@@ -464,7 +515,7 @@ fn color_page(fill: &Fill) -> [El; 2] {
         .focusable(true)
         .size(FIELD, SQUARE)
         .cursor(Cursor::Crosshair)
-        .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
+        .on_drag(|s: &mut S, d, _: &mut Tx| {
             if d.w > 0.0 && d.h > 0.0 {
                 s.drag_fill_field(|picker| {
                     picker.saturation = (d.x / d.w).clamp(0.0, 1.0);
@@ -494,7 +545,7 @@ fn color_page(fill: &Fill) -> [El; 2] {
         .focusable(true)
         .size(FIELD, 16.0)
         .cursor(Cursor::Pointer)
-        .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
+        .on_drag(|s: &mut S, d, _: &mut Tx| {
             if d.w > 0.0 {
                 s.drag_fill_field(|picker| picker.hue = (d.x / d.w).clamp(0.0, 0.999));
             }
@@ -521,7 +572,7 @@ fn control(key: &'static str, kind: Icon, name: &'static str, on: bool, t: &Them
         .opacity(if on { 1.0 } else { 0.32 })
 }
 
-fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
+fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
     let gradient = gradient_of(&s.fill_style());
     let count = gradient.stops.len();
     let mut plane = el()
@@ -532,7 +583,7 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
         .focusable(true)
         .size(FIELD, SQUARE)
         .cursor(Cursor::Pointer)
-        .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
+        .on_drag(|s: &mut S, d, _: &mut Tx| {
             if d.w <= 0.0 || d.h <= 0.0 {
                 return;
             }
@@ -557,7 +608,7 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
                     _ => 0.0,
                 };
             } else if d.data == 1.0 {
-                let Some(index) = s.fill.as_ref().map(|fill| fill.point) else {
+                let Some(index) = s.fill_state().as_ref().map(|fill| fill.point) else {
                     return;
                 };
                 s.edit_gradient(|gradient| {
@@ -601,8 +652,8 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
                 count > MIN_GRADIENT_STOPS,
                 t,
             )
-            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                let Some(index) = s.fill.as_ref().map(|fill| fill.point) else {
+            .on_press(|s: &mut S, _: &mut Tx| {
+                let Some(index) = s.fill_state().as_ref().map(|fill| fill.point) else {
                     return;
                 };
                 s.edit_gradient(|gradient| {
@@ -621,8 +672,8 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
                 count < MAX_GRADIENT_POINTS,
                 t,
             )
-            .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                let Some(index) = s.fill.as_ref().map(|fill| fill.point) else {
+            .on_press(move |s: &mut S, _: &mut Tx| {
+                let Some(index) = s.fill_state().as_ref().map(|fill| fill.point) else {
                     return;
                 };
                 s.edit_gradient(|gradient| {
@@ -643,7 +694,7 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
         )
         .child(
             control("gradient-shuffle", Icon::Redo, "Shuffle", true, t).on_press(
-                move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                move |s: &mut S, _: &mut Tx| {
                     let fresh = shuffled_points(count);
                     s.edit_gradient(|gradient| gradient.stops = fresh);
                     s.show_point(0);
@@ -669,7 +720,7 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
         .focusable(true)
         .size(FIELD, 16.0)
         .cursor(Cursor::Pointer)
-        .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
+        .on_drag(move |s: &mut S, d, _: &mut Tx| {
             if d.w > 0.0 {
                 s.set_fill_color(tint_mix(base, f64::from(d.x / d.w).clamp(0.0, 1.0)));
             }
@@ -690,8 +741,8 @@ fn gradient_page(s: &RuneImageEditorState, fill: &Fill, t: &Theme) -> [El; 2] {
     [plane, tint]
 }
 
-fn image_card(t: &Theme) -> El {
-    sheet(t)
+fn image_card<S: FillHost>(t: &Theme) -> El {
+    sheet::<S>(t)
         .child(widgets::label("Custom Image", 13.0, 600.0, t.text))
         .child(
             col()
@@ -708,12 +759,9 @@ fn image_card(t: &Theme) -> El {
                 .center()
                 .cursor(Cursor::Pointer)
                 .accepts_files(super::is_supported_image)
-                .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
-                    s.drop_fill_image(paths)
-                })
-                .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| {
-                    s.close_menu();
-                    s.choose_background_image(tx);
+                .on_drop_files(|s: &mut S, paths, _: &mut Tx| s.drop_fill_image(paths))
+                .on_press(|s: &mut S, tx: &mut Tx| {
+                    s.choose_fill_image(tx);
                 })
                 .child(
                     el().size(20.0, 20.0)
@@ -833,27 +881,27 @@ pub(super) fn loupe(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
 }
 
 /// The popover, beside the sidebar and level with its tile.
-pub(super) fn popover(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
+pub(crate) fn popover<S: FillHost>(s: &S, t: &Theme) -> Option<El> {
     // The eyedropper needs the picture uncovered.
-    let fill = s.fill.as_ref().filter(|fill| !fill.sampling)?;
+    let fill = s.fill_state().as_ref().filter(|fill| !fill.sampling)?;
     let _ = options::track;
     let (content, anchor, gap) = match fill.kind {
         FillKind::Text => {
-            let popup = sheet(t)
+            let popup = sheet::<S>(t)
                 .key("motion-color-popover")
                 .fill(t.card)
-                .children(color_page(fill))
-                .child(hex_row(fill, t))
+                .children(color_page::<S>(fill))
+                .child(hex_row::<S>(fill, t))
                 .anchored("motion-custom-color", Side::Left, Align::Center, 24.0);
             return Some(
                 el().absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
-                    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.close_menu())
+                    .on_press(|s: &mut S, _: &mut Tx| s.close_fill())
                     .child(popup),
             );
         }
-        FillKind::Image => (image_card(t), "background-image-field", GAP),
+        FillKind::Image => (image_card::<S>(t), "background-image-field", GAP),
         FillKind::Color => {
             let tabs = row()
                 .key("fill-tabs")
@@ -862,14 +910,14 @@ pub(super) fn popover(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 .py(3.0)
                 .radius(8.0)
                 .fill(t.hover)
-                .child(tab_button(
+                .child(tab_button::<S>(
                     "fill-tab-color",
                     "Color",
                     Tab::Color,
                     fill.tab,
                     t,
                 ))
-                .child(tab_button(
+                .child(tab_button::<S>(
                     "fill-tab-gradient",
                     "Gradient",
                     Tab::Gradient,
@@ -877,10 +925,13 @@ pub(super) fn popover(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                     t,
                 ));
             let page = match fill.tab {
-                Tab::Color => color_page(fill),
+                Tab::Color => color_page::<S>(fill),
                 Tab::Gradient => gradient_page(s, fill, t),
             };
-            let content = sheet(t).child(tabs).children(page).child(hex_row(fill, t));
+            let content = sheet::<S>(t)
+                .child(tabs)
+                .children(page)
+                .child(hex_row::<S>(fill, t));
             (content, "background-color-field", GAP)
         }
     };

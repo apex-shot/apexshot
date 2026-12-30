@@ -82,7 +82,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         .child(
             header.child(open).child(
                 w::text_button("save-project", "Save project", t, false)
-                    .disabled(s.loading.is_some() || s.export.is_some())
+                    .disabled(s.loading.is_some() || s.export.is_some() || c.custom_image.is_some())
                     .on_press(Editor::save),
             ),
         )
@@ -114,7 +114,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         t,
         true,
     )
-    .disabled(s.loading.is_some() || cropping)
+    .disabled(s.loading.is_some() || cropping || (c.custom_image.is_some() && s.export.is_none()))
     .on_press(Editor::export_dialog);
     let right = w::sidebar(t)
         .key("right-sidebar")
@@ -196,6 +196,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         dock
     })
     .children(super::frame::menu(s, c, t))
+    .children(super::fills::menu(s, t))
 }
 
 fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
@@ -234,6 +235,9 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         .fill(fill)
         .center()
         .clip_rounded(0.0);
+    if let Some(gradient) = &c.gradient {
+        frame = frame.pixels_fit(&gradient.pixels, SurfaceFit::Stretch);
+    }
     if matches!(c.model.background, VideoBackground::Wallpaper(_)) {
         if let Some(pixels) = &c.wallpaper {
             frame = frame.pixels_fit(pixels, SurfaceFit::Fill);
@@ -369,45 +373,6 @@ pub(super) fn percent(
 
 fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
     let m = &c.model;
-    let mut swatches = row().w_full().gap(7.0);
-    for rgb in [
-        0x18191d_u32,
-        0x475569,
-        0x294a89,
-        0x7953aa,
-        0xd2836b,
-        0xe9cfaa,
-        0xfafafa,
-    ] {
-        let [_, r, g, b] = rgb.to_be_bytes();
-        let selected = m.background == VideoBackground::Plain { r, g, b };
-        let mut swatch = el()
-            .key(format!("swatch-{rgb}"))
-            .size(27.0, 27.0)
-            .radius(7.0)
-            .role("button")
-            .label(format!("#{rgb:06X}"))
-            .cursor(Cursor::Pointer)
-            .fill(Color::srgb(rgb))
-            .center()
-            .on_press(move |s: &mut Editor, _: &mut Tx| {
-                if let Some(c) = &mut s.clip {
-                    c.model.background = VideoBackground::Plain { r, g, b }
-                }
-            });
-        if selected {
-            swatch = swatch.child(icon(
-                Icon::Check,
-                16.0,
-                if r > 180 {
-                    Color::srgb(0)
-                } else {
-                    Color::WHITE
-                },
-            ));
-        }
-        swatches = swatches.child(swatch);
-    }
     let frame = w::section("frame-size", t)
         .gap(6.0)
         .child(w::section_header("Frame", t))
@@ -425,16 +390,8 @@ fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
         ));
     let background = w::section("background", t)
         .gap(10.0)
-        .child(w::section_header("Background", t).child(
-            w::plain_icon_button("clear", Icon::Reset, "Remove fill", t).on_press(
-                |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.model.background = VideoBackground::None
-                    }
-                },
-            ),
-        ))
-        .child(swatches)
+        .child(w::section_header("Background", t))
+        .children(super::fills::fields(s, c, t))
         .child(
             slider(
                 "padding-slider",

@@ -11,7 +11,7 @@ mod canvas;
 #[path = "rune_image_editor/cursor.rs"]
 mod cursor;
 #[path = "rune_image_editor/fill.rs"]
-mod fill;
+pub(crate) mod fill;
 #[path = "rune_image_editor/icons.rs"]
 pub(crate) mod icons;
 #[path = "rune_image_editor/interaction.rs"]
@@ -1520,7 +1520,7 @@ fn load_thumb(slot: &mut Option<(PathBuf, Pixels)>, path: &std::path::Path) {
     });
 }
 
-fn is_supported_image(path: &std::path::Path) -> bool {
+pub(crate) fn is_supported_image(path: &std::path::Path) -> bool {
     matches!(
         path.extension()
             .and_then(|ext| ext.to_str())
