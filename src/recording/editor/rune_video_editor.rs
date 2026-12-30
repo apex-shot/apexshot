@@ -3,6 +3,7 @@
 //! Keep the project and export formats owned by the recording editor.
 mod cursor;
 mod sequence;
+mod session;
 mod timeline;
 mod view;
 
@@ -34,7 +35,7 @@ fn supported(path: &Path) -> bool {
 pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     // Never show or export raw footage in place of a saved edit (especially redactions).
     if let Some(path) = path.as_ref() {
-        if project::load_project(path).is_some() {
+        if session::read(path).is_err() {
             return super::window::open_with_path(path.clone());
         }
     }
@@ -81,7 +82,7 @@ struct Clip {
     cursor_tab: bool,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
-    // The ruler spans the original recording, even outside the kept range.
+    // The source strip spans the full recording, even outside the kept range.
     source_time: f64,
     strip: Thumbnails,
     peaks: Option<sound_peaks::Peaks>,
@@ -135,21 +136,13 @@ impl Editor {
         self.status = "Opening recording…".into();
         self.loading = Some(background(wake, move || {
             anyhow::ensure!(supported(&path), "Choose an MP4 recording");
-            anyhow::ensure!(
-                project::load_project(&path).is_none(),
-                "Open this saved project in the default editor"
-            );
             let meta = ffmpeg::probe_metadata(&std::path::absolute(&path)?)?;
             anyhow::ensure!(
                 meta.duration_seconds.is_finite() && meta.duration_seconds > 0.0,
                 "Recording has no playable duration"
             );
             let mut model = VideoEditState::new(meta);
-            model.selected_segment = Some(0);
-            model.suggest_zooms_on_open(
-                crate::config::load_config().rec_video_auto_zoom_on_import,
-                false,
-            );
+            session::restore(&mut model)?;
             Ok(model)
         }));
     }
@@ -168,6 +161,17 @@ impl Editor {
         c.decoding = Some(background(wake, move || {
             image_editor::wallpaper_pixels(&path)
         }));
+    }
+
+    fn save(&mut self, _tx: &mut Tx) {
+        if self.loading.is_some() || self.export.is_some() {
+            return;
+        }
+        let Some(c) = &mut self.clip else { return };
+        self.status = match session::save(&mut c.model) {
+            Ok(()) => "Project saved".into(),
+            Err(e) => format!("Save failed: {e}"),
+        };
     }
 
     fn choose(&mut self, tx: &mut Tx) {
@@ -250,11 +254,19 @@ impl Clip {
             .max_size(160)
             .waker(wake.clone())
             .start();
+        let decoding = if let super::model::VideoBackground::Wallpaper(path) = &model.background {
+            let path = path.clone();
+            Some(background(wake.clone(), move || {
+                image_editor::wallpaper_pixels(&path)
+            }))
+        } else {
+            None
+        };
         let measuring = model
             .metadata
             .has_audio
             .then(|| background(wake, move || sound_peaks::measure_peaks(&path)));
-        Self {
+        let mut clip = Self {
             cursor_tiles: cursor::thumbnails(&model),
             cursor_tab: false,
             model,
@@ -267,9 +279,13 @@ impl Clip {
             drag: None,
             playing: None,
             wallpaper: None,
-            decoding: None,
+            decoding,
             last_frame: None,
+        };
+        if clip.model.project_sync.baseline().is_some() {
+            clip.seek_edit(clip.model.playhead_seconds);
         }
+        clip
     }
 
     fn mute(&mut self, muted: bool) {
@@ -334,8 +350,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 c.model.background,
                 super::model::VideoBackground::Wallpaper(_)
             ) {
-                c.model.background = super::model::VideoBackground::None;
-                s.status = "Could not load wallpaper".into();
+                s.status = "Could not preview this wallpaper. Choose a different fill.".into();
             }
         }
         c.tick();
@@ -355,6 +370,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd && matches!(&ev.key,Key::Text(k) if k.eq_ignore_ascii_case("s")) {
+        s.save(tx);
+        return true;
+    }
     let Some(c) = &mut s.clip else { return false };
     let frame = 1.0 / c.model.metadata.export_frame_rate();
     match &ev.key {

@@ -79,9 +79,11 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     let mut left = w::sidebar(t)
         .key("left-sidebar")
         .child(
-            header
-                .child(w::label("Video", 14.0, 600.0, t.text))
-                .child(open),
+            header.child(open).child(
+                w::text_button("save-project", "Save project", t, false)
+                    .disabled(s.loading.is_some() || s.export.is_some())
+                    .on_press(Editor::save),
+            ),
         )
         .child(w::group_divider(t));
     if super::cursor::available(&c.model) {
