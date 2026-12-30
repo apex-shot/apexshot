@@ -1,17 +1,21 @@
 //! Opt-in Rune frontend for single-source MP4 edits.
 //! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
 //! Keep the project and export formats owned by the recording editor.
+mod crop;
 mod cursor;
+mod frame;
 mod sequence;
 mod session;
 mod timeline;
 mod view;
 
 use super::{ffmpeg, project, sound_peaks, AudioMode, VideoEditState};
+use crate::capture::editor::render::cairo_argb_to_rgba_image;
 use crate::capture::editor::rune_image_editor::{self as image_editor, theme, transport, widgets};
+use gtk4::cairo::{Context, Format, ImageSurface};
 use rune::{
-    App, AppSpec, FileDialogOptions, Key, KeyEvent, Player, PlayerState, ThumbnailPrecision,
-    Thumbnails, Titlebar, Tx, Waker,
+    App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState,
+    ThumbnailPrecision, Thumbnails, Titlebar, Tx, Waker,
 };
 use std::{
     path::{Path, PathBuf},
@@ -22,6 +26,17 @@ use std::{
     thread,
     time::Duration,
 };
+
+fn raster(width: u32, height: u32, paint: impl FnOnce(&Context)) -> Option<Pixels> {
+    let mut surface = ImageSurface::create(Format::ARgb32, width as i32, height as i32).ok()?;
+    let cr = Context::new(&surface).ok()?;
+    paint(&cr);
+    drop(cr);
+    let stride = surface.stride() as usize;
+    let data = surface.data().ok()?;
+    let image = cairo_argb_to_rgba_image(width, height, stride, data.as_ref());
+    Some(Pixels::from_rgba(width, height, image.into_raw()))
+}
 
 pub(super) fn selected() -> bool {
     std::env::var("APEXSHOT_VIDEO_EDITOR_BACKEND").is_ok_and(|s| s.eq_ignore_ascii_case("rune"))
@@ -70,6 +85,8 @@ struct Editor {
     clip: Option<Clip>,
     export: Option<Export>,
     status: String,
+    frame: frame::Picker,
+    crop: Option<crop::Crop>,
     canvas: [f32; 2],
     width: f32,
     wallpapers: Vec<image_editor::Wallpaper>,
@@ -124,7 +141,8 @@ fn background<T: Send + 'static>(
 
 impl Editor {
     fn load(&mut self, path: PathBuf) {
-        if self.export.is_some() || self.loading.is_some() {
+        if self.export.is_some() || self.loading.is_some() || self.crop.is_some() || self.frame.open
+        {
             return;
         }
         let Some(wake) = self.wake.clone() else {
@@ -138,7 +156,10 @@ impl Editor {
             anyhow::ensure!(supported(&path), "Choose an MP4 recording");
             let meta = ffmpeg::probe_metadata(&std::path::absolute(&path)?)?;
             anyhow::ensure!(
-                meta.duration_seconds.is_finite() && meta.duration_seconds > 0.0,
+                meta.duration_seconds.is_finite()
+                    && meta.duration_seconds > 0.0
+                    && meta.width >= 2
+                    && meta.height >= 2,
                 "Recording has no playable duration"
             );
             let mut model = VideoEditState::new(meta);
@@ -305,6 +326,8 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.loading = None;
         match result {
             Ok(model) => {
+                s.frame = frame::Picker::default();
+                s.crop = None;
                 s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
                 s.status.clear();
             }
@@ -370,6 +393,21 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.frame.open {
+        if ev.key == Key::Escape {
+            s.frame.open = false;
+            return true;
+        }
+        return false;
+    }
+    if s.crop.is_some() {
+        match ev.key {
+            Key::Escape => s.crop = None,
+            Key::Enter => s.apply_crop(),
+            _ => return false,
+        }
+        return true;
+    }
     if ev.mods.cmd && matches!(&ev.key,Key::Text(k) if k.eq_ignore_ascii_case("s")) {
         s.save(tx);
         return true;

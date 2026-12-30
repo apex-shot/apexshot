@@ -187,7 +187,7 @@ impl RuneImageEditorState {
     }
 }
 
-fn pill(t: &Theme) -> El {
+pub(crate) fn pill(t: &Theme) -> El {
     row()
         .gap(6.0)
         .px(6.0)
@@ -199,9 +199,19 @@ fn pill(t: &Theme) -> El {
 
 /// A bar button that opens `menu`.
 fn chip(s: &RuneImageEditorState, t: &Theme, menu: Menu, name: &str, face: El) -> El {
-    let open = s.menu == Some(menu);
+    dropdown(menu.anchor(), name, face, s.menu == Some(menu), t).on_press(
+        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.toggle_menu(menu);
+            if menu == Menu::Frame {
+                s.reset_frame_fields();
+            }
+        },
+    )
+}
+
+pub(crate) fn dropdown(key: &'static str, name: &str, face: El, open: bool, t: &Theme) -> El {
     row()
-        .key(menu.anchor())
+        .key(key)
         .role("button")
         .label(name.to_string())
         .expanded(open)
@@ -217,12 +227,6 @@ fn chip(s: &RuneImageEditorState, t: &Theme, menu: Menu, name: &str, face: El) -
         .cursor(Cursor::Pointer)
         .child(face)
         .child(icons::icon(Icon::ChevronDown, 14.0, t.text))
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-            s.toggle_menu(menu);
-            if menu == Menu::Frame {
-                s.reset_frame_fields();
-            }
-        })
 }
 
 fn caption(text: &str, t: &Theme) -> El {
@@ -517,13 +521,8 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
     Some(bar)
 }
 
-/// The bottom centre chip with the canvas ratio.
-pub(super) fn frame_bar(s: &RuneImageEditorState, t: &Theme) -> El {
-    let ratio = s
-        .editor
-        .as_ref()
-        .map_or("4:3", |editor| editor.background_aspect_ratio.label());
-    let face = row()
+pub(crate) fn frame_face(ratio: &str, t: &Theme) -> El {
+    row()
         .gap(8.0)
         .items_center()
         .child(
@@ -532,7 +531,16 @@ pub(super) fn frame_bar(s: &RuneImageEditorState, t: &Theme) -> El {
                 .fill(t.selected)
                 .border(1.0, t.text_secondary),
         )
-        .child(caption(ratio, t));
+        .child(caption(ratio, t))
+}
+
+/// The bottom centre chip with the canvas ratio.
+pub(super) fn frame_bar(s: &RuneImageEditorState, t: &Theme) -> El {
+    let ratio = s
+        .editor
+        .as_ref()
+        .map_or("4:3", |editor| editor.background_aspect_ratio.label());
+    let face = frame_face(ratio, t);
     let frame = chip(s, t, Menu::Frame, "Canvas ratio", face).h(34.0);
     let motion = s.motion.active();
     let (key, name) = if motion {
@@ -773,6 +781,21 @@ fn frame_tile(
     t: &Theme,
 ) -> El {
     let aspect = ratio.aspect_ratio(1, 1).unwrap_or(1.0) as f32;
+    ratio_tile(key, aspect, name, detail, selected, t).on_press(
+        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| editor.background_aspect_ratio = ratio)
+        },
+    )
+}
+
+pub(crate) fn ratio_tile(
+    key: String,
+    aspect: f32,
+    name: &str,
+    detail: Option<&str>,
+    selected: bool,
+    t: &Theme,
+) -> El {
     let (w, h) = if aspect >= 1.0 {
         (72.0, (72.0 / aspect).max(24.0))
     } else {
@@ -794,21 +817,19 @@ fn frame_tile(
                 if selected { t.accent } else { t.border },
             ),
         ))
-        .child(widgets::label(name, 11.0, 500.0, t.text))
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-            s.choose(|editor| editor.background_aspect_ratio = ratio)
-        });
+        .child(widgets::label(name, 11.0, 500.0, t.text));
     if let Some(detail) = detail {
         tile = tile.child(widgets::label(detail, 10.0, 400.0, t.text_muted));
     }
     tile
 }
 
-fn size_field(
+pub(crate) fn size_field<S: 'static>(
     key: &'static str,
     letter: &'static str,
     value: &TextEdit,
-    field: fn(&mut RuneImageEditorState) -> &mut TextEdit,
+    field: fn(&mut S) -> &mut TextEdit,
+    submit: fn(&mut S),
     t: &Theme,
 ) -> El {
     row()
@@ -828,7 +849,7 @@ fn size_field(
                 .px(0.0)
                 .color(t.text)
                 .on_edit(field)
-                .on_submit(|s: &mut RuneImageEditorState, _: &mut Tx| s.submit_frame_size()),
+                .on_submit(move |s: &mut S, _: &mut Tx| submit(s)),
         )
 }
 
@@ -844,14 +865,16 @@ fn frame_grid(s: &RuneImageEditorState, t: &Theme) -> El {
                 "frame-width",
                 "W",
                 &s.frame_width,
-                |s| &mut s.frame_width,
+                |s: &mut RuneImageEditorState| &mut s.frame_width,
+                RuneImageEditorState::submit_frame_size,
                 t,
             ))
             .child(size_field(
                 "frame-height",
                 "H",
                 &s.frame_height,
-                |s| &mut s.frame_height,
+                |s: &mut RuneImageEditorState| &mut s.frame_height,
+                RuneImageEditorState::submit_frame_size,
                 t,
             )),
     );
@@ -886,15 +909,19 @@ fn frame_grid(s: &RuneImageEditorState, t: &Theme) -> El {
             .child(widgets::label(platform, 12.0, 700.0, t.text))
             .child(line);
     }
+    frame_sheet::<RuneImageEditorState>(body, (s.canvas_size[1] - 90.0).clamp(240.0, 560.0), t)
+}
+
+pub(crate) fn frame_sheet<S: 'static>(body: El, height: f32, t: &Theme) -> El {
     col()
         .key("tool-menu")
         .w(276.0)
-        .h((s.canvas_size[1] - 90.0).clamp(240.0, 560.0))
+        .h(height)
         .radius(12.0)
         .fill(t.panel)
         .border(1.0, t.border)
         .clip_rounded(12.0)
-        .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
+        .on_press(|_: &mut S, _: &mut Tx| {})
         .child(
             col()
                 .key("frame-scroll")

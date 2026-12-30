@@ -5,6 +5,8 @@
 
 mod arrow;
 mod crop;
+#[cfg(feature = "rune-video-editor")]
+pub(crate) use crop::CropDrag;
 mod drag_draw;
 mod effects;
 pub(crate) mod export;

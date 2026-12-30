@@ -76,6 +76,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                     .child(open),
             );
     };
+    let cropping = s.crop.is_some();
     let mut left = w::sidebar(t)
         .key("left-sidebar")
         .child(
@@ -100,6 +101,9 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     } else {
         w::sidebar_scroll("appearance", appearance(s, c, t))
     });
+    if cropping {
+        left = left.inert().opacity(0.55);
+    }
     let export = w::text_button(
         "export",
         if s.export.is_some() {
@@ -110,7 +114,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         t,
         true,
     )
-    .disabled(s.loading.is_some())
+    .disabled(s.loading.is_some() || cropping)
     .on_press(Editor::export_dialog);
     let right = w::sidebar(t)
         .key("right-sidebar")
@@ -127,7 +131,13 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .child(windows),
         )
         .child(w::group_divider(t))
-        .child(w::sidebar_scroll("inspector", inspector(c, t)));
+        .child(if cropping {
+            w::sidebar_scroll("inspector", inspector(c, t))
+                .inert()
+                .opacity(0.55)
+        } else {
+            w::sidebar_scroll("inspector", inspector(c, t))
+        });
     let title = c
         .model
         .metadata
@@ -146,22 +156,29 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .w_full()
                 .center()
                 .window_drag()
-                .clip_rounded(0.0)
-                .child(w::label(&title, 13.0, 500.0, t.text_secondary)),
+                .child(super::frame::bar(s, c, t)),
         )
         .child(preview(s, c, t))
-        .child(row().w_full().min_h(40.0).px(16.0).center().child(w::label(
-            if c.model.add_zoom_tool {
-                "Click the recording to place a zoom  ·  Esc to cancel"
-            } else if s.status.is_empty() {
-                "Space to play  ·  S to split  ·  Drag clips to reorder"
-            } else {
-                &s.status
-            },
-            12.0,
-            500.0,
-            t.text_secondary,
-        )));
+        .child(
+            row()
+                .w_full()
+                .h(40.0)
+                .px(12.0)
+                .center()
+                .clip_rounded(0.0)
+                .child(if let Some(crop) = &s.crop {
+                    crop.ratios(t)
+                } else {
+                    let message = if c.model.add_zoom_tool {
+                        "Click the recording to place a zoom  ·  Esc to cancel"
+                    } else if s.status.is_empty() {
+                        title.as_ref()
+                    } else {
+                        &s.status
+                    };
+                    w::label(message, 12.0, 500.0, t.text_secondary)
+                }),
+        );
     root = root.child(
         row()
             .w_full()
@@ -172,7 +189,13 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             .child(center)
             .child(right),
     );
-    root.child(timeline::dock(s, c, t))
+    let dock = timeline::dock(s, c, t);
+    root.child(if cropping {
+        dock.inert().opacity(0.55)
+    } else {
+        dock
+    })
+    .children(super::frame::menu(s, c, t))
 }
 
 fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
@@ -192,6 +215,9 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         });
     if let PlayerState::Failed(error) = c.player.state() {
         return stage.child(w::label(&error, 13.0, 500.0, t.danger));
+    }
+    if let Some(crop) = &s.crop {
+        return stage.child(crop.preview(c, s.canvas));
     }
     let (width, height) = c.model.output_dimensions();
     let (vw, vh) = c.model.video_rect_dimensions();
@@ -216,11 +242,18 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     let m = &c.model;
     let (w, h) = (vw as f32 * scale, vh as f32 * scale);
     let (sw, sh) = (m.metadata.width, m.metadata.height);
+    let (ox, oy, crop_w, crop_h) = m.crop_or_full();
     let (x, y, cw, ch) = if m.add_zoom_tool || m.zoom_clips.is_empty() {
-        (0.0, 0.0, sw as f64, sh as f64)
+        (ox, oy, crop_w, crop_h)
     } else {
         let (zoom, center) = m.eval_zoom_at(m.playhead_seconds, c.source_time);
-        float_crop_rect(zoom, center, sw, sh)
+        let (x, y, w, h) = float_crop_rect(
+            zoom,
+            (center.0 - ox, center.1 - oy),
+            crop_w as u32,
+            crop_h as u32,
+        );
+        (x + ox, y + oy, w, h)
     };
     let sx = w / cw.max(1.0) as f32;
     let sy = h / ch.max(1.0) as f32;
@@ -245,9 +278,10 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
                 }
                 let Some(c) = &mut s.clip else { return };
                 let m = &mut c.model;
+                let (ox, oy, cw, ch) = m.crop_or_full();
                 let target = (
-                    (d.x / d.w).clamp(0.0, 1.0) as f64 * m.metadata.width as f64,
-                    (d.y / d.h).clamp(0.0, 1.0) as f64 * m.metadata.height as f64,
+                    ox + (d.x / d.w).clamp(0.0, 1.0) as f64 * cw,
+                    oy + (d.y / d.h).clamp(0.0, 1.0) as f64 * ch,
                 );
                 if m.place_manual_zoom_at_playhead(target).is_some() {
                     m.set_add_zoom_tool(false);

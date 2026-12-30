@@ -22,7 +22,7 @@ pub(crate) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
         .color(color)
 }
 
-pub(super) fn icon_button(
+pub(crate) fn icon_button(
     key: &'static str,
     kind: Icon,
     label: &'static str,
@@ -127,11 +127,11 @@ pub(super) fn card_row(t: &Theme) -> El {
     row().radius(9.0).fill(t.panel)
 }
 
-pub(super) fn divider(t: &Theme) -> El {
+pub(crate) fn divider(t: &Theme) -> El {
     el().w(1.0).h(22.0).mx(6.0).fill(t.border)
 }
 
-pub(super) fn vdivider(t: &Theme) -> El {
+pub(crate) fn vdivider(t: &Theme) -> El {
     el().w_full().h(1.0).fill(t.border)
 }
 

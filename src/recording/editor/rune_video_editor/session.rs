@@ -20,7 +20,13 @@ pub(super) fn read(path: &Path) -> anyhow::Result<Option<VideoProjectFile>> {
 fn supported(file: &VideoProjectFile) -> bool {
     if file.version != project::VIDEO_PROJECT_VERSION
         || !file.redactions.is_empty()
-        || file.crop.is_some()
+        || file.crop.is_some_and(|crop| {
+            crop.width < 2
+                || crop.height < 2
+                || [crop.x, crop.y, crop.width, crop.height]
+                    .iter()
+                    .any(|x| x % 2 != 0)
+        })
         || file.webcam_clip.is_some()
         || file.webcam_layouts.is_some()
         || file.webcam_settings.is_some()
@@ -33,7 +39,9 @@ fn supported(file: &VideoProjectFile) -> bool {
         || file.zoom_locked
         || file.audio_mode == AudioFile::Mono
         || file.sound != Default::default()
-        || file.dimension_preset == DimensionFile::Custom
+        || (file.dimension_preset == DimensionFile::Custom
+            && (!(16..=7680).contains(&file.custom_width)
+                || !(16..=7680).contains(&file.custom_height)))
         || file.frozen_segment.is_some()
         || file.freeze_tail != 0.0
         || file.timeline_offset_seconds != 0.0
@@ -97,6 +105,18 @@ pub(super) fn restore(m: &mut VideoEditState) -> anyhow::Result<()> {
             file.trim_end_seconds <= m.metadata.duration_seconds + 1e-6,
             "Project is longer than the recording"
         );
+        if let Some(crop) = file.crop {
+            anyhow::ensure!(
+                crop.x
+                    .checked_add(crop.width)
+                    .is_some_and(|right| right <= m.metadata.width)
+                    && crop
+                        .y
+                        .checked_add(crop.height)
+                        .is_some_and(|bottom| bottom <= m.metadata.height),
+                "The crop is outside the recording"
+            );
+        }
         m.apply_project(file.clone());
         // Keep the precise on-disk values for conflict detection, before
         // normalization of older fields by the model.
@@ -168,6 +188,19 @@ mod tests {
         );
         restored.set_segment_start(1, 3.0);
         assert!(!supported(&restored.to_project()));
+    }
+
+    #[test]
+    fn crop_and_custom_frame_survive_a_project_round_trip() {
+        let mut m = example();
+        m.set_crop(103., 51., 801., 601.);
+        m.apply_aspect_ratio(1000, 1500);
+        let file = m.to_project();
+        assert!(supported(&file));
+        let mut restored = example();
+        restored.apply_project(file);
+        assert_eq!(restored.crop_or_full(), (102., 50., 800., 600.));
+        assert_eq!(restored.output_dimensions(), (1000, 1500));
     }
 
     #[test]

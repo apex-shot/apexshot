@@ -12,7 +12,7 @@ mod export_flow;
 mod export_options;
 #[allow(dead_code)]
 mod footer;
-mod frame_picker;
+pub(super) mod frame_picker;
 mod frame_stream;
 #[allow(dead_code)]
 mod inspector;

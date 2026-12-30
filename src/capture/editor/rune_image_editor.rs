@@ -22,7 +22,7 @@ mod modal;
 mod motion;
 use motion::Sample;
 #[path = "rune_image_editor/options.rs"]
-mod options;
+pub(crate) mod options;
 #[path = "rune_image_editor/output.rs"]
 mod output;
 #[path = "rune_image_editor/overlay.rs"]
@@ -55,6 +55,8 @@ use std::path::PathBuf;
 use super::color::{load_persisted_custom_slot_colors, save_persisted_custom_slot_colors};
 use super::image_transform::StaticImageTransform;
 use super::numbering_style::{NumberSize, NumberingStyle};
+#[cfg(feature = "rune-video-editor")]
+pub(crate) use super::state::CropDrag;
 use super::state::EditorState;
 use super::types::{
     AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,

@@ -1,7 +1,7 @@
 //! Cursor art and motion come from the same recording sidecar as export.
 //! Only the small area around a sprite or active click is rasterized.
+use super::raster;
 use super::{theme::Theme, view::choices, widgets as w, Clip, Editor, VideoEditState};
-use crate::capture::editor::render::cairo_argb_to_rgba_image;
 use crate::recording::editor::{
     cursor_sprite,
     model::{
@@ -10,24 +10,13 @@ use crate::recording::editor::{
     },
     sidecar::CursorMotion,
 };
-use gtk4::cairo::{Context, Format, ImageSurface};
+use gtk4::cairo::Context;
 use rune::{col, el, row, Cursor, El, Pixels, SurfaceFit, Tx};
 
 pub(super) fn available(m: &VideoEditState) -> bool {
     m.sidecar
         .as_ref()
         .is_some_and(|s| s.can_render_cursor_overlay())
-}
-
-fn raster(width: u32, height: u32, paint: impl FnOnce(&Context)) -> Option<Pixels> {
-    let mut surface = ImageSurface::create(Format::ARgb32, width as i32, height as i32).ok()?;
-    let cr = Context::new(&surface).ok()?;
-    paint(&cr);
-    drop(cr);
-    let stride = surface.stride() as usize;
-    let data = surface.data().ok()?;
-    let image = cairo_argb_to_rgba_image(width, height, stride, data.as_ref());
-    Some(Pixels::from_rgba(width, height, image.into_raw()))
 }
 
 pub(super) fn thumbnails(m: &VideoEditState) -> Vec<(CursorTheme, Pixels)> {
