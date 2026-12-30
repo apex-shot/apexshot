@@ -5,7 +5,7 @@
 //! Rune implementation is brought to parity.
 
 #[path = "rune_image_editor/appearance.rs"]
-mod appearance;
+pub(crate) mod appearance;
 #[path = "rune_image_editor/canvas.rs"]
 mod canvas;
 #[path = "rune_image_editor/cursor.rs"]
@@ -13,7 +13,7 @@ mod cursor;
 #[path = "rune_image_editor/fill.rs"]
 mod fill;
 #[path = "rune_image_editor/icons.rs"]
-mod icons;
+pub(crate) mod icons;
 #[path = "rune_image_editor/interaction.rs"]
 mod interaction;
 #[path = "rune_image_editor/modal.rs"]
@@ -36,13 +36,15 @@ mod render;
 #[path = "rune_image_editor/sidebar.rs"]
 mod sidebar;
 #[path = "rune_image_editor/theme.rs"]
-mod theme;
+pub(crate) mod theme;
 #[path = "rune_image_editor/toolbar.rs"]
 mod toolbar;
 #[path = "rune_image_editor/transform.rs"]
 mod transform;
+#[path = "rune_image_editor/transport.rs"]
+pub(crate) mod transport;
 #[path = "rune_image_editor/widgets.rs"]
-mod widgets;
+pub(crate) mod widgets;
 
 use rune::{
     col, el, row, text, App, AppSpec, Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent,
@@ -85,7 +87,7 @@ pub(super) enum AppearanceSection {
     Watermark,
 }
 
-pub(super) struct Wallpaper {
+pub(crate) struct Wallpaper {
     pub pixels: Pixels,
     pub path: PathBuf,
 }
@@ -1570,7 +1572,17 @@ fn make_checker(a: [u8; 3], b: [u8; 3]) -> Pixels {
     Pixels::from_rgba(24, 24, rgba)
 }
 
-fn load_wallpapers() -> Vec<Wallpaper> {
+#[cfg(feature = "rune-video-editor")]
+pub(crate) fn wallpaper_pixels(path: &std::path::Path) -> Option<Pixels> {
+    let image = super::state::export::screen_background(path).ok()?;
+    Some(Pixels::from_rgba(
+        image.width(),
+        image.height(),
+        image.as_raw().clone(),
+    ))
+}
+
+pub(crate) fn load_wallpapers() -> Vec<Wallpaper> {
     background_panel::MOTION_WALLPAPER_FILES
         .iter()
         .filter_map(|file_name| {

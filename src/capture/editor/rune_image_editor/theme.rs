@@ -2,13 +2,13 @@
 
 use rune::Color;
 
-pub(super) const SIDEBAR_WIDTH: f32 = 265.0;
+pub(crate) const SIDEBAR_WIDTH: f32 = 265.0;
 pub(super) const TOP_CHROME_HEIGHT: f32 = 56.0;
 pub(super) const TOOLBAR_TOP: f32 = 8.0;
 pub(super) const FLOAT_MARGIN: f32 = 16.0;
 
 #[derive(Clone, Copy)]
-pub(super) struct Theme {
+pub(crate) struct Theme {
     pub bg: Color,
     pub panel: Color,
     pub sidebar: Color,
@@ -34,7 +34,7 @@ pub(super) struct Theme {
     pub swatch_ring: Color,
 }
 
-pub(super) fn theme(dark: bool) -> Theme {
+pub(crate) fn theme(dark: bool) -> Theme {
     if dark {
         Theme {
             bg: Color::srgb(0x141414),

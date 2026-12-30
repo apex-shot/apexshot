@@ -16,7 +16,7 @@ pub(super) fn draw_color(color: DrawColor) -> Color {
     )
 }
 
-pub(super) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
+pub(crate) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
     text(s.to_string())
         .font(TextStyle::new(size, weight))
         .color(color)
@@ -51,7 +51,7 @@ pub(super) fn icon_button(
         .child(icons::icon(kind, 18.0, color))
 }
 
-pub(super) fn plain_icon_button(
+pub(crate) fn plain_icon_button(
     key: &'static str,
     kind: Icon,
     label: &'static str,
@@ -91,7 +91,7 @@ pub(super) fn toggle_button(key: &'static str, label_text: &str, on: bool, t: &T
         )
 }
 
-pub(super) fn text_button(
+pub(crate) fn text_button(
     key: impl Into<String>,
     label_text: impl Into<String>,
     t: &Theme,
@@ -135,7 +135,7 @@ pub(super) fn vdivider(t: &Theme) -> El {
     el().w_full().h(1.0).fill(t.border)
 }
 
-pub(super) fn sidebar(t: &Theme) -> El {
+pub(crate) fn sidebar(t: &Theme) -> El {
     rune::col()
         .h_full()
         .w(super::theme::SIDEBAR_WIDTH)
@@ -283,7 +283,7 @@ fn slider_body(
         )
 }
 
-pub(super) fn sidebar_scroll(key: &'static str, content: El) -> El {
+pub(crate) fn sidebar_scroll(key: &'static str, content: El) -> El {
     rune::col()
         .key(key)
         .w_full()
@@ -301,16 +301,16 @@ pub(super) const FIELD_HEIGHT: f32 = 28.0;
 pub(super) const FIELD_RADIUS: f32 = 6.0;
 
 /// A block of the inspector. Spacing and its heading set it apart.
-pub(super) fn section(key: impl Into<String>, _t: &Theme) -> El {
+pub(crate) fn section(key: impl Into<String>, _t: &Theme) -> El {
     col().key(key.into()).w_full().px(INSET)
 }
 
 /// A hairline above a block that starts a different kind of thing.
-pub(super) fn group_divider(t: &Theme) -> El {
+pub(crate) fn group_divider(t: &Theme) -> El {
     el().w_full().h(1.0).my(4.0).fill(t.border)
 }
 
-pub(super) fn section_header(title: &str, t: &Theme) -> El {
+pub(crate) fn section_header(title: &str, t: &Theme) -> El {
     row()
         .w_full()
         .h(40.0)
@@ -327,7 +327,7 @@ pub(super) fn property_label(title: &str, t: &Theme) -> El {
         .child(label(title, 12.0, 400.0, t.text_secondary))
 }
 
-pub(super) fn property_row(title: &str, control: El, t: &Theme) -> El {
+pub(crate) fn property_row(title: &str, control: El, t: &Theme) -> El {
     row()
         .w_full()
         .child(property_label(title, t))
@@ -426,7 +426,7 @@ pub(super) fn slider_field(
     field
 }
 
-pub(super) fn segment_tray(key: &'static str, t: &Theme) -> El {
+pub(crate) fn segment_tray(key: &'static str, t: &Theme) -> El {
     row()
         .key(key)
         .w_full()
@@ -457,7 +457,7 @@ pub(super) fn segment(key: impl Into<String>, title: &'static str, active: bool,
         .cursor(Cursor::Pointer)
 }
 
-pub(super) fn segment_button(
+pub(crate) fn segment_button(
     key: impl Into<String>,
     title: &'static str,
     active: bool,

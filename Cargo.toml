@@ -34,7 +34,7 @@ cairo-rs = "0.21.5"
 unicode-segmentation = "1"
 gdk4x11 = { package = "gdk4-x11", version = "0.10" }
 gtk4-layer-shell = "0.7.1"
-# Experimental Rune image-editor backend; pinned to a dev revision.
+# Experimental Rune editor backends; pinned to a dev revision.
 rune = { git = "https://github.com/anomalyco/rune", rev = "daaccd1eabb4b63e551785b6e8fa4eec2abb89dc", optional = true, features = ["native-file-dialog"] }
 
 # error handling
@@ -105,6 +105,8 @@ tesseract-ocr = ["dep:tesseract"]
 flatpak = []
 nix = []
 rune-image-editor = ["dep:rune"]
+# The video editor shares the image editor’s Rune controls.
+rune-video-editor = ["rune-image-editor"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
 # itself is built for debugging.

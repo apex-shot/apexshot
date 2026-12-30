@@ -54,7 +54,7 @@ pub(super) fn effect(effect: MotionTextAnimation, t: &super::theme::Theme) -> El
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Icon {
+pub(crate) enum Icon {
     Motion,
     Warning,
     Success,
@@ -238,7 +238,7 @@ fn raster(name: &'static str, size: f32, color: Color) -> Option<Pixels> {
     Some(pixels)
 }
 
-pub(super) fn icon(kind: Icon, size: f32, color: Color) -> El {
+pub(crate) fn icon(kind: Icon, size: f32, color: Color) -> El {
     match packaged(kind).and_then(|name| raster(name, size, color)) {
         Some(pixels) => el()
             .size(size, size)

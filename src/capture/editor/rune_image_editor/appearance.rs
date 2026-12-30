@@ -380,8 +380,25 @@ fn header_glyph(kind: Icon, t: &Theme) -> El {
 }
 
 fn wallpapers_section(s: &RuneImageEditorState, t: &Theme) -> El {
-    let expanded = s.wallpaper_expanded();
-    let len = s.wallpapers.len();
+    wallpaper_grid(
+        &s.wallpapers,
+        s.wallpaper_expanded(),
+        |i| s.wallpaper_selected(i),
+        RuneImageEditorState::toggle_wallpaper_expanded,
+        RuneImageEditorState::apply_wallpaper,
+        t,
+    )
+}
+
+pub(crate) fn wallpaper_grid<S: 'static>(
+    wallpapers: &[super::Wallpaper],
+    expanded: bool,
+    selected: impl Fn(usize) -> bool,
+    toggle: fn(&mut S),
+    apply: fn(&mut S, usize),
+    t: &Theme,
+) -> El {
+    let len = wallpapers.len();
     let shown = if expanded {
         len
     } else {
@@ -408,15 +425,15 @@ fn wallpapers_section(s: &RuneImageEditorState, t: &Theme) -> El {
             .hover(t.hover)
             .press(t.press)
             .cursor(Cursor::Pointer)
-            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.toggle_wallpaper_expanded()),
+            .on_press(move |s: &mut S, _: &mut Tx| toggle(s)),
         );
     }
     let mut grid = col().key("wallpaper-grid").w_full().gap(6.0);
     for start in (0..shown).step_by(WALLPAPER_COLUMNS) {
         let mut line = row().w_full().gap(6.0);
         for index in start..(start + WALLPAPER_COLUMNS).min(shown) {
-            let wallpaper = &s.wallpapers[index];
-            let active = s.wallpaper_selected(index);
+            let wallpaper = &wallpapers[index];
+            let active = selected(index);
             line = line.child(
                 el().key(format!("wallpaper-{index}"))
                     .role("button")
@@ -431,9 +448,7 @@ fn wallpapers_section(s: &RuneImageEditorState, t: &Theme) -> El {
                     .press(t.press)
                     .cursor(Cursor::Pointer)
                     .pixels_fit(&wallpaper.pixels, SurfaceFit::Fill)
-                    .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {
-                        s.apply_wallpaper(index)
-                    }),
+                    .on_press(move |s: &mut S, _: &mut Tx| apply(s, index)),
             );
         }
         grid = grid.child(line);
