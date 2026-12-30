@@ -14,7 +14,6 @@ use rune::{col, el, row, text_input, Align, El, Side, TextEdit, TextStyle, Tx};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
-    File,
     Presets,
     Export,
 }
@@ -22,9 +21,76 @@ pub(super) enum Menu {
 #[derive(Default)]
 pub(super) struct Menus {
     pub open: Option<Menu>,
+    pub choice: Option<Choice>,
     presets: Vec<Preset>,
     name: TextEdit,
     error: String,
+}
+
+pub(super) struct Choice {
+    key: &'static str,
+    names: Vec<&'static str>,
+    selected: Option<usize>,
+    apply: Box<dyn Fn(&mut Clip, usize)>,
+}
+
+pub(super) fn select<T: Copy + PartialEq + 'static>(
+    key: &'static str,
+    items: &[(&'static str, T)],
+    current: T,
+    set: fn(&mut Clip, T),
+    t: &Theme,
+) -> El {
+    let selected = items.iter().position(|(_, v)| *v == current);
+    let caption = selected.map_or("Custom", |i| items[i].0);
+    let items = items.to_vec();
+    options::dropdown(key, caption, w::label(caption, 12., 500., t.text), false, t)
+        .w_full()
+        .justify_between()
+        .fill(t.hover)
+        .on_press(move |s: &mut Editor, _: &mut Tx| {
+            let values = items.clone();
+            s.menus.choice = Some(Choice {
+                key,
+                selected,
+                names: items.iter().map(|p| p.0).collect(),
+                apply: Box::new(move |c, i| set(c, values[i].1)),
+            });
+        })
+}
+
+pub(super) fn choice_popup(s: &Editor, t: &Theme) -> Vec<El> {
+    let Some(choice) = &s.menus.choice else {
+        return vec![];
+    };
+    let mut list = col()
+        .w(154.)
+        .padding(5.)
+        .radius(9.)
+        .fill(t.panel)
+        .border(1., t.border);
+    for (i, name) in choice.names.iter().enumerate() {
+        list = list.child(
+            options::list_row(
+                format!("{}-item-{i}", choice.key),
+                name,
+                choice.selected == Some(i),
+                t,
+            )
+            .w_full()
+            .on_press(move |s: &mut Editor, _: &mut Tx| {
+                if let (Some(c), Some(pick)) = (&mut s.clip, s.menus.choice.take()) {
+                    (pick.apply)(c, i);
+                }
+            }),
+        );
+    }
+    vec![
+        el().key("dismiss-choice")
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .on_press(|s: &mut Editor, _: &mut Tx| s.menus.choice = None),
+        list.anchored(choice.key, Side::Bottom, Align::End, 4.),
+    ]
 }
 
 pub(super) struct Output {
@@ -53,7 +119,6 @@ impl Editor {
                 self.menus.name = TextEdit::default();
             }
             Menu::Export => c.output = Output::new(&c.model),
-            Menu::File => {}
         }
     }
     fn save_preset(&mut self, _: &mut Tx) {
@@ -122,12 +187,8 @@ impl Editor {
     }
 }
 
-pub(super) fn button(s: &Editor, menu: Menu, t: &Theme) -> El {
-    let (key, label) = match menu {
-        Menu::File => ("file", "File"),
-        Menu::Presets => ("presets", "Presets"),
-        Menu::Export => unreachable!(),
-    };
+pub(super) fn presets_button(s: &Editor, t: &Theme) -> El {
+    let (key, label, menu) = ("presets", "Presets", Menu::Presets);
     options::dropdown(
         key,
         label,
@@ -253,27 +314,6 @@ pub(super) fn popup(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
         return vec![];
     };
     let (anchor, height, content) = match menu {
-        Menu::File => (
-            "file",
-            108.,
-            col()
-                .w_full()
-                .gap(8.)
-                .child(w::text_button("open-file", "Open MP4…", t, false).on_press(
-                    |s: &mut Editor, tx: &mut Tx| {
-                        s.menus.open = None;
-                        s.choose(tx)
-                    },
-                ))
-                .child(
-                    w::text_button("save-project", "Save project", t, false).on_press(
-                        |s: &mut Editor, tx: &mut Tx| {
-                            s.menus.open = None;
-                            s.save(tx)
-                        },
-                    ),
-                ),
-        ),
         Menu::Presets => (
             "presets",
             (160. + 44. * s.menus.presets.len() as f32).min(380.),

@@ -60,7 +60,45 @@ pub(crate) fn plain_icon_button(
     icon_button(key, kind, label, false, t)
 }
 
-pub(super) fn toggle_button(key: &'static str, label_text: &str, on: bool, t: &Theme) -> El {
+pub(crate) fn navigation(key: &'static str, t: &Theme) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+}
+
+pub(crate) fn navigation_tab(
+    key: &'static str,
+    name: &'static str,
+    active: bool,
+    t: &Theme,
+    glyph: impl FnOnce(Color) -> El,
+) -> El {
+    let ink = if active { t.panel } else { t.text_secondary };
+
+    col()
+        .key(key)
+        .role("button")
+        .label(name)
+        .checked(active)
+        .focusable(true)
+        .w(0.0)
+        .grow(1.0)
+        .h(44.0)
+        .gap(3.0)
+        .center()
+        .radius(7.0)
+        .fill(if active { t.text } else { Color::TRANSPARENT })
+        .hover(if active { t.text } else { t.hover })
+        .cursor(Cursor::Pointer)
+        .child(glyph(ink))
+        .child(label(name, 11.0, 500.0, ink))
+}
+
+pub(crate) fn toggle_button(key: &'static str, label_text: &str, on: bool, t: &Theme) -> El {
     row()
         .key(key)
         .role("button")

@@ -16,8 +16,8 @@ use crate::capture::editor::render::cairo_argb_to_rgba_image;
 use crate::capture::editor::rune_image_editor::{self as image_editor, theme, transport, widgets};
 use gtk4::cairo::{Context, Format, ImageSurface};
 use rune::{
-    App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState,
-    ThumbnailPrecision, Thumbnails, Titlebar, Tx, Waker,
+    App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState, Titlebar, Tx,
+    Waker,
 };
 use std::{
     path::{Path, PathBuf},
@@ -107,7 +107,8 @@ struct Clip {
     player: Player,
     // The source strip spans the full recording, even outside the kept range.
     source_time: f64,
-    strip: Thumbnails,
+    strip: timeline::Filmstrip,
+    trimming: bool,
     peaks: Option<sound_peaks::Peaks>,
     waveform: Option<rune::Pixels>,
     measuring: Option<mpsc::Receiver<Option<sound_peaks::Peaks>>>,
@@ -117,7 +118,7 @@ struct Clip {
     custom_image: Option<(PathBuf, mpsc::Receiver<Option<Pixels>>)>,
     gradient: Option<fills::GradientPreview>,
     decoding: Option<mpsc::Receiver<Option<rune::Pixels>>>,
-    last_frame: Option<(PlayerState, usize, f64, bool)>,
+    last_frame: Option<(PlayerState, f64, bool)>,
 }
 
 struct Export {
@@ -155,6 +156,7 @@ impl Editor {
             || self.frame.open
             || self.fill.is_some()
             || self.menus.open.is_some()
+            || self.menus.choice.is_some()
             || !self.flush()
         {
             return;
@@ -294,14 +296,8 @@ impl Clip {
         player.set_waker(wake.clone());
         player.set_volume(model.sound.volume as f32);
         player.preload();
-        let duration = model.metadata.duration_seconds;
-        let count = (duration.ceil() as usize).clamp(8, 32);
-        let strip = Thumbnails::request(player.source().clone())
-            .times((0..count).map(|i| (i as f64 + 0.5) * duration / count as f64))
-            .precision(ThumbnailPrecision::NearestKeyframe)
-            .max_size(160)
-            .waker(wake.clone())
-            .start();
+        let strip =
+            timeline::Filmstrip::new(path.clone(), model.metadata.duration_seconds, wake.clone());
         let decoding = if let super::model::VideoBackground::Wallpaper(path) = &model.background {
             let path = path.clone();
             Some(background(wake.clone(), move || {
@@ -322,6 +318,7 @@ impl Clip {
             model,
             player,
             strip,
+            trimming: false,
             measuring,
             source_time: 0.0,
             peaks: None,
@@ -409,18 +406,14 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.status = "Could not preview this wallpaper. Choose a different fill.".into();
             }
         }
+        changed |= c.strip.poll();
         changed |= c.poll_background(&mut s.status);
         c.tick();
         if let Err(e) = c.autosave.poll(&mut c.model, tx) {
             s.status = format!("Not saved: {e}");
             changed = true;
         }
-        let frame = (
-            c.player.state(),
-            c.strip.completed(),
-            c.source_time,
-            c.player.is_seeking(),
-        );
+        let frame = (c.player.state(), c.source_time, c.player.is_seeking());
         changed |= c.last_frame.as_ref() != Some(&frame);
         c.last_frame = Some(frame);
         if c.playing.is_some() || c.player.is_seeking() {
@@ -431,6 +424,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.menus.choice.is_some() {
+        if ev.key == Key::Escape {
+            s.menus.choice = None;
+            return true;
+        }
+        return false;
+    }
     if s.menus.open.is_some() {
         if ev.key == Key::Escape {
             s.menus.open = None;
@@ -474,6 +474,7 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(k) if k == " " => c.toggle(tx),
         Key::Left => c.seek_edit(c.model.playhead_seconds - frame),
         Key::Right => c.seek_edit(c.model.playhead_seconds + frame),
+        Key::Escape if c.trimming => c.toggle_trim(),
         Key::Escape => {
             c.model.set_add_zoom_tool(false);
             c.model.selected_zoom = None;

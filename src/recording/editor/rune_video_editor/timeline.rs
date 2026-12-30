@@ -7,7 +7,7 @@ use super::{
 };
 const EDIT: f32 = RULER;
 const CAMERA: f32 = EDIT + ROW;
-const SOURCE: f32 = CAMERA + ROW;
+const AUDIO: f32 = CAMERA + ROW;
 use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +53,15 @@ fn seconds(x: f32, width: f32, duration: f64) -> f64 {
 }
 
 impl Clip {
+    pub(super) fn toggle_trim(&mut self) {
+        self.pause();
+        self.model.set_add_zoom_tool(false);
+        self.model.selected_zoom = None;
+        self.trimming = !self.trimming;
+        if !self.trimming {
+            self.seek_edit(self.model.playhead_seconds);
+        }
+    }
     pub(super) fn trim(&mut self, start: bool, at: f64) {
         if start {
             self.model.set_trim_start(at);
@@ -72,11 +81,14 @@ impl Clip {
         let m = &mut self.model;
         let duration = m.composition_duration();
         let at = seconds(x, width, duration);
-        if y >= SOURCE + ROW && m.metadata.has_audio {
+        if !self.trimming && y >= AUDIO && m.metadata.has_audio {
             self.tool = super::view::Tool::Audio;
-            return Drag::Scrub;
+            return Drag::SeekEdit;
         }
-        if y >= SOURCE {
+        if self.trimming {
+            if y < EDIT {
+                return Drag::Scrub;
+            }
             m.selected_zoom = None;
             let scale = width / m.source_duration() as f32;
             return hit(
@@ -193,7 +205,11 @@ fn controls(c: &Clip, t: &Theme) -> El {
             .child(filled(path, 17.0, t.text_secondary))
             .on_press(move |s: &mut Editor, _: &mut Tx| {
                 if let Some(c) = &mut s.clip {
-                    c.seek_edit(c.model.playhead_seconds + by)
+                    if c.trimming {
+                        c.select_source(c.source_time + by)
+                    } else {
+                        c.seek_edit(c.model.playhead_seconds + by)
+                    }
                 }
             })
     };
@@ -224,26 +240,144 @@ fn controls(c: &Clip, t: &Theme) -> El {
             "M16 5h3v14h-3zM4 5v14l10-7z",
             1.0,
         ))
-        .child(label(&clock(c.model.playhead_seconds), 13.0, 500.0, t.text))
+        .child(
+            button(
+                "trim-mode",
+                if c.trimming {
+                    "Finish trimming"
+                } else {
+                    "Trim recording"
+                },
+                t,
+            )
+            .w(64.)
+            .child(
+                row()
+                    .items_center()
+                    .gap(4.)
+                    .child(filled(
+                        "M3 4h6v2H5v12h4v2H3zM21 4h-6v2h4v12h-4v2h6zM11 2h2v20h-2z",
+                        16.,
+                        if c.trimming {
+                            t.accent
+                        } else {
+                            t.text_secondary
+                        },
+                    ))
+                    .child(label(
+                        if c.trimming { "Done" } else { "Trim" },
+                        12.,
+                        500.,
+                        if c.trimming { t.accent } else { t.text },
+                    )),
+            )
+            .on_press(|s: &mut Editor, _: &mut Tx| {
+                if let Some(c) = &mut s.clip {
+                    c.toggle_trim()
+                }
+            }),
+        )
+        .child(el().grow(1.))
+        .child(label(
+            &clock(if c.trimming {
+                c.source_time
+            } else {
+                c.model.playhead_seconds
+            }),
+            12.0,
+            500.0,
+            t.text,
+        ))
 }
 
-fn film(c: &Clip, width: f32) -> El {
+/// Rune's native thumbnail batch has no Linux decoder. Sample through the
+/// recording editor's FFmpeg command, without clearing another window's cache.
+pub(super) struct Filmstrip {
+    frames: Vec<(f64, rune::Pixels)>,
+    pending: std::sync::mpsc::Receiver<(f64, rune::Pixels)>,
+}
+
+impl Filmstrip {
+    pub(super) fn new(path: std::path::PathBuf, duration: f64, wake: rune::Waker) -> Self {
+        let (send, pending) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let count = super::ffmpeg::thumbnail_count(duration);
+            for i in 0..count {
+                let time = super::ffmpeg::thumbnail_timestamp(duration, i, count);
+                let Ok(out) = super::ffmpeg::ffmpeg_command()
+                    .args([
+                        "-v",
+                        "error",
+                        "-nostdin",
+                        "-ss",
+                        &format!("{time:.3}"),
+                        "-i",
+                    ])
+                    .arg(&path)
+                    .args([
+                        "-an",
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=160:100:force_original_aspect_ratio=decrease",
+                        "-c:v",
+                        "png",
+                        "-f",
+                        "image2pipe",
+                        "pipe:1",
+                    ])
+                    .output()
+                else {
+                    break;
+                };
+                let Ok(frame) = image::load_from_memory(&out.stdout) else {
+                    continue;
+                };
+                let pixels = frame.into_rgba8();
+                if send
+                    .send((
+                        time,
+                        rune::Pixels::from_rgba(pixels.width(), pixels.height(), pixels.into_raw()),
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+                wake();
+            }
+        });
+        Self {
+            frames: Vec::new(),
+            pending,
+        }
+    }
+    pub(super) fn poll(&mut self) -> bool {
+        let before = self.frames.len();
+        self.frames.extend(self.pending.try_iter());
+        before != self.frames.len()
+    }
+}
+
+fn film(c: &Clip, width: f32, start: f64, end: f64) -> El {
     let mut strip = el()
-        .absolute(0.0, SOURCE)
+        .absolute(0., 0.)
         .size(width, CLIP)
-        .clip_rounded(6.0)
-        .fill(Color::srgb(0x23272e))
+        .fill(Color::srgb(0x193c53))
         .inert();
-    let count = (width / 80.0).ceil().max(1.0) as usize;
+    let count = (width / 78.).ceil().max(1.) as usize;
     let tile = width / count as f32;
     for i in 0..count {
-        let index = (2 * i + 1) * c.strip.len() / (2 * count);
-        if let Some(frame) = c.strip.frame(index).filter(|f| f.is_ready()) {
+        let at = start + (end - start) * (i as f64 + 0.5) / count as f64;
+        if let Some((_, pixels)) = c
+            .strip
+            .frames
+            .iter()
+            .min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()))
+        {
             strip = strip.child(
-                el().absolute(i as f32 * tile, 0.0)
-                    .size(tile, CLIP)
-                    .pixels_fit(frame.pixels(), SurfaceFit::Fill)
-                    .opacity(0.72),
+                el().absolute(i as f32 * tile, 0.)
+                    .size(tile + 0.5, CLIP)
+                    .pixels_fit(pixels, SurfaceFit::Fill),
             );
         }
     }
@@ -274,20 +408,25 @@ pub(super) fn draw_peaks(
     rune::Pixels::from_rgba(width, height, image.into_raw())
 }
 
-fn waveform(c: &Clip, width: f32) -> El {
+fn waveform(c: &Clip, left: f32, y: f32, width: f32, a: f64, b: f64, muted: bool) -> El {
     let mut lane = el()
-        .absolute(0.0, SOURCE + ROW)
+        .absolute(left, y)
         .size(width, CLIP)
-        .clip_rounded(6.0)
+        .clip_rounded(5.)
         .fill(Color::srgb(0x15443e))
         .inert();
     if let Some(pixels) = &c.waveform {
-        lane = lane.pixels_fit(pixels, SurfaceFit::Stretch);
+        let scale = width / (b - a).max(0.001) as f32;
+        lane = lane.child(
+            el().absolute(-(a as f32) * scale, 0.)
+                .size(c.model.metadata.duration_seconds as f32 * scale, CLIP)
+                .pixels_fit(pixels, SurfaceFit::Stretch),
+        );
     }
-    lane.opacity(if c.model.audio_mode == AudioMode::Muted {
+    lane.opacity(if muted || c.model.audio_mode == AudioMode::Muted {
         0.35
     } else {
-        1.0
+        1.
     })
 }
 
@@ -325,15 +464,38 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
         if m.segment_is_muted(i) {
             name.push_str("  ·  Muted");
         }
-        tracks = tracks.child(block(
-            x,
-            EDIT,
-            w,
-            &name,
-            Color::srgb(0x3b414b),
-            m.selected_segment == Some(i),
-            t,
-        ));
+        let selected = m.selected_segment == Some(i);
+        let mut video = el()
+            .absolute(x, EDIT)
+            .size((w - 1.).max(1.), CLIP)
+            .clip_rounded(6.)
+            .inert()
+            .child(film(c, w, a, b));
+        if w > 46. {
+            video = video.child(
+                row()
+                    .absolute(5., 5.)
+                    .px(6.)
+                    .h(20.)
+                    .radius(4.)
+                    .items_center()
+                    .fill(Color::srgb(0).alpha(0.68))
+                    .child(label(&name, 11., 500., Color::WHITE)),
+            );
+        }
+        if selected {
+            video = video.child(
+                el().absolute(0., 0.)
+                    .w_full()
+                    .h_full()
+                    .radius(6.)
+                    .border(2., t.accent),
+            );
+        }
+        tracks = tracks.child(video);
+        if m.metadata.has_audio {
+            tracks = tracks.child(waveform(c, x, AUDIO, w, a, b, m.segment_is_muted(i)));
+        }
         if let Some(Drag::Arrange { index, target, .. }) = c.drag {
             if target == i && index != i {
                 insertion = Some(if m.segment_start(index) < start {
@@ -367,14 +529,22 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
         ));
     }
     let x = m.playhead_seconds as f32 * scale;
-    playhead(tracks, x.clamp(1.0, width.max(2.0) - 1.0), SOURCE)
+    playhead(
+        tracks,
+        x.clamp(1., width.max(2.) - 1.),
+        if m.metadata.has_audio {
+            AUDIO + ROW
+        } else {
+            AUDIO
+        },
+    )
 }
 
 pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
     let meta = &c.model.metadata;
     let duration = meta.duration_seconds;
     let lanes = if meta.has_audio { 2.0 } else { 1.0 } * ROW;
-    let height = SOURCE + lanes + FOOT;
+    let height = if c.trimming { EDIT } else { CAMERA } + lanes + FOOT;
     let name = |title: &str| {
         row()
             .w_full()
@@ -388,40 +558,73 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
         .w(GUTTER)
         .h(height)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
-        .child(controls(c, t))
-        .child(name("Edit").justify_between().child(
-            text_button("split", "Split  ·  S", t, false).on_press(|s: &mut Editor, _: &mut Tx| {
+        .child(controls(c, t));
+    if c.trimming {
+        let edge = |key, title, start| {
+            text_button(key, title, t, false).on_press(move |s: &mut Editor, _: &mut Tx| {
                 if let Some(c) = &mut s.clip {
-                    c.split()
+                    c.trim(start, c.source_time);
                 }
-            }),
-        ))
-        .child(
-            name("Camera").justify_between().child(
-                text_button(
-                    "add-zoom",
-                    if c.model.add_zoom_tool {
-                        "Cancel"
-                    } else {
-                        "+ Zoom"
+            })
+        };
+        names = names.child(
+            row()
+                .w_full()
+                .h(ROW)
+                .px(10.)
+                .gap(5.)
+                .items_center()
+                .child(edge("trim-in", "Set start", true))
+                .child(edge("trim-out", "Set end", false))
+                .child(
+                    super::widgets::plain_icon_button(
+                        "reset-trim",
+                        super::image_editor::icons::Icon::Reset,
+                        "Restore full recording",
+                        t,
+                    )
+                    .on_press(|s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.model.set_trim_start(0.);
+                            c.model.set_trim_end(c.model.metadata.duration_seconds);
+                            sequence::pack(&mut c.model);
+                            c.seek(c.source_time);
+                        }
+                    }),
+                ),
+        );
+    } else {
+        names = names
+            .child(name("Video").justify_between().child(
+                text_button("split", "Split  ·  S", t, false).on_press(
+                    |s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.split()
+                        }
                     },
-                    t,
-                    c.model.add_zoom_tool,
-                )
-                .on_press(|s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.pause();
-                        c.model.set_add_zoom_tool(!c.model.add_zoom_tool);
-                    }
-                }),
-            ),
-        )
-        .child(name("Source").justify_between().child(label(
-            &clock(c.source_time),
-            12.0,
-            500.0,
-            t.text_muted,
-        )));
+                ),
+            ))
+            .child(
+                name("Camera").justify_between().child(
+                    text_button(
+                        "add-zoom",
+                        if c.model.add_zoom_tool {
+                            "Cancel"
+                        } else {
+                            "+ Zoom"
+                        },
+                        t,
+                        c.model.add_zoom_tool,
+                    )
+                    .on_press(|s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.pause();
+                            c.model.set_add_zoom_tool(!c.model.add_zoom_tool);
+                        }
+                    }),
+                ),
+            );
+    }
     if meta.has_audio {
         names = names.child(name(if c.model.audio_mode == AudioMode::Muted {
             "Sound · muted"
@@ -453,71 +656,79 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
             }
         });
     if width > 0.0 {
-        tracks = tracks
-            .child(ruler(c.model.composition_duration(), width, t).inert())
-            .child(film(c, width));
-        if meta.has_audio {
-            tracks = tracks.child(waveform(c, width));
-        }
-        tracks = composition(tracks, c, width, t);
-        for (i, (a, b)) in c.model.segment_boundaries().into_iter().enumerate() {
-            let left = x(a);
-            let w = x(b) - left;
-            if !c.model.segments_kept[i] {
-                tracks = tracks.child(
-                    el().absolute(left, SOURCE)
-                        .size(w, lanes)
-                        .fill(t.bg.alpha(0.87))
-                        .inert(),
-                );
-            } else if c.model.segment_is_muted(i) && meta.has_audio {
-                tracks = tracks.child(
-                    el().absolute(left, SOURCE + ROW)
-                        .size(w, CLIP)
-                        .fill(t.bg.alpha(0.7))
-                        .inert(),
-                );
-            }
-            if i > 0 {
-                tracks = tracks.child(
-                    el().absolute(left - 1.0, SOURCE)
-                        .size(2.0, lanes)
-                        .fill(t.bg)
-                        .inert(),
-                );
-            }
-            if c.model.selected_segment == Some(i) {
-                tracks = tracks.child(
-                    el().absolute(left, SOURCE)
-                        .size(w, lanes)
-                        .border(1.5, t.accent)
-                        .inert(),
-                );
-            }
-        }
-        for (left, w) in [(0.0, start), (end, width - end)] {
-            tracks = tracks.child(
-                el().absolute(left, SOURCE)
-                    .size(w, lanes)
-                    .fill(t.bg.alpha(0.8))
-                    .inert(),
+        if !c.trimming {
+            tracks = tracks.child(ruler(c.model.composition_duration(), width, t).inert());
+            tracks = composition(tracks, c, width, t);
+        } else {
+            tracks = tracks.child(ruler(duration, width, t).inert()).child(
+                el().absolute(0., EDIT)
+                    .size(width, CLIP)
+                    .clip_rounded(6.)
+                    .inert()
+                    .child(film(c, width, 0., duration)),
             );
-        }
-        for edge in [start, (end - 6.0).max(start)] {
+            if meta.has_audio {
+                tracks = tracks.child(waveform(c, 0., EDIT + ROW, width, 0., duration, false));
+            }
+            for (i, (a, b)) in c.model.segment_boundaries().into_iter().enumerate() {
+                let left = x(a);
+                let w = x(b) - left;
+                if !c.model.segments_kept[i] {
+                    tracks = tracks.child(
+                        el().absolute(left, EDIT)
+                            .size(w, lanes)
+                            .fill(t.bg.alpha(0.87))
+                            .inert(),
+                    );
+                } else if c.model.segment_is_muted(i) && meta.has_audio {
+                    tracks = tracks.child(
+                        el().absolute(left, EDIT + ROW)
+                            .size(w, CLIP)
+                            .fill(t.bg.alpha(0.7))
+                            .inert(),
+                    );
+                }
+                if i > 0 {
+                    tracks = tracks.child(
+                        el().absolute(left - 1.0, EDIT)
+                            .size(2.0, lanes)
+                            .fill(t.bg)
+                            .inert(),
+                    );
+                }
+                if c.model.selected_segment == Some(i) {
+                    tracks = tracks.child(
+                        el().absolute(left, EDIT)
+                            .size(w, lanes)
+                            .border(1.5, t.accent)
+                            .inert(),
+                    );
+                }
+            }
+            for (left, w) in [(0.0, start), (end, width - end)] {
+                tracks = tracks.child(
+                    el().absolute(left, EDIT)
+                        .size(w, lanes)
+                        .fill(t.bg.alpha(0.8))
+                        .inert(),
+                );
+            }
+            for edge in [start, (end - 6.0).max(start)] {
+                tracks = tracks.child(
+                    el().absolute(edge, EDIT)
+                        .size(6.0, lanes)
+                        .radius(3.0)
+                        .fill(t.accent)
+                        .inert(),
+                );
+            }
             tracks = tracks.child(
-                el().absolute(edge, SOURCE)
-                    .size(6.0, lanes)
-                    .radius(3.0)
+                el().absolute(x(c.source_time).min(width - 2.0), EDIT)
+                    .size(2.0, lanes)
                     .fill(t.accent)
                     .inert(),
             );
         }
-        tracks = tracks.child(
-            el().absolute(x(c.source_time).min(width - 2.0), SOURCE)
-                .size(2.0, lanes)
-                .fill(t.accent)
-                .inert(),
-        );
     }
     row()
         .key("video-timeline")
@@ -532,6 +743,44 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filmstrip_decodes_recording_frames_without_a_native_player() {
+        let path = std::env::temp_dir().join(format!(
+            "apexshot-filmstrip-{}-{}.mp4",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let out = super::super::ffmpeg::ffmpeg_command()
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=30:duration=1",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let strip = Filmstrip::new(path.clone(), 1., std::sync::Arc::new(|| {}));
+        let frames: Vec<_> = strip.pending.into_iter().collect();
+        std::fs::remove_file(path).unwrap();
+        assert!(frames.len() >= 2);
+        assert_eq!(frames[0].1.size(), (160, 90));
+        assert!(frames.last().unwrap().0 > 0.8);
+    }
+
     #[test]
     fn nearest_handle_wins_even_on_a_short_trim() {
         assert_eq!(hit(19.0, 12.0, 20.0), Drag::End);

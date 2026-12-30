@@ -152,7 +152,7 @@ fn tile(
     )
     .on_press(move |s: &mut Editor, _: &mut Tx| {
         let Some(c) = &mut s.clip else { return };
-        if active {
+        if key == "original" {
             c.model.reset_aspect_ratio();
             s.frame.chosen = None;
         } else {
@@ -196,33 +196,27 @@ pub(super) fn menu(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
             t.danger,
         ));
     }
-    body = body.child(
-        row()
-            .w_full()
-            .justify_between()
-            .child(
-                w::text_button("frame-original", "Original", t, false).on_press(
-                    |s: &mut Editor, _: &mut Tx| {
-                        if let Some(c) = &mut s.clip {
-                            c.model.reset_aspect_ratio();
-                        }
-                        s.frame = Picker::default();
-                    },
-                ),
-            )
-            .child(
-                w::text_button("frame-apply", "Apply size", t, true)
-                    .on_press(|s: &mut Editor, _: &mut Tx| s.submit_frame()),
-            ),
-    );
-    for group in PICKER_RATIO_ORDER.chunks(3) {
-        let mut line = row().w_full().justify_between();
-        for &ratio in group {
-            if let Some(size) = ratio_size(ratio) {
-                line = line.child(tile(ratio, ratio, None, size, active == Some(ratio), t));
-            }
+    let mut tiles = vec![tile(
+        "original",
+        "Original",
+        None,
+        c.model.effective_source_dimensions(),
+        !c.model.has_fixed_frame(),
+        t,
+    )];
+    for ratio in PICKER_RATIO_ORDER {
+        if let Some(size) = ratio_size(ratio) {
+            tiles.push(tile(ratio, ratio, None, size, active == Some(ratio), t));
         }
-        body = body.child(line);
+    }
+    let mut tiles = tiles.into_iter();
+    while tiles.len() > 0 {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(12.)
+                .children(tiles.by_ref().take(3).collect::<Vec<_>>()),
+        );
     }
     for (heading, group) in SOCIAL_GROUPS {
         let mut line = row().w_full().gap(12.0);

@@ -1,8 +1,6 @@
 use super::{
     theme::{self, Theme},
-    timeline,
-    transport::clock,
-    widgets as w, AudioMode, Clip, Editor,
+    timeline, widgets as w, AudioMode, Clip, Editor,
 };
 use crate::capture::editor::rune_image_editor::icons::{icon, Icon};
 use crate::recording::editor::model::{float_crop_rect, VideoBackground, ZoomMode};
@@ -84,8 +82,8 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         .key("left-sidebar")
         .child(
             header
-                .child(super::menus::button(s, super::menus::Menu::Presets, t))
-                .child(super::menus::button(s, super::menus::Menu::File, t)),
+                .child(el().grow(1.))
+                .child(super::menus::presets_button(s, t)),
         )
         .child(w::group_divider(t))
         .child(tools(c, t))
@@ -169,8 +167,17 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .child(if let Some(crop) = &s.crop {
                     crop.ratios(t)
                 } else {
+                    let timing;
                     let message = if c.model.add_zoom_tool {
                         "Click the recording to place a zoom  ·  Esc to cancel"
+                    } else if c.trimming && !s.status.starts_with("Not saved:") {
+                        let clock = super::transport::clock;
+                        timing = format!(
+                            "Trim   {}  –  {}    ·    Drag the ends",
+                            clock(c.model.trim_start_seconds),
+                            clock(c.model.trim_end_seconds)
+                        );
+                        timing.as_str()
                     } else if s.status.is_empty() {
                         title.as_ref()
                     } else {
@@ -198,6 +205,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     .children(super::frame::menu(s, c, t))
     .children(super::fills::menu(s, t))
     .children(super::menus::popup(s, c, t))
+    .children(super::menus::choice_popup(s, t))
 }
 
 fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
@@ -307,19 +315,7 @@ pub(super) fn choices<T: Copy + PartialEq + 'static>(
     set: fn(&mut Clip, T),
     t: &Theme,
 ) -> El {
-    let mut tray = w::segment_tray(key, t);
-    for &(name, value) in options {
-        tray = tray.child(
-            w::segment_button(format!("{key}-{name}"), name, value == current, t)
-                .grow(1.0)
-                .on_press(move |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        set(c, value)
-                    }
-                }),
-        );
-    }
-    tray
+    super::menus::select(key, options, current, set, t)
 }
 
 /// The same drag field as the image inspector. Keep video model values in
@@ -421,33 +417,41 @@ pub(super) enum Tool {
 }
 
 fn tools(c: &Clip, t: &Theme) -> El {
-    let mut items = vec![("Appearance", Tool::Appearance)];
-    if super::cursor::available(&c.model) {
-        items.push(("Cursor", Tool::Cursor));
-    }
-    items.push(("Camera", Tool::Camera));
-    if c.model.metadata.has_audio {
-        items.push(("Audio", Tool::Audio));
-    }
-    let mut group = w::section("tools", t).gap(5.);
-    for pair in items.chunks(2) {
-        let mut line = row().w_full().gap(5.);
-        for &(name, tool) in pair {
-            line = line.child(
-                w::text_button(format!("tool-{name}"), name, t, c.tool == tool)
-                    .grow(1.)
-                    .w(0.)
-                    .on_press(move |s: &mut Editor, _: &mut Tx| {
-                        if let Some(c) = &mut s.clip {
-                            c.tool = tool;
-                            c.model.set_add_zoom_tool(false);
-                        }
-                    }),
-            );
+    let mut tabs = w::navigation("video-navigation", t);
+    for (tool, key, name, glyph) in [
+        (
+            Tool::Appearance,
+            "appearance-tab",
+            "Canvas",
+            Some(Icon::Canvas),
+        ),
+        (Tool::Cursor, "cursor-tab", "Cursor", Some(Icon::Select)),
+        (Tool::Camera, "camera-tab", "Camera", Some(Icon::Zoom)),
+        (Tool::Audio, "audio-tab", "Audio", None),
+    ] {
+        if (tool == Tool::Cursor && !super::cursor::available(&c.model))
+            || (tool == Tool::Audio && !c.model.metadata.has_audio)
+        {
+            continue;
         }
-        group = group.child(line);
+        tabs = tabs.child(
+            w::navigation_tab(key, name, c.tool == tool, t, |ink| match glyph {
+                Some(kind) => icon(kind, 18., ink),
+                None => super::transport::filled(
+                    "M3 10h2v4H3zM7 6h2v12H7zM11 2h2v20h-2zM15 8h2v8h-2zM19 5h2v14h-2z",
+                    18.,
+                    ink,
+                ),
+            })
+            .on_press(move |s: &mut Editor, _: &mut Tx| {
+                if let Some(c) = &mut s.clip {
+                    c.tool = tool;
+                    c.model.set_add_zoom_tool(false);
+                }
+            }),
+        );
     }
-    group
+    tabs
 }
 
 fn zoom(c: &Clip, t: &Theme) -> El {
@@ -497,19 +501,6 @@ fn zoom(c: &Clip, t: &Theme) -> El {
                 format!("{:.2}×", z.scale),
                 t,
                 |c, v| c.model.set_selected_zoom_scale(v),
-            ))
-            .child(choices(
-                "magnification",
-                &[
-                    ("1.25×", 1.25),
-                    ("1.5×", 1.5),
-                    ("2×", 2.),
-                    ("3×", 3.),
-                    ("5×", 5.),
-                ],
-                z.scale,
-                |c, v| c.model.set_selected_zoom_scale(v),
-                t,
             ))
             .child(w::property_row(
                 "Motion",
@@ -675,65 +666,15 @@ fn inspector(c: &Clip, t: &Theme) -> El {
     if m.selected_zoom_clip().is_some() {
         return zoom(c, t);
     }
-    let detail = |name: &str, value: String| {
-        w::property_row(
-            name,
-            row()
-                .h(28.0)
-                .items_center()
-                .child(w::label(&value, 12.0, 500.0, t.text)),
-            t,
-        )
-    };
-    let trim = w::section("trim", t)
-        .gap(6.0)
-        .child(w::section_header("Trim", t).child(
-            w::plain_icon_button("reset-trim", Icon::Reset, "Restore full recording", t).on_press(
-                |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.model.set_trim_start(0.0);
-                        c.model.set_trim_end(c.model.metadata.duration_seconds);
-                        super::sequence::pack(&mut c.model);
-                        c.seek(c.source_time);
-                    }
-                },
-            ),
-        ))
-        .child(detail("Start", clock(m.trim_start_seconds)))
-        .child(detail("End", clock(m.trim_end_seconds)))
-        .child(detail("Edit length", clock(m.content_end_seconds())))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    w::text_button("in", "Set start", t, false)
-                        .grow(1.0)
-                        .on_press(|s: &mut Editor, _: &mut Tx| {
-                            if let Some(c) = &mut s.clip {
-                                c.trim(true, c.source_time)
-                            }
-                        }),
-                )
-                .child(
-                    w::text_button("out", "Set end", t, false)
-                        .grow(1.0)
-                        .on_press(|s: &mut Editor, _: &mut Tx| {
-                            if let Some(c) = &mut s.clip {
-                                c.trim(false, c.source_time)
-                            }
-                        }),
-                ),
-        );
     if let Some(i) = m.selected_segment.filter(|&i| i < m.segments_kept.len()) {
-        col()
-            .w_full()
-            .gap(12.)
-            .child(clip_panel(c, i, t))
-            .child(w::group_divider(t))
-            .child(trim)
+        clip_panel(c, i, t)
     } else {
-        trim
+        w::section("selection", t).child(w::label(
+            "Select a clip or zoom to edit",
+            12.,
+            500.,
+            t.text_muted,
+        ))
     }
 }
 

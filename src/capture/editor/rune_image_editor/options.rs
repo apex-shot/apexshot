@@ -589,7 +589,7 @@ fn framed(base: El, t: &Theme) -> El {
         .fill(t.panel)
 }
 
-fn list_row(key: String, name: &str, selected: bool, t: &Theme) -> El {
+pub(crate) fn list_row(key: String, name: &str, selected: bool, t: &Theme) -> El {
     row()
         .key(key)
         .role("button")

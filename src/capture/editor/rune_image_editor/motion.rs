@@ -236,38 +236,15 @@ impl State {
 }
 
 pub(super) fn navigation(s: &State, t: &Theme) -> El {
-    let mut tabs = row()
-        .key("motion-navigation")
-        .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(2.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+    let mut tabs = widgets::navigation("motion-navigation", t);
     for (tool, key, name, icon) in [
         (Tool::Motion, "motion-tab", "Motion", Icon::Motion),
         (Tool::Text, "motion-text-tab", "Text", Icon::MotionText),
         (Tool::Canvas, "motion-canvas-tab", "Canvas", Icon::Canvas),
     ] {
         let active = s.motion.tool == Some(tool);
-        let ink = if active { t.panel } else { t.text_secondary };
         tabs = tabs.child(
-            col()
-                .key(key)
-                .role("button")
-                .label(name)
-                .checked(active)
-                .focusable(true)
-                .w(0.0)
-                .grow(1.0)
-                .h(44.0)
-                .gap(3.0)
-                .center()
-                .radius(7.0)
-                .fill(if active { t.text } else { Color::TRANSPARENT })
-                .hover(if active { t.text } else { t.hover })
-                .cursor(Cursor::Pointer)
-                .child(icons::icon(icon, 18.0, ink))
-                .child(widgets::label(name, 11.0, 500.0, ink))
+            widgets::navigation_tab(key, name, active, t, |ink| icons::icon(icon, 18., ink))
                 .on_press(move |s: &mut State, tx: &mut Tx| s.open_tool(tool, tx)),
         );
     }

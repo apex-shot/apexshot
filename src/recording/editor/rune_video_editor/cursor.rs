@@ -153,16 +153,18 @@ pub(super) fn overlay(c: &Clip, view: (f64, f64, f64, f64), width: f32, height: 
 
 pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     let settings = c.model.cursor;
-    let mut style = w::section("cursor-style", t)
-        .gap(6.0)
-        .child(w::section_header("Pointer", t))
-        .child(choices(
-            "pointer-visible",
-            &[("Show", false), ("Hide", true)],
-            settings.hidden,
-            |c, v| c.model.cursor.hidden = v,
-            t,
-        ));
+    let mut style = w::section("cursor-style", t).gap(6.0).child(
+        w::toggle_button("pointer-visible", "Show pointer", !settings.hidden, t).on_press(
+            |s: &mut Editor, _: &mut Tx| {
+                if let Some(c) = &mut s.clip {
+                    c.model.cursor.hidden = !c.model.cursor.hidden;
+                }
+            },
+        ),
+    );
+    if settings.hidden {
+        return style;
+    }
     for group in c.cursor_tiles.chunks(3) {
         let mut line = row().w_full().gap(6.0);
         for (theme, pixels) in group {
@@ -219,18 +221,22 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     let motion = w::section("cursor-motion", t)
         .gap(6.0)
         .child(w::section_header("Movement", t))
-        .child(choices(
-            "motion-preset",
-            &[
-                ("Focused", Some(CursorMotionStyle::Focused)),
-                ("Smooth", Some(CursorMotionStyle::Smooth)),
-            ],
-            settings.matching_motion_preset(),
-            |c, v| {
-                if let Some(preset) = v {
-                    c.model.cursor.apply_motion_preset(preset);
-                }
-            },
+        .child(w::property_row(
+            "Style",
+            choices(
+                "motion-preset",
+                &[
+                    ("Focused", Some(CursorMotionStyle::Focused)),
+                    ("Smooth", Some(CursorMotionStyle::Smooth)),
+                ],
+                settings.matching_motion_preset(),
+                |c, v| {
+                    if let Some(preset) = v {
+                        c.model.cursor.apply_motion_preset(preset);
+                    }
+                },
+                t,
+            ),
             t,
         ))
         .child(w::property_row(
@@ -276,14 +282,6 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
                 ("Off", ClickEffect::None),
                 ("Ripple", ClickEffect::Ripple),
                 ("Circle", ClickEffect::Circle),
-            ],
-            settings.click_effect,
-            |c, v| c.model.cursor.click_effect = v,
-            t,
-        ))
-        .child(choices(
-            "click-extra",
-            &[
                 ("Spotlight", ClickEffect::Spotlight),
                 ("Echo", ClickEffect::Echo),
             ],
