@@ -7,16 +7,23 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Shell};
 
 use super::card::WIDTH;
 use super::window::{escape_closes, Appearance};
-use super::{ai_names, cloud_limit, display_picker, sign_in, studio, update};
+use super::{ai_names, cloud_limit, sign_in, studio};
+#[cfg(not(target_os = "windows"))]
+use super::{display_picker, update};
 use crate::ai_names::CardKind;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
 use crate::cloud::upload::{CloudLimit, CloudLimitKind};
 use crate::studio_entitlement::StudioEntitlementError;
+#[cfg(not(target_os = "windows"))]
 use crate::update::UpdateInfo;
+#[cfg(not(target_os = "windows"))]
 use crate::update_window::download::{Downloaded, Event as DownloadEvent};
+#[cfg(not(target_os = "windows"))]
 use crate::update_window::install::{InstallEvent, InstallMethod, Installed, PackageFormat};
+#[cfg(not(target_os = "windows"))]
 use crate::update_window::release::{ReleaseAsset, SelectedAssets};
+#[cfg(not(target_os = "windows"))]
 use crate::update_window::running::{OpenWork, RunningWindow};
 
 // The fakes run on the test's own thread, so each test sees only its own.
@@ -362,6 +369,7 @@ fn a_full_account_offers_more_room_or_tidying_up() {
 }
 
 /// How the fake installer ends.
+#[cfg(not(target_os = "windows"))]
 #[derive(Clone, Copy, PartialEq)]
 enum Ends {
     Installed,
@@ -370,6 +378,7 @@ enum Ends {
     Never,
 }
 
+#[cfg(not(target_os = "windows"))]
 thread_local! {
     static RECORDING: Cell<bool> = const { Cell::new(false) };
     static OPEN_EDITOR: Cell<bool> = const { Cell::new(false) };
@@ -379,6 +388,7 @@ thread_local! {
     static ENDS: Cell<Ends> = const { Cell::new(Ends::Installed) };
 }
 
+#[cfg(not(target_os = "windows"))]
 fn asset(name: &str) -> ReleaseAsset {
     ReleaseAsset {
         name: name.into(),
@@ -387,6 +397,7 @@ fn asset(name: &str) -> ReleaseAsset {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn update_services() -> update::Services {
     update::Services {
         assets: |_, _| {
@@ -475,6 +486,7 @@ fn update_services() -> update::Services {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn updating(method: InstallMethod) -> Window<update::State> {
     let state = update::State::new(
         UpdateInfo {
@@ -498,10 +510,12 @@ fn updating(method: InstallMethod) -> Window<update::State> {
     window
 }
 
+#[cfg(not(target_os = "windows"))]
 fn native() -> Window<update::State> {
     updating(InstallMethod::PackageKit(PackageFormat::Deb))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn downloaded() -> Window<update::State> {
     let mut window = native();
     window.click("primary");
@@ -510,6 +524,7 @@ fn downloaded() -> Window<update::State> {
     window
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn an_update_downloads_installs_and_restarts() {
     let mut window = native();
@@ -532,6 +547,7 @@ fn an_update_downloads_installs_and_restarts() {
     );
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn open_editors_are_closed_first_and_reopened_after() {
     let mut window = downloaded();
@@ -546,6 +562,7 @@ fn open_editors_are_closed_first_and_reopened_after() {
     assert_eq!(done(), ["close", "install", "reopen 1", "snooze"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_window_that_will_not_close_stops_the_install_without_losing_the_download() {
     let mut window = downloaded();
@@ -559,6 +576,7 @@ fn a_window_that_will_not_close_stops_the_install_without_losing_the_download() 
     assert_eq!(done(), ["close"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_recording_holds_the_install_until_it_stops() {
     let mut window = downloaded();
@@ -573,6 +591,7 @@ fn a_recording_holds_the_install_until_it_stops() {
     assert_eq!(done(), ["install"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_cancelled_password_prompt_leaves_the_download_ready() {
     let mut window = downloaded();
@@ -582,6 +601,7 @@ fn a_cancelled_password_prompt_leaves_the_download_ready() {
     assert_eq!(window.rt.state.page, update::Page::Ready);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_release_that_cannot_be_read_can_be_asked_for_again() {
     OFFLINE.set(true);
@@ -594,6 +614,7 @@ fn a_release_that_cannot_be_read_can_be_asked_for_again() {
     assert_eq!(window.rt.state.page, update::Page::Ready);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_download_can_be_cancelled_and_escape_does_not_end_it() {
     HOLD_DOWNLOAD.set(true);
@@ -608,6 +629,7 @@ fn a_download_can_be_cancelled_and_escape_does_not_end_it() {
     assert_eq!(done().last().map(String::as_str), Some("snooze"));
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn escape_does_not_leave_an_install_half_way() {
     let mut window = downloaded();
@@ -618,6 +640,7 @@ fn escape_does_not_leave_an_install_half_way() {
     assert!(!window.closed());
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_source_install_hands_over_to_the_terminal_updater() {
     let mut window = updating(InstallMethod::Terminal);
@@ -626,6 +649,7 @@ fn a_source_install_hands_over_to_the_terminal_updater() {
     assert_eq!(done(), ["terminal", "snooze"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_managed_install_says_why_and_offers_no_update() {
     let mut window = updating(InstallMethod::Unsupported("Managed by Nix.".into()));
@@ -637,6 +661,7 @@ fn a_managed_install_says_why_and_offers_no_update() {
     assert_eq!(done(), ["snooze"]);
 }
 
+#[cfg(not(target_os = "windows"))]
 fn picker() -> (
     Window<display_picker::State>,
     std::rc::Rc<Cell<Option<display_picker::Outcome>>>,
@@ -661,6 +686,7 @@ fn picker() -> (
     (window, outcome)
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn a_display_is_picked_by_click_number_or_arrows() {
     use display_picker::Outcome;

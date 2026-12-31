@@ -45,6 +45,18 @@ fn main() {
         });
     }
 
+    // The Rune sign-in card is a process of its own, started by whoever needs
+    // the account.
+    #[cfg(feature = "rune-cards")]
+    if std::env::args().nth(1).as_deref() == Some("sign-in-card") {
+        let purpose = std::env::args().nth(2);
+        if purpose.as_deref() == Some("connect") && !claim_connect_card() {
+            // The exit code the caller reads as "another card has this".
+            std::process::exit(2);
+        }
+        std::process::exit(app::cloud::sign_in::run_card(purpose.as_deref()));
+    }
+
     // The website opens `apexshot://` links: the Studio page hands a purchased
     // or recovered licence back, and the Cloud page asks the app to connect.
     // A link this build does not know is a normal launch, never a command.
@@ -160,6 +172,47 @@ fn main() {
         eprintln!("Failed to open settings window: {error}");
         std::process::exit(1);
     }
+}
+
+/// One card asking for a code is enough: false when another already is, after
+/// bringing it forward. Rune only does this itself off Windows.
+#[cfg(feature = "rune-cards")]
+fn claim_connect_card() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, TRUE};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        SW_RESTORE,
+    };
+
+    unsafe extern "system" fn raise(hwnd: HWND, owner: LPARAM) -> windows_sys::core::BOOL {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == owner as u32 && IsWindowVisible(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        TRUE
+    }
+
+    let name: Vec<u16> = format!("Local\\{}.sign-in-card", app::app_identity::app_id())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let holder = std::env::temp_dir().join("apexshot-sign-in-card.pid");
+    // The handle is never closed: Windows releases it when this process ends.
+    let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if mutex.is_null() || unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+        let _ = std::fs::write(&holder, std::process::id().to_string());
+        return true;
+    }
+    if let Some(pid) = std::fs::read_to_string(&holder)
+        .ok()
+        .and_then(|pid| pid.trim().parse::<u32>().ok())
+    {
+        unsafe { EnumWindows(Some(raise), pid as LPARAM) };
+    }
+    false
 }
 
 /// The steps that follow a finished setup, whether it came from the normal

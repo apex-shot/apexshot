@@ -97,6 +97,11 @@ impl Services {
             copy: |text| crate::utils::clipboard::copy_text_to_clipboard(text).is_ok(),
             invited: crate::usage_telemetry::record_cloud_nudge_clicked,
             announce: || {
+                // The capture shell gates auto-upload on its mirror.
+                #[cfg(target_os = "windows")]
+                if let Err(error) = crate::settings::actions::sync_shell_settings_on_start() {
+                    eprintln!("[cloud] could not refresh the shell settings: {error}");
+                }
                 let mut out = std::io::stdout();
                 let _ = writeln!(out, "{CONNECTED_LINE}").and_then(|()| out.flush());
             },
