@@ -397,6 +397,7 @@ fn a_dropdown_picks_a_value_and_closes() {
 fn a_desktop_that_owns_the_sound_locks_it() {
     CUSTOM_SOUND.set(false);
     let mut window = Window::open();
+    assert!(window.shows("locked-note"), "the reason is on the page");
     let sounds = disk().play_sounds;
     window.change("play-sounds");
     window.click("shutter-sound");
@@ -961,6 +962,12 @@ fn snapshot_every_page() {
             shoot(&format!("{theme}-{name}"), theme, "en", prepare);
         }
     }
+    CUSTOM_SOUND.set(false);
+    shoot("sound-locked", "dark", "en", |s, tx| {
+        s.go(Page::General);
+        tx.scroll_into_view("row-tray-icon");
+    });
+    CUSTOM_SOUND.set(true);
     shoot("rtl-recording", "dark", "ar", |s, _| s.go(Page::Recording));
     shoot("rtl-shortcuts", "dark", "ar", |s, _| s.go(Page::Shortcuts));
     shoot("rtl-saved", "dark", "ar", |s, tx| {

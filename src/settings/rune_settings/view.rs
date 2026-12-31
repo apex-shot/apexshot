@@ -312,6 +312,27 @@ fn section_block(s: &State, section: Section, th: &Theme) -> El {
         .w_full()
         .gap(2.0)
         .child(section_title(section.title, section.hint, th));
+    if let Some(why) = section.locked {
+        block = block.child(
+            row().key("locked-note").w_full().px(INSET).py(4.0).child(
+                row()
+                    .w_full()
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(10.0)
+                    .items_center()
+                    .radius(RADIUS)
+                    .fill(field_fill(th))
+                    .child(glyph(Glyph::Lock, 16.0, th.text_secondary))
+                    .child(
+                        styled(why, 12.0, 500.0, th.text)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            ),
+        );
+    }
     for item in section.rows {
         block = block.child(setting(s, item, th));
     }

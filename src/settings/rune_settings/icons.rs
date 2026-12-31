@@ -7,6 +7,7 @@ use rune::{canvas, Color, El, LineCap, LineJoin, Shape, StrokeStyle};
 pub(super) enum Glyph {
     Settings,
     Keyboard,
+    Lock,
     PictureInPicture2,
     Video,
     Camera,
@@ -37,6 +38,7 @@ impl Glyph {
         match self {
             Self::Settings => SETTINGS,
             Self::Keyboard => KEYBOARD,
+            Self::Lock => LOCK,
             Self::PictureInPicture2 => PICTURE_IN_PICTURE_2,
             Self::Video => VIDEO,
             Self::Camera => CAMERA,
@@ -100,6 +102,10 @@ pub(super) fn app_icon(size: f32) -> El {
 const SETTINGS: &[&str] = &[
     "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
     "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+];
+const LOCK: &[&str] = &[
+    "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-7a2 2 0 0 1 2 -2Z",
+    "M7 11V7a5 5 0 0 1 10 0v4",
 ];
 const KEYBOARD: &[&str] = &[
     "M10 8h.01",

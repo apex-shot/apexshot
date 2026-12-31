@@ -19,6 +19,8 @@ pub(super) struct Desktop {
 pub(super) struct Section {
     pub title: String,
     pub hint: Option<String>,
+    /// Why the section cannot be changed here.
+    pub locked: Option<String>,
     pub rows: Vec<Row>,
 }
 
@@ -127,6 +129,7 @@ fn section(title: String, rows: Vec<Row>) -> Section {
     Section {
         title,
         hint: None,
+        locked: None,
         rows,
     }
 }
@@ -134,6 +137,11 @@ fn section(title: String, rows: Vec<Row>) -> Section {
 impl Section {
     fn hint(mut self, hint: String) -> Self {
         self.hint = Some(hint);
+        self
+    }
+
+    fn locked(mut self, why: Option<String>) -> Self {
+        self.locked = why;
         self
     }
 }
@@ -389,16 +397,37 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         set: |c, value| c.ui_language = crate::i18n::sanitize_ui_language(value),
     };
 
-    let sound_hint = if desktop.custom_shutter_sound {
-        t("Played once, when the capture freezes. Saving or cropping stays silent.")
-    } else {
+    // Where the desktop plays the capture sound, ApexShot plays none and has
+    // nothing to offer.
+    let sound_locked = (!desktop.custom_shutter_sound).then(|| {
         t("Your desktop controls the capture sound on this route, so ApexShot cannot replace or disable it here and will not play an additional sound.")
-    };
+    });
     let sound = if ["Camera", "Classic", "Pop", "None"].contains(&config.shutter_sound.as_str()) {
         config.shutter_sound.clone()
     } else {
         DEFAULT_SHUTTER_SOUND.to_string()
     };
+
+    let mut shutter = setting_row(
+        "shutter-sound",
+        t("Shutter sound"),
+        Control::Select(choices(
+            [
+                ("Camera", t("Camera")),
+                ("Classic", t("Classic")),
+                ("Pop", t("Pop")),
+                ("None", t("None")),
+            ],
+            sound,
+            |c, value| c.shutter_sound = value.to_string(),
+        )),
+    )
+    .enabled(desktop.custom_shutter_sound && config.play_sounds);
+    if desktop.custom_shutter_sound {
+        shutter = shutter.hint(t(
+            "Played once, when the capture freezes. Saving or cropping stays silent.",
+        ));
+    }
 
     let screenshot = |id, on, set| check(id, t("Screenshot"), on, set);
     let recorded = |id, on, set| check(id, t("Recording"), on, set);
@@ -510,29 +539,18 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         section(
             t("Sounds"),
             vec![
-                flag_row("play-sounds", t("Play sounds"), config.play_sounds, |c, on| {
-                    c.play_sounds = on
-                })
-                .enabled(desktop.custom_shutter_sound),
-                setting_row(
-                    "shutter-sound",
-                    t("Shutter sound"),
-                    Control::Select(choices(
-                        [
-                            ("Camera", t("Camera")),
-                            ("Classic", t("Classic")),
-                            ("Pop", t("Pop")),
-                            ("None", t("None")),
-                        ],
-                        sound,
-                        |c, value| c.shutter_sound = value.to_string(),
-                    )),
+                flag_row(
+                    "play-sounds",
+                    t("Play sounds"),
+                    config.play_sounds && desktop.custom_shutter_sound,
+                    |c, on| c.play_sounds = on,
                 )
-                .hint(sound_hint)
-                .enabled(desktop.custom_shutter_sound && config.play_sounds),
+                .enabled(desktop.custom_shutter_sound),
+                shutter,
             ],
         )
-        .hint(t("Control the sound ApexShot makes when it captures.")),
+        .hint(t("Control the sound ApexShot makes when it captures."))
+        .locked(sound_locked),
         section(
             t("System tray"),
             vec![flag_row(
