@@ -876,12 +876,12 @@ fn keys(letter: char) -> (Key, Mods) {
 fn a_recorded_shortcut_is_saved_and_syncs_the_hotkeys() {
     let mut window = Window::on(Page::Shortcuts);
     window.click("shortcut-capture-area");
-    assert!(window.shows("shortcut-popover"));
+    assert!(!window.shows("shortcut-popover"), "nothing is held yet");
     assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true]);
 
     let (key, mods) = keys('r');
     window.press(key, mods);
-    assert!(window.reads("Saved"));
+    assert!(window.shows("shortcut-popover"));
     window.advance(1.2);
     assert!(!window.shows("shortcut-popover"), "it leaves by itself");
     window.advance(SAVE_DELAY);
@@ -954,7 +954,7 @@ fn held_modifiers_show_and_the_popover_stays_inside_the_window() {
         .rt
         .physical_input(rune::PhysicalInput::Modifiers(held));
     window.advance(0.1);
-    assert!(window.reads("Ctrl") && window.reads("Shift"));
+    assert!(window.reads("ctrl") && window.reads("shift"));
     let popover = window
         .rt
         .elements()
@@ -1356,6 +1356,15 @@ fn snapshot_every_page() {
                     },
                 };
                 s.captured_key(&event, Some('x'), tx);
+            }),
+            ("shortcut-held", |s, _| {
+                s.go(Page::Shortcuts);
+                s.record_shortcut("shortcut-capture-area", "Capture Area".into(), |_, _| {});
+                s.modifiers_changed(Mods {
+                    ctrl: true,
+                    shift: true,
+                    ..Mods::default()
+                });
             }),
             ("cloud", |s, _| s.go(Page::Cloud)),
             ("sign-in", |s, _| {

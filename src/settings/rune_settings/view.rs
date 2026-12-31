@@ -490,6 +490,25 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
             } else {
                 shortcuts_page::keys(&value, theme)
             };
+            // While it records, the row's keys fade and it says how to leave.
+            let recording = shortcuts_page::recording_line(s, id, theme);
+            let shown = if recording.is_some() {
+                shown.opacity(0.4)
+            } else {
+                shown
+            };
+            let edge = if recording.is_some() {
+                theme.accent
+            } else {
+                rune::Color::TRANSPARENT
+            };
+            if let Some((line, color)) = recording {
+                words = words.child(
+                    styled(line, 12.0, 500.0, color)
+                        .wrap()
+                        .key("shortcut-status"),
+                );
+            }
             let record = el()
                 .key(id)
                 .role("button")
@@ -497,6 +516,7 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                 .focusable(true)
                 .radius(RADIUS)
                 .fill(field_fill(theme))
+                .border(1.0, edge)
                 .hover(ink(theme).alpha(0.10))
                 .cursor(Cursor::Pointer)
                 .child(

@@ -15,11 +15,15 @@ use super::pages::{self, Control, SetShortcut};
 use super::{Message, Page, State};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::hotkeys::conflicts::{apexshot_owner, Combo};
-use crate::i18n::{empty_shortcut_label, t, tfmt};
+use crate::i18n::{t, tfmt};
 use crate::settings::shortcuts::{handle_shortcut_key, ShortcutKeyOutcome};
 
-const WIDTH: f32 = 300.0;
-const HEIGHT: f32 = 122.0;
+/// The keys, and the popover's padding around them.
+const KEY: f32 = 42.0;
+const MODIFIER: f32 = 66.0;
+const KEY_GAP: f32 = 6.0;
+const PAD: f32 = 11.0;
+const HEIGHT: f32 = KEY + 3.0 + 2.0 * PAD;
 /// The pointer from the popover to its row, and the space beyond it.
 const TAIL: f32 = 8.0;
 const GAP: f32 = 4.0;
@@ -50,7 +54,7 @@ enum Recording {
         why: String,
         at: f64,
     },
-    /// Saved, or removed when empty. The popover leaves at `until`.
+    /// Saved. The popover leaves at `until`.
     Saved {
         keys: String,
         until: f64,
@@ -217,7 +221,11 @@ impl State {
                 }
                 None => self.save_shortcut(label, tx),
             },
-            ShortcutKeyOutcome::Disable => self.save_shortcut(String::new(), tx),
+            // Removed: there are no keys to show.
+            ShortcutKeyOutcome::Disable => {
+                self.save_shortcut(String::new(), tx);
+                self.end_capture();
+            }
             ShortcutKeyOutcome::Ignore => {}
         }
         true
@@ -316,94 +324,124 @@ pub(super) fn keys(shortcut: &str, th: &Theme) -> El {
     caps
 }
 
-/// A key as it sits on a keyboard: a face over its lower edge.
-fn keycap(name: &str, color: Color, th: &Theme) -> El {
-    let light = th.bg == Color::srgb(0xFFFFFF);
-    let (top, bottom, lip, edge) = if light {
-        (0xFFFFFF, 0xF0F1F3, 0xC4C6CC, Color::BLACK.alpha(0.10))
-    } else {
-        (0x35353A, 0x27272B, 0x0B0B0D, Color::WHITE.alpha(0.09))
-    };
-    let mut face = el()
-        .h(40.0)
-        .px(10.0)
-        .radius(8.0)
-        .linear_gradient(PI, [(0.0, Color::srgb(top)), (1.0, Color::srgb(bottom))])
-        .border(1.0, edge);
-    // Modifiers are wide with their name in the corner, as on a keyboard.
-    face = if matches!(name, "Ctrl" | "Alt" | "Shift" | "Super") {
-        face.min_w(60.0)
-            .pb(5.0)
-            .items_end()
-            .justify_end()
-            .child(styled(name, 11.5, 600.0, color))
-    } else {
-        face.min_w(40.0)
-            .center()
-            .child(styled(name, 16.0, 600.0, color))
-    };
-    col().pb(3.0).radius(9.0).fill(Color::srgb(lip)).child(face)
+/// The popover's colours: keys a shade darker than what they sit on.
+struct Look {
+    panel: Color,
+    edge: Color,
+    face: [Color; 2],
+    lip: Color,
+    ink: Color,
+    refused: Color,
+    saved: Color,
 }
 
-fn keycaps(shortcut: &str, color: Color, th: &Theme) -> El {
-    let mut caps = row().gap(6.0).items_center().dir(Direction::Ltr);
-    for part in shortcut.split('+').filter(|part| !part.is_empty()) {
-        caps = caps.child(keycap(part, color, th));
+fn look(th: &Theme) -> Look {
+    let rgb = Color::srgb;
+    if th.bg == rgb(0xFFFFFF) {
+        Look {
+            panel: rgb(0xE7E8EC),
+            edge: Color::BLACK.alpha(0.10),
+            face: [rgb(0xFFFFFF), rgb(0xF4F5F7)],
+            lip: rgb(0xB9BBC2),
+            ink: rgb(0x55575E),
+            refused: rgb(0xC8323D),
+            saved: rgb(0x12853F),
+        }
+    } else {
+        Look {
+            panel: rgb(0x2B2B2F),
+            edge: Color::WHITE.alpha(0.10),
+            face: [rgb(0x2A2A2D), rgb(0x1B1B1D)],
+            lip: rgb(0x0B0B0C),
+            ink: rgb(0xB4B4BA),
+            refused: rgb(0xFF8F98),
+            saved: rgb(0x74D99C),
+        }
     }
-    caps
 }
 
-/// What the popover shows: the keys and the line under them.
-fn face(capture: &Capture, th: &Theme) -> (El, El) {
-    let hint = |words: String, color: Color| {
-        styled(words, 12.0, 500.0, color)
-            .wrap()
-            .w_full()
-            .align(rune::Align::Center)
-            .key("shortcut-status")
+/// The mark in a modifier's corner, drawn so no font has to have it.
+fn modifier_mark(name: &str) -> Option<&'static str> {
+    match name {
+        "Ctrl" => Some("M2.5 7.5L6 4L9.5 7.5"),
+        "Alt" => Some("M1.5 3H4.5L8 9H10.5M7 3H10.5"),
+        "Shift" => Some("M6 1.5L10.5 6H8.5V10H3.5V6H1.5Z"),
+        "Super" => Some("M6 1.5L10.5 6L6 10.5L1.5 6Z"),
+        _ => None,
+    }
+}
+
+fn key_width(name: &str) -> f32 {
+    if modifier_mark(name).is_some() {
+        MODIFIER
+    } else {
+        KEY.max(18.0 + 9.0 * name.chars().count() as f32)
+    }
+}
+
+/// How wide the popover is around `shortcut`.
+fn popover_width(shortcut: &str) -> f32 {
+    let parts: Vec<&str> = shortcut.split('+').filter(|p| !p.is_empty()).collect();
+    let keys: f32 = parts.iter().map(|part| key_width(part)).sum();
+    keys + KEY_GAP * parts.len().saturating_sub(1) as f32 + 2.0 * PAD
+}
+
+/// A key as it sits on a keyboard: a face lit from above over its lower edge.
+fn keycap(name: &str, color: Color, look: &Look) -> El {
+    let mut face = col()
+        .w(key_width(name))
+        .h(KEY)
+        .radius(7.0)
+        .linear_gradient(PI, [(0.0, look.face[0]), (1.0, look.face[1])])
+        .border_gradient(1.0, look.edge, Color::TRANSPARENT);
+    face = match modifier_mark(name) {
+        // The mark over the name, both in the right-hand corner.
+        Some(mark) => {
+            let shape = Shape::new()
+                .stroke_svg(mark, 1.2, LineCap::Round, color)
+                .view_box(12.0, 12.0);
+            face.items_end()
+                .justify_between()
+                .px(8.0)
+                .py(6.0)
+                .child(canvas(shape).size(11.0, 11.0).inert())
+                .child(styled(name.to_lowercase(), 11.0, 500.0, color))
+        }
+        None => face.center().child(styled(name, 14.0, 500.0, color)),
     };
-    let how = || {
-        hint(
-            t("Press Esc to cancel or Backspace to disable the keyboard shortcut"),
-            th.text_muted,
-        )
-    };
-    let nothing = || styled(empty_shortcut_label(), 14.0, 600.0, th.text_muted);
+    col().pb(3.0).radius(8.0).fill(look.lip).child(face)
+}
+
+/// The keys the popover shows and their colour; none before anything is held.
+fn shown(capture: &Capture, look: &Look) -> Option<(String, Color)> {
     match &capture.state {
         Recording::Waiting => {
             let held = held_names(capture.held);
-            let caps = if !held.is_empty() {
-                keycaps(&held, th.text, th)
-            } else if capture.current.is_empty() {
-                nothing()
-            } else {
-                // What it is now, waiting to be replaced.
-                keycaps(&capture.current, th.text, th).opacity(0.4)
-            };
-            (caps, how())
+            (!held.is_empty()).then_some((held, look.ink))
         }
-        Recording::Refused { keys, why, .. } => {
-            (keycaps(keys, th.danger, th), hint(why.clone(), th.danger))
-        }
-        Recording::Saved { keys, .. } => {
-            let green = Color::srgb(if th.bg == Color::srgb(0xFFFFFF) {
-                0x12853F
-            } else {
-                0x2CC56C
-            });
-            let caps = if keys.is_empty() {
-                nothing()
-            } else {
-                keycaps(keys, green, th)
-            };
-            (caps, hint(t("Saved"), green))
-        }
+        Recording::Refused { keys, .. } => Some((keys.clone(), look.refused)),
+        Recording::Saved { keys, .. } => Some((keys.clone(), look.saved)),
     }
 }
 
-/// The popover by the row being recorded, pointing at its keys.
+/// What the row being recorded says under its title: how to leave, or why the
+/// keys were refused.
+pub(super) fn recording_line(s: &State, row: &str, th: &Theme) -> Option<(String, Color)> {
+    let capture = s.capture.as_ref().filter(|capture| capture.row == row)?;
+    Some(match &capture.state {
+        Recording::Refused { why, .. } => (why.clone(), th.danger),
+        Recording::Waiting | Recording::Saved { .. } => (
+            t("Press Esc to cancel or Backspace to disable the keyboard shortcut"),
+            th.text_muted,
+        ),
+    })
+}
+
+/// The popover by the row being recorded: only the keys, pointing at their row.
 pub(super) fn popover(s: &State, th: &Theme, cx: &mut Cx<State>) -> Option<El> {
     let capture = s.capture.as_ref()?;
+    let look = look(th);
+    let (shortcut, color) = shown(capture, &look)?;
     let (window_width, window_height) = cx.window_size();
     let [x, y, width, height] = rune::memo::layout_with(capture.row, |rect| rect).unwrap_or([
         window_width / 2.0,
@@ -411,9 +449,10 @@ pub(super) fn popover(s: &State, th: &Theme, cx: &mut Cx<State>) -> Option<El> {
         0.0,
         0.0,
     ]);
+    let panel_width = popover_width(&shortcut);
     let centre = x + width / 2.0;
-    let left = (centre - WIDTH / 2.0)
-        .min(window_width - WIDTH - MARGIN)
+    let left = (centre - panel_width / 2.0)
+        .min(window_width - panel_width - MARGIN)
         .max(MARGIN);
     // Above the row when there is room, below it when there is not.
     let above = y - GAP - TAIL - HEIGHT >= MARGIN;
@@ -427,28 +466,20 @@ pub(super) fn popover(s: &State, th: &Theme, cx: &mut Cx<State>) -> Option<El> {
         _ => 0.0,
     };
 
-    let (caps, status) = face(capture, th);
-    let panel = col()
+    let mut caps = row().key("shortcut-keys").gap(KEY_GAP).dir(Direction::Ltr);
+    for part in shortcut.split('+').filter(|part| !part.is_empty()) {
+        caps = caps.child(keycap(part, color, &look));
+    }
+    let panel = row()
         .key("shortcut-card")
-        .w(WIDTH)
+        .w(panel_width)
         .h(HEIGHT)
-        .px(16.0)
-        .gap(10.0)
-        .items_center()
-        .justify_center()
+        .center()
         .radius(14.0)
-        .fill(th.panel)
-        .border(1.0, th.border_strong)
-        .shadow(8.0, 28.0, th.shadow)
-        .child(
-            row()
-                .key("shortcut-keys")
-                .h(46.0)
-                .items_center()
-                .justify_center()
-                .child(caps),
-        )
-        .child(status)
+        .fill(look.panel)
+        .border(1.0, look.edge)
+        .shadow(6.0, 20.0, th.shadow)
+        .child(caps)
         .absolute(0.0, if above { 0.0 } else { TAIL });
 
     let (triangle, sides) = if above {
@@ -457,8 +488,8 @@ pub(super) fn popover(s: &State, th: &Theme, cx: &mut Cx<State>) -> Option<El> {
         ("M0 8L8 0L16 8Z", "M0 8L8 0L16 8")
     };
     let shape = Shape::new()
-        .fill_svg(triangle, th.panel)
-        .stroke_svg(sides, 1.0, LineCap::Butt, th.border_strong)
+        .fill_svg(triangle, look.panel)
+        .stroke_svg(sides, 1.0, LineCap::Butt, look.edge)
         .view_box(16.0, 8.0);
     // Over the panel's edge, so the two read as one outline.
     let tail = canvas(shape)
@@ -466,7 +497,7 @@ pub(super) fn popover(s: &State, th: &Theme, cx: &mut Cx<State>) -> Option<El> {
         .inert()
         .key("shortcut-tail")
         .absolute(
-            (centre - left - 8.0).clamp(14.0, WIDTH - 30.0),
+            (centre - left - 8.0).clamp(12.0, (panel_width - 28.0).max(12.0)),
             if above { HEIGHT - 1.0 } else { 1.0 },
         );
 
@@ -475,7 +506,7 @@ pub(super) fn popover(s: &State, th: &Theme, cx: &mut Cx<State>) -> Option<El> {
             .role("dialog")
             .label(format!("{} · {}", t("Set Shortcut"), capture.title))
             .absolute(left + shift, top)
-            .size(WIDTH, HEIGHT + TAIL)
+            .size(panel_width, HEIGHT + TAIL)
             .child(panel)
             .child(tail)
             .modal(true, |s: &mut State| s.end_capture()),
