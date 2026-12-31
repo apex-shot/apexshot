@@ -1,13 +1,18 @@
-//! The small windows that come and go around a capture: offers, sign-in,
-//! updates and the display picker.
+//! The small windows that come and go around a capture, drawn with Rune: the
+//! Studio offer, AI names, the Cloud limit and sign-in, updates and the
+//! display picker.
 //!
-//! What each says is in `content`, and `styles` holds three ways of drawing
-//! it, to choose between. The pictures are drawn by
-//! `scripts/render-card-icons.py`. Nothing here is wired to the windows yet.
+//! Built with the `rune-cards` feature and selected with
+//! `APEXSHOT_CARDS_BACKEND=rune`; the GTK windows stay the default. The white
+//! marks are drawn by `scripts/render-card-icons.py`.
 
-mod content;
+pub(crate) mod ai_names;
+pub(crate) mod card;
+pub(crate) mod cloud_limit;
 #[cfg(test)]
 mod gallery;
 mod icon;
-mod shell;
-mod styles;
+pub(crate) mod studio;
+pub(crate) mod window;
+
+pub(crate) use window::selected;

@@ -1,0 +1,236 @@
+//! The card the small windows are: a colour of the feature's own fading down
+//! behind one white mark, the words under it and one full-width action. Type
+//! and buttons are those of Settings and History.
+
+use std::f32::consts::PI;
+
+use rune::{col, el, row, text, Color, Cursor, Direction, El, TextStyle};
+
+use super::icon::{icon, Icon};
+use crate::capture::editor::rune_image_editor::theme::Theme;
+use crate::i18n::t;
+use crate::rune_ui::{button, field_fill, glyph, styled, Glyph, RADIUS};
+
+pub(crate) const WIDTH: f32 = 360.0;
+const STAGE: f32 = 176.0;
+
+/// Which feature a card belongs to. Each has its own colour.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Feature {
+    Studio,
+    Cloud,
+    AiNames,
+    Update,
+    Success,
+    Failure,
+}
+
+impl Feature {
+    /// The colour at the top, the shade a dark card passes through on the way
+    /// down, and the button under the pointer.
+    fn colours(self) -> [u32; 3] {
+        match self {
+            Self::Studio => [0xFF670D, 0x9C2C07, 0xFF7C2E],
+            Self::Cloud => [0x2C74EE, 0x163E85, 0x4A89F1],
+            Self::AiNames => [0xDB3F8C, 0x7C1F50, 0xE25A9D],
+            Self::Update => [0x7C52F5, 0x3D2791, 0x8F6BF7],
+            Self::Success => [0x17A354, 0x0B5A30, 0x1FB862],
+            Self::Failure => [0xDF3B36, 0x7E1C1C, 0xE65652],
+        }
+    }
+
+    pub(crate) fn colour(self) -> Color {
+        Color::srgb(self.colours()[0])
+    }
+}
+
+/// A button: `id` is how its window knows it was pressed.
+pub(crate) struct Action {
+    pub id: &'static str,
+    pub label: String,
+    pub enabled: bool,
+}
+
+impl Action {
+    pub(crate) fn new(id: &'static str, label: String) -> Self {
+        Self {
+            id,
+            label,
+            enabled: true,
+        }
+    }
+}
+
+pub(crate) struct Card {
+    pub feature: Feature,
+    pub icon: Icon,
+    pub title: String,
+    pub body: String,
+    /// The code, the progress bar or the licence field, under the words.
+    pub extra: Option<El>,
+    pub notes: Vec<String>,
+    pub main: Option<Action>,
+    pub others: Vec<Action>,
+}
+
+impl Card {
+    pub(crate) fn new(feature: Feature, icon: Icon, title: String, body: String) -> Self {
+        Self {
+            feature,
+            icon,
+            title,
+            body,
+            extra: None,
+            notes: Vec::new(),
+            main: None,
+            others: Vec::new(),
+        }
+    }
+}
+
+/// Text that wraps.
+fn para(content: String, size: f32, weight: f32, line: f32, color: Color) -> El {
+    let mut style = TextStyle::new(size, weight);
+    style.line_height = line;
+    text(content).font(style).color(color).wrap().w_full()
+}
+
+/// `card` as the whole of its window. `wire` gives each button its handler;
+/// the close button's id is `close`.
+pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El) -> El {
+    let [top, deep, hover] = card.feature.colours();
+    let colour = Color::srgb(top);
+    // A light card passes through a tint of the colour, a dark one through a
+    // deeper shade of it, which keeps the fade from turning muddy.
+    let middle = if th.bg == Color::srgb(0xFFFFFF) {
+        colour.alpha(0.5)
+    } else {
+        Color::srgb(deep)
+    };
+    let stage = el()
+        .key("stage")
+        .w_full()
+        .h(STAGE)
+        .linear_gradient(PI, [(0.0, colour), (0.55, middle), (1.0, th.panel)])
+        .center()
+        .window_drag()
+        .child(icon(card.icon, 88.0));
+
+    let mut words = col()
+        .w_full()
+        .px(22.0)
+        .pt(4.0)
+        .pb(if card.others.is_empty() { 22.0 } else { 14.0 })
+        .gap(6.0)
+        .child(para(card.title, 17.0, 600.0, 23.0, th.text))
+        .child(para(card.body, 12.5, 400.0, 19.0, th.text_secondary));
+    if let Some(extra) = card.extra {
+        words = words.child(extra);
+    }
+    for note in card.notes {
+        words = words.child(para(note, 12.0, 400.0, 17.0, th.text_muted));
+    }
+    if let Some(action) = card.main {
+        let main = button(action.id, &action.label, true, action.enabled, th)
+            .w_full()
+            .h(38.0)
+            .radius(10.0)
+            .fill(colour)
+            .hover_fill(Color::srgb(hover));
+        words = words.child(el().h(8.0)).child(if action.enabled {
+            wire(action.id, main)
+        } else {
+            main
+        });
+    }
+    if !card.others.is_empty() {
+        let mut others = row().w_full().gap(4.0).justify_center();
+        for action in card.others {
+            let other = button(action.id, &action.label, false, action.enabled, th)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(th.hover);
+            others = others.child(if action.enabled {
+                wire(action.id, other)
+            } else {
+                other
+            });
+        }
+        words = words.child(others);
+    }
+
+    let close = el()
+        .key("close")
+        .role("button")
+        .label(t("Close"))
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .size(28.0, 28.0)
+        .radius(14.0)
+        .fill(Color::BLACK.alpha(0.26))
+        .center()
+        .pin(None, Some(12.0), Some(12.0), None)
+        .child(glyph(Glyph::X, 14.0, Color::WHITE));
+
+    col()
+        .key("card")
+        .w_full()
+        .fill(th.panel)
+        .child(stage)
+        .child(words)
+        .child(wire("close", close))
+}
+
+/// A sign-in code, one cell a character, as Settings draws it.
+pub(crate) fn code_cells(th: &Theme, code: &str) -> El {
+    let mut cells = row()
+        .key("code")
+        .w_full()
+        .gap(4.0)
+        .pt(8.0)
+        .items_center()
+        .dir(Direction::Ltr);
+    for character in code.chars() {
+        cells = cells.child(match character {
+            '-' => el()
+                .w(10.0)
+                .center()
+                .child(styled("–", 16.0, 600.0, th.text_muted)),
+            other => el()
+                .size(32.0, 42.0)
+                .radius(RADIUS)
+                .fill(field_fill(th))
+                .center()
+                .child(styled(other.to_string().trim(), 19.0, 600.0, th.text)),
+        });
+    }
+    cells
+}
+
+/// A bar `done` of the way along, with what is under each end.
+pub(crate) fn progress(th: &Theme, feature: Feature, done: f32, left: String, right: String) -> El {
+    col()
+        .key("progress")
+        .w_full()
+        .pt(8.0)
+        .gap(6.0)
+        .child(
+            el().w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(th.control_track)
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .w_frac(done.clamp(0.0, 1.0))
+                        .h_full()
+                        .radius(2.0)
+                        .fill(feature.colour()),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(styled(left, 12.0, 400.0, th.text_muted))
+                .child(styled(right, 12.0, 600.0, th.text_secondary)),
+        )
+}
