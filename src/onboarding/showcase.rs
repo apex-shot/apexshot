@@ -16,26 +16,29 @@ pub fn brand_mark(_dark: bool) -> DrawingArea {
     mark.set_content_height(40);
     mark.set_halign(Align::Center);
     mark.set_can_target(false);
-    mark.set_draw_func(move |_, cr, width, _| {
-        let u = f64::from(width) / 128.0;
-        let (x, y, w, r) = (8.0 * u, 8.0 * u, 112.0 * u, 24.0 * u);
-        cr.new_sub_path();
-        cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
-        cr.arc(x + w - r, y + w - r, r, 0.0, FRAC_PI_2);
-        cr.arc(x + r, y + w - r, r, FRAC_PI_2, PI);
-        cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
-        cr.close_path();
-        cr.set_source_rgb(0.914, 0.329, 0.125);
-        let _ = cr.fill();
-        cr.move_to(24.0 * u, 96.0 * u);
-        cr.curve_to(40.0 * u, 96.0 * u, 48.0 * u, 20.0 * u, 64.0 * u, 20.0 * u);
-        cr.curve_to(80.0 * u, 20.0 * u, 88.0 * u, 96.0 * u, 104.0 * u, 96.0 * u);
-        cr.set_source_rgb(1.0, 1.0, 1.0);
-        cr.set_line_width(14.0 * u);
-        cr.set_line_cap(gtk4::cairo::LineCap::Round);
-        let _ = cr.stroke();
-    });
+    mark.set_draw_func(move |_, cr, width, _| paint_brand(cr, f64::from(width)));
     mark
+}
+
+/// Paint the brand mark in a `width`-wide square.
+pub(super) fn paint_brand(cr: &cairo::Context, width: f64) {
+    let u = width / 128.0;
+    let (x, y, w, r) = (8.0 * u, 8.0 * u, 112.0 * u, 24.0 * u);
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + w - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + w - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+    cr.set_source_rgb(0.914, 0.329, 0.125);
+    let _ = cr.fill();
+    cr.move_to(24.0 * u, 96.0 * u);
+    cr.curve_to(40.0 * u, 96.0 * u, 48.0 * u, 20.0 * u, 64.0 * u, 20.0 * u);
+    cr.curve_to(80.0 * u, 20.0 * u, 88.0 * u, 96.0 * u, 104.0 * u, 96.0 * u);
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.set_line_width(14.0 * u);
+    cr.set_line_cap(cairo::LineCap::Round);
+    let _ = cr.stroke();
 }
 
 /// Keep the welcome brand; give later pages a compact visual of their subject
@@ -52,22 +55,34 @@ pub fn step_mark(step: OnboardingStep, dark: bool) -> DrawingArea {
     mark.set_can_target(false);
     mark.set_draw_func(move |widget, cr, width, height| {
         let color = widget.color();
-        let ink = Ink {
-            foreground: (
-                f64::from(color.red()),
-                f64::from(color.green()),
-                f64::from(color.blue()),
-            ),
-            background: if dark {
-                (25.0 / 255.0, 25.0 / 255.0, 25.0 / 255.0)
-            } else {
-                (244.0 / 255.0, 242.0 / 255.0, 238.0 / 255.0)
-            },
-        };
+        let foreground = (
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+        );
         cr.scale(f64::from(width) / 96.0, f64::from(height) / 52.0);
-        paint(cr, step, ink);
+        paint_step(cr, step, foreground, dark);
     });
     mark
+}
+
+/// Paint `step`'s illustration on its 96 by 52 grid in `foreground` ink.
+pub(super) fn paint_step(
+    cr: &cairo::Context,
+    step: OnboardingStep,
+    foreground: (f64, f64, f64),
+    dark: bool,
+) {
+    let background = if dark {
+        (25.0 / 255.0, 25.0 / 255.0, 25.0 / 255.0)
+    } else {
+        (244.0 / 255.0, 242.0 / 255.0, 238.0 / 255.0)
+    };
+    let ink = Ink {
+        foreground,
+        background,
+    };
+    paint(cr, step, ink);
 }
 
 #[derive(Clone, Copy)]

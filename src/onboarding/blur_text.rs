@@ -127,7 +127,7 @@ pub(super) fn reveal(
 
 /// Keep the reveal clock linear; easing applies within each character's turn,
 /// never to the stagger itself (which would skip or reverse the entrance).
-fn character_progress(
+pub(super) fn character_progress(
     elapsed_ms: f64,
     delay_ms: f64,
     duration_ms: f64,

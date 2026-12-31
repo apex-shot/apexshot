@@ -33,6 +33,8 @@ pangocairo = "0.21"
 unicode-segmentation = "1"
 gdk4x11 = { package = "gdk4-x11", version = "0.10" }
 gtk4-layer-shell = "0.7.1"
+# Experimental Rune window backends; pinned to a dev revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "daaccd1eabb4b63e551785b6e8fa4eec2abb89dc", optional = true, features = ["native-file-dialog"] }
 
 # error handling
 thiserror = "2.0.16"
@@ -101,6 +103,9 @@ tesseract-ocr = ["dep:tesseract"]
 # Build with: cargo build --features flatpak
 flatpak = []
 nix = []
+# The Rune port of first-run onboarding, selected at run time with
+# APEXSHOT_ONBOARDING_BACKEND=rune. The GTK window stays the default.
+rune-onboarding = ["dep:rune"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
 # itself is built for debugging.
