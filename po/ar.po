@@ -6633,3 +6633,5 @@ msgstr "موضع العلامة المائية"
 msgid "or click to browse"
 msgstr "أو انقر للتصفح"
 
+msgid "No previous capture area is available."
+msgstr "لا تتوفر منطقة التقاط سابقة."

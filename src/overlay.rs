@@ -30,4 +30,4 @@ pub use api::{
 pub(crate) use capture_menu::choose_capture_mode_on_layer_shell;
 pub use capture_menu::{choose_capture_mode, CaptureMenuAction, CaptureMenuResult};
 pub(crate) use monitor_picker::default_target_monitor_choice;
-pub use monitor_picker::{select_target_monitor_choice, MonitorChoice};
+pub use monitor_picker::{list_monitors, select_target_monitor_choice, MonitorChoice};

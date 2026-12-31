@@ -6725,3 +6725,5 @@ msgstr "Position du filigrane"
 msgid "or click to browse"
 msgstr "ou cliquez pour parcourir"
 
+msgid "No previous capture area is available."
+msgstr "Aucune zone de capture précédente n’est disponible."

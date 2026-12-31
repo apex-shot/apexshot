@@ -6712,3 +6712,5 @@ msgstr "Posición de la marca de agua"
 msgid "or click to browse"
 msgstr "o haz clic para examinar"
 
+msgid "No previous capture area is available."
+msgstr "No hay ninguna área de captura anterior disponible."

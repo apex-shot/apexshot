@@ -816,6 +816,15 @@ fn run_daemon_with_gtk_on_main_thread() {
                 );
                 let _ = reply.send(result);
             }
+            GtkWork::CapturePreviousArea { reply } => {
+                eprintln!("[gtk] CapturePreviousArea received");
+                let result = apexshot::capture_overlay::capture_previous_area_file_via_cpp()
+                    .map_err(|e| match e {
+                        apexshot::SelectionError::Cancelled => "cancelled".to_string(),
+                        other => other.to_string(),
+                    });
+                let _ = reply.send(result);
+            }
             GtkWork::CaptureScreen { reply } => {
                 eprintln!(
                     "[gtk] CaptureScreen received — {}",
@@ -944,6 +953,7 @@ pub(crate) fn print_usage() {
     println!("Capture types:");
     println!("  menu              Open Quick Capture for screenshots and recording");
     println!("  area              Drag to select an area (area capture mode)");
+    println!("  previous-area     Capture the last selected area again");
     println!("  screen            Capture the entire screen");
     println!("  crosshair         Capture around a precise point (crosshair mode)");
     println!();
@@ -1116,6 +1126,10 @@ mod tests {
         assert_eq!(capture_daemon_action("menu"), Some("quick_capture"));
         assert_eq!(capture_daemon_action("quick"), Some("quick_capture"));
         assert_eq!(capture_daemon_action("area"), Some("capture_area"));
+        assert_eq!(
+            capture_daemon_action("previous-area"),
+            Some("capture_previous_area")
+        );
         assert_eq!(capture_daemon_action("screen"), Some("capture_screen"));
         assert_eq!(capture_daemon_action("window"), Some("capture_window"));
         assert_eq!(capture_daemon_action("unknown"), None);

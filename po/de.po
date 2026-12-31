@@ -6714,3 +6714,5 @@ msgstr "Position des Wasserzeichens"
 msgid "or click to browse"
 msgstr "oder klicken zum Durchsuchen"
 
+msgid "No previous capture area is available."
+msgstr "Es ist kein vorheriger Aufnahmebereich verfügbar."

@@ -86,6 +86,13 @@ pub(super) fn dispatch_daemon_action(
                 });
             }
         }
+        DaemonAction::CapturePreviousArea => {
+            if let Some(session_guard) = capture_handlers::acquire_capture_session_guard() {
+                tokio::task::spawn_blocking(move || {
+                    capture_handlers::handle_capture_previous_area(state_clone, session_guard)
+                });
+            }
+        }
         DaemonAction::CaptureScreen => {
             if let Some(session_guard) = capture_handlers::acquire_capture_session_guard() {
                 tokio::task::spawn_blocking(move || {

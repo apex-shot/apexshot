@@ -14,6 +14,10 @@ mod tests {
         CaptureMenuControlRequest, CaptureSessionCoordinator, LaunchBlockedReason, OverlayExitCode,
         OverlaySelection, RecordingType,
     };
+    use super::{
+        build_previous_area_args, previous_area_from_helper_output, read_previous_area,
+        write_previous_area, PreviousArea,
+    };
     use crate::{
         backend::{CaptureData, PixelFormat},
         config::AppConfig,
@@ -1003,5 +1007,56 @@ mod tests {
 
         assert_eq!(loaded.width(), 2);
         assert_eq!(loaded.height(), 2);
+    }
+
+    #[test]
+    fn an_area_result_says_which_area_was_selected() {
+        // `x`, `width` and the display fields beside it are other rectangles.
+        let result = r#"{"path":"/tmp/a.png","width":640,"height":480,"mode":"area","screen_x":0,"screen_y":0,"screen_width":1920,"screen_height":1080,"area_x":-10,"area_y":20,"area_width":320,"area_height":240}"#;
+        assert_eq!(
+            previous_area_from_helper_output(result),
+            Some(PreviousArea::Desktop([-10, 20, 320, 240]))
+        );
+        let whole_display = r#"{"path":"/tmp/a.png","width":1920,"height":1080}"#;
+        assert_eq!(previous_area_from_helper_output(whole_display), None);
+    }
+
+    #[test]
+    fn the_previous_area_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("apexshot-previous-{}", std::process::id()));
+        let path = dir.join("state").join("previous-area.json");
+        assert_eq!(read_previous_area(&path), None);
+        for area in [
+            PreviousArea::Desktop([1, 2, 3, 4]),
+            PreviousArea::Display {
+                connector: "DP-1".into(),
+                display: [1920, 0, 2560, 1440],
+                area: [5, 6, 70, 80],
+            },
+        ] {
+            write_previous_area(&path, &area).unwrap();
+            assert_eq!(read_previous_area(&path), Some(area));
+        }
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(read_previous_area(&path), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn capturing_the_previous_area_follows_the_screenshot_settings() {
+        let config = AppConfig {
+            screenshot_timer_interval: 3,
+            screenshot_show_cursor: true,
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            build_previous_area_args(&config, [10, 20, 300, 200]),
+            [
+                "--capture-region=10,20,300,200",
+                "--show-timer",
+                "--timer-seconds=3",
+                "--screenshot-cursor=1",
+            ]
+        );
     }
 }

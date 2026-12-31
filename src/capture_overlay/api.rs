@@ -387,7 +387,11 @@ pub fn capture_crosshair_file_via_cpp() -> Result<PathBuf, SelectionError> {
     let output = run_capture_binary(&arg_refs, None)?;
 
     match output.status.code() {
-        Some(0) => parse_capture_screen_json(&String::from_utf8_lossy(&output.stdout)),
+        Some(0) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            remember_area_from_helper_output(&stdout);
+            parse_capture_screen_json(&stdout)
+        }
         Some(1) | None => Err(SelectionError::Cancelled),
         Some(code) if code == OverlayExitCode::ForwardedToExistingOverlay as i32 => {
             Err(SelectionError::Cancelled)
@@ -416,4 +420,62 @@ pub fn capture_crosshair_via_cpp() -> Result<AreaCaptureResult, SelectionError> 
     let capture = load_capture_data_from_path(&path);
     let _ = std::fs::remove_file(&path);
     capture.map(AreaCaptureResult::Captured)
+}
+
+/// Capture the last selected area again, with no selector. `None` when there is
+/// none, its display is gone, or the desktop's own portal picks areas and never
+/// says where.
+pub fn capture_previous_area_file_via_cpp() -> Result<Option<PathBuf>, SelectionError> {
+    if requires_portal_still_capture() {
+        return Ok(None);
+    }
+    let Some(previous) = previous_area_path()
+        .as_deref()
+        .and_then(read_previous_area)
+    else {
+        return Ok(None);
+    };
+
+    // An area is only meaningful to the kind of selector that picked it.
+    let layer_shell = should_use_gtk_layer_shell_selector();
+    let area = match previous {
+        PreviousArea::Display {
+            connector,
+            display,
+            area,
+        } if layer_shell => {
+            return capture_display_area_via_wlroots(&connector, display, area);
+        }
+        PreviousArea::Desktop(area) if !layer_shell => area,
+        _ => return Ok(None),
+    };
+
+    let config = crate::config::load_config().sanitized();
+    let args = build_previous_area_args(&config, area);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_capture_binary(&args, None)?;
+
+    match output.status.code() {
+        Some(0) => parse_capture_screen_json(&String::from_utf8_lossy(&output.stdout)).map(Some),
+        Some(code) if code == OverlayExitCode::RegionUnavailable as i32 => Ok(None),
+        Some(1) | None => Err(SelectionError::Cancelled),
+        Some(code) if code == OverlayExitCode::ForwardedToExistingOverlay as i32 => {
+            Err(SelectionError::Cancelled)
+        }
+        Some(code) => Err(overlay_exit_error(
+            "--capture-region",
+            code,
+            &String::from_utf8_lossy(&output.stderr),
+        )),
+    }
+}
+
+/// [`capture_previous_area_file_via_cpp`], loaded.
+pub fn capture_previous_area_via_cpp() -> Result<Option<CaptureData>, SelectionError> {
+    let Some(path) = capture_previous_area_file_via_cpp()? else {
+        return Ok(None);
+    };
+    let capture = load_capture_data_from_path(&path);
+    let _ = std::fs::remove_file(&path);
+    capture.map(Some)
 }

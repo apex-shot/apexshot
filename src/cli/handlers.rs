@@ -4,8 +4,8 @@ use apexshot::{
     backend::{CaptureData, DisplayBackend, WaylandBackend, X11Backend},
     capture::{save_capture, ImageFormat, SaveConfig},
     capture_overlay::{
-        capture_area_via_cpp, capture_crosshair_via_cpp, capture_screen_via_cpp,
-        is_launch_blocked_error, quick_capture_via_cpp,
+        capture_area_via_cpp, capture_crosshair_via_cpp, capture_previous_area_via_cpp,
+        capture_screen_via_cpp, is_launch_blocked_error, quick_capture_via_cpp,
         quick_capture_via_layer_shell_menu_on_main_thread, AreaCaptureResult,
     },
     hotkeys::ensure_desktop_entry_pub,
@@ -23,7 +23,7 @@ pub(crate) fn capture_daemon_action(capture_type: &str) -> Option<&'static str> 
         "menu" | "quick" => Some("quick_capture"),
         "area" => Some("capture_area"),
         "crosshair" => Some("capture_crosshair"),
-        "previous-area" | "previous_area" => Some("capture_area"),
+        "previous-area" | "previous_area" => Some("capture_previous_area"),
         "screen" => Some("capture_screen"),
         "window" => Some("capture_window"),
         _ => None,
@@ -286,6 +286,25 @@ pub(crate) fn run_capture(args: &[String]) {
             }
             Err(err) => {
                 eprintln!("[capture] C++ area-init capture failed: {err}");
+                std::process::exit(1);
+            }
+        },
+        "previous-area" | "previous_area" => match capture_previous_area_via_cpp() {
+            Ok(Some(capture)) => capture,
+            Ok(None) => {
+                eprintln!("No previous capture area is available.");
+                apexshot::utils::notify::desktop_notification(
+                    &apexshot::i18n::t("Screenshot failed"),
+                    &apexshot::i18n::t("No previous capture area is available."),
+                );
+                std::process::exit(1);
+            }
+            Err(apexshot::SelectionError::Cancelled) => {
+                eprintln!("Selection cancelled");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[capture] previous-area capture failed: {err}");
                 std::process::exit(1);
             }
         },
