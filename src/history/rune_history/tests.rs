@@ -397,6 +397,79 @@ fn search_narrows_the_grid_and_escape_clears_it() {
 }
 
 #[test]
+fn the_search_field_keeps_its_own_keys() {
+    let mut window = Window::open();
+    window.click(&key_of("alpha.png"));
+    window.click("search-input");
+    window.type_text("cha");
+    assert!(!window.shows(&key_of("alpha.png")));
+    assert_eq!(window.selected(), None, "a hidden capture is let go");
+
+    // Delete and Ctrl+C belong to the text while typing.
+    window.press(Key::Delete, Mods::default());
+    window.command('c');
+    assert!(!window.shows("confirm-card"));
+    assert!(window.performed().is_empty());
+
+    // Return goes to the first result, and the grid has the keys again.
+    window.press(Key::Enter, Mods::default());
+    assert_eq!(window.selected(), Some(key_of("charlie.png").as_str()));
+    window.command('c');
+    assert_eq!(window.performed(), [(Action::Copy, "charlie.png".into())]);
+
+    window.click("search-input");
+    window.press(Key::Escape, Mods::default());
+    assert!(window.shows(&key_of("alpha.png")), "one Escape clears it");
+}
+
+#[test]
+fn search_finds_a_screenshot_by_the_text_on_it() {
+    let path = std::env::temp_dir().join(format!(
+        "apexshot-history-index-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        r#"{"version":1,"entries":[{"path":"/captures/delta.png","original_name":"delta.png",
+            "app":"Firefox","site":null,"window_title":null,
+            "captured_at":"2026-12-30T10:00:00+00:00","text":"Northwind invoice total",
+            "auto_named":false}]}"#,
+    )
+    .unwrap();
+    let mut window = Window::open();
+    window.rt.state.index = Some(apexshot_organizer::index::Index::load(&path).unwrap());
+    let _ = std::fs::remove_file(&path);
+
+    for query in ["northwind", "invoice total", "app:firefox"] {
+        window.click("search-input");
+        window.command('a');
+        window.type_text(query);
+        assert!(window.shows(&key_of("delta.png")), "{query}");
+        assert!(!window.shows(&key_of("alpha.png")), "{query}");
+    }
+
+    // Recordings have no text index; only their names are searched.
+    window.click("nav-Recordings");
+    window.click("search-input");
+    window.type_text("loop");
+    assert!(window.shows(&key_of("loop.gif")));
+    assert!(!window.shows(&key_of("clip.mp4")));
+}
+
+#[test]
+fn the_search_is_centred_over_the_grid_at_both_sizes() {
+    for width in [WIDTH, MIN_WIDTH] {
+        let window = Window::sized(Section::Screenshots, (width, HEIGHT));
+        let (x, _) = window.centre("search");
+        let grid_centre = 232.0 + (width - 232.0 - 280.0) / 2.0;
+        assert!(
+            (x - grid_centre).abs() < 1.0,
+            "{width}: {x} vs {grid_centre}"
+        );
+    }
+}
+
+#[test]
 fn thumbnails_are_asked_for_only_as_cards_come_on_screen() {
     FILES.set((0..600).map(|i| (format!("{i:03}.png"), i)).collect());
     let window = Window::open();

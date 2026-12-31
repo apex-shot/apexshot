@@ -706,6 +706,27 @@ impl State {
         tx.scroll_into_view(key);
     }
 
+    /// Keys while typing in the search field: Escape clears it, Return or Down
+    /// goes to the first result.
+    fn search_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        match event.key {
+            Key::Escape if !self.search.text.is_empty() => {
+                self.search.replace_text(String::new());
+                self.relayout();
+                true
+            }
+            Key::Enter | Key::Down => {
+                if let Some(first) = self.shown_item(0).map(|item| item.key.clone()) {
+                    self.select(first.clone());
+                    tx.blur();
+                    tx.scroll_into_view(first);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The window's own keys. True when one was used.
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.confirm.is_some() {
@@ -719,6 +740,10 @@ impl State {
         if event.is_command('f') || event.is_command('k') {
             tx.focus_when_shown("search-input", false);
             return true;
+        }
+        // What the search field passes up is not meant for the captures.
+        if tx.text_focused() {
+            return false;
         }
         let selected = self.selected.clone();
         if event.is_command('c') {

@@ -23,6 +23,9 @@ use crate::rune_ui::{
 pub(super) const HEADER_HEIGHT: f32 = 56.0;
 const SIDEBAR_WIDTH: f32 = 232.0;
 const PANEL_WIDTH: f32 = 280.0;
+const SEARCH_WIDTH: f32 = 300.0;
+/// The grid width from which the title fits beside the centred search.
+const TITLED_WIDTH: f32 = 540.0;
 const PANEL_INSET: f32 = 16.0;
 const PREVIEW_HEIGHT_LIMIT: f32 = 220.0;
 const PADDING: f32 = 20.0;
@@ -74,7 +77,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
-                .child(header(s, th))
+                .child(header(s, th, window.0))
                 .child(body),
         )
         .children(menu(s, th, window))
@@ -149,7 +152,11 @@ fn sidebar(s: &State, th: &Theme) -> El {
         )
 }
 
-fn header(s: &State, th: &Theme) -> El {
+/// The search sits centred over the grid it filters, the window's own buttons
+/// over the panel. A narrow window drops the title: the sidebar names the
+/// library already.
+fn header(s: &State, th: &Theme, window: f32) -> El {
+    let grid = (window - SIDEBAR_WIDTH - PANEL_WIDTH).max(0.0);
     let searchable = s.section != Section::Cloud;
     let mut input = text_input(&s.search, TextStyle::new(12.5, 400.0))
         .key("search-input")
@@ -165,7 +172,8 @@ fn header(s: &State, th: &Theme) -> El {
             .on_input_change(|s: &mut State, _: &mut Tx| s.relayout());
     }
     let search = row()
-        .w(280.0)
+        .key("search")
+        .w(SEARCH_WIDTH.min((grid - PADDING * 2.0).max(0.0)))
         .h(32.0)
         .px(10.0)
         .gap(8.0)
@@ -173,36 +181,50 @@ fn header(s: &State, th: &Theme) -> El {
         .radius(RADIUS)
         .fill(field_fill(th))
         .opacity(if searchable { 1.0 } else { 0.5 })
+        // Ahead of the field, which would otherwise take Escape and Return.
+        .on_key_preview(|s: &mut State, event, tx: &mut Tx| s.search_key(event, tx))
         .child(glyph(Glyph::Search, 14.0, th.text_muted))
         .child(input);
-    let title = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .items_center()
-        .child(styled(s.section.title(), 15.0, 600.0, th.text).truncate());
+    let side = || row().w(0.0).grow(1.0).min_w(0.0).items_center();
+    let mut lead = side();
+    if grid >= TITLED_WIDTH {
+        lead = lead.child(styled(s.section.title(), 15.0, 600.0, th.text).truncate());
+    }
     row()
         .w_full()
         .h(HEADER_HEIGHT)
-        .pl(PADDING)
-        .pr(14.0)
-        .gap(8.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
         .window_drag()
-        .child(title)
-        .child(search)
         .child(
-            icon_button("refresh", &t("Refresh"), Glyph::RefreshCw, true, th)
-                .on_press(|s: &mut State, _: &mut Tx| s.refresh()),
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .px(PADDING)
+                .items_center()
+                .child(lead)
+                .child(search)
+                .child(side()),
         )
         .child(
-            icon_button("window-minimize", &t("Minimize"), Glyph::Minus, true, th)
-                .on_press(|_: &mut State, tx: &mut Tx| tx.minimize()),
-        )
-        .child(
-            icon_button("window-close", &t("Close"), Glyph::X, true, th)
-                .on_press(|_: &mut State, tx: &mut Tx| tx.close_window()),
+            row()
+                .w(PANEL_WIDTH)
+                .pr(14.0)
+                .gap(8.0)
+                .items_center()
+                .justify_end()
+                .child(
+                    icon_button("refresh", &t("Refresh"), Glyph::RefreshCw, true, th)
+                        .on_press(|s: &mut State, _: &mut Tx| s.refresh()),
+                )
+                .child(
+                    icon_button("window-minimize", &t("Minimize"), Glyph::Minus, true, th)
+                        .on_press(|_: &mut State, tx: &mut Tx| tx.minimize()),
+                )
+                .child(
+                    icon_button("window-close", &t("Close"), Glyph::X, true, th)
+                        .on_press(|_: &mut State, tx: &mut Tx| tx.close_window()),
+                ),
         )
 }
 
@@ -594,8 +616,10 @@ fn action_button(item: &Item, action: Action, primary: bool, th: &Theme) -> El {
     face
 }
 
-/// The other actions side by side in one bar, each named by its tooltip.
+/// The other actions side by side in one bar. Two have room to be named;
+/// more are named by their tooltips.
 fn action_bar(item: &Item, actions: &[Action], th: &Theme) -> El {
+    let named = actions.len() <= 2;
     let mut bar = row()
         .key("action-bar")
         .w_full()
@@ -612,15 +636,26 @@ fn action_bar(item: &Item, actions: &[Action], th: &Theme) -> El {
         } else {
             (th.text_secondary, ink(th).alpha(0.09))
         };
+        let mut face = col()
+            .w_full()
+            .h_full()
+            .gap(4.0)
+            .items_center()
+            .justify_center()
+            .child(glyph(action.icon(), 16.0, color));
+        if named {
+            face = face.child(styled(label.clone(), 11.0, 500.0, color).truncate());
+        }
         let mut tile = pressable(format!("do-{}", action.id()), "button", &label, enabled)
-            .help(label.clone())
             .w(0.0)
             .grow(1.0)
-            .h(34.0)
+            .h(if named { 52.0 } else { 34.0 })
             .radius(8.0)
             .hover(hover)
-            .center()
-            .child(glyph(action.icon(), 16.0, color));
+            .child(face);
+        if !named {
+            tile = tile.help(label);
+        }
         if enabled {
             let key = item.key.clone();
             tile = tile.on_press(move |s: &mut State, tx: &mut Tx| s.act(action, &key, tx));
