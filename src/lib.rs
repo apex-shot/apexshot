@@ -44,11 +44,7 @@ pub mod qr;
 pub mod recording;
 #[cfg(feature = "rune-cards")]
 mod rune_cards;
-#[cfg(any(
-    feature = "rune-settings",
-    feature = "rune-history",
-    feature = "rune-cards"
-))]
+#[cfg(feature = "rune-image-editor")]
 mod rune_ui;
 pub mod settings;
 pub(crate) mod studio_entitlement;

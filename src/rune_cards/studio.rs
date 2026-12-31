@@ -2,11 +2,11 @@
 
 use rune::{col, row, text_input, Cx, Direction, El, TextEdit, TextStyle, Tx};
 
-use super::card::{self, Action, Feature, WIDTH};
-use super::icon::Icon;
 use super::window::{self, Appearance};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::t;
+use crate::rune_ui::card::{self, Action, Feature, WIDTH};
+use crate::rune_ui::Icon;
 use crate::rune_ui::{button, field_fill, styled, RADIUS};
 use crate::studio_entitlement::StudioEntitlementError;
 

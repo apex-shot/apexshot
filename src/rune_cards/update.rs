@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use rune::{col, row, App, CloseResponse, Cursor, Cx, El, Key, KeyEvent, Titlebar, Tx, Waker};
 
-use super::card::{self, Action, Feature, WIDTH};
-use super::icon::Icon;
 use super::window::{self, Appearance};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::{t, tfmt};
+use crate::rune_ui::card::{self, Action, Feature, WIDTH};
+use crate::rune_ui::Icon;
 use crate::rune_ui::{glyph, styled, Glyph};
 use crate::update::UpdateInfo;
 use crate::update_window::download::{self, DownloadRequest, Downloaded, Event as DownloadEvent};
