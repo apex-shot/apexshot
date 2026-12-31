@@ -30,10 +30,10 @@ impl Feature {
     /// down, and the button under the pointer.
     fn colours(self) -> [u32; 3] {
         match self {
-            Self::Studio => [0xFF670D, 0x9C2C07, 0xFF7C2E],
+            // The app's own orange: paying for it and keeping it current.
+            Self::Studio | Self::Update => [0xFF670D, 0x9C2C07, 0xFF7C2E],
             Self::Cloud => [0x2C74EE, 0x163E85, 0x4A89F1],
             Self::AiNames => [0xDB3F8C, 0x7C1F50, 0xE25A9D],
-            Self::Update => [0x7C52F5, 0x3D2791, 0x8F6BF7],
             Self::Success => [0x17A354, 0x0B5A30, 0x1FB862],
             Self::Failure => [0xDF3B36, 0x7E1C1C, 0xE65652],
         }
@@ -116,19 +116,23 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
         .window_drag()
         .child(icon(card.icon, 88.0));
 
+    // Keyed throughout, so a row that appears does not take over another's
+    // state, such as the licence field's focus.
     let mut words = col()
+        .key("words")
         .w_full()
         .px(22.0)
         .pt(4.0)
         .pb(if card.others.is_empty() { 22.0 } else { 14.0 })
         .gap(6.0)
-        .child(para(card.title, 17.0, 600.0, 23.0, th.text))
-        .child(para(card.body, 12.5, 400.0, 19.0, th.text_secondary));
+        .child(para(card.title, 17.0, 600.0, 23.0, th.text).key("title"))
+        .child(para(card.body, 12.5, 400.0, 19.0, th.text_secondary).key("body"));
     if let Some(extra) = card.extra {
-        words = words.child(extra);
+        words = words.child(col().key("extra").w_full().child(extra));
     }
-    for note in card.notes {
-        words = words.child(para(note, 12.0, 400.0, 17.0, th.text_muted));
+    for (index, note) in card.notes.into_iter().enumerate() {
+        words =
+            words.child(para(note, 12.0, 400.0, 17.0, th.text_muted).key(format!("note-{index}")));
     }
     if let Some(action) = card.main {
         let main = button(action.id, &action.label, true, action.enabled, th)
@@ -137,14 +141,16 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
             .radius(10.0)
             .fill(colour)
             .hover_fill(Color::srgb(hover));
-        words = words.child(el().h(8.0)).child(if action.enabled {
-            wire(action.id, main)
-        } else {
-            main
-        });
+        words = words
+            .child(el().key("gap").h(8.0))
+            .child(if action.enabled {
+                wire(action.id, main)
+            } else {
+                main
+            });
     }
     if !card.others.is_empty() {
-        let mut others = row().w_full().gap(4.0).justify_center();
+        let mut others = row().key("others").w_full().gap(4.0).justify_center();
         for action in card.others {
             let other = button(action.id, &action.label, false, action.enabled, th)
                 .fill(Color::TRANSPARENT)

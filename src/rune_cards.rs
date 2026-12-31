@@ -12,7 +12,10 @@ pub(crate) mod cloud_limit;
 #[cfg(test)]
 mod gallery;
 mod icon;
+pub(crate) mod sign_in;
 pub(crate) mod studio;
+#[cfg(test)]
+mod tests;
 pub(crate) mod window;
 
 pub(crate) use window::selected;

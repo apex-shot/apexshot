@@ -229,6 +229,12 @@ fn main() {
             }
             return;
         }
+        #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+        "sign-in-card" => {
+            std::process::exit(apexshot::cloud::sign_in::run_card(
+                args.get(2).map(String::as_str),
+            ));
+        }
         "studio-offer" => {
             if let Err(error) = apexshot::studio_window::show() {
                 eprintln!("Failed to open the Studio offer window: {error}");

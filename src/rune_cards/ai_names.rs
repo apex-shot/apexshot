@@ -10,8 +10,32 @@ use super::window::{self, Appearance};
 use crate::ai_names::{CardKind, TRIAL_NAMES};
 use crate::i18n::t;
 
+/// What the cards ask of the rest of the app.
+#[derive(Clone, Copy)]
+pub(super) struct Services {
+    /// Open the page Studio is bought on.
+    pub buy: fn(),
+    /// Open Settings where AI names is set up.
+    pub set_up: fn(),
+}
+
+impl Services {
+    pub(super) fn system() -> Self {
+        Self {
+            buy: || {
+                let url = crate::studio_entitlement::studio_page_url();
+                if let Err(error) = crate::utils::open::open_url(&url) {
+                    eprintln!("[ai-names] Could not open the Studio page: {error}");
+                }
+            },
+            set_up: open_studio_settings,
+        }
+    }
+}
+
 pub(crate) struct State {
     pub(super) appearance: Appearance,
+    pub(super) services: Services,
     pub(super) kind: CardKind,
     /// How many captures the model has named.
     pub(super) named: usize,
@@ -69,14 +93,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn press(s: &mut State, id: &str, tx: &mut Tx) {
     if id == "primary" {
         match s.kind {
-            CardKind::TrialEnded => {
-                if let Err(error) =
-                    crate::utils::open::open_url(&crate::studio_entitlement::studio_page_url())
-                {
-                    eprintln!("[ai-names] Could not open the Studio page: {error}");
-                }
-            }
-            CardKind::TryAiNames => open_studio_settings(),
+            CardKind::TrialEnded => (s.services.buy)(),
+            CardKind::TryAiNames => (s.services.set_up)(),
         }
     }
     tx.close_window();
@@ -98,6 +116,7 @@ fn open_studio_settings() {
 pub(crate) fn run(kind: CardKind, named: usize) {
     let state = State {
         appearance: Appearance::load(),
+        services: Services::system(),
         kind,
         named,
         studio: crate::studio_entitlement::studio_unlocked(),

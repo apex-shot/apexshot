@@ -26,6 +26,14 @@ impl Appearance {
         }
     }
 
+    /// A fixed look, so tests do not read the user's settings.
+    #[cfg(test)]
+    pub(super) fn dark() -> Self {
+        Self {
+            forced_dark: Some(true),
+        }
+    }
+
     /// The theme to draw this frame with.
     pub(crate) fn theme<S>(self, cx: &mut Cx<S>) -> Theme {
         let th = theme(self.forced_dark.unwrap_or_else(|| cx.system_dark()));
@@ -44,7 +52,7 @@ pub(crate) struct Card<S> {
     pub setup: Option<fn(&mut S, Waker)>,
 }
 
-fn escape_closes<S>(_: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool {
+pub(super) fn escape_closes<S>(_: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         tx.close_window();
         return true;

@@ -3,32 +3,33 @@
 //! snapshot_every_card -- --ignored`
 
 use rune::tooling::{HeadlessStepper, HeadlessStepperConfig};
-use rune::{el, App, AppSpec, Color, Cx, El, TextEdit};
+use rune::{el, App, AppSpec, Color, Cx, El};
 
 use super::card::{self, Card, WIDTH};
 use super::window::Appearance;
-use super::{ai_names, cloud_limit, studio};
+use super::{ai_names, cloud_limit, sign_in, studio};
 use crate::ai_names::CardKind;
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
+use crate::cloud::auth::DeviceLogin;
 use crate::cloud::upload::{CloudLimit, CloudLimitKind};
 
 type Sample = fn(&Theme) -> Card;
 
 fn offer(pasting: bool, th: &Theme) -> Card {
-    let state = studio::State {
-        appearance: Appearance::load(),
-        title: "Unlock ApexShot Studio".into(),
-        body: "Professional tools for presenting your captures.".into(),
-        pasting,
-        token: TextEdit::new(String::new()),
-        refused: None,
-    };
+    let mut state = studio::State::new(
+        "Unlock ApexShot Studio".into(),
+        "Professional tools for presenting your captures.".into(),
+        studio::Services::system(),
+        Appearance::load(),
+    );
+    state.pasting = pasting;
     studio::content(&state, th)
 }
 
 fn names(kind: CardKind, named: usize) -> Card {
     ai_names::content(&ai_names::State {
         appearance: Appearance::load(),
+        services: ai_names::Services::system(),
         kind,
         named,
         studio: false,
@@ -42,6 +43,7 @@ fn full(kind: CloudLimitKind) -> Card {
     };
     cloud_limit::content(&cloud_limit::State {
         appearance: Appearance::load(),
+        services: cloud_limit::Services::system(),
         limit: CloudLimit {
             kind,
             message: String::new(),
@@ -53,6 +55,30 @@ fn full(kind: CloudLimitKind) -> Card {
     })
 }
 
+fn signing_in(step: sign_in::Step, th: &Theme) -> Card {
+    let mut state = sign_in::State::new(
+        sign_in::Purpose::Upload,
+        sign_in::Services::system(),
+        Appearance::load(),
+    );
+    state.step = step;
+    sign_in::content(&state, th)
+}
+
+fn waiting() -> sign_in::Step {
+    let mut code = sign_in::Code::default();
+    code.login = Some(DeviceLogin {
+        device_code: String::new(),
+        user_code: "KQ7D-M2XF".into(),
+        verification_uri: "https://apexshot.org/device".into(),
+        verification_uri_complete: None,
+        interval_secs: 5,
+        expires_in_secs: 900,
+    });
+    code.seconds_left = 872;
+    sign_in::Step::Code(code)
+}
+
 const SAMPLES: &[(&str, Sample)] = &[
     ("studio", |th| offer(false, th)),
     ("studio-license", |th| offer(true, th)),
@@ -60,6 +86,19 @@ const SAMPLES: &[(&str, Sample)] = &[
     ("ai-trial-over", |_| names(CardKind::TrialEnded, 25)),
     ("storage", |_| full(CloudLimitKind::Storage)),
     ("uploads", |_| full(CloudLimitKind::MonthlyUploads)),
+    ("sign-in", |th| signing_in(sign_in::Step::Intro, th)),
+    ("sign-in-code", |th| signing_in(waiting(), th)),
+    ("sign-in-failed", |th| {
+        let why = "This code expired. Try again to get a new one.";
+        signing_in(sign_in::Step::Failed(why.into()), th)
+    }),
+    ("sign-in-connected", |th| {
+        let step = sign_in::Step::Connected {
+            email: "sam@example.com".into(),
+            close_at: 0.0,
+        };
+        signing_in(step, th)
+    }),
 ];
 
 #[derive(Clone, Copy)]
