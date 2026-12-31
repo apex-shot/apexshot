@@ -15,6 +15,10 @@ pub(crate) enum Icon {
     Update,
     Failed,
     AiNames,
+    Trash,
+    Search,
+    Upscale,
+    Export,
 }
 
 impl Icon {
@@ -28,6 +32,10 @@ impl Icon {
             Self::Update => include_bytes!("marks/update.png"),
             Self::Failed => include_bytes!("marks/failed.png"),
             Self::AiNames => include_bytes!("marks/ai-names.png"),
+            Self::Trash => include_bytes!("marks/trash.png"),
+            Self::Search => include_bytes!("marks/search.png"),
+            Self::Upscale => include_bytes!("marks/upscale.png"),
+            Self::Export => include_bytes!("marks/export.png"),
         }
     }
 }

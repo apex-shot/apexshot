@@ -276,3 +276,103 @@ fn snapshot_every_card() {
         write(app, size, dark, &directory, &format!("{theme}-picker"));
     }
 }
+
+mod editor_modals {
+    use rune::{el, App, AppSpec, Color, Cx, El, Waker};
+
+    use crate::capture::editor::rune_image_editor::icons::Icon;
+    use crate::capture::editor::rune_image_editor::modal::{
+        self, ConfirmKind, Modal, ModalHost, Modals, OutputAction,
+    };
+    use crate::capture::editor::rune_image_editor::theme::theme;
+    use crate::studio_entitlement::{StudioCapabilities, StudioEntitlementError};
+
+    struct Host {
+        modals: Modals<Host>,
+        dark: bool,
+    }
+
+    impl ModalHost for Host {
+        fn modals(&self) -> &Modals<Self> {
+            &self.modals
+        }
+        fn modals_mut(&mut self) -> &mut Modals<Self> {
+            &mut self.modals
+        }
+        fn modal_waker(&self) -> Option<Waker> {
+            None
+        }
+    }
+
+    fn view(s: &Host, _: &mut Cx<Host>) -> El {
+        let th = theme(s.dark);
+        el().w_full()
+            .h_full()
+            .fill(Color::srgb(if s.dark { 0x1E1E20 } else { 0xD6D7DB }))
+            .children(modal::view(s, &th, s.dark))
+    }
+
+    fn sample(name: &str) -> Modal<Host> {
+        match name {
+            "confirm" => Modal::confirm(
+                ConfirmKind::Destructive,
+                "Delete video clip?",
+                "This removes the clip from the timeline. Your original recording stays intact.",
+                "Delete",
+                None,
+                |_: &mut Host, _, _| {},
+            ),
+            "scan" => Modal::confirm(
+                ConfirmKind::Search,
+                "Nothing private found",
+                "The scan found no matching content. Use Manual to cover anything it missed.",
+                "Scan again",
+                Some("Don't show this again"),
+                |_: &mut Host, _, _| {},
+            ),
+            "notice" => Modal::notice(
+                Icon::Warning,
+                "Export failed",
+                "ApexShot could not reserve a file for the export.",
+                "Close",
+            ),
+            "saved" => Modal::output(
+                "Image exported",
+                "/home/sam/Pictures/apexshot/Screenshot 2026-12-31 at 21.40.png",
+                Some(2),
+                "Open folder",
+                OutputAction::OpenFolder("/tmp".into()),
+            ),
+            _ => Modal::studio(
+                StudioEntitlementError::NotActivated,
+                StudioCapabilities::default(),
+                None,
+                None,
+            ),
+        }
+    }
+
+    #[test]
+    #[ignore = "writes PNGs and needs a graphics adapter"]
+    fn snapshot_editor_modals() {
+        let Ok(directory) = std::env::var("APEXSHOT_CARD_SNAPSHOTS") else {
+            return;
+        };
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            for name in ["confirm", "scan", "notice", "saved", "studio"] {
+                let mut modals = Modals::default();
+                modals.push(sample(name));
+                let size = (420.0, 580.0);
+                let app = App::new(AppSpec::without_init("Modals", size, view))
+                    .with_state(Host { modals, dark });
+                super::write(
+                    app,
+                    size,
+                    dark,
+                    &directory,
+                    &format!("{theme}-modal-{name}"),
+                );
+            }
+        }
+    }
+}

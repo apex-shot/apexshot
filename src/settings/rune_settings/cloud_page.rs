@@ -1,17 +1,17 @@
 //! Cloud: the ApexShot Cloud account and its sign-in, above the upload and
 //! XBackBone settings. The wording is the GTK page's and its sign-in card's.
 
-use rune::{col, el, row, Align, Color, Cursor, Direction, El, Tx};
+use rune::{col, el, row, Color, Cursor, El, Tx};
 
-use super::controls::{button, field_fill, icon_button, styled, RADIUS};
+use super::controls::{button, styled};
 use super::view::{avatar, badge, divider, link_row, INSET};
 use super::{Page, State};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
 use crate::config::{is_cloud_logged_in, AppConfig};
-use crate::i18n::{t, tfmt};
-use crate::rune_ui::{glyph, Glyph};
+use crate::i18n::t;
+use crate::rune_ui::{card, cloud, glyph, Glyph};
 use crate::settings::account::chip_model;
 
 /// The account and server work the page asks for.
@@ -146,6 +146,16 @@ impl State {
         signin.browser_failed = false;
         let open = self.services.cloud.open_login;
         self.cloud_job(move || Message::Browser(session, open(&url)));
+    }
+
+    fn copy_code(&mut self, tx: &mut Tx) {
+        let code = self
+            .cloud
+            .signin
+            .as_ref()
+            .and_then(|signin| signin.login.as_ref())
+            .map(|login| login.user_code.clone());
+        self.copy_value("signin-copy", code, tx);
     }
 
     fn log_out(&mut self) {
@@ -386,157 +396,52 @@ pub(super) fn test_control(s: &State, th: &Theme) -> (El, Option<(String, Color)
     (test, said)
 }
 
-/// One cell per character of the code, its dashes kept as dashes.
-fn code_cells(code: &str, th: &Theme) -> El {
-    let mut cells = row()
-        .key("signin-code")
-        .gap(5.0)
-        .items_center()
-        .dir(Direction::Ltr);
-    for character in code.chars() {
-        cells = cells.child(match character {
-            '-' => el()
-                .w(12.0)
-                .center()
-                .child(styled("–", 18.0, 600.0, th.text_muted)),
-            ' ' => el().size(32.0, 42.0).radius(RADIUS).fill(field_fill(th)),
-            other => el()
-                .size(32.0, 42.0)
-                .radius(RADIUS)
-                .fill(field_fill(th))
-                .center()
-                .child(styled(other.to_string(), 20.0, 600.0, th.text)),
-        });
-    }
-    cells
-}
-
 /// The sign-in card over the window.
 pub(super) fn sign_in_card(s: &State, th: &Theme) -> Option<El> {
     let signin = s.cloud.signin.as_ref()?;
-    let login = signin.login.as_ref().filter(|_| signin.failure.is_none());
-    let code = login.map_or("    -    ", |login| login.user_code.as_str());
-
-    let copy_label = |key: &'static str, idle: &str| {
-        if s.copied.is_some_and(|(which, _)| which == key) {
-            t("Copied")
-        } else {
-            t(idle)
+    let content = match &signin.failure {
+        Some(why) => cloud::sign_in_failed(why.clone()),
+        None => {
+            let login = signin.login.as_ref();
+            let step = cloud::Code {
+                code: login.map(|login| login.user_code.as_str()),
+                seconds_left: signin.seconds_left,
+                link: login
+                    .filter(|_| signin.browser_failed)
+                    .map(|login| login.browser_uri()),
+                copied: s.copied.is_some_and(|(which, _)| which == "signin-copy"),
+            };
+            cloud::sign_in_code(th, step, |cells| {
+                cells
+                    .role("button")
+                    .label(t("Copy code"))
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.copy_code(tx))
+            })
         }
     };
-    let ready = login.is_some();
-    let mut copy = button(
-        "signin-copy",
-        &copy_label("signin-copy", "Copy code"),
-        false,
-        ready,
-        th,
-    );
-    if ready {
-        copy = copy.on_press(|s: &mut State, tx: &mut Tx| {
-            let value = s
-                .cloud
-                .signin
-                .as_ref()
-                .and_then(|signin| signin.login.as_ref())
-                .map(|login| login.user_code.clone());
-            s.copy_value("signin-copy", value, tx);
-        });
-    }
-    let actions = if signin.failure.is_some() {
-        row().gap(8.0).child(
-            button("signin-retry", &t("Try again"), true, true, th)
-                .on_press(|s: &mut State, _: &mut Tx| s.start_sign_in()),
-        )
-    } else {
-        let mut open = button("signin-open", &t("Open browser"), true, ready, th);
-        if ready {
-            open = open.on_press(|s: &mut State, _: &mut Tx| s.open_login_page());
-        }
-        row().gap(8.0).child(open).child(copy)
-    };
-    let (status, color) = match (&signin.failure, login) {
-        (Some(failure), _) => (failure.clone(), th.danger),
-        (None, Some(_)) => {
-            let time = format!(
-                "{}:{:02}",
-                signin.seconds_left / 60,
-                signin.seconds_left % 60
-            );
-            let waiting = t("Waiting for you to authorize…");
-            let expires = tfmt("Expires in {time}", &[("time", &time)]);
-            (format!("{waiting} · {expires}"), th.text_muted)
-        }
-        (None, None) => (t("Starting…"), th.text_muted),
-    };
-
-    let mut panel = col()
-        .key("signin-card")
-        .role("dialog")
-        .label(t("Authorize this device"))
-        .w(440.0)
-        .padding(22.0)
-        .gap(14.0)
-        .items_center()
-        .radius(14.0)
-        .fill(th.panel)
-        .border(1.0, th.border_strong)
-        .shadow(16.0, 48.0, th.shadow)
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(styled(t("Authorize this device"), 16.0, 700.0, th.text))
-                        .child(
-                            styled(
-                                t("Enter this code in your browser to link this device."),
-                                12.5,
-                                400.0,
-                                th.text_secondary,
-                            )
-                            .wrap(),
-                        ),
-                )
-                .child(
-                    icon_button("signin-close", &t("Close"), Glyph::X, true, th)
-                        .on_press(|s: &mut State, _: &mut Tx| s.close_sign_in()),
-                ),
-        )
-        .child(code_cells(code, th))
-        .child(actions);
-    if signin.browser_failed {
-        panel = panel.child(
-            styled(
-                t("Couldn't open your browser. Copy the link and open it yourself."),
-                12.0,
-                400.0,
-                th.danger,
-            )
-            .align(Align::Center)
-            .wrap(),
-        );
-        if let Some(login) = login {
-            panel = panel.child(
-                el().key("signin-link")
-                    .cursor(Cursor::Text)
-                    .selectable(true)
-                    .child(styled(login.browser_uri(), 12.0, 500.0, th.text_secondary)),
-            );
-        }
-    }
-    let panel = panel
-        .child(
-            styled(status, 12.0, 400.0, color)
-                .key("signin-status")
-                .align(Align::Center)
-                .wrap(),
-        )
-        .modal(true, |s: &mut State| s.close_sign_in());
+    let mut content = content;
+    content.close = Some("signin-close");
+    let panel = card::over(th, "signin-card", content, |id, button| {
+        button.on_press(move |s: &mut State, tx: &mut Tx| match id {
+            "signin-copy" => s.copy_code(tx),
+            // "Open browser" on a code, "Try again" on a failure.
+            "signin-open" => {
+                let failed = s
+                    .cloud
+                    .signin
+                    .as_ref()
+                    .is_some_and(|signin| signin.failure.is_some());
+                if failed {
+                    s.start_sign_in();
+                } else {
+                    s.open_login_page();
+                }
+            }
+            _ => s.close_sign_in(),
+        })
+    })
+    .modal(true, |s: &mut State| s.close_sign_in());
     Some(
         col()
             .key("signin-scrim")

@@ -6861,3 +6861,9 @@ msgstr "Escolha uma tela"
 
 msgid "Pick the screen to capture."
 msgstr "Escolha a tela a capturar."
+
+msgid "Already used by {name}"
+msgstr "Já usado por {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "Sua área de trabalho usa isto para {name}"

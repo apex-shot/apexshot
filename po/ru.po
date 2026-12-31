@@ -6850,3 +6850,9 @@ msgstr "Выберите экран"
 
 msgid "Pick the screen to capture."
 msgstr "Выберите экран для захвата."
+
+msgid "Already used by {name}"
+msgstr "Уже используется: {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "Рабочий стол использует это для: {name}"

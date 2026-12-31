@@ -6870,3 +6870,9 @@ msgstr "Bildschirm wählen"
 
 msgid "Pick the screen to capture."
 msgstr "Wähle den Bildschirm für die Aufnahme."
+
+msgid "Already used by {name}"
+msgstr "Wird bereits von {name} verwendet"
+
+msgid "Your desktop uses this for {name}"
+msgstr "Dein Desktop nutzt dies für {name}"

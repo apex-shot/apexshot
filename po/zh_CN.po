@@ -6754,3 +6754,9 @@ msgstr "选择显示器"
 
 msgid "Pick the screen to capture."
 msgstr "选择要截取的屏幕。"
+
+msgid "Already used by {name}"
+msgstr "已被 {name} 使用"
+
+msgid "Your desktop uses this for {name}"
+msgstr "桌面环境已将其用于 {name}"

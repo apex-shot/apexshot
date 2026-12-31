@@ -1,7 +1,8 @@
-//! The upgrade and Cloud cards: a colour of the feature's own fading down
-//! behind one white mark, the words under it and one full-width action. A card
-//! is a small window of its own, or a modal over an editor or Settings. The
-//! white marks are drawn by `scripts/render-card-icons.py`.
+//! The app's cards: a colour of their own fading down behind one white mark,
+//! the words under it and one full-width action. A card is a small window of
+//! its own, or a modal over an editor, Settings or History; a `compact` one has
+//! a shorter stage, for the questions those windows ask. The white marks are
+//! drawn by `scripts/render-card-icons.py`.
 
 use std::f32::consts::PI;
 
@@ -16,10 +17,13 @@ pub(crate) const WIDTH: f32 = 360.0;
 /// The corners of a card drawn over a window.
 const CORNERS: f32 = 14.0;
 const STAGE: f32 = 176.0;
+const COMPACT_STAGE: f32 = 108.0;
 
 /// Which feature a card belongs to. Each has its own colour.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Feature {
+    /// A question or a note of the app's own.
+    App,
     Studio,
     Cloud,
     AiNames,
@@ -33,8 +37,9 @@ impl Feature {
     /// down, and the button under the pointer.
     fn colours(self) -> [u32; 3] {
         match self {
-            // The app's own orange: paying for it and keeping it current.
-            Self::Studio | Self::Update => [0xFF670D, 0x9C2C07, 0xFF7C2E],
+            // The app's own orange: its questions, paying for it and keeping
+            // it current.
+            Self::App | Self::Studio | Self::Update => [0xFF670D, 0x9C2C07, 0xFF7C2E],
             Self::Cloud => [0x2C74EE, 0x163E85, 0x4A89F1],
             Self::AiNames => [0xDB3F8C, 0x7C1F50, 0xE25A9D],
             Self::Success => [0x17A354, 0x0B5A30, 0x1FB862],
@@ -77,8 +82,17 @@ pub(crate) struct Card {
     /// A long job can be put out of the way.
     pub minimizable: bool,
     /// Drawn over another window rather than being one: it does not drag the
-    /// window, and its main button takes the focus.
+    /// window, and one of its buttons takes the focus.
     pub over: bool,
+    /// A shorter stage.
+    pub compact: bool,
+    /// The button that takes the focus over a window: the main one, unless
+    /// pressing Enter straight away should not do that.
+    pub focus: Option<&'static str>,
+    /// The close button's id, where `close` and `modal-close` will not do.
+    pub close: Option<&'static str>,
+    /// Whether there is a close button: a running job has its own way out.
+    pub closable: bool,
 }
 
 impl Card {
@@ -94,6 +108,10 @@ impl Card {
             others: Vec::new(),
             minimizable: false,
             over: false,
+            compact: false,
+            focus: None,
+            close: None,
+            closable: true,
         }
     }
 }
@@ -117,13 +135,18 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
     } else {
         Color::srgb(deep)
     };
+    let (height, size) = if card.compact {
+        (COMPACT_STAGE, 52.0)
+    } else {
+        (STAGE, 88.0)
+    };
     let mut stage = el()
         .key("stage")
         .w_full()
-        .h(STAGE)
+        .h(height)
         .linear_gradient(PI, [(0.0, colour), (0.55, middle), (1.0, th.panel)])
         .center()
-        .child(icon(card.icon, 88.0));
+        .child(icon(card.icon, size));
     if !card.over {
         stage = stage.window_drag();
     }
@@ -137,8 +160,10 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
         .pt(4.0)
         .pb(if card.others.is_empty() { 22.0 } else { 14.0 })
         .gap(6.0)
-        .child(para(card.title, 17.0, 600.0, 23.0, th.text).key("title"))
-        .child(para(card.body, 12.5, 400.0, 19.0, th.text_secondary).key("body"));
+        .child(para(card.title, 17.0, 600.0, 23.0, th.text).key("title"));
+    if !card.body.is_empty() {
+        words = words.child(para(card.body, 12.5, 400.0, 19.0, th.text_secondary).key("body"));
+    }
     if let Some(extra) = card.extra {
         words = words.child(col().key("extra").w_full().child(extra));
     }
@@ -146,6 +171,17 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
         words =
             words.child(para(note, 12.0, 400.0, 17.0, th.text_muted).key(format!("note-{index}")));
     }
+    let focus = card
+        .focus
+        .or_else(|| card.main.as_ref().map(|action| action.id));
+    let over = card.over;
+    let focused = move |id: &'static str, button: El| {
+        if over && focus == Some(id) {
+            button.autofocus()
+        } else {
+            button
+        }
+    };
     if let Some(action) = card.main {
         let main = button(action.id, &action.label, true, action.enabled, th)
             .w_full()
@@ -153,7 +189,7 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
             .radius(10.0)
             .fill(colour)
             .hover_fill(Color::srgb(hover));
-        let main = if card.over { main.autofocus() } else { main };
+        let main = focused(action.id, main);
         words = words
             .child(el().key("gap").h(8.0))
             .child(if action.enabled {
@@ -173,6 +209,7 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
             let other = button(action.id, &action.label, false, action.enabled, th)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(th.hover);
+            let other = focused(action.id, other);
             others = others.child(if action.enabled {
                 wire(action.id, other)
             } else {
@@ -200,14 +237,18 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
     };
 
     // An editor has other things to close.
-    let close = if card.over { "modal-close" } else { "close" };
+    let close = card
+        .close
+        .unwrap_or(if card.over { "modal-close" } else { "close" });
     let mut view = col()
         .key("card")
         .w_full()
         .fill(th.panel)
         .child(stage)
-        .child(words)
-        .child(corner(close, t("Close"), Glyph::X, 12.0));
+        .child(words);
+    if card.closable {
+        view = view.child(corner(close, t("Close"), Glyph::X, 12.0));
+    }
     if card.minimizable {
         view = view.child(corner("minimize", t("Minimize"), Glyph::Minus, 46.0));
     }

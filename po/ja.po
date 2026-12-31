@@ -6762,3 +6762,9 @@ msgstr "ディスプレイを選択"
 
 msgid "Pick the screen to capture."
 msgstr "キャプチャする画面を選んでください。"
+
+msgid "Already used by {name}"
+msgstr "{name} ですでに使われています"
+
+msgid "Your desktop uses this for {name}"
+msgstr "デスクトップが {name} に使用しています"

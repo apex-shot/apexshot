@@ -5,6 +5,8 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 mod config;
+#[cfg(feature = "rune-settings")]
+pub(crate) mod conflicts;
 mod gnome;
 mod kde;
 mod portal;

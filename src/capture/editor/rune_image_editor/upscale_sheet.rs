@@ -13,7 +13,7 @@ use image::RgbaImage;
 use rune::{col, el, row, Align, Color, Cursor, El, Phase, Pixels, SurfaceFit, Tx};
 
 use super::icons::{self, Icon};
-use super::modal::{self, ButtonKind};
+use super::modal;
 use super::theme::Theme;
 use super::widgets;
 use super::RuneImageEditorState;
@@ -27,6 +27,8 @@ use crate::capture::editor::window::motion_mode::{
 use crate::capture::editor::window::motion_render::motion_frame_output_size;
 use crate::i18n::{t as tr, tfmt};
 use crate::recording::editor::model::MotionState;
+use crate::rune_ui::card::{self, Action, Card, Feature};
+use crate::rune_ui::{button, Icon as Mark};
 use crate::studio_entitlement::{StudioAccess, StudioCapabilities};
 
 const PANEL: f32 = 272.0;
@@ -307,78 +309,34 @@ fn close_button(key: &'static str, name: &'static str, dark: bool) -> El {
         .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.dismiss_upscale())
 }
 
-fn scrim(card: El) -> El {
+fn scrim(card: El, dark: bool) -> El {
     el().key("upscale-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
+        .fill(modal::scrim_fill(dark))
         .center()
         .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
         .child(card)
 }
 
-fn ask(detail: &str, t: &Theme, dark: bool) -> El {
-    let header = el()
-        .w_full()
-        .h(32.0)
-        .child(
-            el().absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .center()
-                .child(icons::icon(
-                    Icon::Zoom,
-                    32.0,
-                    if dark {
-                        Color::srgb(0xFF8039)
-                    } else {
-                        Color::srgb(0xC2410C)
-                    },
-                )),
-        )
-        .child(close_button("upscale-dismiss", "Cancel export", dark).pin(
-            None,
-            Some(-4.0),
-            Some(-4.0),
-            None,
-        ));
-    modal::dialog_card(dark, 320.0, 12.0)
-        .key("upscale-ask")
-        .role("dialog")
-        .label(tr("Upscale this export?"))
-        .modal(false, |s: &mut RuneImageEditorState| s.dismiss_upscale())
-        .child(header)
-        .child(modal::dialog_title(&tr("Upscale this export?"), dark))
-        .child(modal::dialog_body(detail, dark))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .child(
-                    modal::dialog_button(
-                        "upscale-preview",
-                        &tr("Preview upscale"),
-                        ButtonKind::Secondary,
-                        t,
-                        dark,
-                    )
-                    .grow(1.0)
-                    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.compare_upscale()),
-                )
-                .child(
-                    modal::dialog_button(
-                        "upscale-as-is",
-                        &tr("Export as is"),
-                        ButtonKind::Primary,
-                        t,
-                        dark,
-                    )
-                    .grow(1.0)
-                    .autofocus()
-                    .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| {
-                        s.finish_upscale(SourceUpscale::Off, tx)
-                    }),
-                ),
-        )
+fn ask(detail: &str, t: &Theme) -> El {
+    let mut card = Card::new(
+        Feature::App,
+        Mark::Upscale,
+        tr("Upscale this export?"),
+        detail.to_string(),
+    );
+    card.compact = true;
+    card.close = Some("upscale-dismiss");
+    card.main = Some(Action::new("upscale-as-is", tr("Export as is")));
+    card.others = vec![Action::new("upscale-preview", tr("Preview upscale"))];
+    card::over(t, "upscale-ask", card, |id, button| {
+        button.on_press(move |s: &mut RuneImageEditorState, tx: &mut Tx| match id {
+            "upscale-as-is" => s.finish_upscale(SourceUpscale::Off, tx),
+            "upscale-preview" => s.compare_upscale(),
+            _ => s.dismiss_upscale(),
+        })
+    })
+    .modal(false, |s: &mut RuneImageEditorState| s.dismiss_upscale())
 }
 
 /// Where the comparison sits in a stage of `size`, panned.
@@ -660,25 +618,21 @@ fn comparison(c: &Compare, window: (f32, f32), device: f64, t: &Theme, dark: boo
             .w_full()
             .gap(8.0)
             .child(
-                modal::dialog_button(
-                    "upscale-cancel",
-                    &tr("Export as is"),
-                    ButtonKind::Secondary,
-                    t,
-                    dark,
-                )
-                .grow(1.0)
-                .w(0.0)
-                .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| {
-                    s.finish_upscale(SourceUpscale::Off, tx)
-                }),
-            )
-            .child(
-                modal::dialog_button("upscale-apply", &export, ButtonKind::Primary, t, dark)
+                button("upscale-cancel", &tr("Export as is"), false, true, t)
+                    .h(38.0)
+                    .radius(10.0)
                     .grow(1.0)
                     .w(0.0)
-                    .disabled(!ready)
-                    .opacity(if ready { 1.0 } else { 0.45 })
+                    .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| {
+                        s.finish_upscale(SourceUpscale::Off, tx)
+                    }),
+            )
+            .child(
+                button("upscale-apply", &export, true, ready, t)
+                    .h(38.0)
+                    .radius(10.0)
+                    .grow(1.0)
+                    .w(0.0)
                     .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| {
                         let Some(mode) = compare(s).map(|c| c.mode) else {
                             return;
@@ -713,10 +667,10 @@ pub(super) fn view(
     dark: bool,
 ) -> Option<El> {
     let card = match s.upscale.as_ref()? {
-        Upscale::Ask { detail } => ask(detail, t, dark),
+        Upscale::Ask { detail } => ask(detail, t),
         Upscale::Compare(c) => comparison(c, window, f64::from(s.display_scale.max(1.0)), t, dark),
     };
-    Some(scrim(card))
+    Some(scrim(card, dark))
 }
 
 #[cfg(test)]

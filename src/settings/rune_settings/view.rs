@@ -42,7 +42,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content(s, th))
         .children(dropdown(s, th))
         .children(palette(s, th))
-        .children(shortcuts_page::card(s, th))
+        .children(shortcuts_page::popover(s, th, cx))
         .children(cloud_page::sign_in_card(s, th))
         .children(notice(s, th));
     // The language on screen, not one still waiting to be saved.
@@ -488,7 +488,7 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
             let shown = if value.is_empty() {
                 styled(empty_shortcut_label(), 12.0, 500.0, theme.text_muted)
             } else {
-                shortcuts_page::keys(&value, false, theme)
+                shortcuts_page::keys(&value, theme)
             };
             let record = el()
                 .key(id)

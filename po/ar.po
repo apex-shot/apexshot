@@ -6789,3 +6789,9 @@ msgstr "اختر شاشة"
 
 msgid "Pick the screen to capture."
 msgstr "اختر الشاشة المراد التقاطها."
+
+msgid "Already used by {name}"
+msgstr "مستخدم بالفعل بواسطة {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "سطح المكتب يستخدم هذا من أجل {name}"

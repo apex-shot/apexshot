@@ -5,6 +5,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, Shell};
 use super::*;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
+use crate::hotkeys::conflicts::Combo;
 use crate::studio_entitlement::StudioStatus;
 
 // The fakes run on the test's own thread, so each test sees only its own.
@@ -130,6 +131,7 @@ fn fakes() -> Services {
         suppress_hotkeys: |suppressed| {
             SUPPRESSED.with_borrow_mut(|changes| changes.push(suppressed));
         },
+        desktop_bindings: || vec![(Combo::parse("<Super>h").unwrap(), "Minimize".to_string())],
         cloud: cloud_page::Services {
             begin_login: || {
                 if OFFLINE.get() {
@@ -224,6 +226,7 @@ impl Window {
         );
         rt.poll = Some(poll);
         rt.on_key = Some(on_key);
+        rt.hooks.on_mods = Some(modifiers_changed);
         rt.frame(0.0);
         let mut window = Self { rt };
         window.advance(0.1);
@@ -721,7 +724,6 @@ fn every_shortcut_writes_its_own_field() {
             window.click(id);
             let (key, mods) = keys('u');
             window.press(key, mods);
-            window.click("shortcut-set");
         });
         assert_eq!(now, "Ctrl+Alt+U", "{id}");
     }
@@ -874,18 +876,18 @@ fn keys(letter: char) -> (Key, Mods) {
 fn a_recorded_shortcut_is_saved_and_syncs_the_hotkeys() {
     let mut window = Window::on(Page::Shortcuts);
     window.click("shortcut-capture-area");
-    assert!(window.shows("shortcut-card"));
+    assert!(window.shows("shortcut-popover"));
     assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true]);
 
     let (key, mods) = keys('r');
     window.press(key, mods);
-    assert!(window.reads("R"));
-    window.change("shortcut-set");
-    assert!(!window.shows("shortcut-card"));
+    assert!(window.reads("Saved"));
+    window.advance(1.2);
+    assert!(!window.shows("shortcut-popover"), "it leaves by itself");
+    window.advance(SAVE_DELAY);
     assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+R");
     assert!(EFFECTS.get().0, "hotkeys synced");
     assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true, false]);
-    assert!(window.reads("Capture Area · Ctrl+Alt+R"));
 }
 
 #[test]
@@ -893,26 +895,76 @@ fn escape_keeps_a_shortcut_and_backspace_removes_it() {
     DISK.with_borrow_mut(|config| config.shortcut_capture_area = "Ctrl+Alt+S".into());
     let mut window = Window::on(Page::Shortcuts);
     window.click("shortcut-capture-area");
-    let (key, mods) = keys('k');
-    window.press(key, mods);
     window.press(Key::Escape, Mods::default());
     window.advance(SAVE_DELAY + 0.1);
-    assert!(!window.shows("shortcut-card"));
-    assert!(
-        window.rt.state.search.is_none(),
-        "the keys stayed in the card"
-    );
+    assert!(!window.shows("shortcut-popover"));
+    assert!(window.rt.state.search.is_none(), "the keys stayed there");
     assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+S");
 
     window.click("shortcut-capture-area");
     window.press(Key::Backspace, Mods::default());
-    assert!(window.reads("Shortcut will be disabled"));
-    window.change("shortcut-set");
+    window.advance(1.2);
     assert_eq!(disk().shortcut_capture_area, "");
     assert_eq!(
         SUPPRESSED.with_borrow(Clone::clone),
         [true, false, true, false]
     );
+}
+
+#[test]
+fn a_taken_combination_is_refused_and_the_next_one_is_saved() {
+    DISK.with_borrow_mut(|config| {
+        config.shortcut_capture_area = "Ctrl+Alt+S".into();
+        config.shortcut_capture_crosshair = "Ctrl+Alt+X".into();
+    });
+    let mut window = Window::on(Page::Shortcuts);
+    window.click("shortcut-capture-area");
+
+    let (key, mods) = keys('x');
+    window.press(key, mods);
+    assert!(window.reads("Already used by Crosshair Capture"));
+    window.advance(2.0);
+    assert!(window.shows("shortcut-popover"), "it stays for another try");
+    assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+S");
+
+    let logo = Mods {
+        logo: true,
+        ..Mods::default()
+    };
+    window.press(Key::Text("h".into()), logo);
+    assert!(window.reads("Your desktop uses this for Minimize"));
+
+    let (key, mods) = keys('u');
+    window.press(key, mods);
+    window.advance(1.2 + SAVE_DELAY);
+    assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+U");
+}
+
+#[test]
+fn held_modifiers_show_and_the_popover_stays_inside_the_window() {
+    let mut window = Window::on(Page::Shortcuts);
+    window.click("shortcut-capture-area");
+    let held = Mods {
+        ctrl: true,
+        cmd: true,
+        shift: true,
+        ..Mods::default()
+    };
+    window
+        .rt
+        .physical_input(rune::PhysicalInput::Modifiers(held));
+    window.advance(0.1);
+    assert!(window.reads("Ctrl") && window.reads("Shift"));
+    let popover = window
+        .rt
+        .elements()
+        .iter()
+        .find(|element| element.key.as_deref() == Some("shortcut-popover"))
+        .expect("the popover")
+        .rect;
+    let [x, y, width, height] = popover;
+    assert!(x >= 0.0 && y >= 0.0, "{popover:?}");
+    assert!(x + width <= WIDTH && y + height <= HEIGHT, "{popover:?}");
 }
 
 #[test]
@@ -972,11 +1024,11 @@ fn a_sign_in_that_fails_or_expires_offers_another_code() {
     let mut window = Window::on(Page::Cloud);
     window.click("cloud-connect");
     window.advance(0.2);
-    assert!(window.shows("signin-retry"));
+    assert!(window.shows("signin-open"));
 
     OFFLINE.set(false);
     POLLS.set(u32::MAX / 2);
-    window.click("signin-retry");
+    window.click("signin-open");
     window.advance(0.2);
     assert!(window.shows("signin-code"));
     window.click("signin-close");
@@ -1292,9 +1344,18 @@ fn snapshot_every_page() {
             ("usage", |s, _| s.go(Page::Usage)),
             ("studio", |s, _| s.go(Page::Studio)),
             ("shortcuts", |s, _| s.go(Page::Shortcuts)),
-            ("shortcut-card", |s, _| {
+            ("shortcut-popover", |s, tx| {
                 s.go(Page::Shortcuts);
                 s.record_shortcut("shortcut-capture-area", "Capture Area".into(), |_, _| {});
+                let event = KeyEvent {
+                    key: Key::Text("x".into()),
+                    mods: Mods {
+                        ctrl: true,
+                        alt: true,
+                        ..Mods::default()
+                    },
+                };
+                s.captured_key(&event, Some('x'), tx);
             }),
             ("cloud", |s, _| s.go(Page::Cloud)),
             ("sign-in", |s, _| {

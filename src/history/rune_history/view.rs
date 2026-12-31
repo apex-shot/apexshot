@@ -15,9 +15,10 @@ use super::{Preview, State, Thumb};
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::history::scan;
 use crate::i18n::{t, tfmt};
+use crate::rune_ui::card::{self as cards, Action as CardAction, Card, Feature};
 use crate::rune_ui::{
     button, field_fill, glyph, icon_button, ink, nav_row, notice_card, pressable, styled, Glyph,
-    RADIUS,
+    Icon as Mark, RADIUS,
 };
 
 pub(super) const HEADER_HEIGHT: f32 = 56.0;
@@ -878,48 +879,26 @@ fn confirm(s: &State, th: &Theme) -> Option<El> {
     } else {
         t("This permanently removes the file from disk.")
     };
-    let delete = pressable("confirm-delete", "button", &t("Delete"), true)
-        .h(30.0)
-        .px(14.0)
-        .radius(RADIUS)
-        .fill(th.danger)
-        .center()
-        .child(styled(t("Delete"), 12.5, 600.0, Color::WHITE))
-        .on_press(|s: &mut State, _: &mut Tx| s.confirm_delete());
-    let panel = col()
-        .key("confirm-card")
-        .role("alertdialog")
-        .label(t("Delete"))
-        .w(420.0)
-        .padding(20.0)
-        .gap(10.0)
-        .radius(14.0)
-        .fill(th.panel)
-        .border(1.0, th.border_strong)
-        .shadow(16.0, 48.0, th.shadow)
-        .child(
-            styled(
-                tfmt("Delete {name}?", &[("name", &item.name)]),
-                14.0,
-                600.0,
-                th.text,
-            )
-            .wrap(),
-        )
-        .child(styled(detail, 12.5, 400.0, th.text_secondary).wrap())
-        .child(
-            row()
-                .w_full()
-                .pt(8.0)
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    button("confirm-cancel", &t("Cancel"), false, true, th)
-                        .on_press(|s: &mut State, _: &mut Tx| s.confirm = None),
-                )
-                .child(delete),
-        )
-        .modal(true, |s: &mut State| s.confirm = None);
+    let mut question = Card::new(
+        Feature::Failure,
+        Mark::Trash,
+        tfmt("Delete {name}?", &[("name", &item.name)]),
+        detail,
+    );
+    question.compact = true;
+    question.close = Some("confirm-close");
+    question.main = Some(CardAction::new("confirm-delete", t("Delete")));
+    question.others = vec![CardAction::new("confirm-cancel", t("Cancel"))];
+    // Enter on a card that has just appeared must not delete anything.
+    question.focus = Some("confirm-cancel");
+    let panel = cards::over(th, "confirm-card", question, |id, button| {
+        button.on_press(move |s: &mut State, _: &mut Tx| match id {
+            "confirm-delete" => s.confirm_delete(),
+            _ => s.confirm = None,
+        })
+    })
+    .role("alertdialog")
+    .modal(true, |s: &mut State| s.confirm = None);
     Some(
         col()
             .key("confirm-scrim")
