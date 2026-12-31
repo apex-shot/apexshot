@@ -118,6 +118,11 @@ impl Job {
         ((fraction * 100.0) as u32, self.progress.phase(), left)
     }
 
+    /// The passes after the encode report no progress of their own.
+    pub fn finishing(&self, phase: ExportPhase) -> bool {
+        matches!(phase, ExportPhase::Finishing | ExportPhase::Finished)
+    }
+
     pub fn finish(mut self) -> Finished {
         let cancelled = self.cancel.load(Ordering::Acquire);
         let result = match self.worker.take().map(thread::JoinHandle::join) {
@@ -569,9 +574,17 @@ pub(super) fn card(s: &Editor, t: &Theme) -> Option<El> {
             ExportPhase::Preparing => "Preparing export…".to_owned(),
             ExportPhase::Encoding => format!("Exporting video  ·  {percent}%"),
             ExportPhase::RetryingSoftware => "Retrying on the software encoder…".to_owned(),
-            ExportPhase::Finishing | ExportPhase::Finished => "Finishing…".to_owned(),
+            ExportPhase::Finishing | ExportPhase::Finished => {
+                if s.clip.as_ref().is_some_and(|c| c.camera.model.has_track()) {
+                    "Adding the camera…".to_owned()
+                } else {
+                    "Finishing…".to_owned()
+                }
+            }
         };
-        let timing = if left > 0 {
+        let timing = if job.finishing(phase) {
+            "This last step can take several minutes.".to_owned()
+        } else if left > 0 {
             format!("About {} left", export_rate::format_duration(left as f64))
         } else {
             "Estimating…".to_owned()

@@ -106,7 +106,8 @@ struct Editor {
     opened_by_user: bool,
     export: Option<export::Job>,
     finished: Option<export::Finished>,
-    exporting_at: (u32, u64),
+    /// Percent, seconds left, and whether the encode is over.
+    exporting_at: (u32, u64, bool),
     codecs: Option<crate::recording::editor::window::export_options::CodecAvailability>,
     probing:
         Option<mpsc::Receiver<crate::recording::editor::window::export_options::CodecAvailability>>,
@@ -379,9 +380,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.finished = s.export.take().map(export::Job::finish);
         changed = true;
     } else if let Some(job) = &s.export {
-        let (percent, _, left) = job.snapshot();
-        changed |= s.exporting_at != (percent, left);
-        s.exporting_at = (percent, left);
+        let (percent, phase, left) = job.snapshot();
+        let now = (percent, left, job.finishing(phase));
+        changed |= s.exporting_at != now;
+        s.exporting_at = now;
         tx.wake_after(Duration::from_millis(100));
     }
     if let Some(limits) = s.finished.as_mut().and_then(export::Finished::poll) {
