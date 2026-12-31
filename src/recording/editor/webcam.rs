@@ -3316,6 +3316,45 @@ impl WebcamExport {
     }
 }
 
+/// Whether an export of `state` puts a cut-out person on screen, which is a
+/// Studio capability. A cutout that no exported frame shows does not count.
+pub(crate) fn exports_cutout(state: &super::model::VideoEditState) -> bool {
+    let Some(layouts) = state.webcam_layouts.as_ref() else {
+        return false;
+    };
+    if !layouts.uses_cutout()
+        || state
+            .webcam_settings
+            .is_some_and(|settings| !settings.enabled)
+    {
+        return false;
+    }
+    let layouts = layouts.clone().clamped();
+    let end = state.content_end_seconds();
+    let starts = std::iter::once((0.0, layouts.default_layout))
+        .chain(layouts.cues.iter().map(|cue| (cue.at, cue.layout)));
+    let ends = layouts
+        .cues
+        .iter()
+        .map(|cue| cue.at)
+        .chain(std::iter::once(f64::INFINITY));
+    let shown = starts
+        .zip(ends)
+        .any(|((from, layout), to)| layout == CameraLayout::CameraCutout && from < to.min(end));
+    let recorded = |sidecar: &PointerSidecar| {
+        sidecar
+            .webcam
+            .as_ref()
+            .is_some_and(|track| track.is_valid())
+    };
+    shown
+        && (state.webcam_clip.is_some()
+            || state.sidecar.as_ref().is_some_and(recorded)
+            || PointerSidecar::load_next_to_video(&state.footage_path())
+                .as_ref()
+                .is_some_and(recorded))
+}
+
 /// Build the camera layer an export should bake from the editor state.
 /// Imported camera clips and the recorder's sidecar track both work; settings
 /// and layouts the user has not touched fall back to the recording's own.
