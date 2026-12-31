@@ -1,4 +1,5 @@
 use super::{
+    context::Target,
     sequence,
     theme::Theme,
     transport::*,
@@ -195,6 +196,10 @@ impl Clip {
         if y >= CAMERA {
             self.tool = super::view::Tool::Camera;
             m.selected_zoom = m.zoom_clip_index_at(at);
+            if m.selected_zoom.is_none() && m.is_pasting_clip() {
+                m.paste_clipboard_at(paste_time(m, x, width));
+                return Drag::SeekEdit;
+            }
             if let Some(index) = m.selected_zoom {
                 m.selected_segment = None;
                 let z = &m.zoom_clips[index];
@@ -244,6 +249,52 @@ impl Clip {
             };
         }
         Drag::SeekEdit
+    }
+
+    /// What a right-click at `(x, y)` acts on. Selection follows the hit, so
+    /// the menu acts on what the lane shows selected.
+    pub(super) fn menu_target(&mut self, x: f32, y: f32, width: f32) -> Option<Target> {
+        let below = lanes(self);
+        if self.trimming || y < EDIT || y >= below.sound || width <= 0.0 {
+            return None;
+        }
+        let duration = self.model.composition_duration();
+        let at = seconds(x, width, duration);
+        if below.redact.is_some_and(|top| y >= top) {
+            let near = 9.0 / f64::from(width) * duration;
+            let found = super::redact::groups(&self.model)
+                .into_iter()
+                .find(|g| at >= g.start - near && at <= g.end + near);
+            self.tool = super::view::Tool::Redact;
+            return Some(match found {
+                Some(group) => {
+                    self.pick_redaction(group.start, group.end, None);
+                    Target::Masks(group.masks)
+                }
+                None => {
+                    self.clear_picks();
+                    Target::RedactLane
+                }
+            });
+        }
+        if y >= CAMERA {
+            let index = self.model.zoom_clip_index_at(at)?;
+            self.clear_picks();
+            self.tool = super::view::Tool::Camera;
+            self.model.selected_segment = None;
+            self.model.selected_zoom = Some(index);
+            return Some(Target::Zoom(index));
+        }
+        let m = &self.model;
+        let index = m
+            .placed_segment_slots()
+            .into_iter()
+            .find(|&(i, start, a, b)| at >= start && at <= start + (b - a) / m.segment_speed(i))
+            .map(|slot| slot.0)?;
+        self.clear_picks();
+        self.model.selected_zoom = None;
+        self.model.selected_segment = Some(index);
+        Some(Target::Video(index))
     }
 
     fn drag_at(&mut self, phase: Phase, x: f32, y: f32, width: f32) {
@@ -333,6 +384,17 @@ impl Clip {
         if phase == Phase::Up {
             self.drag = None;
         }
+    }
+}
+
+/// Where a click places the copied zoom: on the playhead when close to it.
+fn paste_time(m: &VideoEditState, x: f32, width: f32) -> f64 {
+    let duration = m.composition_duration();
+    let at = seconds(x, width, duration);
+    if (at - m.playhead_seconds).abs() <= 8.0 / f64::from(width.max(1.0)) * duration {
+        m.playhead_seconds
+    } else {
+        at
     }
 }
 
@@ -683,23 +745,29 @@ fn redact_lane(mut tracks: El, c: &Clip, top: f32, scale: f32, t: &Theme) -> El 
 }
 
 /// A camera zoom, resized by the grips it shows once selected.
-fn zoom_block(left: f32, width: f32, title: &str, selected: bool, t: &Theme) -> El {
+fn zoom_block(left: f32, width: f32, title: &str, selected: bool, hidden: bool, t: &Theme) -> El {
     let size = (width - 1.0).max(1.0);
     let tone = tone(CLIP_BLUE, t);
     let mut clip = el()
         .absolute(left, CAMERA)
         .size(size, CLIP)
-        .fill(tone.fill)
+        .fill(if hidden {
+            tone.fill.alpha(0.18)
+        } else {
+            tone.fill
+        })
         .clip_rounded(4.0)
         .inert();
+    if hidden {
+        clip = clip.radius(4.0).border(1.0, tone.edge.alpha(0.6));
+    }
     if width > 32.0 {
-        clip = clip.child(
-            row()
-                .h_full()
-                .px(9.0)
-                .items_center()
-                .child(label(title, 12.0, 600.0, tone.ink)),
-        );
+        clip = clip.child(row().h_full().px(9.0).items_center().child(label(
+            title,
+            12.0,
+            600.0,
+            if hidden { t.text_muted } else { tone.ink },
+        )));
     }
     if selected {
         clip = clip.children(selection(size, CLIP_BLUE, true, t));
@@ -814,8 +882,26 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
             (z.end - z.start) as f32 * scale,
             &format!("{:.2}×", z.scale),
             m.selected_zoom == Some(i),
+            z.hidden,
             t,
         ));
+    }
+    if let (Some(hover), Some(length)) = (c.paste_hover, m.clipboard_duration_for()) {
+        let at = paste_time(m, hover, width);
+        if m.paste_spot_is_free(at, length) {
+            let tone = tone(CLIP_BLUE, t);
+            tracks = tracks.child(
+                row()
+                    .absolute(at as f32 * scale, CAMERA)
+                    .size((length as f32 * scale - 1.0).max(3.0), CLIP)
+                    .radius(4.0)
+                    .center()
+                    .fill(tone.fill.alpha(0.55))
+                    .border(1.0, tone.edge.alpha(0.8))
+                    .inert()
+                    .child(label("Paste", 12.0, 600.0, tone.ink)),
+            );
+        }
     }
     let below = lanes(c);
     if let Some(top) = below.redact {
@@ -962,6 +1048,28 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
         .on_drag(|s: &mut Editor, d, _: &mut Tx| {
             if let Some(c) = &mut s.clip {
                 c.drag_at(d.phase, d.x, d.y, d.w);
+            }
+        })
+        .on_secondary_press_local(|s: &mut Editor, p, _: &mut Tx| {
+            s.open_context(p.x, p.y, p.window());
+        })
+        .on_pointer_move_local(|s: &mut Editor, p, tx: &mut Tx| {
+            let hover = s
+                .clip
+                .as_mut()
+                .filter(|c| c.model.is_pasting_clip() && p.y >= CAMERA && p.y < CAMERA + ROW);
+            match hover {
+                Some(c) => c.paste_hover = Some(p.x),
+                None => {
+                    if s.clip.as_mut().and_then(|c| c.paste_hover.take()).is_none() {
+                        tx.live_only();
+                    }
+                }
+            }
+        })
+        .on_hover_change(|s: &mut Editor, over, _: &mut Tx| {
+            if let Some(c) = s.clip.as_mut().filter(|_| !over) {
+                c.paste_hover = None;
             }
         });
     if width > 0.0 {

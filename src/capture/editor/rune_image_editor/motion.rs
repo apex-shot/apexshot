@@ -57,6 +57,7 @@ pub(super) struct Inspector {
     title: drag::Title,
     easing: easing::Controls,
     timeline: timeline::Timeline,
+    clip_menu: Option<timeline::ClipMenu>,
     transition: Option<timeline::Transition>,
     style: style::Controls,
     hover: Option<preview::Hover>,
@@ -68,6 +69,10 @@ impl Inspector {
         self.tool.is_some()
     }
 
+    pub(super) fn clip_menu_open(&self) -> bool {
+        self.clip_menu.is_some()
+    }
+
     pub(super) fn titles(&self) -> Option<&MotionState> {
         (self.active() && !self.model.text_segments.is_empty()).then_some(&self.model)
     }
@@ -76,7 +81,12 @@ impl Inspector {
         if !self.active() {
             return None;
         }
-        let pose = if self.timeline.live {
+        // A hidden clip no longer moves the camera, selected or not.
+        let hidden = self
+            .model
+            .selected_segment()
+            .is_some_and(|clip| clip.is_disabled);
+        let pose = if self.timeline.live || hidden {
             self.model.sample(self.model.playhead)
         } else {
             let clip = self.model.selected_segment()?;

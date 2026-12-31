@@ -1,7 +1,7 @@
 //! Canvas workspace: checkerboard, rendered preview, floating toolbar and
 //! floating zoom/history controls.
 
-use rune::{el, row, Cursor, El, Phase, Pixels, SurfaceFit, Tx};
+use rune::{el, row, Cursor, El, Phase, Pixels, PointerButton, SurfaceFit, Tx};
 
 use super::icons::Icon;
 use super::theme::{self, Theme};
@@ -37,8 +37,22 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 s.canvas_size = size;
             }
         })
+        // The right button drags the view, as in the other editor, and puts
+        // an armed eyedropper away.
+        .pointer_buttons([PointerButton::Primary, PointerButton::Secondary])
         .on_drag(|s: &mut RuneImageEditorState, d, tx: &mut Tx| {
+            let secondary = tx.button() == PointerButton::Secondary;
+            if secondary && d.phase == Phase::Down && s.stop_sampling() {
+                d.data = 2.0;
+                return;
+            }
+            if d.data == 2.0 {
+                return;
+            }
             if s.motion.active() {
+                if secondary {
+                    return;
+                }
                 if d.phase == Phase::Down {
                     if s.sample_fill_color(d.x, d.y) {
                         return;
@@ -50,7 +64,7 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             }
             match d.phase {
                 Phase::Down => {
-                    if s.space_held {
+                    if s.space_held || secondary {
                         s.close_menu();
                         s.pan_start = s.pan;
                         d.data = 1.0;

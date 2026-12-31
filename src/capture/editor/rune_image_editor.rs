@@ -10,6 +10,8 @@ pub(crate) mod appearance;
 mod canvas;
 #[path = "rune_image_editor/cloud_cards.rs"]
 pub(crate) mod cloud_cards;
+#[path = "rune_image_editor/context_menu.rs"]
+pub(crate) mod context_menu;
 #[path = "rune_image_editor/cursor.rs"]
 mod cursor;
 #[path = "rune_image_editor/fill.rs"]
@@ -105,6 +107,8 @@ pub(crate) struct Wallpaper {
 enum Report {
     Card(modal::OutputModal),
     Limit(crate::cloud::upload::CloudLimit, bool),
+    /// A worker ended with nothing to show; the view still needs a redraw.
+    Done,
 }
 
 struct Reports {
@@ -1594,14 +1598,19 @@ impl RuneImageEditorState {
         std::thread::spawn(move || {
             let mut edited = snapshot();
             edited.source_upscale = scale;
-            match write_export(&edited, &path) {
+            let report = match write_export(&edited, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
-                    let _ = reports.send(Report::Card(exported_card(path, remaining)));
+                    Report::Card(exported_card(path, remaining))
                 }
-                Err(error) => export_failed(&error),
-            }
+                Err(error) => {
+                    export_failed(&error);
+                    Report::Done
+                }
+            };
+            // Free the button before the report that redraws it arrives.
             exporting.store(false, std::sync::atomic::Ordering::Release);
+            let _ = reports.send(report);
             if let Some(waker) = waker {
                 waker();
             }
@@ -1805,6 +1814,7 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .children(fill::loupe(s, &t))
         .children(options::menu(s, &t))
         .children(s.motion.font_popup(&t))
+        .children(s.clip_menu(&t))
         .children(upscale_sheet::view(s, window, &t, dark))
         .children(modal::view(s, &t, dark))
 }
@@ -1828,10 +1838,11 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
     }
     let reports: Vec<_> = s.reports.receive.try_iter().collect();
     for report in reports {
-        s.open_modal(match report {
-            Report::Card(output) => modal::Modal::Output(output),
-            Report::Limit(limit, almost) => cloud_cards::limit(limit, almost),
-        });
+        match report {
+            Report::Card(output) => s.open_modal(modal::Modal::Output(output)),
+            Report::Limit(limit, almost) => s.open_modal(cloud_cards::limit(limit, almost)),
+            Report::Done => {}
+        }
         changed = true;
     }
     changed |= cloud_cards::poll(s, tx);
@@ -1865,6 +1876,10 @@ fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    // An open clip menu takes the keys, so nothing edits the lane under it.
+    if s.motion.clip_menu_open() {
+        return ev.key == Key::Escape && s.close_clip_menu();
     }
     if s.motion.active() {
         if ev.key == Key::Escape {
@@ -3216,6 +3231,23 @@ mod tests {
             (DEFAULT_WIDTH, DEFAULT_HEIGHT),
             Env::new(true, 1.0),
         )
+    }
+
+    #[test]
+    fn the_right_button_drags_the_view() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let (x, y) = (DEFAULT_WIDTH / 2.0, DEFAULT_HEIGHT / 2.0);
+        rt.secondary_down(x, y);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.pointer_move(x + 40.0, y + 25.0);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.secondary_up(x + 40.0, y + 25.0);
+        rt.invalidate();
+        rt.frame(0.3);
+        assert_eq!(rt.state.pan, [40.0, 25.0]);
     }
 
     #[test]

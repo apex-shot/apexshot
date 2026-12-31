@@ -327,6 +327,11 @@ impl Clip {
         }
     }
 
+    /// Whether a mask covers any of the frame being shown.
+    pub(super) fn masked_now(&self) -> bool {
+        !self.masks_now().is_empty()
+    }
+
     /// Where masks are on the frame being shown.
     fn masks_now(&self) -> Vec<(usize, RedactionRect)> {
         let time = self.player.presented_time().unwrap_or(self.source_time);

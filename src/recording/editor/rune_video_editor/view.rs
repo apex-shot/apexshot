@@ -147,6 +147,8 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                     let timing;
                     let message = if c.model.add_zoom_tool {
                         "Click the recording to place a zoom  ·  Esc to cancel"
+                    } else if c.model.is_pasting_clip() {
+                        "Click the camera lane to place the copied zoom  ·  Esc to cancel"
                     } else if c.trimming && !s.status.starts_with("Not saved:") {
                         let clock = super::transport::clock;
                         timing = format!(
@@ -174,6 +176,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             .child(right),
     );
     root.child(timeline::dock(s, c, t))
+        .children(super::context::view(s, c, t))
         .children(super::frame::menu(s, c, t))
         .children(super::fills::menu(s, t))
         .children(super::menus::popup(s, c, t))
@@ -256,7 +259,7 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         .key("footage")
         .size(w, h)
         .clip_rounded(m.background_corner_radius_px() as f32 * scale)
-        .child(super::redact::conceal(c, footage));
+        .child(super::cursor::ripple(c, super::redact::conceal(c, footage)));
     viewport = viewport.children(super::cursor::overlay(c, (x, y, cw, ch), w, h));
     viewport = viewport.children(super::redact::outlines(c, (x, y, cw, ch), w, h));
     if !m.add_zoom_tool && (c.tool == Tool::Redact || m.redact.selected.is_some()) {

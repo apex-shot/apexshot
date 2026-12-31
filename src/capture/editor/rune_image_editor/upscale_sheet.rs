@@ -688,3 +688,72 @@ pub(super) fn view(
     };
     Some(scrim(card))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::editor::rune_image_editor::{view, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+    use rune::{Env, Runtime};
+
+    fn picture() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("apexshot-rune-upscale-{}.png", std::process::id()))
+    }
+
+    fn comparing(s: &mut RuneImageEditorState) -> &mut Compare {
+        compare(s).expect("the comparison is up")
+    }
+
+    /// A comparison whose render has already arrived.
+    fn runtime() -> Runtime<RuneImageEditorState> {
+        let path = picture();
+        image::RgbaImage::from_pixel(320, 200, image::Rgba([40, 90, 160, 255]))
+            .save(&path)
+            .unwrap();
+        let mut state = RuneImageEditorState::load(Some(path)).unwrap();
+        assert!(
+            state.offer_upscale(),
+            "a small image is offered enhancement"
+        );
+        state.compare_upscale();
+        let side = |shade| {
+            let image = RgbaImage::from_pixel(640, 400, image::Rgba([shade, shade, shade, 255]));
+            rgba_image_to_surface(&image).unwrap()
+        };
+        comparing(&mut state).results[0] = Some((side(40), side(200)));
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn drag(rt: &mut Runtime<RuneImageEditorState>, from: (f32, f32), by: f32) {
+        rt.pointer_down(from.0, from.1);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.pointer_move(from.0 + by, from.1);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.pointer_up(from.0 + by, from.1);
+        rt.invalidate();
+        rt.frame(0.3);
+    }
+
+    #[test]
+    fn dragging_the_comparison_moves_its_divider() {
+        let mut rt = runtime();
+        assert!(rt.find("upscale-apply").is_some());
+        let stage = rt.find("upscale-stage").unwrap();
+        assert_eq!(comparing(&mut rt.state).divider, 0.5);
+        drag(&mut rt, stage, 150.0);
+        let right = comparing(&mut rt.state).divider;
+        assert!(right > 0.6, "{right}");
+        drag(&mut rt, stage, -250.0);
+        let left = comparing(&mut rt.state).divider;
+        assert!(left < 0.4, "{left}");
+        assert!(comparing(&mut rt.state).grab.is_none());
+    }
+}

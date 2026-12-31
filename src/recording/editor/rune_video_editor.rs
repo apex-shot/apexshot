@@ -2,6 +2,7 @@
 //! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
 //! Keep the project and export formats owned by the recording editor.
 mod audio;
+mod context;
 mod crop;
 mod cursor;
 mod dialogs;
@@ -110,6 +111,8 @@ struct Editor {
     menus: menus::Menus,
     fill: Option<image_editor::fill::Fill>,
     crop: Option<crop::Crop>,
+    /// The timeline menu a right-click opened.
+    context: Option<context::Context>,
     /// Settings → General → Theme; `None` follows the desktop.
     forced_dark: Option<bool>,
     canvas: [f32; 2],
@@ -144,6 +147,8 @@ struct Clip {
     waveform: Option<rune::Pixels>,
     measuring: Option<mpsc::Receiver<Option<sound_peaks::Peaks>>>,
     drag: Option<timeline::Drag>,
+    /// Where the pointer is over the camera lane while a zoom waits to paste.
+    paste_hover: Option<f32>,
     playing: Option<usize>,
     wallpaper: Option<rune::Pixels>,
     custom_image: Option<(PathBuf, mpsc::Receiver<Option<Pixels>>)>,
@@ -295,6 +300,7 @@ impl Clip {
             peaks: None,
             waveform: None,
             drag: None,
+            paste_hover: None,
             playing: None,
             wallpaper: None,
             custom_image: None,
@@ -328,6 +334,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.frame = frame::Picker::default();
                 s.menus = Default::default();
                 s.crop = None;
+                s.context = None;
                 s.fill = None;
                 s.finished = None;
                 s.modals = Default::default();
@@ -454,6 +461,13 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.export.is_some() {
         return false;
     }
+    if s.context.is_some() {
+        if ev.key == Key::Escape {
+            s.context = None;
+            return true;
+        }
+        return false;
+    }
     if s.finished.is_some() {
         if ev.key == Key::Escape {
             s.finished = None;
@@ -530,6 +544,10 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => c.seek_edit(c.model.playhead_seconds + frame),
         Key::Escape if c.trimming => c.toggle_trim(),
         Key::Escape if c.scanning() => c.cancel_scan(),
+        Key::Escape if c.model.is_pasting_clip() => {
+            c.model.clear_clipboard();
+            c.paste_hover = None;
+        }
         Key::Escape if c.model.redact.drawing => {
             c.model.redact.drawing = false;
             c.draft = None;
@@ -566,6 +584,9 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recording::editor::redaction::{
+        RedactionKind, RedactionMask, RedactionRect, RedactionSpan,
+    };
     use crate::recording::editor::VideoMetadata;
     use rune::{Env, Runtime};
     use std::sync::Arc;
@@ -689,5 +710,208 @@ mod tests {
             assert!(rt.find("crop-card").is_none());
             assert_eq!(cropped(&rt), size);
         }
+    }
+
+    /// The window point of `time` on the lane `row` rows below the ruler.
+    fn lane(rt: &mut Runtime<Editor>, time: f64, row: f32) -> (f32, f32) {
+        // The first layout measures the tracks; the next one draws the lanes.
+        for _ in 0..2 {
+            rt.invalidate();
+            rt.frame(0.016);
+        }
+        let (x, y) = rt.find("tracks").expect("tracks");
+        let width = rt.state.width;
+        let mut top = None;
+        rt.visit_layout(|node| {
+            let [left, up, w, h] = node.rect;
+            if (w - width).abs() < 0.6 && (left + w / 2.0 - x).abs() < 0.6 {
+                if (up + h / 2.0 - y).abs() < 0.6 {
+                    top = Some((left, up));
+                }
+            }
+        });
+        let (left, up) = top.expect("tracks rect");
+        let model = &rt.state.clip.as_ref().unwrap().model;
+        let x = left + (time / model.composition_duration()) as f32 * width;
+        (x, up + transport::RULER + transport::ROW * (row + 0.5))
+    }
+
+    fn right_click(rt: &mut Runtime<Editor>, time: f64, row: f32) {
+        let (x, y) = lane(rt, time, row);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.invalidate();
+        rt.frame(0.032);
+    }
+
+    fn press(rt: &mut Runtime<Editor>, key: &str) {
+        rt.click(key);
+        rt.invalidate();
+        rt.frame(0.048);
+        assert!(rt.find("context-menu").is_none(), "{key} left the menu up");
+    }
+
+    fn model(rt: &Runtime<Editor>) -> &VideoEditState {
+        &rt.state.clip.as_ref().unwrap().model
+    }
+
+    #[test]
+    fn the_zoom_menu_edits_the_clip_that_was_right_clicked() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(1.0);
+        assert!(c
+            .model
+            .place_manual_zoom_at_playhead((640.0, 360.0))
+            .is_some());
+        // A 3 s zoom at 1 s leaves a 6 s recording no room for a copy.
+        rt.state.clip.as_mut().unwrap().model.selected_zoom = None;
+        right_click(&mut rt, 2.0, 1.0);
+        press(&mut rt, "menu-duplicate");
+        assert_eq!(model(&rt).zoom_clips.len(), 1);
+        assert!(rt.state.status.starts_with("No room"));
+        let c = rt.state.clip.as_mut().unwrap();
+        c.model.set_zoom_range(0, 0.5, 2.0);
+        c.model.selected_zoom = None;
+        let length = model(&rt).zoom_clips[0].duration();
+        let first = model(&rt).zoom_clips[0].start + length / 2.0;
+
+        right_click(&mut rt, first, 1.0);
+        for key in [
+            "menu-duplicate",
+            "menu-copy",
+            "menu-cut",
+            "menu-hide",
+            "menu-delete",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        assert!(rt.find("menu-paste").is_none());
+        assert_eq!(model(&rt).selected_zoom, Some(0));
+        press(&mut rt, "menu-hide");
+        assert!(model(&rt).zoom_clips[0].hidden);
+        right_click(&mut rt, first, 1.0);
+        press(&mut rt, "menu-hide");
+        assert!(!model(&rt).zoom_clips[0].hidden);
+
+        right_click(&mut rt, first, 1.0);
+        press(&mut rt, "menu-duplicate");
+        assert_eq!(model(&rt).zoom_clips.len(), 2);
+        right_click(&mut rt, first + length, 1.0);
+        press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).zoom_clips.len(), 1);
+
+        // Cut holds the zoom until a click on the empty lane places it.
+        right_click(&mut rt, first, 1.0);
+        press(&mut rt, "menu-cut");
+        assert!(model(&rt).zoom_clips.is_empty());
+        assert!(model(&rt).is_pasting_clip());
+        let (x, y) = lane(&mut rt, 3.0, 1.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        // Drags are delivered with the next frame.
+        rt.invalidate();
+        rt.frame(1.0);
+        assert_eq!(model(&rt).zoom_clips.len(), 1);
+        assert!((model(&rt).zoom_clips[0].start - 3.0).abs() < 0.05);
+        assert!(!model(&rt).is_pasting_clip());
+
+        // Copy, then Paste from the menu with the playhead on free lane.
+        rt.state.clip.as_mut().unwrap().seek_edit(0.0);
+        right_click(&mut rt, 3.0 + length / 2.0, 1.0);
+        press(&mut rt, "menu-copy");
+        right_click(&mut rt, 3.0 + length / 2.0, 1.0);
+        press(&mut rt, "menu-paste");
+        assert_eq!(model(&rt).zoom_clips.len(), 2);
+
+        // Empty camera lane has no menu.
+        right_click(&mut rt, 5.9, 1.0);
+        assert!(rt.find("context-menu").is_none());
+    }
+
+    #[test]
+    fn the_video_menu_mutes_and_deletes_the_clip_under_the_pointer() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(3.0);
+        c.split();
+        c.model.selected_segment = None;
+        right_click(&mut rt, 4.0, 0.0);
+        assert_eq!(model(&rt).selected_segment, Some(1));
+        press(&mut rt, "menu-mute");
+        assert!(model(&rt).segment_is_muted(1) && !model(&rt).segment_is_muted(0));
+        right_click(&mut rt, 4.0, 0.0);
+        press(&mut rt, "menu-mute");
+        assert!(!model(&rt).segment_is_muted(1));
+
+        right_click(&mut rt, 4.0, 0.0);
+        assert!(on_key(
+            &mut rt.state,
+            &KeyEvent {
+                key: Key::Escape,
+                mods: Default::default(),
+            },
+            &mut Tx::default(),
+        ));
+        rt.invalidate();
+        rt.frame(0.05);
+        assert!(rt.find("context-menu").is_none());
+
+        right_click(&mut rt, 4.0, 0.0);
+        press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).segments_kept, [true, false]);
+        // The last clip cannot go.
+        right_click(&mut rt, 1.0, 0.0);
+        rt.click("menu-delete");
+        assert_eq!(model(&rt).segments_kept, [true, false]);
+    }
+
+    #[test]
+    fn the_redact_menu_makes_trims_and_deletes_masks() {
+        let mut rt = runtime();
+        rt.click("redact-tab");
+        right_click(&mut rt, 1.0, 2.0);
+        for key in [
+            "menu-draw",
+            "menu-scan-all",
+            "menu-scan-faces",
+            "menu-scan-text",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        press(&mut rt, "menu-draw");
+        assert!(model(&rt).redact.drawing);
+
+        let c = rt.state.clip.as_mut().unwrap();
+        c.model.redact.drawing = false;
+        c.model.redactions.push(RedactionMask {
+            kind: RedactionKind::Manual,
+            spans: vec![RedactionSpan {
+                start: 0.0,
+                end: 6.0,
+                rect: RedactionRect {
+                    left: 0.1,
+                    top: 0.1,
+                    right: 0.4,
+                    bottom: 0.4,
+                },
+            }],
+        });
+        let span = |rt: &Runtime<Editor>| {
+            let s = model(rt).redactions[0].spans[0];
+            (s.start, s.end)
+        };
+        assert_eq!(span(&rt), (0.0, 6.0));
+        rt.state.clip.as_mut().unwrap().seek_edit(1.0);
+        right_click(&mut rt, 3.0, 2.0);
+        press(&mut rt, "menu-mask-start");
+        assert!((span(&rt).0 - 1.0).abs() < 0.05);
+        rt.state.clip.as_mut().unwrap().seek_edit(4.0);
+        right_click(&mut rt, 3.0, 2.0);
+        press(&mut rt, "menu-mask-end");
+        assert!((span(&rt).1 - 4.0).abs() < 0.05);
+        right_click(&mut rt, 3.0, 2.0);
+        press(&mut rt, "menu-delete");
+        assert!(model(&rt).redactions.is_empty());
     }
 }
