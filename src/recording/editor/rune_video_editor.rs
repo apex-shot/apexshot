@@ -16,6 +16,7 @@ mod sequence;
 mod session;
 mod timeline;
 mod view;
+mod webcam_ui;
 mod zoom;
 
 use super::{
@@ -144,6 +145,7 @@ struct Clip {
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
+    camera: webcam_ui::Camera,
     /// The player's time for the first frame; see `ffmpeg::probe_start_time`.
     media_start: f64,
     // The source strip spans the full recording, even outside the kept range.
@@ -270,7 +272,8 @@ impl Editor {
 }
 
 impl Clip {
-    fn new(model: VideoEditState, wake: Waker) -> Self {
+    fn new(mut model: VideoEditState, wake: Waker) -> Self {
+        let camera = webcam_ui::Camera::open(&mut model);
         let path = model.footage_path();
         let player = Player::file(path.clone());
         player.set_waker(wake.clone());
@@ -305,6 +308,7 @@ impl Clip {
             filters: None,
             model,
             player,
+            camera,
             media_start: 0.0,
             strip,
             trimming: false,
@@ -467,6 +471,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             s.status = format!("Not saved: {e}");
             changed = true;
         }
+        let size = view::frame_size(s.canvas, c);
+        let playing = c.playing.is_some();
+        let source = c.shown_time().filter(|_| playing).unwrap_or(c.source_time);
+        changed |= c.camera.sync(&c.model, source, playing, size);
+        if c.camera.waiting() {
+            tx.wake_after(Duration::from_millis(33));
+        }
         let frame = (c.player.state(), c.source_time, c.player.is_seeking());
         changed |= c.last_frame.as_ref() != Some(&frame);
         c.last_frame = Some(frame);
@@ -582,11 +593,18 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
             c.model.set_add_zoom_tool(false);
             c.model.selected_zoom = None;
             c.clear_picks();
+            c.model.webcam_selected_cue = None;
         }
         Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
         Key::Delete | Key::Backspace => {
             let what = if let Some(masks) = c.picked_masks() {
                 Some(dialogs::Delete::Masks(masks))
+            } else if let Some(selection) = c.model.webcam_selected_cue {
+                Some(if selection == webcam_ui::WHOLE_CLIP {
+                    dialogs::Delete::Camera
+                } else {
+                    dialogs::Delete::CameraChange(selection)
+                })
             } else if c.audio == Some(audio::Pick::Music) {
                 Some(dialogs::Delete::Music)
             } else if let Some(zoom) = c.model.selected_zoom {
@@ -893,6 +911,70 @@ mod tests {
         right_click(&mut rt, 1.0, 0.0);
         rt.click("menu-delete");
         assert_eq!(model(&rt).segments_kept, [true, false]);
+    }
+
+    #[test]
+    fn an_imported_camera_clip_gets_layouts_a_lane_and_confirmed_deletes() {
+        use crate::recording::editor::webcam::CameraLayout;
+        let folder = std::env::temp_dir().join(format!("apexshot-camera-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let camera = folder.join("camera.mp4");
+        let made = ffmpeg::ffmpeg_command()
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30"])
+            .args(["-t", "2", "-pix_fmt", "yuv420p"])
+            .arg(&camera)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            assert!(std::env::var_os("APEXSHOT_REQUIRE_MEDIA_TESTS").is_none());
+            return;
+        }
+
+        let mut rt = runtime();
+        rt.click("webcam-tab");
+        assert!(rt.find("webcam-import").is_some());
+        let clip = rt.state.clip.as_mut().unwrap();
+        clip.install_camera(camera.clone()).unwrap();
+        rt.invalidate();
+        rt.frame(0.02);
+        assert_eq!(model(&rt).webcam_clip.as_ref(), Some(&camera));
+        for key in ["webcam-add-change", "webcam-remove", "webcam-size", "webcam-mirror"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+
+        // A split shrinks the screen; the other controls follow the layout.
+        press(&mut rt, "layout-split");
+        let layouts = |rt: &Runtime<Editor>| model(rt).webcam_layouts.clone().unwrap();
+        assert_eq!(layouts(&rt).default_layout, CameraLayout::SplitScreen);
+        assert!(rt.find("webcam-split-auto").is_some());
+        let clip = rt.state.clip.as_ref().unwrap();
+        assert!(clip.camera.screen(&clip.model).is_some());
+
+        rt.state.clip.as_mut().unwrap().seek_edit(3.0);
+        press(&mut rt, "webcam-add-change");
+        assert_eq!(layouts(&rt).cues.len(), 1);
+        assert_eq!(model(&rt).webcam_selected_cue, Some(0));
+        press(&mut rt, "layout-screen");
+        assert_eq!(layouts(&rt).cues[0].layout, CameraLayout::ScreenOnly);
+        assert_eq!(layouts(&rt).default_layout, CameraLayout::SplitScreen);
+
+        // The project keeps the camera and stays openable here.
+        let saved = model(&rt).to_project();
+        assert_eq!(saved.webcam_clip.as_ref(), Some(&camera));
+        assert!(session::supported(&saved));
+
+        press(&mut rt, "webcam-delete-change");
+        assert_eq!(layouts(&rt).cues.len(), 1);
+        press(&mut rt, "confirm-primary");
+        assert!(layouts(&rt).cues.is_empty());
+
+        // The camera lane sits under the zoom lane and offers removal.
+        right_click(&mut rt, 1.0, 2.0);
+        press(&mut rt, "menu-delete");
+        assert!(model(&rt).webcam_clip.is_some());
+        press(&mut rt, "confirm-primary");
+        assert!(model(&rt).webcam_clip.is_none());
+        assert!(rt.find("webcam-import").is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

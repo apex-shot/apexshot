@@ -2136,6 +2136,7 @@ struct State {
     requested_playing: Cell<bool>,
     requested_cutout: Cell<bool>,
     requested_matte: Cell<(f64, f64)>,
+    polled: Cell<bool>,
     repaint: Rc<dyn Fn()>,
     /// Told when the stage aspect or the split gap changes, so the panel's
     /// automatic Width readout follows the stage.
@@ -2222,10 +2223,20 @@ impl WebcamModel {
                 requested_playing: Cell::new(false),
                 requested_cutout: Cell::new(false),
                 requested_matte: Cell::new((0.0, 0.0)),
+                polled: Cell::new(false),
                 repaint,
                 stage_listener: RefCell::new(None),
             }),
         }
+    }
+
+    /// For a host without a GTK main loop, which watches `frame_stamp` itself
+    /// instead of being told to repaint.
+    #[cfg(feature = "rune-video-editor")]
+    pub fn polled() -> Self {
+        let model = Self::new(Rc::new(|| {}));
+        model.state.polled.set(true);
+        model
     }
 
     /// Clear the current camera track and its caches.
@@ -2964,7 +2975,7 @@ impl WebcamModel {
             fps,
         });
 
-        if !playing {
+        if !playing && !self.state.polled.get() {
             let repaint = self.state.repaint.clone();
             glib::timeout_add_local_once(STILL_REPAINT_DELAY, move || repaint());
         }

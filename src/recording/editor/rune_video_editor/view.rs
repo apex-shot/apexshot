@@ -92,6 +92,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             Tool::Appearance => w::sidebar_scroll("appearance", appearance(s, c, t)),
             Tool::Cursor => w::sidebar_scroll("cursor-scroll", super::cursor::panel(c, t)),
             Tool::Camera => w::sidebar_scroll("camera-scroll", camera(c, t)),
+            Tool::Webcam => w::sidebar_scroll("webcam-scroll", super::webcam_ui::panel(c, t)),
             Tool::Redact => w::sidebar_scroll("redact-scroll", super::redact::panel(c, t)),
         });
     let export = w::text_button("export", "Export", t, true)
@@ -212,9 +213,10 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     }
     let (width, height) = c.model.output_dimensions();
     let (vw, vh) = c.model.video_rect_dimensions();
-    let scale = ((s.canvas[0] - 40.0) / width as f32)
-        .min((s.canvas[1] - 24.0) / height as f32)
-        .max(0.0);
+    let shown = frame_scale(s.canvas, c);
+    // A split shrinks the whole picture into its pane, as the export does.
+    let pane = c.camera.screen(&c.model);
+    let scale = shown * pane.map_or(1.0, |(_, cover, _)| cover.width as f32);
     let fill = match c.model.background {
         VideoBackground::Plain { r, g, b } => Color::srgba_u8(r, g, b, 255),
         _ => Color::srgb(0),
@@ -273,7 +275,47 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     }
     viewport = viewport.children(super::zoom::outline(c, (x, y, cw, ch), w, h));
     viewport = super::zoom::gestures(viewport, c, (x, y, cw, ch));
-    stage.child(frame.child(viewport))
+    let frame = frame.child(viewport);
+    let (fw, fh) = (width as f32 * shown, height as f32 * shown);
+    let mut composed = el().key("composed").size(fw, fh).clip_rounded(0.0);
+    composed = match pane {
+        None => composed.child(frame.absolute(0.0, 0.0)),
+        Some((screen, cover, radius)) => {
+            let (pw, ph) = (screen.width as f32 * fw, screen.height as f32 * fh);
+            composed.fill(Color::srgb(0)).child(
+                el().absolute(screen.x as f32 * fw, screen.y as f32 * fh)
+                    .size(pw, ph)
+                    .clip_rounded(radius as f32 * pw.min(ph) / 2.0)
+                    .child(frame.absolute(
+                        (cover.x - screen.x) as f32 * fw,
+                        (cover.y - screen.y) as f32 * fh,
+                    )),
+            )
+        }
+    };
+    composed = composed.children(c.camera.layer());
+    if !m.add_zoom_tool && !m.redact.drawing {
+        composed = composed.children(super::webcam_ui::drag_layer(c));
+    }
+    stage.child(composed)
+}
+
+/// Display points per output pixel on a preview stage of `canvas`.
+fn frame_scale(canvas: [f32; 2], c: &Clip) -> f32 {
+    let (width, height) = c.model.output_dimensions();
+    ((canvas[0] - 40.0) / width as f32)
+        .min((canvas[1] - 24.0) / height as f32)
+        .max(0.0)
+}
+
+/// The size the exported frame is shown at.
+pub(super) fn frame_size(canvas: [f32; 2], c: &Clip) -> (u32, u32) {
+    let (width, height) = c.model.output_dimensions();
+    let scale = frame_scale(canvas, c);
+    (
+        (width as f32 * scale).round() as u32,
+        (height as f32 * scale).round() as u32,
+    )
 }
 
 pub(super) fn choices<T: Copy + PartialEq + 'static>(
@@ -381,6 +423,7 @@ pub(super) enum Tool {
     Appearance,
     Cursor,
     Camera,
+    Webcam,
     Redact,
 }
 
@@ -390,6 +433,7 @@ fn tools(c: &Clip, t: &Theme) -> El {
         (Tool::Appearance, "appearance-tab", "Canvas", Icon::Canvas),
         (Tool::Cursor, "cursor-tab", "Cursor", Icon::Select),
         (Tool::Camera, "camera-tab", "Camera", Icon::Zoom),
+        (Tool::Webcam, "webcam-tab", "Webcam", Icon::Webcam),
         (Tool::Redact, "redact-tab", "Redact", Icon::Obfuscate),
     ] {
         if tool == Tool::Cursor && !super::cursor::available(&c.model) {
@@ -645,6 +689,8 @@ fn inspector(c: &Clip, t: &Theme) -> El {
     if let Some(i) = m.selected_segment.filter(|&i| i < m.segments_kept.len()) {
         clip_panel(c, i, t)
     } else if let Some(panel) = super::redact::inspector(c, t) {
+        panel
+    } else if let Some(panel) = super::webcam_ui::inspector(c, t) {
         panel
     } else if c.audio.is_some() {
         super::audio::panel(c, t)

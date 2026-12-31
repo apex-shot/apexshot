@@ -126,9 +126,6 @@ pub(super) fn supported(file: &VideoProjectFile) -> bool {
                     .iter()
                     .any(|x| x % 2 != 0)
         })
-        || file.webcam_clip.is_some()
-        || file.webcam_layouts.is_some()
-        || file.webcam_settings.is_some()
         || !file.extra_media.is_empty()
         || file.video_hidden
         || file.video_locked
@@ -373,6 +370,8 @@ mod tests {
         assert!(!supported(&file));
         file.segment_order[0] = 0;
         file.webcam_clip = Some("camera.mp4".into());
+        assert!(supported(&file));
+        file.video_hidden = true;
         assert!(!supported(&file));
     }
 }

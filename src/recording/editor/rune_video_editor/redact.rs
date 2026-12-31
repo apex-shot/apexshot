@@ -260,12 +260,14 @@ impl Clip {
         self.clear_picks();
         self.model.selected_segment = None;
         self.model.selected_zoom = None;
+        self.model.webcam_selected_cue = None;
         self.model.redact.selected_group = Some((start, end));
         self.model.redact.selected = mask;
     }
 
     pub(super) fn clear_picks(&mut self) {
         self.audio = None;
+        self.model.webcam_selected_cue = None;
         self.model.redact.selected = None;
         self.model.redact.selected_group = None;
     }
@@ -682,7 +684,7 @@ impl Clip {
     }
 }
 
-fn tile(key: &'static str, title: &'static str, detail: &'static str, on: bool, t: &Theme) -> El {
+pub(super) fn tile(key: &'static str, title: &'static str, detail: &'static str, on: bool, t: &Theme) -> El {
     col()
         .key(key)
         .role("button")

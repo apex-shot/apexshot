@@ -22,6 +22,8 @@ pub(super) enum Target {
     /// Every mask of one stretch.
     Masks(Vec<usize>),
     RedactLane,
+    /// The camera, or one of its layout changes.
+    Webcam(usize),
 }
 
 pub(super) struct Context {
@@ -64,6 +66,14 @@ fn on_clip(
             action(c);
         }
     })
+}
+
+fn webcam(selection: usize) -> Vec<Item<Editor>> {
+    vec![on_delete(if selection == super::webcam_ui::WHOLE_CLIP {
+        Delete::Camera
+    } else {
+        Delete::CameraChange(selection)
+    })]
 }
 
 /// A Delete row. Removing something from the edit always asks first.
@@ -224,6 +234,7 @@ pub(super) fn view(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
         Target::Zoom(index) => zoom(c, *index),
         Target::Masks(picked) => masks(c, picked),
         Target::RedactLane => redact_lane(c),
+        Target::Webcam(index) => webcam(*index),
     };
     context_menu::view(context.at, items, t, |s: &mut Editor| s.context = None)
 }
