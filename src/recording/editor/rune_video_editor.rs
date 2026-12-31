@@ -2,8 +2,10 @@
 //! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
 //! Keep the project and export formats owned by the recording editor.
 mod audio;
+mod context;
 mod crop;
 mod cursor;
+mod dialogs;
 mod export;
 mod fills;
 mod frame;
@@ -13,12 +15,15 @@ mod sequence;
 mod session;
 mod timeline;
 mod view;
+mod zoom;
 
 use super::{
     ffmpeg, project, sound_peaks, window::sound_player::SoundSync, AudioMode, VideoEditState,
 };
 use crate::capture::editor::render::cairo_argb_to_rgba_image;
-use crate::capture::editor::rune_image_editor::{self as image_editor, theme, transport, widgets};
+use crate::capture::editor::rune_image_editor::{
+    self as image_editor, modal::ModalHost, theme, transport, widgets,
+};
 use gtk4::cairo::{Context, Format, ImageSurface};
 use rune::{
     App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState, Titlebar, Tx,
@@ -58,7 +63,7 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
             return super::window::open_with_path(path.clone());
         }
     }
-    let spec = AppSpec {
+    let spec = |size| AppSpec {
         min_size: Some((980.0, 560.0)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -68,16 +73,22 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
                 s.load(path);
             }
         }),
-        ..AppSpec::without_init("ApexShot Video Editor", (1560.0, 900.0), view::workspace)
+        ..AppSpec::without_init("ApexShot Video Editor", size, view::workspace)
     };
-    App::new(spec)
-        .with_state(Editor {
-            initial: path,
-            wallpapers: image_editor::load_wallpapers(),
-            ..Default::default()
-        })
-        .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
-        .run();
+    let state = Editor {
+        initial: path,
+        wallpapers: image_editor::load_wallpapers(),
+        forced_dark: crate::config::load_config().forced_dark_theme(),
+        ..Default::default()
+    };
+    let scheme = image_editor::color_scheme(state.forced_dark);
+    image_editor::run_fitted((1560.0, 900.0), move |size| {
+        App::new(spec(size))
+            .with_state(state)
+            .on_close_request(dialogs::close_requested)
+            .color_scheme(scheme)
+            .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
+    });
     Ok(())
 }
 
@@ -87,6 +98,9 @@ struct Editor {
     wake: Option<Waker>,
     loading: Option<mpsc::Receiver<anyhow::Result<VideoEditState>>>,
     clip: Option<Clip>,
+    modals: image_editor::modal::Modals<Editor>,
+    /// The next recording was picked by the user, not given at launch.
+    opened_by_user: bool,
     export: Option<export::Job>,
     finished: Option<export::Finished>,
     exporting_at: (u32, u64),
@@ -98,6 +112,10 @@ struct Editor {
     menus: menus::Menus,
     fill: Option<image_editor::fill::Fill>,
     crop: Option<crop::Crop>,
+    /// The timeline menu a right-click opened.
+    context: Option<context::Context>,
+    /// Settings → General → Theme; `None` follows the desktop.
+    forced_dark: Option<bool>,
     canvas: [f32; 2],
     width: f32,
     wallpapers: Vec<image_editor::Wallpaper>,
@@ -115,6 +133,8 @@ struct Clip {
     /// The sound clip whose controls the inspector shows.
     audio: Option<audio::Pick>,
     scan: Option<redact::Scan>,
+    /// The detectors the last scan was asked for.
+    scan_targets: crate::recording::editor::redaction::ScanTargets,
     draft: Option<redact::Draft>,
     // Shake and tail settings last pushed into the pointer sidecar.
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
@@ -128,6 +148,11 @@ struct Clip {
     waveform: Option<rune::Pixels>,
     measuring: Option<mpsc::Receiver<Option<sound_peaks::Peaks>>>,
     drag: Option<timeline::Drag>,
+    /// Where the pointer is over the camera lane while a zoom waits to paste.
+    paste_hover: Option<f32>,
+    /// Where the pointer is over the picture while the Add zoom tool is armed,
+    /// as fractions of it.
+    aim_hover: Option<(f32, f32)>,
     playing: Option<usize>,
     wallpaper: Option<rune::Pixels>,
     custom_image: Option<(PathBuf, mpsc::Receiver<Option<Pixels>>)>,
@@ -216,11 +241,20 @@ impl Editor {
         };
     }
 
+    /// Load a recording the user picked or dropped.
+    fn open_picked(&mut self, path: PathBuf) {
+        self.opened_by_user = true;
+        self.load(path);
+        if self.loading.is_none() {
+            self.opened_by_user = false;
+        }
+    }
+
     fn choose(&mut self, tx: &mut Tx) {
         tx.open_file(
             FileDialogOptions::default().filter("MP4 video", &["mp4"]),
             |s: &mut Editor, result, _: &mut Tx| match result {
-                Ok(Some(path)) => s.load(path),
+                Ok(Some(path)) => s.open_picked(path),
                 Err(e) => s.status = format!("Open failed: {e}"),
                 _ => {}
             },
@@ -258,6 +292,7 @@ impl Clip {
             music: None,
             audio: None,
             scan: None,
+            scan_targets: Default::default(),
             draft: None,
             filters: None,
             model,
@@ -269,6 +304,8 @@ impl Clip {
             peaks: None,
             waveform: None,
             drag: None,
+            paste_hover: None,
+            aim_hover: None,
             playing: None,
             wallpaper: None,
             custom_image: None,
@@ -302,12 +339,24 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.frame = frame::Picker::default();
                 s.menus = Default::default();
                 s.crop = None;
+                s.context = None;
                 s.fill = None;
                 s.finished = None;
+                s.modals = Default::default();
                 s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
                 s.status.clear();
+                let manual = s
+                    .clip
+                    .as_ref()
+                    .is_some_and(|c| !c.model.supports_auto_zoom());
+                if std::mem::take(&mut s.opened_by_user) && manual {
+                    s.notice_no_pointer();
+                }
             }
-            Err(e) => s.status = e.to_string(),
+            Err(e) => {
+                s.opened_by_user = false;
+                s.status = e.to_string();
+            }
         }
     }
     if s.export.as_ref().is_some_and(export::Job::finished) {
@@ -319,7 +368,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.exporting_at = (percent, left);
         tx.wake_after(Duration::from_millis(100));
     }
-    changed |= s.finished.as_mut().is_some_and(export::Finished::poll);
+    if let Some(limits) = s.finished.as_mut().and_then(export::Finished::poll) {
+        for (limit, almost) in limits {
+            s.open_modal(image_editor::cloud_cards::limit(limit, almost));
+        }
+        changed = true;
+    }
+    changed |= image_editor::cloud_cards::poll(s, tx);
     if let Some(found) = s.probing.as_ref().and_then(|rx| rx.try_recv().ok()) {
         s.codecs = Some(found);
         s.probing = None;
@@ -398,12 +453,24 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(16));
         }
     }
+    changed |= s.poll_empty_scan();
     changed
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A card on top takes the keys.
+    if s.modals.is_open() {
+        return false;
+    }
     // The export card is modal.
     if s.export.is_some() {
+        return false;
+    }
+    if s.context.is_some() {
+        if ev.key == Key::Escape {
+            s.context = None;
+            return true;
+        }
         return false;
     }
     if s.finished.is_some() {
@@ -482,6 +549,10 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Right => c.seek_edit(c.model.playhead_seconds + frame),
         Key::Escape if c.trimming => c.toggle_trim(),
         Key::Escape if c.scanning() => c.cancel_scan(),
+        Key::Escape if c.model.is_pasting_clip() => {
+            c.model.clear_clipboard();
+            c.paste_hover = None;
+        }
         Key::Escape if c.model.redact.drawing => {
             c.model.redact.drawing = false;
             c.draft = None;
@@ -493,14 +564,21 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
         Key::Delete | Key::Backspace => {
-            if c.delete_picked_redaction() {
-            } else if c.audio == Some(audio::Pick::Music) {
-                c.model.sound.background_file = None;
-                c.audio = None;
-            } else if c.model.selected_zoom.is_some() {
-                c.model.remove_selected_zoom();
-            } else {
-                c.keep(false);
+            // Masks go at once, as on the GTK lane; the rest asks first.
+            if !c.delete_picked_redaction() {
+                let what = if c.audio == Some(audio::Pick::Music) {
+                    Some(dialogs::Delete::Music)
+                } else if let Some(zoom) = c.model.selected_zoom {
+                    Some(dialogs::Delete::Zoom(zoom))
+                } else {
+                    c.model
+                        .selected_segment
+                        .filter(|&i| c.model.segments_kept.get(i) == Some(&true))
+                        .map(dialogs::Delete::Clip)
+                };
+                if let Some(what) = what {
+                    s.confirm_delete(what);
+                }
             }
         }
         _ => return false,
@@ -511,6 +589,9 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recording::editor::redaction::{
+        RedactionKind, RedactionMask, RedactionRect, RedactionSpan,
+    };
     use crate::recording::editor::VideoMetadata;
     use rune::{Env, Runtime};
     use std::sync::Arc;
@@ -568,5 +649,274 @@ mod tests {
         ] {
             assert!(rt.find(key).is_some(), "{key}");
         }
+    }
+
+    fn runtime() -> Runtime<Editor> {
+        let model = VideoEditState::new(VideoMetadata {
+            path: "rune-cards-test.mp4".into(),
+            width: 1280,
+            height: 720,
+            duration_seconds: 6.0,
+            file_size_bytes: 0,
+            frame_rate: 30.0,
+            has_audio: true,
+        });
+        let state = Editor {
+            clip: Some(Clip::new(model, Arc::new(|| {}))),
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(state, view::workspace, (1320.0, 806.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn deleting_a_clip_asks_first() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(3.0);
+        c.split();
+        c.model.selected_segment = Some(1);
+        let kept = |rt: &Runtime<Editor>| {
+            let model = &rt.state.clip.as_ref().unwrap().model;
+            model.segments_kept.iter().filter(|&&kept| kept).count()
+        };
+        let delete = KeyEvent {
+            key: Key::Delete,
+            mods: Default::default(),
+        };
+        for (answer, left) in [("confirm-cancel", 2), ("confirm-primary", 1)] {
+            on_key(&mut rt.state, &delete, &mut Tx::default());
+            rt.invalidate();
+            rt.frame(0.016);
+            assert!(rt.find("confirm-modal").is_some());
+            assert_eq!(kept(&rt), 2);
+            rt.click(answer);
+            rt.frame(0.032);
+            assert!(rt.find("confirm-modal").is_none());
+            assert_eq!(kept(&rt), left);
+        }
+    }
+
+    #[test]
+    fn the_crop_card_applies_on_done_and_discards_on_close() {
+        let mut rt = runtime();
+        let cropped = |rt: &Runtime<Editor>| {
+            let model = &rt.state.clip.as_ref().unwrap().model;
+            model.crop.map(|r| (r.width, r.height))
+        };
+        for (leave, size) in [("crop-close", None), ("crop-done", Some((720, 720)))] {
+            rt.click("tool-crop");
+            rt.frame(0.016);
+            assert!(rt.find("crop-card").is_some());
+            rt.click("crop-1:1");
+            rt.click(leave);
+            rt.frame(0.032);
+            assert!(rt.find("crop-card").is_none());
+            assert_eq!(cropped(&rt), size);
+        }
+    }
+
+    /// The window point of `time` on the lane `row` rows below the ruler.
+    fn lane(rt: &mut Runtime<Editor>, time: f64, row: f32) -> (f32, f32) {
+        // The first layout measures the tracks; the next one draws the lanes.
+        for _ in 0..2 {
+            rt.invalidate();
+            rt.frame(0.016);
+        }
+        let (x, y) = rt.find("tracks").expect("tracks");
+        let width = rt.state.width;
+        let mut top = None;
+        rt.visit_layout(|node| {
+            let [left, up, w, h] = node.rect;
+            if (w - width).abs() < 0.6 && (left + w / 2.0 - x).abs() < 0.6 {
+                if (up + h / 2.0 - y).abs() < 0.6 {
+                    top = Some((left, up));
+                }
+            }
+        });
+        let (left, up) = top.expect("tracks rect");
+        let model = &rt.state.clip.as_ref().unwrap().model;
+        let x = left + (time / model.composition_duration()) as f32 * width;
+        (x, up + transport::RULER + transport::ROW * (row + 0.5))
+    }
+
+    fn right_click(rt: &mut Runtime<Editor>, time: f64, row: f32) {
+        let (x, y) = lane(rt, time, row);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.invalidate();
+        rt.frame(0.032);
+    }
+
+    fn press(rt: &mut Runtime<Editor>, key: &str) {
+        rt.click(key);
+        rt.invalidate();
+        rt.frame(0.048);
+        assert!(rt.find("context-menu").is_none(), "{key} left the menu up");
+    }
+
+    fn model(rt: &Runtime<Editor>) -> &VideoEditState {
+        &rt.state.clip.as_ref().unwrap().model
+    }
+
+    #[test]
+    fn the_zoom_menu_edits_the_clip_that_was_right_clicked() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(1.0);
+        assert!(c
+            .model
+            .place_manual_zoom_at_playhead((640.0, 360.0))
+            .is_some());
+        // A 3 s zoom at 1 s leaves a 6 s recording no room for a copy.
+        rt.state.clip.as_mut().unwrap().model.selected_zoom = None;
+        right_click(&mut rt, 2.0, 1.0);
+        press(&mut rt, "menu-duplicate");
+        assert_eq!(model(&rt).zoom_clips.len(), 1);
+        assert!(rt.state.status.starts_with("No room"));
+        let c = rt.state.clip.as_mut().unwrap();
+        c.model.set_zoom_range(0, 0.5, 2.0);
+        c.model.selected_zoom = None;
+        let length = model(&rt).zoom_clips[0].duration();
+        let first = model(&rt).zoom_clips[0].start + length / 2.0;
+
+        right_click(&mut rt, first, 1.0);
+        for key in [
+            "menu-duplicate",
+            "menu-copy",
+            "menu-cut",
+            "menu-hide",
+            "menu-delete",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        assert!(rt.find("menu-paste").is_none());
+        assert_eq!(model(&rt).selected_zoom, Some(0));
+        press(&mut rt, "menu-hide");
+        assert!(model(&rt).zoom_clips[0].hidden);
+        right_click(&mut rt, first, 1.0);
+        press(&mut rt, "menu-hide");
+        assert!(!model(&rt).zoom_clips[0].hidden);
+
+        right_click(&mut rt, first, 1.0);
+        press(&mut rt, "menu-duplicate");
+        assert_eq!(model(&rt).zoom_clips.len(), 2);
+        right_click(&mut rt, first + length, 1.0);
+        press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).zoom_clips.len(), 1);
+
+        // Cut holds the zoom until a click on the empty lane places it.
+        right_click(&mut rt, first, 1.0);
+        press(&mut rt, "menu-cut");
+        assert!(model(&rt).zoom_clips.is_empty());
+        assert!(model(&rt).is_pasting_clip());
+        let (x, y) = lane(&mut rt, 3.0, 1.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        // Drags are delivered with the next frame.
+        rt.invalidate();
+        rt.frame(1.0);
+        assert_eq!(model(&rt).zoom_clips.len(), 1);
+        assert!((model(&rt).zoom_clips[0].start - 3.0).abs() < 0.05);
+        assert!(!model(&rt).is_pasting_clip());
+
+        // Copy, then Paste from the menu with the playhead on free lane.
+        rt.state.clip.as_mut().unwrap().seek_edit(0.0);
+        right_click(&mut rt, 3.0 + length / 2.0, 1.0);
+        press(&mut rt, "menu-copy");
+        right_click(&mut rt, 3.0 + length / 2.0, 1.0);
+        press(&mut rt, "menu-paste");
+        assert_eq!(model(&rt).zoom_clips.len(), 2);
+
+        // Empty camera lane has no menu.
+        right_click(&mut rt, 5.9, 1.0);
+        assert!(rt.find("context-menu").is_none());
+    }
+
+    #[test]
+    fn the_video_menu_mutes_and_deletes_the_clip_under_the_pointer() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(3.0);
+        c.split();
+        c.model.selected_segment = None;
+        right_click(&mut rt, 4.0, 0.0);
+        assert_eq!(model(&rt).selected_segment, Some(1));
+        press(&mut rt, "menu-mute");
+        assert!(model(&rt).segment_is_muted(1) && !model(&rt).segment_is_muted(0));
+        right_click(&mut rt, 4.0, 0.0);
+        press(&mut rt, "menu-mute");
+        assert!(!model(&rt).segment_is_muted(1));
+
+        right_click(&mut rt, 4.0, 0.0);
+        assert!(on_key(
+            &mut rt.state,
+            &KeyEvent {
+                key: Key::Escape,
+                mods: Default::default(),
+            },
+            &mut Tx::default(),
+        ));
+        rt.invalidate();
+        rt.frame(0.05);
+        assert!(rt.find("context-menu").is_none());
+
+        right_click(&mut rt, 4.0, 0.0);
+        press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).segments_kept, [true, false]);
+        // The last clip cannot go.
+        right_click(&mut rt, 1.0, 0.0);
+        rt.click("menu-delete");
+        assert_eq!(model(&rt).segments_kept, [true, false]);
+    }
+
+    #[test]
+    fn the_redact_menu_makes_trims_and_deletes_masks() {
+        let mut rt = runtime();
+        rt.click("redact-tab");
+        right_click(&mut rt, 1.0, 2.0);
+        for key in [
+            "menu-draw",
+            "menu-scan-all",
+            "menu-scan-faces",
+            "menu-scan-text",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        press(&mut rt, "menu-draw");
+        assert!(model(&rt).redact.drawing);
+
+        let c = rt.state.clip.as_mut().unwrap();
+        c.model.redact.drawing = false;
+        c.model.redactions.push(RedactionMask {
+            kind: RedactionKind::Manual,
+            spans: vec![RedactionSpan {
+                start: 0.0,
+                end: 6.0,
+                rect: RedactionRect {
+                    left: 0.1,
+                    top: 0.1,
+                    right: 0.4,
+                    bottom: 0.4,
+                },
+            }],
+        });
+        let span = |rt: &Runtime<Editor>| {
+            let s = model(rt).redactions[0].spans[0];
+            (s.start, s.end)
+        };
+        assert_eq!(span(&rt), (0.0, 6.0));
+        rt.state.clip.as_mut().unwrap().seek_edit(1.0);
+        right_click(&mut rt, 3.0, 2.0);
+        press(&mut rt, "menu-mask-start");
+        assert!((span(&rt).0 - 1.0).abs() < 0.05);
+        rt.state.clip.as_mut().unwrap().seek_edit(4.0);
+        right_click(&mut rt, 3.0, 2.0);
+        press(&mut rt, "menu-mask-end");
+        assert!((span(&rt).1 - 4.0).abs() < 0.05);
+        right_click(&mut rt, 3.0, 2.0);
+        press(&mut rt, "menu-delete");
+        assert!(model(&rt).redactions.is_empty());
     }
 }

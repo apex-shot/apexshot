@@ -110,6 +110,17 @@ pub(crate) enum Icon {
     Eyedropper,
     TextField,
     Image,
+    Duplicate,
+    CopyClip,
+    Cut,
+    Paste,
+    Eye,
+    EyeOff,
+    DrawMask,
+    Search,
+    TextScan,
+    Speaker,
+    SpeakerOff,
 }
 
 /// The icon the GTK editor uses for the same control, where it packages one.
@@ -136,6 +147,15 @@ fn packaged(kind: Icon) -> Option<&'static str> {
         Icon::Check => custom::CHECK_SYMBOLIC,
         Icon::ChevronDown => icon_names::CHEVRON_DOWN_REGULAR,
         Icon::Close => icon_names::DISMISS_REGULAR,
+        Icon::Duplicate => icon_names::shipped::COPY_ARROW_RIGHT_REGULAR,
+        Icon::CopyClip => icon_names::shipped::COPY_REGULAR,
+        Icon::Cut => icon_names::shipped::CUT_REGULAR,
+        Icon::Paste => icon_names::shipped::CLIPBOARD_PASTE_REGULAR,
+        Icon::Eye => icon_names::shipped::EYE_REGULAR,
+        Icon::EyeOff => icon_names::shipped::EYE_OFF_REGULAR,
+        Icon::DrawMask => icon_names::DRAW_LINE,
+        Icon::Search => custom::SEARCH,
+        Icon::TextScan => icon_names::TEXT_T_REGULAR,
         _ => return None,
     })
 }
@@ -323,6 +343,18 @@ fn shape(kind: Icon, color: Color) -> Shape {
         Icon::Tilt => stroke(
             "M12 2a10 10 0 100 20 10 10 0 000-20zM12 2c-5 4-5 16 0 20M2 12c5 3.5 15 3.5 20 0",
         ),
+        Icon::Duplicate => stroke("M8 8h11v11H8zM5 16V5h11M13.5 11v5M11 13.5h5"),
+        Icon::CopyClip => stroke("M8 8h11v11H8zM5 16V5h11"),
+        Icon::Cut => stroke("M6 4l12 13M18 4L6 17M6 17a2 2 0 100 4 2 2 0 000-4zM18 17a2 2 0 100 4 2 2 0 000-4z"),
+        Icon::Paste => stroke("M9 4h6v3H9zM9 5H6v15h12V5h-3"),
+        Icon::Eye => stroke("M2 12c3-5 6-6 10-6s7 1 10 6c-3 5-6 6-10 6s-7-1-10-6zM12 9a3 3 0 100 6 3 3 0 000-6z"),
+        Icon::EyeOff => stroke("M2 12c3-5 6-6 10-6s7 1 10 6c-3 5-6 6-10 6s-7-1-10-6zM4 4l16 16"),
+        Icon::DrawMask => stroke("M4 20l4-1 11-11-3-3L5 16zM4 22h16"),
+        Icon::Search => stroke("M10 2a8 8 0 100 16 8 8 0 000-16zM16 16l6 6"),
+        Icon::TextScan => stroke("M5 6V4h14v2M12 4v16M9 20h6"),
+        // Desktop themes supply these two in the other editor.
+        Icon::Speaker => stroke("M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 010 6M19 6.5a8 8 0 010 11"),
+        Icon::SpeakerOff => stroke("M4 9v6h4l5 4V5L8 9zM16.5 9.5l5 5M21.5 9.5l-5 5"),
     }
 }
 

@@ -17,7 +17,6 @@ use rune::{
 #[derive(Default)]
 pub(super) struct Controls {
     words: Vec<usize>,
-    confirm: bool,
     fonts: Vec<FontEntry>,
     search: TextEdit,
     open: bool,
@@ -26,12 +25,10 @@ pub(super) struct Controls {
 impl Controls {
     pub(super) fn reset(&mut self) {
         self.words.clear();
-        self.confirm = false;
         self.open = false;
     }
 
     fn toggle(&mut self, i: usize) {
-        self.confirm = false;
         match self.words.binary_search(&i) {
             Ok(index) => {
                 self.words.remove(index);
@@ -63,7 +60,6 @@ impl Inspector {
         let text = self.text.content.text.clone();
         let count = motion_text_word_spans(&text).len();
         self.style.words.retain(|&i| count > 1 && i < count);
-        self.style.confirm = false;
         self.model.set_selected_text_value(text);
     }
 
@@ -98,7 +94,7 @@ impl Inspector {
         }
     }
 
-    fn clear_words(&mut self) {
+    pub(super) fn clear_words(&mut self) {
         let Some(index) = self.model.selected_text else {
             return;
         };
@@ -112,7 +108,6 @@ impl Inspector {
             styles.pop();
         }
         self.style.words.clear();
-        self.style.confirm = false;
     }
 
     pub(in crate::capture::editor::rune_image_editor) fn text_color(&self) -> Option<DrawColor> {
@@ -326,7 +321,7 @@ fn word_panel(m: &Inspector, line: &MotionTextSegment, t: &Theme) -> El {
         header = header.child(
             widgets::plain_icon_button("motion-clear-words", Icon::Trash, "Clear word styling", t)
                 .size(22.0, 22.0)
-                .on_press(|s: &mut State, _: &mut Tx| s.motion.style.confirm = true),
+                .on_press(|s: &mut State, _: &mut Tx| s.confirm_clear_words()),
         );
     }
     let mut panel = widgets::section("text-words", t)
@@ -374,28 +369,6 @@ fn word_panel(m: &Inspector, line: &MotionTextSegment, t: &Theme) -> El {
             );
         }
         panel = panel.child(flow);
-    }
-    if m.style.confirm {
-        panel = panel
-            .child(widgets::label(
-                "Clear selected word styling?",
-                12.0,
-                500.0,
-                t.text,
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .child(
-                        widgets::text_button("word-cancel", "Cancel", t, false)
-                            .on_press(|s: &mut State, _: &mut Tx| s.motion.style.confirm = false),
-                    )
-                    .child(
-                        widgets::text_button("word-clear", "Clear", t, true)
-                            .on_press(|s: &mut State, _: &mut Tx| s.motion.clear_words()),
-                    ),
-            );
     }
     panel
 }

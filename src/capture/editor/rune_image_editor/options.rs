@@ -125,6 +125,7 @@ impl RuneImageEditorState {
         self.motion.close_fonts();
         self.picker = None;
         self.fill = None;
+        self.close_clip_menu();
     }
 
     /// Bakes the slider's result into the picture when the drag ends.

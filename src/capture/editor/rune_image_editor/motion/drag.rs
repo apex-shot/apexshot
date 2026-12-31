@@ -8,10 +8,10 @@ use rune::{Cursor, Phase, Tx};
 use super::{Inspector, State, Tool};
 use crate::capture::editor::composition::CompositionLayout;
 use crate::capture::editor::window::motion_render::{
-    paint_title_hover, paint_title_overlay, static_card_appearance, static_card_reach,
-    still_card_fit, title_at, CardFit, MotionStage, TitleDrag,
+    paint_title_hover, paint_title_overlay, title_at, title_card_shift, CardShift, MotionStage,
+    TitleDrag,
 };
-use crate::recording::editor::model::{MotionState, MotionTransform};
+use crate::recording::editor::model::MotionState;
 
 const EASE_SECONDS: f64 = 0.32;
 /// Pointer travel under this is a click.
@@ -23,16 +23,16 @@ pub(in crate::capture::editor::rune_image_editor) struct Title {
     hover: Option<(usize, [f64; 4])>,
     drag: Option<Grab>,
     /// Where the card stood in the last frame, and where an ease set off from.
-    shown: Cell<Option<CardFit>>,
-    from: Option<CardFit>,
+    shown: Cell<Option<CardShift>>,
+    from: Option<CardShift>,
 }
 
 struct Grab {
     title: TitleDrag,
     moved: bool,
     last_tick: Option<f64>,
-    fit: CardFit,
-    goal: CardFit,
+    shift: CardShift,
+    goal: CardShift,
 }
 
 /// The frame and composition the titles are laid out in, in canvas points.
@@ -40,21 +40,13 @@ struct Grab {
 pub(in crate::capture::editor::rune_image_editor) struct Scene {
     stage: MotionStage,
     composition: CompositionLayout,
-    /// What the frame and shadow need beyond the card.
-    reach: f64,
-    transform: MotionTransform,
 }
 
 impl Scene {
-    fn fit(&self, context: &cairo::Context, motion: Option<&MotionState>) -> CardFit {
-        still_card_fit(
-            context,
-            self.stage,
-            self.composition,
-            self.reach,
-            self.transform,
-            motion,
-        )
+    fn shift(&self, context: &cairo::Context, motion: Option<&MotionState>) -> CardShift {
+        motion.map_or_else(CardShift::default, |motion| {
+            title_card_shift(context, self.stage, self.composition, motion)
+        })
     }
 }
 
@@ -114,14 +106,14 @@ impl Inspector {
     ) -> bool {
         let mut changed = false;
         if let Some(grab) = &mut self.title.drag {
-            if grab.fit != grab.goal {
+            if grab.shift != grab.goal {
                 let elapsed = grab
                     .last_tick
                     .map_or(1.0 / 60.0, |last| (now - last).min(0.05));
                 grab.last_tick = Some(now);
-                grab.fit = grab.fit.lerp(grab.goal, 1.0 - (-elapsed / 0.085).exp());
-                if (grab.fit.x - grab.goal.x).hypot(grab.fit.y - grab.goal.y) < 0.3 {
-                    grab.fit = grab.goal;
+                grab.shift = grab.shift.lerp(grab.goal, 1.0 - (-elapsed / 0.085).exp());
+                if (grab.shift.x - grab.goal.x).hypot(grab.shift.y - grab.goal.y) < 0.3 {
+                    grab.shift = grab.goal;
                 }
                 tx.request_poll();
                 changed = true;
@@ -154,18 +146,18 @@ impl Inspector {
         true
     }
 
-    /// Where the canvas puts the card, in canvas points.
-    pub(in crate::capture::editor::rune_image_editor) fn card_fit(
+    /// How far the canvas moves the card to clear the titles, in canvas points.
+    pub(in crate::capture::editor::rune_image_editor) fn card_shift(
         &self,
         scene: Option<Scene>,
-    ) -> Option<CardFit> {
+    ) -> Option<CardShift> {
         // A played frame arrives already laid out.
         let scene = scene.filter(|_| self.active() && !self.live())?;
-        let fit = match &self.title.drag {
-            Some(grab) if grab.moved => grab.fit,
+        let shift = match &self.title.drag {
+            Some(grab) if grab.moved => grab.shift,
             _ => {
                 let context = scratch()?;
-                let to = scene.fit(&context, self.settled_titles().as_ref());
+                let to = scene.shift(&context, self.settled_titles().as_ref());
                 let easing = self
                     .model
                     .text_segments
@@ -177,8 +169,8 @@ impl Inspector {
                 }
             }
         };
-        self.title.shown.set(Some(fit));
-        Some(fit)
+        self.title.shown.set(Some(shift));
+        Some(shift)
     }
 
     pub(in crate::capture::editor::rune_image_editor) fn paint_titles(
@@ -216,21 +208,9 @@ impl State {
     pub(in crate::capture::editor::rune_image_editor) fn title_scene(&self) -> Option<Scene> {
         let editor = self.editor.as_ref()?;
         let (x, y, w, h) = self.image_rect()?;
-        let composition = editor.background_layout_for(&editor.working_image);
-        let appearance = static_card_appearance(
-            editor.background_corner_radius,
-            editor.frame_style,
-            editor.border_thickness,
-            [0.0; 4],
-            editor.shadow_opacity,
-            editor.shadow_blur,
-            (editor.shadow_offset_x, editor.shadow_offset_y),
-        );
         Some(Scene {
-            reach: static_card_reach(&composition, &appearance, editor.working_image.width()),
             stage: MotionStage::rect_at(x.into(), y.into(), w.into(), h.into()),
-            composition,
-            transform: self.transform().motion_transform(),
+            composition: editor.background_layout_for(&editor.working_image),
         })
     }
 
@@ -282,14 +262,14 @@ impl State {
                     (x.into(), y.into()),
                 )
                 .map(|title| {
-                    let fit = scene.fit(&context, Some(&model));
-                    let fit = self.motion.title.shown.get().unwrap_or(fit);
+                    let shift = scene.shift(&context, Some(&model));
+                    let shift = self.motion.title.shown.get().unwrap_or(shift);
                     Grab {
                         title,
                         moved: false,
                         last_tick: None,
-                        fit,
-                        goal: fit,
+                        shift,
+                        goal: shift,
                     }
                 });
             }
@@ -315,7 +295,7 @@ impl State {
                     (line.format.outside_anchor, line.format.outside_alignment) =
                         grab.title.target();
                 }
-                grab.goal = scene.fit(&context, Some(&moved));
+                grab.goal = scene.shift(&context, Some(&moved));
                 tx.request_poll();
             }
             Phase::Up => {
@@ -336,7 +316,7 @@ impl State {
                     self.reset_inspectors(tx);
                 }
                 if grab.moved {
-                    self.motion.title.shown.set(Some(grab.fit));
+                    self.motion.title.shown.set(Some(grab.shift));
                     self.motion.move_title(grab.title.target(), true);
                     tx.request_poll();
                 }

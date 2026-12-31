@@ -4,7 +4,10 @@
 //! camera zoom, and widget resizing do not change the wave's geometry. All
 //! signed pulls are summed before sampling, matching the export displacement.
 
-use super::click_effect::{PreparedRipple, RIPPLE_PULL_SIZE_01, RIPPLE_VISIBLE_DURATION_MS};
+use super::click_effect::{
+    ripple_bounce_at_ms, PreparedRipple, RIPPLE_PULL_SIZE_01, RIPPLE_VISIBLE_DURATION_MS,
+};
+use super::model::{ClickEffect, VideoEditState};
 use rayon::prelude::*;
 
 /// One click in encoded source pixels, aged in milliseconds.
@@ -266,6 +269,51 @@ impl PreviewRipple {
         }
         output
     }
+}
+
+/// The ripple on the frame at `source_t`: the three newest clicks still
+/// visible, in video pixels. Both editors' live previews read this.
+pub(crate) fn preview_ripple_frame(
+    state: &VideoEditState,
+    view: (f64, f64, f64, f64),
+    source_t: f64,
+) -> Option<PreviewRipple> {
+    if state.cursor.click_effect != ClickEffect::Ripple
+        || state.video_hidden
+        || !source_t.is_finite()
+    {
+        return None;
+    }
+    let sidecar = state
+        .sidecar
+        .as_ref()
+        .filter(|sidecar| sidecar.can_render_cursor_overlay())?;
+    let width = state.metadata.width as f64;
+    let height = state.metadata.height as f64;
+    let mut clicks: Vec<_> = sidecar
+        .clicks
+        .iter()
+        .filter_map(|click| {
+            let age_ms = (source_t - click.t) * 1000.0;
+            if !(0.0..RIPPLE_VISIBLE_DURATION_MS).contains(&age_ms) {
+                return None;
+            }
+            let (x, y) = sidecar.map_to_video(click.x, click.y, width, height);
+            Some(PreviewRippleClick { x, y, age_ms })
+        })
+        .collect();
+    clicks.sort_by(|a, b| a.age_ms.total_cmp(&b.age_ms));
+    clicks.truncate(3);
+    clicks.reverse();
+    clicks
+        .iter()
+        .any(|click| ripple_bounce_at_ms(click.age_ms).abs() > 1e-9)
+        .then_some(PreviewRipple {
+            view,
+            source_width: width,
+            source_height: height,
+            clicks,
+        })
 }
 
 fn bilinear_pixel(pixels: &[u8], width: u32, x: f64, y: f64) -> [u8; 4] {

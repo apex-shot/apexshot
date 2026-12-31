@@ -162,14 +162,6 @@ fn edge_frame(effect: MotionEdgeAnimation, exit: bool, progress: f64) -> EdgeFra
     frame
 }
 
-#[cfg(feature = "rune-image-editor")]
-pub(in crate::capture::editor) fn edge_at(
-    motion: &MotionState,
-    time: f64,
-) -> Option<(MotionEdgeAnimation, bool, f64)> {
-    edge_animation_at(motion, time)
-}
-
 /// The active card edge animation for the playhead, if the project has one.
 fn edge_animation_at(motion: &MotionState, time: f64) -> Option<(MotionEdgeAnimation, bool, f64)> {
     let duration = motion.duration.max(1e-6);

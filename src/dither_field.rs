@@ -84,7 +84,13 @@ fn animations_enabled() -> bool {
     gtk4::Settings::default().is_none_or(|settings| settings.is_gtk_enable_animations())
 }
 
-fn draw_dither(context: &gtk4::cairo::Context, width: f64, height: f64, t: f64, dark: bool) {
+pub(crate) fn draw_dither(
+    context: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    t: f64,
+    dark: bool,
+) {
     if width <= 0.0 || height <= 0.0 {
         return;
     }

@@ -1,14 +1,16 @@
 //! The Motion timeline: transport, ruler and the source, motion and text lanes.
 //! It edits the same `MotionState` ranges as the GTK timeline.
 
-use rune::{col, el, row, Color, Cursor, El, LineCap, Phase, Shape, SurfaceFit, Tx};
+use rune::{col, el, row, Color, Cursor, El, LineCap, Phase, PointerPress, Shape, SurfaceFit, Tx};
 
 use super::{icons, widgets, Icon, Inspector, Stage, State, Theme, Tool};
+use crate::capture::editor::rune_image_editor::context_menu::{self, Item};
 use crate::capture::editor::rune_image_editor::render::Frame;
 use crate::capture::editor::rune_image_editor::transport::{
-    self, button, clock, filled, pale, CLIP, FOOT, GUTTER, ROW, RULER,
+    self, button, clock, filled, tone, wash, CLIP, FOOT, GUTTER, ROW, RULER,
 };
 use crate::capture::editor::window::font_previews::effect_label;
+use crate::i18n::t as tr;
 use crate::recording::editor::model::{
     MotionEdgeAnimation, MotionEffectTransformTiming, MotionTransform,
 };
@@ -17,6 +19,14 @@ use crate::recording::editor::model::{
 const EDGE: f64 = 9.0;
 /// Snapping distance, in points.
 const SNAP: f64 = 8.0;
+
+/// The clip a right-click opened the menu on, and where.
+#[derive(Clone, Copy)]
+pub(in crate::capture::editor::rune_image_editor) struct ClipMenu {
+    at: (f32, f32),
+    lane: Lane,
+    index: usize,
+}
 #[derive(Default)]
 pub(in crate::capture::editor::rune_image_editor) struct Timeline {
     pub(super) playing: bool,
@@ -83,25 +93,22 @@ impl Inspector {
         });
     }
 
-    /// What the worker needs to draw the frame at the playhead.
+    /// Whether the canvas shows the timeline's own frames.
+    pub(in crate::capture::editor::rune_image_editor) fn plays_video(&self) -> bool {
+        self.active() && self.timeline.live && self.transition.is_none()
+    }
+
+    /// The entrance or exit being shown over the still.
     pub(in crate::capture::editor::rune_image_editor) fn frame(&self) -> Option<Frame> {
-        if let Some(transition) = &self.transition {
-            let effect = if transition.exit {
-                self.model.exit_animation
-            } else {
-                self.model.enter_animation
-            };
-            return Some(Frame {
-                edge: Some((effect, transition.exit, transition.progress)),
-                titles: self.still_titles(),
-            });
-        }
-        self.live().then(|| Frame {
-            edge: crate::capture::editor::window::motion_render::edge_at(
-                &self.model,
-                self.model.playhead,
-            ),
-            titles: self.titles().cloned(),
+        let transition = self.transition.as_ref()?;
+        let effect = if transition.exit {
+            self.model.exit_animation
+        } else {
+            self.model.enter_animation
+        };
+        Some(Frame {
+            edge: Some((effect, transition.exit, transition.progress)),
+            titles: self.still_titles(),
         })
     }
 
@@ -276,6 +283,89 @@ impl State {
             self.motion.detail = false;
             self.reset_inspectors(tx);
         }
+    }
+
+    /// A right-click selects the clip under it and offers its edits.
+    fn open_clip_menu(&mut self, lane: Lane, x: f32, at: PointerPress, tx: &mut Tx) {
+        self.motion.clip_menu = None;
+        let Some(hit) = self.motion.hit(lane, x) else {
+            return;
+        };
+        self.close_menu();
+        self.motion.timeline.hover = None;
+        self.select_on_lane(lane, hit.index, tx);
+        self.motion.clip_menu = Some(ClipMenu {
+            at: (at.x, at.y),
+            lane,
+            index: hit.index,
+        });
+    }
+
+    pub(in crate::capture::editor::rune_image_editor) fn close_clip_menu(&mut self) -> bool {
+        self.motion.clip_menu.take().is_some()
+    }
+
+    pub(in crate::capture::editor::rune_image_editor) fn clip_menu(&self, t: &Theme) -> Vec<El> {
+        let Some(ClipMenu { at, lane, index }) = self.motion.clip_menu else {
+            return Vec::new();
+        };
+        let model = &self.motion.model;
+        let (disabled, room) = match lane {
+            Lane::Motion => (
+                model.segments.get(index).map(|clip| clip.is_disabled),
+                model.motion_duplicate_span(index).is_some(),
+            ),
+            Lane::Text => (
+                model.text_segments.get(index).map(|line| line.is_disabled),
+                model.text_duplicate_span(index).is_some(),
+            ),
+        };
+        let Some(disabled) = disabled else {
+            return Vec::new();
+        };
+        let items = vec![
+            Item::new(
+                "menu-duplicate",
+                Icon::Duplicate,
+                tr("Duplicate"),
+                move |s: &mut State, tx: &mut Tx| {
+                    let copy = match lane {
+                        Lane::Motion => s.motion.model.duplicate_motion_segment(index),
+                        Lane::Text => s.motion.model.duplicate_text_segment(index),
+                    };
+                    if let Some(copy) = copy {
+                        s.select_on_lane(lane, copy, tx);
+                    }
+                },
+            )
+            .enabled(room),
+            Item::new(
+                "menu-hide",
+                if disabled { Icon::Eye } else { Icon::EyeOff },
+                tr(if disabled { "Show" } else { "Hide" }),
+                move |s: &mut State, tx: &mut Tx| {
+                    s.select_on_lane(lane, index, tx);
+                    match lane {
+                        Lane::Motion => s.motion.model.set_selected_disabled(!disabled),
+                        Lane::Text => s.motion.model.set_selected_text_disabled(!disabled),
+                    }
+                    s.reset_inspectors(tx);
+                },
+            ),
+            Item::new(
+                "menu-delete",
+                Icon::Trash,
+                tr("Delete"),
+                move |s: &mut State, tx: &mut Tx| {
+                    s.select_on_lane(lane, index, tx);
+                    s.delete_clip(tx);
+                },
+            )
+            .danger(),
+        ];
+        context_menu::view(at, items, t, |s: &mut State| {
+            s.motion.clip_menu = None;
+        })
     }
 
     fn select_on_lane(&mut self, lane: Lane, index: usize, tx: &mut Tx) {
@@ -466,13 +556,14 @@ const TITLE: u32 = 0x7c1f58;
 const TRANSITION: u32 = 0x3b414b;
 
 /// A flat clip with its name at the left.
-fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>) -> El {
+fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>, t: &Theme) -> El {
+    let tone = tone(color, t);
     let mut body = el()
         .w(width)
         .h(CLIP)
         .radius(4.0)
         .clip_rounded(4.0)
-        .fill(Color::srgb(color))
+        .fill(tone.fill)
         .inert()
         .children(content);
     if width > 26.0 {
@@ -481,11 +572,11 @@ fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>
                 .absolute(8.0, 0.0)
                 .size(width - 16.0, CLIP)
                 .items_center()
-                .child(widgets::label(name, 13.0, 600.0, Color::WHITE).truncate()),
+                .child(widgets::label(name, 13.0, 600.0, tone.ink).truncate()),
         );
     }
     if selected {
-        body = body.children(transport::selection(width, color, true));
+        body = body.children(transport::selection(width, color, true, t));
     }
     body
 }
@@ -536,16 +627,17 @@ fn change(from: MotionTransform, to: MotionTransform) -> String {
 }
 
 /// The place a click would add a clip, in that clip's colour.
-fn ghost(x: f32, width: f32, color: u32, name: &str) -> El {
+fn ghost(x: f32, width: f32, color: u32, name: &str, t: &Theme) -> El {
+    let tone = wash(color, t);
     row()
         .absolute(x, 0.0)
         .size(width, CLIP)
         .radius(4.0)
         .center()
-        .fill(Color::srgb(color).alpha(0.6))
-        .border(1.0, pale(color).alpha(0.7))
+        .fill(tone.fill.alpha(0.6))
+        .border(1.0, tone.edge.alpha(0.7))
         .inert()
-        .child(widgets::label(name, 12.0, 600.0, Color::WHITE.alpha(0.9)))
+        .child(widgets::label(name, 12.0, 600.0, tone.ink.alpha(0.9)))
 }
 
 fn lane(s: &State, lane: Lane, t: &Theme) -> El {
@@ -575,9 +667,16 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
         })
         .on_drag(move |s: &mut State, d, tx: &mut Tx| {
             s.drag_lane(lane, d.phase, d.x, d.dx, tx);
+        })
+        .on_secondary_press_local(move |s: &mut State, p, tx: &mut Tx| {
+            s.open_clip_menu(lane, p.x, p.window(), tx);
         });
     for (number, (index, start, end)) in m.clips(lane).into_iter().enumerate() {
         let clip_width = (at(end - start) - 1.0).max(3.0);
+        let hidden = match lane {
+            Lane::Motion => m.model.segments[index].is_disabled,
+            Lane::Text => m.model.text_segments[index].is_disabled,
+        };
         let body = match lane {
             Lane::Motion => {
                 let segment = &m.model.segments[index];
@@ -587,6 +686,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
                     &change(segment.incoming_pose(), segment.final_pose()),
                     m.model.selected == Some(index),
                     Some(travel(segment.timing, end - start, clip_width)),
+                    t,
                 )
             }
             Lane::Text => {
@@ -602,7 +702,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
                     .selected_text
                     .and_then(|i| m.model.text_segments.get(i))
                     .is_some_and(|line| line.start == start && line.end == end);
-                block(clip_width, TITLE, &words.join(" "), selected, None)
+                block(clip_width, TITLE, &words.join(" "), selected, None, t)
             }
         };
         // Keyed, so one clip's place is never carried over to another.
@@ -610,6 +710,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
             el().key(format!("{key}-clip-{number}"))
                 .absolute(at(start), 0.0)
                 .inert()
+                .opacity(if hidden { 0.35 } else { 1.0 })
                 .child(body),
         );
     }
@@ -619,7 +720,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
         .filter(|hover| hover.0 == lane)
         .and_then(|(_, time)| m.add_span(lane, time));
     if let Some((start, end)) = add {
-        track = track.child(ghost(at(start), at(end - start), color, name));
+        track = track.child(ghost(at(start), at(end - start), color, name, t));
     }
     track
 }
@@ -679,20 +780,21 @@ fn transition_lane(s: &State, t: &Theme) -> El {
                         Some(
                             el().absolute(0.0, CLIP - 6.0)
                                 .size(span, 6.0)
-                                .fill(Color::WHITE.alpha(0.18)),
+                                .fill(tone(TRANSITION, t).ink.alpha(0.18)),
                         ),
+                        t,
                     )),
             );
         } else if m.timeline.edge_hover == Some(exit) {
             let name = if exit { "+ Exit" } else { "+ Enter" };
-            track = track.child(ghost(x, span, TRANSITION, name));
+            track = track.child(ghost(x, span, TRANSITION, name, t));
         }
     }
     track
 }
 
 /// The screenshot, as long as the composition.
-fn source_lane(s: &State) -> El {
+fn source_lane(s: &State, t: &Theme) -> El {
     let width = s.motion.timeline.width;
     let (w, h) = s.preview_size;
     let frame = (CLIP * w / h.max(1.0)).clamp(24.0, 90.0);
@@ -712,6 +814,7 @@ fn source_lane(s: &State) -> El {
             "Screenshot",
             false,
             Some(film),
+            t,
         )),
     )
 }
@@ -759,7 +862,7 @@ pub(in crate::capture::editor::rune_image_editor) fn dock(s: &State, t: &Theme) 
                 .child(lane(s, Lane::Text, t))
                 .child(transition_lane(s, t))
                 .child(lane(s, Lane::Motion, t))
-                .child(source_lane(s)),
+                .child(source_lane(s, t)),
         );
         if let Some(time) = m.timeline.scrub {
             tracks = tracks.child(
@@ -781,4 +884,110 @@ pub(in crate::capture::editor::rune_image_editor) fn dock(s: &State, t: &Theme) 
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(names)
         .child(tracks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::editor::rune_image_editor::{on_key, view, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    fn picture() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("apexshot-rune-menus-{}.png", std::process::id()))
+    }
+
+    fn runtime() -> Runtime<State> {
+        let path = picture();
+        image::RgbaImage::from_pixel(400, 300, image::Rgba([40, 90, 160, 255]))
+            .save(&path)
+            .unwrap();
+        let state = State::load(Some(path)).unwrap();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("switch-motion");
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..2 {
+            rt.invalidate();
+            rt.frame(0.016);
+        }
+    }
+
+    fn right_click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(rt);
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        rt.click(key);
+        settle(rt);
+        assert!(rt.find("context-menu").is_none(), "{key} left the menu up");
+    }
+
+    #[test]
+    fn a_right_click_offers_duplicate_hide_and_delete_on_both_lanes() {
+        let mut rt = runtime();
+        for (lane, add) in [
+            (Lane::Motion, "motion-add"),
+            (Lane::Text, "motion-text-add"),
+        ] {
+            if lane == Lane::Text {
+                rt.click("motion-text-tab");
+                settle(&mut rt);
+            }
+            rt.click(add);
+            settle(&mut rt);
+            let (key, count): (_, fn(&State) -> usize) = match lane {
+                Lane::Motion => ("timeline-motion-clip-0", |s| s.motion.model.segments.len()),
+                Lane::Text => ("timeline-text-clip-0", |s| {
+                    s.motion.model.text_segments.len()
+                }),
+            };
+            let hidden = |s: &State| match lane {
+                Lane::Motion => s.motion.model.segments[0].is_disabled,
+                Lane::Text => s.motion.model.text_segments[0].is_disabled,
+            };
+            assert_eq!(count(&rt.state), 1);
+
+            right_click(&mut rt, key);
+            for row in ["menu-duplicate", "menu-hide", "menu-delete"] {
+                assert!(rt.find(row).is_some(), "{row}");
+            }
+            press(&mut rt, "menu-hide");
+            assert!(hidden(&rt.state));
+            right_click(&mut rt, key);
+            press(&mut rt, "menu-hide");
+            assert!(!hidden(&rt.state));
+
+            right_click(&mut rt, key);
+            press(&mut rt, "menu-duplicate");
+            assert_eq!(count(&rt.state), 2);
+            right_click(&mut rt, key);
+            press(&mut rt, "menu-delete");
+            assert_eq!(count(&rt.state), 1);
+
+            // Keys stay with the menu; Escape closes it.
+            right_click(&mut rt, key);
+            for (key, taken) in [(Key::Delete, false), (Key::Escape, true)] {
+                let event = KeyEvent {
+                    key,
+                    mods: Mods::default(),
+                };
+                assert_eq!(on_key(&mut rt.state, &event, &mut Tx::default()), taken);
+                settle(&mut rt);
+            }
+            assert!(rt.find("context-menu").is_none());
+            assert_eq!(count(&rt.state), 1);
+        }
+    }
 }

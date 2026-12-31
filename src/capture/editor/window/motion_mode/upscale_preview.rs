@@ -52,7 +52,7 @@ struct Comparison {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Zoom {
+pub(in crate::capture::editor) enum Zoom {
     Fit,
     Actual,
     Double,
@@ -60,12 +60,41 @@ enum Zoom {
 
 /// The export's rectangle in drawing-area coordinates.
 #[derive(Clone, Copy)]
-struct Placement {
-    scale: f64,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub(in crate::capture::editor) struct Placement {
+    pub(in crate::capture::editor) scale: f64,
+    pub(in crate::capture::editor) x: f64,
+    pub(in crate::capture::editor) y: f64,
+    pub(in crate::capture::editor) width: f64,
+    pub(in crate::capture::editor) height: f64,
+}
+
+/// The export's rectangle inside a `width` by `height` stage, showing an
+/// image of `image` pixels.
+pub(in crate::capture::editor) fn placement(
+    zoom: Zoom,
+    device: f64,
+    (width, height): (f64, f64),
+    (image_width, image_height): (i32, i32),
+) -> Placement {
+    let image_width = f64::from(image_width);
+    let image_height = f64::from(image_height);
+    let scale = match zoom {
+        // Fit fills the stage, enlarging a small export so the
+        // difference is visible without reaching for a zoom.
+        Zoom::Fit => ((width - 2.0 * STAGE_MARGIN) / image_width)
+            .min((height - 2.0 * STAGE_MARGIN) / image_height)
+            .max(0.01),
+        Zoom::Actual => 1.0 / device,
+        Zoom::Double => 2.0 / device,
+    };
+    let (display_width, display_height) = (image_width * scale, image_height * scale);
+    Placement {
+        scale,
+        x: ((width - display_width) / 2.0).max(0.0).round(),
+        y: ((height - display_height) / 2.0).max(0.0).round(),
+        width: display_width,
+        height: display_height,
+    }
 }
 
 /// What the draw function and the pointer handlers share.
@@ -84,28 +113,15 @@ impl Stage {
     fn placement(&self, area: &DrawingArea) -> Option<Placement> {
         let shown = self.shown.borrow();
         let comparison = shown.as_deref()?;
-        let device = f64::from(area.scale_factor().max(1));
-        let width = f64::from(area.width().max(1));
-        let height = f64::from(area.height().max(1));
-        let image_width = f64::from(comparison.after.width());
-        let image_height = f64::from(comparison.after.height());
-        let scale = match self.zoom.get() {
-            // Fit fills the stage, enlarging a small export so the
-            // difference is visible without reaching for a zoom.
-            Zoom::Fit => ((width - 2.0 * STAGE_MARGIN) / image_width)
-                .min((height - 2.0 * STAGE_MARGIN) / image_height)
-                .max(0.01),
-            Zoom::Actual => 1.0 / device,
-            Zoom::Double => 2.0 / device,
-        };
-        let (display_width, display_height) = (image_width * scale, image_height * scale);
-        Some(Placement {
-            scale,
-            x: ((width - display_width) / 2.0).max(0.0).round(),
-            y: ((height - display_height) / 2.0).max(0.0).round(),
-            width: display_width,
-            height: display_height,
-        })
+        Some(placement(
+            self.zoom.get(),
+            f64::from(area.scale_factor().max(1)),
+            (
+                f64::from(area.width().max(1)),
+                f64::from(area.height().max(1)),
+            ),
+            (comparison.after.width(), comparison.after.height()),
+        ))
     }
 
     /// The scrolled window's visible part of the drawing area.
@@ -145,164 +161,199 @@ impl Stage {
         let Some(comparison) = shown.as_deref() else {
             return;
         };
-        let Placement {
-            x,
-            y,
-            width,
-            height,
-            ..
-        } = placement;
-        let (visible_left, visible_top, visible_right, visible_bottom) = self.visible(area);
-
-        // The export sits in a softly rounded frame. The grid marks
-        // transparency in the export only, so it stays under the image
-        // instead of filling the whole stage.
-        let corner = IMAGE_CORNER.min(width / 2.0).min(height / 2.0);
-        context.save().ok();
-        render::rounded_rect_path(context, x, y, width, height, corner);
-        context.clip();
-        context.save().ok();
-        context.translate(x, y);
-        render::draw_canvas_checkerboard_background(
+        let (left, top, right, bottom) = self.visible(area);
+        draw_comparison(
             context,
-            width.ceil() as i32,
-            height.ceil() as i32,
-            None,
-            !self.dark,
-        );
-        context.restore().ok();
-
-        let device = f64::from(area.scale_factor().max(1));
-        let filter = if placement.scale * device >= 1.0 {
-            Filter::Nearest
-        } else {
-            Filter::Good
-        };
-        let split = (x + self.divider.get() * width).round();
-        paint_half(
-            context,
-            &comparison.before,
+            (&comparison.before, &comparison.after),
             placement,
-            (x, split - x),
-            filter,
-        );
-        paint_half(
-            context,
-            &comparison.after,
-            placement,
-            (split, x + width - split),
-            filter,
-        );
-        self.paint_studio_mark(
-            context,
-            comparison,
-            placement,
-            split,
+            Look {
+                divider: self.divider.get(),
+                mode: self.mode.get(),
+                dark: self.dark,
+                device: f64::from(area.scale_factor().max(1)),
+                locked_ratio: self
+                    .studio_mark
+                    .locked()
+                    .then(|| self.studio_mark.ratio(context)),
+            },
             mark::ScreenRect {
-                x: visible_left,
-                y: visible_top,
-                width: visible_right - visible_left,
-                height: visible_bottom - visible_top,
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
             },
         );
+    }
+}
 
-        // A flat white rule with a one-pixel keyline either side, so it
-        // reads over light and dark pixels alike. It stays inside the frame.
-        let rule = 2.0;
-        context.set_source_rgba(0.0, 0.0, 0.0, 0.24);
-        context.rectangle(split - rule / 2.0 - 1.0, y, rule + 2.0, height);
-        context.fill().ok();
-        context.set_source_rgb(1.0, 1.0, 1.0);
-        context.rectangle(split - rule / 2.0, y, rule, height);
-        context.fill().ok();
-        context.restore().ok();
+/// How the comparison is presented this frame.
+pub(in crate::capture::editor) struct Look {
+    /// The seam, as a fraction of the export's width.
+    pub(in crate::capture::editor) divider: f64,
+    pub(in crate::capture::editor) mode: SourceUpscale,
+    pub(in crate::capture::editor) dark: bool,
+    /// Device pixels per point.
+    pub(in crate::capture::editor) device: f64,
+    /// The Studio mark's width per height while the licence is locked.
+    pub(in crate::capture::editor) locked_ratio: Option<f64>,
+}
 
-        if self.dark {
-            context.set_source_rgba(1.0, 1.0, 1.0, 0.10);
-        } else {
-            context.set_source_rgba(0.07, 0.09, 0.15, 0.14);
-        }
-        context.set_line_width(ui_px_f(1.0));
-        render::rounded_rect_path(
-            context,
-            x - 0.5,
-            y - 0.5,
-            width + 1.0,
-            height + 1.0,
-            corner + 0.5,
-        );
-        context.stroke().ok();
+/// The before and after halves, the seam, its handle and the side tags.
+/// `visible` is the part of the stage on screen.
+pub(in crate::capture::editor) fn draw_comparison(
+    context: &Context,
+    (before_image, after_image): (&ImageSurface, &ImageSurface),
+    placement: Placement,
+    look: Look,
+    visible: mark::ScreenRect,
+) {
+    let Placement {
+        x,
+        y,
+        width,
+        height,
+        ..
+    } = placement;
+    let (visible_left, visible_top, visible_right, visible_bottom) = (
+        visible.x,
+        visible.y,
+        visible.x + visible.width,
+        visible.y + visible.height,
+    );
 
-        let top = y.max(visible_top);
-        let bottom = (y + height).min(visible_bottom);
+    // The export sits in a softly rounded frame. The grid marks
+    // transparency in the export only, so it stays under the image
+    // instead of filling the whole stage.
+    let corner = IMAGE_CORNER.min(width / 2.0).min(height / 2.0);
+    context.save().ok();
+    render::rounded_rect_path(context, x, y, width, height, corner);
+    context.clip();
+    context.save().ok();
+    context.translate(x, y);
+    render::draw_canvas_checkerboard_background(
+        context,
+        width.ceil() as i32,
+        height.ceil() as i32,
+        None,
+        !look.dark,
+    );
+    context.restore().ok();
 
-        // The handle: a flat white disc with a hairline edge, no shadow.
-        let middle = ((top + bottom) / 2.0).round();
-        context.set_source_rgb(1.0, 1.0, 1.0);
-        context.arc(split, middle, 13.0, 0.0, std::f64::consts::TAU);
-        context.fill_preserve().ok();
-        context.set_source_rgba(0.0, 0.0, 0.0, 0.16);
-        context.set_line_width(ui_px_f(1.0));
-        context.stroke().ok();
-        // Outward chevrons: the handle moves either way.
-        context.set_source_rgb(0.23, 0.25, 0.29);
-        context.set_line_width(ui_px_f(1.6));
-        context.set_line_cap(LineCap::Round);
-        context.set_line_join(LineJoin::Round);
-        let (gap, reach, rise) = (2.5, 3.5, 4.0);
-        context.move_to(split - gap, middle - rise);
-        context.line_to(split - gap - reach, middle);
-        context.line_to(split - gap, middle + rise);
-        context.stroke().ok();
-        context.move_to(split + gap, middle - rise);
-        context.line_to(split + gap + reach, middle);
-        context.line_to(split + gap, middle + rise);
-        context.stroke().ok();
-
-        // Each side's tag rides its own half and steps aside when the
-        // divider would cover it.
-        let inset = 12.0;
-        let tag_top = (top + inset).round();
-        let left_edge = (x.max(visible_left) + inset).round();
-        let right_edge = ((x + width).min(visible_right) - inset).round();
-        let before = Tag::new(context, &t("Standard"));
-        if split - left_edge > before.width + inset {
-            before.paint(context, left_edge, tag_top);
-        }
-        let after = Tag::new(context, &mode_label(self.mode.get()));
-        let after_x = right_edge - after.width;
-        if after_x - split > inset {
-            after.paint(context, after_x, tag_top);
-        }
+    let filter = if placement.scale * look.device >= 1.0 {
+        Filter::Nearest
+    } else {
+        Filter::Good
+    };
+    let split = (x + look.divider * width).round();
+    paint_half(context, before_image, placement, (x, split - x), filter);
+    paint_half(
+        context,
+        after_image,
+        placement,
+        (split, x + width - split),
+        filter,
+    );
+    if let Some(ratio) = look.locked_ratio {
+        paint_studio_mark(context, after_image, placement, split, visible, ratio);
     }
 
-    /// The Studio mark over the enhanced half while the licence is locked.
-    /// The standard half stays clean, and the mark is clipped to the after
-    /// half so no part of it suggests the standard enlargement carries it.
-    fn paint_studio_mark(
-        &self,
-        context: &Context,
-        comparison: &Comparison,
-        placement: Placement,
-        split: f64,
-        visible: mark::ScreenRect,
-    ) {
-        if !self.studio_mark.locked() {
-            return;
-        }
-        let image = mark::ScreenRect {
-            x: placement.x,
-            y: placement.y,
-            width: placement.width,
-            height: placement.height,
-        };
-        let Some((rect, clip)) = after_mark(image, split, visible, self.studio_mark.ratio(context))
-        else {
-            return;
-        };
-        let ink = mark::ink_for_surface(&comparison.after, rect, image);
-        self.studio_mark.paint_clipped(context, clip, rect, ink);
+    // A flat white rule with a one-pixel keyline either side, so it
+    // reads over light and dark pixels alike. It stays inside the frame.
+    let rule = 2.0;
+    context.set_source_rgba(0.0, 0.0, 0.0, 0.24);
+    context.rectangle(split - rule / 2.0 - 1.0, y, rule + 2.0, height);
+    context.fill().ok();
+    context.set_source_rgb(1.0, 1.0, 1.0);
+    context.rectangle(split - rule / 2.0, y, rule, height);
+    context.fill().ok();
+    context.restore().ok();
+
+    if look.dark {
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+    } else {
+        context.set_source_rgba(0.07, 0.09, 0.15, 0.14);
     }
+    context.set_line_width(ui_px_f(1.0));
+    render::rounded_rect_path(
+        context,
+        x - 0.5,
+        y - 0.5,
+        width + 1.0,
+        height + 1.0,
+        corner + 0.5,
+    );
+    context.stroke().ok();
+
+    let top = y.max(visible_top);
+    let bottom = (y + height).min(visible_bottom);
+
+    // The handle: a flat white disc with a hairline edge, no shadow.
+    let middle = ((top + bottom) / 2.0).round();
+    context.set_source_rgb(1.0, 1.0, 1.0);
+    context.arc(split, middle, 13.0, 0.0, std::f64::consts::TAU);
+    context.fill_preserve().ok();
+    context.set_source_rgba(0.0, 0.0, 0.0, 0.16);
+    context.set_line_width(ui_px_f(1.0));
+    context.stroke().ok();
+    // Outward chevrons: the handle moves either way.
+    context.set_source_rgb(0.23, 0.25, 0.29);
+    context.set_line_width(ui_px_f(1.6));
+    context.set_line_cap(LineCap::Round);
+    context.set_line_join(LineJoin::Round);
+    let (gap, reach, rise) = (2.5, 3.5, 4.0);
+    context.move_to(split - gap, middle - rise);
+    context.line_to(split - gap - reach, middle);
+    context.line_to(split - gap, middle + rise);
+    context.stroke().ok();
+    context.move_to(split + gap, middle - rise);
+    context.line_to(split + gap + reach, middle);
+    context.line_to(split + gap, middle + rise);
+    context.stroke().ok();
+
+    // Each side's tag rides its own half and steps aside when the
+    // divider would cover it.
+    let inset = 12.0;
+    let tag_top = (top + inset).round();
+    let left_edge = (x.max(visible_left) + inset).round();
+    let right_edge = ((x + width).min(visible_right) - inset).round();
+    let before = Tag::new(context, &t("Standard"));
+    if split - left_edge > before.width + inset {
+        before.paint(context, left_edge, tag_top);
+    }
+    let after = Tag::new(context, &mode_label(look.mode));
+    let after_x = right_edge - after.width;
+    if after_x - split > inset {
+        after.paint(context, after_x, tag_top);
+    }
+}
+
+/// The Studio mark over the enhanced half while the licence is locked.
+/// The standard half stays clean, and the mark is clipped to the after
+/// half so no part of it suggests the standard enlargement carries it.
+fn paint_studio_mark(
+    context: &Context,
+    after: &ImageSurface,
+    placement: Placement,
+    split: f64,
+    visible: mark::ScreenRect,
+    ratio: f64,
+) {
+    let image = mark::ScreenRect {
+        x: placement.x,
+        y: placement.y,
+        width: placement.width,
+        height: placement.height,
+    };
+    let Some((rect, clip)) = after_mark(image, split, visible, ratio) else {
+        return;
+    };
+    let ink = mark::ink_for_surface(after, rect, image);
+    context.save().ok();
+    context.set_operator(cairo::Operator::Over);
+    context.rectangle(clip.x, clip.y, clip.width, clip.height);
+    context.clip();
+    mark::paint(context, rect, ink);
+    context.restore().ok();
 }
 
 /// The rendered export's after half: the image right of the divider, clipped
@@ -419,7 +470,7 @@ impl Tag {
     }
 }
 
-fn mode_label(mode: SourceUpscale) -> String {
+pub(in crate::capture::editor) fn mode_label(mode: SourceUpscale) -> String {
     match mode {
         SourceUpscale::Neural4x => t("Neural 4×"),
         _ => t("Neural 2×"),
@@ -501,7 +552,10 @@ fn wire_sheet_lifecycle(
 
 /// Only offer to enlarge small sources. Motion keeps the frame dimensions,
 /// so a source already covering that frame does not need enlargement.
-fn worth_enlarging(source: (u32, u32), frame: Option<(u32, u32)>) -> bool {
+pub(in crate::capture::editor) fn worth_enlarging(
+    source: (u32, u32),
+    frame: Option<(u32, u32)>,
+) -> bool {
     let (width, height) = source;
     width.max(height) <= 1280
         && crate::capture::editor::upscale::validate_input_dimensions(
@@ -1264,7 +1318,11 @@ async fn compare_export(
 /// it, it only says it is working; after that it gives the share done and
 /// the time left, and a long preview says so plainly, so a large image
 /// never looks stuck.
-fn progress_message(done: usize, total: usize, elapsed: Duration) -> String {
+pub(in crate::capture::editor) fn progress_message(
+    done: usize,
+    total: usize,
+    elapsed: Duration,
+) -> String {
     const TIMED_TILES: usize = 2;
     if total == 0 || done < TIMED_TILES {
         return t("Preparing before / after preview…");
@@ -1425,7 +1483,9 @@ pub(super) fn source_dimensions(session: &MotionSession) -> (u32, u32) {
         .unwrap_or((0, 0))
 }
 
-pub(super) fn input_unavailable_reason((width, height): (u32, u32)) -> Option<String> {
+pub(in crate::capture::editor) fn input_unavailable_reason(
+    (width, height): (u32, u32),
+) -> Option<String> {
     if width == 0 || height == 0 {
         return Some(t("Load an image before previewing upscaling."));
     }
@@ -1493,7 +1553,7 @@ fn checked_motion_comparison_size(width: i32, height: i32) -> Result<(i32, i32),
     Ok((width, height))
 }
 
-fn render_comparison(
+pub(in crate::capture::editor) fn render_comparison(
     mut state: EditorState,
     mode: SourceUpscale,
     motion: Option<&MotionState>,

@@ -1,20 +1,22 @@
-//! In-window modal cards: confirmation, output results and the Studio gate.
+//! In-window modal cards shared by the image and video editors: confirmations,
+//! notices, output results, the Studio gate, sign-in and the Cloud limit.
 //!
-//! The cards mirror the GTK editor's dialogs: a dimmed scrim over the whole
+//! The cards mirror the GTK editors' dialogs: a dimmed scrim over the whole
 //! window and a centred rounded card with a shadow, in the editor's theme.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use rune::{col, el, row, text, text_input, Align, Color, Cursor, El, TextEdit, TextStyle, Tx};
+use rune::{
+    col, el, row, text, text_input, Align, Color, Cursor, El, TextEdit, TextStyle, Tx, Waker,
+};
 
+use super::cloud_cards::{self, LimitCard, SignIn};
 use super::icons::{self, Icon};
 use super::theme::Theme;
 use super::widgets;
-use super::RuneImageEditorState;
 use crate::i18n::t as tr;
-use crate::studio_entitlement::{
-    StudioCapabilities, StudioEntitlementError,
-};
+use crate::studio_entitlement::{StudioCapabilities, StudioEntitlementError};
 
 const MODAL_WIDTH: f32 = 320.0;
 const STUDIO_STATUS_WIDTH: f32 = 460.0;
@@ -24,37 +26,50 @@ const CARD_RADIUS: f32 = 12.0;
 const STUDIO_RADIUS: f32 = 22.0;
 const STUDIO_OFFER_RADIUS: f32 = 24.0;
 
-pub(super) enum Modal {
-    /// Raised by the Motion mode switches and destructive actions.
-    #[allow(dead_code)]
-    Confirm(ConfirmModal),
+pub(crate) enum Modal<S> {
+    Confirm(ConfirmModal<S>),
+    Notice(NoticeModal),
     Output(OutputModal),
-    Studio(StudioModal),
+    Studio(StudioModal<S>),
+    SignIn(SignIn<S>),
+    Limit(LimitCard),
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ConfirmKind {
+pub(crate) enum ConfirmKind {
     Warning,
     Destructive,
+    /// A finished search that can be run again.
+    Search,
+    /// No icon, left aligned copy and trailing buttons.
+    Plain,
 }
 
-pub(super) struct ConfirmModal {
+pub(crate) struct ConfirmModal<S> {
     pub kind: ConfirmKind,
     pub title: String,
     pub body: String,
     pub confirm_label: String,
+    pub cancel_label: String,
     pub skip_label: Option<String>,
     pub skip: bool,
-    pub on_confirm: Box<dyn Fn(&mut RuneImageEditorState, bool, &mut Tx)>,
+    pub on_confirm: Box<dyn Fn(&mut S, bool, &mut Tx)>,
 }
 
-pub(super) enum OutputAction {
+/// A message with one button to dismiss it.
+pub(crate) struct NoticeModal {
+    pub icon: Icon,
+    pub title: String,
+    pub body: String,
+    pub action_label: String,
+}
+
+pub(crate) enum OutputAction {
     OpenFolder(PathBuf),
     CopyLink(String),
 }
 
-pub(super) struct OutputModal {
+pub(crate) struct OutputModal {
     pub title: String,
     pub detail: String,
     pub remaining: Option<u32>,
@@ -62,47 +77,159 @@ pub(super) struct OutputModal {
     pub action: OutputAction,
 }
 
-pub(super) struct StudioModal {
+pub(crate) struct StudioModal<S> {
     pub error: StudioEntitlementError,
     pub capabilities: StudioCapabilities,
     pub license: TextEdit,
     pub show_license: bool,
     pub feedback: Option<String>,
-    pub retry: Option<Box<dyn Fn(&mut RuneImageEditorState, &mut Tx)>>,
-    pub escape: Option<StudioEscape>,
+    pub retry: Option<Box<dyn Fn(&mut S, &mut Tx)>>,
+    pub escape: Option<StudioEscape<S>>,
 }
 
 /// An action beside the purchase that makes a blocked output possible on the
 /// spot, such as dropping a Studio look or exporting without upscaling.
-pub(super) struct StudioEscape {
+pub(crate) struct StudioEscape<S> {
     pub label: String,
-    pub run: Box<dyn Fn(&mut RuneImageEditorState)>,
+    pub run: Box<dyn Fn(&mut S)>,
 }
 
-impl Modal {
+/// The cards an editor has up. One shows at a time; the rest wait their turn.
+pub(crate) struct Modals<S> {
+    current: Option<Modal<S>>,
+    queue: VecDeque<Modal<S>>,
+}
+
+impl<S> Default for Modals<S> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            queue: VecDeque::new(),
+        }
+    }
+}
+
+impl<S> Modals<S> {
+    pub(crate) fn is_open(&self) -> bool {
+        self.current.is_some()
+    }
+
+    pub(crate) fn current(&self) -> Option<&Modal<S>> {
+        self.current.as_ref()
+    }
+
+    pub(crate) fn current_mut(&mut self) -> Option<&mut Modal<S>> {
+        self.current.as_mut()
+    }
+
+    pub(crate) fn push(&mut self, modal: Modal<S>) {
+        if self.current.is_some() {
+            self.queue.push_back(modal);
+        } else {
+            self.current = Some(modal);
+        }
+    }
+
+    /// Removes the card on screen and raises the next one.
+    pub(crate) fn take(&mut self) -> Option<Modal<S>> {
+        std::mem::replace(&mut self.current, self.queue.pop_front())
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.take();
+    }
+
+    /// Put a card that was taken back in front.
+    fn restore(&mut self, modal: Modal<S>) {
+        if let Some(next) = self.current.replace(modal) {
+            self.queue.push_front(next);
+        }
+    }
+}
+
+/// What an editor provides so the shared cards can act on it.
+pub(crate) trait ModalHost: Sized + 'static {
+    fn modals(&self) -> &Modals<Self>;
+    fn modals_mut(&mut self) -> &mut Modals<Self>;
+    fn modal_waker(&self) -> Option<Waker>;
+
+    /// Close floating panels so nothing sits above the card.
+    fn before_modal(&mut self) {}
+
+    /// Raises a card over the editor.
+    fn open_modal(&mut self, modal: Modal<Self>) {
+        self.before_modal();
+        self.modals_mut().push(modal);
+    }
+
+    /// Runs `retry` when Studio allows the output; otherwise raises the card.
+    fn studio_gate(
+        &mut self,
+        capabilities: StudioCapabilities,
+        retry: impl Fn(&mut Self, &mut Tx) + 'static,
+        escape: Option<StudioEscape<Self>>,
+    ) -> bool {
+        let Err(error) = crate::studio_entitlement::ensure_export_allowed(capabilities) else {
+            return true;
+        };
+        crate::usage_telemetry::record_studio_upsell_shown();
+        self.open_modal(Modal::studio(
+            error,
+            capabilities,
+            Some(Box::new(retry)),
+            escape,
+        ));
+        false
+    }
+}
+
+impl<S> Modal<S> {
     /// The shared confirm card: a warning or destructive icon, title, body,
     /// optional "Don't show this again" checkbox, and Cancel/confirm pair.
-    #[allow(dead_code)]
-    pub(super) fn confirm(
+    pub(crate) fn confirm(
         kind: ConfirmKind,
         title: impl Into<String>,
         body: impl Into<String>,
         confirm_label: impl Into<String>,
         skip_label: Option<&str>,
-        on_confirm: impl Fn(&mut RuneImageEditorState, bool, &mut Tx) + 'static,
+        on_confirm: impl Fn(&mut S, bool, &mut Tx) + 'static,
     ) -> Self {
         Self::Confirm(ConfirmModal {
             kind,
             title: title.into(),
             body: body.into(),
             confirm_label: confirm_label.into(),
+            cancel_label: tr("Cancel"),
             skip_label: skip_label.map(str::to_string),
             skip: false,
             on_confirm: Box::new(on_confirm),
         })
     }
 
-    pub(super) fn output(
+    /// Names the button that declines a confirm card.
+    pub(crate) fn declined_by(mut self, label: impl Into<String>) -> Self {
+        if let Self::Confirm(confirm) = &mut self {
+            confirm.cancel_label = label.into();
+        }
+        self
+    }
+
+    pub(crate) fn notice(
+        icon: Icon,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        action_label: impl Into<String>,
+    ) -> Self {
+        Self::Notice(NoticeModal {
+            icon,
+            title: title.into(),
+            body: body.into(),
+            action_label: action_label.into(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn output(
         title: impl Into<String>,
         detail: impl Into<String>,
         remaining: Option<u32>,
@@ -118,11 +245,11 @@ impl Modal {
         })
     }
 
-    pub(super) fn studio(
+    pub(crate) fn studio(
         error: StudioEntitlementError,
         capabilities: StudioCapabilities,
-        retry: Option<Box<dyn Fn(&mut RuneImageEditorState, &mut Tx)>>,
-        escape: Option<StudioEscape>,
+        retry: Option<Box<dyn Fn(&mut S, &mut Tx)>>,
+        escape: Option<StudioEscape<S>>,
     ) -> Self {
         Self::Studio(StudioModal {
             error,
@@ -136,17 +263,20 @@ impl Modal {
     }
 }
 
-pub(super) fn view(s: &RuneImageEditorState, t: &Theme, dark: bool) -> Option<El> {
-    let modal = s.modal.as_ref()?;
+pub(crate) fn view<S: ModalHost>(s: &S, t: &Theme, dark: bool) -> Option<El> {
+    let modal = s.modals().current()?;
     let (card, studio) = match modal {
-        Modal::Confirm(confirm) => (confirm_card(confirm, t, dark), false),
-        Modal::Output(output) => (output_card(output, t, dark), false),
-        Modal::Studio(studio) => (studio_card(studio, t, dark), true),
+        Modal::Confirm(confirm) => (confirm_card::<S>(confirm, t, dark), false),
+        Modal::Notice(notice) => (notice_card::<S>(notice, t, dark), false),
+        Modal::Output(output) => (output_card::<S>(output, t, dark), false),
+        Modal::Studio(studio) => (studio_card::<S>(studio, t, dark), true),
+        Modal::SignIn(sign_in) => (cloud_cards::sign_in_card::<S>(sign_in, t, dark), true),
+        Modal::Limit(limit) => (cloud_cards::limit_card::<S>(limit, t, dark), true),
     };
-    Some(scrim(card, dark, studio))
+    Some(scrim::<S>(card, dark, studio))
 }
 
-fn scrim(card: El, dark: bool, studio: bool) -> El {
+fn scrim<S: ModalHost>(card: El, dark: bool, studio: bool) -> El {
     let fill = if studio {
         if dark {
             Color::BLACK.alpha(0.55)
@@ -160,49 +290,102 @@ fn scrim(card: El, dark: bool, studio: bool) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(fill)
         .center()
-        .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
+        .on_press(|_: &mut S, _: &mut Tx| {})
         .child(card)
 }
 
-fn confirm_card(confirm: &ConfirmModal, t: &Theme, dark: bool) -> El {
+fn confirm_card<S: ModalHost>(confirm: &ConfirmModal<S>, t: &Theme, dark: bool) -> El {
+    let plain = confirm.kind == ConfirmKind::Plain;
     let mut card = dialog_card(dark, MODAL_WIDTH, CARD_RADIUS)
         .key("confirm-modal")
         .role("alertdialog")
         .label(confirm.title.clone())
-        .modal(false, |s: &mut RuneImageEditorState| s.modal = None)
-        .child(confirm_icon(confirm.kind, dark))
-        .child(dialog_title(&confirm.title, dark))
-        .child(dialog_body(&confirm.body, dark));
+        .modal(false, |s: &mut S| s.modals_mut().close());
+    card = if plain {
+        card.child(dialog_title(&confirm.title, dark).align(Align::Start))
+            .child(dialog_body(&confirm.body, dark).align(Align::Start))
+    } else {
+        card.child(confirm_icon(confirm.kind, dark))
+            .child(dialog_title(&confirm.title, dark))
+            .child(dialog_body(&confirm.body, dark))
+    };
     if let Some(skip_label) = &confirm.skip_label {
-        card = card.child(skip_checkbox(confirm.skip, skip_label, t, dark));
+        card = card.child(skip_checkbox::<S>(confirm.skip, skip_label, t, dark));
     }
-    let cancel = dialog_button("confirm-cancel", &tr("Cancel"), ButtonKind::Secondary, t, dark)
-        .autofocus()
-        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.modal = None);
+    let cancel = dialog_button(
+        "confirm-cancel",
+        &confirm.cancel_label,
+        ButtonKind::Secondary,
+        t,
+        dark,
+    )
+    .autofocus()
+    .on_press(|s: &mut S, _: &mut Tx| s.modals_mut().close());
     let primary_kind = match confirm.kind {
-        ConfirmKind::Warning => ButtonKind::Primary,
         ConfirmKind::Destructive => ButtonKind::Danger,
+        _ => ButtonKind::Primary,
     };
     let confirm_label = confirm.confirm_label.clone();
     let primary = dialog_button("confirm-primary", &confirm_label, primary_kind, t, dark)
-        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.confirm_modal(tx));
-    card.child(
+        .on_press(|s: &mut S, tx: &mut Tx| confirm_modal(s, tx));
+    let buttons = if plain {
+        row()
+            .w_full()
+            .gap(12.0)
+            .pt(2.0)
+            .child(el().grow(1.0))
+            .child(cancel)
+            .child(primary)
+    } else {
         row()
             .w_full()
             .gap(10.0)
             .child(cancel.grow(1.0))
-            .child(primary.grow(1.0)),
-    )
+            .child(primary.grow(1.0))
+    };
+    card.child(buttons)
 }
 
-fn output_card(output: &OutputModal, t: &Theme, dark: bool) -> El {
+fn notice_card<S: ModalHost>(notice: &NoticeModal, t: &Theme, dark: bool) -> El {
+    dialog_card(dark, MODAL_WIDTH, CARD_RADIUS)
+        .key("notice-modal")
+        .role("alertdialog")
+        .label(notice.title.clone())
+        .modal(false, |s: &mut S| s.modals_mut().close())
+        .child(icons::icon(
+            notice.icon,
+            32.0,
+            if dark {
+                Color::srgb(0xFF8039)
+            } else {
+                Color::srgb(0xC2410C)
+            },
+        ))
+        .child(dialog_title(&notice.title, dark))
+        .child(dialog_body(&notice.body, dark))
+        .child(
+            dialog_button(
+                "notice-action",
+                &notice.action_label,
+                ButtonKind::Primary,
+                t,
+                dark,
+            )
+            .w_full()
+            .autofocus()
+            .on_press(|s: &mut S, _: &mut Tx| s.modals_mut().close()),
+        )
+}
+
+fn output_card<S: ModalHost>(output: &OutputModal, t: &Theme, dark: bool) -> El {
     let mut card = dialog_card(dark, MODAL_WIDTH, CARD_RADIUS)
         .key("output-modal")
         .role("dialog")
         .label(output.title.clone())
-        .modal(false, |s: &mut RuneImageEditorState| s.modal = None)
+        .modal(false, |s: &mut S| s.modals_mut().close())
         .child(
-            el().w_full().h(32.0)
+            el().w_full()
+                .h(32.0)
                 .child(
                     el().absolute(0.0, 0.0)
                         .w_full()
@@ -218,10 +401,7 @@ fn output_card(output: &OutputModal, t: &Theme, dark: bool) -> El {
                             },
                         )),
                 )
-                .child(
-                    modal_close_button(t, dark)
-                        .pin(None, Some(-4.0), Some(-4.0), None),
-                ),
+                .child(modal_close_button::<S>(t, dark).pin(None, Some(-4.0), Some(-4.0), None)),
         )
         .child(dialog_title(&output.title, dark))
         .child(
@@ -259,10 +439,10 @@ fn output_card(output: &OutputModal, t: &Theme, dark: bool) -> El {
         t,
         dark,
     )
-    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.run_output_action());
+    .on_press(|s: &mut S, _: &mut Tx| run_output_action(s));
     let done = dialog_button("output-done", &tr("Done"), ButtonKind::Primary, t, dark)
         .autofocus()
-        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.modal = None);
+        .on_press(|s: &mut S, _: &mut Tx| s.modals_mut().close());
     card.child(
         row()
             .w_full()
@@ -272,17 +452,17 @@ fn output_card(output: &OutputModal, t: &Theme, dark: bool) -> El {
     )
 }
 
-fn studio_card(studio: &StudioModal, t: &Theme, dark: bool) -> El {
+fn studio_card<S: ModalHost>(studio: &StudioModal<S>, t: &Theme, dark: bool) -> El {
     let (title, subtitle) = studio_copy(&studio.error);
     if studio_kind(&studio.error) == StudioKind::Purchase {
-        studio_purchase_card(studio, &title, &subtitle, t, dark)
+        studio_purchase_card::<S>(studio, &title, &subtitle, t, dark)
     } else {
-        studio_status_card(studio, &title, &subtitle, t, dark)
+        studio_status_card::<S>(studio, &title, &subtitle, t, dark)
     }
 }
 
-fn studio_status_card(
-    studio: &StudioModal,
+fn studio_status_card<S: ModalHost>(
+    studio: &StudioModal<S>,
     title: &str,
     subtitle: &str,
     t: &Theme,
@@ -293,7 +473,7 @@ fn studio_status_card(
         .key("studio-modal")
         .role("dialog")
         .label(title.to_string())
-        .modal(false, |s: &mut RuneImageEditorState| s.modal = None)
+        .modal(false, |s: &mut S| s.modals_mut().close())
         .px(24.0)
         .py(22.0)
         .gap(12.0)
@@ -310,7 +490,7 @@ fn studio_status_card(
                         .font(TextStyle::new(17.0, 600.0).lh(22.0))
                         .color(studio_text(dark)),
                 )
-                .child(modal_close_button(t, dark)),
+                .child(modal_close_button::<S>(t, dark)),
         )
         .child(
             text(subtitle.to_string())
@@ -320,15 +500,17 @@ fn studio_status_card(
                 .color(studio_secondary(dark)),
         );
     if kind == StudioKind::InvalidLicense {
-        card = card.child(license_block(studio, dark));
+        card = card.child(license_block::<S>(studio, dark));
     }
     card = card
         .child(
-            text(tr("Capture, annotation, recording and clean exports stay free."))
-                .w_full()
-                .wrap()
-                .font(TextStyle::new(12.0, 400.0).lh(17.0))
-                .color(studio_muted(dark)),
+            text(tr(
+                "Capture, annotation, recording and clean exports stay free.",
+            ))
+            .w_full()
+            .wrap()
+            .font(TextStyle::new(12.0, 400.0).lh(17.0))
+            .color(studio_muted(dark)),
         )
         .child(el().w_full().h(1.0).fill(studio_border(dark)));
 
@@ -338,25 +520,25 @@ fn studio_status_card(
     if kind != StudioKind::StorageUnavailable {
         actions = actions.child(
             ghost_button("studio-keep", &tr("Keep editing"), t, dark)
-                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.modal = None),
+                .on_press(|s: &mut S, _: &mut Tx| s.modals_mut().close()),
         );
     }
     if let Some(escape) = &studio.escape {
         let label = escape.label.clone();
         actions = actions.child(
             ghost_button("studio-escape", &label, t, dark)
-                .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.studio_escape(tx)),
+                .on_press(|s: &mut S, tx: &mut Tx| studio_escape(s, tx)),
         );
     }
     let label = action.label();
     let primary = studio_primary_button("studio-primary", &label, false, dark)
         .autofocus()
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.studio_primary(action));
+        .on_press(move |s: &mut S, _: &mut Tx| studio_primary(s, action));
     card.child(actions.child(primary))
 }
 
-fn studio_purchase_card(
-    studio: &StudioModal,
+fn studio_purchase_card<S: ModalHost>(
+    studio: &StudioModal<S>,
     title: &str,
     subtitle: &str,
     t: &Theme,
@@ -390,7 +572,7 @@ fn studio_purchase_card(
                         .color(offer_subtitle_color(dark)),
                 ),
         )
-        .child(modal_close_button(t, dark).pin(None, Some(12.0), Some(12.0), None));
+        .child(modal_close_button::<S>(t, dark).pin(None, Some(12.0), Some(12.0), None));
 
     let mut body = col()
         .w_full()
@@ -421,45 +603,43 @@ fn studio_purchase_card(
                         .color(terms_note_color(dark)),
                 ),
         )
-        .child(
-            col()
-                .pt(24.0)
-                .child(offer_cta(action, dark)),
-        );
-    body = body.child(studio_links(studio, t, dark));
+        .child(col().pt(24.0).child(offer_cta::<S>(action, dark)));
+    body = body.child(studio_links::<S>(studio, t, dark));
     if studio.show_license {
         body = body.child(
             col()
                 .key("studio-license-wrap")
                 .w_full()
                 .pt(8.0)
-                .child(license_block(studio, dark)),
+                .child(license_block::<S>(studio, dark)),
         );
     }
     body = body.child(
-        text(tr("Capture, annotation, recording and clean exports stay free."))
-            .pt(6.0)
-            .align(Align::Center)
-            .wrap()
-            .font(TextStyle::new(11.0, 400.0).lh(15.0))
-            .color(fineprint_color(dark)),
+        text(tr(
+            "Capture, annotation, recording and clean exports stay free.",
+        ))
+        .pt(6.0)
+        .align(Align::Center)
+        .wrap()
+        .font(TextStyle::new(11.0, 400.0).lh(15.0))
+        .color(fineprint_color(dark)),
     );
 
     studio_surface(dark, STUDIO_OFFER_WIDTH, STUDIO_OFFER_RADIUS, true)
         .key("studio-modal")
         .role("dialog")
         .label(title.to_string())
-        .modal(false, |s: &mut RuneImageEditorState| s.modal = None)
+        .modal(false, |s: &mut S| s.modals_mut().close())
         .child(hero)
         .child(body)
 }
 
-fn studio_links(studio: &StudioModal, t: &Theme, dark: bool) -> El {
+fn studio_links<S: ModalHost>(studio: &StudioModal<S>, t: &Theme, dark: bool) -> El {
     let mut links = row().pt(8.0).gap(2.0).items_center();
     links = links
         .child(
             ghost_button("studio-keep", &tr("Keep editing"), t, dark)
-                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.modal = None),
+                .on_press(|s: &mut S, _: &mut Tx| s.modals_mut().close()),
         )
         .child(
             text("·")
@@ -469,8 +649,9 @@ fn studio_links(studio: &StudioModal, t: &Theme, dark: bool) -> El {
         )
         .child(
             ghost_button("studio-have-license", &tr("I have a license"), t, dark).on_press(
-                |s: &mut RuneImageEditorState, tx: &mut Tx| {
-                    let showing = if let Some(Modal::Studio(studio)) = s.modal.as_mut() {
+                |s: &mut S, tx: &mut Tx| {
+                    let showing = if let Some(Modal::Studio(studio)) = s.modals_mut().current_mut()
+                    {
                         studio.show_license = !studio.show_license;
                         studio.show_license
                     } else {
@@ -493,13 +674,13 @@ fn studio_links(studio: &StudioModal, t: &Theme, dark: bool) -> El {
             )
             .child(
                 ghost_button("studio-escape", &label, t, dark)
-                    .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.studio_escape(tx)),
+                    .on_press(|s: &mut S, tx: &mut Tx| studio_escape(s, tx)),
             );
     }
     links
 }
 
-fn license_block(studio: &StudioModal, dark: bool) -> El {
+fn license_block<S: ModalHost>(studio: &StudioModal<S>, dark: bool) -> El {
     let entry_bg = if dark {
         Color::srgb(0x17171B)
     } else {
@@ -514,40 +695,46 @@ fn license_block(studio: &StudioModal, dark: bool) -> El {
     let activate = studio_primary_button("studio-activate", &tr("Activate"), false, dark)
         .disabled(!can_activate)
         .opacity(if can_activate { 1.0 } else { 0.45 })
-        .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.activate_license(tx));
-    let mut block = col().key("studio-license-block").w_full().gap(6.0).pt(4.0).pb(4.0).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(
-                text_input(&studio.license, TextStyle::new(12.0, 400.0))
-                    .key("studio-license")
-                    .label("License")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(34.0)
-                    .px(10.0)
-                    .radius(7.0)
-                    .fill(entry_bg)
-                    .border(1.0, entry_border)
-                    .color(studio_text(dark))
-                    .placeholder(&tr("Paste your license"), studio_muted(dark))
-                    .on_edit(|s: &mut RuneImageEditorState| {
-                        match s.modal.as_mut() {
+        .on_press(|s: &mut S, tx: &mut Tx| activate_license(s, tx));
+    let mut block = col()
+        .key("studio-license-block")
+        .w_full()
+        .gap(6.0)
+        .pt(4.0)
+        .pb(4.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    text_input(&studio.license, TextStyle::new(12.0, 400.0))
+                        .key("studio-license")
+                        .label("License")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(34.0)
+                        .px(10.0)
+                        .radius(7.0)
+                        .fill(entry_bg)
+                        .border(1.0, entry_border)
+                        .color(studio_text(dark))
+                        .placeholder(&tr("Paste your license"), studio_muted(dark))
+                        .on_edit(|s: &mut S| match s.modals_mut().current_mut() {
                             Some(Modal::Studio(studio)) => &mut studio.license,
-                            _ => unreachable!("the license field is only mounted inside the Studio card"),
-                        }
-                    })
-                    .on_input_change(|s: &mut RuneImageEditorState, _: &mut Tx| {
-                        if let Some(Modal::Studio(studio)) = s.modal.as_mut() {
-                            studio.feedback = None;
-                        }
-                    })
-                    .on_submit(|s: &mut RuneImageEditorState, tx: &mut Tx| s.activate_license(tx)),
-            )
-            .child(activate),
-    );
+                            _ => unreachable!(
+                                "the license field is only mounted inside the Studio card"
+                            ),
+                        })
+                        .on_input_change(|s: &mut S, _: &mut Tx| {
+                            if let Some(Modal::Studio(studio)) = s.modals_mut().current_mut() {
+                                studio.feedback = None;
+                            }
+                        })
+                        .on_submit(|s: &mut S, tx: &mut Tx| activate_license(s, tx)),
+                )
+                .child(activate),
+        );
     if let Some(feedback) = &studio.feedback {
         block = block.child(
             text(feedback.clone())
@@ -565,12 +752,7 @@ fn license_block(studio: &StudioModal, dark: bool) -> El {
     block
 }
 
-fn studio_primary_button(
-    key: &'static str,
-    label: &str,
-    wide: bool,
-    dark: bool,
-) -> El {
+pub(super) fn studio_primary_button(key: &'static str, label: &str, wide: bool, dark: bool) -> El {
     let mut button = el()
         .key(key)
         .role("button")
@@ -616,13 +798,13 @@ fn studio_primary_button(
     button
 }
 
-fn offer_cta(action: StudioAction, dark: bool) -> El {
+fn offer_cta<S: ModalHost>(action: StudioAction, dark: bool) -> El {
     let label = action.label();
     studio_primary_button("studio-cta", &label, true, dark)
-        .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.studio_primary(action))
+        .on_press(move |s: &mut S, _: &mut Tx| studio_primary(s, action))
 }
 
-fn ghost_button(key: &'static str, label: &str, t: &Theme, dark: bool) -> El {
+pub(super) fn ghost_button(key: &'static str, label: &str, t: &Theme, dark: bool) -> El {
     el().key(key)
         .role("button")
         .label(label.to_string())
@@ -660,7 +842,7 @@ fn ghost_button(key: &'static str, label: &str, t: &Theme, dark: bool) -> El {
         ))
 }
 
-fn modal_close_button(t: &Theme, dark: bool) -> El {
+pub(super) fn modal_close_button<S: ModalHost>(t: &Theme, dark: bool) -> El {
     el().key("modal-close")
         .role("button")
         .label("Close")
@@ -686,7 +868,7 @@ fn modal_close_button(t: &Theme, dark: bool) -> El {
                 Color::srgb(0x1D2129).alpha(0.62)
             },
         ))
-        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.modal = None)
+        .on_press(|s: &mut S, _: &mut Tx| s.modals_mut().close())
 }
 
 fn studio_status_icon(dark: bool) -> El {
@@ -705,20 +887,16 @@ fn studio_status_icon(dark: bool) -> El {
         ))
 }
 
-fn studio_surface(dark: bool, width: f32, radius: f32, purchase: bool) -> El {
-    let mut card = col()
-        .w(width)
-        .radius(radius)
-        .items_center()
-        .shadow(
-            16.0,
-            44.0,
-            if dark {
-                Color::BLACK.alpha(0.32)
-            } else {
-                Color::srgb(0x111827).alpha(0.18)
-            },
-        );
+pub(super) fn studio_surface(dark: bool, width: f32, radius: f32, purchase: bool) -> El {
+    let mut card = col().w(width).radius(radius).items_center().shadow(
+        16.0,
+        44.0,
+        if dark {
+            Color::BLACK.alpha(0.32)
+        } else {
+            Color::srgb(0x111827).alpha(0.18)
+        },
+    );
     if purchase {
         if dark {
             card = card
@@ -731,11 +909,7 @@ fn studio_surface(dark: bool, width: f32, radius: f32, purchase: bool) -> El {
                         (1.0, Color::srgb(0x191514)),
                     ],
                 )
-                .border_gradient(
-                    1.0,
-                    Color::WHITE.alpha(0.32),
-                    Color::WHITE.alpha(0.18),
-                );
+                .border_gradient(1.0, Color::WHITE.alpha(0.32), Color::WHITE.alpha(0.18));
         } else {
             card = card
                 .fill(Color::srgb(0xFFF8F2))
@@ -755,7 +929,7 @@ fn studio_surface(dark: bool, width: f32, radius: f32, purchase: bool) -> El {
     card
 }
 
-fn dialog_card(dark: bool, width: f32, radius: f32) -> El {
+pub(super) fn dialog_card(dark: bool, width: f32, radius: f32) -> El {
     let mut card = col()
         .w(width)
         .px(18.0)
@@ -793,19 +967,20 @@ fn dialog_card(dark: bool, width: f32, radius: f32) -> El {
 
 fn confirm_icon(kind: ConfirmKind, dark: bool) -> El {
     let color = match (kind, dark) {
-        (ConfirmKind::Warning, true) => Color::srgb(0xFF8039),
-        (ConfirmKind::Warning, false) => Color::srgb(0xC2410C),
         (ConfirmKind::Destructive, true) => Color::srgb(0xFF6158),
         (ConfirmKind::Destructive, false) => Color::srgb(0xD43831),
+        (_, true) => Color::srgb(0xFF8039),
+        (_, false) => Color::srgb(0xC2410C),
     };
     let icon = match kind {
-        ConfirmKind::Warning => Icon::Warning,
         ConfirmKind::Destructive => Icon::Trash,
+        ConfirmKind::Search => Icon::Zoom,
+        _ => Icon::Warning,
     };
     icons::icon(icon, 32.0, color)
 }
 
-fn dialog_title(title: &str, dark: bool) -> El {
+pub(super) fn dialog_title(title: &str, dark: bool) -> El {
     text(title.to_string())
         .w_full()
         .align(Align::Center)
@@ -818,7 +993,7 @@ fn dialog_title(title: &str, dark: bool) -> El {
         })
 }
 
-fn dialog_body(body: &str, dark: bool) -> El {
+pub(super) fn dialog_body(body: &str, dark: bool) -> El {
     text(body.to_string())
         .w_full()
         .align(Align::Center)
@@ -831,8 +1006,9 @@ fn dialog_body(body: &str, dark: bool) -> El {
         })
 }
 
-fn skip_checkbox(checked: bool, label: &str, t: &Theme, dark: bool) -> El {
-    row().key("modal-skip")
+fn skip_checkbox<S: ModalHost>(checked: bool, label: &str, t: &Theme, dark: bool) -> El {
+    row()
+        .key("modal-skip")
         .role("checkbox")
         .label(label.to_string())
         .checked(checked)
@@ -875,20 +1051,20 @@ fn skip_checkbox(checked: bool, label: &str, t: &Theme, dark: bool) -> El {
                 Color::srgb(0x1D2129).alpha(0.70)
             },
         ))
-        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
-            if let Some(Modal::Confirm(confirm)) = s.modal.as_mut() {
+        .on_press(|s: &mut S, _: &mut Tx| {
+            if let Some(Modal::Confirm(confirm)) = s.modals_mut().current_mut() {
                 confirm.skip = !confirm.skip;
             }
         })
 }
 
-enum ButtonKind {
+pub(super) enum ButtonKind {
     Primary,
     Danger,
     Secondary,
 }
 
-fn dialog_button(
+pub(super) fn dialog_button(
     key: &'static str,
     label: &str,
     kind: ButtonKind,
@@ -1065,7 +1241,7 @@ fn studio_action(error: &StudioEntitlementError) -> StudioAction {
     }
 }
 
-fn studio_text(dark: bool) -> Color {
+pub(super) fn studio_text(dark: bool) -> Color {
     if dark {
         Color::srgb(0xF1F1F3)
     } else {
@@ -1073,7 +1249,7 @@ fn studio_text(dark: bool) -> Color {
     }
 }
 
-fn studio_secondary(dark: bool) -> Color {
+pub(super) fn studio_secondary(dark: bool) -> Color {
     if dark {
         Color::WHITE.alpha(0.55)
     } else {
@@ -1081,7 +1257,7 @@ fn studio_secondary(dark: bool) -> Color {
     }
 }
 
-fn studio_muted(dark: bool) -> Color {
+pub(super) fn studio_muted(dark: bool) -> Color {
     if dark {
         Color::WHITE.alpha(0.50)
     } else {
@@ -1089,7 +1265,7 @@ fn studio_muted(dark: bool) -> Color {
     }
 }
 
-fn studio_border(dark: bool) -> Color {
+pub(super) fn studio_border(dark: bool) -> Color {
     if dark {
         Color::WHITE.alpha(0.10)
     } else {
@@ -1153,120 +1329,89 @@ fn fineprint_color(dark: bool) -> Color {
     }
 }
 
-impl RuneImageEditorState {
-    /// Raises a card over the editor, closing any floating panel first.
-    pub(super) fn open_modal(&mut self, modal: Modal) {
-        self.close_menu();
-        if self.text_edit_active() {
-            self.commit_text_edit();
-        }
-        self.modal = Some(modal);
-    }
+fn confirm_modal<S: ModalHost>(s: &mut S, tx: &mut Tx) {
+    let Some(Modal::Confirm(confirm)) = s.modals_mut().take() else {
+        return;
+    };
+    (confirm.on_confirm)(s, confirm.skip, tx);
+}
 
-    /// Runs `retry` when Studio allows the output; otherwise raises the card.
-    pub(super) fn studio_gate(
-        &mut self,
-        capabilities: StudioCapabilities,
-        retry: impl Fn(&mut RuneImageEditorState, &mut Tx) + 'static,
-        escape: Option<StudioEscape>,
-    ) -> bool {
-        let Err(error) = crate::studio_entitlement::ensure_export_allowed(capabilities) else {
-            return true;
-        };
-        crate::usage_telemetry::record_studio_upsell_shown();
-        self.open_modal(Modal::studio(
-            error,
-            capabilities,
-            Some(Box::new(retry)),
-            escape,
-        ));
-        false
-    }
-
-    fn confirm_modal(&mut self, tx: &mut Tx) {
-        let Some(Modal::Confirm(confirm)) = self.modal.take() else {
-            return;
-        };
-        (confirm.on_confirm)(self, confirm.skip, tx);
-    }
-
-    fn run_output_action(&mut self) {
-        let Some(Modal::Output(output)) = self.modal.take() else {
-            return;
-        };
-        match output.action {
-            OutputAction::OpenFolder(path) => {
-                if let Some(folder) = path.parent() {
-                    let _ = crate::utils::open::open_path(folder);
-                }
+fn run_output_action<S: ModalHost>(s: &mut S) {
+    let Some(Modal::Output(output)) = s.modals_mut().take() else {
+        return;
+    };
+    match output.action {
+        OutputAction::OpenFolder(path) => {
+            if let Some(folder) = path.parent() {
+                let _ = crate::utils::open::open_path(folder);
             }
-            OutputAction::CopyLink(url) => {
-                if let Err(error) = crate::utils::clipboard::copy_text_to_clipboard(&url) {
-                    crate::utils::notify::desktop_notification_important(
-                        &tr("Could not copy link"),
-                        &format!("{url}\n{error}"),
-                    );
-                }
+        }
+        OutputAction::CopyLink(url) => {
+            if let Err(error) = crate::utils::clipboard::copy_text_to_clipboard(&url) {
+                crate::utils::notify::desktop_notification_important(
+                    &tr("Could not copy link"),
+                    &format!("{url}\n{error}"),
+                );
             }
         }
     }
+}
 
-    fn studio_primary(&mut self, action: StudioAction) {
-        if let Some(url) = action.url() {
-            if action == StudioAction::Upgrade {
-                crate::usage_telemetry::record_studio_buy_clicked();
+fn studio_primary<S: ModalHost>(s: &mut S, action: StudioAction) {
+    if let Some(url) = action.url() {
+        if action == StudioAction::Upgrade {
+            crate::usage_telemetry::record_studio_buy_clicked();
+        }
+        let _ = crate::utils::open::open_url(&url);
+    } else {
+        s.modals_mut().close();
+    }
+}
+
+fn studio_escape<S: ModalHost>(s: &mut S, tx: &mut Tx) {
+    let Some(Modal::Studio(studio)) = s.modals_mut().take() else {
+        return;
+    };
+    if let Some(escape) = studio.escape {
+        (escape.run)(s);
+    }
+    if let Some(retry) = studio.retry {
+        retry(s, tx);
+    }
+}
+
+fn activate_license<S: ModalHost>(s: &mut S, tx: &mut Tx) {
+    let Some(Modal::Studio(mut studio)) = s.modals_mut().take() else {
+        return;
+    };
+    let token = studio.license.text.clone();
+    let capabilities = studio.capabilities;
+    let mut feedback = None;
+    let mut retry = None;
+    match crate::studio_entitlement::activate_token(&token) {
+        Err(StudioEntitlementError::InvalidEntitlement) => {
+            feedback = Some(tr(
+                "That license couldn't be verified. Make sure you pasted all of it.",
+            ));
+        }
+        Err(error) => feedback = Some(error.localized_message()),
+        Ok(()) => match crate::studio_entitlement::ensure_export_allowed(capabilities) {
+            Err(StudioEntitlementError::DeviceMismatch) => {
+                feedback = Some(studio_copy(&StudioEntitlementError::DeviceMismatch).1);
             }
-            let _ = crate::utils::open::open_url(&url);
-        } else {
-            self.modal = None;
-        }
-    }
-
-    fn studio_escape(&mut self, tx: &mut Tx) {
-        let Some(Modal::Studio(studio)) = self.modal.take() else {
-            return;
-        };
-        if let Some(escape) = studio.escape {
-            (escape.run)(self);
-        }
-        if let Some(retry) = studio.retry {
-            retry(self, tx);
-        }
-    }
-
-    fn activate_license(&mut self, tx: &mut Tx) {
-        let Some(Modal::Studio(mut studio)) = self.modal.take() else {
-            return;
-        };
-        let token = studio.license.text.clone();
-        let capabilities = studio.capabilities;
-        let mut feedback = None;
-        let mut retry = None;
-        match crate::studio_entitlement::activate_token(&token) {
-            Err(StudioEntitlementError::InvalidEntitlement) => {
+            Ok(()) => retry = studio.retry.take(),
+            Err(StudioEntitlementError::UpdateAccessEnded) => {
                 feedback = Some(tr(
-                    "That license couldn't be verified. Make sure you pasted all of it.",
+                    "License saved, but this version is newer than the updates it includes.",
                 ));
             }
             Err(error) => feedback = Some(error.localized_message()),
-            Ok(()) => match crate::studio_entitlement::ensure_export_allowed(capabilities) {
-                Err(StudioEntitlementError::DeviceMismatch) => {
-                    feedback = Some(studio_copy(&StudioEntitlementError::DeviceMismatch).1);
-                }
-                Ok(()) => retry = studio.retry.take(),
-                Err(StudioEntitlementError::UpdateAccessEnded) => {
-                    feedback = Some(tr(
-                        "License saved, but this version is newer than the updates it includes.",
-                    ));
-                }
-                Err(error) => feedback = Some(error.localized_message()),
-            },
-        }
-        if let Some(feedback) = feedback {
-            studio.feedback = Some(feedback);
-            self.modal = Some(Modal::Studio(studio));
-        } else if let Some(retry) = retry {
-            retry(self, tx);
-        }
+        },
+    }
+    if let Some(feedback) = feedback {
+        studio.feedback = Some(feedback);
+        s.modals_mut().restore(Modal::Studio(studio));
+    } else if let Some(retry) = retry {
+        retry(s, tx);
     }
 }

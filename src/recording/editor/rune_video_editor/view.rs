@@ -2,7 +2,10 @@ use super::{
     theme::{self, Theme},
     timeline, widgets as w, Clip, Editor,
 };
-use crate::capture::editor::rune_image_editor::icons::{icon, Icon};
+use crate::capture::editor::rune_image_editor::{
+    icons::{icon, Icon},
+    modal,
+};
 use crate::recording::editor::{
     model::{float_crop_rect, VideoBackground, ZoomMode, MAX_CLIP_SPEED, MIN_CLIP_SPEED},
     window::tool_sidebar::{format_clip_length, format_clip_speed},
@@ -11,7 +14,8 @@ use rune::{col, el, row, Color, Cursor, Cx, El, PlayerState, SurfaceFit, Tx};
 
 pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     cx.reduced_motion(true);
-    let t = &theme::theme(cx.system_dark());
+    let dark = s.forced_dark.unwrap_or_else(|| cx.system_dark());
+    let t = &theme::theme(dark);
     let mut root = col()
         .key("video-editor")
         .w_full()
@@ -20,7 +24,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
         .accepts_files(super::supported)
         .on_drop_files(|s: &mut Editor, paths, _: &mut Tx| {
             if let Some(path) = paths.iter().find(|p| super::supported(p)) {
-                s.load(path.clone());
+                s.open_picked(path.clone());
             }
         });
     let header = row()
@@ -45,13 +49,8 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .on_press(|_: &mut Editor, tx: &mut Tx| tx.toggle_maximized()),
         )
         .child(
-            w::plain_icon_button("close", Icon::Close, "Close", t).on_press(
-                |s: &mut Editor, tx: &mut Tx| {
-                    if s.flush() {
-                        tx.close_window()
-                    }
-                },
-            ),
+            w::plain_icon_button("close", Icon::Close, "Close", t)
+                .on_press(|s: &mut Editor, tx: &mut Tx| s.request_close(tx)),
         );
     let Some(c) = &s.clip else {
         return root
@@ -80,8 +79,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                     .child(open),
             );
     };
-    let cropping = s.crop.is_some();
-    let mut left = w::sidebar(t)
+    let left = w::sidebar(t)
         .key("left-sidebar")
         .child(
             header
@@ -96,16 +94,9 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             Tool::Camera => w::sidebar_scroll("camera-scroll", camera(c, t)),
             Tool::Redact => w::sidebar_scroll("redact-scroll", super::redact::panel(c, t)),
         });
-    if cropping {
-        left = left.inert().opacity(0.55);
-    }
     let export = w::text_button("export", "Export", t, true)
         .disabled(
-            s.loading.is_some()
-                || s.export.is_some()
-                || cropping
-                || c.custom_image.is_some()
-                || c.scanning(),
+            s.loading.is_some() || s.export.is_some() || c.custom_image.is_some() || c.scanning(),
         )
         .on_press(|s: &mut Editor, _: &mut Tx| s.open_menu(super::menus::Menu::Export));
     let right = w::sidebar(t)
@@ -123,13 +114,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .child(windows),
         )
         .child(w::group_divider(t))
-        .child(if cropping {
-            w::sidebar_scroll("inspector", inspector(c, t))
-                .inert()
-                .opacity(0.55)
-        } else {
-            w::sidebar_scroll("inspector", inspector(c, t))
-        });
+        .child(w::sidebar_scroll("inspector", inspector(c, t)));
     let title = c
         .model
         .metadata
@@ -158,12 +143,12 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .px(12.0)
                 .center()
                 .clip_rounded(0.0)
-                .child(if let Some(crop) = &s.crop {
-                    crop.ratios(t)
-                } else {
+                .child({
                     let timing;
                     let message = if c.model.add_zoom_tool {
                         "Click the recording to place a zoom  ·  Esc to cancel"
+                    } else if c.model.is_pasting_clip() {
+                        "Click the camera lane to place the copied zoom  ·  Esc to cancel"
                     } else if c.trimming && !s.status.starts_with("Not saved:") {
                         let clock = super::transport::clock;
                         timing = format!(
@@ -172,6 +157,8 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                             clock(c.model.trim_end_seconds)
                         );
                         timing.as_str()
+                    } else if s.status.is_empty() && super::zoom::aiming(c).is_some() {
+                        "Drag on the recording to aim the zoom  ·  Esc to finish"
                     } else if s.status.is_empty() {
                         title.as_ref()
                     } else {
@@ -190,17 +177,19 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             .child(center)
             .child(right),
     );
-    let dock = timeline::dock(s, c, t);
-    root.child(if cropping {
-        dock.inert().opacity(0.55)
-    } else {
-        dock
-    })
-    .children(super::frame::menu(s, c, t))
-    .children(super::fills::menu(s, t))
-    .children(super::menus::popup(s, c, t))
-    .children(super::menus::choice_popup(s, t))
-    .children(super::export::card(s, t))
+    root.child(timeline::dock(s, c, t))
+        .children(super::context::view(s, c, t))
+        .children(super::frame::menu(s, c, t))
+        .children(super::fills::menu(s, t))
+        .children(super::menus::popup(s, c, t))
+        .children(super::menus::choice_popup(s, t))
+        .children(super::export::card(s, t))
+        .children(
+            s.crop
+                .as_ref()
+                .map(|crop| crop.dialog(c, cx.window_size(), t, dark)),
+        )
+        .children(modal::view(s, t, dark))
 }
 
 fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
@@ -220,9 +209,6 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         });
     if let PlayerState::Failed(error) = c.player.state() {
         return stage.child(w::label(&error, 13.0, 500.0, t.danger));
-    }
-    if let Some(crop) = &s.crop {
-        return stage.child(crop.preview(c, s.canvas));
     }
     let (width, height) = c.model.output_dimensions();
     let (vw, vh) = c.model.video_rect_dimensions();
@@ -251,7 +237,8 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     let (w, h) = (vw as f32 * scale, vh as f32 * scale);
     let (sw, sh) = (m.metadata.width, m.metadata.height);
     let (ox, oy, crop_w, crop_h) = m.crop_or_full();
-    let (x, y, cw, ch) = if m.add_zoom_tool || m.zoom_clips.is_empty() {
+    let whole = m.add_zoom_tool || m.zoom_clips.is_empty() || super::zoom::aiming(c).is_some();
+    let (x, y, cw, ch) = if whole {
         (ox, oy, crop_w, crop_h)
     } else {
         let (zoom, center) = m.eval_zoom_at(m.playhead_seconds, c.source_time);
@@ -275,7 +262,7 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         .key("footage")
         .size(w, h)
         .clip_rounded(m.background_corner_radius_px() as f32 * scale)
-        .child(super::redact::conceal(c, footage));
+        .child(super::cursor::ripple(c, super::redact::conceal(c, footage)));
     viewport = viewport.children(super::cursor::overlay(c, (x, y, cw, ch), w, h));
     viewport = viewport.children(super::redact::outlines(c, (x, y, cw, ch), w, h));
     if !m.add_zoom_tool && (c.tool == Tool::Redact || m.redact.selected.is_some()) {
@@ -284,29 +271,8 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
             viewport = viewport.cursor(Cursor::Crosshair);
         }
     }
-    if m.add_zoom_tool {
-        viewport = viewport
-            .cursor(Cursor::Crosshair)
-            .on_drag(|s: &mut Editor, d, _: &mut Tx| {
-                if d.phase != rune::Phase::Down || d.w <= 0.0 || d.h <= 0.0 {
-                    return;
-                }
-                let Some(c) = &mut s.clip else { return };
-                let m = &mut c.model;
-                let (ox, oy, cw, ch) = m.crop_or_full();
-                let target = (
-                    ox + (d.x / d.w).clamp(0.0, 1.0) as f64 * cw,
-                    oy + (d.y / d.h).clamp(0.0, 1.0) as f64 * ch,
-                );
-                if m.place_manual_zoom_at_playhead(target).is_some() {
-                    m.set_add_zoom_tool(false);
-                    s.status.clear();
-                } else {
-                    s.status = "Move the playhead to leave room for the zoom".into();
-                    m.set_add_zoom_tool(false);
-                }
-            });
-    }
+    viewport = viewport.children(super::zoom::outline(c, (x, y, cw, ch), w, h));
+    viewport = super::zoom::gestures(viewport, c, (x, y, cw, ch));
     stage.child(frame.child(viewport))
 }
 
@@ -474,19 +440,15 @@ fn zoom(c: &Clip, t: &Theme) -> El {
             w::label(&format_clip_length(z.end - z.start), 12., 500., t.text),
             t,
         ));
-        if m.supports_auto_zoom() {
-            panel = panel.child(w::property_row(
-                "Focus",
-                choices(
-                    "mode",
-                    &[("Follow", ZoomMode::Auto), ("Fixed", ZoomMode::Manual)],
-                    z.mode,
-                    |c, v| c.model.set_selected_zoom_mode(v),
-                    t,
-                ),
-                t,
-            ));
-        }
+        let focus = match z.mode {
+            ZoomMode::Auto => "Follows pointer",
+            ZoomMode::Manual => "Fixed point",
+        };
+        panel = panel.child(w::property_row(
+            "Focus",
+            w::label(focus, 12., 500., t.text),
+            t,
+        ));
         panel = panel
             .child(slider(
                 "zoom-scale",
@@ -511,8 +473,8 @@ fn zoom(c: &Clip, t: &Theme) -> El {
             .child(
                 w::text_button("delete-zoom", "Remove zoom", t, false).on_press(
                     |s: &mut Editor, _: &mut Tx| {
-                        if let Some(c) = &mut s.clip {
-                            c.model.remove_selected_zoom();
+                        if let Some(zoom) = s.clip.as_ref().and_then(|c| c.model.selected_zoom) {
+                            s.confirm_delete(super::dialogs::Delete::Zoom(zoom));
                         }
                     },
                 ),
@@ -526,7 +488,7 @@ fn camera(c: &Clip, t: &Theme) -> El {
     let mut panel = w::section("camera-settings", t)
         .gap(8.)
         .child(w::section_header("Camera", t));
-    let mut actions = row().w_full().gap(6.0).child(
+    panel = panel.child(
         w::text_button(
             "aim",
             if m.add_zoom_tool {
@@ -537,7 +499,7 @@ fn camera(c: &Clip, t: &Theme) -> El {
             t,
             m.add_zoom_tool,
         )
-        .grow(1.0)
+        .w_full()
         .on_press(|s: &mut Editor, _: &mut Tx| {
             if let Some(c) = &mut s.clip {
                 c.pause();
@@ -545,24 +507,6 @@ fn camera(c: &Clip, t: &Theme) -> El {
             }
         }),
     );
-    if m.supports_auto_zoom() {
-        actions = actions.child(
-            w::text_button("detect", "Auto zoom", t, false)
-                .grow(1.0)
-                .on_press(|s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.pause();
-                        c.model.set_add_zoom_tool(false);
-                        if c.model.redetect_zoom_clips() {
-                            s.status.clear();
-                        } else {
-                            s.status = "No new zooms found".into();
-                        }
-                    }
-                }),
-        );
-    }
-    panel = panel.child(actions);
     {
         let camera = m.zoom_camera;
         panel = panel
@@ -622,8 +566,10 @@ fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
             w::text_button("keep", if kept { "Remove" } else { "Restore" }, t, !kept)
                 .disabled(kept && m.segments_kept.iter().filter(|&&k| k).count() == 1)
                 .on_press(move |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.keep(!kept)
+                    if kept {
+                        s.confirm_delete(super::dialogs::Delete::Clip(i));
+                    } else if let Some(c) = &mut s.clip {
+                        c.keep(true)
                     }
                 }),
         ),

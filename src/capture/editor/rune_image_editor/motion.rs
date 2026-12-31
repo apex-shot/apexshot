@@ -4,9 +4,12 @@
 use rune::{col, el, row, Color, Cursor, El, Tx};
 
 use super::icons::{self, Icon};
+use super::modal::{ConfirmKind, Modal, ModalHost};
 use super::theme::Theme;
 use super::{transform, widgets, EditorState, RuneImageEditorState as State, StaticImageTransform};
 use crate::capture::editor::window::font_previews::{effect_glyph, effect_label, EFFECTS};
+use crate::config::{load_config, save_config, AppConfig};
+use crate::i18n::t as tr;
 use crate::recording::editor::model::MotionTextAnimation as Effect;
 use crate::recording::editor::model::{
     MotionEdgeAnimation as Edge, MotionState, MAX_MOTION_DURATION_SECONDS,
@@ -17,6 +20,8 @@ use crate::recording::editor::model::{
 pub(super) mod drag;
 #[path = "motion/easing.rs"]
 mod easing;
+#[path = "motion/export.rs"]
+pub(super) mod export;
 #[path = "motion/preview.rs"]
 mod preview;
 pub(super) use preview::Sample;
@@ -49,12 +54,12 @@ pub(super) struct Inspector {
     stage: Stage,
     collapsed: bool,
     detail: bool,
-    confirm_delete: bool,
     start_pose: bool,
     text: text::Controls,
     title: drag::Title,
     easing: easing::Controls,
     timeline: timeline::Timeline,
+    clip_menu: Option<timeline::ClipMenu>,
     transition: Option<timeline::Transition>,
     style: style::Controls,
     hover: Option<preview::Hover>,
@@ -66,6 +71,10 @@ impl Inspector {
         self.tool.is_some()
     }
 
+    pub(super) fn clip_menu_open(&self) -> bool {
+        self.clip_menu.is_some()
+    }
+
     pub(super) fn titles(&self) -> Option<&MotionState> {
         (self.active() && !self.model.text_segments.is_empty()).then_some(&self.model)
     }
@@ -74,7 +83,12 @@ impl Inspector {
         if !self.active() {
             return None;
         }
-        let pose = if self.timeline.live {
+        // A hidden clip no longer moves the camera, selected or not.
+        let hidden = self
+            .model
+            .selected_segment()
+            .is_some_and(|clip| clip.is_disabled);
+        let pose = if self.timeline.live || hidden {
             self.model.sample(self.model.playhead)
         } else {
             let clip = self.model.selected_segment()?;
@@ -185,7 +199,6 @@ impl Inspector {
         self.stop_playback();
         self.stage = Stage::Layout;
         self.detail = detail;
-        self.confirm_delete = false;
         self.start_pose = false;
         self.model.selected_text = None;
         self.model.selected = self.model.segments.get(index).map(|_| index);
@@ -195,14 +208,78 @@ impl Inspector {
     }
 }
 
+/// Remember a "Don't show this again" tick.
+fn skip_from_now_on(set: fn(&mut AppConfig)) {
+    let mut config = load_config();
+    set(&mut config);
+    if let Err(error) = save_config(&config) {
+        eprintln!("Could not save the confirmation preference: {error}");
+    }
+}
+
 impl State {
+    /// The switch between Static and Motion, asking first when something
+    /// would be left behind.
     pub(super) fn switch_mode(&mut self, tx: &mut Tx) {
+        let config = load_config();
+        let card = if self.motion.active() {
+            (self.motion.model.has_segments() && !config.skip_motion_to_static_confirm).then(|| {
+                Modal::confirm(
+                    ConfirmKind::Destructive,
+                    tr("Clear motion effects?"),
+                    tr("Switching to Static removes all motion effects from this image."),
+                    tr("Clear effects"),
+                    Some(&tr("Don't show this again")),
+                    |s: &mut State, skip, tx: &mut Tx| {
+                        if skip {
+                            skip_from_now_on(|c| c.skip_motion_to_static_confirm = true);
+                        }
+                        s.switch_now(tx);
+                    },
+                )
+            })
+        } else {
+            let annotated = self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| !editor.actions.is_empty());
+            (annotated && !config.skip_static_to_motion_confirm).then(|| {
+                Modal::confirm(
+                    ConfirmKind::Warning,
+                    tr("Switch to Motion?"),
+                    tr("Motion uses a snapshot. Switch back to Static to edit annotations."),
+                    tr("Continue"),
+                    Some(&tr("Don't show this again")),
+                    |s: &mut State, skip, tx: &mut Tx| {
+                        if skip {
+                            skip_from_now_on(|c| c.skip_static_to_motion_confirm = true);
+                        }
+                        s.switch_now(tx);
+                    },
+                )
+            })
+        };
+        match card {
+            Some(card) => self.open_modal(card),
+            None => self.switch_now(tx),
+        }
+    }
+
+    fn switch_now(&mut self, tx: &mut Tx) {
         self.space_held = false;
         if self.text_edit_active() {
             self.commit_text_edit();
         }
         self.motion.stop_playback();
         if self.motion.active() {
+            // Leaving Motion discards its clips and titles.
+            let model = &mut self.motion.model;
+            model.segments.clear();
+            model.text_segments.clear();
+            model.selected = None;
+            model.selected_text = None;
+            model.playhead = 0.0;
+            self.motion.detail = false;
             self.motion.tool = None;
             self.reset_inspectors(tx);
         } else {
@@ -222,6 +299,44 @@ impl State {
             Tool::Canvas => (),
         }
         self.reset_inspectors(tx);
+    }
+
+    fn confirm_delete_motion(&mut self) {
+        let Some(selected) = self.motion.model.selected else {
+            return;
+        };
+        self.open_modal(Modal::confirm(
+            ConfirmKind::Destructive,
+            tr("Delete motion clip?"),
+            tr("This removes the selected motion clip from the timeline."),
+            tr("Delete"),
+            None,
+            move |s: &mut State, _, tx: &mut Tx| {
+                if s.motion.model.selected != Some(selected) {
+                    return;
+                }
+                s.motion.model.remove_selected();
+                s.motion.select_clip(0, false);
+                s.reset_inspectors(tx);
+            },
+        ));
+    }
+
+    fn confirm_clear_words(&mut self) {
+        let selected = self.motion.model.selected_text;
+        self.open_modal(Modal::confirm(
+            ConfirmKind::Destructive,
+            tr("Clear word styling?"),
+            tr("This removes the custom styling from the selected words."),
+            tr("Clear"),
+            None,
+            move |s: &mut State, _, _| {
+                if s.motion.model.selected_text == selected {
+                    s.motion.clear_words();
+                    s.preview_dirty = true;
+                }
+            },
+        ));
     }
 
     fn reset_inspectors(&mut self, tx: &mut Tx) {
@@ -540,7 +655,7 @@ fn detail(m: &Inspector, t: &Theme) -> El {
         });
     let delete = widgets::plain_icon_button("motion-delete", Icon::Trash, "Delete motion clip", t)
         .size(22.0, 22.0)
-        .on_press(|s: &mut State, _: &mut Tx| s.motion.confirm_delete = true);
+        .on_press(|s: &mut State, _: &mut Tx| s.confirm_delete_motion());
     let header = row()
         .w_full()
         .h(32.0)
@@ -560,40 +675,6 @@ fn detail(m: &Inspector, t: &Theme) -> El {
         .gap(8.0)
         .child(header);
     let page = col().key("motion-detail").w_full();
-    if m.confirm_delete {
-        let button = |key: &'static str, name: &'static str| {
-            widgets::text_button(key, name, t, false)
-                .grow(1.0)
-                .h(widgets::FIELD_HEIGHT)
-        };
-        top = top
-            .child(widgets::label(
-                "Delete this motion clip?",
-                12.0,
-                400.0,
-                t.text_secondary,
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(
-                        button("motion-cancel-delete", "Cancel")
-                            .on_press(|s: &mut State, _: &mut Tx| s.motion.confirm_delete = false),
-                    )
-                    .child(
-                        button("motion-confirm-delete", "Delete")
-                            .fill(t.danger)
-                            .hover(t.danger)
-                            .on_press(|s: &mut State, tx: &mut Tx| {
-                                s.motion.model.remove_selected();
-                                s.motion.select_clip(0, false);
-                                s.reset_inspectors(tx);
-                            }),
-                    ),
-            );
-        return page.child(top);
-    }
     if clip.start == 0.0 && clip.timing.transition_duration > 0.0 {
         let mut poses = widgets::segment_tray("camera-pose", t);
         for (start, name) in [(true, "Start"), (false, "End")] {

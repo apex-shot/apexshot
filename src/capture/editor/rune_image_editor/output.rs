@@ -4,8 +4,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use super::{modal, RuneImageEditorState};
+use super::modal::{self, ModalHost};
+use super::motion::export;
+use super::{cloud_cards, Report, RuneImageEditorState};
 use crate::capture::editor::state::EditorState;
+use crate::capture::editor::upscale::SourceUpscale;
 use crate::i18n::t;
 use crate::utils::notify::{desktop_notification, desktop_notification_important};
 
@@ -64,21 +67,20 @@ impl RuneImageEditorState {
 
     pub(super) fn share_image(&mut self) {
         let Some((capabilities, snapshot)) = self
-            .editor
-            .as_ref()
-            .map(|editor| (editor.studio_capabilities(), editor.export_snapshot()))
+            .export_capabilities()
+            .zip(self.editor.as_ref().map(|editor| editor.export_snapshot()))
         else {
             return;
         };
+        // Motion shares the video it would export.
+        let motion = self.video_project();
+        let prefers_dark = self.forced_dark.unwrap_or(true);
         if !self.studio_gate(capabilities, |s, _| s.share_image(), None) {
             return;
         }
         let config = crate::config::load_config();
         if crate::cloud::sign_in::needs_apexshot_sign_in(&config) {
-            desktop_notification_important(
-                &t("Upload failed"),
-                "Sign in to ApexShot in Settings, then share again.",
-            );
+            self.open_modal(cloud_cards::sign_in(|s: &mut Self, _| s.share_image()));
             return;
         }
         if !crate::cloud::upload::is_configured(&config) {
@@ -96,8 +98,13 @@ impl RuneImageEditorState {
             .and_then(|path| path.file_name())
             .map(|name| name.to_os_string())
             .unwrap_or_else(|| "upload.png".into());
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.output_inbox = Some(receiver);
+        let name = match &motion {
+            Some(_) => std::path::Path::new(&name)
+                .with_extension("mp4")
+                .into_os_string(),
+            None => name,
+        };
+        let sender = self.reports.send.clone();
         let waker = self.waker.clone();
         let busy = self.share_busy.clone();
         busy.store(true, Ordering::SeqCst);
@@ -110,28 +117,37 @@ impl RuneImageEditorState {
             let file = directory.join(name);
             let prepared = std::fs::create_dir_all(&directory)
                 .map_err(|error| error.to_string())
-                .and_then(|()| {
-                    snapshot()
+                .and_then(|()| match &motion {
+                    Some(motion) => {
+                        export::write(snapshot(), motion, SourceUpscale::Off, prefers_dark, &file)
+                            .map(|_| ())
+                    }
+                    None => snapshot()
                         .to_final_image()
                         .and_then(|image| {
                             crate::capture::editor::io_ops::save_edited_image_snapshot(&file, image)
                         })
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string()),
                 });
-            let mut report = None;
+            let mut reports = Vec::new();
             match prepared {
                 Ok(()) => {
                     let outcome =
                         crate::cloud::upload::upload_file_with_notifications_without_clipboard(
                             &config, &file,
                         );
+                    let near = outcome.heads_up.map(|heads_up| heads_up.cards);
+                    if let Err(crate::cloud::upload::UploadError::UpgradeRequired(limit)) =
+                        &outcome.result
+                    {
+                        reports.push(Report::Limit(limit.clone(), false));
+                    }
                     if let Ok(result) = outcome.result {
                         let remaining = crate::studio_entitlement::finish_trial_export(access);
-                        let copied = crate::utils::clipboard::copy_text_to_clipboard(
-                            &result.share_url,
-                        )
-                        .is_ok();
-                        report = Some(modal::OutputModal {
+                        let copied =
+                            crate::utils::clipboard::copy_text_to_clipboard(&result.share_url)
+                                .is_ok();
+                        reports.push(Report::Card(modal::OutputModal {
                             title: if copied {
                                 t("Link copied")
                             } else {
@@ -141,16 +157,25 @@ impl RuneImageEditorState {
                             remaining,
                             action_label: t("Copy link"),
                             action: modal::OutputAction::CopyLink(result.share_url),
-                        });
+                        }));
+                        reports.extend(
+                            near.into_iter()
+                                .flatten()
+                                .map(|limit| Report::Limit(limit, true)),
+                        );
                     }
                 }
                 Err(error) => desktop_notification_important(&t("Upload failed"), &error),
             }
             let _ = std::fs::remove_dir_all(&directory);
-            if let Some(output) = report {
-                let _ = sender.send(output);
-            }
+            // Free the button before the report that redraws it arrives.
             busy.store(false, Ordering::SeqCst);
+            if reports.is_empty() {
+                reports.push(Report::Done);
+            }
+            for report in reports {
+                let _ = sender.send(report);
+            }
             if let Some(waker) = waker {
                 waker();
             }

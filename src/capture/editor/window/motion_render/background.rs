@@ -242,7 +242,7 @@ pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_d
     context.restore().ok();
 }
 
-pub(super) fn load_motion_background_surface(path: &str) -> Option<ImageSurface> {
+pub(in crate::capture::editor) fn load_motion_background_surface(path: &str) -> Option<ImageSurface> {
     let image = image::open(path).ok()?.into_rgba8();
     crate::capture::editor::render::rgba_image_to_surface(&image)
 }

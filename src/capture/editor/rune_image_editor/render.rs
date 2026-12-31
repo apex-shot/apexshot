@@ -1,13 +1,13 @@
 //! Rendering off the UI thread. The UI hands over the latest document; anything
 //! superseded before the worker reaches it is skipped, so input never waits.
 
-use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::recording::editor::model::{MotionEdgeAnimation, MotionState};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
 use image::RgbaImage;
 
+use super::motion::export;
 use super::transform::{ViewBuilder, ViewUpdate};
 use crate::capture::editor::state::export::PoseScene;
 use crate::capture::editor::state::EditorState;
@@ -29,7 +29,7 @@ pub(super) fn preview_edge(wanted: f32) -> u32 {
 }
 pub(super) const THUMBNAIL_EDGE: u32 = 640;
 
-/// A moment of the Motion timeline, drawn whole by the worker.
+/// A card entrance or exit being shown over the still.
 #[derive(Clone)]
 pub(super) struct Frame {
     /// The card's entrance or exit just then.
@@ -37,14 +37,6 @@ pub(super) struct Frame {
     /// The titles, with the playhead at the moment.
     pub titles: Option<MotionState>,
 }
-
-/// What a played frame shows. Frames that match need no redraw.
-type Shown = (
-    u32,
-    StaticImageTransform,
-    Option<(MotionEdgeAnimation, bool, f64)>,
-    Option<f64>,
-);
 
 pub(super) struct Job {
     pub snapshot: Box<dyn FnOnce() -> EditorState + Send>,
@@ -57,8 +49,13 @@ pub(super) struct Job {
     pub rebuild_effects: bool,
     /// The UI put its own backdrop up, so the next one must be sent.
     pub resend_backdrop: bool,
-    /// Set while Motion frames are shown.
+    /// Set while a card entrance or exit is shown.
     pub frame: Option<Frame>,
+    /// Set while the timeline plays or is scrubbed: the frame as the video
+    /// will have it.
+    pub video: Option<MotionState>,
+    /// The still is posed as Motion poses it.
+    pub motion: bool,
     /// The Motion project whose titles the thumbnails show.
     pub titles: Option<MotionState>,
 }
@@ -312,15 +309,27 @@ struct Worker {
     posed: Vec<(u32, PoseScene)>,
     /// The backdrop last sent.
     backdrop: Option<String>,
-    /// The played frame last sent.
-    shown: Option<Shown>,
+    player: export::Player,
 }
 
 impl Worker {
     fn canvas(&mut self, job: &Job, editor: &EditorState, scale: f64, edge: u32) -> Option<Output> {
         let pose = editor.static_image_transform;
         let size = |width: f64, height: f64| ((width / scale) as f32, (height / scale) as f32);
-        // Played frames all take this path, so the card never switches renderer.
+        if let Some(motion) = &job.video {
+            self.backdrop = None;
+            if job.resend_backdrop {
+                self.player.invalidate();
+            }
+            let (image, width, height) = self.player.frame(editor, scale, edge, motion)?;
+            return Some(Output::Canvas {
+                layering: Layering::Single,
+                image,
+                size: size(width, height),
+            });
+        }
+        self.player.invalidate();
+        // An entrance or exit takes this path even when the camera is level.
         let posed = !pose.is_identity() || job.frame.is_some();
         if job.draft.is_none() && posed && editor.source_upscale.factor() == 1 {
             if !self.posed.iter().any(|(built, _)| *built == edge) {
@@ -334,26 +343,11 @@ impl Worker {
             }
             let (_, scene) = self.posed.iter().find(|(built, _)| *built == edge)?;
             let frame = job.frame.as_ref();
-            // While the camera holds and no title moves, the frame stands.
-            let shown = frame.map(|frame| {
-                let titles = frame.titles.as_ref().and_then(|motion| {
-                    let time = motion.playhead;
-                    motion
-                        .text_segments
-                        .iter()
-                        .any(|line| time > line.start - 0.5 && time < line.end + 0.5)
-                        .then_some(time)
-                });
-                (edge, pose, frame.edge, titles)
-            });
-            if shown.is_some() && shown == self.shown && !job.resend_backdrop {
-                return None;
-            }
-            self.shown = shown;
             let (width, height) = scene.canvas_size();
             let fit = (f64::from(edge) / width.max(height)).min(1.0);
             scene.edge.set(frame.and_then(|frame| frame.edge));
             scene.playing.set(frame.is_some());
+            scene.motion.set(job.motion);
             let image = scene.render_titled(
                 pose,
                 (width * fit).round().max(1.0) as u32,
@@ -380,7 +374,6 @@ impl Worker {
                 size: size(width, height),
             });
         }
-        self.shown = None;
         let (image, layering) = compose(
             editor,
             job.draft.as_ref(),
@@ -429,7 +422,7 @@ fn canvas_work(lane: &Lane, sender: &Sender<Output>) {
         let started = std::time::Instant::now();
         if job.rebuild_views {
             worker.posed.clear();
-            worker.shown = None;
+            worker.player.reset();
         }
         // Playing and still frames share a size, so nothing pops when one ends.
         let edge = job.edge;

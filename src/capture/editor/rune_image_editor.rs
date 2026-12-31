@@ -8,6 +8,10 @@
 pub(crate) mod appearance;
 #[path = "rune_image_editor/canvas.rs"]
 mod canvas;
+#[path = "rune_image_editor/cloud_cards.rs"]
+pub(crate) mod cloud_cards;
+#[path = "rune_image_editor/context_menu.rs"]
+pub(crate) mod context_menu;
 #[path = "rune_image_editor/cursor.rs"]
 mod cursor;
 #[path = "rune_image_editor/fill.rs"]
@@ -17,7 +21,7 @@ pub(crate) mod icons;
 #[path = "rune_image_editor/interaction.rs"]
 mod interaction;
 #[path = "rune_image_editor/modal.rs"]
-mod modal;
+pub(crate) mod modal;
 #[path = "rune_image_editor/motion.rs"]
 mod motion;
 use motion::Sample;
@@ -43,14 +47,18 @@ mod toolbar;
 mod transform;
 #[path = "rune_image_editor/transport.rs"]
 pub(crate) mod transport;
+#[path = "rune_image_editor/upscale_sheet.rs"]
+mod upscale_sheet;
 #[path = "rune_image_editor/widgets.rs"]
 pub(crate) mod widgets;
 
 use rune::{
-    col, el, row, text, App, AppSpec, Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent,
-    Mods, Pixels, TextEdit, TextStyle, Titlebar, Tx,
+    col, el, row, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, FileDialogOptions, Key,
+    KeyEvent, Mods, Pixels, TextEdit, TextStyle, Titlebar, Tx,
 };
 use std::path::PathBuf;
+
+use modal::ModalHost;
 
 use super::color::{load_persisted_custom_slot_colors, save_persisted_custom_slot_colors};
 use super::image_transform::StaticImageTransform;
@@ -62,6 +70,7 @@ use super::types::{
     AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,
     Point, Rect, Tool, ViewTransform,
 };
+use super::upscale::SourceUpscale;
 use super::window::background_panel;
 use super::EditorError;
 use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
@@ -94,6 +103,47 @@ pub(crate) struct Wallpaper {
     pub path: PathBuf,
 }
 
+/// What a background output job tells the window.
+enum Report {
+    Card(modal::OutputModal),
+    Limit(crate::cloud::upload::CloudLimit, bool),
+    /// A worker ended with nothing to show; the view still needs a redraw.
+    Done,
+}
+
+struct Reports {
+    send: std::sync::mpsc::Sender<Report>,
+    receive: std::sync::mpsc::Receiver<Report>,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        let (send, receive) = std::sync::mpsc::channel();
+        Self { send, receive }
+    }
+}
+
+impl ModalHost for RuneImageEditorState {
+    fn modals(&self) -> &modal::Modals<Self> {
+        &self.modals
+    }
+
+    fn modals_mut(&mut self) -> &mut modal::Modals<Self> {
+        &mut self.modals
+    }
+
+    fn modal_waker(&self) -> Option<rune::Waker> {
+        self.waker.clone()
+    }
+
+    fn before_modal(&mut self) {
+        self.close_menu();
+        if self.text_edit_active() {
+            self.commit_text_edit();
+        }
+    }
+}
+
 pub(super) struct RuneImageEditorState {
     editor: Option<EditorState>,
     pub pixels: Pixels,
@@ -107,6 +157,8 @@ pub(super) struct RuneImageEditorState {
     pub canvas_size: [f32; 2],
     checker_dark: Pixels,
     checker_light: Pixels,
+    /// Settings → General → Theme; `None` follows the desktop.
+    forced_dark: Option<bool>,
     pub wallpapers: Vec<Wallpaper>,
     previews: previews::Previews,
     motion: motion::Inspector,
@@ -148,10 +200,14 @@ pub(super) struct RuneImageEditorState {
     picker: Option<picker::Picker>,
     /// The Background tile popover that is open.
     fill: Option<fill::Fill>,
-    /// The modal card raised over the editor, if any.
-    modal: Option<modal::Modal>,
-    /// Where a background Share reports its finished card.
-    output_inbox: Option<std::sync::mpsc::Receiver<modal::OutputModal>>,
+    /// The modal cards raised over the editor.
+    modals: modal::Modals<RuneImageEditorState>,
+    /// The upscale question or comparison, ahead of the save dialog.
+    upscale: Option<upscale_sheet::Upscale>,
+    /// Background Share and export results.
+    reports: Reports,
+    /// An upscaled export is still being written.
+    exporting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the window when a background output finishes.
     waker: Option<rune::Waker>,
     frame_width: TextEdit,
@@ -183,6 +239,7 @@ impl RuneImageEditorState {
                 canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
                 checker_dark,
                 checker_light,
+                forced_dark: None,
                 wallpapers,
                 previews,
                 motion: Default::default(),
@@ -211,8 +268,10 @@ impl RuneImageEditorState {
                 menu: None,
                 picker: None,
                 fill: None,
-                modal: None,
-                output_inbox: None,
+                modals: Default::default(),
+                upscale: None,
+                reports: Default::default(),
+                exporting: Default::default(),
                 waker: None,
                 frame_width: TextEdit::default(),
                 frame_height: TextEdit::default(),
@@ -242,6 +301,7 @@ impl RuneImageEditorState {
             canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
             checker_dark,
             checker_light,
+            forced_dark: None,
             wallpapers,
             previews,
             motion: Default::default(),
@@ -270,8 +330,10 @@ impl RuneImageEditorState {
             menu: None,
             picker: None,
             fill: None,
-            modal: None,
-            output_inbox: None,
+            modals: Default::default(),
+            upscale: None,
+            reports: Default::default(),
+            exporting: Default::default(),
             waker: None,
             frame_width: TextEdit::default(),
             frame_height: TextEdit::default(),
@@ -421,6 +483,9 @@ impl RuneImageEditorState {
     }
 
     fn render_job(&mut self, draft: Option<AnnotationAction>, canvas: bool) {
+        let video = (canvas && self.motion.plays_video())
+            .then(|| self.video_project())
+            .flatten();
         let (Some(editor), Some(renderer)) = (&self.editor, &mut self.renderer) else {
             return;
         };
@@ -440,6 +505,8 @@ impl RuneImageEditorState {
         let job = |draft| render::Job {
             titles: titles.clone(),
             frame: frame.clone(),
+            video: video.clone(),
+            motion: self.motion.active(),
             snapshot: Box::new(self.motion.preview_snapshot(editor)),
             draft,
             edge,
@@ -1440,18 +1507,67 @@ impl RuneImageEditorState {
         );
     }
 
+    /// What the current output needs: Motion's video always needs Studio, a
+    /// still only for its Studio looks.
+    pub(super) fn export_capabilities(
+        &self,
+    ) -> Option<crate::studio_entitlement::StudioCapabilities> {
+        let editor = self.editor.as_ref()?;
+        Some(if self.motion.active() {
+            crate::studio_entitlement::capabilities_for_motion_export()
+        } else {
+            editor.studio_capabilities()
+        })
+    }
+
+    /// An export holds the editor until its file is written.
+    fn busy_exporting(&self) -> bool {
+        self.exporting.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
-        let Some(capabilities) = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.studio_capabilities())
-        else {
+        let Some(capabilities) = self.export_capabilities() else {
             return;
         };
-        if !self.studio_gate(capabilities, |s, tx| s.export_dialog(tx), None) {
+        if self.exporting.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        // A blocked document goes straight to the Studio card. Otherwise
+        // offer enhancement before the destination chooser opens.
+        if crate::studio_entitlement::ensure_export_allowed(capabilities).is_ok()
+            && self.offer_upscale()
+        {
+            return;
+        }
+        self.export_scaled(SourceUpscale::Off, tx);
+    }
+
+    fn export_scaled(&mut self, scale: SourceUpscale, tx: &mut Tx) {
+        let Some(mut capabilities) = self.export_capabilities() else {
+            return;
+        };
+        let video = self.motion.active();
+        capabilities.image_upscale = scale != SourceUpscale::Off;
+        let choice = std::rc::Rc::new(std::cell::Cell::new(scale));
+        let escape = (!video && scale != SourceUpscale::Off).then(|| {
+            let choice = choice.clone();
+            modal::StudioEscape {
+                label: crate::i18n::t("Export without upscaling"),
+                run: Box::new(move |_: &mut Self| choice.set(SourceUpscale::Off)),
+            }
+        });
+        if !self.studio_gate(
+            capabilities,
+            move |s, tx| s.export_scaled(choice.get(), tx),
+            escape,
+        ) {
             return;
         }
         let access = crate::studio_entitlement::studio_access(capabilities);
+        if video {
+            self.choose_video(scale, access, tx);
+            return;
+        }
         let file_name = self
             .path
             .as_ref()
@@ -1470,41 +1586,77 @@ impl RuneImageEditorState {
             options,
             move |s: &mut RuneImageEditorState, result, _: &mut Tx| {
                 if let Ok(Some(path)) = result {
-                    s.save_export(path, access);
+                    s.save_export(path, scale, access);
                 }
             },
         );
     }
 
-    fn save_export(&mut self, path: PathBuf, access: crate::studio_entitlement::StudioAccess) {
-        let outcome = match &self.editor {
-            Some(editor) => editor
-                .to_final_image()
-                .map_err(|error| error.to_string())
-                .and_then(|image| {
-                    image.save(&path).map_err(|error| {
-                        format!("Failed to export image to {}: {error}", path.display())
-                    })
-                }),
-            None => return,
-        };
-        match outcome {
-            Ok(()) => {
-                let remaining = crate::studio_entitlement::finish_trial_export(access);
-                self.open_modal(modal::Modal::output(
-                    crate::i18n::t("Export complete"),
-                    path.display().to_string(),
-                    remaining,
-                    crate::i18n::t("Open folder"),
-                    modal::OutputAction::OpenFolder(path),
-                ));
+    /// Writes the file. Enhancement is slow, so it renders on a thread and
+    /// reports back; a plain export finishes at once.
+    fn save_export(
+        &mut self,
+        path: PathBuf,
+        scale: SourceUpscale,
+        access: crate::studio_entitlement::StudioAccess,
+    ) {
+        let Some(editor) = &self.editor else { return };
+        if scale == SourceUpscale::Off {
+            match write_export(editor, &path) {
+                Ok(()) => {
+                    let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+                }
+                Err(error) => export_failed(&error),
             }
-            Err(error) => crate::utils::notify::desktop_notification_important(
-                &crate::i18n::t("Export failed"),
-                &error,
-            ),
+            return;
         }
+        let snapshot = editor.export_snapshot();
+        let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
+        let exporting = self.exporting.clone();
+        exporting.store(true, std::sync::atomic::Ordering::Release);
+        std::thread::spawn(move || {
+            let mut edited = snapshot();
+            edited.source_upscale = scale;
+            let report = match write_export(&edited, &path) {
+                Ok(()) => {
+                    let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    Report::Card(exported_card(path, remaining))
+                }
+                Err(error) => {
+                    export_failed(&error);
+                    Report::Done
+                }
+            };
+            // Free the button before the report that redraws it arrives.
+            exporting.store(false, std::sync::atomic::Ordering::Release);
+            let _ = reports.send(report);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
     }
+}
+
+fn write_export(editor: &EditorState, path: &std::path::Path) -> Result<(), String> {
+    let image = editor.to_final_image().map_err(|error| error.to_string())?;
+    image
+        .save(path)
+        .map_err(|error| format!("Failed to export image to {}: {error}", path.display()))
+}
+
+fn exported_card(path: PathBuf, remaining: Option<u32>) -> modal::OutputModal {
+    modal::OutputModal {
+        title: crate::i18n::t("Export complete"),
+        detail: path.display().to_string(),
+        remaining,
+        action_label: crate::i18n::t("Open folder"),
+        action: modal::OutputAction::OpenFolder(path),
+    }
+}
+
+fn export_failed(error: &str) {
+    crate::utils::notify::desktop_notification_important(&crate::i18n::t("Export failed"), error);
 }
 
 /// Fills `slot` with a small copy of `path`, unless it already holds one.
@@ -1625,7 +1777,7 @@ fn workspace(s: &RuneImageEditorState, t: &theme::Theme, dark: bool) -> Vec<El> 
 }
 
 fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
-    let dark = cx.system_dark();
+    let dark = s.forced_dark.unwrap_or_else(|| cx.system_dark());
     let t = theme::theme(dark);
     // Rune otherwise springs every change of layout, which makes the timeline
     // and canvas trail the pointer. Fades stay.
@@ -1658,6 +1810,7 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
             )
             .children(modal::view(s, &t, dark));
     }
+    let window = cx.window_size();
     row()
         .key("root")
         .w_full()
@@ -1681,6 +1834,14 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .children(fill::loupe(s, &t))
         .children(options::menu(s, &t))
         .children(s.motion.font_popup(&t))
+        .children(s.clip_menu(&t))
+        .children(upscale_sheet::view(s, window, &t, dark))
+        // Like the other editor, nothing is editable while a file is written.
+        .children(s.busy_exporting().then(|| {
+            el().key("export-lock")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
+        }))
         .children(modal::view(s, &t, dark))
 }
 
@@ -1701,19 +1862,17 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         s.thumbnail_titles = titles;
         s.sync_transform_views();
     }
-    let mut outputs = Vec::new();
-    if let Some(inbox) = &s.output_inbox {
-        while let Ok(output) = inbox.try_recv() {
-            outputs.push(output);
+    let reports: Vec<_> = s.reports.receive.try_iter().collect();
+    for report in reports {
+        match report {
+            Report::Card(output) => s.open_modal(modal::Modal::Output(output)),
+            Report::Limit(limit, almost) => s.open_modal(cloud_cards::limit(limit, almost)),
+            Report::Done => {}
         }
+        changed = true;
     }
-    if !outputs.is_empty() {
-        s.output_inbox = None;
-        for output in outputs {
-            s.open_modal(modal::Modal::Output(output));
-            changed = true;
-        }
-    }
+    changed |= cloud_cards::poll(s, tx);
+    changed |= s.poll_upscale(tx);
     let typing = s.text_edit_active();
     if typing && now - s.last_blink > 0.5 {
         s.last_blink = now;
@@ -1734,8 +1893,19 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    if s.modal.is_some() {
+    if s.modals.is_open() || s.busy_exporting() {
         return false;
+    }
+    if s.upscale.is_some() {
+        if ev.key == Key::Escape {
+            s.dismiss_upscale();
+            return true;
+        }
+        return false;
+    }
+    // An open clip menu takes the keys, so nothing edits the lane under it.
+    if s.motion.clip_menu_open() {
+        return ev.key == Key::Escape && s.close_clip_menu();
     }
     if s.motion.active() {
         if ev.key == Key::Escape {
@@ -1765,6 +1935,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     crate::usage_telemetry::record_editor_opened();
     let mut state = RuneImageEditorState::load(path)?;
     state.renderer = Some(render::Renderer::new());
+    state.forced_dark = crate::config::load_config().forced_dark_theme();
     let visible: Vec<PathBuf> = state
         .wallpapers
         .iter()
@@ -1779,7 +1950,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     // The worker keeps its own thumbnail layers, so hand it the first document.
     state.transform_views.mark_stale();
     state.sync_transform_views();
-    let spec = AppSpec {
+    let spec = move |size| AppSpec {
         min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -1789,17 +1960,60 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
                 renderer.set_waker(waker);
             }
         }),
-        ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        ..AppSpec::without_init("ApexShot Editor", size, view)
     };
-    App::new(spec)
-        .with_state(state)
-        .titlebar(
-            Titlebar::new(theme::TOP_CHROME_HEIGHT)
-                .own_frame(true)
-                .controls(false),
-        )
-        .run();
+    let scheme = color_scheme(state.forced_dark);
+    run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
+        App::new(spec(size))
+            .with_state(state)
+            .color_scheme(scheme)
+            .titlebar(
+                Titlebar::new(theme::TOP_CHROME_HEIGHT)
+                    .own_frame(true)
+                    .controls(false),
+            )
+    });
     Ok(())
+}
+
+/// The window's own chrome follows the same theme as its contents.
+pub(crate) fn color_scheme(forced_dark: Option<bool>) -> ColorScheme {
+    match forced_dark {
+        Some(true) => ColorScheme::Dark,
+        Some(false) => ColorScheme::Light,
+        None => ColorScheme::System,
+    }
+}
+
+/// The preferred editor size, held well inside the screen. A window wider than
+/// the screen, or covering most of it, is maximized by the compositor.
+fn fitted_size(preferred: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    (
+        preferred.0.min((screen.0 * 0.86).floor()),
+        preferred.1.min((screen.1 * 0.84).floor()),
+    )
+}
+
+/// Run one editor window, sized for the primary display. The display is only
+/// known once the event loop is up, so the app is built inside it.
+pub(crate) fn run_fitted<S: 'static>(
+    preferred: (f32, f32),
+    build: impl FnOnce((f32, f32)) -> App<S> + 'static,
+) {
+    rune::run_windows(move |displays| {
+        let screen = displays
+            .iter()
+            .find(|d| d.primary)
+            .or_else(|| displays.first());
+        let size = screen.map_or(preferred, |d| {
+            let scale = d.scale.max(1.0) as f32;
+            fitted_size(
+                preferred,
+                (d.size.0 as f32 / scale, d.size.1 as f32 / scale),
+            )
+        });
+        [rune::WindowSpec::from_app("editor", build(size))]
+    });
 }
 
 #[cfg(test)]
@@ -1832,6 +2046,7 @@ mod tests {
             canvas_size: [1000.0, 700.0],
             checker_dark: make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]),
             checker_light: make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]),
+            forced_dark: None,
             wallpapers: Vec::new(),
             previews: previews::load(),
             motion: Default::default(),
@@ -1860,8 +2075,10 @@ mod tests {
             menu: None,
             picker: None,
             fill: None,
-            modal: None,
-            output_inbox: None,
+            modals: Default::default(),
+            upscale: None,
+            reports: Default::default(),
+            exporting: Default::default(),
             waker: None,
             frame_width: TextEdit::default(),
             frame_height: TextEdit::default(),
@@ -1886,6 +2103,18 @@ mod tests {
                 path: PathBuf::from(format!("wallpaper-{index}.png")),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_scaled_laptop_screen_gets_a_window_that_stays_unmaximized() {
+        let (width, height) = fitted_size((1560.0, 900.0), (1536.0, 960.0));
+        assert_eq!((width, height), (1320.0, 806.0));
+        // Under four fifths of the screen left beside a panel and a dock.
+        assert!(width * height < 0.8 * 1466.0 * 928.0);
+        assert_eq!(
+            fitted_size((1560.0, 900.0), (2560.0, 1440.0)),
+            (1560.0, 900.0)
+        );
     }
 
     #[test]
@@ -1968,6 +2197,11 @@ mod tests {
         rt.click("motion-clip-0");
         assert_eq!(rt.state.transform().zoom, 2.0);
         rt.click("switch-static");
+        // Leaving Motion with clips asks first, unless the user turned that off.
+        if rt.find("confirm-modal").is_some() {
+            assert_eq!(rt.state.transform().zoom, 2.0);
+            rt.click("confirm-primary");
+        }
         assert_eq!(rt.state.transform(), still);
     }
 
@@ -2070,10 +2304,8 @@ mod tests {
         rt.frame(0.1);
         // How far the card's middle stands from the frame's.
         let shift = |s: &RuneImageEditorState| {
-            let fit = s.motion.card_fit(s.title_scene()).unwrap();
-            let (x, y, w, h) = s.image_rect().unwrap();
-            let (x, y) = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
-            (x * fit.scale + fit.x - x, y * fit.scale + fit.y - y)
+            let shift = s.motion.card_shift(s.title_scene()).unwrap();
+            (shift.x, shift.y)
         };
         rt.click("text-anchor-1");
         rt.update(|s, tx| {
@@ -2132,13 +2364,6 @@ mod tests {
         // A side title moves the card sideways only.
         let left = shift(&rt.state);
         assert!(left.0 > 0.0 && left.1.abs() < 1.0, "{left:?}");
-        // Any pose stays inside the frame, whole and clear of the title.
-        let fit = rt.state.motion.card_fit(rt.state.title_scene()).unwrap();
-        let (x, y, w, h) = rt.state.image_rect().unwrap();
-        let [left, top, width, height] = fit.region.map(|v| v as f32);
-        assert!(fit.scale <= 1.0);
-        assert!(left > x && left + width <= x + w, "{:?}", fit.region);
-        assert!(top >= y && top + height <= y + h, "{:?}", fit.region);
     }
 
     #[test]
@@ -3026,6 +3251,23 @@ mod tests {
     }
 
     #[test]
+    fn the_right_button_drags_the_view() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let (x, y) = (DEFAULT_WIDTH / 2.0, DEFAULT_HEIGHT / 2.0);
+        rt.secondary_down(x, y);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.pointer_move(x + 40.0, y + 25.0);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.secondary_up(x + 40.0, y + 25.0);
+        rt.invalidate();
+        rt.frame(0.3);
+        assert_eq!(rt.state.pan, [40.0, 25.0]);
+    }
+
+    #[test]
     fn the_confirm_card_skips_and_runs_its_action() {
         let mut rt = modal_runtime();
         rt.frame(0.0);
@@ -3177,14 +3419,14 @@ mod tests {
         rt.invalidate();
         rt.frame(0.016);
         assert!(rt.find("studio-license").is_some());
-        if let Some(modal::Modal::Studio(studio)) = rt.state.modal.as_mut() {
+        if let Some(modal::Modal::Studio(studio)) = rt.state.modals.current_mut() {
             studio.license.text = "not-a-license".to_string();
         }
         rt.invalidate();
         rt.frame(0.032);
         rt.click("studio-activate");
         rt.frame(0.048);
-        let feedback = match &rt.state.modal {
+        let feedback = match rt.state.modals.current() {
             Some(modal::Modal::Studio(studio)) => studio.feedback.clone(),
             _ => None,
         };

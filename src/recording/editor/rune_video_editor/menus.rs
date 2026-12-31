@@ -1,11 +1,12 @@
 //! Header actions stay out of the editing panels.
 use super::{
     background, export,
-    image_editor::{self, options},
+    image_editor::{self, modal::ModalHost, options},
     session,
     theme::Theme,
     widgets as w, Clip, Editor,
 };
+use crate::i18n::{t as tr, tfmt};
 use crate::recording::editor::{
     model::VideoBackground,
     presets::{self, Preset},
@@ -97,6 +98,14 @@ pub(super) fn choice_popup(s: &Editor, t: &Theme) -> Vec<El> {
 
 impl Editor {
     pub(super) fn open_menu(&mut self, menu: Menu) {
+        // An export Studio does not allow gets the card instead of the dialog.
+        if menu == Menu::Export {
+            let Some(c) = &self.clip else { return };
+            let capabilities = crate::studio_entitlement::capabilities_for_video(&c.model);
+            if !self.studio_gate(capabilities, |s, _| s.open_menu(Menu::Export), None) {
+                return;
+            }
+        }
         let Some(c) = &mut self.clip else { return };
         c.pause();
         self.menus.open = Some(menu);
@@ -219,7 +228,49 @@ pub(super) fn presets_button(s: &Editor, t: &Theme) -> El {
     .on_press(move |s: &mut Editor, _: &mut Tx| s.open_menu(menu))
 }
 
+/// The question takes the whole popover, so no row can be pressed under it.
+fn delete_page(index: usize, name: &str, t: &Theme) -> El {
+    col()
+        .w_full()
+        .gap(8.)
+        .child(w::label(
+            &tfmt("Delete {name}?", &[("name", name)]),
+            13.,
+            600.,
+            t.text,
+        ))
+        .child(w::label(
+            &tr("This permanently removes the file from disk."),
+            12.,
+            400.,
+            t.text_muted,
+        ))
+        .child(
+            row()
+                .w_full()
+                .pt(8.)
+                .gap(8.)
+                .justify_end()
+                .child(
+                    w::text_button("keep-preset", tr("Cancel"), t, false)
+                        .on_press(|s: &mut Editor, _: &mut Tx| s.menus.confirm_delete = None),
+                )
+                .child(
+                    w::text_button("confirm-delete-preset", tr("Delete"), t, true)
+                        .fill(t.danger)
+                        .on_press(move |s: &mut Editor, _: &mut Tx| s.delete_preset(index)),
+                ),
+        )
+}
+
 fn preset_list(s: &Editor, c: &Clip, t: &Theme) -> El {
+    if let Some((i, p)) = s
+        .menus
+        .confirm_delete
+        .and_then(|i| s.menus.presets.get(i).map(|p| (i, p)))
+    {
+        return delete_page(i, &p.name, t);
+    }
     let mut list = col()
         .w_full()
         .gap(8.)
@@ -271,7 +322,6 @@ fn preset_list(s: &Editor, c: &Clip, t: &Theme) -> El {
         let selected = presets::look_matches(&c.model, p)
             && p.zoom_camera.is_none_or(|v| v == c.model.zoom_camera);
         let default = s.menus.default_preset.as_ref() == Some(&p.id);
-        let deleting = s.menus.confirm_delete == Some(i);
         list = list.child(
             row()
                 .w_full()
@@ -292,10 +342,7 @@ fn preset_list(s: &Editor, c: &Clip, t: &Theme) -> El {
                     .help("New recordings open with this look")
                     .on_press(move |s: &mut Editor, _: &mut Tx| s.toggle_default_preset(i)),
                 )
-                .child(if deleting {
-                    w::text_button(format!("delete-{i}"), "Confirm", t, true)
-                        .on_press(move |s: &mut Editor, _: &mut Tx| s.delete_preset(i))
-                } else {
+                .child(
                     w::plain_icon_button(
                         "delete-preset",
                         image_editor::icons::Icon::Trash,
@@ -304,8 +351,8 @@ fn preset_list(s: &Editor, c: &Clip, t: &Theme) -> El {
                     )
                     .key(format!("delete-{i}"))
                     .size(28., 28.)
-                    .on_press(move |s: &mut Editor, _: &mut Tx| s.menus.confirm_delete = Some(i))
-                }),
+                    .on_press(move |s: &mut Editor, _: &mut Tx| s.menus.confirm_delete = Some(i)),
+                ),
         );
     }
     list
@@ -318,7 +365,11 @@ pub(super) fn popup(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
     if menu == Menu::Export {
         return vec![export::dialog(s, c, t)];
     }
-    let height = (180. + 36. * s.menus.presets.len() as f32).min(380.);
+    let height = if s.menus.confirm_delete.is_some() {
+        120.
+    } else {
+        (180. + 36. * s.menus.presets.len() as f32).min(380.)
+    };
     let content = col().w_full().px(14.).py(14.).child(preset_list(s, c, t));
     vec![
         el().key("dismiss-menu")

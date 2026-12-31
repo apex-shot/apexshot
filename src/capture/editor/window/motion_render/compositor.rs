@@ -106,7 +106,7 @@ pub fn draw_motion_frame(
 /// frames. The editor caches this output while its Appearance is unchanged.
 /// `canvas` is the composition canvas the caller laid the still out in, so
 /// the backdrop clips to exactly the scene the foreground stage uses.
-pub(super) fn draw_motion_backdrop(
+pub(in crate::capture::editor) fn draw_motion_backdrop(
     context: &Context,
     width: i32,
     height: i32,
@@ -132,7 +132,7 @@ pub(super) fn draw_motion_backdrop(
 
 /// During a hold the overlay clock still advances, but the scene pixels
 /// don't. Be conservative about any layer that samples more than the pose.
-pub(super) fn same_held_pose(motion: &MotionState, from: f64, to: f64) -> bool {
+pub(in crate::capture::editor) fn same_held_pose(motion: &MotionState, from: f64, to: f64) -> bool {
     let (first, last) = (from.min(to), from.max(to));
     let text_affects_frame = motion.text_segments.iter().any(|line| {
         let margin = if line.format.free_position {
@@ -159,7 +159,7 @@ pub(super) fn same_held_pose(motion: &MotionState, from: f64, to: f64) -> bool {
 /// `drag_offset` positions the card and leaves the title to the drag overlay
 /// while the card still reflows around it.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_motion_foreground(
+pub(in crate::capture::editor) fn draw_motion_foreground(
     context: &Context,
     width: i32,
     height: i32,
@@ -235,7 +235,7 @@ pub(super) fn draw_motion_output_foreground(
 
 /// The full Motion frame at output resolution: the backdrop and the output
 /// foreground, painted the way the MP4 export paints each of its frames.
-pub(super) fn draw_motion_output_frame(
+pub(in crate::capture::editor) fn draw_motion_output_frame(
     context: &Context,
     width: i32,
     height: i32,

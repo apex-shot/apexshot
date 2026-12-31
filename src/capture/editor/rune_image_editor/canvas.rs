@@ -1,7 +1,7 @@
 //! Canvas workspace: checkerboard, rendered preview, floating toolbar and
 //! floating zoom/history controls.
 
-use rune::{el, row, Cursor, El, Phase, Pixels, SurfaceFit, Tx};
+use rune::{el, row, Cursor, El, Phase, Pixels, PointerButton, SurfaceFit, Tx};
 
 use super::icons::Icon;
 use super::theme::{self, Theme};
@@ -37,8 +37,22 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 s.canvas_size = size;
             }
         })
+        // The right button drags the view, as in the other editor, and puts
+        // an armed eyedropper away.
+        .pointer_buttons([PointerButton::Primary, PointerButton::Secondary])
         .on_drag(|s: &mut RuneImageEditorState, d, tx: &mut Tx| {
+            let secondary = tx.button() == PointerButton::Secondary;
+            if secondary && d.phase == Phase::Down && s.stop_sampling() {
+                d.data = 2.0;
+                return;
+            }
+            if d.data == 2.0 {
+                return;
+            }
             if s.motion.active() {
+                if secondary {
+                    return;
+                }
                 if d.phase == Phase::Down {
                     if s.sample_fill_color(d.x, d.y) {
                         return;
@@ -50,7 +64,7 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             }
             match d.phase {
                 Phase::Down => {
-                    if s.space_held {
+                    if s.space_held || secondary {
                         s.close_menu();
                         s.pan_start = s.pan;
                         d.data = 1.0;
@@ -99,30 +113,15 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             } else {
                 canvas
             };
-            // In Motion the card shrinks into the room the titles leave, and a
-            // zoomed card is cropped there.
-            let fit = s.motion.card_fit(s.title_scene());
-            let zoomed = s.transform().zoom > 1.001;
-            let (scale, left, top) = fit.map_or((1.0, x, y), |fit| {
-                (
-                    fit.scale as f32,
-                    x * fit.scale as f32 + fit.x as f32,
-                    y * fit.scale as f32 + fit.y as f32,
-                )
-            });
-            let [clip_x, clip_y, clip_w, clip_h] = fit
-                .filter(|_| zoomed)
-                .map_or([x, y, w, h], |fit| fit.region.map(|v| v as f32));
+            // In Motion the card moves aside for the titles, as in the video,
+            // and the frame crops it.
+            let shift = s.motion.card_shift(s.title_scene()).unwrap_or_default();
             canvas.child(
                 el().key("card-frame")
-                    .absolute(clip_x, clip_y)
-                    .size(clip_w, clip_h)
+                    .absolute(x, y)
+                    .size(w, h)
                     .clip_rounded(s.frame_radius())
-                    .child(
-                        layer("image", &s.pixels)
-                            .size(w * scale, h * scale)
-                            .absolute(left - clip_x, top - clip_y),
-                    ),
+                    .child(layer("image", &s.pixels).absolute(shift.x as f32, shift.y as f32)),
             )
         } else {
             canvas

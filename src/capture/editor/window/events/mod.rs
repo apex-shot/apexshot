@@ -23,7 +23,7 @@ mod interaction;
 mod keyboard;
 mod motion;
 mod options;
-mod output;
+pub(in crate::capture::editor) mod output;
 mod text_input;
 mod tools;
 mod zoom;

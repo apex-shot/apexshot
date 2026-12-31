@@ -7,16 +7,20 @@ use super::{
     widgets as w, Clip, Editor, VideoEditState,
 };
 use crate::recording::editor::{
+    click_effect::{
+        ripple_bounce_at_ms, ripple_radius_px, RIPPLE_BAND_01, RIPPLE_PULL_01, RIPPLE_PULL_SIZE_01,
+    },
     cursor_shake::DEFAULT_REMOVE_SHAKE_THRESHOLD,
     cursor_sprite,
     model::{
         press_cursor_scale, source_to_zoomed_point, ClickEffect, CursorMotionStyle,
         CursorRotationMode, CursorSettings, CursorTheme,
     },
+    ripple_preview::preview_ripple_frame,
     sidecar::CursorMotion,
 };
 use gtk4::cairo::Context;
-use rune::{col, el, row, Cursor, El, Pixels, SurfaceFit, Tx};
+use rune::{col, el, row, Cursor, El, ElementShader, Pixels, ShaderSpec, SurfaceFit, Tx};
 
 pub(super) fn available(m: &VideoEditState) -> bool {
     m.sidecar
@@ -70,6 +74,77 @@ fn tile(
     )
 }
 
+/// The ripple pulls the footage itself outward along a decaying ring, with
+/// the same maths as the export. Parameters: source size, click count, calm
+/// radius; band and strength; then each click's point, bounce and radius.
+const RIPPLE_SHADER: &str = r#"
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(rune_param(0u), rune_param(1u));
+    let count = u32(rune_param(2u));
+    let calm = rune_param(3u);
+    let band = rune_param(4u);
+    let strength = rune_param(5u);
+    let at = in.uv * size;
+    var pull = vec2<f32>(0.0);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let b = 8u + i * 4u;
+        let rel = at - vec2<f32>(rune_param(b), rune_param(b + 1u));
+        let reach = length(rel);
+        let radius = rune_param(b + 3u);
+        if (reach == 0.0 || abs(reach - radius) > band * 3.0) {
+            continue;
+        }
+        let off = (reach - radius) / band;
+        var fade = 1.0;
+        if (calm > 0.5) {
+            fade = smoothstep(calm * 0.35, calm, reach);
+        }
+        pull = pull + rel / reach * (rune_param(b + 2u) * exp(-off * off * 4.0) * strength * fade);
+    }
+    let edge = 0.5 / size;
+    return rune_sample(clamp((at - pull) / size, edge, vec2<f32>(1.0) - edge));
+}
+"#;
+
+/// Warp the footage element, whose own coordinates are the source frame's. A
+/// frame with a mask on it keeps the mask's shader instead, as the other
+/// editor does.
+pub(super) fn ripple(c: &Clip, footage: El) -> El {
+    if c.masked_now() {
+        return footage;
+    }
+    let width = f64::from(c.model.metadata.width.max(1));
+    let height = f64::from(c.model.metadata.height.max(1));
+    // The view only matters to the CPU sampler; the shader covers the source.
+    let Some(frame) = preview_ripple_frame(&c.model, (0.0, 0.0, width, height), c.source_time)
+    else {
+        return footage;
+    };
+    let mut shader = ElementShader::new(&ShaderSpec::new(RIPPLE_SHADER))
+        .uniform_vec4([
+            width as f32,
+            height as f32,
+            frame.clicks.len() as f32,
+            (width * RIPPLE_PULL_SIZE_01) as f32,
+        ])
+        .uniform_vec4([
+            (width * RIPPLE_BAND_01) as f32,
+            (width * RIPPLE_PULL_01) as f32,
+            0.0,
+            0.0,
+        ]);
+    for click in &frame.clicks {
+        shader = shader.uniform_vec4([
+            click.x as f32,
+            click.y as f32,
+            ripple_bounce_at_ms(click.age_ms) as f32,
+            ripple_radius_px(click.age_ms, RIPPLE_PULL_SIZE_01, width) as f32,
+        ]);
+    }
+    footage.shader(shader)
+}
+
 pub(super) fn overlay(c: &Clip, view: (f64, f64, f64, f64), width: f32, height: f32) -> Vec<El> {
     let m = &c.model;
     let mut layers = Vec::new();
@@ -104,14 +179,12 @@ pub(super) fn overlay(c: &Clip, view: (f64, f64, f64, f64), width: f32, height: 
     let unit = cursor_sprite::video_overlay_scale(size.0, size.1);
     let reference = sw * size.0 / view.2.max(1.0);
     cursor.size = cursor_sprite::overlay_scale(cursor.size, sw / view.2.max(1.0));
-    if cursor.click_effect != ClickEffect::None {
+    // The ripple is a warp of the footage, drawn by `ripple` above.
+    if !matches!(cursor.click_effect, ClickEffect::None | ClickEffect::Ripple) {
         for (x, y, progress) in
             sidecar.click_ripples_in_video_at(time, cursor.click_window_seconds(), sw, sh)
         {
-            // Native video surfaces use the overlay-only ring. Export can
-            // sample the actual footage for the refracted ripple.
             let radius = match cursor.click_effect {
-                ClickEffect::Ripple => reference * 0.25,
                 ClickEffect::Circle => reference * 0.032,
                 _ => 48.0 * cursor.size * cursor.click_scale * unit,
             };
