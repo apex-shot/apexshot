@@ -122,6 +122,17 @@ jobs:
           cargo clippy --all-targets
           cargo test
 
+      # The Rune windows are behind features, which the step above leaves off.
+      # Check the same crate again with all of them on.
+      - name: Lint and test the Rune windows
+        shell: msys2 {0}
+        env:
+          APEXSHOT_REQUIRE_MEDIA_TESTS: '1'
+        working-directory: windows-ui
+        run: |
+          cargo clippy --all-targets --features rune
+          cargo test --features rune
+
   capture-overlay:
     name: Build & test the Windows capture shell
     runs-on: windows-2022
