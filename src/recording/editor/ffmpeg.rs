@@ -1328,7 +1328,8 @@ fn export_tail_filters(state: &VideoEditState) -> Option<String> {
     let mut parts = Vec::new();
     if settings.resolution.is_some() {
         let (w, h) = settings.dimensions(state.output_dimensions());
-        parts.push(format!("scale={w}:{h}"));
+        // Lanczos keeps resized text sharper than the default scaler.
+        parts.push(format!("scale={w}:{h}:flags=lanczos"));
     }
     if let Some(fps) = settings.fps {
         parts.push(format!("fps={fps}"));

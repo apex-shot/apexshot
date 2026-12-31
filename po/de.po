@@ -4547,6 +4547,9 @@ msgstr "Hardwarebeschleunigung"
 msgid "Use the GPU encoder when one is available. Falls back to the CPU automatically."
 msgstr "Den GPU-Encoder verwenden, wenn einer verfügbar ist. Wechselt automatisch zur CPU."
 
+msgid "Smaller than the original, so fine text will look softer."
+msgstr "Kleiner als das Original, daher wirkt feiner Text weicher."
+
 msgid "Always use the default cursor"
 msgstr "Immer den Standardcursor verwenden"
 
