@@ -7,10 +7,11 @@ use super::{
     widgets as w, Clip, Editor, VideoEditState,
 };
 use crate::recording::editor::{
+    cursor_shake::DEFAULT_REMOVE_SHAKE_THRESHOLD,
     cursor_sprite,
     model::{
-        press_cursor_scale, source_to_zoomed_point, ClickEffect, CursorMotionStyle, CursorSettings,
-        CursorTheme,
+        press_cursor_scale, source_to_zoomed_point, ClickEffect, CursorMotionStyle,
+        CursorRotationMode, CursorSettings, CursorTheme,
     },
     sidecar::CursorMotion,
 };
@@ -163,7 +164,12 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
         ),
     );
     if settings.hidden {
-        return style;
+        return col()
+            .w_full()
+            .gap(12.0)
+            .child(style)
+            .child(w::group_divider(t))
+            .child(super::audio::click_sound(c, t));
     }
     for group in c.cursor_tiles.chunks(3) {
         let mut line = row().w_full().gap(6.0);
@@ -239,17 +245,6 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             ),
             t,
         ))
-        .child(w::property_row(
-            "Idle",
-            choices(
-                "cursor-idle",
-                &[("Show", false), ("Hide", true)],
-                settings.hide_idle,
-                |c, v| c.model.cursor.hide_idle = v,
-                t,
-            ),
-            t,
-        ))
         .child(slider(
             "cursor-speed",
             "Speed",
@@ -266,13 +261,109 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             t,
             |c, v| c.model.cursor.smooth = v,
         ))
+        .child(w::property_row(
+            "Shake",
+            choices(
+                "cursor-shake",
+                &[("Remove", true), ("Keep", false)],
+                settings.remove_shake_threshold > 0.0,
+                |c, v| {
+                    c.model.cursor.remove_shake_threshold = if v {
+                        DEFAULT_REMOVE_SHAKE_THRESHOLD
+                    } else {
+                        0.0
+                    };
+                },
+                t,
+            ),
+            t,
+        ));
+    let rotation = w::section("cursor-rotation", t)
+        .gap(6.0)
+        .child(w::section_header("Rotation", t))
+        .child(choices(
+            "rotation-mode",
+            &[
+                ("Tilt with motion", CursorRotationMode::Velocity),
+                ("Point along movement", CursorRotationMode::Directional),
+            ],
+            settings.rotation_mode,
+            |c, v| c.model.cursor.rotation_mode = v,
+            t,
+        ))
         .child(percent(
             "cursor-tilt",
             "Tilt",
             settings.rotate_on_x_movement_ratio,
             t,
             |c, v| c.model.cursor.rotate_on_x_movement_ratio = v,
+        ))
+        .child(slider(
+            "cursor-angle",
+            "Base angle",
+            settings.base_rotation_deg,
+            (-180., 180.),
+            format!("{:.0}°", settings.base_rotation_deg),
+            t,
+            |c, v| c.model.cursor.base_rotation_deg = v.round(),
         ));
+    let mut visibility = w::section("cursor-visibility", t)
+        .gap(6.0)
+        .child(w::section_header("Visibility", t))
+        .child(w::property_row(
+            "Idle",
+            choices(
+                "cursor-idle",
+                &[("Show", false), ("Hide", true)],
+                settings.hide_idle,
+                |c, v| c.model.cursor.hide_idle = v,
+                t,
+            ),
+            t,
+        ));
+    if settings.hide_idle {
+        visibility = visibility.child(slider(
+            "cursor-idle-delay",
+            "Idle delay",
+            settings.idle_ms,
+            (120., 5000.),
+            format!("{:.1}s", settings.idle_ms / 1000.),
+            t,
+            |c, v| c.model.cursor.idle_ms = v.round(),
+        ));
+    }
+    visibility = visibility.child(w::property_row(
+        "Loop",
+        choices(
+            "cursor-loop",
+            &[("Off", false), ("On", true)],
+            settings.loop_position_before_end_ms.is_some(),
+            // The studied panel turns the loop on one second before the end.
+            |c, v| c.model.cursor.loop_position_before_end_ms = v.then_some(1000.0),
+            t,
+        ),
+        t,
+    ));
+    if let Some(before) = settings.loop_position_before_end_ms {
+        visibility = visibility.child(slider(
+            "cursor-loop-delay",
+            "Loop before",
+            before,
+            (1000., 4000.),
+            format!("{:.1}s", before / 1000.),
+            t,
+            |c, v| c.model.cursor.loop_position_before_end_ms = Some(v.round()),
+        ));
+    }
+    visibility = visibility.child(slider(
+        "cursor-stop",
+        "Stop at end",
+        settings.stop_movement_in_last_part_ms,
+        (0., 5000.),
+        format!("{:.1}s", settings.stop_movement_in_last_part_ms / 1000.),
+        t,
+        |c, v| c.model.cursor.stop_movement_in_last_part_ms = v.round(),
+    ));
     let mut effects = w::section("clicks", t)
         .gap(6.0)
         .child(w::section_header("Click effect", t))
@@ -282,8 +373,6 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
                 ("Off", ClickEffect::None),
                 ("Ripple", ClickEffect::Ripple),
                 ("Circle", ClickEffect::Circle),
-                ("Spotlight", ClickEffect::Spotlight),
-                ("Echo", ClickEffect::Echo),
             ],
             settings.click_effect,
             |c, v| c.model.cursor.click_effect = v,
@@ -327,7 +416,13 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
         .child(w::group_divider(t))
         .child(motion)
         .child(w::group_divider(t))
+        .child(rotation)
+        .child(w::group_divider(t))
+        .child(visibility)
+        .child(w::group_divider(t))
         .child(effects)
+        .child(w::group_divider(t))
+        .child(super::audio::click_sound(c, t))
 }
 
 #[cfg(test)]

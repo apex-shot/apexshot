@@ -1,8 +1,10 @@
 //! Opt-in Rune frontend for single-source MP4 edits.
 //! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
 //! Keep the project and export formats owned by the recording editor.
+mod audio;
 mod crop;
 mod cursor;
+mod export;
 mod fills;
 mod frame;
 mod menus;
@@ -11,7 +13,9 @@ mod session;
 mod timeline;
 mod view;
 
-use super::{ffmpeg, project, sound_peaks, AudioMode, VideoEditState};
+use super::{
+    ffmpeg, project, sound_peaks, window::sound_player::SoundSync, AudioMode, VideoEditState,
+};
 use crate::capture::editor::render::cairo_argb_to_rgba_image;
 use crate::capture::editor::rune_image_editor::{self as image_editor, theme, transport, widgets};
 use gtk4::cairo::{Context, Format, ImageSurface};
@@ -21,10 +25,7 @@ use rune::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -85,7 +86,12 @@ struct Editor {
     wake: Option<Waker>,
     loading: Option<mpsc::Receiver<anyhow::Result<VideoEditState>>>,
     clip: Option<Clip>,
-    export: Option<Export>,
+    export: Option<export::Job>,
+    finished: Option<export::Finished>,
+    exporting_at: (u32, u64),
+    codecs: Option<crate::recording::editor::window::export_options::CodecAvailability>,
+    probing:
+        Option<mpsc::Receiver<crate::recording::editor::window::export_options::CodecAvailability>>,
     status: String,
     frame: frame::Picker,
     menus: menus::Menus,
@@ -102,7 +108,10 @@ struct Clip {
     model: VideoEditState,
     tool: view::Tool,
     autosave: session::Autosave,
-    output: menus::Output,
+    output: export::Output,
+    sound: SoundSync,
+    // Shake and tail settings last pushed into the pointer sidecar.
+    filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
     // The source strip spans the full recording, even outside the kept range.
@@ -119,20 +128,6 @@ struct Clip {
     gradient: Option<fills::GradientPreview>,
     decoding: Option<mpsc::Receiver<Option<rune::Pixels>>>,
     last_frame: Option<(PlayerState, f64, bool)>,
-}
-
-struct Export {
-    cancel: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<anyhow::Result<PathBuf>>>,
-}
-
-impl Drop for Export {
-    fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            self.cancel.store(true, Ordering::Release);
-            let _ = worker.join();
-        }
-    }
 }
 
 fn background<T: Send + 'static>(
@@ -225,68 +220,6 @@ impl Editor {
             },
         );
     }
-
-    fn export_dialog(&mut self, tx: &mut Tx) {
-        if let Some(export) = &self.export {
-            export.cancel.store(true, Ordering::Release);
-            self.status = "Cancelling export…".into();
-            return;
-        }
-        let Some(c) = &mut self.clip else { return };
-        if c.custom_image.is_some() {
-            return;
-        }
-        c.pause();
-        let options = FileDialogOptions {
-            title: "Export video".into(),
-            file_name: c
-                .model
-                .export_path()
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned()),
-            confirm_label: Some("Export".into()),
-            ..Default::default()
-        }
-        .filter("MP4 video", &["mp4"]);
-        tx.save_file(options, |s: &mut Editor, result, _: &mut Tx| match result {
-            Ok(Some(path)) => s.start_export(path),
-            Err(e) => s.status = format!("Export failed: {e}"),
-            _ => {}
-        });
-    }
-
-    fn start_export(&mut self, mut path: PathBuf) {
-        if self.export.is_some() || self.loading.is_some() {
-            return;
-        }
-        let (Some(c), Some(wake)) = (&self.clip, self.wake.clone()) else {
-            return;
-        };
-        if c.custom_image.is_some() {
-            return;
-        }
-        if !supported(&path) {
-            path.set_extension("mp4");
-        }
-        if path.symlink_metadata().is_ok() {
-            self.status = "Choose a new file name to avoid replacing an existing file".into();
-            return;
-        }
-        let mut model = c.model.clone();
-        model.quality = c.output.quality;
-        model.dimension_preset = c.output.size;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        self.status = "Exporting MP4…".into();
-        self.export = Some(Export {
-            cancel,
-            worker: Some(thread::spawn(move || {
-                let result = ffmpeg::export_edited_to_cancellable(&model, path, Some(&flag));
-                wake();
-                result
-            })),
-        });
-    }
 }
 
 impl Clip {
@@ -314,7 +247,9 @@ impl Clip {
             cursor_tiles: cursor::thumbnails(&model),
             tool: view::Tool::Appearance,
             autosave: session::Autosave::new(&model),
-            output: menus::Output::new(&model),
+            output: export::Output::new(&model),
+            sound: SoundSync::new(),
+            filters: None,
             model,
             player,
             strip,
@@ -358,24 +293,27 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.menus = Default::default();
                 s.crop = None;
                 s.fill = None;
+                s.finished = None;
                 s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
                 s.status.clear();
             }
             Err(e) => s.status = e.to_string(),
         }
     }
-    if let Some(export) = &mut s.export {
-        if export.worker.as_ref().is_some_and(|job| job.is_finished()) {
-            s.status = match export.worker.take().unwrap().join() {
-                Ok(Ok(path)) => format!("Saved {}", path.display()),
-                Ok(Err(e)) => format!("Export: {e}"),
-                Err(_) => "Export worker stopped".into(),
-            };
-            changed = true;
-            s.export = None;
-        } else {
-            tx.wake_after(Duration::from_millis(100));
-        }
+    if s.export.as_ref().is_some_and(export::Job::finished) {
+        s.finished = s.export.take().map(export::Job::finish);
+        changed = true;
+    } else if let Some(job) = &s.export {
+        let (percent, _, left) = job.snapshot();
+        changed |= s.exporting_at != (percent, left);
+        s.exporting_at = (percent, left);
+        tx.wake_after(Duration::from_millis(100));
+    }
+    changed |= s.finished.as_mut().is_some_and(export::Finished::poll);
+    if let Some(found) = s.probing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        s.codecs = Some(found);
+        s.probing = None;
+        changed = true;
     }
     if let Some(c) = &mut s.clip {
         if let Some(peaks) = c.measuring.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -408,7 +346,23 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         }
         changed |= c.strip.poll();
         changed |= c.poll_background(&mut s.status);
+        let settings = c.model.cursor;
+        let filters = (
+            settings.remove_shake_threshold,
+            settings.stop_movement_in_last_part_ms,
+            settings.loop_position_before_end_ms,
+            c.model
+                .ordered_placed_segments()
+                .last()
+                .map(|segment| segment.2),
+        );
+        if c.filters != Some(filters) {
+            c.filters = Some(filters);
+            c.model.sync_sidecar_cursor_filters();
+            changed = true;
+        }
         c.tick();
+        c.sync_mix();
         if let Err(e) = c.autosave.poll(&mut c.model, tx) {
             s.status = format!("Not saved: {e}");
             changed = true;
@@ -424,6 +378,17 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The export card is modal.
+    if s.export.is_some() {
+        return false;
+    }
+    if s.finished.is_some() {
+        if ev.key == Key::Escape {
+            s.finished = None;
+            return true;
+        }
+        return false;
+    }
     if s.menus.choice.is_some() {
         if ev.key == Key::Escape {
             s.menus.choice = None;
@@ -469,6 +434,18 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let Some(c) = &mut s.clip else { return false };
+    if ev.mods.cmd {
+        if let Key::Text(k) = &ev.key {
+            let z = k.eq_ignore_ascii_case("z");
+            if z || k.eq_ignore_ascii_case("y") {
+                return if z && !ev.mods.shift {
+                    c.model.undo_zoom_edit()
+                } else {
+                    c.model.redo_zoom_edit()
+                };
+            }
+        }
+    }
     let frame = 1.0 / c.model.metadata.export_frame_rate();
     match &ev.key {
         Key::Text(k) if k == " " => c.toggle(tx),
@@ -490,4 +467,50 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::editor::VideoMetadata;
+    use rune::{Env, Runtime};
+    use std::sync::Arc;
+
+    #[test]
+    fn sound_camera_and_export_controls_lay_out_headlessly() {
+        let model = VideoEditState::new(VideoMetadata {
+            path: "rune-panels-test.mp4".into(),
+            width: 1280,
+            height: 720,
+            duration_seconds: 6.0,
+            file_size_bytes: 0,
+            frame_rate: 30.0,
+            has_audio: true,
+        });
+        let state = Editor {
+            clip: Some(Clip::new(model, Arc::new(|| {}))),
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(state, view::workspace, (1560.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click("audio-tab");
+        for key in ["volume", "mic-Podcast", "music-file"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        rt.click("camera-tab");
+        for key in ["camera-blur", "reset-camera"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        rt.click("export");
+        for key in [
+            "resolution",
+            "frame-rate",
+            "codec",
+            "hardware",
+            "export-copy",
+            "export-file",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+    }
 }

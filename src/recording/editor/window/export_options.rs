@@ -21,7 +21,7 @@ pub(super) enum ExportAction {
 
 const RESOLUTION_CHOICES: [Option<u32>; 4] = [None, Some(720), Some(1080), Some(2160)];
 const FPS_CHOICES: [Option<u32>; 4] = [None, Some(60), Some(30), Some(24)];
-const QUALITY_CHOICES: [(u32, &str, &str); 4] = [
+pub(in crate::recording::editor) const QUALITY_CHOICES: [(u32, &str, &str); 4] = [
     (
         14,
         "Maximum",
@@ -44,7 +44,7 @@ const QUALITY_CHOICES: [(u32, &str, &str); 4] = [
     ),
 ];
 
-fn nearest_quality_index(project_crf: u32) -> usize {
+pub(in crate::recording::editor) fn nearest_quality_index(project_crf: u32) -> usize {
     QUALITY_CHOICES
         .iter()
         .enumerate()
@@ -53,7 +53,10 @@ fn nearest_quality_index(project_crf: u32) -> usize {
         .unwrap_or(1)
 }
 
-fn selected_crf(project_initial: usize, selected: usize) -> Option<u32> {
+pub(in crate::recording::editor) fn selected_crf(
+    project_initial: usize,
+    selected: usize,
+) -> Option<u32> {
     (selected != project_initial).then_some(QUALITY_CHOICES[selected].0)
 }
 
@@ -129,7 +132,10 @@ fn summary_row(summary: &GtkBox, label: &str) -> Label {
     value
 }
 
-fn estimate_bytes(state: &VideoEditState, settings: &ExportSettings) -> u64 {
+pub(in crate::recording::editor) fn estimate_bytes(
+    state: &VideoEditState,
+    settings: &ExportSettings,
+) -> u64 {
     let (base_w, base_h) = state.output_dimensions();
     let size = settings.dimensions((base_w, base_h));
     let fps = settings
@@ -166,15 +172,19 @@ fn estimate_bytes(state: &VideoEditState, settings: &ExportSettings) -> u64 {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CodecAvailability {
-    h264_software: bool,
-    h264_auto: bool,
-    hevc_software: bool,
-    hevc_auto: bool,
+pub(in crate::recording::editor) struct CodecAvailability {
+    pub(in crate::recording::editor) h264_software: bool,
+    pub(in crate::recording::editor) h264_auto: bool,
+    pub(in crate::recording::editor) hevc_software: bool,
+    pub(in crate::recording::editor) hevc_auto: bool,
 }
 
 impl CodecAvailability {
-    fn allows(&self, codec: Codec, hardware: HardwarePreference) -> bool {
+    pub(in crate::recording::editor) fn allows(
+        &self,
+        codec: Codec,
+        hardware: HardwarePreference,
+    ) -> bool {
         match (codec, hardware) {
             (Codec::Hevc, HardwarePreference::Auto) => self.hevc_auto,
             (Codec::Hevc, _) => self.hevc_software,
@@ -183,7 +193,7 @@ impl CodecAvailability {
         }
     }
 
-    fn any_hevc(&self) -> bool {
+    pub(in crate::recording::editor) fn any_hevc(&self) -> bool {
         self.hevc_software || self.hevc_auto
     }
 }

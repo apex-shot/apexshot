@@ -1,9 +1,12 @@
 use super::{
     theme::{self, Theme},
-    timeline, widgets as w, AudioMode, Clip, Editor,
+    timeline, widgets as w, Clip, Editor,
 };
 use crate::capture::editor::rune_image_editor::icons::{icon, Icon};
-use crate::recording::editor::model::{float_crop_rect, VideoBackground, ZoomMode};
+use crate::recording::editor::{
+    model::{float_crop_rect, VideoBackground, ZoomMode, MAX_CLIP_SPEED, MIN_CLIP_SPEED},
+    window::tool_sidebar::{format_clip_length, format_clip_speed},
+};
 use rune::{col, el, row, Color, Cursor, Cx, El, PlayerState, SurfaceFit, Tx};
 
 pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
@@ -91,29 +94,14 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             Tool::Appearance => w::sidebar_scroll("appearance", appearance(s, c, t)),
             Tool::Cursor => w::sidebar_scroll("cursor-scroll", super::cursor::panel(c, t)),
             Tool::Camera => w::sidebar_scroll("camera-scroll", camera(c, t)),
-            Tool::Audio => w::sidebar_scroll("audio-scroll", audio(c, t)),
+            Tool::Audio => w::sidebar_scroll("audio-scroll", super::audio::panel(c, t)),
         });
     if cropping {
         left = left.inert().opacity(0.55);
     }
-    let export = w::text_button(
-        "export",
-        if s.export.is_some() {
-            "Cancel"
-        } else {
-            "Export"
-        },
-        t,
-        true,
-    )
-    .disabled(s.loading.is_some() || cropping || (c.custom_image.is_some() && s.export.is_none()))
-    .on_press(|s: &mut Editor, tx: &mut Tx| {
-        if s.export.is_some() {
-            s.export_dialog(tx)
-        } else {
-            s.open_menu(super::menus::Menu::Export)
-        }
-    });
+    let export = w::text_button("export", "Export", t, true)
+        .disabled(s.loading.is_some() || s.export.is_some() || cropping || c.custom_image.is_some())
+        .on_press(|s: &mut Editor, _: &mut Tx| s.open_menu(super::menus::Menu::Export));
     let right = w::sidebar(t)
         .key("right-sidebar")
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
@@ -206,6 +194,7 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     .children(super::fills::menu(s, t))
     .children(super::menus::popup(s, c, t))
     .children(super::menus::choice_popup(s, t))
+    .children(super::export::card(s, t))
 }
 
 fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
@@ -429,9 +418,7 @@ fn tools(c: &Clip, t: &Theme) -> El {
         (Tool::Camera, "camera-tab", "Camera", Some(Icon::Zoom)),
         (Tool::Audio, "audio-tab", "Audio", None),
     ] {
-        if (tool == Tool::Cursor && !super::cursor::available(&c.model))
-            || (tool == Tool::Audio && !c.model.metadata.has_audio)
-        {
+        if tool == Tool::Cursor && !super::cursor::available(&c.model) {
             continue;
         }
         tabs = tabs.child(
@@ -479,6 +466,11 @@ fn zoom(c: &Clip, t: &Theme) -> El {
         ),
     );
     if let Some(z) = m.selected_zoom_clip() {
+        panel = panel.child(w::property_row(
+            "Duration",
+            w::label(&format_clip_length(z.end - z.start), 12., 500., t.text),
+            t,
+        ));
         if m.supports_auto_zoom() {
             panel = panel.child(w::property_row(
                 "Focus",
@@ -587,6 +579,13 @@ fn camera(c: &Clip, t: &Theme) -> El {
                 t,
                 |c, v| c.model.set_zoom_camera_smoothness(v),
             ))
+            .child(percent(
+                "camera-blur",
+                "Motion blur",
+                camera.motion_blur,
+                t,
+                |c, v| c.model.set_zoom_camera_motion_blur(v),
+            ))
             .child(w::property_row(
                 "Start",
                 choices(
@@ -597,7 +596,17 @@ fn camera(c: &Clip, t: &Theme) -> El {
                     t,
                 ),
                 t,
-            ));
+            ))
+            .child(
+                w::text_button("reset-camera", "Reset animation", t, false)
+                    .disabled(m.zoom_animation_is_default())
+                    .on_press(|s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.pause();
+                            c.model.reset_zoom_animation();
+                        }
+                    }),
+            );
     }
     panel
 }
@@ -630,17 +639,35 @@ fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
                 t,
             ));
         }
-        panel = panel.child(w::property_row(
-            "Speed",
-            choices(
+        let speed = m.segment_speed(i);
+        let (start, end) = m.segment_boundaries()[i];
+        panel = panel
+            .child(slider(
                 "speed",
+                "Speed",
+                speed.ln(),
+                (MIN_CLIP_SPEED.ln(), MAX_CLIP_SPEED.ln()),
+                format_clip_speed(speed),
+                t,
+                |c, v| c.speed((v.exp() * 20.).round() / 20.),
+            ))
+            .child(choices(
+                "speed-presets",
                 &[("½×", 0.5), ("1×", 1.), ("2×", 2.), ("4×", 4.)],
-                m.segment_speed(i),
+                speed,
                 Clip::speed,
                 t,
-            ),
-            t,
-        ));
+            ))
+            .child(w::property_row(
+                "Length",
+                w::label(
+                    &format_clip_length((end - start) / speed),
+                    12.,
+                    500.,
+                    t.text,
+                ),
+                t,
+            ));
         if m.metadata.has_audio {
             panel = panel.child(w::property_row(
                 "Clip audio",
@@ -676,28 +703,4 @@ fn inspector(c: &Clip, t: &Theme) -> El {
             t.text_muted,
         ))
     }
-}
-
-fn audio(c: &Clip, t: &Theme) -> El {
-    let m = &c.model;
-    let mut output = w::section("audio", t)
-        .gap(8.)
-        .child(w::section_header("Recording audio", t));
-    output = output.child(percent("volume", "Volume", m.sound.volume, t, |c, v| {
-        c.model.sound.volume = v;
-        c.player.set_volume(v as f32);
-    }));
-    output = output.child(w::property_row(
-        "Sound",
-        choices(
-            "audio",
-            &[("Keep", false), ("Mute", true)],
-            m.audio_mode == AudioMode::Muted,
-            Clip::mute,
-            t,
-        ),
-        t,
-    ));
-
-    output
 }

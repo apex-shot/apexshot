@@ -137,11 +137,6 @@ pub(super) fn supported(file: &VideoProjectFile) -> bool {
         || file.zoom_hidden
         || file.zoom_locked
         || file.audio_mode == AudioFile::Mono
-        || file.sound
-            != (crate::recording::editor::sound::SoundSettings {
-                volume: file.sound.volume,
-                ..Default::default()
-            })
         || (file.dimension_preset == DimensionFile::Custom
             && (!(16..=7680).contains(&file.custom_width)
                 || !(16..=7680).contains(&file.custom_height)))
@@ -230,6 +225,13 @@ pub(super) fn restore(m: &mut VideoEditState) -> anyhow::Result<()> {
         // normalization of older fields by the model.
         m.project_sync.adopt(Some(file));
     } else {
+        // New recordings open on the user's default look, unless it needs
+        // something only the full editor can show.
+        let mut styled = m.clone();
+        crate::recording::editor::presets::apply_default_preset(&mut styled);
+        if supported(&styled.to_project()) {
+            *m = styled;
+        }
         m.suggest_zooms_on_open(
             crate::config::load_config().rec_video_auto_zoom_on_import,
             false,
@@ -347,6 +349,21 @@ mod tests {
         // Other gradient kinds cannot be edited as points without losing their stops.
         m.background = VideoBackground::Gradient(VideoGradient::default());
         assert!(!supported(&m.to_project()));
+    }
+
+    #[test]
+    fn every_sound_setting_stays_editable_after_a_round_trip() {
+        use crate::recording::editor::sound::MicPreset;
+        let mut m = example();
+        m.sound.microphone_preset = MicPreset::Podcast;
+        m.sound.background_file = Some("music.mp3".into());
+        m.sound.background_volume = 0.4;
+        m.sound.click_sound = Some("soft".into());
+        let file = m.to_project();
+        assert!(supported(&file));
+        let mut restored = example();
+        restored.apply_project(file);
+        assert_eq!(restored.sound, m.sound);
     }
 
     #[test]

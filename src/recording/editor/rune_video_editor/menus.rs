@@ -1,13 +1,13 @@
 //! Header actions stay out of the editing panels.
 use super::{
-    background,
+    background, export,
     image_editor::{self, options},
     session,
     theme::Theme,
-    widgets as w, Clip, Editor, VideoEditState,
+    widgets as w, Clip, Editor,
 };
 use crate::recording::editor::{
-    model::{DimensionPreset, ExportQuality, VideoBackground},
+    model::VideoBackground,
     presets::{self, Preset},
 };
 use rune::{col, el, row, text_input, Align, El, Side, TextEdit, TextStyle, Tx};
@@ -23,8 +23,10 @@ pub(super) struct Menus {
     pub open: Option<Menu>,
     pub choice: Option<Choice>,
     presets: Vec<Preset>,
+    default_preset: Option<String>,
     name: TextEdit,
     error: String,
+    confirm_delete: Option<usize>,
 }
 
 pub(super) struct Choice {
@@ -93,32 +95,25 @@ pub(super) fn choice_popup(s: &Editor, t: &Theme) -> Vec<El> {
     ]
 }
 
-pub(super) struct Output {
-    pub size: DimensionPreset,
-    pub quality: ExportQuality,
-}
-
-impl Output {
-    pub fn new(m: &VideoEditState) -> Self {
-        Self {
-            size: m.dimension_preset,
-            quality: m.quality,
-        }
-    }
-}
-
 impl Editor {
     pub(super) fn open_menu(&mut self, menu: Menu) {
         let Some(c) = &mut self.clip else { return };
         c.pause();
         self.menus.open = Some(menu);
         self.menus.error.clear();
+        self.menus.confirm_delete = None;
         match menu {
             Menu::Presets => {
                 self.menus.presets = presets::list();
+                self.menus.default_preset = crate::config::load_config().rec_video_default_preset;
                 self.menus.name = TextEdit::default();
             }
-            Menu::Export => c.output = Output::new(&c.model),
+            Menu::Export => {
+                c.output = export::Output::new(&c.model);
+                if let (None, None, Some(wake)) = (self.codecs, &self.probing, self.wake.clone()) {
+                    self.probing = Some(export::probe_codecs(wake));
+                }
+            }
         }
     }
     fn save_preset(&mut self, _: &mut Tx) {
@@ -150,6 +145,30 @@ impl Editor {
             Ok(()) => {
                 self.status = format!("Preset saved: {name}");
                 self.menus.open = None;
+            }
+            Err(e) => self.menus.error = e,
+        }
+    }
+    fn toggle_default_preset(&mut self, index: usize) {
+        let Some(p) = self.menus.presets.get(index) else {
+            return;
+        };
+        let mut config = crate::config::load_config();
+        let next = (config.rec_video_default_preset.as_ref() != Some(&p.id)).then(|| p.id.clone());
+        config.rec_video_default_preset = next.clone();
+        match crate::config::save_config(&config) {
+            Ok(_) => self.menus.default_preset = next,
+            Err(e) => self.menus.error = format!("Could not save settings: {e}"),
+        }
+    }
+    fn delete_preset(&mut self, index: usize) {
+        let Some(p) = self.menus.presets.get(index) else {
+            return;
+        };
+        match presets::delete(&p.id) {
+            Ok(()) => {
+                self.menus.presets.remove(index);
+                self.menus.confirm_delete = None;
             }
             Err(e) => self.menus.error = e,
         }
@@ -251,62 +270,45 @@ fn preset_list(s: &Editor, c: &Clip, t: &Theme) -> El {
     for (i, p) in s.menus.presets.iter().enumerate() {
         let selected = presets::look_matches(&c.model, p)
             && p.zoom_camera.is_none_or(|v| v == c.model.zoom_camera);
+        let default = s.menus.default_preset.as_ref() == Some(&p.id);
+        let deleting = s.menus.confirm_delete == Some(i);
         list = list.child(
-            w::text_button(format!("style-{i}"), &p.name, t, selected)
-                .on_press(move |s: &mut Editor, _: &mut Tx| s.apply_preset(i)),
+            row()
+                .w_full()
+                .gap(4.)
+                .child(
+                    w::text_button(format!("style-{i}"), &p.name, t, selected)
+                        .grow(1.)
+                        .min_w(0.)
+                        .on_press(move |s: &mut Editor, _: &mut Tx| s.apply_preset(i)),
+                )
+                .child(
+                    w::text_button(
+                        format!("default-{i}"),
+                        if default { "Default ✓" } else { "Default" },
+                        t,
+                        false,
+                    )
+                    .help("New recordings open with this look")
+                    .on_press(move |s: &mut Editor, _: &mut Tx| s.toggle_default_preset(i)),
+                )
+                .child(if deleting {
+                    w::text_button(format!("delete-{i}"), "Confirm", t, true)
+                        .on_press(move |s: &mut Editor, _: &mut Tx| s.delete_preset(i))
+                } else {
+                    w::plain_icon_button(
+                        "delete-preset",
+                        image_editor::icons::Icon::Trash,
+                        "Delete preset",
+                        t,
+                    )
+                    .key(format!("delete-{i}"))
+                    .size(28., 28.)
+                    .on_press(move |s: &mut Editor, _: &mut Tx| s.menus.confirm_delete = Some(i))
+                }),
         );
     }
     list
-}
-
-fn export(c: &Clip, t: &Theme) -> El {
-    use DimensionPreset::*;
-    use ExportQuality::*;
-    let mut sizes = vec![
-        ("Auto", Original),
-        ("1080p", P1080),
-        ("720p", P720),
-        ("480p", P480),
-    ];
-    if c.model.dimension_preset == Custom {
-        sizes[0] = ("Frame", Custom);
-    }
-    let mut preview = c.model.clone();
-    preview.dimension_preset = c.output.size;
-    let (width, height) = preview.output_dimensions();
-    col()
-        .w_full()
-        .gap(10.)
-        .child(w::label("Export MP4", 15., 600., t.text))
-        .child(w::label(
-            &format!("Resolution  ·  {width} × {height}"),
-            12.,
-            500.,
-            t.text_secondary,
-        ))
-        .child(super::view::choices(
-            "resolution",
-            &sizes,
-            c.output.size,
-            |c, v| c.output.size = v,
-            t,
-        ))
-        .child(w::label("Quality", 12., 500., t.text_secondary))
-        .child(super::view::choices(
-            "quality",
-            &[("Balanced", Balanced), ("High", High), ("Ultra", Ultra)],
-            c.output.quality,
-            |c, v| c.output.quality = v,
-            t,
-        ))
-        .child(
-            w::text_button("export-file", "Choose destination…", t, true).on_press(
-                |s: &mut Editor, tx: &mut Tx| {
-                    s.menus.open = None;
-                    s.export_dialog(tx)
-                },
-            ),
-        )
 }
 
 pub(super) fn popup(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
@@ -316,10 +318,14 @@ pub(super) fn popup(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
     let (anchor, height, content) = match menu {
         Menu::Presets => (
             "presets",
-            (160. + 44. * s.menus.presets.len() as f32).min(380.),
+            (180. + 36. * s.menus.presets.len() as f32).min(380.),
             preset_list(s, c, t),
         ),
-        Menu::Export => ("export", 260., export(c, t)),
+        Menu::Export => (
+            "export",
+            s.canvas[1].clamp(360., 540.),
+            export::sheet(s, c, t),
+        ),
     };
     vec![
         el().key("dismiss-menu")

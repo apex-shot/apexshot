@@ -66,13 +66,14 @@ impl Clip {
     pub(super) fn pause(&mut self) {
         self.playing = None;
         self.player.pause();
+        self.sound.stop();
     }
 
     pub(super) fn sync_audio(&self) {
         let i = self
             .playing
             .unwrap_or_else(|| source_index(&self.model, self.source_time));
-        let muted = self.model.is_muted() || self.model.segment_is_muted(i);
+        let muted = self.model.is_muted() || self.model.segment_is_muted(i) || self.mixes_sound();
         if self.player.muted() != muted {
             self.player.set_muted(muted);
         }

@@ -9,9 +9,9 @@ mod export_card;
 #[allow(dead_code)]
 mod export_flow;
 #[allow(dead_code)]
-mod export_options;
+pub(in crate::recording::editor) mod export_options;
 #[allow(dead_code)]
-mod footer;
+pub(in crate::recording::editor) mod footer;
 pub(super) mod frame_picker;
 mod frame_stream;
 #[allow(dead_code)]
@@ -26,7 +26,7 @@ mod rail;
 mod redaction_layer;
 mod redaction_modes;
 mod redaction_panel;
-mod sound_player;
+pub(in crate::recording::editor) mod sound_player;
 mod squircle_clip;
 mod timeline_card;
 mod tool_section;
