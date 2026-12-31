@@ -281,7 +281,10 @@ fn card_binary() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot-settings.exe"))
+        // The editors raise this card too; only this binary draws it.
+        std::env::current_exe()
+            .map(|exe| exe.with_file_name("apexshot-settings.exe"))
+            .unwrap_or_else(|_| PathBuf::from("apexshot-settings.exe"))
     }
 }
 
