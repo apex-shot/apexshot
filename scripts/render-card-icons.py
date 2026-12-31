@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Draw the glossy 3D icons of the Rune cards and render them to PNG.
 
-Each icon is an SVG built from the same parts: a soft coloured shadow, a side
-face that gives it depth, a lit front face with a bright rim and a sheen, and
-often a small badge in front. Needs Google Chrome for the SVG filters.
+Each icon is an SVG built from the same parts: a side face that gives it
+depth, a lit front face with a rim and a sheen, and often a small badge in
+front. Nothing casts a shadow. Needs Google Chrome for the SVG filters.
 
     python3 scripts/render-card-icons.py
 """
@@ -17,11 +17,11 @@ import tempfile
 OUT = pathlib.Path(__file__).resolve().parents[1] / "src" / "rune_cards" / "icons"
 SIZE = 320
 
-# light, middle, deep, side, shadow
-ORANGE = ("#FFD0A8", "#FF8A34", "#F4540A", "#C63F03", "#FF6A13")
-GREEN = ("#C4F7D4", "#3DD675", "#12A44A", "#0C7C37", "#22C55E")
-RED = ("#FFC9C5", "#FF6259", "#E02B22", "#AE1C15", "#EF4444")
-STEEL = ("#FFFFFF", "#E4E7EE", "#C3C8D4", "#9AA0AF", "#8E94A3")
+# light, middle, deep, side
+ORANGE = ("#FFD0A8", "#FF8A34", "#F4540A", "#C63F03")
+GREEN = ("#C4F7D4", "#3DD675", "#12A44A", "#0C7C37")
+RED = ("#FFC9C5", "#FF6259", "#E02B22", "#AE1C15")
+STEEL = ("#FFFFFF", "#E4E7EE", "#C3C8D4", "#9AA0AF")
 
 
 class Icon:
@@ -57,15 +57,9 @@ class Icon:
     def add(self, markup):
         self.body.append(markup)
 
-    def shadow(self, hue, cx=128, cy=224, rx=70, ry=13, alpha=0.42):
-        self.add(
-            f'<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="{hue[4]}" '
-            f'opacity="{alpha}" filter="{self.blur(11)}"/>'
-        )
-
     def solid(self, d, hue, depth=13, stroke=None, box=(40, 30, 216, 226), sheen=True):
         """A shape with depth. With `stroke`, `d` is a line that wide."""
-        light, middle, deep, side, _ = hue
+        light, middle, deep, side = hue
 
         def paint(color, extra="", shift=(0.0, 0.0)):
             move = f'transform="translate({shift[0]} {shift[1]})"'
@@ -98,7 +92,7 @@ class Icon:
                 f'height="256">{paint("#fff")}</mask>'
             )
         x1, y1, x2, y2 = box
-        rim = self.gradient([(0, "#fff", 0.98), (0.45, "#fff", 0.25), (1, "#fff", 0)], *box)
+        rim = self.gradient([(0, "#fff", 0.75), (0.45, "#fff", 0.15), (1, "#fff", 0)], *box)
         soft = self.blur(1.6)
         if stroke:
             self.add(
@@ -113,32 +107,22 @@ class Icon:
                 f'stroke-width="12" stroke-linejoin="round" filter="{soft}"/></g>'
             )
         if sheen:
-            gloss = self.gradient([(0, "#fff", 0.6), (1, "#fff", 0)], x1, y1, x1, (y1 + y2) / 2)
+            gloss = self.gradient([(0, "#fff", 0.32), (1, "#fff", 0)], x1, y1, x1, (y1 + y2) / 2)
             cx, cy = (x1 + x2) / 2 - 16, y1 + (y2 - y1) * 0.08
             self.add(
                 f'<g mask="url(#{inside})"><ellipse cx="{cx}" cy="{cy}" '
                 f'rx="{(x2 - x1) * 0.6}" ry="{(y2 - y1) * 0.34}" fill="{gloss}"/></g>'
             )
 
-    def mark(self, d, width, color="#fff", lift=True):
+    def mark(self, d, width, color="#fff"):
         """A line drawn on a face, standing a little proud of it."""
         line = (
             f'fill="none" stroke-width="{width}" stroke-linecap="round" '
             'stroke-linejoin="round"'
         )
-        if lift:
-            self.add(
-                f'<path d="{d}" {line} stroke="#000" opacity="0.18" '
-                f'transform="translate(1.5 3.5)" filter="{self.blur(2.4)}"/>'
-            )
         self.add(f'<path d="{d}" {line} stroke="{color}"/>')
 
-    def fill(self, d, color="#fff", opacity=1.0, lift=True):
-        if lift:
-            self.add(
-                f'<path d="{d}" fill="#000" opacity="0.18" transform="translate(1.5 3.5)" '
-                f'filter="{self.blur(2.4)}"/>'
-            )
+    def fill(self, d, color="#fff", opacity=1.0):
         self.add(
             f'<path d="{d}" fill="{color}" stroke="{color}" stroke-width="3" '
             f'stroke-linejoin="round" opacity="{opacity}"/>'
@@ -147,10 +131,6 @@ class Icon:
     def badge(self, hue, cx, cy, radius, glyph, width=11, scalloped=True):
         """A small disc in front, set off from what is behind it."""
         d = scallop(cx, cy, radius) if scalloped else circle(cx, cy, radius)
-        self.add(
-            f'<path d="{d}" fill="#000" opacity="0.22" transform="translate(3 9)" '
-            f'filter="{self.blur(7)}"/>'
-        )
         self.add(
             f'<path d="{d}" fill="#fff" stroke="#fff" stroke-width="13" stroke-linejoin="round"/>'
         )
@@ -215,27 +195,24 @@ def star(cx, cy, r):
 
 
 def studio(i):
-    i.shadow(ORANGE)
     i.solid(box(42, 108, 164, 94, 20), ORANGE, box=(42, 108, 206, 202))
     bar = "M40 76L196 48Q208 46 210 58L212 70Q214 82 202 84L46 112Q34 114 32 102L30 90Q28 78 40 76Z"
     i.solid(bar, ORANGE, box=(30, 46, 214, 114), sheen=False)
     for x in (62, 106, 150):
         y = 106 - (x - 32) * 0.18
-        i.fill(f"M{x} {y - 33}l20 -3.6l-12 33l-20 3.6Z", lift=False, opacity=0.95)
+        i.fill(f"M{x} {y - 33}l20 -3.6l-12 33l-20 3.6Z", opacity=0.95)
     i.fill("M106 135L106 176L144 155.5Z")
     i.badge(ORANGE, 196, 188, 34, "", width=1)
     i.fill(star(196, 189, 19))
 
 
 def storage(i):
-    i.shadow(ORANGE)
     i.solid(CLOUD, ORANGE, box=(28, 46, 228, 182))
     i.mark("M128 150V98M108 118l20 -20l20 20", 13)
     i.badge(RED, 194, 178, 36, "M194 160v20M194 195v1", width=12)
 
 
 def sign_in(i):
-    i.shadow(ORANGE)
     a = "M112 144C98 130 98 108 112 94L140 66C154 52 176 52 190 66C204 80 204 102 190 116L176 130"
     b = "M144 112C158 126 158 148 144 162L116 190C102 204 80 204 66 190C52 176 52 154 66 140L80 126"
     i.solid(a, ORANGE, stroke=30, box=(84, 40, 214, 150))
@@ -243,11 +220,10 @@ def sign_in(i):
 
 
 def device(i):
-    i.shadow(ORANGE, rx=88)
     i.solid(box(52, 52, 152, 112, 18), ORANGE, box=(52, 52, 204, 164))
-    i.fill(box(66, 66, 124, 84, 9), "#FFF7F0", lift=False)
+    i.fill(box(66, 66, 124, 84, 9), "#FFF7F0")
     for x, y, w in ((80, 84, 62), (80, 102, 94), (80, 120, 46)):
-        i.mark(f"M{x} {y}h{w}", 9, "#FFC9A0", lift=False)
+        i.mark(f"M{x} {y}h{w}", 9, "#FFC9A0")
     i.solid(box(26, 172, 204, 18, 9), ORANGE, depth=9, box=(26, 172, 230, 190), sheen=False)
     shield = "M190 126L226 140V166C226 190 211 207 190 214C169 207 154 190 154 166V140Z"
     i.add(
@@ -258,28 +234,24 @@ def device(i):
 
 
 def connected(i):
-    i.shadow(GREEN)
     i.solid(scallop(128, 118, 82), GREEN, box=(46, 36, 210, 200))
     i.mark(check(122, 122, 32), 20)
 
 
 def update(i):
-    i.shadow(ORANGE)
     i.solid(box(52, 42, 152, 152, 40), ORANGE, depth=15, box=(52, 42, 204, 194))
     i.mark(ARCH, 16)
     i.badge(STEEL, 190, 184, 36, "", width=1)
-    i.mark("M190 168v30M177 187l13 13l13 -13", 10, "#F4540A", lift=False)
+    i.mark("M190 168v30M177 187l13 13l13 -13", 10, "#F4540A")
 
 
 def failed(i):
-    i.shadow(RED)
     i.solid("M128 46L218 196H38Z", RED, depth=15, box=(38, 46, 218, 196))
     i.mark("M128 104v42", 18)
     i.fill(circle(128, 173, 9))
 
 
 def ai_names(i):
-    i.shadow(ORANGE)
     sheet = (
         "M74 36H144L198 90V190Q198 208 180 208H74Q56 208 56 190V54Q56 36 74 36Z"
     )
@@ -292,17 +264,106 @@ def ai_names(i):
         f'<path d="{pencil}" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>'
     )
     i.solid(pencil, STEEL, depth=6, box=(172, 138, 248, 214))
-    i.mark("M186 190l12 12", 7, "#F4540A", lift=False)
+    i.mark("M186 190l12 12", 7, "#F4540A")
 
 
-def monitor(hue):
+def starburst(cx, cy, outer, inner, points=12):
+    path = []
+    for index in range(points * 2):
+        angle = math.pi * index / points - math.pi / 2
+        reach = outer if index % 2 == 0 else inner
+        path.append(f"{cx + reach * math.cos(angle):.1f} {cy + reach * math.sin(angle):.1f}")
+    return "M" + "L".join(path) + "Z"
+
+
+def cut(shape, holes):
+    """A white shape with `holes` cut out of it."""
+
     def draw(i):
-        i.shadow(hue, ry=11)
-        i.solid("M112 176h32l8 30h-48Z", STEEL, depth=7, box=(104, 176, 152, 206), sheen=False)
-        i.solid(box(82, 204, 92, 10, 5), STEEL, depth=6, box=(82, 204, 174, 214), sheen=False)
-        i.solid(box(30, 46, 196, 132, 22), hue, box=(30, 46, 226, 178))
+        i.defs.append(
+            '<mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">'
+            f'<rect width="256" height="256" fill="#fff"/>{holes}</mask>'
+        )
+        i.add(f'<g mask="url(#cut)">{shape}</g>')
 
     return draw
+
+
+def white(d):
+    return f'<path d="{d}" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>'
+
+
+def line(d, width, color="#fff"):
+    return (
+        f'<path d="{d}" fill="none" stroke="{color}" stroke-width="{width}" '
+        'stroke-linecap="round" stroke-linejoin="round"/>'
+    )
+
+
+LINKS = line("M112 144C98 130 98 108 112 94L140 66C154 52 176 52 190 66C204 80 204 102 190 116L176 130", 24) + line(
+    "M144 112C158 126 158 148 144 162L116 190C102 204 80 204 66 190C52 176 52 154 66 140L80 126", 24
+)
+
+# The single white mark on each soft stage.
+GLYPHS = {
+    "studio": cut(white(starburst(128, 128, 100, 40)), ""),
+    "storage": cut(white(CLOUD), line("M128 156V104M106 124l22 -22l22 22", 17, "#000")),
+    "sign-in": cut(LINKS, ""),
+    "device": cut(
+        white(box(52, 52, 152, 112, 18)) + white(box(26, 178, 204, 18, 9)),
+        line("M100 108l20 20l38 -38", 17, "#000"),
+    ),
+    "connected": cut(white(scallop(128, 128, 90)), line("M90 130l27 27l50 -50", 20, "#000")),
+    "update": cut(
+        line("M128 52v104M86 118l42 42l42 -42", 26) + line("M54 178v12q0 16 16 16h116q16 0 16 -16v-12", 22),
+        "",
+    ),
+    "failed": cut(
+        white("M128 46L218 196H38Z"),
+        line("M128 106v40", 19, "#000") + '<circle cx="128" cy="173" r="11" fill="#000"/>',
+    ),
+    "ai-names": cut(
+        white("M74 36H144L198 90V190Q198 208 180 208H74Q56 208 56 190V54Q56 36 74 36Z"),
+        line("M84 114h62M84 142h84M84 170h46", 14, "#000"),
+    ),
+}
+
+
+def key(word, hue):
+    """A keycap seen at an angle, with a word on it."""
+
+    def draw(i):
+        light, middle, deep, side = hue
+        at = "translate(128 112) rotate(-21) skewX(7) scale(1 0.9)"
+        cap = '<rect x="-96" y="-76" width="192" height="152" rx="36"'
+        edge = i.gradient([(0, deep, 1), (1, side, 1)], -96, -76, 96, 76)
+        for step in range(30, 0, -1):
+            i.add(f'<g transform="translate(0 {step}) {at}">{cap} fill="{edge}"/></g>')
+        face = i.gradient([(0, middle, 1), (1, deep, 1)], -96, -76, 96, 76)
+        dish = i.gradient([(0, deep, 0.45), (1, light, 0.45)], -80, -62, 80, 62)
+        size = min(68, 248 / max(len(word), 1) + 6)
+        i.add(
+            f'<g transform="{at}">{cap} fill="{face}"/>'
+            f'{cap} fill="none" stroke="#fff" stroke-opacity="0.45" stroke-width="2.5"/>'
+            f'<rect x="-80" y="-62" width="160" height="122" rx="28" fill="{dish}"/>'
+            f'<text x="0" y="2" fill="#fff" font-family="Inter, Arial, sans-serif" '
+            f'font-weight="800" font-size="{size:.0f}" text-anchor="middle" '
+            f'dominant-baseline="central">{word}</text></g>'
+        )
+
+    return draw
+
+
+KEYS = {
+    "studio": key("studio", ORANGE),
+    "storage": key("full", RED),
+    "sign-in": key("link", ORANGE),
+    "device": key("code", ORANGE),
+    "connected": key("done", GREEN),
+    "update": key("new", ORANGE),
+    "failed": key("retry", RED),
+    "ai-names": key("names", ORANGE),
+}
 
 
 ICONS = {
@@ -314,9 +375,11 @@ ICONS = {
     "update": update,
     "failed": failed,
     "ai-names": ai_names,
-    "monitor": monitor(STEEL),
-    "monitor-chosen": monitor(ORANGE),
 }
+
+
+ICONS.update({f"glyph-{name}": draw for name, draw in GLYPHS.items()})
+ICONS.update({f"key-{name}": draw for name, draw in KEYS.items()})
 
 
 def main():
