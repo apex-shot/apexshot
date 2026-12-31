@@ -7,12 +7,17 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Shell};
 
 use super::card::WIDTH;
 use super::window::{escape_closes, Appearance};
-use super::{ai_names, cloud_limit, sign_in, studio};
+use super::{ai_names, cloud_limit, sign_in, studio, update};
 use crate::ai_names::CardKind;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
 use crate::cloud::upload::{CloudLimit, CloudLimitKind};
 use crate::studio_entitlement::StudioEntitlementError;
+use crate::update::UpdateInfo;
+use crate::update_window::download::{Downloaded, Event as DownloadEvent};
+use crate::update_window::install::{InstallEvent, InstallMethod, Installed, PackageFormat};
+use crate::update_window::release::{ReleaseAsset, SelectedAssets};
+use crate::update_window::running::{OpenWork, RunningWindow};
 
 // The fakes run on the test's own thread, so each test sees only its own.
 thread_local! {
@@ -354,4 +359,280 @@ fn a_full_account_offers_more_room_or_tidying_up() {
         !window.shows("manage"),
         "deleting does not free a month's uploads"
     );
+}
+
+/// How the fake installer ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Ends {
+    Installed,
+    Cancelled,
+    /// Still going.
+    Never,
+}
+
+thread_local! {
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
+    static OPEN_EDITOR: Cell<bool> = const { Cell::new(false) };
+    /// A window that will not close.
+    static STUCK: Cell<bool> = const { Cell::new(false) };
+    static HOLD_DOWNLOAD: Cell<bool> = const { Cell::new(false) };
+    static ENDS: Cell<Ends> = const { Cell::new(Ends::Installed) };
+}
+
+fn asset(name: &str) -> ReleaseAsset {
+    ReleaseAsset {
+        name: name.into(),
+        browser_download_url: String::new(),
+        size: 45_000_000,
+    }
+}
+
+fn update_services() -> update::Services {
+    update::Services {
+        assets: |_, _| {
+            did("assets");
+            if OFFLINE.get() {
+                return Err("Could not check the release: offline".into());
+            }
+            Ok(SelectedAssets {
+                package: asset("apexshot.deb"),
+                checksums: asset("SHA256SUMS"),
+                extension: None,
+            })
+        },
+        download: |_, _, report| {
+            did("download");
+            report(DownloadEvent::Progress {
+                received: 9_000_000,
+                total: Some(45_000_000),
+                bytes_per_second: 1_000_000.0,
+            });
+            if HOLD_DOWNLOAD.get() {
+                return;
+            }
+            report(DownloadEvent::Verifying);
+            report(DownloadEvent::Finished(Downloaded {
+                package: "apexshot.deb".into(),
+                package_name: "apexshot.deb".into(),
+                extension: None,
+            }));
+        },
+        install: |_, report| {
+            did("install");
+            report(InstallEvent::Status("Unpacking".into()));
+            match ENDS.get() {
+                Ends::Installed => {
+                    report(InstallEvent::Finished(Installed { extension: None }));
+                }
+                Ends::Cancelled => report(InstallEvent::Cancelled),
+                Ends::Never => {}
+            }
+        },
+        size: |_| 45_000_000,
+        gnome: || false,
+        recording: || RECORDING.get(),
+        open_work: || {
+            if OPEN_EDITOR.get() {
+                vec!["Image editor".into()]
+            } else {
+                Vec::new()
+            }
+        },
+        windows: || {
+            if !OPEN_EDITOR.get() {
+                return Vec::new();
+            }
+            vec![RunningWindow {
+                pid: 42,
+                kind: OpenWork::ImageEditor,
+                reopen: vec!["edit".into(), "a.png".into()],
+            }]
+        },
+        close: |pids| {
+            did("close");
+            if STUCK.get() {
+                pids.to_vec()
+            } else {
+                Vec::new()
+            }
+        },
+        reopen: |commands| {
+            if !commands.is_empty() {
+                did(format!("reopen {}", commands.len()));
+            }
+        },
+        restart: |_| did("restart"),
+        terminal: || {
+            did("terminal");
+            Ok(())
+        },
+        snooze: |_| did("snooze"),
+        open: |url| {
+            did(format!("open {url}"));
+            true
+        },
+        spawn: |job| job(),
+    }
+}
+
+fn updating(method: InstallMethod) -> Window<update::State> {
+    let state = update::State::new(
+        UpdateInfo {
+            version: "9.9.9".into(),
+            release_url: "https://example.com/releases".into(),
+            studio_release_timestamp: None,
+            studio_key_fingerprint: None,
+        },
+        method,
+        true,
+        update_services(),
+        Appearance::dark(),
+    );
+    let mut window = Window::open(state, update::view);
+    window.rt.poll = Some(update::poll);
+    window.rt.on_key = Some(update::on_key);
+    window
+        .rt
+        .update(|s, _| update::ready(s, std::sync::Arc::new(|| {})));
+    window.advance(0.1);
+    window
+}
+
+fn native() -> Window<update::State> {
+    updating(InstallMethod::PackageKit(PackageFormat::Deb))
+}
+
+fn downloaded() -> Window<update::State> {
+    let mut window = native();
+    window.click("primary");
+    assert_eq!(window.rt.state.page, update::Page::Ready);
+    DONE.with_borrow_mut(Vec::clear);
+    window
+}
+
+#[test]
+fn an_update_downloads_installs_and_restarts() {
+    let mut window = native();
+    window.click("notes");
+    window.click("primary");
+    assert!(window.reads("Update ready"));
+    window.click("install");
+    assert!(window.reads("ApexShot is up to date"));
+    window.click("restart");
+    assert!(window.closed());
+    assert_eq!(
+        done(),
+        [
+            "assets",
+            "open https://example.com/releases",
+            "download",
+            "install",
+            "restart"
+        ]
+    );
+}
+
+#[test]
+fn open_editors_are_closed_first_and_reopened_after() {
+    let mut window = downloaded();
+    OPEN_EDITOR.set(true);
+    window.click("install");
+    assert!(window.reads("Your work will reopen"));
+    assert!(window.reads("Image editor"));
+    window.click("close-and-install");
+    assert!(window.reads("Your windows will reopen with your edits."));
+    window.click("later");
+    assert!(window.closed());
+    assert_eq!(done(), ["close", "install", "reopen 1", "snooze"]);
+}
+
+#[test]
+fn a_window_that_will_not_close_stops_the_install_without_losing_the_download() {
+    let mut window = downloaded();
+    OPEN_EDITOR.set(true);
+    STUCK.set(true);
+    window.click("install");
+    window.click("close-and-install");
+    assert!(window.reads("An export is still running. Let it finish, then try again."));
+    window.click("retry");
+    assert_eq!(window.rt.state.page, update::Page::Ready);
+    assert_eq!(done(), ["close"]);
+}
+
+#[test]
+fn a_recording_holds_the_install_until_it_stops() {
+    let mut window = downloaded();
+    RECORDING.set(true);
+    window.click("install");
+    assert!(window.reads("Finish your recording first"));
+    window.click("install");
+    assert!(done().is_empty(), "the button waits for the recording");
+    RECORDING.set(false);
+    window.advance(1.2);
+    window.click("install");
+    assert_eq!(done(), ["install"]);
+}
+
+#[test]
+fn a_cancelled_password_prompt_leaves_the_download_ready() {
+    let mut window = downloaded();
+    ENDS.set(Ends::Cancelled);
+    window.click("install");
+    assert!(window.reads("Installation was cancelled."));
+    assert_eq!(window.rt.state.page, update::Page::Ready);
+}
+
+#[test]
+fn a_release_that_cannot_be_read_can_be_asked_for_again() {
+    OFFLINE.set(true);
+    let mut window = native();
+    assert!(window.reads("Update failed"));
+    OFFLINE.set(false);
+    window.click("retry");
+    assert_eq!(window.rt.state.page, update::Page::Available);
+    window.click("primary");
+    assert_eq!(window.rt.state.page, update::Page::Ready);
+}
+
+#[test]
+fn a_download_can_be_cancelled_and_escape_does_not_end_it() {
+    HOLD_DOWNLOAD.set(true);
+    let mut window = native();
+    window.click("primary");
+    assert!(window.reads("Downloading update"));
+    assert!(window.reads("9.00 MB / 45.00 MB"));
+    window.press(Key::Escape);
+    assert!(!window.closed());
+    window.click("cancel");
+    assert!(window.closed());
+    assert_eq!(done().last().map(String::as_str), Some("snooze"));
+}
+
+#[test]
+fn escape_does_not_leave_an_install_half_way() {
+    let mut window = downloaded();
+    ENDS.set(Ends::Never);
+    window.click("install");
+    assert!(window.reads("Unpacking"));
+    window.press(Key::Escape);
+    assert!(!window.closed());
+}
+
+#[test]
+fn a_source_install_hands_over_to_the_terminal_updater() {
+    let mut window = updating(InstallMethod::Terminal);
+    window.click("primary");
+    assert!(window.closed());
+    assert_eq!(done(), ["terminal", "snooze"]);
+}
+
+#[test]
+fn a_managed_install_says_why_and_offers_no_update() {
+    let mut window = updating(InstallMethod::Unsupported("Managed by Nix.".into()));
+    assert!(window.reads("Managed by Nix."));
+    window.click("primary");
+    assert!(!window.closed());
+    window.click("later");
+    assert!(window.closed());
+    assert_eq!(done(), ["snooze"]);
 }

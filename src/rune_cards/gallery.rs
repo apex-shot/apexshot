@@ -7,11 +7,15 @@ use rune::{el, App, AppSpec, Color, Cx, El};
 
 use super::card::{self, Card, WIDTH};
 use super::window::Appearance;
-use super::{ai_names, cloud_limit, sign_in, studio};
+use super::{ai_names, cloud_limit, sign_in, studio, update};
 use crate::ai_names::CardKind;
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::cloud::auth::DeviceLogin;
 use crate::cloud::upload::{CloudLimit, CloudLimitKind};
+use crate::update::UpdateInfo;
+use crate::update_window::download::Downloaded;
+use crate::update_window::install::{InstallMethod, PackageFormat};
+use crate::update_window::release::{ReleaseAsset, SelectedAssets};
 
 type Sample = fn(&Theme) -> Card;
 
@@ -79,6 +83,49 @@ fn waiting() -> sign_in::Step {
     sign_in::Step::Code(code)
 }
 
+fn asset(name: &str) -> ReleaseAsset {
+    ReleaseAsset {
+        name: name.into(),
+        browser_download_url: String::new(),
+        size: 48_200_000,
+    }
+}
+
+fn updating(set: fn(&mut update::State), th: &Theme) -> Card {
+    let mut state = update::State::new(
+        UpdateInfo {
+            version: "0.9.0".into(),
+            release_url: "https://example.com/releases".into(),
+            studio_release_timestamp: None,
+            studio_key_fingerprint: None,
+        },
+        InstallMethod::PackageKit(PackageFormat::Deb),
+        true,
+        update::Services::system(),
+        Appearance::load(),
+    );
+    state.assets = Some(SelectedAssets {
+        package: asset("apexshot_0.9.0-1_amd64.deb"),
+        checksums: asset("SHA256SUMS"),
+        extension: None,
+    });
+    state.downloaded = Some(Downloaded {
+        package: "apexshot_0.9.0-1_amd64.deb".into(),
+        package_name: "apexshot_0.9.0-1_amd64.deb".into(),
+        extension: None,
+    });
+    state.transfer = update::Transfer {
+        name: "apexshot_0.9.0-1_amd64.deb".into(),
+        status: "Downloading...".into(),
+        received: 20_100_000,
+        total: Some(48_200_000),
+        rate: 3_400_000.0,
+        done: 0.42,
+    };
+    set(&mut state);
+    update::content(&state, th)
+}
+
 const SAMPLES: &[(&str, Sample)] = &[
     ("studio", |th| offer(false, th)),
     ("studio-license", |th| offer(true, th)),
@@ -98,6 +145,50 @@ const SAMPLES: &[(&str, Sample)] = &[
             close_at: 0.0,
         };
         signing_in(step, th)
+    }),
+    ("update", |th| updating(|_| {}, th)),
+    ("update-downloading", |th| {
+        updating(|s| s.page = update::Page::Downloading, th)
+    }),
+    ("update-ready", |th| {
+        updating(
+            |s| {
+                s.transfer.received = 48_200_000;
+                s.page = update::Page::Ready;
+            },
+            th,
+        )
+    }),
+    ("update-recording", |th| {
+        updating(|s| s.page = update::Page::Recording { running: true }, th)
+    }),
+    ("update-work", |th| {
+        updating(
+            |s| s.page = update::Page::Work(vec!["Image editor (2)".into(), "Settings".into()]),
+            th,
+        )
+    }),
+    ("update-installing", |th| {
+        updating(
+            |s| {
+                s.status = "Installing...".into();
+                s.now = 0.5;
+                s.page = update::Page::Installing;
+            },
+            th,
+        )
+    }),
+    ("update-done", |th| {
+        updating(|s| s.page = update::Page::Done, th)
+    }),
+    ("update-failed", |th| {
+        updating(
+            |s| {
+                s.failure = "The release did not publish checksums.".into();
+                s.page = update::Page::Failed;
+            },
+            th,
+        )
     }),
 ];
 
@@ -130,7 +221,7 @@ fn snapshot_every_card() {
     let Ok(directory) = std::env::var("APEXSHOT_CARD_SNAPSHOTS") else {
         return;
     };
-    let size = (WIDTH + 40.0, 540.0);
+    let size = (WIDTH + 40.0, 580.0);
     for &(name, sample) in SAMPLES {
         for (theme, dark) in [("dark", true), ("light", false)] {
             let app = App::new(AppSpec::without_init("Cards", size, view))
