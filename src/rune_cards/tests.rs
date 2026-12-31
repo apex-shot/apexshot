@@ -719,3 +719,216 @@ fn a_display_is_picked_by_click_number_or_arrows() {
     window.press(Key::Escape);
     assert_eq!(outcome.get(), Some(Outcome::Cancelled));
 }
+
+/// The Windows update card: its own fakes, and the GTK window's install steps.
+#[cfg(target_os = "windows")]
+mod windows_update {
+    use std::cell::{Cell, RefCell};
+
+    use super::{did, done, Key, Window, DONE};
+    use crate::rune_cards::update;
+    use crate::rune_cards::window::Appearance;
+    use crate::update::open_windows::{self, OpenWindow, WindowKind};
+    use crate::update::rune_platform::{
+        download, DownloadEvent, Downloaded, Effects, InstallMethod, Services,
+    };
+    use crate::update::Release;
+
+    thread_local! {
+        static OPEN: RefCell<Vec<OpenWindow>> = const { RefCell::new(Vec::new()) };
+        /// A window that will not close.
+        static STAYS: Cell<Option<u32>> = const { Cell::new(None) };
+        static NO_INSTALLER: Cell<bool> = const { Cell::new(false) };
+        static HOLD_DOWNLOAD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn open_window(pid: u32, kind: WindowKind, busy: bool) -> OpenWindow {
+        OpenWindow {
+            pid,
+            kind,
+            reopen: vec!["apexshot.exe".into()],
+            busy,
+        }
+    }
+
+    fn services() -> Services {
+        Services {
+            download: |release, _, report| {
+                did("download");
+                report(DownloadEvent::Progress {
+                    received: 9_000_000,
+                    total: release.asset_size,
+                    bytes_per_second: 1_000_000.0,
+                });
+                if HOLD_DOWNLOAD.get() {
+                    return;
+                }
+                report(DownloadEvent::Finished(Downloaded {
+                    package: release.asset_name.clone().into(),
+                    package_name: release.asset_name,
+                }));
+            },
+            size: |_| 45_000_000,
+            recording: || false,
+            open_work: || open_windows::summary(&OPEN.with_borrow(Clone::clone)),
+            install: Effects {
+                open: || OPEN.with_borrow(Clone::clone),
+                close: |_| {
+                    did("close");
+                    STAYS.get().into_iter().collect()
+                },
+                reopen: |commands| {
+                    if !commands.is_empty() {
+                        did(format!("reopen {}", commands.len()));
+                    }
+                },
+                launch: |_| {
+                    if NO_INSTALLER.get() {
+                        return Err(std::io::Error::other("missing"));
+                    }
+                    did("launch");
+                    Ok(7)
+                },
+                watch: |_, commands| did(format!("watch {}", commands.len())),
+            },
+            snooze: |_| did("snooze"),
+            open: |url| {
+                did(format!("open {url}"));
+                true
+            },
+            spawn: |job| job(),
+        }
+    }
+
+    fn updating() -> Window<update::State> {
+        let release = Release {
+            version: "9.9.9".into(),
+            asset_name: "ApexShot-9.9.9-setup.exe".into(),
+            asset_url: "https://example.com/ApexShot-9.9.9-setup.exe".into(),
+            asset_size: Some(45_000_000),
+            release_url: Some("https://example.com/releases".into()),
+        };
+        let state = update::State::new(
+            release.into(),
+            InstallMethod,
+            false,
+            services(),
+            Appearance::fixed(true),
+        );
+        let mut window = Window::open(state, update::view);
+        window.rt.poll = Some(update::poll);
+        window.rt.on_key = Some(update::on_key);
+        window
+            .rt
+            .update(|s, _| update::ready(s, std::sync::Arc::new(|| {})));
+        window.advance(0.1);
+        window
+    }
+
+    fn downloaded() -> Window<update::State> {
+        let mut window = updating();
+        window.click("primary");
+        assert_eq!(window.rt.state.page, update::Page::Ready);
+        DONE.with_borrow_mut(Vec::clear);
+        window
+    }
+
+    #[test]
+    fn the_installer_is_downloaded_then_takes_over() {
+        let mut window = updating();
+        assert!(window.reads(&download::format_bytes(45_000_000)));
+        window.click("notes");
+        window.click("primary");
+        assert!(window.reads("Update ready"));
+        window.click("install");
+        assert!(window.closed());
+        assert_eq!(
+            done(),
+            [
+                "open https://example.com/releases",
+                "download",
+                "launch",
+                "watch 0",
+                "snooze"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_export_holds_the_install_and_keeps_the_download() {
+        let mut window = downloaded();
+        OPEN.set(vec![open_window(42, WindowKind::VideoEditor, true)]);
+        window.click("install");
+        assert!(window.reads("An export is still running. Let it finish, then try again."));
+        window.click("retry");
+        assert_eq!(window.rt.state.page, update::Page::Ready);
+        assert!(done().is_empty(), "nothing is closed or started");
+    }
+
+    #[test]
+    fn open_windows_close_first_and_the_watcher_reopens_them() {
+        let mut window = downloaded();
+        OPEN.set(vec![
+            open_window(42, WindowKind::ImageEditor, false),
+            open_window(43, WindowKind::Settings, false),
+        ]);
+        window.click("install");
+        assert!(window.reads("Your work will reopen"));
+        assert!(window.reads("Image editor"));
+        window.click("close-and-install");
+        assert!(window.closed());
+        assert_eq!(done(), ["close", "launch", "watch 2", "snooze"]);
+    }
+
+    #[test]
+    fn an_export_started_while_the_windows_are_listed_holds_the_install() {
+        let mut window = downloaded();
+        OPEN.set(vec![open_window(42, WindowKind::VideoEditor, false)]);
+        window.click("install");
+        OPEN.set(vec![open_window(42, WindowKind::VideoEditor, true)]);
+        window.click("close-and-install");
+        assert!(window.reads("An export is still running. Let it finish, then try again."));
+        assert!(done().is_empty(), "the exporting window is left alone");
+    }
+
+    #[test]
+    fn a_window_that_will_not_close_calls_the_install_off() {
+        let mut window = downloaded();
+        OPEN.set(vec![
+            open_window(42, WindowKind::ImageEditor, false),
+            open_window(43, WindowKind::Settings, false),
+        ]);
+        STAYS.set(Some(42));
+        window.click("install");
+        window.click("close-and-install");
+        assert!(window.reads("ApexShot could not close every window. Close them, then try again."));
+        window.click("retry");
+        assert_eq!(window.rt.state.page, update::Page::Ready);
+        assert_eq!(done(), ["close", "reopen 1"]);
+    }
+
+    #[test]
+    fn an_installer_that_will_not_start_brings_the_windows_back() {
+        let mut window = downloaded();
+        OPEN.set(vec![open_window(42, WindowKind::ImageEditor, false)]);
+        NO_INSTALLER.set(true);
+        window.click("install");
+        window.click("close-and-install");
+        assert!(window.reads("Could not start the installer: missing"));
+        assert!(!window.closed());
+        assert_eq!(done(), ["close", "reopen 1"]);
+    }
+
+    #[test]
+    fn a_download_can_be_cancelled_and_escape_does_not_end_it() {
+        HOLD_DOWNLOAD.set(true);
+        let mut window = updating();
+        window.click("primary");
+        assert!(window.reads("Downloading update"));
+        window.press(Key::Escape);
+        assert!(!window.closed());
+        window.click("cancel");
+        assert!(window.closed());
+        assert_eq!(done().last().map(String::as_str), Some("snooze"));
+    }
+}

@@ -25,10 +25,14 @@ pub(crate) mod studio;
 #[cfg(test)]
 #[path = "rune_cards/tests.rs"]
 mod tests;
-// The Windows update window installs in its own way and stays GTK.
-#[cfg(not(target_os = "windows"))]
 #[path = "rune_cards/update.rs"]
 pub(crate) mod update;
+// What the update card reaches outside its window, one module for each build.
+#[cfg(not(target_os = "windows"))]
+#[path = "rune_cards/update_platform.rs"]
+mod update_platform;
+#[cfg(target_os = "windows")]
+use crate::update::rune_platform as update_platform;
 #[path = "rune_cards/window.rs"]
 pub(crate) mod window;
 

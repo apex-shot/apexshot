@@ -62,7 +62,7 @@ pub mod platform;
 #[path = "../../src/promo_slot.rs"]
 pub mod promo_slot;
 pub mod recording;
-// The progress bars and the like serve the update card, which Windows leaves out.
+// Windows never reaches some of what the shared cards can show.
 #[cfg(feature = "rune-cards")]
 #[allow(dead_code)]
 #[path = "../../src/rune_cards.rs"]

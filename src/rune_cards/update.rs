@@ -1,129 +1,33 @@
 //! The update as a window of its own: what is new, the download, the install
 //! and the restart. `update_window` does the checking, downloading and
-//! installing, as it does for the GTK window.
+//! installing, as it does for the GTK window. On Windows the installer takes
+//! over once it is downloaded, through the GTK window's own steps.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use rune::{col, row, App, CloseResponse, Cursor, Cx, El, Key, KeyEvent, Titlebar, Tx, Waker};
 
+pub(super) use super::update_platform::Services;
+use super::update_platform::{
+    self as platform, download, DownloadEvent, Downloaded, InstallMethod, SelectedAssets,
+    UpdateInfo,
+};
 use super::window::{self, Appearance};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::{t, tfmt};
 use crate::rune_ui::card::{self, Action, Feature, WIDTH};
 use crate::rune_ui::Icon;
 use crate::rune_ui::{glyph, styled, Glyph};
-use crate::update::UpdateInfo;
-use crate::update_window::download::{self, DownloadRequest, Downloaded, Event as DownloadEvent};
-use crate::update_window::install::{
-    self, InstallEvent, InstallMethod, InstallRequest, PackageFormat,
-};
-use crate::update_window::release::{self, SelectedAssets};
-use crate::update_window::running::{self, RunningWindow};
+#[cfg(not(target_os = "windows"))]
+use crate::update_window::install::{self, InstallEvent, InstallRequest};
+#[cfg(not(target_os = "windows"))]
+use crate::update_window::running::RunningWindow;
 
 /// How often a blocked install looks again.
 const LOOK_AGAIN: f64 = 1.0;
 const PULSE_FRAME: f64 = 1.0 / 30.0;
-
-/// What the window asks of the rest of the app.
-#[derive(Clone, Copy)]
-pub(super) struct Services {
-    /// The files this system needs from a release.
-    pub assets: fn(PackageFormat, &str) -> Result<SelectedAssets, String>,
-    /// Download, reporting each event until the last.
-    pub download: fn(DownloadRequest, Arc<AtomicBool>, &mut dyn FnMut(DownloadEvent)),
-    /// Install, reporting each event until the last.
-    pub install: fn(InstallRequest, &mut dyn FnMut(InstallEvent)),
-    pub size: fn(&Path) -> u64,
-    /// Only a GNOME session takes the extension archive.
-    pub gnome: fn() -> bool,
-    pub recording: fn() -> bool,
-    /// One line per kind of open window.
-    pub open_work: fn() -> Vec<String>,
-    pub windows: fn() -> Vec<RunningWindow>,
-    /// Ask the windows to close; returns those still open.
-    pub close: fn(&[i32]) -> Vec<i32>,
-    pub reopen: fn(Vec<Vec<String>>),
-    /// Stop the daemon and start the installed one.
-    pub restart: fn(&InstallMethod),
-    pub terminal: fn() -> Result<(), String>,
-    pub snooze: fn(&UpdateInfo),
-    /// Open a page; false when no browser could be started.
-    pub open: fn(&str) -> bool,
-    pub spawn: fn(Box<dyn FnOnce() + Send>),
-}
-
-impl Services {
-    pub(super) fn system() -> Self {
-        Self {
-            assets: |format, version| {
-                let assets = release::fetch_assets(version).map_err(|error| {
-                    tfmt("Could not check the release: {error}", &[("error", &error)])
-                })?;
-                let fedora = match format {
-                    PackageFormat::Rpm => release::host_fedora_version(),
-                    _ => None,
-                };
-                release::select_assets(&assets, format, version, fedora)
-                    .map_err(|error| error.message())
-            },
-            download: |request, cancel, report| match download::start(request, cancel) {
-                Ok(events) => {
-                    while let Ok(event) = events.recv_blocking() {
-                        report(event);
-                    }
-                }
-                Err(error) => report(DownloadEvent::Failed(error)),
-            },
-            install: |request, report| {
-                let events = install::start(request);
-                while let Ok(event) = events.recv_blocking() {
-                    report(event);
-                }
-            },
-            size: |path| std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
-            gnome: crate::gnome_extension::is_gnome_session,
-            recording: running::recording_active,
-            open_work: || running::summary(&running::open_work()),
-            windows: running::running_windows,
-            close: |pids| {
-                for &pid in pids {
-                    running::request_graceful_close(pid);
-                }
-                running::wait_for_windows_to_close(pids, crate::update_window::CLOSE_WAIT_TIMEOUT)
-            },
-            reopen: crate::update_window::reopen_windows,
-            restart,
-            terminal: crate::update::launch_update,
-            snooze: crate::update::snooze_prompt,
-            open: |url| crate::utils::open::open_url(url).is_ok(),
-            spawn: |job| {
-                std::thread::spawn(job);
-            },
-        }
-    }
-}
-
-/// Stop the daemon, wait for it to let go of its name, and start the installed
-/// one.
-fn restart(method: &InstallMethod) {
-    crate::daemon::stop_daemon_via_dbus();
-    for _ in 0..install::RESTART_ATTEMPTS {
-        std::thread::sleep(install::RESTART_WAIT);
-        if !crate::daemon::is_daemon_running() {
-            break;
-        }
-    }
-    let result = match method {
-        InstallMethod::Flatpak => crate::update_window::spawn_flatpak_daemon(),
-        _ => install::spawn_daemon(&crate::update_window::binary_path()),
-    };
-    if let Err(error) = result {
-        eprintln!("[update] Could not restart ApexShot: {error}");
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Page {
@@ -156,12 +60,21 @@ pub(super) struct Transfer {
 enum Message {
     Assets(Result<SelectedAssets, String>),
     Download(u64, DownloadEvent),
+    #[cfg(not(target_os = "windows"))]
     Install(InstallEvent),
+    #[cfg(not(target_os = "windows"))]
     Closed {
         windows: Vec<RunningWindow>,
         survivors: Vec<i32>,
     },
+    #[cfg(not(target_os = "windows"))]
     Restarted,
+    /// What reopens the windows that closed, unless one stayed.
+    #[cfg(target_os = "windows")]
+    Closed(Result<Vec<Vec<String>>, platform::StillOpen>),
+    /// The installer is running.
+    #[cfg(target_os = "windows")]
+    Launched,
     LinkFailed,
     /// A second launch asked for this window.
     Present,
@@ -243,6 +156,7 @@ impl State {
     }
 
     /// A native package stops every ApexShot process while it installs.
+    #[cfg(not(target_os = "windows"))]
     fn native(&self) -> bool {
         matches!(
             self.method,
@@ -266,6 +180,7 @@ impl State {
         }));
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn fetch_assets(&mut self) {
         let (InstallMethod::PackageKit(format) | InstallMethod::Pkexec(format)) = self.method
         else {
@@ -285,6 +200,7 @@ impl State {
     }
 
     /// The primary button of the first page, and of the failed one.
+    #[cfg(not(target_os = "windows"))]
     fn begin(&mut self) {
         match self.method.clone() {
             InstallMethod::Terminal => {
@@ -322,12 +238,7 @@ impl State {
         };
         self.page = Page::Downloading;
 
-        let extension = selected.extension.filter(|_| (self.services.gnome)());
-        let request = DownloadRequest {
-            package: selected.package,
-            checksums: selected.checksums,
-            extension,
-        };
+        let request = platform::download_request(&self.services, &self.update, selected);
         let (download, cancel, generation) =
             (self.services.download, self.cancel.clone(), self.generation);
         self.run(move |report| {
@@ -338,6 +249,7 @@ impl State {
     }
 
     /// "Install now": the checks that protect open work, then the install.
+    #[cfg(not(target_os = "windows"))]
     fn request_install(&mut self) {
         if self.native() {
             if (self.services.recording)() {
@@ -355,6 +267,7 @@ impl State {
 
     /// Close each window through its own close handlers, so the editors save,
     /// and install once they are gone.
+    #[cfg(not(target_os = "windows"))]
     fn close_and_install(&mut self) {
         if self.native() && (self.services.recording)() {
             self.page = Page::Recording { running: true };
@@ -380,6 +293,7 @@ impl State {
         });
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn install_download(&mut self) {
         let Some(downloaded) = self.downloaded.clone() else {
             return;
@@ -389,6 +303,7 @@ impl State {
         self.install(Some(downloaded.package), downloaded.extension);
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn install(
         &mut self,
         package: Option<std::path::PathBuf>,
@@ -409,6 +324,7 @@ impl State {
         });
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn reopen_closed(&mut self) {
         (self.services.reopen)(std::mem::take(&mut self.reopen));
     }
@@ -417,6 +333,7 @@ impl State {
     fn leave(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         // An install that closed windows owes them back.
+        #[cfg(not(target_os = "windows"))]
         if self.page == Page::Done {
             self.reopen_closed();
         }
@@ -424,6 +341,7 @@ impl State {
         (self.services.snooze)(&self.update);
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn installed(&mut self, installed: install::Installed) {
         use crate::gnome_extension::ExtensionRefresh;
 
@@ -488,20 +406,26 @@ impl State {
                     DownloadEvent::Cancelled => {}
                 }
             }
+            #[cfg(not(target_os = "windows"))]
             Message::Install(InstallEvent::Status(status)) => self.status = status,
+            #[cfg(not(target_os = "windows"))]
             Message::Install(InstallEvent::Progress(fraction)) => self.fraction = fraction,
+            #[cfg(not(target_os = "windows"))]
             Message::Install(InstallEvent::Finished(installed)) => self.installed(installed),
             // The authentication dialog was dismissed: the package is still
             // there, and the old build can have its windows straight back.
+            #[cfg(not(target_os = "windows"))]
             Message::Install(InstallEvent::Cancelled) => {
                 self.reopen_closed();
                 self.note = Some(t("Installation was cancelled."));
                 self.page = Page::Ready;
             }
+            #[cfg(not(target_os = "windows"))]
             Message::Install(InstallEvent::Failed(why)) => {
                 self.reopen_closed();
                 self.fail(why);
             }
+            #[cfg(not(target_os = "windows"))]
             Message::Closed { windows, survivors } => {
                 if survivors.is_empty() {
                     self.reopen = windows
@@ -526,8 +450,27 @@ impl State {
                     "An export is still running. Let it finish, then try again.",
                 ));
             }
+            #[cfg(not(target_os = "windows"))]
             Message::Restarted => {
                 self.reopen_closed();
+                tx.close_window();
+            }
+            #[cfg(target_os = "windows")]
+            Message::Closed(Ok(reopen)) => {
+                self.reopen = reopen;
+                self.install_download();
+            }
+            #[cfg(target_os = "windows")]
+            Message::Closed(Err(platform::StillOpen)) => {
+                self.retry_to_ready = true;
+                self.fail(t(
+                    "ApexShot could not close every window. Close them, then try again.",
+                ));
+            }
+            // The installer and its watcher are running by now.
+            #[cfg(target_os = "windows")]
+            Message::Launched => {
+                self.leave();
                 tx.close_window();
             }
             Message::LinkFailed => self.link_failed = true,
@@ -567,6 +510,70 @@ impl State {
             _ => {}
         }
         changed
+    }
+}
+
+/// Windows downloads the release's installer and hands over to it, through the
+/// same steps as the GTK window.
+#[cfg(target_os = "windows")]
+impl State {
+    /// The release already names its installer.
+    fn fetch_assets(&mut self) {
+        self.assets = Some(self.update.assets());
+    }
+
+    fn begin(&mut self) {
+        self.download();
+    }
+
+    /// "Install now": hold for an export, list the open windows, or install.
+    fn request_install(&mut self) {
+        match platform::gate(&self.services.install) {
+            platform::Gate::Exporting => self.export_blocked(),
+            platform::Gate::Clear => self.install_download(),
+            platform::Gate::Open(open) => {
+                self.page = Page::Work(platform::open_windows::summary(&open));
+            }
+        }
+    }
+
+    fn close_and_install(&mut self) {
+        let open = match platform::gate(&self.services.install) {
+            platform::Gate::Exporting => return self.export_blocked(),
+            platform::Gate::Clear => return self.install_download(),
+            platform::Gate::Open(open) => open,
+        };
+        self.status = t("Saving your work…");
+        self.fraction = None;
+        self.page = Page::Installing;
+        let effects = self.services.install;
+        self.run(move |report| {
+            report(Message::Closed(platform::close_windows(&effects, &open)));
+        });
+    }
+
+    fn install_download(&mut self) {
+        let Some(downloaded) = self.downloaded.clone() else {
+            return;
+        };
+        let reopen = std::mem::take(&mut self.reopen);
+        match platform::start_installer(&self.services.install, &downloaded.package, reopen) {
+            // The installer replaces this program, so the window goes. Until it
+            // does, nothing is left to press twice.
+            Ok(()) => {
+                self.status = t("Installing...");
+                self.page = Page::Installing;
+                self.run(|report| report(Message::Launched));
+            }
+            Err(why) => self.fail(why),
+        }
+    }
+
+    fn export_blocked(&mut self) {
+        self.retry_to_ready = true;
+        self.fail(t(
+            "An export is still running. Let it finish, then try again.",
+        ));
     }
 }
 
@@ -663,8 +670,8 @@ pub(super) fn content(s: &State, th: &Theme) -> card::Card {
                 tfmt("ApexShot v{version} is ready to install.", &version),
             );
             content.extra = Some(available_extra(s, th));
-            if let InstallMethod::Unsupported(why) = &s.method {
-                content.notes.push(why.clone());
+            if let Some(why) = platform::refusal(&s.method) {
+                content.notes.push(why.to_string());
             }
             if s.link_failed {
                 content.notes.push(t(
@@ -673,11 +680,7 @@ pub(super) fn content(s: &State, th: &Theme) -> card::Card {
                 content.notes.push(s.update.release_url.clone());
             }
             let mut now = Action::new("primary", t("Update now"));
-            now.enabled = match s.method {
-                InstallMethod::Terminal | InstallMethod::Flatpak => true,
-                InstallMethod::PackageKit(_) | InstallMethod::Pkexec(_) => s.assets.is_some(),
-                InstallMethod::Unsupported(_) => false,
-            };
+            now.enabled = platform::can_start(&s.method, s.assets.is_some());
             content.main = Some(now);
             content.others = vec![Action::new("later", t("Later"))];
             content
@@ -743,13 +746,8 @@ pub(super) fn content(s: &State, th: &Theme) -> card::Card {
             content
         }
         Page::Installing => {
-            let mut content = update(
-                t("Installing update"),
-                tfmt(
-                    "ApexShot v{version} is being installed. Keep this window open.",
-                    &version,
-                ),
-            );
+            let (title, body) = platform::installing_copy(&s.update.version);
+            let mut content = update(title, body);
             content.extra = Some(match s.fraction {
                 Some(done) => card::progress(
                     th,
@@ -809,7 +807,7 @@ fn press(s: &mut State, id: &str, tx: &mut Tx) {
         "primary" => {
             s.begin();
             // The terminal updater takes over from here.
-            if s.method == InstallMethod::Terminal && s.page != Page::Failed {
+            if platform::hands_over(&s.method) && s.page != Page::Failed {
                 s.leave();
                 tx.close_window();
             }
@@ -824,6 +822,7 @@ fn press(s: &mut State, id: &str, tx: &mut Tx) {
                 s.begin();
             }
         }
+        #[cfg(not(target_os = "windows"))]
         "restart" => {
             s.restarting = true;
             let (restart, method) = (s.services.restart, s.method.clone());
@@ -876,6 +875,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 /// Show the window for `update`; `present` hears a second launch.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn run(update: UpdateInfo, present: async_channel::Receiver<()>) {
     let method = install::detect();
     let restartable = match method {
@@ -891,6 +891,22 @@ pub(crate) fn run(update: UpdateInfo, present: async_channel::Receiver<()>) {
         Appearance::load(),
     );
     state.present = Some(present);
+    open(state);
+}
+
+/// Show the window for the release the Windows check found.
+#[cfg(target_os = "windows")]
+pub(crate) fn run(release: platform::Release) {
+    open(State::new(
+        release.into(),
+        InstallMethod,
+        false,
+        Services::system(),
+        Appearance::load(),
+    ));
+}
+
+fn open(state: State) {
     let mut spec = window::spec(window::Card {
         title: t("ApexShot Update"),
         width: WIDTH,
@@ -899,6 +915,8 @@ pub(crate) fn run(update: UpdateInfo, present: async_channel::Receiver<()>) {
         setup: Some(ready),
     });
     spec.on_key = Some(on_key);
+    // Rune ends the process as the window closes, so whatever an update owes
+    // (the installer, its watcher, reopened windows) is started before that.
     App::new(spec)
         .with_state(state)
         .fit_content_height()
