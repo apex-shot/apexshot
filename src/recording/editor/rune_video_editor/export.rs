@@ -1,6 +1,7 @@
 //! The export sheet and the progress card, over the full editor's settings.
 use super::{theme::Theme, widgets as w, Clip, Editor, VideoEditState};
-use crate::capture::editor::rune_image_editor::icons::Icon;
+use crate::capture::editor::rune_image_editor::{cloud_cards, icons::Icon, modal::ModalHost};
+use crate::cloud::upload::{CloudLimit, UploadError};
 use crate::recording::editor::{
     export_rate,
     export_settings::{Codec, ExportPhase, ExportProgress, ExportSettings, HardwarePreference},
@@ -171,22 +172,27 @@ impl Job {
     }
 }
 
+/// What an upload left behind: a line for the card, and any limit to raise.
+/// The flag marks a limit that is close rather than reached.
+pub(super) struct Uploaded {
+    note: String,
+    limits: Vec<(CloudLimit, bool)>,
+}
+
 /// The card left behind once an export ends.
 pub(super) struct Finished {
     title: &'static str,
     notes: Vec<String>,
     path: Option<PathBuf>,
-    upload: Option<mpsc::Receiver<String>>,
+    upload: Option<mpsc::Receiver<Uploaded>>,
 }
 
 impl Finished {
-    pub fn poll(&mut self) -> bool {
-        let Some(note) = self.upload.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return false;
-        };
+    pub fn poll(&mut self) -> Option<Vec<(CloudLimit, bool)>> {
+        let uploaded = self.upload.as_ref()?.try_recv().ok()?;
         self.upload = None;
-        self.notes.push(note);
-        true
+        self.notes.push(uploaded.note);
+        Some(uploaded.limits)
     }
 }
 
@@ -196,7 +202,7 @@ impl Editor {
         let Some(c) = &self.clip else { return };
         match reserve_copy_export_path(&c.model) {
             Some(path) => self.start_export(path, true),
-            None => self.status = "Could not reserve a file for the export".into(),
+            None => self.export_error("ApexShot could not reserve a file for the export."),
         }
     }
 
@@ -222,7 +228,7 @@ impl Editor {
         .filter("MP4 video", &["mp4"]);
         tx.save_file(options, |s: &mut Editor, result, _: &mut Tx| match result {
             Ok(Some(path)) => s.start_export(path, false),
-            Err(e) => s.status = format!("Export failed: {e}"),
+            Err(e) => s.export_error(format!("ApexShot could not export this recording.\n\n{e}")),
             _ => {}
         });
     }
@@ -242,7 +248,7 @@ impl Editor {
         }
         // A clipboard export arrives with its own freshly reserved file.
         if !copy && path.symlink_metadata().is_ok() {
-            self.status = "Choose a new file name to avoid replacing an existing file".into();
+            self.export_error("Choose a new file name to avoid replacing an existing file.");
             return;
         }
         let mut model = c.model.clone();
@@ -275,7 +281,7 @@ impl Editor {
         });
     }
 
-    fn upload_export(&mut self, _: &mut Tx) {
+    pub(super) fn upload_export(&mut self, _: &mut Tx) {
         let (Some(done), Some(wake)) = (&mut self.finished, self.wake.clone()) else {
             return;
         };
@@ -284,8 +290,9 @@ impl Editor {
         };
         let config = crate::config::load_config();
         if crate::cloud::sign_in::needs_apexshot_sign_in(&config) {
-            done.notes
-                .push("Sign in to ApexShot in Settings, then upload again.".into());
+            self.open_modal(cloud_cards::sign_in(|s: &mut Editor, tx| {
+                s.upload_export(tx)
+            }));
             return;
         }
         if !crate::cloud::upload::is_configured(&config) {
@@ -297,16 +304,29 @@ impl Editor {
             let outcome = crate::cloud::upload::upload_file_with_notifications_without_clipboard(
                 &config, &path,
             );
-            match outcome.result {
+            let mut limits = Vec::new();
+            let note = match outcome.result {
                 Ok(result) => {
+                    limits.extend(
+                        outcome
+                            .heads_up
+                            .into_iter()
+                            .flat_map(|heads_up| heads_up.cards)
+                            .map(|limit| (limit, true)),
+                    );
                     if crate::utils::clipboard::copy_text_to_clipboard(&result.share_url).is_ok() {
                         format!("Link copied: {}", result.share_url)
                     } else {
                         result.share_url
                     }
                 }
+                Err(UploadError::UpgradeRequired(limit)) => {
+                    limits.push((limit, false));
+                    "Upload failed".into()
+                }
                 Err(_) => "Upload failed".into(),
-            }
+            };
+            Uploaded { note, limits }
         }));
     }
 

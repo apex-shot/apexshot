@@ -1,7 +1,7 @@
 //! A pending source-pixel selection. Neither the project nor the export
 //! snapshot sees a crop until the user applies it.
 use super::{
-    image_editor::{options, CropDrag},
+    image_editor::{icons::Icon, CropDrag},
     raster,
     theme::Theme,
     widgets as w, Clip, Editor, VideoEditState,
@@ -10,8 +10,9 @@ use crate::capture::editor::{
     render::draw_crop_overlay,
     types::{CropAspectRatio as Ratio, Point, Rect, ViewTransform},
 };
+use crate::i18n::t as tr;
 use crate::recording::editor::model::even_dimension;
-use rune::{el, Color, Cursor, El, Phase, SurfaceFit, Tx};
+use rune::{col, el, row, Color, Cursor, El, Phase, SurfaceFit, Tx};
 
 pub(super) struct Crop {
     full: Rect,
@@ -54,32 +55,99 @@ impl Crop {
         }
     }
 
-    pub(super) fn bar(&self, t: &Theme) -> El {
+    /// The crop card over the editor: the recording with its handles, the
+    /// ratio chips, then Reset, the size and Done.
+    pub(super) fn dialog(&self, clip: &Clip, window: (f32, f32), t: &Theme, dark: bool) -> El {
+        // preview() keeps 12 points round the video for its handles.
+        let (sw, sh) = (self.full.width as f32, self.full.height as f32);
+        let room = ((window.0 - 64.0).min(900.0), (window.1 - 232.0).max(120.0));
+        let scale = ((room.0 - 24.0) / sw).min((room.1 - 24.0) / sh).max(0.0);
+        let canvas = [sw * scale + 24.0, sh * scale + 24.0];
         let size = format!(
             "{} × {}",
             even_dimension(self.rect.width as u32),
             even_dimension(self.rect.height as u32)
         );
-        options::pill(t)
-            .key("crop-bar")
-            .child(w::text_button("crop-reset", "Reset", t, false).on_press(
-                |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.crop {
-                        c.rect = c.full;
-                        c.ratio = Ratio::Freeform;
-                    }
-                },
-            ))
-            .child(w::label(&size, 12.0, 500.0, t.text_secondary))
-            .child(
-                w::text_button("crop-cancel", "Cancel", t, false)
-                    .fill(Color::TRANSPARENT)
-                    .on_press(|s: &mut Editor, _: &mut Tx| s.crop = None),
+        let close = |s: &mut Editor| s.crop = None;
+        let card = col()
+            .key("crop-card")
+            .role("dialog")
+            .label(tr("Crop video"))
+            .modal(false, close)
+            .w(canvas[0].max(460.0))
+            .radius(22.0)
+            .fill(if dark {
+                Color::srgb(0x202020)
+            } else {
+                Color::WHITE
+            })
+            .border(1.0, t.border)
+            .shadow(
+                16.0,
+                44.0,
+                Color::BLACK.alpha(if dark { 0.38 } else { 0.18 }),
             )
             .child(
-                w::text_button("crop-apply", "Apply", t, true)
-                    .on_press(|s: &mut Editor, _: &mut Tx| s.apply_crop()),
+                row()
+                    .w_full()
+                    .h(56.0)
+                    .px(16.0)
+                    .items_center()
+                    .child(el().size(32.0, 32.0))
+                    .child(row().grow(1.0).justify_center().child(w::label(
+                        &tr("Crop video"),
+                        18.0,
+                        600.0,
+                        t.text,
+                    )))
+                    .child(
+                        w::plain_icon_button("crop-close", Icon::Close, "Close", t)
+                            .size(32.0, 32.0)
+                            .on_press(move |s: &mut Editor, _: &mut Tx| close(s)),
+                    ),
             )
+            .child(
+                el().w_full()
+                    .h(canvas[1])
+                    .fill(if dark {
+                        Color::srgb(0x111111)
+                    } else {
+                        Color::srgb(0xECEDEF)
+                    })
+                    .center()
+                    .child(self.preview(clip, canvas)),
+            )
+            .child(row().w_full().h(48.0).center().child(self.ratios(t)))
+            .child(
+                row()
+                    .w_full()
+                    .h(64.0)
+                    .px(16.0)
+                    .items_center()
+                    .justify_between()
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+                    .child(
+                        w::text_button("crop-reset", tr("Reset"), t, false).on_press(
+                            |s: &mut Editor, _: &mut Tx| {
+                                if let Some(c) = &mut s.crop {
+                                    c.rect = c.full;
+                                    c.ratio = Ratio::Freeform;
+                                }
+                            },
+                        ),
+                    )
+                    .child(w::label(&size, 13.0, 400.0, t.text_secondary))
+                    .child(
+                        w::text_button("crop-done", tr("Done"), t, true)
+                            .on_press(|s: &mut Editor, _: &mut Tx| s.apply_crop()),
+                    ),
+            );
+        el().key("crop-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(0.45))
+            .center()
+            .on_press(|_: &mut Editor, _: &mut Tx| {})
+            .child(card)
     }
 
     pub(super) fn ratios(&self, t: &Theme) -> El {

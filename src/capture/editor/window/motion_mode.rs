@@ -21,6 +21,11 @@ mod typography;
 pub(in crate::capture::editor) use typography::{font_entries, font_matches_query, FontEntry};
 mod upscale_preview;
 pub(super) use upscale_preview::{choose_export_scale, show_output_result, OutputResult};
+/// The comparison's drawing and its helpers, shared with the Rune editor.
+pub(in crate::capture::editor) use upscale_preview::{
+    draw_comparison, input_unavailable_reason, mode_label, placement, progress_message,
+    render_comparison, worth_enlarging, Look, Placement, Zoom,
+};
 mod watermark;
 mod watermark_pad;
 mod widgets;

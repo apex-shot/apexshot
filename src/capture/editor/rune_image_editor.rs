@@ -8,6 +8,8 @@
 pub(crate) mod appearance;
 #[path = "rune_image_editor/canvas.rs"]
 mod canvas;
+#[path = "rune_image_editor/cloud_cards.rs"]
+pub(crate) mod cloud_cards;
 #[path = "rune_image_editor/cursor.rs"]
 mod cursor;
 #[path = "rune_image_editor/fill.rs"]
@@ -17,7 +19,7 @@ pub(crate) mod icons;
 #[path = "rune_image_editor/interaction.rs"]
 mod interaction;
 #[path = "rune_image_editor/modal.rs"]
-mod modal;
+pub(crate) mod modal;
 #[path = "rune_image_editor/motion.rs"]
 mod motion;
 use motion::Sample;
@@ -43,6 +45,8 @@ mod toolbar;
 mod transform;
 #[path = "rune_image_editor/transport.rs"]
 pub(crate) mod transport;
+#[path = "rune_image_editor/upscale_sheet.rs"]
+mod upscale_sheet;
 #[path = "rune_image_editor/widgets.rs"]
 pub(crate) mod widgets;
 
@@ -51,6 +55,8 @@ use rune::{
     KeyEvent, Mods, Pixels, TextEdit, TextStyle, Titlebar, Tx,
 };
 use std::path::PathBuf;
+
+use modal::ModalHost;
 
 use super::color::{load_persisted_custom_slot_colors, save_persisted_custom_slot_colors};
 use super::image_transform::StaticImageTransform;
@@ -62,6 +68,7 @@ use super::types::{
     AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,
     Point, Rect, Tool, ViewTransform,
 };
+use super::upscale::SourceUpscale;
 use super::window::background_panel;
 use super::EditorError;
 use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
@@ -92,6 +99,45 @@ pub(super) enum AppearanceSection {
 pub(crate) struct Wallpaper {
     pub pixels: Pixels,
     pub path: PathBuf,
+}
+
+/// What a background output job tells the window.
+enum Report {
+    Card(modal::OutputModal),
+    Limit(crate::cloud::upload::CloudLimit, bool),
+}
+
+struct Reports {
+    send: std::sync::mpsc::Sender<Report>,
+    receive: std::sync::mpsc::Receiver<Report>,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        let (send, receive) = std::sync::mpsc::channel();
+        Self { send, receive }
+    }
+}
+
+impl ModalHost for RuneImageEditorState {
+    fn modals(&self) -> &modal::Modals<Self> {
+        &self.modals
+    }
+
+    fn modals_mut(&mut self) -> &mut modal::Modals<Self> {
+        &mut self.modals
+    }
+
+    fn modal_waker(&self) -> Option<rune::Waker> {
+        self.waker.clone()
+    }
+
+    fn before_modal(&mut self) {
+        self.close_menu();
+        if self.text_edit_active() {
+            self.commit_text_edit();
+        }
+    }
 }
 
 pub(super) struct RuneImageEditorState {
@@ -150,10 +196,14 @@ pub(super) struct RuneImageEditorState {
     picker: Option<picker::Picker>,
     /// The Background tile popover that is open.
     fill: Option<fill::Fill>,
-    /// The modal card raised over the editor, if any.
-    modal: Option<modal::Modal>,
-    /// Where a background Share reports its finished card.
-    output_inbox: Option<std::sync::mpsc::Receiver<modal::OutputModal>>,
+    /// The modal cards raised over the editor.
+    modals: modal::Modals<RuneImageEditorState>,
+    /// The upscale question or comparison, ahead of the save dialog.
+    upscale: Option<upscale_sheet::Upscale>,
+    /// Background Share and export results.
+    reports: Reports,
+    /// An upscaled export is still being written.
+    exporting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the window when a background output finishes.
     waker: Option<rune::Waker>,
     frame_width: TextEdit,
@@ -214,8 +264,10 @@ impl RuneImageEditorState {
                 menu: None,
                 picker: None,
                 fill: None,
-                modal: None,
-                output_inbox: None,
+                modals: Default::default(),
+                upscale: None,
+                reports: Default::default(),
+                exporting: Default::default(),
                 waker: None,
                 frame_width: TextEdit::default(),
                 frame_height: TextEdit::default(),
@@ -274,8 +326,10 @@ impl RuneImageEditorState {
             menu: None,
             picker: None,
             fill: None,
-            modal: None,
-            output_inbox: None,
+            modals: Default::default(),
+            upscale: None,
+            reports: Default::default(),
+            exporting: Default::default(),
             waker: None,
             frame_width: TextEdit::default(),
             frame_height: TextEdit::default(),
@@ -1452,7 +1506,41 @@ impl RuneImageEditorState {
         else {
             return;
         };
-        if !self.studio_gate(capabilities, |s, tx| s.export_dialog(tx), None) {
+        if self.exporting.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        // A blocked document goes straight to the Studio card. Otherwise
+        // offer enhancement before the destination chooser opens.
+        if crate::studio_entitlement::ensure_export_allowed(capabilities).is_ok()
+            && self.offer_upscale()
+        {
+            return;
+        }
+        self.export_scaled(SourceUpscale::Off, tx);
+    }
+
+    fn export_scaled(&mut self, scale: SourceUpscale, tx: &mut Tx) {
+        let Some(mut capabilities) = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.studio_capabilities())
+        else {
+            return;
+        };
+        capabilities.image_upscale = scale != SourceUpscale::Off;
+        let choice = std::rc::Rc::new(std::cell::Cell::new(scale));
+        let escape = (scale != SourceUpscale::Off).then(|| {
+            let choice = choice.clone();
+            modal::StudioEscape {
+                label: crate::i18n::t("Export without upscaling"),
+                run: Box::new(move |_: &mut Self| choice.set(SourceUpscale::Off)),
+            }
+        });
+        if !self.studio_gate(
+            capabilities,
+            move |s, tx| s.export_scaled(choice.get(), tx),
+            escape,
+        ) {
             return;
         }
         let access = crate::studio_entitlement::studio_access(capabilities);
@@ -1474,41 +1562,72 @@ impl RuneImageEditorState {
             options,
             move |s: &mut RuneImageEditorState, result, _: &mut Tx| {
                 if let Ok(Some(path)) = result {
-                    s.save_export(path, access);
+                    s.save_export(path, scale, access);
                 }
             },
         );
     }
 
-    fn save_export(&mut self, path: PathBuf, access: crate::studio_entitlement::StudioAccess) {
-        let outcome = match &self.editor {
-            Some(editor) => editor
-                .to_final_image()
-                .map_err(|error| error.to_string())
-                .and_then(|image| {
-                    image.save(&path).map_err(|error| {
-                        format!("Failed to export image to {}: {error}", path.display())
-                    })
-                }),
-            None => return,
-        };
-        match outcome {
-            Ok(()) => {
-                let remaining = crate::studio_entitlement::finish_trial_export(access);
-                self.open_modal(modal::Modal::output(
-                    crate::i18n::t("Export complete"),
-                    path.display().to_string(),
-                    remaining,
-                    crate::i18n::t("Open folder"),
-                    modal::OutputAction::OpenFolder(path),
-                ));
+    /// Writes the file. Enhancement is slow, so it renders on a thread and
+    /// reports back; a plain export finishes at once.
+    fn save_export(
+        &mut self,
+        path: PathBuf,
+        scale: SourceUpscale,
+        access: crate::studio_entitlement::StudioAccess,
+    ) {
+        let Some(editor) = &self.editor else { return };
+        if scale == SourceUpscale::Off {
+            match write_export(editor, &path) {
+                Ok(()) => {
+                    let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+                }
+                Err(error) => export_failed(&error),
             }
-            Err(error) => crate::utils::notify::desktop_notification_important(
-                &crate::i18n::t("Export failed"),
-                &error,
-            ),
+            return;
         }
+        let snapshot = editor.export_snapshot();
+        let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
+        let exporting = self.exporting.clone();
+        exporting.store(true, std::sync::atomic::Ordering::Release);
+        std::thread::spawn(move || {
+            let mut edited = snapshot();
+            edited.source_upscale = scale;
+            match write_export(&edited, &path) {
+                Ok(()) => {
+                    let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    let _ = reports.send(Report::Card(exported_card(path, remaining)));
+                }
+                Err(error) => export_failed(&error),
+            }
+            exporting.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
     }
+}
+
+fn write_export(editor: &EditorState, path: &std::path::Path) -> Result<(), String> {
+    let image = editor.to_final_image().map_err(|error| error.to_string())?;
+    image
+        .save(path)
+        .map_err(|error| format!("Failed to export image to {}: {error}", path.display()))
+}
+
+fn exported_card(path: PathBuf, remaining: Option<u32>) -> modal::OutputModal {
+    modal::OutputModal {
+        title: crate::i18n::t("Export complete"),
+        detail: path.display().to_string(),
+        remaining,
+        action_label: crate::i18n::t("Open folder"),
+        action: modal::OutputAction::OpenFolder(path),
+    }
+}
+
+fn export_failed(error: &str) {
+    crate::utils::notify::desktop_notification_important(&crate::i18n::t("Export failed"), error);
 }
 
 /// Fills `slot` with a small copy of `path`, unless it already holds one.
@@ -1662,6 +1781,7 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
             )
             .children(modal::view(s, &t, dark));
     }
+    let window = cx.window_size();
     row()
         .key("root")
         .w_full()
@@ -1685,6 +1805,7 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .children(fill::loupe(s, &t))
         .children(options::menu(s, &t))
         .children(s.motion.font_popup(&t))
+        .children(upscale_sheet::view(s, window, &t, dark))
         .children(modal::view(s, &t, dark))
 }
 
@@ -1705,19 +1826,16 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         s.thumbnail_titles = titles;
         s.sync_transform_views();
     }
-    let mut outputs = Vec::new();
-    if let Some(inbox) = &s.output_inbox {
-        while let Ok(output) = inbox.try_recv() {
-            outputs.push(output);
-        }
+    let reports: Vec<_> = s.reports.receive.try_iter().collect();
+    for report in reports {
+        s.open_modal(match report {
+            Report::Card(output) => modal::Modal::Output(output),
+            Report::Limit(limit, almost) => cloud_cards::limit(limit, almost),
+        });
+        changed = true;
     }
-    if !outputs.is_empty() {
-        s.output_inbox = None;
-        for output in outputs {
-            s.open_modal(modal::Modal::Output(output));
-            changed = true;
-        }
-    }
+    changed |= cloud_cards::poll(s, tx);
+    changed |= s.poll_upscale(tx);
     let typing = s.text_edit_active();
     if typing && now - s.last_blink > 0.5 {
         s.last_blink = now;
@@ -1738,7 +1856,14 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    if s.modal.is_some() {
+    if s.modals.is_open() {
+        return false;
+    }
+    if s.upscale.is_some() {
+        if ev.key == Key::Escape {
+            s.dismiss_upscale();
+            return true;
+        }
         return false;
     }
     if s.motion.active() {
@@ -1909,8 +2034,10 @@ mod tests {
             menu: None,
             picker: None,
             fill: None,
-            modal: None,
-            output_inbox: None,
+            modals: Default::default(),
+            upscale: None,
+            reports: Default::default(),
+            exporting: Default::default(),
             waker: None,
             frame_width: TextEdit::default(),
             frame_height: TextEdit::default(),
@@ -2029,6 +2156,11 @@ mod tests {
         rt.click("motion-clip-0");
         assert_eq!(rt.state.transform().zoom, 2.0);
         rt.click("switch-static");
+        // Leaving Motion with clips asks first, unless the user turned that off.
+        if rt.find("confirm-modal").is_some() {
+            assert_eq!(rt.state.transform().zoom, 2.0);
+            rt.click("confirm-primary");
+        }
         assert_eq!(rt.state.transform(), still);
     }
 
@@ -3238,14 +3370,14 @@ mod tests {
         rt.invalidate();
         rt.frame(0.016);
         assert!(rt.find("studio-license").is_some());
-        if let Some(modal::Modal::Studio(studio)) = rt.state.modal.as_mut() {
+        if let Some(modal::Modal::Studio(studio)) = rt.state.modals.current_mut() {
             studio.license.text = "not-a-license".to_string();
         }
         rt.invalidate();
         rt.frame(0.032);
         rt.click("studio-activate");
         rt.frame(0.048);
-        let feedback = match &rt.state.modal {
+        let feedback = match rt.state.modals.current() {
             Some(modal::Modal::Studio(studio)) => studio.feedback.clone(),
             _ => None,
         };

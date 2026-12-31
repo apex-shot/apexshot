@@ -445,11 +445,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     if file.is_some() {
         music = music.child(
             w::text_button("music-remove", "Remove music", t, false).on_press(
-                |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.model.sound.background_file = None;
-                    }
-                },
+                |s: &mut Editor, _: &mut Tx| s.confirm_delete(super::dialogs::Delete::Music),
             ),
         );
     }

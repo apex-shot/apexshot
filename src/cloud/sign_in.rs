@@ -891,7 +891,7 @@ fn set_code_cells(row: &GtkBox, code: &str) {
 }
 
 /// Time left on the code as `m:ss`.
-fn format_countdown(secs: u64) -> String {
+pub(crate) fn format_countdown(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
@@ -909,7 +909,7 @@ fn set_expiry(label: &Label, secs: u64) {
 }
 
 /// The one-line reason a device-authorization sign-in failed.
-fn login_error_message(error: &LoginError) -> String {
+pub(crate) fn login_error_message(error: &LoginError) -> String {
     match error {
         LoginError::Expired => t("This code expired. Try again to get a new one."),
         LoginError::Denied => t("Authorization was denied in the browser."),

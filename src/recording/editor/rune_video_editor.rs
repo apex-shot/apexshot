@@ -4,6 +4,7 @@
 mod audio;
 mod crop;
 mod cursor;
+mod dialogs;
 mod export;
 mod fills;
 mod frame;
@@ -18,7 +19,9 @@ use super::{
     ffmpeg, project, sound_peaks, window::sound_player::SoundSync, AudioMode, VideoEditState,
 };
 use crate::capture::editor::render::cairo_argb_to_rgba_image;
-use crate::capture::editor::rune_image_editor::{self as image_editor, theme, transport, widgets};
+use crate::capture::editor::rune_image_editor::{
+    self as image_editor, modal::ModalHost, theme, transport, widgets,
+};
 use gtk4::cairo::{Context, Format, ImageSurface};
 use rune::{
     App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState, Titlebar, Tx,
@@ -80,6 +83,7 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     image_editor::run_fitted((1560.0, 900.0), move |size| {
         App::new(spec(size))
             .with_state(state)
+            .on_close_request(dialogs::close_requested)
             .color_scheme(scheme)
             .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
     });
@@ -92,6 +96,9 @@ struct Editor {
     wake: Option<Waker>,
     loading: Option<mpsc::Receiver<anyhow::Result<VideoEditState>>>,
     clip: Option<Clip>,
+    modals: image_editor::modal::Modals<Editor>,
+    /// The next recording was picked by the user, not given at launch.
+    opened_by_user: bool,
     export: Option<export::Job>,
     finished: Option<export::Finished>,
     exporting_at: (u32, u64),
@@ -122,6 +129,8 @@ struct Clip {
     /// The sound clip whose controls the inspector shows.
     audio: Option<audio::Pick>,
     scan: Option<redact::Scan>,
+    /// The detectors the last scan was asked for.
+    scan_targets: crate::recording::editor::redaction::ScanTargets,
     draft: Option<redact::Draft>,
     // Shake and tail settings last pushed into the pointer sidecar.
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
@@ -223,11 +232,20 @@ impl Editor {
         };
     }
 
+    /// Load a recording the user picked or dropped.
+    fn open_picked(&mut self, path: PathBuf) {
+        self.opened_by_user = true;
+        self.load(path);
+        if self.loading.is_none() {
+            self.opened_by_user = false;
+        }
+    }
+
     fn choose(&mut self, tx: &mut Tx) {
         tx.open_file(
             FileDialogOptions::default().filter("MP4 video", &["mp4"]),
             |s: &mut Editor, result, _: &mut Tx| match result {
-                Ok(Some(path)) => s.load(path),
+                Ok(Some(path)) => s.open_picked(path),
                 Err(e) => s.status = format!("Open failed: {e}"),
                 _ => {}
             },
@@ -265,6 +283,7 @@ impl Clip {
             music: None,
             audio: None,
             scan: None,
+            scan_targets: Default::default(),
             draft: None,
             filters: None,
             model,
@@ -311,10 +330,21 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.crop = None;
                 s.fill = None;
                 s.finished = None;
+                s.modals = Default::default();
                 s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
                 s.status.clear();
+                let manual = s
+                    .clip
+                    .as_ref()
+                    .is_some_and(|c| !c.model.supports_auto_zoom());
+                if std::mem::take(&mut s.opened_by_user) && manual {
+                    s.notice_no_pointer();
+                }
             }
-            Err(e) => s.status = e.to_string(),
+            Err(e) => {
+                s.opened_by_user = false;
+                s.status = e.to_string();
+            }
         }
     }
     if s.export.as_ref().is_some_and(export::Job::finished) {
@@ -326,7 +356,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.exporting_at = (percent, left);
         tx.wake_after(Duration::from_millis(100));
     }
-    changed |= s.finished.as_mut().is_some_and(export::Finished::poll);
+    if let Some(limits) = s.finished.as_mut().and_then(export::Finished::poll) {
+        for (limit, almost) in limits {
+            s.open_modal(image_editor::cloud_cards::limit(limit, almost));
+        }
+        changed = true;
+    }
+    changed |= image_editor::cloud_cards::poll(s, tx);
     if let Some(found) = s.probing.as_ref().and_then(|rx| rx.try_recv().ok()) {
         s.codecs = Some(found);
         s.probing = None;
@@ -405,10 +441,15 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_millis(16));
         }
     }
+    changed |= s.poll_empty_scan();
     changed
 }
 
 fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A card on top takes the keys.
+    if s.modals.is_open() {
+        return false;
+    }
     // The export card is modal.
     if s.export.is_some() {
         return false;
@@ -500,14 +541,21 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
         Key::Delete | Key::Backspace => {
-            if c.delete_picked_redaction() {
-            } else if c.audio == Some(audio::Pick::Music) {
-                c.model.sound.background_file = None;
-                c.audio = None;
-            } else if c.model.selected_zoom.is_some() {
-                c.model.remove_selected_zoom();
-            } else {
-                c.keep(false);
+            // Masks go at once, as on the GTK lane; the rest asks first.
+            if !c.delete_picked_redaction() {
+                let what = if c.audio == Some(audio::Pick::Music) {
+                    Some(dialogs::Delete::Music)
+                } else if let Some(zoom) = c.model.selected_zoom {
+                    Some(dialogs::Delete::Zoom(zoom))
+                } else {
+                    c.model
+                        .selected_segment
+                        .filter(|&i| c.model.segments_kept.get(i) == Some(&true))
+                        .map(dialogs::Delete::Clip)
+                };
+                if let Some(what) = what {
+                    s.confirm_delete(what);
+                }
             }
         }
         _ => return false,
@@ -574,6 +622,72 @@ mod tests {
             "export-file",
         ] {
             assert!(rt.find(key).is_some(), "{key}");
+        }
+    }
+
+    fn runtime() -> Runtime<Editor> {
+        let model = VideoEditState::new(VideoMetadata {
+            path: "rune-cards-test.mp4".into(),
+            width: 1280,
+            height: 720,
+            duration_seconds: 6.0,
+            file_size_bytes: 0,
+            frame_rate: 30.0,
+            has_audio: true,
+        });
+        let state = Editor {
+            clip: Some(Clip::new(model, Arc::new(|| {}))),
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(state, view::workspace, (1320.0, 806.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn deleting_a_clip_asks_first() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(3.0);
+        c.split();
+        c.model.selected_segment = Some(1);
+        let kept = |rt: &Runtime<Editor>| {
+            let model = &rt.state.clip.as_ref().unwrap().model;
+            model.segments_kept.iter().filter(|&&kept| kept).count()
+        };
+        let delete = KeyEvent {
+            key: Key::Delete,
+            mods: Default::default(),
+        };
+        for (answer, left) in [("confirm-cancel", 2), ("confirm-primary", 1)] {
+            on_key(&mut rt.state, &delete, &mut Tx::default());
+            rt.invalidate();
+            rt.frame(0.016);
+            assert!(rt.find("confirm-modal").is_some());
+            assert_eq!(kept(&rt), 2);
+            rt.click(answer);
+            rt.frame(0.032);
+            assert!(rt.find("confirm-modal").is_none());
+            assert_eq!(kept(&rt), left);
+        }
+    }
+
+    #[test]
+    fn the_crop_card_applies_on_done_and_discards_on_close() {
+        let mut rt = runtime();
+        let cropped = |rt: &Runtime<Editor>| {
+            let model = &rt.state.clip.as_ref().unwrap().model;
+            model.crop.map(|r| (r.width, r.height))
+        };
+        for (leave, size) in [("crop-close", None), ("crop-done", Some((720, 720)))] {
+            rt.click("tool-crop");
+            rt.frame(0.016);
+            assert!(rt.find("crop-card").is_some());
+            rt.click("crop-1:1");
+            rt.click(leave);
+            rt.frame(0.032);
+            assert!(rt.find("crop-card").is_none());
+            assert_eq!(cropped(&rt), size);
         }
     }
 }

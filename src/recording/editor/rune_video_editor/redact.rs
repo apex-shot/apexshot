@@ -129,6 +129,7 @@ impl Clip {
         if self.scanning() {
             return;
         }
+        self.scan_targets = targets;
         self.pause();
         self.model.set_add_zoom_tool(false);
         self.model.redact.drawing = false;
@@ -145,7 +146,8 @@ impl Clip {
         }
     }
 
-    fn start_scan(&mut self, targets: ScanTargets, wake: Waker) {
+    pub(super) fn start_scan(&mut self, targets: ScanTargets, wake: Waker) {
+        self.scan_targets = targets;
         let cancel = Arc::new(AtomicBool::new(false));
         let session = &mut self.model.redact;
         session.scan = Some(cancel.clone());
@@ -691,7 +693,8 @@ fn scan_tile(
     targets: ScanTargets,
     t: &Theme,
 ) -> El {
-    tile(key, title, detail, false, t).on_press(move |s: &mut Editor, _: &mut Tx| {
+    tile(key, title, detail, false, t).on_press(move |s: &mut Editor, tx: &mut Tx| {
+        tx.request_poll();
         let wake = s.wake.clone();
         if let (Some(c), Some(wake)) = (&mut s.clip, wake) {
             c.request_scan(targets, wake);
@@ -987,9 +990,7 @@ pub(super) fn inspector(c: &Clip, t: &Theme) -> Option<El> {
                         .key(format!("delete-mask-{index}"))
                         .size(28., 28.)
                         .on_press(move |s: &mut Editor, _: &mut Tx| {
-                            if let Some(c) = &mut s.clip {
-                                c.delete_masks(&[index]);
-                            }
+                            s.confirm_delete(super::dialogs::Delete::Masks(vec![index]));
                         }),
                 ),
         );
@@ -1028,10 +1029,7 @@ pub(super) fn inspector(c: &Clip, t: &Theme) -> Option<El> {
         panel = panel.child(
             w::text_button("delete-group", "Remove all here", t, false).on_press(
                 move |s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.delete_masks(&masks);
-                        c.model.redact.selected_group = None;
-                    }
+                    s.confirm_delete(super::dialogs::Delete::Masks(masks.clone()));
                 },
             ),
         );

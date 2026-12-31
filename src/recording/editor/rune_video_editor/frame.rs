@@ -77,9 +77,6 @@ impl Editor {
 }
 
 pub(super) fn bar(s: &Editor, c: &Clip, t: &Theme) -> El {
-    if let Some(crop) = &s.crop {
-        return crop.bar(t);
-    }
     let caption = if c.model.dimension_preset == DimensionPreset::Custom {
         let (width, height) = c.model.canvas_dimensions();
         format!("{width} × {height}")
