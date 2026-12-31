@@ -19,6 +19,7 @@ use crate::settings::ui_support::{window_control_button, WindowControl};
 use crate::settings::windowing;
 
 use super::download::{self, Event};
+use super::install::{self, Gate, StillOpen};
 use super::open_windows::OpenWindow;
 use super::Release;
 
@@ -33,10 +34,6 @@ const PANE_WIDTH: f64 = 480.0;
 
 /// Inset of a page from the pane's edges.
 const PAGE_INSET: f64 = 36.0;
-
-/// How long the closed windows get to save and exit before the install is
-/// called off.
-const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) fn px(scale: f64, value: f64) -> i32 {
     (value * scale).round() as i32
@@ -519,6 +516,8 @@ pub(super) fn build_window(app: &Application, release: Release) {
         })
     };
 
+    let effects = install::Effects::system();
+
     // Start the downloaded installer. The update window closes right after,
     // so a detached watcher waits for the installer and reopens the windows
     // it closed with the new binaries.
@@ -532,22 +531,11 @@ pub(super) fn build_window(app: &Application, release: Release) {
             let Some(path) = state.borrow().downloaded.clone() else {
                 return;
             };
-            match launch_installer(&path) {
-                Ok(installer_pid) => {
-                    let commands = std::mem::take(&mut *reopen_commands.borrow_mut());
-                    super::open_windows::reopen_after_installer(installer_pid, commands);
-                    window.close();
-                }
+            let commands = std::mem::take(&mut *reopen_commands.borrow_mut());
+            match install::start_installer(&effects, &path, commands) {
+                Ok(()) => window.close(),
                 Err(error) => {
-                    // The old binaries are still the running ones, so the
-                    // windows that were closed can come straight back.
-                    super::open_windows::reopen(&std::mem::take(
-                        &mut *reopen_commands.borrow_mut(),
-                    ));
-                    failure_status.set_text(&tfmt(
-                        "Could not start the installer: {error}",
-                        &[("error", &error.to_string())],
-                    ));
+                    failure_status.set_text(&error);
                     failure_status.set_visible(true);
                     stack.set_visible_child_name("failed");
                 }
@@ -579,19 +567,14 @@ pub(super) fn build_window(app: &Application, release: Release) {
         let start_work_poll = start_work_poll.clone();
         let start_installer = start_installer.clone();
         let show_export_blocked = show_export_blocked.clone();
-        Rc::new(move || {
-            let open = super::open_windows::list();
-            if super::open_windows::any_busy(&open) {
-                show_export_blocked();
-                return;
+        Rc::new(move || match install::gate(&effects) {
+            Gate::Exporting => show_export_blocked(),
+            Gate::Clear => start_installer(),
+            Gate::Open(open) => {
+                refresh_work_list(&open);
+                stack.set_visible_child_name("work");
+                start_work_poll();
             }
-            if open.is_empty() {
-                start_installer();
-                return;
-            }
-            refresh_work_list(&open);
-            stack.set_visible_child_name("work");
-            start_work_poll();
         })
     };
 
@@ -610,28 +593,27 @@ pub(super) fn build_window(app: &Application, release: Release) {
         let stop_work_poll = stop_work_poll.clone();
         let show_export_blocked = show_export_blocked.clone();
         Rc::new(move || {
-            let open = super::open_windows::list();
-            if super::open_windows::any_busy(&open) {
-                stop_work_poll();
-                pulse.set(false);
-                show_export_blocked();
-                return;
-            }
-            if open.is_empty() {
-                start_installer();
-                return;
-            }
+            let open = match install::gate(&effects) {
+                Gate::Exporting => {
+                    stop_work_poll();
+                    pulse.set(false);
+                    show_export_blocked();
+                    return;
+                }
+                Gate::Clear => {
+                    start_installer();
+                    return;
+                }
+                Gate::Open(open) => open,
+            };
             stop_work_poll();
-            super::open_windows::request_close(&open);
             install_status.set_text(&t("Saving your work…"));
             pulse.set(true);
             stack.set_visible_child_name("installing");
 
             let (sender, receiver) = async_channel::bounded(1);
-            let pids: Vec<u32> = open.iter().map(|window| window.pid).collect();
             std::thread::spawn(move || {
-                let survivors = super::open_windows::wait_for_close(&pids, CLOSE_WAIT_TIMEOUT);
-                let _ = sender.send_blocking(survivors);
+                let _ = sender.send_blocking(install::close_windows(&effects, &open));
             });
 
             let stack = stack.clone();
@@ -641,35 +623,26 @@ pub(super) fn build_window(app: &Application, release: Release) {
             let reopen_commands = reopen_commands.clone();
             let start_installer = start_installer.clone();
             glib::spawn_future_local(async move {
-                let Ok(survivors) = receiver.recv().await else {
+                let Ok(closed) = receiver.recv().await else {
                     return;
                 };
-                if survivors.is_empty() {
-                    reopen_commands.replace(
-                        open.into_iter()
-                            .map(|window| window.reopen)
-                            .filter(|reopen| !reopen.is_empty())
-                            .collect(),
-                    );
-                    start_installer();
-                    return;
+                match closed {
+                    Ok(commands) => {
+                        reopen_commands.replace(commands);
+                        start_installer();
+                    }
+                    // A window did not close in time; leave the install for
+                    // later.
+                    Err(StillOpen) => {
+                        pulse.set(false);
+                        failure_status.set_text(&t(
+                            "ApexShot could not close every window. Close them, then try again.",
+                        ));
+                        failure_status.set_visible(true);
+                        retry_to_ready.set(true);
+                        stack.set_visible_child_name("failed");
+                    }
                 }
-                // A window did not close in time. Put back the ones that did
-                // and leave the install for later.
-                let closed: Vec<Vec<String>> = open
-                    .iter()
-                    .filter(|window| !survivors.contains(&window.pid))
-                    .map(|window| window.reopen.clone())
-                    .filter(|reopen| !reopen.is_empty())
-                    .collect();
-                super::open_windows::reopen(&closed);
-                pulse.set(false);
-                failure_status.set_text(&t(
-                    "ApexShot could not close every window. Close them, then try again.",
-                ));
-                failure_status.set_visible(true);
-                retry_to_ready.set(true);
-                stack.set_visible_child_name("failed");
             });
         })
     };
@@ -895,26 +868,6 @@ fn fact_line(text: &str) -> GtkBox {
     line.append(&label);
 
     line
-}
-
-/// Arguments for an in-place upgrade. The user accepted the licence and chose
-/// the install options on the first install, so the update shows only the
-/// installer's progress window: no wizard pages, no message boxes, and no
-/// reboot. `/CLOSEAPPLICATIONS` lets Restart Manager close the tray shell
-/// without a prompt; the installer starts it again when it finishes.
-const INSTALLER_ARGS: [&str; 5] = [
-    "/SILENT",
-    "/SUPPRESSMSGBOXES",
-    "/NORESTART",
-    "/SP-",
-    "/CLOSEAPPLICATIONS",
-];
-
-fn launch_installer(path: &Path) -> std::io::Result<u32> {
-    std::process::Command::new(path)
-        .args(INSTALLER_ARGS)
-        .spawn()
-        .map(|child| child.id())
 }
 
 /// Load the update-specific surfaces after the onboarding sheet, at the same

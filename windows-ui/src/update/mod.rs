@@ -14,6 +14,7 @@
 
 mod check;
 mod download;
+mod install;
 pub mod open_windows;
 mod telemetry;
 pub(crate) mod window;
