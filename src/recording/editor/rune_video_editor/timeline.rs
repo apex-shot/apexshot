@@ -639,7 +639,7 @@ fn sound_block(
     t: &Theme,
 ) -> El {
     let width = (width - 1.0).max(1.0);
-    let tone = tone(hue, t);
+    let tone = wash(hue, t);
     let mut body = el()
         .absolute(left, y)
         .size(width, CLIP)
@@ -823,12 +823,11 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
             if size > 24.0 {
                 // Keeps the white grips legible over bright footage.
                 for at in [0.0, size - 8.0] {
-                    video =
-                        video.child(el().absolute(at, 0.).size(8., CLIP).fill(if t.is_light() {
-                            Color::WHITE.alpha(0.75)
-                        } else {
-                            Color::srgb(0).alpha(0.55)
-                        }));
+                    video = video.child(
+                        el().absolute(at, 0.)
+                            .size(8., CLIP)
+                            .fill(Color::srgb(0).alpha(0.55)),
+                    );
                 }
             }
             video = video.children(selection(size, CLIP_BLUE, true, t));
@@ -889,7 +888,7 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
     if let (Some(hover), Some(length)) = (c.paste_hover, m.clipboard_duration_for()) {
         let at = paste_time(m, hover, width);
         if m.paste_spot_is_free(at, length) {
-            let tone = tone(CLIP_BLUE, t);
+            let tone = wash(CLIP_BLUE, t);
             tracks = tracks.child(
                 row()
                     .absolute(at as f32 * scale, CAMERA)
@@ -1144,7 +1143,11 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                     el().absolute(edge, EDIT + 8.0)
                         .size(4.0, trimmed - 16.0)
                         .radius(2.0)
-                        .fill(tone(CLIP_BLUE, t).ink)
+                        .fill(if t.is_light() {
+                            tone(CLIP_BLUE, t).edge
+                        } else {
+                            tone(CLIP_BLUE, t).ink
+                        })
                         .inert(),
                 );
             }

@@ -7,7 +7,7 @@ use super::{icons, widgets, Icon, Inspector, Stage, State, Theme, Tool};
 use crate::capture::editor::rune_image_editor::context_menu::{self, Item};
 use crate::capture::editor::rune_image_editor::render::Frame;
 use crate::capture::editor::rune_image_editor::transport::{
-    self, button, clock, filled, tone, CLIP, FOOT, GUTTER, ROW, RULER,
+    self, button, clock, filled, tone, wash, CLIP, FOOT, GUTTER, ROW, RULER,
 };
 use crate::capture::editor::window::font_previews::effect_label;
 use crate::i18n::t as tr;
@@ -628,7 +628,7 @@ fn change(from: MotionTransform, to: MotionTransform) -> String {
 
 /// The place a click would add a clip, in that clip's colour.
 fn ghost(x: f32, width: f32, color: u32, name: &str, t: &Theme) -> El {
-    let tone = tone(color, t);
+    let tone = wash(color, t);
     row()
         .absolute(x, 0.0)
         .size(width, CLIP)

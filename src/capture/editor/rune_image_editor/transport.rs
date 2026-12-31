@@ -117,13 +117,22 @@ pub(crate) struct Tone {
     pub edge: Color,
 }
 
-/// Clips are deep behind white ink on dark chrome, and a pale wash behind deep
-/// ink on light.
+/// The same hue at the mid lightness that carries white ink. The clip colours
+/// are chosen deep for dark chrome, and read as black on light.
+fn lifted(color: u32) -> u32 {
+    let rgb = [16, 8, 0].map(|shift| (color >> shift) & 0xff);
+    let luma = (299 * rgb[0] + 587 * rgb[1] + 114 * rgb[2]) / 1000;
+    rgb.iter()
+        .fold(0, |out, &v| (out << 8) | (v * 105 / luma.max(1)).min(255))
+}
+
+/// A solid clip behind white ink: the deep hue on dark chrome, the lifted one
+/// on light.
 pub(crate) fn tone(color: u32, t: &Theme) -> Tone {
     if t.is_light() {
         Tone {
-            fill: whitened(color, 80),
-            ink: Color::srgb(color),
+            fill: Color::srgb(lifted(color)),
+            ink: Color::WHITE,
             edge: Color::srgb(color),
         }
     } else {
@@ -132,6 +141,20 @@ pub(crate) fn tone(color: u32, t: &Theme) -> Tone {
             ink: Color::WHITE,
             edge: whitened(color, 55),
         }
+    }
+}
+
+/// A clip that holds a waveform: on light it keeps a pale ground, so the
+/// waveform stays the strongest colour in it.
+pub(crate) fn wash(color: u32, t: &Theme) -> Tone {
+    if t.is_light() {
+        Tone {
+            fill: whitened(lifted(color), 78),
+            ink: Color::srgb(color),
+            edge: Color::srgb(color),
+        }
+    } else {
+        tone(color, t)
     }
 }
 
