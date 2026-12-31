@@ -367,21 +367,55 @@ pub mod open {
 
     /// Open a URL with the default Windows handler.
     pub fn open_url(url: &str) -> Result<(), String> {
-        crate::utils::hidden_command("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        shell_open(url.as_ref())
     }
 
     /// Open a local path with the default Windows handler.
     pub fn open_path(path: &Path) -> Result<(), String> {
-        let target = path.to_string_lossy().into_owned();
-        crate::utils::hidden_command("cmd")
-            .args(["/C", "start", "", &target])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        shell_open(path.as_os_str())
+    }
+
+    /// Hand `target` to the shell itself. Going through `cmd /C start` reads an
+    /// `&` in a link's query as another command and cuts the link there.
+    #[cfg(target_os = "windows")]
+    fn shell_open(target: &std::ffi::OsStr) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
+        // SAFETY: an all-zero SHELLEXECUTEINFOW is its documented empty value.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        // Callers are often threads that end right after this.
+        info.fMask = SEE_MASK_NOASYNC;
+        info.lpFile = target.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        // SAFETY: `target` outlives the call, and COM is released only if this
+        // call took it; a thread already in another mode keeps its own.
+        unsafe {
+            let com = CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            let opened = ShellExecuteExW(&mut info);
+            let error = std::io::Error::last_os_error();
+            if com >= 0 {
+                CoUninitialize();
+            }
+            if opened == 0 {
+                return Err(error.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn shell_open(_target: &std::ffi::OsStr) -> Result<(), String> {
+        Err("opening with the Windows shell is only available on Windows".to_string())
     }
 
     /// Show `path` in Explorer with the file itself selected. Explorer reports
