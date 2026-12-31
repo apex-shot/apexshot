@@ -6798,14 +6798,20 @@ msgstr "Rechercher dans les réglages…"
 msgid "No matching settings"
 msgstr "Aucun réglage correspondant"
 
-msgid "This page is not in this preview yet."
-msgstr "Cette page n’est pas encore dans cet aperçu."
-
-msgid "It still works in the classic Settings window."
-msgstr "Elle fonctionne toujours dans la fenêtre de réglages classique."
-
-msgid "Open classic Settings"
-msgstr "Ouvrir les réglages classiques"
-
 msgid "Combine recorded audio channels into a single channel."
 msgstr "Réunit les canaux audio enregistrés en un seul."
+
+msgid "On"
+msgstr "Activé"
+
+msgid "Open the screenshot and recording menu"
+msgstr "Ouvrir le menu de capture et d’enregistrement"
+
+msgid "Drag to select an area of the screen"
+msgstr "Faites glisser pour sélectionner une zone de l’écran"
+
+msgid "Connected — token is valid."
+msgstr "Connecté : le jeton est valide."
+
+msgid "View uploads"
+msgstr "Voir les envois"

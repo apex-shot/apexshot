@@ -23,7 +23,6 @@ use crate::studio_entitlement::StudioStatus;
 
 /// The only model offered.
 const TIER: ModelTier = ModelTier::Standard;
-const COPIED_SECONDS: f64 = 2.0;
 
 /// The license and model work the page asks for.
 #[derive(Clone, Copy)]
@@ -34,7 +33,6 @@ pub(super) struct Services {
     pub install: fn(&dyn Fn(InstallProgress), &AtomicBool) -> Result<(), String>,
     pub benchmark: fn() -> Option<Duration>,
     pub remove: fn() -> Result<(), String>,
-    pub copy: fn(&str) -> bool,
 }
 
 impl Services {
@@ -49,7 +47,6 @@ impl Services {
             install: |progress, cancel| crate::ai_names::install(TIER, progress, cancel),
             benchmark: || crate::ai_names::benchmark(TIER),
             remove: || crate::ai_names::remove(TIER),
-            copy: |text| crate::utils::clipboard::copy_text_to_clipboard(text).is_ok(),
         }
     }
 }
@@ -115,8 +112,6 @@ pub(super) struct Studio {
     token: TextEdit,
     /// What the last activation said, and whether it failed.
     feedback: Option<(String, bool)>,
-    /// The copy button that says it worked, until the time.
-    copied: Option<(&'static str, f64)>,
     download: Option<Download>,
     download_error: Option<String>,
     testing: bool,
@@ -276,29 +271,6 @@ impl State {
     fn remove_model(&mut self) {
         let remove = self.services.studio.remove;
         self.studio_job(move |send| send(Message::Removed(remove())));
-    }
-
-    fn copy_value(&mut self, which: &'static str, value: Option<String>, tx: &mut Tx) {
-        if value.is_some_and(|value| (self.services.studio.copy)(&value)) {
-            let until = tx.clock() + COPIED_SECONDS;
-            self.studio.copied = Some((which, until));
-            tx.wake_at(until);
-        }
-    }
-
-    /// Put a copy button's own label back once it has said "Copied".
-    pub(super) fn expire_copied(&mut self, now: f64, tx: &mut Tx) -> bool {
-        match self.studio.copied {
-            Some((_, until)) if now >= until => {
-                self.studio.copied = None;
-                true
-            }
-            Some((_, until)) => {
-                tx.wake_at(until);
-                false
-            }
-            None => false,
-        }
     }
 }
 
@@ -579,7 +551,7 @@ fn copy_button(
     value: fn(&State) -> Option<String>,
     th: &Theme,
 ) -> El {
-    let copied = s.studio.copied.is_some_and(|(which, _)| which == key);
+    let copied = s.copied.is_some_and(|(which, _)| which == key);
     let label = if copied { t("Copied") } else { resting };
     let mut copy = button(key, &label, false, enabled, th);
     if enabled {

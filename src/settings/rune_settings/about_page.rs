@@ -1,10 +1,10 @@
 //! About: the app and its version, the ways to get help, and how to support it.
 
-use rune::{col, el, row, Cursor, El, Tx};
+use rune::{col, row, El, Tx};
 
-use super::controls::{button, styled, RADIUS};
-use super::icons::{app_icon, glyph, Glyph};
-use super::view::{divider, section_title, INSET};
+use super::controls::{button, styled};
+use super::icons::{app_icon, Glyph};
+use super::view::{divider, link_row, section_title, INSET};
 use super::State;
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::{t, tfmt};
@@ -13,6 +13,11 @@ use crate::settings::about::{
 };
 
 pub(super) fn view(th: &Theme) -> El {
+    let link =
+        |key: &'static str, mark: Glyph, name: String, hint: Option<String>, url: &'static str| {
+            link_row(key, mark, name, hint, th)
+                .on_press(move |s: &mut State, _: &mut Tx| (s.services.open_url)(url))
+        };
     let open = |key: &'static str, name: String, url: &'static str| {
         button(key, &name, false, true, th)
             .on_press(move |s: &mut State, _: &mut Tx| (s.services.open_url)(url))
@@ -51,7 +56,6 @@ pub(super) fn view(th: &Theme) -> El {
             t("Help Center"),
             None,
             WEBSITE_URL,
-            th,
         ))
         .child(link(
             "send-feedback",
@@ -59,7 +63,6 @@ pub(super) fn view(th: &Theme) -> El {
             t("Send Feedback"),
             None,
             WEBSITE_URL,
-            th,
         ))
         .child(link(
             "website",
@@ -67,7 +70,6 @@ pub(super) fn view(th: &Theme) -> El {
             t("Website"),
             None,
             WEBSITE_URL,
-            th,
         ))
         .child(divider(th))
         .child(section_title(
@@ -83,7 +85,6 @@ pub(super) fn view(th: &Theme) -> El {
             t("Support on Ko-fi"),
             None,
             KOFI_URL,
-            th,
         ))
         .child(link(
             "go-pro",
@@ -91,7 +92,6 @@ pub(super) fn view(th: &Theme) -> El {
             t("Support ApexShot / Go Pro"),
             Some(t("Opens ApexShot Cloud plans. This is not a donation.")),
             CLOUD_PLANS_URL,
-            th,
         ))
         .child(divider(th))
         .child(
@@ -112,46 +112,4 @@ pub(super) fn view(th: &Theme) -> El {
                 .child(styled(t("Terms of Service"), 11.5, 400.0, th.text_muted))
                 .child(styled(t("Privacy Policy"), 11.5, 400.0, th.text_muted)),
         )
-}
-
-/// A row that opens a page in the browser.
-fn link(
-    key: &'static str,
-    mark: Glyph,
-    name: String,
-    hint: Option<String>,
-    url: &'static str,
-    th: &Theme,
-) -> El {
-    let mut words =
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(styled(name.clone(), 12.5, 500.0, th.text));
-    if let Some(hint) = hint {
-        words = words.child(styled(hint, 12.0, 400.0, th.text_muted).wrap());
-    }
-    el().key(key)
-        .role("link")
-        .label(name)
-        .focusable(true)
-        .w_full()
-        .radius(RADIUS)
-        .hover(th.hover)
-        .press(th.press)
-        .cursor(Cursor::Pointer)
-        .child(
-            row()
-                .w_full()
-                .min_h(38.0)
-                .px(INSET)
-                .py(6.0)
-                .gap(12.0)
-                .items_center()
-                .child(glyph(mark, 16.0, th.text_secondary))
-                .child(words)
-                .child(glyph(Glyph::ArrowUpRight, 15.0, th.text_muted)),
-        )
-        .on_press(move |s: &mut State, _: &mut Tx| (s.services.open_url)(url))
 }

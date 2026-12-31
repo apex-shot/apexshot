@@ -6679,14 +6679,20 @@ msgstr "設定を検索…"
 msgid "No matching settings"
 msgstr "一致する設定はありません"
 
-msgid "This page is not in this preview yet."
-msgstr "このページはまだプレビューにありません。"
-
-msgid "It still works in the classic Settings window."
-msgstr "従来の設定ウィンドウでは引き続き利用できます。"
-
-msgid "Open classic Settings"
-msgstr "従来の設定を開く"
-
 msgid "Combine recorded audio channels into a single channel."
 msgstr "録音した音声チャンネルを1つにまとめます。"
+
+msgid "On"
+msgstr "オン"
+
+msgid "Open the screenshot and recording menu"
+msgstr "スクリーンショットと録画のメニューを開きます"
+
+msgid "Drag to select an area of the screen"
+msgstr "ドラッグして画面の範囲を選択します"
+
+msgid "Connected — token is valid."
+msgstr "接続しました。トークンは有効です。"
+
+msgid "View uploads"
+msgstr "アップロードを表示"

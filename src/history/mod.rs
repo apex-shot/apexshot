@@ -53,6 +53,15 @@ pub struct HistoryPage {
 /// installed desktop file, so the window gets the ApexShot icon and name, and
 /// `NON_UNIQUE` lets History coexist with Settings holding the same id.
 pub fn show_history_window() -> anyhow::Result<()> {
+    show_history(false)
+}
+
+/// Open History on its Cloud page.
+pub fn show_history_window_on_cloud() -> anyhow::Result<()> {
+    show_history(true)
+}
+
+fn show_history(on_cloud: bool) -> anyhow::Result<()> {
     // Force-set GIO_LAUNCHED_DESKTOP_FILE to the main app's desktop entry
     // so GNOME Shell shows the correct icon and name (mirrors Settings).
     if let Some(desktop_path) = crate::app_identity::desktop_file_for_portal() {
@@ -70,7 +79,7 @@ pub fn show_history_window() -> anyhow::Result<()> {
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
-    app.connect_activate(|application| {
+    app.connect_activate(move |application| {
         // Single-instance behaviour: present the existing window rather than
         // building a second one.
         let windows = application.windows();
@@ -81,7 +90,7 @@ pub fn show_history_window() -> anyhow::Result<()> {
 
         let _ = crate::daemon::start_daemon_subprocess();
 
-        window::build_history_window(application);
+        window::build_history_window(application, on_cloud);
     });
 
     crate::graceful_close::close_windows_on_sigterm(&app, || true);

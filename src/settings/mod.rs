@@ -232,12 +232,11 @@ fn show_settings_window_with(initial_page: InitialPage) -> anyhow::Result<()> {
         );
     }
 
-    // Cloud is not ported yet, so its link keeps the GTK window.
     // This stays below the desktop-entry variables: saving restarts the daemon
     // only in a session they mark as desktop-managed.
     #[cfg(feature = "rune-settings")]
-    if initial_page != InitialPage::Cloud && rune_settings::selected() {
-        rune_settings::run(initial_page == InitialPage::Studio);
+    if rune_settings::selected() {
+        rune_settings::run(initial_page);
         return Ok(());
     }
 

@@ -7,7 +7,7 @@
 
 use rune::{
     col, el, row, text_input, Align, Color, Cursor, Cx, Direction, El, ScrollSpec, Side, TextStyle,
-    Tx,
+    Transition, Tx,
 };
 
 use super::controls::{
@@ -16,10 +16,10 @@ use super::controls::{
 };
 use super::icons::{glyph, Glyph};
 use super::pages::{self, Choices, Control, Row, Section};
-use super::{about_page, search, studio_page, usage_page};
+use super::{about_page, cloud_page, search, shortcuts_page, studio_page, usage_page};
 use super::{Field, Page, State, GROUPS};
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
-use crate::i18n::t;
+use crate::i18n::{empty_shortcut_label, t};
 use crate::settings::account::chip_model;
 
 pub(super) const HEADER_HEIGHT: f32 = 56.0;
@@ -42,6 +42,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content(s, th))
         .children(dropdown(s, th))
         .children(palette(s, th))
+        .children(shortcuts_page::card(s, th))
+        .children(cloud_page::sign_in_card(s, th))
         .children(notice(s, th));
     // The language on screen, not one still waiting to be saved.
     if crate::i18n::is_rtl(&s.saver.applied.ui_language) {
@@ -229,7 +231,22 @@ fn content(s: &State, th: &Theme) -> El {
         Page::About => about_page::view(th),
         Page::Usage => usage_page::view(s, th),
         Page::Studio => studio_page::view(s, th),
-        page if !page.ported() => elsewhere(page, th),
+        Page::Cloud => col()
+            .child(cloud_page::account(s, th))
+            .child(sections(s, th)),
+        Page::Shortcuts => col()
+            .child(
+                col().w_full().px(INSET).pb(18.0).child(
+                    styled(
+                        t("Shortcuts set here are the same hotkeys ApexShot uses. If one does not work, your desktop environment may already be using it. Open your system keyboard settings and disable conflicting shortcuts if you want to reuse them in ApexShot."),
+                        12.0,
+                        400.0,
+                        th.text_muted,
+                    )
+                    .wrap(),
+                ),
+            )
+            .child(sections(s, th)),
         _ => sections(s, th),
     };
     col()
@@ -431,11 +448,67 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                 row()
                     .w_full()
                     .gap(8.0)
-                    .child(text_field(s, field, t("Choose a folder"), theme))
+                    .child(text_field(s, field, theme))
                     .child(browse),
             )
         }
-        Control::Entry(field) => under(words, text_field(s, field, t("Filename pattern"), theme)),
+        Control::Entry(field) => under(words, text_field(s, field, theme)),
+        Control::Secret(field) => {
+            let shown = s.cloud.show_token;
+            let show = checkbox(format!("{id}-show"), &t("Show"), shown, true, theme)
+                .on_press(|s: &mut State, _: &mut Tx| s.cloud.show_token = !s.cloud.show_token);
+            under(
+                words,
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .items_center()
+                    .child(text_field(s, field, theme))
+                    .child(show),
+            )
+        }
+        Control::Test => {
+            let (test, said) = cloud_page::test_control(s, theme);
+            if let Some((said, color)) = said {
+                words = words.child(styled(said, 12.0, 500.0, color).key("test-result").wrap());
+            }
+            beside(words, test)
+        }
+        Control::Link { label, url } => {
+            let open = button(id, &label, false, true, theme)
+                .on_press(move |s: &mut State, _: &mut Tx| (s.services.open_url)(url));
+            beside(words, open)
+        }
+        Control::Shortcut { value, set } => {
+            let title = item.title.clone();
+            let shown = if value.is_empty() {
+                styled(empty_shortcut_label(), 12.0, 500.0, theme.text_muted)
+            } else {
+                shortcuts_page::keys(&value, false, theme)
+            };
+            let record = el()
+                .key(id)
+                .role("button")
+                .label(item.title.clone())
+                .focusable(true)
+                .radius(RADIUS)
+                .fill(field_fill(theme))
+                .hover(ink(theme).alpha(0.10))
+                .cursor(Cursor::Pointer)
+                .child(
+                    row()
+                        .min_w(168.0)
+                        .h(32.0)
+                        .px(8.0)
+                        .items_center()
+                        .justify_center()
+                        .child(shown),
+                )
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    s.record_shortcut(id, title.clone(), set)
+                });
+            beside(words, record)
+        }
         Control::Checks(checks) => {
             let mut boxes = row().gap(20.0);
             for check in checks {
@@ -493,7 +566,22 @@ fn segments(id: &'static str, choices: Choices, enabled: bool, th: &Theme) -> El
     tray
 }
 
-fn text_field(s: &State, field: Field, placeholder: String, th: &Theme) -> El {
+fn text_field(s: &State, field: Field, th: &Theme) -> El {
+    let secret = field == Field::XbackboneToken;
+    let mut input = text_input(s.field(field), TextStyle::new(12.5, 400.0))
+        .key(format!("{}-input", field.id()))
+        .grow(1.0)
+        .min_w(0.0)
+        .px(0.0)
+        .color(th.text)
+        .placeholder(field.placeholder(), th.text_muted)
+        // Paths, addresses and patterns read left to right in every language.
+        .dir(Direction::Ltr)
+        .on_edit(move |s: &mut State| s.field_mut(field))
+        .on_input_change(move |s: &mut State, tx: &mut Tx| s.typed(field, tx));
+    if secret {
+        input = input.secure().revealed(s.cloud.show_token);
+    }
     row()
         .grow(1.0)
         .min_w(0.0)
@@ -502,19 +590,7 @@ fn text_field(s: &State, field: Field, placeholder: String, th: &Theme) -> El {
         .items_center()
         .radius(RADIUS)
         .fill(field_fill(th))
-        .child(
-            text_input(s.field(field), TextStyle::new(12.5, 400.0))
-                .key(format!("{}-input", field.id()))
-                .grow(1.0)
-                .min_w(0.0)
-                .px(0.0)
-                .color(th.text)
-                .placeholder(placeholder, th.text_muted)
-                // Paths and patterns read left to right in every language.
-                .dir(Direction::Ltr)
-                .on_edit(move |s: &mut State| s.field_mut(field))
-                .on_input_change(move |s: &mut State, tx: &mut Tx| s.typed(field, tx)),
-        )
+        .child(input)
 }
 
 /// The options of the open dropdown, anchored to it from the root so nothing
@@ -668,79 +744,100 @@ fn palette(s: &State, th: &Theme) -> Option<El> {
     )
 }
 
-/// A failed save stays until it is retried; a passing notice fades.
+/// The card in the corner that says what was saved. A failed save stays until
+/// it is retried; anything else leaves on its own.
 fn notice(s: &State, th: &Theme) -> Option<El> {
-    let pill = |key: &'static str, mark: El, words: &str| {
+    let card = |key: &'static str, failed: bool, title: &str, detail: Option<&str>| {
+        let mark = el()
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .fill(if failed { th.danger } else { th.accent })
+            .center()
+            .child(glyph(
+                if failed {
+                    Glyph::TriangleAlert
+                } else {
+                    Glyph::Check
+                },
+                16.0,
+                Color::WHITE,
+            ));
+        let mut words = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(styled(title, 13.0, 600.0, th.text).wrap());
+        if let Some(detail) = detail {
+            words = words.child(styled(detail, 12.0, 400.0, th.text_secondary).wrap());
+        }
         row()
             .key(key)
             .role("status")
-            .max_w(560.0)
-            .min_h(36.0)
-            .px(14.0)
-            .py(6.0)
-            .gap(9.0)
+            .min_w(280.0)
+            .max_w(420.0)
+            .px(12.0)
+            .py(12.0)
+            .gap(12.0)
             .items_center()
-            .radius(18.0)
+            .radius(12.0)
             .fill(th.panel)
             .border(1.0, th.border_strong)
-            .shadow(6.0, 20.0, th.shadow)
+            .shadow(10.0, 32.0, th.shadow)
+            .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
             .child(mark)
-            .child(styled(words, 12.5, 500.0, th.text).wrap())
+            .child(words)
     };
     let inner = if let Some(error) = &s.save_error {
-        pill(
-            "save-error",
-            glyph(Glyph::TriangleAlert, 14.0, th.danger),
-            error,
+        card("save-error", true, error, None).child(
+            button("retry-save", &t("Retry"), false, true, th).on_press(
+                |s: &mut State, _: &mut Tx| {
+                    s.save();
+                },
+            ),
         )
-        .child(button("retry-save", &t("Retry"), false, true, th).on_press(
-            |s: &mut State, _: &mut Tx| {
-                s.save();
-            },
-        ))
     } else {
         let toast = s.toast.as_ref()?;
-        let mark = if toast.failed {
-            glyph(Glyph::TriangleAlert, 14.0, th.danger)
-        } else {
-            glyph(Glyph::Check, 14.0, th.accent)
-        };
-        pill("toast", mark, &toast.text)
+        card("toast", toast.failed, &toast.title, toast.detail.as_deref())
     };
-    Some(
-        row()
-            .pin(Some(SIDEBAR_WIDTH), None, Some(0.0), Some(18.0))
-            .justify_center()
-            .child(inner),
-    )
+    Some(row().pin(None, None, Some(20.0), Some(20.0)).child(inner))
 }
 
-/// A page the GTK window still draws.
-fn elsewhere(page: Page, th: &Theme) -> El {
-    col()
+/// A row that opens something elsewhere. The caller says what.
+pub(super) fn link_row(
+    key: &'static str,
+    mark: Glyph,
+    name: String,
+    hint: Option<String>,
+    th: &Theme,
+) -> El {
+    let mut words =
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(styled(name.clone(), 12.5, 500.0, th.text));
+    if let Some(hint) = hint {
+        words = words.child(styled(hint, 12.0, 400.0, th.text_muted).wrap());
+    }
+    el().key(key)
+        .role("link")
+        .label(name)
+        .focusable(true)
         .w_full()
-        .pt(90.0)
-        .gap(10.0)
-        .items_center()
-        .child(glyph(page.icon(), 30.0, th.text_muted))
+        .radius(RADIUS)
+        .hover(th.hover)
+        .press(th.press)
+        .cursor(Cursor::Pointer)
         .child(
-            styled(
-                t("This page is not in this preview yet."),
-                14.0,
-                600.0,
-                th.text,
-            )
-            .key("elsewhere"),
-        )
-        .child(styled(
-            t("It still works in the classic Settings window."),
-            12.5,
-            400.0,
-            th.text_secondary,
-        ))
-        .child(
-            button("open-classic", &t("Open classic Settings"), false, true, th)
-                .mt(8.0)
-                .on_press(|s: &mut State, tx: &mut Tx| s.open_classic(tx)),
+            row()
+                .w_full()
+                .min_h(38.0)
+                .px(INSET)
+                .py(6.0)
+                .gap(12.0)
+                .items_center()
+                .child(glyph(mark, 16.0, th.text_secondary))
+                .child(words)
+                .child(glyph(Glyph::ArrowUpRight, 15.0, th.text_muted)),
         )
 }

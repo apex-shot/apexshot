@@ -3,6 +3,8 @@ use std::cell::{Cell, RefCell};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Shell};
 
 use super::*;
+use crate::cloud::auth::{DeviceLogin, LoginError};
+use crate::cloud::listing::CloudAccount;
 use crate::studio_entitlement::StudioStatus;
 
 // The fakes run on the test's own thread, so each test sees only its own.
@@ -15,7 +17,10 @@ thread_local! {
     static CUSTOM_SOUND: Cell<bool> = const { Cell::new(true) };
     static CAPTURES: Cell<u32> = const { Cell::new(0) };
     static CAPTURE_EXIT: Cell<i32> = const { Cell::new(0) };
-    static CLASSIC: Cell<u32> = const { Cell::new(0) };
+    /// Each pause and resume of the global hotkeys.
+    static SUPPRESSED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    static POLLS: Cell<u32> = const { Cell::new(0) };
+    static UPLOADS: Cell<u32> = const { Cell::new(0) };
     static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static OFFLINE: Cell<bool> = const { Cell::new(false) };
     static FETCHES: Cell<u32> = const { Cell::new(0) };
@@ -118,9 +123,58 @@ fn fakes() -> Services {
             Some(CAPTURE_EXIT.get())
         },
         open_url: |url| OPENED.with_borrow_mut(|opened| opened.push(url.to_string())),
-        open_classic: || {
-            CLASSIC.set(CLASSIC.get() + 1);
-            Ok(())
+        copy: |text| {
+            COPIED.with_borrow_mut(|copied| copied.push(text.to_string()));
+            true
+        },
+        suppress_hotkeys: |suppressed| {
+            SUPPRESSED.with_borrow_mut(|changes| changes.push(suppressed));
+        },
+        cloud: cloud_page::Services {
+            begin_login: || {
+                if OFFLINE.get() {
+                    return Err(LoginError::HttpRequest("offline".into()));
+                }
+                Ok(DeviceLogin {
+                    device_code: "device".into(),
+                    user_code: "ABCD-EFGH".into(),
+                    verification_uri: "https://example.com/device".into(),
+                    verification_uri_complete: None,
+                    interval_secs: 1,
+                    expires_in_secs: 30,
+                })
+            },
+            // Authorized on the second ask.
+            poll_login: |_| {
+                POLLS.set(POLLS.get() + 1);
+                if POLLS.get() < 2 {
+                    return Ok(None);
+                }
+                DISK.set(signed_in());
+                Ok(Some(CloudAccount {
+                    email: "someone@example.com".into(),
+                    tier: "pro".into(),
+                }))
+            },
+            logout: || {
+                DISK.set(start_config());
+                Ok(())
+            },
+            test_xbackbone: |config| {
+                if config.xbackbone_url.starts_with("https://") {
+                    Ok(())
+                } else {
+                    Err("Enter your instance URL first.".into())
+                }
+            },
+            open_login: |url| {
+                OPENED.with_borrow_mut(|opened| opened.push(url.to_string()));
+                true
+            },
+            open_uploads: || {
+                UPLOADS.set(UPLOADS.get() + 1);
+                Ok(())
+            },
         },
         studio: studio_page::Services {
             facts: || FACTS.with_borrow(Clone::clone),
@@ -142,10 +196,6 @@ fn fakes() -> Services {
             remove: || {
                 FACTS.with_borrow_mut(|facts| facts.installed = false);
                 Ok(())
-            },
-            copy: |text| {
-                COPIED.with_borrow_mut(|copied| copied.push(text.to_string()));
-                true
             },
         },
         usage: |_| {
@@ -217,7 +267,16 @@ impl Window {
     }
 
     fn press(&mut self, key: Key, mods: Mods) {
-        self.rt.key(KeyEvent { key, mods });
+        let event = KeyEvent { key, mods };
+        // The app's capture hook runs ahead of everything while the shortcut
+        // card is open; a headless runtime has no way to install it.
+        if self.rt.state.capture.is_some() {
+            self.rt.update(move |s, tx| {
+                capture_key(s, &event, tx);
+            });
+        } else {
+            self.rt.key(event);
+        }
         self.advance(0.1);
     }
 
@@ -252,17 +311,15 @@ impl Window {
 }
 
 #[test]
-fn the_sidebar_opens_each_page_and_marks_what_is_not_ported() {
+fn the_sidebar_opens_every_page() {
     let mut window = Window::open();
     assert!(window.shows("row-theme"));
     assert!(window.shows("row-after-copy"));
     for page in Page::ALL {
         window.click(&format!("nav-{page:?}"));
         assert_eq!(window.rt.state.page, page);
-        assert_eq!(window.shows("open-classic"), !page.ported(), "{page:?}");
         let has_rows = !pages::sections(page, &disk(), Desktop::default()).is_empty();
-        let drawn_from_rows =
-            page.ported() && !matches!(page, Page::Usage | Page::Studio | Page::About);
+        let drawn_from_rows = !matches!(page, Page::Usage | Page::Studio | Page::About);
         assert_eq!(has_rows, drawn_from_rows, "{page:?}");
     }
     assert!(window.shows("check-updates"));
@@ -279,7 +336,7 @@ fn a_change_is_written_after_a_pause_and_says_so() {
     window.advance(SAVE_DELAY);
     assert_eq!(disk().annotate_inverse_arrow, !before);
     assert!(window.shows("toast"));
-    window.advance(SAVED_SECONDS + 0.2);
+    window.advance(NOTICE_SECONDS + 0.2);
     assert!(!window.shows("toast"));
 }
 
@@ -441,12 +498,170 @@ fn quick_capture_runs_after_the_window_is_out_of_the_way() {
     assert!(window.shows("toast"), "a failed capture is reported");
 }
 
+fn keys(letter: char) -> (Key, Mods) {
+    let mods = Mods {
+        cmd: true,
+        ctrl: true,
+        alt: true,
+        ..Mods::default()
+    };
+    (Key::Command(letter), mods)
+}
+
 #[test]
-fn an_unported_page_hands_over_to_the_classic_window() {
+fn a_recorded_shortcut_is_saved_and_syncs_the_hotkeys() {
     let mut window = Window::on(Page::Shortcuts);
-    window.click("open-classic");
-    assert_eq!(CLASSIC.get(), 1);
-    assert_eq!(window.rt.take_shell_request(), Some(Shell::Close));
+    window.click("shortcut-capture-area");
+    assert!(window.shows("shortcut-card"));
+    assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true]);
+
+    let (key, mods) = keys('r');
+    window.press(key, mods);
+    assert!(window.reads("R"));
+    window.change("shortcut-set");
+    assert!(!window.shows("shortcut-card"));
+    assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+R");
+    assert!(EFFECTS.get().0, "hotkeys synced");
+    assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true, false]);
+    assert!(window.reads("Capture Area · Ctrl+Alt+R"));
+}
+
+#[test]
+fn escape_keeps_a_shortcut_and_backspace_removes_it() {
+    DISK.with_borrow_mut(|config| config.shortcut_capture_area = "Ctrl+Alt+S".into());
+    let mut window = Window::on(Page::Shortcuts);
+    window.click("shortcut-capture-area");
+    let (key, mods) = keys('k');
+    window.press(key, mods);
+    window.press(Key::Escape, Mods::default());
+    window.advance(SAVE_DELAY + 0.1);
+    assert!(!window.shows("shortcut-card"));
+    assert!(
+        window.rt.state.search.is_none(),
+        "the keys stayed in the card"
+    );
+    assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+S");
+
+    window.click("shortcut-capture-area");
+    window.press(Key::Backspace, Mods::default());
+    assert!(window.reads("Shortcut will be disabled"));
+    window.change("shortcut-set");
+    assert_eq!(disk().shortcut_capture_area, "");
+    assert_eq!(
+        SUPPRESSED.with_borrow(Clone::clone),
+        [true, false, true, false]
+    );
+}
+
+#[test]
+fn leaving_the_page_or_the_window_resumes_the_hotkeys() {
+    let mut window = Window::on(Page::Shortcuts);
+    window.click("shortcut-capture-area");
+    window.rt.update(|s, tx| {
+        assert!(close_request(s, tx) == CloseResponse::Close);
+    });
+    assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true, false]);
+}
+
+#[test]
+fn shifted_keys_are_named_for_the_key_itself() {
+    use super::shortcuts_page::key_name;
+    assert_eq!(
+        key_name(&Key::Command('$'), Some('4')).as_deref(),
+        Some("4")
+    );
+    assert_eq!(
+        key_name(&Key::Text(",".into()), None).as_deref(),
+        Some("comma")
+    );
+    assert_eq!(key_name(&Key::PrintScreen, None).as_deref(), Some("Print"));
+    assert_eq!(key_name(&Key::CapsLock, None), None);
+}
+
+#[test]
+fn connecting_shows_a_code_and_then_the_account() {
+    let mut window = Window::on(Page::Cloud);
+    assert!(window.reads("Not connected"));
+    window.click("cloud-connect");
+    window.advance(0.2);
+    assert!(window.shows("signin-code"));
+    assert_eq!(
+        OPENED.with_borrow(Clone::clone),
+        ["https://example.com/device"]
+    );
+    window.click("signin-copy");
+    assert_eq!(COPIED.with_borrow(Clone::clone), ["ABCD-EFGH"]);
+
+    window.advance(3.0);
+    assert!(!window.shows("signin-card"));
+    assert!(window.reads("Connected"));
+    assert!(window.reads("someone@example.com"));
+    window.click("view-uploads");
+    assert_eq!(UPLOADS.get(), 1);
+
+    window.click("cloud-logout");
+    assert!(window.reads("Not connected"));
+    assert!(!window.shows("view-uploads"));
+}
+
+#[test]
+fn a_sign_in_that_fails_or_expires_offers_another_code() {
+    OFFLINE.set(true);
+    let mut window = Window::on(Page::Cloud);
+    window.click("cloud-connect");
+    window.advance(0.2);
+    assert!(window.shows("signin-retry"));
+
+    OFFLINE.set(false);
+    POLLS.set(u32::MAX / 2);
+    window.click("signin-retry");
+    window.advance(0.2);
+    assert!(window.shows("signin-code"));
+    window.click("signin-close");
+    let polled = POLLS.get();
+    window.advance(3.0);
+    assert!(!window.shows("signin-card"));
+    assert_eq!(POLLS.get(), polled, "a closed card stops asking");
+}
+
+#[test]
+fn the_connect_link_opens_the_sign_in_card() {
+    let mut window = Window::open();
+    window
+        .rt
+        .update(|s, tx| open_link(s, "apexshot://cloud/connect", tx));
+    window.advance(0.3);
+    assert_eq!(window.rt.state.page, Page::Cloud);
+    assert!(window.shows("signin-card"));
+}
+
+#[test]
+fn xbackbone_settings_are_saved_and_tested_as_typed() {
+    let mut window = Window::on(Page::Cloud);
+    window.click("xbackbone-test");
+    assert!(window.reads("Enter your instance URL first."));
+    window.click("xbackbone-url-input");
+    window.type_text("https://files.test");
+    window.click("xbackbone-token-input");
+    window.type_text("secret-token");
+    assert!(!window.reads("secret-token"), "the token stays hidden");
+    window.click("xbackbone-test");
+    assert!(window.reads("Connected — token is valid."));
+    window.advance(SAVE_DELAY + 0.1);
+    assert_eq!(disk().xbackbone_url, "https://files.test");
+    assert_eq!(disk().xbackbone_api_token, "secret-token");
+}
+
+#[test]
+fn an_unchosen_folder_shows_where_files_go_without_writing_it() {
+    let folder = Field::ScreenshotFolder.fallback();
+    assert!(!folder.is_empty());
+    let mut window = Window::on(Page::Screenshots);
+    assert_eq!(window.rt.state.field(Field::ScreenshotFolder).text, folder);
+    window.change("show-pointer");
+    window.advance(RELOAD_SECONDS);
+    assert_eq!(disk().screenshot_export_location, "");
+    assert_eq!(window.rt.state.field(Field::ScreenshotFolder).text, folder);
 }
 
 #[test]
@@ -715,6 +930,20 @@ fn snapshot_every_page() {
             ("usage", |s, _| s.go(Page::Usage)),
             ("studio", |s, _| s.go(Page::Studio)),
             ("shortcuts", |s, _| s.go(Page::Shortcuts)),
+            ("shortcut-card", |s, _| {
+                s.go(Page::Shortcuts);
+                s.record_shortcut("shortcut-capture-area", "Capture Area".into(), |_, _| {});
+            }),
+            ("cloud", |s, _| s.go(Page::Cloud)),
+            ("sign-in", |s, _| {
+                s.go(Page::Cloud);
+                s.start_sign_in();
+            }),
+            ("saved", |s, tx| {
+                s.go(Page::General);
+                s.edit(("play-sounds", ""), tx, |c| c.play_sounds = false);
+                s.save();
+            }),
             ("after-capture", |s, tx| {
                 s.reveal(Page::General, Some("after-copy"), tx)
             }),
@@ -733,4 +962,10 @@ fn snapshot_every_page() {
         }
     }
     shoot("rtl-recording", "dark", "ar", |s, _| s.go(Page::Recording));
+    shoot("rtl-shortcuts", "dark", "ar", |s, _| s.go(Page::Shortcuts));
+    shoot("rtl-saved", "dark", "ar", |s, tx| {
+        s.go(Page::Cloud);
+        s.edit(("cloud-nudge", ""), tx, |c| c.cloud_nudge_enabled = false);
+        s.save();
+    });
 }

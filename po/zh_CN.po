@@ -6671,14 +6671,20 @@ msgstr "搜索设置…"
 msgid "No matching settings"
 msgstr "没有匹配的设置"
 
-msgid "This page is not in this preview yet."
-msgstr "此预览版尚未包含该页面。"
-
-msgid "It still works in the classic Settings window."
-msgstr "它在经典设置窗口中仍可使用。"
-
-msgid "Open classic Settings"
-msgstr "打开经典设置"
-
 msgid "Combine recorded audio channels into a single channel."
 msgstr "将录制的音频声道合并为单声道。"
+
+msgid "On"
+msgstr "开"
+
+msgid "Open the screenshot and recording menu"
+msgstr "打开截图与录制菜单"
+
+msgid "Drag to select an area of the screen"
+msgstr "拖动以选择屏幕区域"
+
+msgid "Connected — token is valid."
+msgstr "已连接，令牌有效。"
+
+msgid "View uploads"
+msgstr "查看上传内容"

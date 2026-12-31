@@ -81,7 +81,7 @@ pub fn show_history_window() -> anyhow::Result<()> {
             existing.present();
             return;
         }
-        window::build_history_window(application);
+        window::build_history_window(application, false);
     });
 
     let _ = app.run_with_args::<String>(&[]);

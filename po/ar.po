@@ -6706,14 +6706,20 @@ msgstr "البحث في الإعدادات…"
 msgid "No matching settings"
 msgstr "لا توجد إعدادات مطابقة"
 
-msgid "This page is not in this preview yet."
-msgstr "هذه الصفحة غير متاحة بعد في هذه المعاينة."
-
-msgid "It still works in the classic Settings window."
-msgstr "لا يزال يعمل في نافذة الإعدادات التقليدية."
-
-msgid "Open classic Settings"
-msgstr "فتح الإعدادات التقليدية"
-
 msgid "Combine recorded audio channels into a single channel."
 msgstr "دمج قنوات الصوت المسجلة في قناة واحدة."
+
+msgid "On"
+msgstr "مفعّل"
+
+msgid "Open the screenshot and recording menu"
+msgstr "فتح قائمة لقطات الشاشة والتسجيل"
+
+msgid "Drag to select an area of the screen"
+msgstr "اسحب لتحديد منطقة من الشاشة"
+
+msgid "Connected — token is valid."
+msgstr "تم الاتصال — الرمز صالح."
+
+msgid "View uploads"
+msgstr "عرض الملفات المرفوعة"

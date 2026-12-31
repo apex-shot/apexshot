@@ -6767,14 +6767,20 @@ msgstr "Поиск настроек…"
 msgid "No matching settings"
 msgstr "Ничего не найдено"
 
-msgid "This page is not in this preview yet."
-msgstr "Этот раздел пока отсутствует в предварительной версии."
-
-msgid "It still works in the classic Settings window."
-msgstr "Он по-прежнему доступен в классическом окне настроек."
-
-msgid "Open classic Settings"
-msgstr "Открыть классические настройки"
-
 msgid "Combine recorded audio channels into a single channel."
 msgstr "Объединяет записанные звуковые каналы в один."
+
+msgid "On"
+msgstr "Вкл."
+
+msgid "Open the screenshot and recording menu"
+msgstr "Открыть меню снимков и записи"
+
+msgid "Drag to select an area of the screen"
+msgstr "Перетащите, чтобы выбрать область экрана"
+
+msgid "Connected — token is valid."
+msgstr "Подключено — токен действителен."
+
+msgid "View uploads"
+msgstr "Показать загрузки"

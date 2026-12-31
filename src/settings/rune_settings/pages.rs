@@ -33,6 +33,7 @@ pub(super) struct Row {
 
 pub(super) type SetFlag = fn(&mut AppConfig, bool);
 pub(super) type SetChoice = fn(&mut AppConfig, &str);
+pub(super) type SetShortcut = fn(&mut AppConfig, String);
 
 pub(super) struct Choice {
     pub id: &'static str,
@@ -84,6 +85,20 @@ pub(super) enum Control {
     Folder(Field),
     Entry(Field),
     Checks(Vec<Check>),
+    /// A key combination, recorded from the keyboard.
+    Shortcut {
+        value: String,
+        set: SetShortcut,
+    },
+    /// A token, hidden until asked for.
+    Secret(Field),
+    /// The XBackBone connection test and what it said.
+    Test,
+    /// A page to read in the browser.
+    Link {
+        label: String,
+        url: &'static str,
+    },
 }
 
 fn setting_row(id: &'static str, title: String, control: Control) -> Row {
@@ -146,8 +161,39 @@ fn check(id: &'static str, label: String, on: bool, set: SetFlag) -> Check {
     Check { id, label, on, set }
 }
 
-/// The sections of a ported page. Pages still drawn by the GTK window, and
-/// About, which has its own layout, have none.
+/// A control's setting in words, for the notice after it is saved. `part`
+/// names the box in a row of them.
+pub(super) fn value_words(control: &Control, part: &str) -> Option<String> {
+    let state = |on: bool| if on { t("On") } else { t("Off") };
+    match control {
+        Control::Switch { on, .. } => Some(state(*on)),
+        Control::Select(choices)
+        | Control::Segments(choices)
+        | Control::Radios(choices)
+        | Control::Themes(choices) => Some(choices.selected_label().to_string()),
+        Control::Slider { text, .. } => Some(text.clone()),
+        Control::Checks(checks) => checks
+            .iter()
+            .find(|check| check.id == part)
+            .map(|check| format!("{} {}", check.label, state(check.on))),
+        Control::Shortcut { value, .. } if value.is_empty() => Some(t("Disabled")),
+        Control::Shortcut { value, .. } => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// A shortcut row. The classic window's labels end in a colon.
+fn key_row(id: &'static str, label: String, value: &str, set: SetShortcut) -> Row {
+    let title = label.trim_end_matches([':', '：']).trim_end().to_string();
+    let control = Control::Shortcut {
+        value: value.to_string(),
+        set,
+    };
+    setting_row(id, title, control)
+}
+
+/// A page's settings. Usage, Studio and About draw themselves and have none,
+/// and Cloud adds its account above these.
 pub(super) fn sections(page: Page, config: &AppConfig, desktop: Desktop) -> Vec<Section> {
     match page {
         Page::General => general(config, desktop),
@@ -156,8 +202,165 @@ pub(super) fn sections(page: Page, config: &AppConfig, desktop: Desktop) -> Vec<
         Page::Screenshots => screenshots(config),
         Page::Annotate => annotate(config),
         Page::Advanced => advanced(config),
-        Page::Shortcuts | Page::Cloud | Page::Usage | Page::Studio | Page::About => Vec::new(),
+        Page::Shortcuts => shortcuts(config),
+        Page::Cloud => cloud(config),
+        Page::Usage | Page::Studio | Page::About => Vec::new(),
     }
+}
+
+fn shortcuts(config: &AppConfig) -> Vec<Section> {
+    let general = vec![
+        key_row(
+            "shortcut-open-file",
+            t("Open File:"),
+            &config.shortcut_open_file,
+            |c, keys| c.shortcut_open_file = keys,
+        ),
+        key_row(
+            "shortcut-open-clipboard",
+            t("Open From Clipboard:"),
+            &config.shortcut_open_from_clipboard,
+            |c, keys| c.shortcut_open_from_clipboard = keys,
+        ),
+        key_row(
+            "shortcut-restore-closed",
+            t("Restore Recently Closed File:"),
+            &config.shortcut_restore_recently_closed,
+            |c, keys| c.shortcut_restore_recently_closed = keys,
+        ),
+        key_row(
+            "shortcut-toggle-overlays",
+            t("Hide/Show Overlays:"),
+            &config.shortcut_toggle_overlays,
+            |c, keys| c.shortcut_toggle_overlays = keys,
+        ),
+    ];
+    let screenshots = vec![
+        key_row(
+            "shortcut-quick-capture",
+            t("Quick Capture"),
+            &config.shortcut_capture_menu,
+            |c, keys| c.shortcut_capture_menu = keys,
+        )
+        .hint(t("Open the screenshot and recording menu")),
+        key_row(
+            "shortcut-capture-area",
+            t("Capture Area:"),
+            &config.shortcut_capture_area,
+            |c, keys| c.shortcut_capture_area = keys,
+        )
+        .hint(t("Drag to select an area of the screen")),
+        key_row(
+            "shortcut-crosshair",
+            t("Crosshair Capture:"),
+            &config.shortcut_capture_crosshair,
+            |c, keys| c.shortcut_capture_crosshair = keys,
+        ),
+        key_row(
+            "shortcut-previous-area",
+            t("Capture Previous Area:"),
+            &config.shortcut_capture_previous_area,
+            |c, keys| c.shortcut_capture_previous_area = keys,
+        ),
+        key_row(
+            "shortcut-full-screen",
+            t("Capture Full Screen:"),
+            &config.shortcut_capture_fullscreen,
+            |c, keys| c.shortcut_capture_fullscreen = keys,
+        ),
+        key_row(
+            "shortcut-last-preview",
+            t("Show Last Preview:"),
+            &config.shortcut_show_last_preview,
+            |c, keys| c.shortcut_show_last_preview = keys,
+        ),
+        key_row(
+            "shortcut-save-last",
+            t("Save Last Screenshot:"),
+            &config.shortcut_save_last_capture,
+            |c, keys| c.shortcut_save_last_capture = keys,
+        ),
+    ];
+    let recording = vec![
+        key_row(
+            "shortcut-record-screen",
+            t("Record Screen:"),
+            &config.shortcut_record_screen,
+            |c, keys| c.shortcut_record_screen = keys,
+        ),
+        key_row(
+            "shortcut-stop-recording",
+            t("Stop and Save Recording:"),
+            &config.shortcut_recording_stop_save,
+            |c, keys| c.shortcut_recording_stop_save = keys,
+        )
+        .hint(t("Only during recording")),
+    ];
+    vec![
+        section(t("General"), general),
+        section(t("Screenshots"), screenshots),
+        section(t("Recording"), recording),
+    ]
+}
+
+fn cloud(config: &AppConfig) -> Vec<Section> {
+    let destination = choices(
+        [
+            ("apexshot", t("ApexShot Cloud")),
+            ("xbackbone", t("XBackBone (self-hosted)")),
+        ],
+        config.cloud_destination.clone(),
+        |c, value| c.cloud_destination = value.to_string(),
+    );
+    let uploads = vec![
+        setting_row(
+            "upload-destination",
+            t("Upload with"),
+            Control::Radios(destination),
+        ),
+        flag_row(
+            "auto-upload",
+            t("Upload after capture"),
+            config.cloud_auto_upload_after_capture,
+            |c, on| c.cloud_auto_upload_after_capture = on,
+        )
+        .hint(t(
+            "Uploads each saved screenshot and copies the share link. Does nothing until you Connect.",
+        )),
+        flag_row(
+            "cloud-nudge",
+            t("Suggest ApexShot Cloud when copying"),
+            config.cloud_nudge_enabled,
+            |c, on| c.cloud_nudge_enabled = on,
+        ),
+    ];
+    let xbackbone = vec![
+        setting_row(
+            "xbackbone-url",
+            t("Instance URL"),
+            Control::Entry(Field::XbackboneUrl),
+        ),
+        setting_row(
+            "xbackbone-token",
+            t("API token"),
+            Control::Secret(Field::XbackboneToken),
+        ),
+        setting_row("xbackbone-test", t("Verify setup"), Control::Test),
+        setting_row(
+            "xbackbone-docs",
+            t("Documentation"),
+            Control::Link {
+                label: t("Open XBackBone API docs"),
+                url: "https://xbackbone.app/clients/api",
+            },
+        ),
+    ];
+    vec![
+        section(t("Upload destination"), uploads),
+        section(t("XBackBone instance"), xbackbone).hint(t(
+            "Generate a token in your XBackBone instance → Profile → Tokens, with the resource:upload ability.",
+        )),
+    ]
 }
 
 fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {

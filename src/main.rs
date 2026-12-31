@@ -251,7 +251,12 @@ fn main() {
             return;
         }
         "history-internal" => {
-            if let Err(e) = apexshot::history::show_history_window() {
+            let shown = if args.iter().any(|argument| argument == "--cloud") {
+                apexshot::history::show_history_window_on_cloud()
+            } else {
+                apexshot::history::show_history_window()
+            };
+            if let Err(e) = shown {
                 eprintln!("Failed to open history window: {e}");
                 std::process::exit(1);
             }
@@ -646,10 +651,13 @@ async fn async_main(args: Vec<String>) {
         "history" => {
             // Run history as a subprocess to avoid tokio runtime conflicts
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot"));
-            let status = std::process::Command::new(&exe)
-                .arg("history-internal")
-                .status()
-                .expect("Failed to spawn history");
+            let mut command = std::process::Command::new(&exe);
+            command.arg("history-internal");
+            // Settings links straight to the uploads.
+            if args.iter().any(|argument| argument == "--cloud") {
+                command.arg("--cloud");
+            }
+            let status = command.status().expect("Failed to spawn history");
             if !status.success() {
                 std::process::exit(status.code().unwrap_or(1));
             }
