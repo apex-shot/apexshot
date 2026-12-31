@@ -7,17 +7,16 @@ use std::io::Write;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use rune::{col, Cursor, Cx, El, Tx, Waker};
+use rune::{Cursor, Cx, El, Tx, Waker};
 
-use super::card::{self, Action, Feature, WIDTH};
-use super::icon::Icon;
 use super::window::{self, Appearance};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
-use crate::cloud::sign_in::{format_countdown, login_error_message, Intro};
-use crate::i18n::{t, tfmt};
-use crate::rune_ui::styled;
+use crate::cloud::sign_in::{login_error_message, Intro};
+use crate::i18n::t;
+use crate::rune_ui::card::{self, WIDTH};
+use crate::rune_ui::cloud;
 
 /// Printed as soon as the account is in, so the caller can carry on without
 /// waiting for the card to close.
@@ -316,113 +315,29 @@ impl State {
     }
 }
 
-/// The code and how long it has left.
-fn code_block(code: &Code, th: &Theme) -> El {
-    let cells = card::code_cells(
-        th,
-        code.login
-            .as_ref()
-            .map_or("    -    ", |login| &login.user_code),
-    );
-    let (status, color) = match code.login {
-        None => (t("Starting…"), th.text_muted),
-        Some(_) => {
-            let waiting = t("Waiting for you to authorize…");
-            let left = tfmt(
-                "Expires in {time}",
-                &[("time", &format_countdown(code.seconds_left))],
-            );
-            // The last minute is worth noticing.
-            let color = if code.seconds_left <= 60 {
-                th.danger
-            } else {
-                th.text_muted
-            };
-            (format!("{waiting} · {left}"), color)
-        }
-    };
-    let cells = if code.login.is_some() {
-        cells
-            .role("button")
-            .label(t("Copy code"))
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut State, tx: &mut Tx| s.copy_code(tx))
-    } else {
-        cells
-    };
-    col().w_full().gap(8.0).child(cells).child(
-        styled(status, 12.0, 400.0, color)
-            .wrap()
-            .w_full()
-            .key("status"),
-    )
-}
-
 pub(super) fn content(s: &State, th: &Theme) -> card::Card {
     match &s.step {
-        Step::Intro => {
-            let intro = s.purpose.intro();
-            let mut content =
-                card::Card::new(Feature::Cloud, Icon::SignIn, intro.headline, intro.lede);
-            content.main = Some(Action::new("primary", intro.primary));
-            content.others = vec![Action::new("not-now", t("Not now"))];
-            content
-        }
+        Step::Intro => cloud::sign_in_intro(s.purpose.intro()),
         Step::Code(code) => {
-            let mut content = card::Card::new(
-                Feature::Cloud,
-                Icon::Device,
-                t("Authorize this device"),
-                t("Enter this code in your browser to link this device."),
-            );
-            content.extra = Some(code_block(code, th));
-            if code.browser_failed {
-                content.notes.push(t(
-                    "Couldn't open your browser. Copy the link and open it yourself.",
-                ));
-                if let Some(login) = &code.login {
-                    content.notes.push(login.verification_uri.clone());
-                }
-            }
-            let ready = code.login.is_some();
-            let mut open = Action::new("primary", t("Open browser"));
-            open.enabled = ready;
-            content.main = Some(open);
-            let mut copy = Action::new(
-                "copy",
-                if s.copied_until.is_some() {
-                    t("Copied")
-                } else {
-                    t("Copy code")
-                },
-            );
-            copy.enabled = ready;
-            content.others = vec![copy];
-            content
-        }
-        Step::Failed(why) => {
-            let mut content = card::Card::new(
-                Feature::Failure,
-                Icon::Failed,
-                t("Not connected"),
-                why.clone(),
-            );
-            content.main = Some(Action::new("primary", t("Try again")));
-            content
-        }
-        Step::Connected { email, .. } => {
-            let title = if email.is_empty() {
-                t("Connected")
-            } else {
-                tfmt("Connected as {email}", &[("email", email)])
+            let login = code.login.as_ref();
+            let step = cloud::Code {
+                code: login.map(|login| login.user_code.as_str()),
+                seconds_left: code.seconds_left,
+                link: login
+                    .filter(|_| code.browser_failed)
+                    .map(|login| login.verification_uri.as_str()),
+                copied: s.copied_until.is_some(),
             };
-            card::Card::new(
-                Feature::Success,
-                Icon::Connected,
-                title,
-                s.purpose.success(),
-            )
+            cloud::sign_in_code(th, step, |cells| {
+                cells
+                    .role("button")
+                    .label(t("Copy code"))
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut State, tx: &mut Tx| s.copy_code(tx))
+            })
         }
+        Step::Failed(why) => cloud::sign_in_failed(why.clone()),
+        Step::Connected { email, .. } => cloud::sign_in_connected(email, s.purpose.success()),
     }
 }
 
@@ -435,18 +350,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn press(s: &mut State, id: &str, tx: &mut Tx) {
     match id {
-        "primary" => match s.step {
-            Step::Intro => {
-                if s.purpose == Purpose::Nudge {
-                    (s.services.invited)();
-                }
-                s.start();
+        "signin-connect" => {
+            if s.purpose == Purpose::Nudge {
+                (s.services.invited)();
             }
-            Step::Code(_) => s.open_page(),
+            s.start();
+        }
+        // "Open browser" on a code, "Try again" on a failure.
+        "signin-open" => match s.step {
             Step::Failed(_) => s.start(),
-            Step::Connected { .. } => {}
+            _ => s.open_page(),
         },
-        "copy" => s.copy_code(tx),
+        "signin-copy" => s.copy_code(tx),
         _ => tx.close_window(),
     }
 }

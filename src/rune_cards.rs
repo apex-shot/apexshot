@@ -3,16 +3,14 @@
 //! display picker.
 //!
 //! Built with the `rune-cards` feature and selected with
-//! `APEXSHOT_CARDS_BACKEND=rune`; the GTK windows stay the default. The white
-//! marks are drawn by `scripts/render-card-icons.py`.
+//! `APEXSHOT_CARDS_BACKEND=rune`; the GTK windows stay the default. The cards
+//! themselves are `rune_ui::card`, which the editors and Settings also draw.
 
 pub(crate) mod ai_names;
-pub(crate) mod card;
 pub(crate) mod cloud_limit;
 pub(crate) mod display_picker;
 #[cfg(test)]
 mod gallery;
-pub(crate) mod icon;
 pub(crate) mod sign_in;
 pub(crate) mod studio;
 #[cfg(test)]

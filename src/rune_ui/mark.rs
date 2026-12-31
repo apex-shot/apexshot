@@ -20,14 +20,14 @@ pub(crate) enum Icon {
 impl Icon {
     fn png(self) -> &'static [u8] {
         match self {
-            Self::ApexShot => include_bytes!("icons/apexshot.png"),
-            Self::Storage => include_bytes!("icons/storage.png"),
-            Self::SignIn => include_bytes!("icons/sign-in.png"),
-            Self::Device => include_bytes!("icons/device.png"),
-            Self::Connected => include_bytes!("icons/connected.png"),
-            Self::Update => include_bytes!("icons/update.png"),
-            Self::Failed => include_bytes!("icons/failed.png"),
-            Self::AiNames => include_bytes!("icons/ai-names.png"),
+            Self::ApexShot => include_bytes!("marks/apexshot.png"),
+            Self::Storage => include_bytes!("marks/storage.png"),
+            Self::SignIn => include_bytes!("marks/sign-in.png"),
+            Self::Device => include_bytes!("marks/device.png"),
+            Self::Connected => include_bytes!("marks/connected.png"),
+            Self::Update => include_bytes!("marks/update.png"),
+            Self::Failed => include_bytes!("marks/failed.png"),
+            Self::AiNames => include_bytes!("marks/ai-names.png"),
         }
     }
 }

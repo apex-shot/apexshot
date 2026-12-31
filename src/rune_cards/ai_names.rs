@@ -4,11 +4,11 @@ use std::process::{Command, Stdio};
 
 use rune::{Cx, El, Tx};
 
-use super::card::{self, Action, Feature, WIDTH};
-use super::icon::Icon;
 use super::window::{self, Appearance};
 use crate::ai_names::{CardKind, TRIAL_NAMES};
 use crate::i18n::t;
+use crate::rune_ui::card::{self, Action, Feature, WIDTH};
+use crate::rune_ui::Icon;
 
 /// What the cards ask of the rest of the app.
 #[derive(Clone, Copy)]

@@ -1,17 +1,20 @@
-//! The card the small windows are: a colour of the feature's own fading down
-//! behind one white mark, the words under it and one full-width action. Type
-//! and buttons are those of Settings and History.
+//! The upgrade and Cloud cards: a colour of the feature's own fading down
+//! behind one white mark, the words under it and one full-width action. A card
+//! is a small window of its own, or a modal over an editor or Settings. The
+//! white marks are drawn by `scripts/render-card-icons.py`.
 
 use std::f32::consts::PI;
 
 use rune::{col, el, row, text, Color, Cursor, Direction, El, TextStyle};
 
-use super::icon::{icon, Icon};
+use super::mark::{icon, Icon};
+use super::{button, field_fill, glyph, styled, Glyph, RADIUS};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::t;
-use crate::rune_ui::{button, field_fill, glyph, styled, Glyph, RADIUS};
 
 pub(crate) const WIDTH: f32 = 360.0;
+/// The corners of a card drawn over a window.
+const CORNERS: f32 = 14.0;
 const STAGE: f32 = 176.0;
 
 /// Which feature a card belongs to. Each has its own colour.
@@ -73,6 +76,9 @@ pub(crate) struct Card {
     pub others: Vec<Action>,
     /// A long job can be put out of the way.
     pub minimizable: bool,
+    /// Drawn over another window rather than being one: it does not drag the
+    /// window, and its main button takes the focus.
+    pub over: bool,
 }
 
 impl Card {
@@ -87,6 +93,7 @@ impl Card {
             main: None,
             others: Vec::new(),
             minimizable: false,
+            over: false,
         }
     }
 }
@@ -110,14 +117,16 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
     } else {
         Color::srgb(deep)
     };
-    let stage = el()
+    let mut stage = el()
         .key("stage")
         .w_full()
         .h(STAGE)
         .linear_gradient(PI, [(0.0, colour), (0.55, middle), (1.0, th.panel)])
         .center()
-        .window_drag()
         .child(icon(card.icon, 88.0));
+    if !card.over {
+        stage = stage.window_drag();
+    }
 
     // Keyed throughout, so a row that appears does not take over another's
     // state, such as the licence field's focus.
@@ -144,6 +153,7 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
             .radius(10.0)
             .fill(colour)
             .hover_fill(Color::srgb(hover));
+        let main = if card.over { main.autofocus() } else { main };
         words = words
             .child(el().key("gap").h(8.0))
             .child(if action.enabled {
@@ -153,7 +163,12 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
             });
     }
     if !card.others.is_empty() {
-        let mut others = row().key("others").w_full().gap(4.0).justify_center();
+        // Three or more do not fit side by side.
+        let mut others = if card.others.len() > 2 {
+            col().key("others").w_full().gap(2.0).items_center()
+        } else {
+            row().key("others").w_full().gap(4.0).justify_center()
+        };
         for action in card.others {
             let other = button(action.id, &action.label, false, action.enabled, th)
                 .fill(Color::TRANSPARENT)
@@ -184,17 +199,38 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
         wire(id, button)
     };
 
+    // An editor has other things to close.
+    let close = if card.over { "modal-close" } else { "close" };
     let mut view = col()
         .key("card")
         .w_full()
         .fill(th.panel)
         .child(stage)
         .child(words)
-        .child(corner("close", t("Close"), Glyph::X, 12.0));
+        .child(corner(close, t("Close"), Glyph::X, 12.0));
     if card.minimizable {
         view = view.child(corner("minimize", t("Minimize"), Glyph::Minus, 46.0));
     }
     view
+}
+
+/// `card` over a window, with the edge and corners a card window has. The
+/// host makes it modal; its close button's id is `modal-close`.
+pub(crate) fn over(
+    th: &Theme,
+    key: &'static str,
+    mut card: Card,
+    wire: impl Fn(&'static str, El) -> El,
+) -> El {
+    card.over = true;
+    el().key(key)
+        .role("dialog")
+        .label(card.title.clone())
+        .w(WIDTH)
+        .radius(CORNERS)
+        .clip_rounded(CORNERS)
+        .border(1.0, th.border_strong)
+        .child(view(th, card, wire))
 }
 
 /// Names and their values in a quiet box; a name alone takes the whole line.
@@ -260,7 +296,7 @@ pub(crate) fn pulse(th: &Theme, feature: Feature, seconds: f64, left: String) ->
 /// A sign-in code, one cell a character, as Settings draws it.
 pub(crate) fn code_cells(th: &Theme, code: &str) -> El {
     let mut cells = row()
-        .key("code")
+        .key("signin-code")
         .w_full()
         .gap(4.0)
         .pt(8.0)
