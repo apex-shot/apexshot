@@ -7,7 +7,7 @@ use super::{icons, widgets, Icon, Inspector, Stage, State, Theme, Tool};
 use crate::capture::editor::rune_image_editor::context_menu::{self, Item};
 use crate::capture::editor::rune_image_editor::render::Frame;
 use crate::capture::editor::rune_image_editor::transport::{
-    self, button, clock, filled, tone, wash, CLIP, FOOT, GUTTER, ROW, RULER,
+    self, button, clock, tone, wash, CLIP, FOOT, GUTTER, ROW, RULER,
 };
 use crate::capture::editor::window::font_previews::effect_label;
 use crate::i18n::t as tr;
@@ -447,16 +447,16 @@ fn controls(m: &Inspector, t: &Theme) -> El {
     let ink = t.text_secondary;
     let step = |key: &'static str, name, path, by: f64| {
         button(key, name, t)
-            .child(filled(path, 17.0, ink))
+            .child(icons::icon(path, 17.0, ink))
             .on_press(move |s: &mut State, _: &mut Tx| {
                 let at = s.motion.model.playhead + by;
                 s.seek(at);
             })
     };
     let (name, path) = if m.timeline.playing {
-        ("Pause", "M6 4h4v16H6zM14 4h4v16h-4z")
+        ("Pause", Icon::Pause)
     } else {
-        ("Play", "M7 4l13 8l-13 8z")
+        ("Play", Icon::Play)
     };
     row()
         .w_full()
@@ -467,18 +467,18 @@ fn controls(m: &Inspector, t: &Theme) -> El {
         .child(step(
             "timeline-back",
             "Back 1s",
-            "M5 5h3v14H5zM20 5v14l-10-7z",
+            Icon::SkipBack,
             -1.0,
         ))
         .child(
             button("timeline-play", name, t)
-                .child(filled(path, 17.0, t.text))
+                .child(icons::icon(path, 17.0, t.text))
                 .on_press(|s: &mut State, tx: &mut Tx| s.toggle_playback(tx)),
         )
         .child(step(
             "timeline-forward",
             "Forward 1s",
-            "M16 5h3v14h-3zM4 5l10 7l-10 7z",
+            Icon::SkipForward,
             1.0,
         ))
         .child(el().grow(1.0))

@@ -45,6 +45,7 @@ use crate::recording::editor::{
     model::ZoomMode,
     redaction::{redaction_group_kind_phrase, MaskEdge},
 };
+use crate::capture::editor::rune_image_editor::icons::{self, Icon};
 use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -424,7 +425,7 @@ fn edit_index(m: &VideoEditState, at: f64) -> usize {
 fn controls(c: &Clip, t: &Theme) -> El {
     let step = |key, name, path, by: f64| {
         button(key, name, t)
-            .child(filled(path, 17.0, t.text_secondary))
+            .child(icons::icon(path, 17.0, t.text_secondary))
             .on_press(move |s: &mut Editor, _: &mut Tx| {
                 if let Some(c) = &mut s.clip {
                     if c.trimming {
@@ -436,9 +437,9 @@ fn controls(c: &Clip, t: &Theme) -> El {
             })
     };
     let (name, path) = if c.playing.is_some() {
-        ("Pause", "M6 4h4v16H6zM14 4h4v16h-4z")
+        ("Pause", Icon::Pause)
     } else {
-        ("Play", "M7 4l13 8l-13 8z")
+        ("Play", Icon::Play)
     };
     row()
         .w_full()
@@ -446,10 +447,10 @@ fn controls(c: &Clip, t: &Theme) -> El {
         .px(10.0)
         .gap(4.0)
         .items_center()
-        .child(step("back", "Back 1s", "M5 5h3v14H5zM20 5v14l-10-7z", -1.0))
+        .child(step("back", "Back 1s", Icon::SkipBack, -1.0))
         .child(
             button("play", name, t)
-                .child(filled(path, 18.0, t.text))
+                .child(icons::icon(path, 18.0, t.text))
                 .on_press(|s: &mut Editor, tx: &mut Tx| {
                     if let Some(c) = &mut s.clip {
                         c.toggle(tx)
@@ -459,7 +460,7 @@ fn controls(c: &Clip, t: &Theme) -> El {
         .child(step(
             "next",
             "Forward 1s",
-            "M16 5h3v14h-3zM4 5v14l10-7z",
+            Icon::SkipForward,
             1.0,
         ))
         .child(
@@ -477,8 +478,8 @@ fn controls(c: &Clip, t: &Theme) -> El {
                 row()
                     .items_center()
                     .gap(4.)
-                    .child(filled(
-                        "M3 4h6v2H5v12h4v2H3zM21 4h-6v2h4v12h-4v2h6zM11 2h2v20h-2z",
+                    .child(icons::icon(
+                        Icon::Trim,
                         16.,
                         if c.trimming { t.text } else { t.text_secondary },
                     ))
