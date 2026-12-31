@@ -397,11 +397,12 @@ fn apply_config(
     };
     let startup_changed = startup_before.is_some_and(|enabled| enabled != config.start_at_login);
     if startup_changed {
-        if config.start_at_login {
-            install_autostart_entry_smart()?;
+        let done = if config.start_at_login {
+            install_autostart_entry_smart().map(|_| ())
         } else {
-            uninstall_autostart_entry()?;
-        }
+            uninstall_autostart_entry()
+        };
+        done.map_err(StartupRefused)?;
     }
 
     let save_result = (|| {
@@ -433,6 +434,18 @@ fn apply_config(
         quick_access_layout_changed,
     })
 }
+
+/// Windows would not change login startup; nothing was written.
+#[derive(Debug)]
+pub(crate) struct StartupRefused(anyhow::Error);
+
+impl std::fmt::Display for StartupRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for StartupRefused {}
 
 /// What the Rune window has applied so far.
 #[cfg(feature = "rune-settings")]

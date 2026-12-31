@@ -63,14 +63,15 @@ pub(crate) fn notice_card(
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(styled(title, 13.0, 600.0, th.text).wrap());
+        .child(styled(title, 13.0, 600.0, th.text).wrap_anywhere());
     if let Some(detail) = detail {
-        words = words.child(styled(detail, 12.0, 400.0, th.text_secondary).wrap());
+        words = words.child(styled(detail, 12.0, 400.0, th.text_secondary).wrap_anywhere());
     }
     row()
         .key(key)
         .role("status")
-        .min_w(240.0)
+        // A failure's text is long: give it the room from the start.
+        .min_w(if failed { 420.0 } else { 240.0 })
         .max_w(420.0)
         .px(14.0)
         .py(11.0)

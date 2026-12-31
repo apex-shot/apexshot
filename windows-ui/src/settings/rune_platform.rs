@@ -7,7 +7,7 @@
 use std::sync::Mutex;
 
 use super::actions::{self, SaveState};
-use super::rune_settings::{Desktop, ShortcutHealth};
+use super::rune_settings::{Desktop, Refused, ShortcutHealth};
 use super::{shortcuts_status, webcam, windowing};
 use crate::config::{load_config, AppConfig};
 use crate::rune_ui::Update;
@@ -31,7 +31,16 @@ pub(super) fn apply(
     let webcam_edits = edited
         .iter()
         .fold(0, |bits, row| bits | webcam::edit_bit(row));
-    actions::apply_edited(config, state, webcam_edits)
+    actions::apply_edited(config, state, webcam_edits).map_err(|error| match error
+        .downcast::<actions::StartupRefused>(
+    ) {
+        Ok(refused) => Refused {
+            row: "start-at-login",
+            why: refused.to_string(),
+        }
+        .into(),
+        Err(error) => error,
+    })
 }
 
 /// The capture shell only learns of an account or a license from its mirror.

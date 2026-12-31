@@ -920,6 +920,7 @@ fn open(state: State) {
     App::new(spec)
         .with_state(state)
         .fit_content_height()
+        .centered()
         .app_id(crate::app_identity::app_id())
         .titlebar(Titlebar::new(44.0).own_frame(true).controls(false))
         .on_close_request(|s: &mut State, _: &mut Tx| {

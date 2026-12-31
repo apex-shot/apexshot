@@ -325,6 +325,24 @@ impl Services {
     }
 }
 
+/// The system would not make one change. It is given up, so that it cannot
+/// fail every save after it.
+#[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))] // Only Windows turns one down.
+pub(super) struct Refused {
+    /// The row whose change was turned down.
+    pub row: &'static str,
+    pub why: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What worker threads report back.
 enum Message {
     CaptureEnded(Option<i32>),
@@ -507,7 +525,18 @@ impl State {
             Err(error) => {
                 eprintln!("[settings] Save failed: {error:#}");
                 let message = super::format_save_error(&error);
-                self.save_error = Some(tfmt("Save failed: {message}", &[("message", &message)]));
+                let message = tfmt("Save failed: {message}", &[("message", &message)]);
+                if let Some(refused) = error.downcast_ref::<Refused>() {
+                    self.edits.retain(|((id, _), _)| *id != refused.row);
+                    let rest = self.save();
+                    // Show the switch as the system has it.
+                    self.reload();
+                    if rest {
+                        self.show_toast(message, None, true, FAILURE_SECONDS);
+                    }
+                    return rest;
+                }
+                self.save_error = Some(message);
                 false
             }
         }

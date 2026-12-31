@@ -78,6 +78,7 @@ pub(crate) fn run<S: 'static>(card: Card<S>, state: S) {
     App::new(spec(card))
         .with_state(state)
         .fit_content_height()
+        .centered()
         .app_id(crate::app_identity::app_id())
         .titlebar(Titlebar::new(44.0).own_frame(true).controls(false))
         .run();

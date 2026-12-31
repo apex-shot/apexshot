@@ -34,6 +34,8 @@ thread_local! {
     static HEALTH: RefCell<ShortcutHealth> = RefCell::new(ShortcutHealth::default());
     static UPDATE: Cell<bool> = const { Cell::new(false) };
     static SNOOZED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Turn down any change to login startup.
+    static REFUSE_LOGIN: Cell<bool> = const { Cell::new(false) };
     static INSTALLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -103,6 +105,13 @@ fn fakes() -> Services {
         load: disk,
         apply: |config, state, edited| {
             EDITED.with_borrow_mut(|rows| rows.extend_from_slice(edited));
+            if REFUSE_LOGIN.get() && config.start_at_login != disk().start_at_login {
+                return Err(Refused {
+                    row: "start-at-login",
+                    why: "Windows said no".into(),
+                }
+                .into());
+            }
             let followed = platform::test_apply(config, state, |config| {
                 anyhow::ensure!(!FAIL_SAVE.get(), "the disk is full");
                 SAVES.set(SAVES.get() + 1);
@@ -1526,6 +1535,27 @@ fn a_taken_shortcut_is_explained_and_its_old_default_can_be_replaced() {
 }
 
 #[test]
+fn a_refused_login_start_is_given_up_and_the_rest_is_saved() {
+    WINDOWS.set(true);
+    REFUSE_LOGIN.set(true);
+    let was = disk();
+    let mut window = Window::open();
+    window.click("start-at-login");
+    window.change("play-sounds");
+    assert_eq!(disk().play_sounds, !was.play_sounds);
+    assert_eq!(disk().start_at_login, was.start_at_login);
+    // The switch shows what the system has, and nothing is left to retry.
+    assert_eq!(window.rt.state.config.start_at_login, was.start_at_login);
+    assert!(window.reads("Save failed: Windows said no"));
+    assert!(!window.shows("retry-save"));
+    // Alone, it is turned down the same way.
+    window.change("start-at-login");
+    assert_eq!(window.rt.state.config.start_at_login, was.start_at_login);
+    assert!(!window.shows("retry-save"));
+    assert!(window.rt.state.finish());
+}
+
+#[test]
 fn a_newer_release_is_offered_until_answered() {
     UPDATE.set(true);
     let mut window = Window::open();
@@ -1692,6 +1722,13 @@ fn snapshot_every_page() {
         }
     }
     WINDOWS.set(false);
+    shoot("save-failed", "dark", "en", |s, _| {
+        s.go(Page::General);
+        s.save_error = Some(
+            "Save failed: could not find apexshot-capture.exe next to C:\\Users\\someone\\AppData\\Local\\Programs\\ApexShot\\apexshot-settings.exe; set APEXSHOT_SHELL"
+                .into(),
+        );
+    });
     CUSTOM_SOUND.set(false);
     shoot("sound-locked", "dark", "en", |s, tx| {
         s.go(Page::General);
