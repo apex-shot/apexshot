@@ -13,10 +13,10 @@ use super::{
 };
 use crate::recording::editor::webcam::{
     screen_cover_rect_anchored, zoom_shrink_at, CameraLayout, LayerSettings, LayoutCue,
-    LayoutSettings, Rect, WebcamModel, MAX_CAMERA_DELAY_SECONDS, MAX_CUTOUT_INSET,
-    MAX_CUTOUT_SIZE, MAX_OVERLAY_SIZE_RATIO, MAX_SILENCE_SECONDS, MAX_SPLIT_RATIO,
-    MIN_CUTOUT_SIZE, MIN_OVERLAY_SIZE_RATIO, MIN_SILENCE_SECONDS, MIN_SPLIT_RATIO,
-    MIN_ZOOMED_CAMERA_SCALE, OVERLAY_ASPECTS,
+    LayoutSettings, Rect, WebcamModel, MAX_CAMERA_DELAY_SECONDS, MAX_CUTOUT_INSET, MAX_CUTOUT_SIZE,
+    MAX_OVERLAY_SIZE_RATIO, MAX_SILENCE_SECONDS, MAX_SPLIT_RATIO, MIN_CUTOUT_SIZE,
+    MIN_OVERLAY_SIZE_RATIO, MIN_SILENCE_SECONDS, MIN_SPLIT_RATIO, MIN_ZOOMED_CAMERA_SCALE,
+    OVERLAY_ASPECTS,
 };
 use rune::{col, el, row, Cursor, El, FileDialogOptions, Phase, Pixels, SurfaceFit, Tx};
 use std::{
@@ -100,7 +100,7 @@ impl Camera {
         let footage = m.footage_path();
         let duration = m.metadata.duration_seconds;
         if let Some(clip) = m.webcam_clip.clone() {
-            model.load_clip(Some(&footage), &clip, duration);
+            model.load_clip(Some(&footage), &clip);
             if model.has_track() {
                 m.webcam_settings = m.webcam_settings.or(model.settings());
                 if m.webcam_layouts.is_none() {
@@ -323,10 +323,7 @@ impl Clip {
             .has_track()
             .then(|| (self.camera.model.settings(), self.camera.model.layouts()));
         let footage = self.model.footage_path();
-        let duration = self.model.metadata.duration_seconds;
-        self.camera
-            .model
-            .load_clip(Some(&footage), &path, duration);
+        self.camera.model.load_clip(Some(&footage), &path);
         if !self.camera.model.has_track() {
             let error = self
                 .camera
@@ -369,10 +366,8 @@ impl Clip {
         let rect = frame.camera;
         if phase == Phase::Down {
             self.pause();
-            let inside = x >= rect.x
-                && x <= rect.x + rect.width
-                && y >= rect.y
-                && y <= rect.y + rect.height;
+            let inside =
+                x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
             self.camera.grab = inside.then(|| (x - rect.x, y - rect.y));
             return;
         }
@@ -384,10 +379,7 @@ impl Clip {
         };
         // Where the bubble's corner lands, as a fraction of the room it has.
         let along = |at: f64, length: f64| (at / (1.0 - length).max(1e-6)).clamp(0.0, 1.0);
-        let to = (
-            along(x - dx, settings.w),
-            along(y - dy, settings.h),
-        );
+        let to = (along(x - dx, settings.w), along(y - dy, settings.h));
         self.place_bubble(to.0, to.1);
         if phase == Phase::Up {
             self.camera.grab = None;
@@ -611,9 +603,13 @@ fn clip_card(c: &Clip, t: &Theme) -> El {
         .track_path()
         .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    let length = c.camera.model.clip_duration().map_or_else(String::new, |s| {
-        crate::recording::editor::window::tool_sidebar::format_clip_length(s)
-    });
+    let length = c
+        .camera
+        .model
+        .clip_duration()
+        .map_or_else(String::new, |s| {
+            crate::recording::editor::window::tool_sidebar::format_clip_length(s)
+        });
     w::section("webcam-clip", t)
         .gap(6.)
         .child(w::section_header("Camera clip", t))
@@ -635,18 +631,15 @@ fn clip_card(c: &Clip, t: &Theme) -> El {
                 .child(
                     w::text_button("webcam-remove", "Remove", t, false)
                         .grow(1.)
-                        .on_press(|s: &mut Editor, _: &mut Tx| {
-                            s.confirm_delete(Delete::Camera)
-                        }),
+                        .on_press(|s: &mut Editor, _: &mut Tx| s.confirm_delete(Delete::Camera)),
                 ),
         )
 }
 
 fn change_controls(c: &Clip, index: usize, t: &Theme) -> El {
     let layouts = c.camera.model.layouts();
-    let at = crate::recording::editor::window::tool_sidebar::format_clip_length(
-        layouts.cues[index].at,
-    );
+    let at =
+        crate::recording::editor::window::tool_sidebar::format_clip_length(layouts.cues[index].at);
     w::section("webcam-change", t)
         .gap(6.)
         .child(w::section_header(

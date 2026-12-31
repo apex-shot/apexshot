@@ -1,6 +1,7 @@
 //! Redaction: scanning, hand-drawn masks, their preview and their inspector.
 //! Masks live in the project in source coordinates, so the exporter and both
 //! editors read the same ones.
+use super::scanlane;
 use super::{background, theme::Theme, view::percent, widgets as w, Clip, Editor, VideoEditState};
 use crate::capture::editor::rune_image_editor::icons::Icon;
 use crate::recording::editor::redaction::{
@@ -9,7 +10,6 @@ use crate::recording::editor::redaction::{
     RedactionMask, RedactionNotice, RedactionRect, RedactionSpan, RedactionStyle, ScanHit,
     ScanReport, ScanTargets,
 };
-use super::scanlane;
 use rune::{col, el, row, Color, Cursor, El, ElementShader, Phase, ShaderSpec, Tx, Waker};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -96,7 +96,12 @@ pub(super) fn placed(
         for (index, kind, from, to) in spans.clone() {
             let (a, b) = (from.max(start), to.min(end));
             if a < b {
-                ranges.push((index, kind, at + (a - start) / speed, at + (b - start) / speed));
+                ranges.push((
+                    index,
+                    kind,
+                    at + (a - start) / speed,
+                    at + (b - start) / speed,
+                ));
             }
         }
     }
@@ -684,7 +689,13 @@ impl Clip {
     }
 }
 
-pub(super) fn tile(key: &'static str, title: &'static str, detail: &'static str, on: bool, t: &Theme) -> El {
+pub(super) fn tile(
+    key: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    on: bool,
+    t: &Theme,
+) -> El {
     col()
         .key(key)
         .role("button")
@@ -738,16 +749,15 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
         .child(w::section_header("Redact", t));
     if c.scanning() {
         // Progress is drawn on the timeline's Redact lane.
-        find = find
-            .child(
-                w::text_button("scan-cancel", "Cancel scan", t, false).on_press(
-                    |s: &mut Editor, _: &mut Tx| {
-                        if let Some(c) = &mut s.clip {
-                            c.cancel_scan();
-                        }
-                    },
-                ),
-            );
+        find = find.child(
+            w::text_button("scan-cancel", "Cancel scan", t, false).on_press(
+                |s: &mut Editor, _: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        c.cancel_scan();
+                    }
+                },
+            ),
+        );
     } else {
         find = find
             .child(

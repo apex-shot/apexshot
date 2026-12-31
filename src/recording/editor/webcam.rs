@@ -2030,7 +2030,7 @@ pub(super) const MAX_CAMERA_DELAY_SECONDS: f64 = 0.2;
 /// track seconds per video second after that gap: 1 for a recording that
 /// stored its gap, whose track ends wherever the camera stopped, and the old
 /// length ratio for a sidecar written before the gap existed, which stores
-/// none. `delay` is the user's adjustment; a positive delay samples the
+/// none. An imported clip passes no video length and runs at 1. `delay` is the user's adjustment; a positive delay samples the
 /// camera later.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct CameraClock {
@@ -2270,8 +2270,9 @@ impl WebcamModel {
     }
 
     /// Start decoding `camera` as the camera track for `video`, which supplies
-    /// the audio silence analysis when available.
-    pub fn load_clip(&self, video: Option<&Path>, camera: &Path, video_seconds: f64) {
+    /// the audio silence analysis when available. An imported clip plays at its
+    /// own speed; a shorter one holds its last frame.
+    pub fn load_clip(&self, video: Option<&Path>, camera: &Path) {
         self.reset_track();
         let metadata = match crate::recording::editor::ffmpeg::probe_metadata(camera) {
             Ok(metadata) => metadata,
@@ -2281,13 +2282,6 @@ impl WebcamModel {
                 )));
                 return;
             }
-        };
-        let video_seconds = if video_seconds > 0.0 {
-            video_seconds
-        } else {
-            video
-                .and_then(|video| crate::recording::editor::ffmpeg::probe_duration(video).ok())
-                .unwrap_or(metadata.duration_seconds)
         };
         let seeded = LayerSettings::default();
         let seeded_layouts = LayoutSettings {
@@ -2304,7 +2298,7 @@ impl WebcamModel {
             path: camera.to_path_buf(),
             duration: metadata.duration_seconds,
             start: 0.0,
-            video_seconds,
+            video_seconds: 0.0,
             last_frame,
             camera_size: (metadata.width, metadata.height),
             fps,
@@ -3366,7 +3360,8 @@ pub(super) fn export_for_state(state: &super::model::VideoEditState) -> Option<W
                 clip.to_path_buf(),
                 0.0,
                 metadata.duration_seconds,
-                state.metadata.duration_seconds,
+                // No recording length to stretch over.
+                0.0,
                 (metadata.width, metadata.height),
                 LayerSettings::default(),
             )
@@ -4706,9 +4701,18 @@ fn blend_layer(
         let frame_row = (y0 as usize + y) * frame_stride + x0 as usize * 4;
         for x in 0..width as usize {
             let source = &data[source_row + x * 4..source_row + x * 4 + 4];
+            let target = &mut pixels[frame_row + x * 4..frame_row + x * 4 + 4];
+            // Nearly every pixel is the opaque camera or nothing at all.
+            if source[3] == 255 && alpha >= 1.0 {
+                target.copy_from_slice(&[source[2], source[1], source[0], 255]);
+                continue;
+            }
+            if source[3] == 0 {
+                target[3] = 255;
+                continue;
+            }
             let source_alpha = f64::from(source[3]) / 255.0 * alpha;
             let inverse = 1.0 - source_alpha;
-            let target = &mut pixels[frame_row + x * 4..frame_row + x * 4 + 4];
             target[0] =
                 (f64::from(source[2]) * alpha + f64::from(target[0]) * inverse).round() as u8;
             target[1] =

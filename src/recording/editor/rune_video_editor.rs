@@ -922,7 +922,14 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let camera = folder.join("camera.mp4");
         let made = ffmpeg::ffmpeg_command()
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30"])
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=30",
+            ])
             .args(["-t", "2", "-pix_fmt", "yuv420p"])
             .arg(&camera)
             .status();
@@ -939,7 +946,12 @@ mod tests {
         rt.invalidate();
         rt.frame(0.02);
         assert_eq!(model(&rt).webcam_clip.as_ref(), Some(&camera));
-        for key in ["webcam-add-change", "webcam-remove", "webcam-size", "webcam-mirror"] {
+        for key in [
+            "webcam-add-change",
+            "webcam-remove",
+            "webcam-size",
+            "webcam-mirror",
+        ] {
             assert!(rt.find(key).is_some(), "{key}");
         }
 

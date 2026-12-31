@@ -26,9 +26,8 @@ fn lanes(c: &Clip) -> Lanes {
         })
     };
     let webcam = lane(c.camera.model.has_track());
-    let redact = lane(
-        !c.model.redactions.is_empty() || c.scanning() || c.tool == super::view::Tool::Redact,
-    );
+    let redact =
+        lane(!c.model.redactions.is_empty() || c.scanning() || c.tool == super::view::Tool::Redact);
     let sound = lane(true).unwrap_or_default();
     let music = lane(c.music.is_some());
     Lanes {

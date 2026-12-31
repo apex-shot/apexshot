@@ -583,7 +583,7 @@ pub(super) fn card(s: &Editor, t: &Theme) -> Option<El> {
             }
         };
         let timing = if job.finishing(phase) {
-            "This last step can take several minutes.".to_owned()
+            "Still working…".to_owned()
         } else if left > 0 {
             format!("About {} left", export_rate::format_duration(left as f64))
         } else {

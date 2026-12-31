@@ -331,7 +331,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         )
     };
     if let Some(clip) = clip {
-        webcam.load_clip(Some(&footage), &clip, duration);
+        webcam.load_clip(Some(&footage), &clip);
         if settings.is_none() {
             settings = webcam.settings();
         }
@@ -911,7 +911,7 @@ fn load_preview_video(
         let footage = guard.footage_path();
         let duration = guard.metadata.duration_seconds;
         if let Some(clip) = guard.webcam_clip.clone() {
-            webcam.load_clip(Some(&footage), &clip, duration);
+            webcam.load_clip(Some(&footage), &clip);
             if guard.webcam_settings.is_none() {
                 guard.webcam_settings = webcam.settings();
             }

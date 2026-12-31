@@ -102,9 +102,7 @@ fn video(c: &Clip, index: usize) -> Vec<Item<Editor>> {
     }
     // The last clip stays: an empty edit has nothing to export.
     let others = c.model.segments_kept.iter().filter(|&&kept| kept).count() > 1;
-    items.push(
-        on_delete(Delete::Clip(index)).enabled(others),
-    );
+    items.push(on_delete(Delete::Clip(index)).enabled(others));
     items
 }
 
