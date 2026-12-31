@@ -7,7 +7,7 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Shell};
 
 use super::card::WIDTH;
 use super::window::{escape_closes, Appearance};
-use super::{ai_names, cloud_limit, sign_in, studio, update};
+use super::{ai_names, cloud_limit, display_picker, sign_in, studio, update};
 use crate::ai_names::CardKind;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
@@ -133,7 +133,7 @@ fn sign_in_services() -> sign_in::Services {
 }
 
 fn signing_in(purpose: sign_in::Purpose) -> Window<sign_in::State> {
-    let state = sign_in::State::new(purpose, sign_in_services(), Appearance::dark());
+    let state = sign_in::State::new(purpose, sign_in_services(), Appearance::fixed(true));
     let mut window = Window::open(state, sign_in::view);
     window.rt.poll = Some(sign_in::poll);
     window
@@ -247,7 +247,7 @@ fn offer() -> Window<studio::State> {
         "Unlock ApexShot Studio".into(),
         "Tools.".into(),
         services,
-        Appearance::dark(),
+        Appearance::fixed(true),
     );
     Window::open(state, studio::view)
 }
@@ -301,7 +301,7 @@ fn escape_and_the_close_button_leave_without_buying() {
 
 fn names(kind: CardKind) -> Window<ai_names::State> {
     let state = ai_names::State {
-        appearance: Appearance::dark(),
+        appearance: Appearance::fixed(true),
         services: ai_names::Services {
             buy: || did("buy"),
             set_up: || did("set up"),
@@ -329,7 +329,7 @@ fn each_ai_names_card_leads_where_it_says() {
 
 fn full(kind: CloudLimitKind) -> Window<cloud_limit::State> {
     let state = cloud_limit::State {
-        appearance: Appearance::dark(),
+        appearance: Appearance::fixed(true),
         services: cloud_limit::Services {
             upgrade: || did("upgrade"),
             manage: || did("manage"),
@@ -486,7 +486,7 @@ fn updating(method: InstallMethod) -> Window<update::State> {
         method,
         true,
         update_services(),
-        Appearance::dark(),
+        Appearance::fixed(true),
     );
     let mut window = Window::open(state, update::view);
     window.rt.poll = Some(update::poll);
@@ -635,4 +635,61 @@ fn a_managed_install_says_why_and_offers_no_update() {
     window.click("later");
     assert!(window.closed());
     assert_eq!(done(), ["snooze"]);
+}
+
+fn picker() -> (
+    Window<display_picker::State>,
+    std::rc::Rc<Cell<Option<display_picker::Outcome>>>,
+) {
+    let screen = |name: &str, width| display_picker::Screen {
+        name: name.into(),
+        width,
+        height: 1440,
+        primary: false,
+    };
+    let state = display_picker::State::new(
+        vec![
+            screen("DP-1", 2560),
+            screen("DP-2", 1920),
+            screen("HDMI-A-1", 1920),
+        ],
+        Appearance::fixed(true),
+    );
+    let outcome = std::rc::Rc::clone(&state.outcome);
+    let mut window = Window::open(state, display_picker::view);
+    window.rt.on_key = Some(display_picker::on_key);
+    (window, outcome)
+}
+
+#[test]
+fn a_display_is_picked_by_click_number_or_arrows() {
+    use display_picker::Outcome;
+
+    let (mut window, outcome) = picker();
+    window.click("display-2");
+    assert_eq!(outcome.get(), Some(Outcome::Chosen(1)));
+
+    let (mut window, outcome) = picker();
+    window.press(Key::Text("9".into()));
+    assert_eq!(outcome.get(), None, "there is no ninth display");
+    window.press(Key::Text("3".into()));
+    assert_eq!(outcome.get(), Some(Outcome::Chosen(2)));
+
+    let (mut window, outcome) = picker();
+    for key in [Key::Left, Key::Right, Key::Right, Key::Right, Key::Enter] {
+        window.press(key);
+    }
+    assert_eq!(outcome.get(), Some(Outcome::Chosen(2)));
+
+    let (mut window, outcome) = picker();
+    window.press(Key::Text(" ".into()));
+    assert_eq!(outcome.get(), Some(Outcome::Chosen(0)));
+
+    let (mut window, outcome) = picker();
+    window.click("close");
+    assert_eq!(outcome.get(), Some(Outcome::Cancelled));
+
+    let (mut window, outcome) = picker();
+    window.press(Key::Escape);
+    assert_eq!(outcome.get(), Some(Outcome::Cancelled));
 }

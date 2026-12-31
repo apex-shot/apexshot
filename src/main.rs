@@ -118,6 +118,14 @@ fn main() {
         std::process::exit(apexshot::cloud::upload_helper::run_command(&args[2..]));
     }
 
+    // The display picker another ApexShot process is waiting on.
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if args.get(1).map(String::as_str) == Some("display-picker") {
+        std::process::exit(apexshot::overlay::run_display_picker(
+            args.get(2).map(String::as_str),
+        ));
+    }
+
     apexshot::recording::dnd::recover_stale_gnome_dnd();
 
     if args.len() < 2 {

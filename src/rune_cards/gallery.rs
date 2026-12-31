@@ -7,7 +7,7 @@ use rune::{el, App, AppSpec, Color, Cx, El};
 
 use super::card::{self, Card, WIDTH};
 use super::window::Appearance;
-use super::{ai_names, cloud_limit, sign_in, studio, update};
+use super::{ai_names, cloud_limit, display_picker, sign_in, studio, update};
 use crate::ai_names::CardKind;
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::cloud::auth::DeviceLogin;
@@ -215,6 +215,47 @@ fn view(sheet: &Sheet, _: &mut Cx<Sheet>) -> El {
         )
 }
 
+fn picker(dark: bool) -> display_picker::State {
+    let screen = |name: &str, width, height, primary| display_picker::Screen {
+        name: name.into(),
+        width,
+        height,
+        primary,
+    };
+    let mut state = display_picker::State::new(
+        vec![
+            screen("eDP-1", 1920, 1200, true),
+            screen("DP-2", 2560, 1440, false),
+        ],
+        Appearance::fixed(dark),
+    );
+    state.highlight = 1;
+    state
+}
+
+/// Draw `app` headless and write it to `<directory>/<name>.png`.
+fn write<S: 'static>(app: App<S>, size: (f32, f32), dark: bool, directory: &str, name: &str) {
+    let config = HeadlessStepperConfig {
+        size: Some(size),
+        scale: 2.0,
+        dark,
+        ..Default::default()
+    };
+    let mut stepper = HeadlessStepper::new(app, config).expect("a headless window");
+    for _ in 0..20 {
+        stepper.step_frame().expect("a frame");
+    }
+    let frame = stepper.read_rgba_buffer().expect("pixels");
+    image::save_buffer(
+        std::path::Path::new(directory).join(format!("{name}.png")),
+        &frame.bytes,
+        frame.width,
+        frame.height,
+        image::ColorType::Rgba8,
+    )
+    .expect("a PNG");
+}
+
 #[test]
 #[ignore = "writes PNGs and needs a graphics adapter"]
 fn snapshot_every_card() {
@@ -222,29 +263,16 @@ fn snapshot_every_card() {
         return;
     };
     let size = (WIDTH + 40.0, 580.0);
-    for &(name, sample) in SAMPLES {
-        for (theme, dark) in [("dark", true), ("light", false)] {
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        for &(name, sample) in SAMPLES {
             let app = App::new(AppSpec::without_init("Cards", size, view))
                 .with_state(Sheet { sample, dark });
-            let config = HeadlessStepperConfig {
-                size: Some(size),
-                scale: 2.0,
-                dark,
-                ..Default::default()
-            };
-            let mut stepper = HeadlessStepper::new(app, config).expect("a headless window");
-            for _ in 0..20 {
-                stepper.step_frame().expect("a frame");
-            }
-            let frame = stepper.read_rgba_buffer().expect("pixels");
-            image::save_buffer(
-                std::path::Path::new(&directory).join(format!("{theme}-{name}.png")),
-                &frame.bytes,
-                frame.width,
-                frame.height,
-                image::ColorType::Rgba8,
-            )
-            .expect("a PNG");
+            write(app, size, dark, &directory, &format!("{theme}-{name}"));
         }
+        // The picker follows the settings' theme, so it is drawn once per pass.
+        let size = (460.0, 250.0);
+        let app = App::new(AppSpec::without_init("Picker", size, display_picker::view))
+            .with_state(picker(dark));
+        write(app, size, dark, &directory, &format!("{theme}-picker"));
     }
 }

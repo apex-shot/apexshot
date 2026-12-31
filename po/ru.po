@@ -6844,3 +6844,9 @@ msgstr "Выберите снимок, чтобы увидеть сведени�
 
 msgid "Uploading {name}…"
 msgstr "Загрузка {name}…"
+
+msgid "Choose a display"
+msgstr "Выберите экран"
+
+msgid "Pick the screen to capture."
+msgstr "Выберите экран для захвата."

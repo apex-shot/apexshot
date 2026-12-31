@@ -6748,3 +6748,9 @@ msgstr "选择一个截图查看详情"
 
 msgid "Uploading {name}…"
 msgstr "正在上传 {name}…"
+
+msgid "Choose a display"
+msgstr "选择显示器"
+
+msgid "Pick the screen to capture."
+msgstr "选择要截取的屏幕。"

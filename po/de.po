@@ -6864,3 +6864,9 @@ msgstr "Aufnahme auswählen, um Details zu sehen"
 
 msgid "Uploading {name}…"
 msgstr "{name} wird hochgeladen …"
+
+msgid "Choose a display"
+msgstr "Bildschirm wählen"
+
+msgid "Pick the screen to capture."
+msgstr "Wähle den Bildschirm für die Aufnahme."

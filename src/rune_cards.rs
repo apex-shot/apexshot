@@ -9,6 +9,7 @@
 pub(crate) mod ai_names;
 pub(crate) mod card;
 pub(crate) mod cloud_limit;
+pub(crate) mod display_picker;
 #[cfg(test)]
 mod gallery;
 pub(crate) mod icon;
