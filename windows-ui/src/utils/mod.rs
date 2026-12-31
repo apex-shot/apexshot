@@ -63,12 +63,18 @@ pub mod clipboard {
     use gtk4::prelude::*;
     use std::path::Path;
 
-    /// Copy text without a GTK display, for the short-lived upload helper.
-    ///
-    /// The helper exits as soon as the upload finishes, so it must not depend
-    /// on a GTK main loop that never runs.
+    /// `CF_UNICODETEXT`, `CF_DIB`, and `CF_HDROP`, the clipboard formats
+    /// written here without GTK.
     #[cfg(target_os = "windows")]
-    pub fn copy_text_via_windows_clipboard(text: &str) -> Result<(), String> {
+    const CF_UNICODETEXT: u32 = 13;
+    #[cfg(target_os = "windows")]
+    const CF_DIB: u32 = 8;
+    #[cfg(target_os = "windows")]
+    const CF_HDROP: u32 = 15;
+
+    /// Put every format on the clipboard in one go, straight through Win32.
+    #[cfg(target_os = "windows")]
+    fn set_windows_clipboard(formats: &[(u32, &[u8])]) -> Result<(), String> {
         use windows_sys::Win32::Foundation::GlobalFree;
         use windows_sys::Win32::System::DataExchange::{
             CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -77,37 +83,50 @@ pub mod clipboard {
             GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
         };
 
-        /// `CF_UNICODETEXT`, the clipboard format this text is written as.
-        const CF_UNICODETEXT: u32 = 13;
-
-        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes = wide.len() * std::mem::size_of::<u16>();
         unsafe {
             if OpenClipboard(std::ptr::null_mut()) == 0 {
                 return Err("the clipboard is owned by another app".to_string());
             }
             let _ = EmptyClipboard();
-            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
-            if handle.is_null() {
-                let _ = CloseClipboard();
-                return Err("could not allocate clipboard memory".to_string());
-            }
-            let pointer = GlobalLock(handle);
-            if pointer.is_null() {
-                let _ = GlobalFree(handle);
-                let _ = CloseClipboard();
-                return Err("could not lock clipboard memory".to_string());
-            }
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), pointer as *mut u16, wide.len());
-            let _ = GlobalUnlock(handle);
-            if SetClipboardData(CF_UNICODETEXT, handle).is_null() {
-                let _ = GlobalFree(handle);
-                let _ = CloseClipboard();
-                return Err("could not put the text on the clipboard".to_string());
+            for &(format, bytes) in formats {
+                let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+                if handle.is_null() {
+                    let _ = CloseClipboard();
+                    return Err("could not allocate clipboard memory".to_string());
+                }
+                let pointer = GlobalLock(handle);
+                if pointer.is_null() {
+                    let _ = GlobalFree(handle);
+                    let _ = CloseClipboard();
+                    return Err("could not lock clipboard memory".to_string());
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer as *mut u8, bytes.len());
+                let _ = GlobalUnlock(handle);
+                if SetClipboardData(format, handle).is_null() {
+                    let _ = GlobalFree(handle);
+                    let _ = CloseClipboard();
+                    return Err("could not write to the clipboard".to_string());
+                }
             }
             let _ = CloseClipboard();
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn utf16_bytes(text: &str) -> Vec<u8> {
+        text.encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    /// Copy text without a GTK display: for the short-lived upload helper,
+    /// which exits before a GTK main loop could serve it, and for the Rune
+    /// windows, which run none.
+    #[cfg(target_os = "windows")]
+    pub fn copy_text_via_windows_clipboard(text: &str) -> Result<(), String> {
+        set_windows_clipboard(&[(CF_UNICODETEXT, &utf16_bytes(text))])
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -115,7 +134,27 @@ pub mod clipboard {
         Err("the Windows clipboard helper is only available on Windows".to_string())
     }
 
+    /// Copy a file itself, as Explorer's Copy does, without a GTK display.
+    #[cfg(target_os = "windows")]
+    pub fn copy_file_via_windows_clipboard(path: &Path) -> Result<(), String> {
+        /// `DROPFILES`: the offset of the list, a drop point, and two flags.
+        const HEADER: u32 = 20;
+        let mut bytes = Vec::new();
+        for field in [HEADER, 0, 0, 0, 1] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        bytes.extend(utf16_bytes(&path.to_string_lossy()));
+        // A second terminator ends the list.
+        bytes.extend_from_slice(&[0, 0]);
+        set_windows_clipboard(&[(CF_HDROP, &bytes)])
+    }
+
     pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+        // GDK may only be asked from the thread that started GTK.
+        #[cfg(target_os = "windows")]
+        if !gtk4::is_initialized_main_thread() {
+            return copy_text_via_windows_clipboard(text);
+        }
         let Some(display) = gtk4::gdk::Display::default() else {
             return Err("no display".to_string());
         };
@@ -258,6 +297,16 @@ pub mod clipboard {
         )
         .map_err(|error| format!("Failed to encode image as PNG: {error}"))?;
         let bmp = bmp_bytes(&image)?;
+
+        #[cfg(target_os = "windows")]
+        if !gtk4::is_initialized_main_thread() {
+            use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
+            let name: Vec<u16> = "PNG\0".encode_utf16().collect();
+            // SAFETY: `name` is a terminated UTF-16 string.
+            let png_format = unsafe { RegisterClipboardFormatW(name.as_ptr()) };
+            // A DIB is the bitmap without the 14-byte file header.
+            return set_windows_clipboard(&[(CF_DIB, &bmp[14..]), (png_format, &png)]);
+        }
 
         let bmp = gtk4::glib::Bytes::from_owned(bmp);
         let png = gtk4::glib::Bytes::from_owned(png);

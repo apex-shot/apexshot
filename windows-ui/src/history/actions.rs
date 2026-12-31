@@ -95,6 +95,25 @@ pub fn launch_image_editor(path: &Path) -> Result<String, String> {
 pub fn copy_to_clipboard(entry: &CaptureEntry) -> Result<String, String> {
     ensure_exists(&entry.path)?;
 
+    // The Rune window runs no GTK, so there is no display to copy through.
+    #[cfg(target_os = "windows")]
+    if !gtk4::is_initialized_main_thread() {
+        return match entry.kind {
+            MediaKind::Image => {
+                crate::utils::clipboard::copy_image_only_to_clipboard(&entry.path).map_err(
+                    |error| tfmt("Could not copy image: {message}", &[("message", &error)]),
+                )?;
+                Ok(t("Image copied to clipboard"))
+            }
+            MediaKind::Video => {
+                crate::utils::clipboard::copy_file_via_windows_clipboard(&entry.path).map_err(
+                    |error| tfmt("Could not copy file: {message}", &[("message", &error)]),
+                )?;
+                Ok(t("File copied to clipboard"))
+            }
+        };
+    }
+
     let Some(display) = gtk4::gdk::Display::default() else {
         return Err(t("Could not access the Windows clipboard"));
     };
