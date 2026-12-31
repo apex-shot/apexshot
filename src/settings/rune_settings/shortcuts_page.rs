@@ -5,11 +5,11 @@
 use rune::{col, el, row, Color, Direction, El, Key, KeyEvent, Tx};
 
 use super::controls::{button, field_fill, ink, styled, RADIUS};
-use super::icons::{glyph, Glyph};
 use super::pages::SetShortcut;
 use super::State;
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::t;
+use crate::rune_ui::{glyph, Glyph};
 use crate::settings::shortcuts::{handle_shortcut_key, ShortcutKeyOutcome};
 
 /// The shortcut being recorded.

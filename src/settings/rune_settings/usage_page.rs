@@ -4,13 +4,13 @@
 use rune::{col, el, row, El, Tx};
 
 use super::controls::{button, icon_button, ink, styled};
-use super::icons::{glyph, Glyph};
 use super::view::{avatar, badge, divider, section_title, INSET};
 use super::{Page, State};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::cloud::usage::UsageError;
 use crate::config::is_cloud_logged_in;
 use crate::i18n::t;
+use crate::rune_ui::{glyph, Glyph};
 use crate::settings::usage::{Readings, BILLING_URL};
 
 pub(super) fn view(s: &State, th: &Theme) -> El {

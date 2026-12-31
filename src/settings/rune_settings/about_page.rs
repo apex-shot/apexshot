@@ -3,11 +3,11 @@
 use rune::{col, row, El, Tx};
 
 use super::controls::{button, styled};
-use super::icons::{app_icon, Glyph};
 use super::view::{divider, link_row, section_title, INSET};
 use super::State;
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::{t, tfmt};
+use crate::rune_ui::{app_icon, Glyph};
 use crate::settings::about::{
     CLOUD_PLANS_URL, KOFI_URL, LATEST_RELEASE_URL, RELEASES_URL, WEBSITE_URL,
 };

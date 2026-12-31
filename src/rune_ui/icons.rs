@@ -1,10 +1,13 @@
-//! The settings window's line icons, from Lucide (ISC, see
-//! `data/icons/LICENSE-LUCIDE.txt`), drawn as vectors on their 24-point grid.
+//! The line icons of the Rune Settings and History windows, from Lucide (ISC,
+//! see `data/icons/LICENSE-LUCIDE.txt`), drawn as vectors on their 24-point
+//! grid.
 
 use rune::{canvas, Color, El, LineCap, LineJoin, Shape, StrokeStyle};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Glyph {
+// Each window draws its own part of the set.
+#[allow(dead_code)]
+pub(crate) enum Glyph {
     Settings,
     Keyboard,
     Lock,
@@ -31,6 +34,16 @@ pub(super) enum Glyph {
     Heart,
     /// The app mark without its colour, as `assets/logo.svg` draws it.
     ApexShot,
+    Play,
+    Copy,
+    Trash2,
+    FolderOpen,
+    Upload,
+    SquarePen,
+    Image,
+    Link,
+    Spline,
+    ExternalLink,
 }
 
 impl Glyph {
@@ -61,6 +74,16 @@ impl Glyph {
             Self::Globe => GLOBE,
             Self::Heart => HEART,
             Self::ApexShot => APEXSHOT,
+            Self::Play => PLAY,
+            Self::Copy => COPY,
+            Self::Trash2 => TRASH_2,
+            Self::FolderOpen => FOLDER_OPEN,
+            Self::Upload => UPLOAD,
+            Self::SquarePen => SQUARE_PEN,
+            Self::Image => IMAGE,
+            Self::Link => LINK,
+            Self::Spline => SPLINE,
+            Self::ExternalLink => EXTERNAL_LINK,
         }
     }
 }
@@ -71,7 +94,7 @@ fn round() -> StrokeStyle {
         .with_join(LineJoin::Round)
 }
 
-pub(super) fn glyph(kind: Glyph, size: f32, color: Color) -> El {
+pub(crate) fn glyph(kind: Glyph, size: f32, color: Color) -> El {
     // Stroke widths are screen points, whatever the view box.
     let width = (size * 0.09).clamp(1.2, 2.0);
     let style = round();
@@ -82,7 +105,8 @@ pub(super) fn glyph(kind: Glyph, size: f32, color: Color) -> El {
 }
 
 /// The app's own icon, as `data/icons/apexshot.svg` draws it.
-pub(super) fn app_icon(size: f32) -> El {
+#[cfg_attr(not(feature = "rune-settings"), allow(dead_code))]
+pub(crate) fn app_icon(size: f32) -> El {
     let arch = Shape::new()
         .stroke_svg_styled(
             "M16 88C32 88 40 12 56 12C72 12 80 88 96 88",
@@ -202,3 +226,47 @@ const HEART: &[&str] = &[
     "M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5",
 ];
 const APEXSHOT: &[&str] = &["M2 21C6 21 8 2 12 2C16 2 18 21 22 21"];
+const PLAY: &[&str] =
+    &["M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"];
+const COPY: &[&str] = &[
+    "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2Z",
+    "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+];
+const TRASH_2: &[&str] = &[
+    "M10 11v6",
+    "M14 11v6",
+    "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+    "M3 6h18",
+    "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+];
+const FOLDER_OPEN: &[&str] = &[
+    "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+];
+const UPLOAD: &[&str] = &[
+    "M12 3v12",
+    "m17 8-5-5-5 5",
+    "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+];
+const SQUARE_PEN: &[&str] = &[
+    "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7",
+    "M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z",
+];
+const IMAGE: &[&str] = &[
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
+    "M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z",
+    "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21",
+];
+const LINK: &[&str] = &[
+    "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71",
+    "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
+];
+const SPLINE: &[&str] = &[
+    "M17 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z",
+    "M3 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z",
+    "M5 17A12 12 0 0 1 17 5",
+];
+const EXTERNAL_LINK: &[&str] = &[
+    "M15 3h6v6",
+    "M10 14 21 3",
+    "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+];

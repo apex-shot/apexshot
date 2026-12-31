@@ -6723,3 +6723,63 @@ msgstr "تم الاتصال — الرمز صالح."
 
 msgid "View uploads"
 msgstr "عرض الملفات المرفوعة"
+
+msgid "January"
+msgstr "يناير"
+
+msgid "February"
+msgstr "فبراير"
+
+msgid "March"
+msgstr "مارس"
+
+msgid "April"
+msgstr "أبريل"
+
+msgid "May"
+msgstr "مايو"
+
+msgid "June"
+msgstr "يونيو"
+
+msgid "July"
+msgstr "يوليو"
+
+msgid "August"
+msgstr "أغسطس"
+
+msgid "September"
+msgstr "سبتمبر"
+
+msgid "October"
+msgstr "أكتوبر"
+
+msgid "November"
+msgstr "نوفمبر"
+
+msgid "December"
+msgstr "ديسمبر"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "اليوم"
+
+msgid "Earlier this week"
+msgstr "في وقت سابق من هذا الأسبوع"
+
+msgid "Edits"
+msgstr "التعديلات"
+
+msgid "No matching captures"
+msgstr "لا توجد لقطات مطابقة"
+
+msgid "Nothing here matches “{search}”."
+msgstr "لا شيء هنا يطابق «{search}»."
+
+msgid "Select a capture to see its details"
+msgstr "اختر لقطة لعرض تفاصيلها"
+
+msgid "Uploading {name}…"
+msgstr "جارٍ رفع {name}…"

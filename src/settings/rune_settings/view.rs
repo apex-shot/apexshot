@@ -7,19 +7,19 @@
 
 use rune::{
     col, el, row, text_input, Align, Color, Cursor, Cx, Direction, El, ScrollSpec, Side, TextStyle,
-    Transition, Tx,
+    Tx,
 };
 
 use super::controls::{
     button, checkbox, field_fill, hairline, icon_button, ink, radio, segment, segment_tray, select,
     slider_face, styled, theme_card, toggle, RADIUS,
 };
-use super::icons::{glyph, Glyph};
 use super::pages::{self, Choices, Control, Row, Section};
 use super::{about_page, cloud_page, search, shortcuts_page, studio_page, usage_page};
 use super::{Field, Page, State, GROUPS};
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::i18n::{empty_shortcut_label, t};
+use crate::rune_ui::{glyph, nav_row, notice_card, Glyph};
 use crate::settings::account::chip_model;
 
 pub(super) const HEADER_HEIGHT: f32 = 56.0;
@@ -117,33 +117,15 @@ fn t_search() -> String {
 
 /// A page in the sidebar.
 fn nav_item(page: Page, active: bool, theme: &Theme) -> El {
-    let (mark, label, fill) = if active {
-        (theme.accent, theme.text, ink(theme).alpha(0.10))
-    } else {
-        (
-            theme.text_secondary,
-            theme.text_secondary,
-            Color::TRANSPARENT,
-        )
-    };
-    row()
-        .key(format!("nav-{page:?}"))
-        .role("button")
-        .label(page.title())
-        .checked(active)
-        .focusable(true)
-        .w_full()
-        .h(32.0)
-        .px(INSET)
-        .gap(10.0)
-        .items_center()
-        .radius(7.0)
-        .fill(fill)
-        .hover_fill(if active { fill } else { theme.hover })
-        .cursor(Cursor::Pointer)
-        .child(glyph(page.icon(), 16.0, mark))
-        .child(styled(page.title(), 12.5, 500.0, label))
-        .on_press(move |s: &mut State, _: &mut Tx| s.go(page))
+    nav_row(
+        format!("nav-{page:?}"),
+        page.icon(),
+        page.title(),
+        active,
+        None,
+        theme,
+    )
+    .on_press(move |s: &mut State, _: &mut Tx| s.go(page))
 }
 
 /// The signed-in account, or the way to sign in.
@@ -768,48 +750,8 @@ fn palette(s: &State, th: &Theme) -> Option<El> {
 /// The card in the corner that says what was saved. A failed save stays until
 /// it is retried; anything else leaves on its own.
 fn notice(s: &State, th: &Theme) -> Option<El> {
-    let card = |key: &'static str, failed: bool, title: &str, detail: Option<&str>| {
-        let mark = el()
-            .size(30.0, 30.0)
-            .radius(15.0)
-            .fill(if failed { th.danger } else { th.accent })
-            .center()
-            .child(glyph(
-                if failed {
-                    Glyph::TriangleAlert
-                } else {
-                    Glyph::Check
-                },
-                16.0,
-                Color::WHITE,
-            ));
-        let mut words = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(styled(title, 13.0, 600.0, th.text).wrap());
-        if let Some(detail) = detail {
-            words = words.child(styled(detail, 12.0, 400.0, th.text_secondary).wrap());
-        }
-        row()
-            .key(key)
-            .role("status")
-            .min_w(280.0)
-            .max_w(420.0)
-            .px(12.0)
-            .py(12.0)
-            .gap(12.0)
-            .items_center()
-            .radius(12.0)
-            .fill(th.panel)
-            .border(1.0, th.border_strong)
-            .shadow(10.0, 32.0, th.shadow)
-            .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
-            .child(mark)
-            .child(words)
-    };
     let inner = if let Some(error) = &s.save_error {
-        card("save-error", true, error, None).child(
+        notice_card("save-error", true, error, None, th).child(
             button("retry-save", &t("Retry"), false, true, th).on_press(
                 |s: &mut State, _: &mut Tx| {
                     s.save();
@@ -818,7 +760,13 @@ fn notice(s: &State, th: &Theme) -> Option<El> {
         )
     } else {
         let toast = s.toast.as_ref()?;
-        card("toast", toast.failed, &toast.title, toast.detail.as_deref())
+        notice_card(
+            "toast",
+            toast.failed,
+            &toast.title,
+            toast.detail.as_deref(),
+            th,
+        )
     };
     Some(row().pin(None, None, Some(20.0), Some(20.0)).child(inner))
 }

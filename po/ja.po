@@ -6696,3 +6696,63 @@ msgstr "接続しました。トークンは有効です。"
 
 msgid "View uploads"
 msgstr "アップロードを表示"
+
+msgid "January"
+msgstr "1月"
+
+msgid "February"
+msgstr "2月"
+
+msgid "March"
+msgstr "3月"
+
+msgid "April"
+msgstr "4月"
+
+msgid "May"
+msgstr "5月"
+
+msgid "June"
+msgstr "6月"
+
+msgid "July"
+msgstr "7月"
+
+msgid "August"
+msgstr "8月"
+
+msgid "September"
+msgstr "9月"
+
+msgid "October"
+msgstr "10月"
+
+msgid "November"
+msgstr "11月"
+
+msgid "December"
+msgstr "12月"
+
+msgid "{month} {year}"
+msgstr "{month}（{year}年）"
+
+msgid "Today"
+msgstr "今日"
+
+msgid "Earlier this week"
+msgstr "今週"
+
+msgid "Edits"
+msgstr "編集"
+
+msgid "No matching captures"
+msgstr "一致するキャプチャがありません"
+
+msgid "Nothing here matches “{search}”."
+msgstr "「{search}」に一致するものはありません。"
+
+msgid "Select a capture to see its details"
+msgstr "キャプチャを選択すると詳細が表示されます"
+
+msgid "Uploading {name}…"
+msgstr "{name}をアップロード中…"

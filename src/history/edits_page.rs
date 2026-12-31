@@ -75,7 +75,7 @@ impl EditsKind {
     }
 
     /// Every saved project of this kind, newest source first.
-    fn list(self) -> Vec<EditEntry> {
+    pub(crate) fn list(self) -> Vec<EditEntry> {
         match self {
             Self::Motion => crate::capture::editor::motion_project::list_projects()
                 .into_iter()
@@ -98,7 +98,7 @@ impl EditsKind {
 
     /// Remove this project's sidecar, keeping the source file. Returns the
     /// path to the project file so the card can be matched after deletion.
-    fn delete_project(self, source_path: &std::path::Path) {
+    pub(crate) fn delete_project(self, source_path: &std::path::Path) {
         match self {
             Self::Motion => crate::capture::editor::motion_project::delete_project(source_path),
             Self::Video => crate::recording::editor::project::delete_project(source_path),
@@ -125,7 +125,7 @@ impl EditEntry {
 
     /// The source as a `CaptureEntry`, so the existing thumbnail pool and
     /// action plumbing can be reused unchanged.
-    fn as_capture(&self) -> CaptureEntry {
+    pub(crate) fn as_capture(&self) -> CaptureEntry {
         let metadata = std::fs::metadata(&self.source_path).ok();
         let display_name = self
             .source_path

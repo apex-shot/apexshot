@@ -4,7 +4,6 @@
 use rune::{col, el, row, Align, Color, Cursor, Direction, El, Tx};
 
 use super::controls::{button, field_fill, icon_button, styled, RADIUS};
-use super::icons::{glyph, Glyph};
 use super::view::{avatar, badge, divider, link_row, INSET};
 use super::{Page, State};
 use crate::capture::editor::rune_image_editor::theme::Theme;
@@ -12,6 +11,7 @@ use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
 use crate::config::{is_cloud_logged_in, AppConfig};
 use crate::i18n::{t, tfmt};
+use crate::rune_ui::{glyph, Glyph};
 use crate::settings::account::chip_model;
 
 /// The account and server work the page asks for.

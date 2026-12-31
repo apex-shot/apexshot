@@ -6815,3 +6815,63 @@ msgstr "Connecté : le jeton est valide."
 
 msgid "View uploads"
 msgstr "Voir les envois"
+
+msgid "January"
+msgstr "Janvier"
+
+msgid "February"
+msgstr "Février"
+
+msgid "March"
+msgstr "Mars"
+
+msgid "April"
+msgstr "Avril"
+
+msgid "May"
+msgstr "Mai"
+
+msgid "June"
+msgstr "Juin"
+
+msgid "July"
+msgstr "Juillet"
+
+msgid "August"
+msgstr "Août"
+
+msgid "September"
+msgstr "Septembre"
+
+msgid "October"
+msgstr "Octobre"
+
+msgid "November"
+msgstr "Novembre"
+
+msgid "December"
+msgstr "Décembre"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "Aujourd’hui"
+
+msgid "Earlier this week"
+msgstr "Plus tôt cette semaine"
+
+msgid "Edits"
+msgstr "Modifications"
+
+msgid "No matching captures"
+msgstr "Aucune capture correspondante"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Rien ici ne correspond à « {search} »."
+
+msgid "Select a capture to see its details"
+msgstr "Sélectionnez une capture pour voir ses détails"
+
+msgid "Uploading {name}…"
+msgstr "Envoi de {name}…"

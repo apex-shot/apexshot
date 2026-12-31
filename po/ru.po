@@ -6784,3 +6784,63 @@ msgstr "Подключено — токен действителен."
 
 msgid "View uploads"
 msgstr "Показать загрузки"
+
+msgid "January"
+msgstr "Январь"
+
+msgid "February"
+msgstr "Февраль"
+
+msgid "March"
+msgstr "Март"
+
+msgid "April"
+msgstr "Апрель"
+
+msgid "May"
+msgstr "Май"
+
+msgid "June"
+msgstr "Июнь"
+
+msgid "July"
+msgstr "Июль"
+
+msgid "August"
+msgstr "Август"
+
+msgid "September"
+msgstr "Сентябрь"
+
+msgid "October"
+msgstr "Октябрь"
+
+msgid "November"
+msgstr "Ноябрь"
+
+msgid "December"
+msgstr "Декабрь"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "Сегодня"
+
+msgid "Earlier this week"
+msgstr "Ранее на этой неделе"
+
+msgid "Edits"
+msgstr "Правки"
+
+msgid "No matching captures"
+msgstr "Подходящих снимков нет"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Здесь нет совпадений с «{search}»."
+
+msgid "Select a capture to see its details"
+msgstr "Выберите снимок, чтобы увидеть сведения"
+
+msgid "Uploading {name}…"
+msgstr "Загрузка {name}…"

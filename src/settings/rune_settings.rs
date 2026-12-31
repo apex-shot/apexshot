@@ -11,7 +11,6 @@
 mod about_page;
 mod cloud_page;
 mod controls;
-mod icons;
 mod pages;
 mod search;
 mod shortcuts_page;
@@ -27,7 +26,6 @@ use rune::{
     App, AppSpec, CloseResponse, FileDialogOptions, Key, KeyEvent, TextEdit, Titlebar, Tx, Waker,
 };
 
-use self::icons::Glyph;
 use self::pages::Desktop;
 use super::actions::{self, SaveState};
 use super::usage::{session_key, Readings, RequestState};
@@ -37,6 +35,7 @@ use crate::capture::SaveConfig;
 use crate::cloud::usage::{UsageError, UsageSnapshot};
 use crate::config::{is_cloud_logged_in, load_config, AppConfig};
 use crate::i18n::{t, tfmt};
+use crate::rune_ui::Glyph;
 
 const BACKEND_ENV: &str = "APEXSHOT_SETTINGS_BACKEND";
 

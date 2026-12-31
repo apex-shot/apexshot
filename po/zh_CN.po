@@ -6688,3 +6688,63 @@ msgstr "已连接，令牌有效。"
 
 msgid "View uploads"
 msgstr "查看上传内容"
+
+msgid "January"
+msgstr "1月"
+
+msgid "February"
+msgstr "2月"
+
+msgid "March"
+msgstr "3月"
+
+msgid "April"
+msgstr "4月"
+
+msgid "May"
+msgstr "5月"
+
+msgid "June"
+msgstr "6月"
+
+msgid "July"
+msgstr "7月"
+
+msgid "August"
+msgstr "8月"
+
+msgid "September"
+msgstr "9月"
+
+msgid "October"
+msgstr "10月"
+
+msgid "November"
+msgstr "11月"
+
+msgid "December"
+msgstr "12月"
+
+msgid "{month} {year}"
+msgstr "{month}（{year}年）"
+
+msgid "Today"
+msgstr "今天"
+
+msgid "Earlier this week"
+msgstr "本周早些时候"
+
+msgid "Edits"
+msgstr "编辑"
+
+msgid "No matching captures"
+msgstr "没有匹配的截图"
+
+msgid "Nothing here matches “{search}”."
+msgstr "没有与“{search}”匹配的内容。"
+
+msgid "Select a capture to see its details"
+msgstr "选择一个截图查看详情"
+
+msgid "Uploading {name}…"
+msgstr "正在上传 {name}…"

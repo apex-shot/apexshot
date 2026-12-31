@@ -8,13 +8,13 @@ use std::time::Duration;
 use rune::{col, el, row, text_input, Direction, El, TextEdit, TextStyle, Tx};
 
 use super::controls::{button, field_fill, styled, toggle, RADIUS};
-use super::icons::app_icon;
 use super::usage_page::meter;
 use super::view::{divider, section_title, INSET};
 use super::State;
 use crate::ai_names::{InstallProgress, ModelTier, TRIAL_NAMES};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::t;
+use crate::rune_ui::app_icon;
 use crate::settings::studio::{
     ai_names_locked_hint, ai_names_trial_hint, mb_text, sample_pairs, short_message, size_text,
     status_pill, studio_page_action_label, t_args,

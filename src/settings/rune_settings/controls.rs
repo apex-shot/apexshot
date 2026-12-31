@@ -1,51 +1,11 @@
-//! The settings window's controls, in the editors' Rune look. None carries a
+//! The settings window's own controls, beside the shared ones. None carries a
 //! handler; the caller adds one.
 
-use rune::{col, el, row, text, Color, Cursor, El, TextStyle};
+use rune::{col, el, row, Color, El};
 
-use super::icons::{glyph, Glyph};
 use crate::capture::editor::rune_image_editor::theme::Theme;
-
-pub(super) const RADIUS: f32 = 6.0;
-const HEIGHT: f32 = 30.0;
-
-pub(super) fn styled(content: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
-    text(content.into())
-        .font(TextStyle::new(size, weight))
-        .color(color)
-}
-
-/// The colour fills and hairlines are washes of, light on dark and back.
-pub(super) fn ink(t: &Theme) -> Color {
-    if t.bg == Color::srgb(0xFFFFFF) {
-        t.text
-    } else {
-        Color::WHITE
-    }
-}
-
-pub(super) fn field_fill(t: &Theme) -> Color {
-    ink(t).alpha(0.065)
-}
-
-pub(super) fn hairline(t: &Theme) -> El {
-    el().w_full().h(1.0).fill(t.border)
-}
-
-/// A pressable element named `name` to assistive technology.
-fn pressable(key: impl Into<String>, role: &'static str, name: &str, enabled: bool) -> El {
-    let element = el()
-        .key(key.into())
-        .role(role)
-        .label(name.to_string())
-        .disabled(!enabled)
-        .focusable(enabled);
-    if enabled {
-        element.cursor(Cursor::Pointer)
-    } else {
-        element.opacity(0.4)
-    }
-}
+pub(super) use crate::rune_ui::{button, field_fill, hairline, icon_button, ink, styled, RADIUS};
+use crate::rune_ui::{glyph, pressable, Glyph, HEIGHT};
 
 pub(super) fn toggle(key: impl Into<String>, name: &str, on: bool, enabled: bool, t: &Theme) -> El {
     pressable(key, "switch", name, enabled)
@@ -188,47 +148,6 @@ pub(super) fn select(
                 .child(styled(value, 12.5, 500.0, t.text))
                 .child(glyph(Glyph::ChevronDown, 15.0, t.text_secondary)),
         )
-}
-
-pub(super) fn button(
-    key: impl Into<String>,
-    name: &str,
-    primary: bool,
-    enabled: bool,
-    t: &Theme,
-) -> El {
-    let (fill, hover, color) = if primary {
-        (t.accent, t.accent_hover, t.accent_text)
-    } else {
-        (ink(t).alpha(0.09), ink(t).alpha(0.13), t.text)
-    };
-    pressable(key, "button", name, enabled)
-        .h(HEIGHT)
-        .px(14.0)
-        .radius(RADIUS)
-        .fill(fill)
-        .hover_fill(hover)
-        .press(ink(t).alpha(0.08))
-        .center()
-        .child(styled(name, 12.5, 600.0, color))
-}
-
-/// A square button showing an icon.
-pub(super) fn icon_button(
-    key: impl Into<String>,
-    name: &str,
-    kind: Glyph,
-    enabled: bool,
-    t: &Theme,
-) -> El {
-    pressable(key, "button", name, enabled)
-        .help(name.to_string())
-        .size(28.0, 28.0)
-        .radius(RADIUS)
-        .hover(t.hover)
-        .press(t.press)
-        .center()
-        .child(glyph(kind, 16.0, t.text_secondary))
 }
 
 /// The track of a slider: the filled part, a handle at its end and the value.

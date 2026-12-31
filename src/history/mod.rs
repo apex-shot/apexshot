@@ -16,6 +16,8 @@ pub mod actions;
 pub mod cloud_page;
 pub mod edits_page;
 pub mod local_page;
+#[cfg(feature = "rune-history")]
+mod rune_history;
 pub mod scan;
 pub mod thumbnails;
 pub mod window;
@@ -62,6 +64,7 @@ pub fn show_history_window_on_cloud() -> anyhow::Result<()> {
 }
 
 fn show_history(on_cloud: bool) -> anyhow::Result<()> {
+
     // Force-set GIO_LAUNCHED_DESKTOP_FILE to the main app's desktop entry
     // so GNOME Shell shows the correct icon and name (mirrors Settings).
     if let Some(desktop_path) = crate::app_identity::desktop_file_for_portal() {
@@ -70,6 +73,12 @@ fn show_history(on_cloud: bool) -> anyhow::Result<()> {
             "GIO_LAUNCHED_DESKTOP_FILE_PID",
             std::process::id().to_string(),
         );
+    }
+
+    #[cfg(feature = "rune-history")]
+    if rune_history::selected() {
+        rune_history::run(on_cloud);
+        return Ok(());
     }
 
     // Main app id so GNOME Shell finds the desktop file and icon; NON_UNIQUE so

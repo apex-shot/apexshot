@@ -6804,3 +6804,63 @@ msgstr "Verbunden – das Token ist gültig."
 
 msgid "View uploads"
 msgstr "Uploads ansehen"
+
+msgid "January"
+msgstr "Januar"
+
+msgid "February"
+msgstr "Februar"
+
+msgid "March"
+msgstr "März"
+
+msgid "April"
+msgstr "April"
+
+msgid "May"
+msgstr "Mai"
+
+msgid "June"
+msgstr "Juni"
+
+msgid "July"
+msgstr "Juli"
+
+msgid "August"
+msgstr "August"
+
+msgid "September"
+msgstr "September"
+
+msgid "October"
+msgstr "Oktober"
+
+msgid "November"
+msgstr "November"
+
+msgid "December"
+msgstr "Dezember"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "Heute"
+
+msgid "Earlier this week"
+msgstr "Früher in dieser Woche"
+
+msgid "Edits"
+msgstr "Bearbeitungen"
+
+msgid "No matching captures"
+msgstr "Keine passenden Aufnahmen"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Hier passt nichts zu „{search}“."
+
+msgid "Select a capture to see its details"
+msgstr "Aufnahme auswählen, um Details zu sehen"
+
+msgid "Uploading {name}…"
+msgstr "{name} wird hochgeladen …"
