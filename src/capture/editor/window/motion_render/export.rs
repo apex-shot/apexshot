@@ -90,7 +90,7 @@ pub(in crate::capture::editor) fn export_motion_card_mp4(
     backdrop.flush();
     let mut surface =
         ImageSurface::create(Format::ARgb32, out_w, out_h).map_err(|error| error.to_string())?;
-    let mut command = Command::new("ffmpeg");
+    let mut command = crate::recording::editor::ffmpeg::ffmpeg_command();
     command.args([
         "-y",
         "-hide_banner",

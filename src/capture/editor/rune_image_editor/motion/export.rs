@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use cairo::{Context, Format, ImageSurface};
 use image::RgbaImage;
@@ -109,7 +108,7 @@ impl State {
         let prefers_dark = self.forced_dark.unwrap_or(true);
         let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
         let exporting = self.exporting.clone();
-        exporting.store(true, Ordering::Release);
+        super::super::set_exporting(&exporting, true);
         std::thread::spawn(move || {
             let report = match write(snapshot(), &motion, scale, prefers_dark, &destination) {
                 Ok(path) => {
@@ -126,7 +125,7 @@ impl State {
                 }
             };
             // Free the button before the report that redraws it arrives.
-            exporting.store(false, Ordering::Release);
+            super::super::set_exporting(&exporting, false);
             let _ = reports.send(report);
             if let Some(waker) = waker {
                 waker();

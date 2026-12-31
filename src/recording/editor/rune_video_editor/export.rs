@@ -263,6 +263,9 @@ impl Editor {
         let flag = cancel.clone();
         self.finished = None;
         self.status.clear();
+        // An update install waits for the export instead of ending it.
+        #[cfg(target_os = "windows")]
+        crate::update::open_windows::set_busy(true);
         self.export = Some(Job {
             cancel,
             progress,
