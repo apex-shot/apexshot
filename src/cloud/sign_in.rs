@@ -23,8 +23,8 @@ use crate::cloud::upload::is_configured;
 use crate::config::AppConfig;
 use crate::i18n::{t, tfmt};
 use crate::onboarding::ui::copy_with_feedback;
-#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
-use crate::rune_cards::sign_in::{Purpose, CONNECTED_LINE, EXIT_DISMISSED};
+#[cfg(feature = "rune-cards")]
+use crate::rune_cards::sign_in::{Purpose, CONNECTED_LINE, EXIT_CONNECTED, EXIT_DISMISSED};
 use crate::studio_upsell::{
     centered_label, close_button, install_css, link_button, primary_button, px, theme_is_dark,
     LIGHT_CLASS,
@@ -93,7 +93,7 @@ pub fn needs_apexshot_sign_in(config: &AppConfig) -> bool {
 /// connects. The card starts with the short introduction.
 pub fn prompt_for_upload(parent: Option<&Window>, retry: impl Fn() + 'static) {
     crate::usage_telemetry::record_upload_click_signed_out();
-    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    #[cfg(feature = "rune-cards")]
     if let Some(card) = rune_card(Purpose::Upload) {
         follow_card(card, retry, || {}, None);
         return;
@@ -121,7 +121,7 @@ pub fn show_connect(parent: Option<&Window>, on_connected: impl Fn() + 'static) 
         window.present();
         return;
     }
-    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    #[cfg(feature = "rune-cards")]
     if let Some(card) = rune_card(Purpose::Connect) {
         follow_card(card, on_connected, || {}, None);
         return;
@@ -161,7 +161,7 @@ pub fn prompt_cloud_nudge(
     on_dismiss: impl Fn() + 'static,
     slot: crate::promo_slot::PromoSlotGuard,
 ) {
-    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    #[cfg(feature = "rune-cards")]
     if let Some(card) = rune_card(Purpose::Nudge) {
         follow_card(
             card,
@@ -178,7 +178,7 @@ pub fn prompt_cloud_nudge(
 }
 
 /// Run the Rune sign-in card as this process: `sign-in-card <purpose>`.
-#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+#[cfg(feature = "rune-cards")]
 pub fn run_card(purpose: Option<&str>) -> i32 {
     match purpose.and_then(Purpose::from_arg) {
         Some(purpose) => crate::rune_cards::sign_in::run(purpose),
@@ -191,13 +191,16 @@ pub fn run_card(purpose: Option<&str>) -> i32 {
 
 /// The Rune card in a process of its own, when that was asked for and it could
 /// be started.
-#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+#[cfg(feature = "rune-cards")]
 fn rune_card(purpose: Purpose) -> Option<std::process::Child> {
     if !crate::rune_cards::selected() {
         return None;
     }
     std::env::current_exe()
         .and_then(|exe| {
+            // The editors and History ask too; only this binary draws the card.
+            #[cfg(target_os = "windows")]
+            let exe = exe.with_file_name("apexshot-settings.exe");
             std::process::Command::new(exe)
                 .args(["sign-in-card", purpose.arg()])
                 .stdin(std::process::Stdio::null())
@@ -209,7 +212,7 @@ fn rune_card(purpose: Purpose) -> Option<std::process::Child> {
 }
 
 /// What a card in its own process has to say.
-#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+#[cfg(feature = "rune-cards")]
 enum Answer {
     Connected,
     Closed(Option<i32>),
@@ -217,7 +220,7 @@ enum Answer {
 
 /// Follow a card in its own process: `connected` as soon as it says the account
 /// is in, `dismissed` if it closes without one. `slot` is held until it closes.
-#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+#[cfg(feature = "rune-cards")]
 fn follow_card(
     mut card: std::process::Child,
     connected: impl FnOnce() + 'static,
@@ -273,6 +276,24 @@ pub fn run_standalone_cloud_nudge(path: PathBuf, on_dismiss: impl Fn() + 'static
         eprintln!("[cloud] Another promotion window is open; not showing the invitation.");
         return 0;
     };
+
+    // No GTK loop runs beside the Rune card, so the upload is waited for here.
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Nudge) {
+        match card.wait_with_output().map(|answer| answer.status.code()) {
+            Ok(Some(EXIT_CONNECTED)) => {
+                let config = crate::config::load_config();
+                let _ = crate::cloud::upload::upload_file_with_notifications(&config, &path);
+            }
+            Ok(Some(EXIT_DISMISSED)) => {
+                crate::usage_telemetry::record_cloud_nudge_dismissed();
+                on_dismiss();
+            }
+            _ => {}
+        }
+        drop(slot);
+        return 0;
+    }
 
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
@@ -355,6 +376,13 @@ pub fn upload_after_sign_in(path: PathBuf) {
 /// out, so this process owns the whole flow. Returns true when the account
 /// connected before the window closed.
 pub fn run_standalone_for_upload() -> bool {
+    // A process of its own keeps the card's line off this one's progress report.
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Upload) {
+        return card
+            .wait_with_output()
+            .is_ok_and(|answer| answer.status.code() == Some(EXIT_CONNECTED));
+    }
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)

@@ -62,6 +62,11 @@ pub mod platform;
 #[path = "../../src/promo_slot.rs"]
 pub mod promo_slot;
 pub mod recording;
+// The progress bars and the like serve the update card, which Windows leaves out.
+#[cfg(feature = "rune-cards")]
+#[allow(dead_code)]
+#[path = "../../src/rune_cards.rs"]
+mod rune_cards;
 #[cfg(any(
     feature = "rune-settings",
     feature = "rune-history",

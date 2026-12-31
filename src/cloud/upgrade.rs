@@ -266,7 +266,7 @@ pub fn show_prompt_almost(window: &impl IsA<Window>, limit: &CloudLimit) {
 
 fn show_prompt_with(window: &impl IsA<Window>, limit: &CloudLimit, almost: bool) {
     // The Rune card is a window of its own, in a process of its own.
-    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    #[cfg(feature = "rune-cards")]
     if crate::rune_cards::selected() && crate::cloud::limit_prompt::spawn_card(limit, almost) {
         return;
     }
@@ -312,7 +312,7 @@ fn show_prompt_standalone_with(app: &Application, limit: &CloudLimit, almost: bo
 
 /// Run the standalone card as this process's whole GTK application.
 pub fn show_standalone(limit: CloudLimit, almost: bool) -> Result<(), String> {
-    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    #[cfg(feature = "rune-cards")]
     if crate::rune_cards::selected() {
         crate::rune_cards::cloud_limit::run(limit, almost);
         return Ok(());

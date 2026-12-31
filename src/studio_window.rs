@@ -27,7 +27,7 @@ pub fn show() -> anyhow::Result<()> {
     };
     crate::usage_telemetry::record_studio_upsell_shown();
 
-    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    #[cfg(feature = "rune-cards")]
     if crate::rune_cards::selected() {
         let (title, body) = crate::studio_upsell::offer_copy();
         crate::rune_cards::studio::run(title, body);
