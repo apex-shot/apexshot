@@ -362,6 +362,7 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                 id,
                 &item.title,
                 choices.selected_label(),
+                choices.options.iter().map(|choice| choice.label.as_str()),
                 open,
                 item.enabled,
                 theme,
@@ -608,16 +609,20 @@ fn dropdown(s: &State, th: &Theme) -> Option<El> {
             Control::Select(choices) => Some(choices),
             _ => None,
         })?;
+    // The list is as wide as the control that opened it.
+    let width = rune::memo::layout_with(id, |[_, _, width, _]| width.to_bits()).map(f32::from_bits);
     let mut list = col()
         .key("menu")
         .role("menu")
-        .min_w(200.0)
         .padding(4.0)
         .gap(1.0)
         .radius(9.0)
         .fill(th.panel)
         .border(1.0, th.border_strong)
         .shadow(8.0, 28.0, th.shadow);
+    if let Some(width) = width {
+        list = list.w(width);
+    }
     for choice in choices.options {
         let (option, set) = (choice.id, choices.set);
         let on = option == choices.value;

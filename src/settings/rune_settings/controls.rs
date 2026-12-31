@@ -121,15 +121,23 @@ pub(super) fn segment(
         ))
 }
 
-/// The closed face of a dropdown.
-pub(super) fn select(
+/// The closed face of a dropdown. It is as wide as the longest of `options`
+/// needs, so the list under it, which takes this width, cuts none of them off.
+pub(super) fn select<'a>(
     key: impl Into<String>,
     name: &str,
     value: &str,
+    options: impl Iterator<Item = &'a str>,
     open: bool,
     enabled: bool,
     t: &Theme,
 ) -> El {
+    // Takes no height and is never seen; only its width counts. A row of the
+    // list has 18 points more around its words than this face does.
+    let mut widest = col().h(0.0).clip_y().opacity(0.0).inert().a11y_hidden();
+    for option in options {
+        widest = widest.child(styled(option, 12.5, 500.0, t.text).pr(18.0));
+    }
     pressable(key, "combobox", name, enabled)
         .expanded(open)
         .h(HEIGHT)
@@ -145,7 +153,11 @@ pub(super) fn select(
                 .gap(8.0)
                 .items_center()
                 .justify_between()
-                .child(styled(value, 12.5, 500.0, t.text))
+                .child(
+                    col()
+                        .child(styled(value, 12.5, 500.0, t.text))
+                        .child(widest),
+                )
                 .child(glyph(Glyph::ChevronDown, 15.0, t.text_secondary)),
         )
 }

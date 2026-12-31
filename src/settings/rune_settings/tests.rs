@@ -394,6 +394,367 @@ fn a_dropdown_picks_a_value_and_closes() {
 }
 
 #[test]
+fn a_dropdown_is_as_wide_as_what_opened_it() {
+    let mut opened = 0;
+    for page in Page::ALL {
+        for row in rows_of(page) {
+            let pages::Control::Select(choices) = row.control else {
+                continue;
+            };
+            DISK.set(wiring_config());
+            let mut window = Window::on(page);
+            window.click(row.id);
+            let rect = |key: &str| {
+                let elements = window.rt.elements();
+                let found = elements.iter().find(|el| el.key.as_deref() == Some(key));
+                found.unwrap_or_else(|| panic!("{}: no {key}", row.id)).rect
+            };
+            let [_, _, face, _] = rect(row.id);
+            let [_, _, list, _] = rect("menu");
+            assert!((face - list).abs() < 0.5, "{}: {face} and {list}", row.id);
+
+            // Every option sits on one line, clear of the tick beside it.
+            for choice in &choices.options {
+                let [left, top, width, height] = rect(&format!("menu-{}", choice.id));
+                let elements = window.rt.elements();
+                let [x, _, words, line] = elements
+                    .iter()
+                    .find(|el| {
+                        let [x, y, ..] = el.rect;
+                        el.text.as_deref() == Some(choice.label.as_str())
+                            && (x - left - 10.0).abs() < 0.5
+                            && y >= top
+                            && y < top + height
+                    })
+                    .unwrap_or_else(|| panic!("no {}", choice.label))
+                    .rect;
+                assert!(line < 24.0, "{} wraps", choice.label);
+                // The row's padding, the tick and the gap before it.
+                assert!(
+                    x + words <= left + width - 39.0,
+                    "{} is cut off: {words} in {width}",
+                    choice.label
+                );
+            }
+            opened += 1;
+        }
+    }
+    assert_eq!(opened, 6);
+}
+
+fn rows_of(page: Page) -> Vec<pages::Row> {
+    let desktop = Desktop {
+        custom_shutter_sound: true,
+        portal_only: false,
+    };
+    pages::sections(page, &start_config(), desktop)
+        .into_iter()
+        .flat_map(|section| section.rows)
+        .collect()
+}
+
+/// Each on/off control and the field of the file it stands for.
+const FLAGS: &[(Page, &str, &str)] = &[
+    (Page::General, "start-at-login", "start_at_login"),
+    (Page::General, "play-sounds", "play_sounds"),
+    (Page::General, "tray-icon", "show_menu_bar_icon"),
+    (
+        Page::General,
+        "after-quick-access-screenshot",
+        "after_capture_show_quick_access",
+    ),
+    (
+        Page::General,
+        "after-copy-screenshot",
+        "after_capture_copy_file_to_clipboard",
+    ),
+    (
+        Page::General,
+        "after-copy-recording",
+        "rec_after_capture_copy_to_clipboard",
+    ),
+    (Page::General, "after-save-screenshot", "after_capture_save"),
+    (
+        Page::General,
+        "after-save-recording",
+        "rec_after_capture_save",
+    ),
+    (
+        Page::General,
+        "after-annotate-screenshot",
+        "after_capture_open_annotate",
+    ),
+    (
+        Page::General,
+        "after-video-editor-recording",
+        "rec_video_open_editor",
+    ),
+    (
+        Page::General,
+        "after-auto-zoom-recording",
+        "rec_video_auto_zoom_on_import",
+    ),
+    (
+        Page::QuickAccess,
+        "auto-close",
+        "quick_access_auto_close_enabled",
+    ),
+    (
+        Page::QuickAccess,
+        "close-after-dragging",
+        "quick_access_close_after_dragging",
+    ),
+    (
+        Page::QuickAccess,
+        "close-after-uploading",
+        "quick_access_close_after_uploading",
+    ),
+    (
+        Page::Recording,
+        "remember-folder",
+        "rec_remember_export_folder",
+    ),
+    (Page::Recording, "recording-controls", "rec_controls"),
+    (Page::Recording, "recording-hidpi", "rec_hidpi"),
+    (Page::Recording, "recording-dnd", "rec_notifications"),
+    (Page::Recording, "recording-countdown", "rec_countdown"),
+    (Page::Recording, "video-mono", "rec_video_mono"),
+    (Page::Screenshots, "show-pointer", "screenshot_show_cursor"),
+    (Page::Annotate, "inverse-arrow", "annotate_inverse_arrow"),
+    (Page::Annotate, "smooth-drawing", "annotate_smooth_drawing"),
+    (Page::Annotate, "object-shadow", "annotate_draw_shadow"),
+    (Page::Annotate, "auto-expand", "annotate_auto_expand"),
+    (Page::Annotate, "color-names", "annotate_show_color_names"),
+    (Page::Annotate, "always-on-top", "annotate_always_on_top"),
+    (
+        Page::Annotate,
+        "close-after-export",
+        "annotate_close_after_export",
+    ),
+    (
+        Page::Annotate,
+        "overwrite-original",
+        "annotate_overwrite_original_image",
+    ),
+    (Page::Advanced, "auto-name", "organizer_auto_name"),
+    (Page::Advanced, "telemetry", "telemetry_enabled"),
+    (
+        Page::Cloud,
+        "auto-upload",
+        "cloud_auto_upload_after_capture",
+    ),
+    (Page::Cloud, "cloud-nudge", "cloud_nudge_enabled"),
+];
+
+/// Each pick-one control and its field.
+const CHOICES: &[(Page, &str, &str)] = &[
+    (Page::General, "theme", "ui_theme"),
+    (Page::General, "language", "ui_language"),
+    (Page::General, "shutter-sound", "shutter_sound"),
+    (
+        Page::QuickAccess,
+        "overlay-position",
+        "quick_access_position",
+    ),
+    (
+        Page::QuickAccess,
+        "auto-close-action",
+        "quick_access_auto_close_action",
+    ),
+    (
+        Page::QuickAccess,
+        "auto-close-interval",
+        "quick_access_auto_close_interval",
+    ),
+    (Page::Recording, "video-resolution", "rec_video_max_res"),
+    (Page::Recording, "video-fps", "rec_video_fps"),
+    (Page::Recording, "video-quality", "rec_video_quality"),
+    (Page::Screenshots, "screenshot-format", "screenshot_format"),
+    (Page::Screenshots, "clipboard-mode", "adv_clipboard_mode"),
+    (Page::Screenshots, "self-timer", "screenshot_timer_interval"),
+    (Page::Advanced, "ocr-language", "adv_ocr_language"),
+    (Page::Advanced, "name-style", "organizer_name_style"),
+    (Page::Cloud, "upload-destination", "cloud_destination"),
+];
+
+/// Each typed setting and its field.
+const TYPED: &[(Page, &str, &str)] = &[
+    (
+        Page::Screenshots,
+        "screenshot-folder",
+        "screenshot_export_location",
+    ),
+    (Page::Recording, "video-folder", "video_export_location"),
+    (Page::Recording, "filename-pattern", "rec_filename_pattern"),
+    (Page::Cloud, "xbackbone-url", "xbackbone_url"),
+    (Page::Cloud, "xbackbone-token", "xbackbone_api_token"),
+];
+
+/// Each recorded shortcut and its field.
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("shortcut-open-file", "shortcut_open_file"),
+    ("shortcut-open-clipboard", "shortcut_open_from_clipboard"),
+    (
+        "shortcut-restore-closed",
+        "shortcut_restore_recently_closed",
+    ),
+    ("shortcut-toggle-overlays", "shortcut_toggle_overlays"),
+    ("shortcut-quick-capture", "shortcut_capture_menu"),
+    ("shortcut-capture-area", "shortcut_capture_area"),
+    ("shortcut-crosshair", "shortcut_capture_crosshair"),
+    ("shortcut-previous-area", "shortcut_capture_previous_area"),
+    ("shortcut-full-screen", "shortcut_capture_fullscreen"),
+    ("shortcut-last-preview", "shortcut_show_last_preview"),
+    ("shortcut-save-last", "shortcut_save_last_capture"),
+    ("shortcut-record-screen", "shortcut_record_screen"),
+    ("shortcut-stop-recording", "shortcut_recording_stop_save"),
+];
+
+fn file() -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::to_value(disk()).unwrap() {
+        serde_json::Value::Object(fields) => fields,
+        other => panic!("not an object: {other}"),
+    }
+}
+
+/// Run `act` on a fresh window on `page` and check that `field` is the only
+/// thing in the file it changed. Returns the new value as text.
+fn writes_only(page: Page, field: &str, act: impl FnOnce(&mut Window)) -> String {
+    let mut window = Window::on(page);
+    let before = file();
+    act(&mut window);
+    window.advance(SAVE_DELAY + 0.1);
+    let after = file();
+    let changed: Vec<&str> = after
+        .iter()
+        .filter(|(name, value)| before.get(*name) != Some(value))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(changed, [field]);
+    match &after[field] {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The settings every wiring check starts from: nothing that depends on
+/// another setting is off, and no tick changes another. Two after-capture
+/// actions stay on, because with none the file turns Quick Access back on.
+fn wiring_config() -> AppConfig {
+    AppConfig {
+        play_sounds: true,
+        quick_access_auto_close_enabled: true,
+        after_capture_show_quick_access: false,
+        after_capture_open_annotate: false,
+        after_capture_copy_file_to_clipboard: true,
+        after_capture_save: true,
+        rec_after_capture_show_quick_access: false,
+        rec_video_open_editor: false,
+        ..start_config()
+    }
+    .sanitized()
+}
+
+#[test]
+fn every_tick_and_switch_writes_its_own_field() {
+    for &(page, key, field) in FLAGS {
+        DISK.set(wiring_config());
+        let was = file()[field].as_bool().unwrap();
+        let now = writes_only(page, field, |window| window.click(key));
+        assert_eq!(now, (!was).to_string(), "{key}");
+    }
+}
+
+#[test]
+fn every_option_writes_its_own_field() {
+    for &(page, id, field) in CHOICES {
+        let row = rows_of(page).into_iter().find(|row| row.id == id).unwrap();
+        let (choices, dropdown) = match row.control {
+            pages::Control::Select(choices) => (choices, true),
+            pages::Control::Segments(choices)
+            | pages::Control::Radios(choices)
+            | pages::Control::Themes(choices) => (choices, false),
+            _ => panic!("{id} has no options"),
+        };
+        for choice in &choices.options {
+            // Start on a different option, so picking this one has to write.
+            let other = choices.options.iter().find(|o| o.id != choice.id).unwrap();
+            let mut config = wiring_config();
+            (choices.set)(&mut config, other.id);
+            DISK.set(config);
+            let now = writes_only(page, field, |window| {
+                if dropdown {
+                    window.click(id);
+                    window.click(&format!("menu-{}", choice.id));
+                } else {
+                    window.click(&format!("{id}-{}", choice.id));
+                }
+            });
+            assert_eq!(now, choice.id, "{id}");
+        }
+    }
+}
+
+#[test]
+fn every_typed_setting_and_slider_writes_its_own_field() {
+    for &(page, id, field) in TYPED {
+        DISK.set(wiring_config());
+        let now = writes_only(page, field, |window| {
+            window.click(&format!("{id}-input"));
+            window.command('a');
+            window.type_text("typed");
+        });
+        assert_eq!(now, "typed", "{id}");
+    }
+    DISK.set(wiring_config());
+    let size = writes_only(Page::QuickAccess, "quick_access_overlay_size", |window| {
+        window.click("overlay-size");
+    });
+    assert_eq!(size, "1.0");
+}
+
+#[test]
+fn every_shortcut_writes_its_own_field() {
+    for &(id, field) in SHORTCUTS {
+        DISK.set(wiring_config());
+        let now = writes_only(Page::Shortcuts, field, |window| {
+            window.click(id);
+            let (key, mods) = keys('u');
+            window.press(key, mods);
+            window.click("shortcut-set");
+        });
+        assert_eq!(now, "Ctrl+Alt+U", "{id}");
+    }
+}
+
+/// A row added to a page has to be added to the wiring checks above.
+#[test]
+fn every_control_is_covered_by_a_wiring_check() {
+    let covered: Vec<&str> = FLAGS
+        .iter()
+        .chain(CHOICES)
+        .chain(TYPED)
+        .map(|&(_, key, _)| key)
+        .chain(SHORTCUTS.iter().map(|&(key, _)| key))
+        .chain(["overlay-size"])
+        .collect();
+    for page in Page::ALL {
+        for row in rows_of(page) {
+            match row.control {
+                pages::Control::Note | pages::Control::Test | pages::Control::Link { .. } => {}
+                pages::Control::Checks(checks) => {
+                    for check in checks {
+                        let key = format!("{}-{}", row.id, check.id);
+                        assert!(covered.contains(&key.as_str()), "{key}");
+                    }
+                }
+                _ => assert!(covered.contains(&row.id), "{}", row.id),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_desktop_that_owns_the_sound_locks_it() {
     CUSTOM_SOUND.set(false);
     let mut window = Window::open();
@@ -957,6 +1318,10 @@ fn snapshot_every_page() {
             ("menu", |s, _| {
                 s.go(Page::General);
                 s.menu = Some("language");
+            }),
+            ("menu-ocr", |s, _| {
+                s.go(Page::Advanced);
+                s.menu = Some("ocr-language");
             }),
         ] {
             shoot(&format!("{theme}-{name}"), theme, "en", prepare);
