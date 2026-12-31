@@ -1779,7 +1779,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     // The worker keeps its own thumbnail layers, so hand it the first document.
     state.transform_views.mark_stale();
     state.sync_transform_views();
-    let spec = AppSpec {
+    let spec = move |size| AppSpec {
         min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -1789,17 +1789,47 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
                 renderer.set_waker(waker);
             }
         }),
-        ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        ..AppSpec::without_init("ApexShot Editor", size, view)
     };
-    App::new(spec)
-        .with_state(state)
-        .titlebar(
+    run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
+        App::new(spec(size)).with_state(state).titlebar(
             Titlebar::new(theme::TOP_CHROME_HEIGHT)
                 .own_frame(true)
                 .controls(false),
         )
-        .run();
+    });
     Ok(())
+}
+
+/// The preferred editor size, held well inside the screen. A window wider than
+/// the screen, or covering most of it, is maximized by the compositor.
+fn fitted_size(preferred: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    (
+        preferred.0.min((screen.0 * 0.86).floor()),
+        preferred.1.min((screen.1 * 0.84).floor()),
+    )
+}
+
+/// Run one editor window, sized for the primary display. The display is only
+/// known once the event loop is up, so the app is built inside it.
+pub(crate) fn run_fitted<S: 'static>(
+    preferred: (f32, f32),
+    build: impl FnOnce((f32, f32)) -> App<S> + 'static,
+) {
+    rune::run_windows(move |displays| {
+        let screen = displays
+            .iter()
+            .find(|d| d.primary)
+            .or_else(|| displays.first());
+        let size = screen.map_or(preferred, |d| {
+            let scale = d.scale.max(1.0) as f32;
+            fitted_size(
+                preferred,
+                (d.size.0 as f32 / scale, d.size.1 as f32 / scale),
+            )
+        });
+        [rune::WindowSpec::from_app("editor", build(size))]
+    });
 }
 
 #[cfg(test)]
@@ -1886,6 +1916,18 @@ mod tests {
                 path: PathBuf::from(format!("wallpaper-{index}.png")),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_scaled_laptop_screen_gets_a_window_that_stays_unmaximized() {
+        let (width, height) = fitted_size((1560.0, 900.0), (1536.0, 960.0));
+        assert_eq!((width, height), (1320.0, 806.0));
+        // Under four fifths of the screen left beside a panel and a dock.
+        assert!(width * height < 0.8 * 1466.0 * 928.0);
+        assert_eq!(
+            fitted_size((1560.0, 900.0), (2560.0, 1440.0)),
+            (1560.0, 900.0)
+        );
     }
 
     #[test]

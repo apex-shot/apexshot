@@ -58,7 +58,7 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
             return super::window::open_with_path(path.clone());
         }
     }
-    let spec = AppSpec {
+    let spec = |size| AppSpec {
         min_size: Some((980.0, 560.0)),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -68,16 +68,18 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
                 s.load(path);
             }
         }),
-        ..AppSpec::without_init("ApexShot Video Editor", (1560.0, 900.0), view::workspace)
+        ..AppSpec::without_init("ApexShot Video Editor", size, view::workspace)
     };
-    App::new(spec)
-        .with_state(Editor {
-            initial: path,
-            wallpapers: image_editor::load_wallpapers(),
-            ..Default::default()
-        })
-        .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
-        .run();
+    let state = Editor {
+        initial: path,
+        wallpapers: image_editor::load_wallpapers(),
+        ..Default::default()
+    };
+    image_editor::run_fitted((1560.0, 900.0), move |size| {
+        App::new(spec(size))
+            .with_state(state)
+            .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
+    });
     Ok(())
 }
 
