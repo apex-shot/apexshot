@@ -27,6 +27,20 @@ pub(super) const EDIT_SHAPE: u8 = 1 << 3;
 pub(super) const EDIT_POSITION: u8 = 1 << 4;
 pub(super) const EDIT_FLIP: u8 = 1 << 5;
 
+/// The remembered choice a Rune Settings row replaces.
+#[cfg(feature = "rune-settings")]
+pub(super) fn edit_bit(row: &str) -> u8 {
+    match row {
+        "webcam-enabled" => EDIT_ENABLED,
+        "webcam-camera" => EDIT_DEVICE,
+        "webcam-size" => EDIT_SIZE,
+        "webcam-shape" => EDIT_SHAPE,
+        "webcam-position" => EDIT_POSITION,
+        "webcam-mirror" => EDIT_FLIP,
+        _ => 0,
+    }
+}
+
 /// The corner presets, in the shared config's coordinates: `rel_x` runs left to
 /// right and `rel_y` bottom to top, so bottom-right is x 1, y 0.
 const POSITIONS: [(&str, f64, f64); 5] = [
@@ -130,7 +144,7 @@ pub(super) fn row(
 
 /// Every camera DirectShow reports. ffmpeg's device listing goes to stderr and
 /// exits non-zero on every release, so only the parsed names matter.
-fn camera_devices() -> Vec<String> {
+pub(super) fn camera_devices() -> Vec<String> {
     let output =
         crate::utils::hidden_command(crate::recording::editor::ffmpeg::ffmpeg_executable())
             .args([

@@ -3,17 +3,28 @@
 //!
 //! Titles and explanations are the GTK window's where it has them.
 
+use std::borrow::Cow;
+
 use super::{Field, Page};
 use crate::config::{AppConfig, DEFAULT_SHUTTER_SOUND};
 use crate::i18n::{t, UI_LANGUAGES};
 use crate::settings::theme_picker::theme_caption;
 
 /// What the desktop this window runs on can do.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Desktop {
+#[derive(Clone, Default)]
+pub(crate) struct Desktop {
     /// The app plays the capture sound itself, so it can be changed.
     pub custom_shutter_sound: bool,
     pub portal_only: bool,
+    /// The Windows shell runs captures and recordings: its extra settings
+    /// show, and the ones it cannot honour are off.
+    pub windows: bool,
+    /// Why login startup cannot be read, which locks its switch.
+    pub startup_error: Option<String>,
+    /// The video editor's presets by id and name, the built-in look first.
+    pub presets: Vec<(String, String)>,
+    /// The cameras found on this computer.
+    pub cameras: Vec<String>,
 }
 
 pub(super) struct Section {
@@ -38,7 +49,7 @@ pub(super) type SetChoice = fn(&mut AppConfig, &str);
 pub(super) type SetShortcut = fn(&mut AppConfig, String);
 
 pub(super) struct Choice {
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     pub label: String,
 }
 
@@ -158,7 +169,10 @@ fn choices<const N: usize>(
     Choices {
         options: options
             .into_iter()
-            .map(|(id, label)| Choice { id, label })
+            .map(|(id, label)| Choice {
+                id: id.into(),
+                label,
+            })
             .collect(),
         value: value.into(),
         set,
@@ -202,22 +216,22 @@ fn key_row(id: &'static str, label: String, value: &str, set: SetShortcut) -> Ro
 
 /// A page's settings. Usage, Studio and About draw themselves and have none,
 /// and Cloud adds its account above these.
-pub(super) fn sections(page: Page, config: &AppConfig, desktop: Desktop) -> Vec<Section> {
+pub(super) fn sections(page: Page, config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
     match page {
         Page::General => general(config, desktop),
         Page::QuickAccess => quick_access(config),
         Page::Recording => recording(config, desktop),
-        Page::Screenshots => screenshots(config),
-        Page::Annotate => annotate(config),
-        Page::Advanced => advanced(config),
-        Page::Shortcuts => shortcuts(config),
-        Page::Cloud => cloud(config),
+        Page::Screenshots => screenshots(config, desktop),
+        Page::Annotate => annotate(config, desktop),
+        Page::Advanced => advanced(config, desktop),
+        Page::Shortcuts => shortcuts(config, desktop),
+        Page::Cloud => cloud(config, desktop),
         Page::Usage | Page::Studio | Page::About => Vec::new(),
     }
 }
 
-fn shortcuts(config: &AppConfig) -> Vec<Section> {
-    let general = vec![
+fn shortcuts(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
+    let mut general = vec![
         key_row(
             "shortcut-open-file",
             t("Open File:"),
@@ -243,7 +257,8 @@ fn shortcuts(config: &AppConfig) -> Vec<Section> {
             |c, keys| c.shortcut_toggle_overlays = keys,
         ),
     ];
-    let screenshots = vec![
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut screenshots = vec![
         key_row(
             "shortcut-quick-capture",
             t("Quick Capture"),
@@ -289,7 +304,7 @@ fn shortcuts(config: &AppConfig) -> Vec<Section> {
             |c, keys| c.shortcut_save_last_capture = keys,
         ),
     ];
-    let recording = vec![
+    let mut recording = vec![
         key_row(
             "shortcut-record-screen",
             t("Record Screen:"),
@@ -304,6 +319,51 @@ fn shortcuts(config: &AppConfig) -> Vec<Section> {
         )
         .hint(t("Only during recording")),
     ];
+    if desktop.windows {
+        // The shell has no editor or overlay actions to bind these to yet.
+        general = general
+            .into_iter()
+            .map(|row| {
+                row.enabled(false).hint(t(
+                    "This action requires the Windows image editor or overlay backend.",
+                ))
+            })
+            .collect();
+        // The second Quick Capture binding exists only in the Windows file.
+        #[cfg(windows)]
+        screenshots.insert(
+            1,
+            key_row(
+                "shortcut-quick-capture-alternate",
+                t("Alternate Quick Capture:"),
+                &config.shortcut_capture_menu_alternate,
+                |c, keys| c.shortcut_capture_menu_alternate = keys,
+            ),
+        );
+        recording.extend([
+            key_row(
+                "shortcut-pause",
+                t("Pause or Resume Recording:"),
+                &config.shortcut_recording_pause,
+                |c, keys| c.shortcut_recording_pause = keys,
+            )
+            .hint(t("Only during recording")),
+            key_row(
+                "shortcut-restart",
+                t("Restart Recording:"),
+                &config.shortcut_recording_restart,
+                |c, keys| c.shortcut_recording_restart = keys,
+            )
+            .hint(t("Only during recording")),
+            key_row(
+                "shortcut-marker",
+                t("Add Recording Marker:"),
+                &config.shortcut_recording_marker,
+                |c, keys| c.shortcut_recording_marker = keys,
+            )
+            .hint(t("Only during recording")),
+        ]);
+    }
     vec![
         section(t("General"), general),
         section(t("Screenshots"), screenshots),
@@ -311,7 +371,7 @@ fn shortcuts(config: &AppConfig) -> Vec<Section> {
     ]
 }
 
-fn cloud(config: &AppConfig) -> Vec<Section> {
+fn cloud(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
     let destination = choices(
         [
             ("apexshot", t("ApexShot Cloud")),
@@ -332,9 +392,12 @@ fn cloud(config: &AppConfig) -> Vec<Section> {
             config.cloud_auto_upload_after_capture,
             |c, on| c.cloud_auto_upload_after_capture = on,
         )
-        .hint(t(
-            "Uploads each saved screenshot and copies the share link. Does nothing until you Connect.",
-        )),
+        // The Windows shell uploads recordings too.
+        .hint(if desktop.windows {
+            t("Uploads each saved screenshot and recording and copies the share link. Does nothing until you Connect.")
+        } else {
+            t("Uploads each saved screenshot and copies the share link. Does nothing until you Connect.")
+        }),
         flag_row(
             "cloud-nudge",
             t("Suggest ApexShot Cloud when copying"),
@@ -371,7 +434,7 @@ fn cloud(config: &AppConfig) -> Vec<Section> {
     ]
 }
 
-fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
+fn general(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
     let theme = choices(
         [
             ("system", theme_caption("system")),
@@ -385,7 +448,7 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         options: UI_LANGUAGES
             .iter()
             .map(|language| Choice {
-                id: language.code,
+                id: language.code.into(),
                 label: if language.code == crate::i18n::SYSTEM_LANGUAGE {
                     t("System default")
                 } else {
@@ -431,21 +494,35 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
 
     let screenshot = |id, on, set| check(id, t("Screenshot"), on, set);
     let recorded = |id, on, set| check(id, t("Recording"), on, set);
-    let after = vec![
+    let mut quick_access_checks = vec![screenshot(
+        "screenshot",
+        config.after_capture_show_quick_access,
+        |c, on| {
+            c.after_capture_show_quick_access = on;
+            // The overlay and the editor are alternatives.
+            if on {
+                c.after_capture_open_annotate = false;
+            }
+        },
+    )];
+    // Only the Windows shell shows the card after a recording.
+    if desktop.windows {
+        quick_access_checks.push(recorded(
+            "recording",
+            config.rec_after_capture_show_quick_access,
+            |c, on| {
+                c.rec_after_capture_show_quick_access = on;
+                if on {
+                    c.rec_video_open_editor = false;
+                }
+            },
+        ));
+    }
+    let mut after = vec![
         setting_row(
             "after-quick-access",
             t("Show Quick Access overlay"),
-            Control::Checks(vec![screenshot(
-                "screenshot",
-                config.after_capture_show_quick_access,
-                |c, on| {
-                    c.after_capture_show_quick_access = on;
-                    // The overlay and the editor are alternatives.
-                    if on {
-                        c.after_capture_open_annotate = false;
-                    }
-                },
-            )]),
+            Control::Checks(quick_access_checks),
         ),
         setting_row(
             "after-copy",
@@ -495,7 +572,12 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
             Control::Checks(vec![recorded(
                 "recording",
                 config.rec_video_open_editor,
-                |c, on| c.rec_video_open_editor = on,
+                |c, on| {
+                    c.rec_video_open_editor = on;
+                    if on {
+                        c.rec_after_capture_show_quick_access = false;
+                    }
+                },
             )]),
         ),
         setting_row(
@@ -509,10 +591,40 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         ),
     ];
 
+    let mut theme = setting_row("theme", t("Theme"), Control::Themes(theme));
+    let mut start_at_login = flag_row(
+        "start-at-login",
+        t("Start at login"),
+        config.start_at_login,
+        |c, on| c.start_at_login = on,
+    );
+    if let Some(error) = &desktop.startup_error {
+        start_at_login = start_at_login.enabled(false).hint(error.clone());
+    }
+    let mut tray = flag_row(
+        "tray-icon",
+        t("Show tray icon"),
+        config.show_menu_bar_icon,
+        |c, on| c.show_menu_bar_icon = on,
+    );
+    if desktop.windows {
+        theme = theme.hint(t(
+            "The capture shell currently uses its own dark appearance.",
+        ));
+        tray = tray.enabled(false).hint(t(
+            "The Windows shell uses its tray icon to open capture, Settings, and Quit.",
+        ));
+        if let Some(save) = after.iter_mut().find(|row| row.id == "after-save") {
+            save.hint = Some(t(
+                "When off, recordings remain in the temporary folder for the result card and editor.",
+            ));
+        }
+    }
+
     vec![
         section(
             t("Appearance"),
-            vec![setting_row("theme", t("Theme"), Control::Themes(theme))],
+            vec![theme],
         )
         .hint(t("Choose how ApexShot looks.")),
         section(
@@ -526,15 +638,7 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         .hint(t(
             "System default uses your desktop language. Changes are saved automatically.",
         )),
-        section(
-            t("Startup"),
-            vec![flag_row(
-                "start-at-login",
-                t("Start at login"),
-                config.start_at_login,
-                |c, on| c.start_at_login = on,
-            )],
-        )
+        section(t("Startup"), vec![start_at_login])
         .hint(t("Choose what happens when you sign in.")),
         section(
             t("Sounds"),
@@ -551,15 +655,7 @@ fn general(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         )
         .hint(t("Control the sound ApexShot makes when it captures."))
         .locked(sound_locked),
-        section(
-            t("System tray"),
-            vec![flag_row(
-                "tray-icon",
-                t("Show tray icon"),
-                config.show_menu_bar_icon,
-                |c, on| c.show_menu_bar_icon = on,
-            )],
-        )
+        section(t("System tray"), vec![tray])
         .hint(t("Start captures from the icon in your panel.")),
         section(t("After capture"), after).hint(t(
             "Here you can decide what should happen after taking a screenshot or recording your screen.",
@@ -661,7 +757,7 @@ fn quick_access(config: &AppConfig) -> Vec<Section> {
     ]
 }
 
-fn recording(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
+fn recording(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
     let resolution = choices(
         [
             ("0", t("Original")),
@@ -675,7 +771,7 @@ fn recording(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
         config.rec_video_max_res.to_string(),
         |c, value| c.rec_video_max_res = value.parse().unwrap_or(0),
     );
-    vec![
+    let mut sections = vec![
         section(
             t("Save Location"),
             vec![
@@ -780,10 +876,199 @@ fn recording(config: &AppConfig, desktop: Desktop) -> Vec<Section> {
                 .hint(t("Combine recorded audio channels into a single channel.")),
             ],
         ),
-    ]
+    ];
+    if desktop.windows {
+        windows_recording(config, desktop, &mut sections);
+    }
+    sections
 }
 
-fn screenshots(config: &AppConfig) -> Vec<Section> {
+/// The corners a camera can sit in, as the file stores them: `rel_x` runs
+/// left to right and `rel_y` bottom to top.
+const CAMERA_POSITIONS: [(&str, f64, f64); 5] = [
+    ("bottom_right", 1.0, 0.0),
+    ("bottom_left", 0.0, 0.0),
+    ("top_right", 1.0, 1.0),
+    ("top_left", 0.0, 1.0),
+    ("center", 0.5, 0.5),
+];
+
+fn camera_position(config: &AppConfig) -> &'static str {
+    CAMERA_POSITIONS
+        .iter()
+        .find(|(_, x, y)| {
+            (config.rec_webcam_rel_x - x).abs() < 0.01 && (config.rec_webcam_rel_y - y).abs() < 0.01
+        })
+        .map_or("bottom_right", |(id, _, _)| id)
+}
+
+/// The Windows recorder's own settings: what its shell does with the controls,
+/// the codec, the camera track, and what the editor opens with.
+fn windows_recording(config: &AppConfig, desktop: &Desktop, sections: &mut Vec<Section>) {
+    for row in sections.iter_mut().flat_map(|section| &mut section.rows) {
+        match row.id {
+            "recording-controls" => {
+                row.hint = Some(t(
+                    "When hidden, stop the recording from the tray or with its shortcut.",
+                ));
+            }
+            "recording-hidpi" => {
+                row.hint = Some(t(
+                    "When off, output uses the capture's display scale before applying the maximum resolution.",
+                ));
+            }
+            "recording-dnd" => {
+                row.enabled = false;
+                row.hint = Some(t(
+                    "Do Not Disturb integration is not available on Windows yet.",
+                ));
+                row.control = Control::Switch {
+                    on: false,
+                    set: |c, on| c.rec_notifications = on,
+                };
+            }
+            _ => {}
+        }
+    }
+    let codec = choices(
+        [("0", t("H.264")), ("1", t("HEVC (smaller files)"))],
+        config.rec_video_codec.to_string(),
+        |c, value| c.rec_video_codec = value.parse().unwrap_or(0),
+    );
+    if let Some(video) = sections.last_mut() {
+        let at = video.rows.len().saturating_sub(1);
+        video.rows.insert(
+            at,
+            setting_row("video-codec", t("Codec"), Control::Segments(codec)),
+        );
+    }
+
+    let mut cameras = vec![Choice {
+        id: "".into(),
+        label: t("First available camera"),
+    }];
+    let chosen = &config.rec_webcam_device;
+    // A camera that is unplugged stays chosen.
+    let missing = (!chosen.is_empty() && !desktop.cameras.contains(chosen)).then_some(chosen);
+    cameras.extend(desktop.cameras.iter().chain(missing).map(|name| Choice {
+        id: name.clone().into(),
+        label: name.clone(),
+    }));
+    let size = choices(
+        [
+            ("0", t("Small")),
+            ("1", t("Medium")),
+            ("2", t("Large")),
+            ("3", t("Huge")),
+        ],
+        config.rec_webcam_size.to_string(),
+        |c, value| c.rec_webcam_size = value.parse().unwrap_or(1),
+    );
+    let shape = choices(
+        [
+            ("0", t("Circle")),
+            ("1", t("Square")),
+            ("2", t("Rectangle")),
+            ("3", t("Vertical")),
+        ],
+        config.rec_webcam_shape.to_string(),
+        |c, value| c.rec_webcam_shape = value.parse().unwrap_or(0),
+    );
+    let position = choices(
+        [
+            ("bottom_right", t("Bottom right")),
+            ("bottom_left", t("Bottom left")),
+            ("top_right", t("Top right")),
+            ("top_left", t("Top left")),
+            ("center", t("Center")),
+        ],
+        camera_position(config),
+        |c, value| {
+            if let Some((_, x, y)) = CAMERA_POSITIONS.iter().find(|(id, _, _)| *id == value) {
+                (c.rec_webcam_rel_x, c.rec_webcam_rel_y) = (*x, *y);
+            }
+        },
+    );
+    sections.push(section(
+        t("Webcam"),
+        vec![
+            flag_row(
+                "webcam-enabled",
+                t("Record a webcam track"),
+                config.rec_webcam_enabled,
+                |c, on| c.rec_webcam_enabled = on,
+            )
+            .hint(t(
+                "The camera is recorded beside the video and added by the editor as a layer you can keep or drop.",
+            )),
+            setting_row(
+                "webcam-camera",
+                t("Camera"),
+                Control::Select(Choices {
+                    options: cameras,
+                    value: chosen.clone(),
+                    set: |c, value| c.rec_webcam_device = value.to_string(),
+                }),
+            ),
+            setting_row("webcam-size", t("Size"), Control::Segments(size)),
+            setting_row("webcam-shape", t("Shape"), Control::Segments(shape)),
+            setting_row("webcam-position", t("Position"), Control::Select(position)),
+            flag_row(
+                "webcam-mirror",
+                t("Mirror the picture"),
+                config.rec_webcam_flip,
+                |c, on| c.rec_webcam_flip = on,
+            )
+            .hint(t(
+                "Show the camera as a mirror image, the way a preview usually does.",
+            )),
+        ],
+    ));
+
+    let configured = config.rec_video_default_preset.clone().unwrap_or_default();
+    let mut presets: Vec<Choice> = desktop
+        .presets
+        .iter()
+        .map(|(id, name)| Choice {
+            id: id.clone().into(),
+            label: name.clone(),
+        })
+        .collect();
+    if !presets.iter().any(|choice| choice.id == configured) {
+        presets.push(Choice {
+            id: configured.clone().into(),
+            label: t("Unavailable preset"),
+        });
+    }
+    sections.push(section(
+        t("Editor"),
+        vec![
+            flag_row(
+                "keystrokes",
+                t("Record keystrokes"),
+                config.rec_capture_keystrokes,
+                |c, on| c.rec_capture_keystrokes = on,
+            )
+            .hint(t(
+                "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default.",
+            )),
+            setting_row(
+                "video-preset",
+                t("Default video preset"),
+                Control::Select(Choices {
+                    options: presets,
+                    value: configured,
+                    set: |c, value| {
+                        c.rec_video_default_preset =
+                            (!value.is_empty()).then(|| value.to_string())
+                    },
+                }),
+            ),
+        ],
+    ));
+}
+
+fn screenshots(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
     let timer = choices(
         [
             ("0", t("Off")),
@@ -795,6 +1080,16 @@ fn screenshots(config: &AppConfig) -> Vec<Section> {
         config.screenshot_timer_interval.to_string(),
         |c, value| c.screenshot_timer_interval = value.parse().unwrap_or(5),
     );
+    let mut self_timer = setting_row(
+        "self-timer",
+        t("Self-Timer interval"),
+        Control::Select(timer),
+    );
+    if desktop.windows {
+        self_timer = self_timer.hint(t(
+            "The capture toolbar can change the timer for an individual screenshot.",
+        ));
+    }
     vec![
         section(
             t("Export"),
@@ -835,11 +1130,7 @@ fn screenshots(config: &AppConfig) -> Vec<Section> {
         section(
             t("Advanced"),
             vec![
-                setting_row(
-                    "self-timer",
-                    t("Self-Timer interval"),
-                    Control::Select(timer),
-                ),
+                self_timer,
                 flag_row(
                     "show-pointer",
                     t("Include pointer when available"),
@@ -854,7 +1145,18 @@ fn screenshots(config: &AppConfig) -> Vec<Section> {
     ]
 }
 
-fn annotate(config: &AppConfig) -> Vec<Section> {
+fn annotate(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
+    let mut color_names = flag_row(
+        "color-names",
+        t("Show color names (Accessibility)"),
+        config.annotate_show_color_names,
+        |c, on| c.annotate_show_color_names = on,
+    );
+    if desktop.windows {
+        color_names = color_names.enabled(false).hint(t(
+            "The Windows image editor names each color when you point at its swatch.",
+        ));
+    }
     vec![
         section(
             t("Drawing Tools"),
@@ -889,12 +1191,7 @@ fn annotate(config: &AppConfig) -> Vec<Section> {
                     config.annotate_auto_expand,
                     |c, on| c.annotate_auto_expand = on,
                 ),
-                flag_row(
-                    "color-names",
-                    t("Show color names (Accessibility)"),
-                    config.annotate_show_color_names,
-                    |c, on| c.annotate_show_color_names = on,
-                ),
+                color_names,
             ],
         ),
         section(
@@ -926,7 +1223,7 @@ fn annotate(config: &AppConfig) -> Vec<Section> {
     ]
 }
 
-fn advanced(config: &AppConfig) -> Vec<Section> {
+fn advanced(config: &AppConfig, desktop: &Desktop) -> Vec<Section> {
     let language = choices(
         [
             ("eng", t("English")),
@@ -942,7 +1239,7 @@ fn advanced(config: &AppConfig) -> Vec<Section> {
         config.adv_ocr_language.clone(),
         |c, value| c.adv_ocr_language = value.to_string(),
     );
-    vec![
+    let mut sections = vec![
         section(
             t("File Naming"),
             vec![setting_row("filename-format", t("Filename format"), Control::Note)
@@ -996,5 +1293,54 @@ fn advanced(config: &AppConfig) -> Vec<Section> {
                 "Daily heartbeat: app version, distro, desktop, and coarse feature counts. The update window also reports each update download (version and size). No screenshots or personal data. Override with APEXSHOT_TELEMETRY=0.",
             ))],
         ),
-    ]
+    ];
+    if desktop.windows {
+        windows_advanced(config, &mut sections);
+    }
+    sections
+}
+
+/// The Windows shell's own switches, and its opt-in usage statistics.
+fn windows_advanced(config: &AppConfig, sections: &mut [Section]) {
+    for section in sections {
+        if section.rows.iter().any(|row| row.id == "filename-format") {
+            section.rows.push(flag_row(
+                "retina-suffix",
+                t("Add @2x suffix for HiDPI screenshots"),
+                config.adv_retina_suffix,
+                |c, on| c.adv_retina_suffix = on,
+            ));
+        }
+        if let Some(language) = section.rows.iter_mut().find(|row| row.id == "ocr-language") {
+            language.hint = Some(t("Requires the corresponding Windows OCR language pack."));
+            section.rows.push(
+                flag_row(
+                    "ocr-layout",
+                    t("Keep layout"),
+                    config.ocr_keep_layout,
+                    |c, on| c.ocr_keep_layout = on,
+                )
+                .hint(t(
+                    "Copied text keeps tables, code indentation, and paragraphs.",
+                )),
+            );
+            section.rows.push(flag_row(
+                "ocr-line-breaks",
+                t("Preserve line breaks"),
+                config.adv_ocr_keep_line_breaks,
+                |c, on| c.adv_ocr_keep_line_breaks = on,
+            ));
+        }
+        if let Some(telemetry) = section.rows.iter_mut().find(|row| row.id == "telemetry") {
+            *telemetry = flag_row(
+                "telemetry",
+                t("Share anonymous usage statistics"),
+                config.windows_telemetry_enabled,
+                |c, on| c.windows_telemetry_enabled = on,
+            )
+            .hint(t(
+                "Optional daily heartbeat: app version, Windows, and feature counts. The update window also reports each update download (version and size). No screenshots, paths, or OCR text. APEXSHOT_TELEMETRY=0 turns both off.",
+            ));
+        }
+    }
 }

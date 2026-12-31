@@ -19,7 +19,7 @@ use super::{about_page, cloud_page, search, shortcuts_page, studio_page, usage_p
 use super::{Field, Page, State, GROUPS};
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::i18n::{empty_shortcut_label, t};
-use crate::rune_ui::{glyph, nav_row, notice_card, Glyph};
+use crate::rune_ui::{glyph, nav_row, notice_card, update_card, Glyph};
 use crate::settings::account::chip_model;
 
 pub(super) const HEADER_HEIGHT: f32 = 56.0;
@@ -44,7 +44,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(palette(s, th))
         .children(shortcuts_page::card(s, th))
         .children(cloud_page::sign_in_card(s, th))
-        .children(notice(s, th));
+        .children(corner(s, th));
     // The language on screen, not one still waiting to be saved.
     if crate::i18n::is_rtl(&s.saver.applied.ui_language) {
         root = root.dir(Direction::Rtl);
@@ -220,7 +220,11 @@ fn content(s: &State, th: &Theme) -> El {
             .child(
                 col().w_full().px(INSET).pb(18.0).child(
                     styled(
-                        t("Shortcuts set here are the same hotkeys ApexShot uses. If one does not work, your desktop environment may already be using it. Open your system keyboard settings and disable conflicting shortcuts if you want to reuse them in ApexShot."),
+                        if s.desktop.windows {
+                            t("Use shortcuts while ApexShot is running in the background.")
+                        } else {
+                            t("Shortcuts set here are the same hotkeys ApexShot uses. If one does not work, your desktop environment may already be using it. Open your system keyboard settings and disable conflicting shortcuts if you want to reuse them in ApexShot.")
+                        },
                         12.0,
                         400.0,
                         th.text_muted,
@@ -228,6 +232,7 @@ fn content(s: &State, th: &Theme) -> El {
                     .wrap(),
                 ),
             )
+            .children(shortcuts_page::health_notice(s, th))
             .child(sections(s, th)),
         _ => sections(s, th),
     };
@@ -277,7 +282,7 @@ pub(super) fn section_title(title: String, hint: Option<String>, th: &Theme) -> 
 
 fn sections(s: &State, th: &Theme) -> El {
     let mut column = col();
-    for (index, section) in pages::sections(s.page, &s.config, s.desktop)
+    for (index, section) in pages::sections(s.page, &s.config, &s.desktop)
         .into_iter()
         .enumerate()
     {
@@ -331,6 +336,13 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
     if let Some(hint) = item.hint.clone() {
         words = words.child(styled(hint, 12.0, 400.0, theme.text_muted).wrap());
     }
+    if let Some(reason) = s.health.issue(id) {
+        words = words.child(
+            styled(reason.to_string(), 12.0, 500.0, theme.danger)
+                .key(format!("issue-{id}"))
+                .wrap(),
+        );
+    }
     if !item.enabled {
         words = words.opacity(0.5);
     }
@@ -379,17 +391,14 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
             let mut list = col().w_full();
             for choice in choices.options {
                 let (option, set) = (choice.id, choices.set);
+                let on = option == choices.value;
                 list = list.child(
-                    radio(
-                        format!("{id}-{option}"),
-                        &choice.label,
-                        None,
-                        option == choices.value,
-                        theme,
-                    )
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.edit((id, ""), tx, move |config| set(config, option))
-                    }),
+                    radio(format!("{id}-{option}"), &choice.label, None, on, theme).on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            let option = option.clone();
+                            s.edit((id, ""), tx, move |config| set(config, &option))
+                        },
+                    ),
                 );
             }
             under(words, list)
@@ -401,13 +410,14 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                 cards = cards.child(
                     theme_card(
                         format!("{id}-{option}"),
-                        option,
+                        &option,
                         &choice.label,
                         option == choices.value,
                         theme,
                     )
                     .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.edit((id, ""), tx, move |config| set(config, option))
+                        let option = option.clone();
+                        s.edit((id, ""), tx, move |config| set(config, &option))
                     }),
                 );
             }
@@ -497,8 +507,6 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                 .focusable(true)
                 .radius(RADIUS)
                 .fill(field_fill(theme))
-                .hover(ink(theme).alpha(0.10))
-                .cursor(Cursor::Pointer)
                 .child(
                     row()
                         .min_w(168.0)
@@ -507,10 +515,17 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                         .items_center()
                         .justify_center()
                         .child(shown),
-                )
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    s.record_shortcut(id, title.clone(), set)
-                });
+                );
+            let record = if item.enabled {
+                record
+                    .hover(ink(theme).alpha(0.10))
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, _: &mut Tx| {
+                        s.record_shortcut(id, title.clone(), set)
+                    })
+            } else {
+                record.opacity(0.5)
+            };
             beside(words, record)
         }
         Control::Checks(checks) => {
@@ -562,7 +577,8 @@ fn segments(id: &'static str, choices: Choices, enabled: bool, th: &Theme) -> El
         );
         if enabled {
             part = part.on_press(move |s: &mut State, tx: &mut Tx| {
-                s.edit((id, ""), tx, move |config| set(config, option))
+                let option = option.clone();
+                s.edit((id, ""), tx, move |config| set(config, &option))
             });
         }
         tray = tray.child(part);
@@ -601,7 +617,7 @@ fn text_field(s: &State, field: Field, th: &Theme) -> El {
 /// clips them.
 fn dropdown(s: &State, th: &Theme) -> Option<El> {
     let id = s.menu?;
-    let choices = pages::sections(s.page, &s.config, s.desktop)
+    let choices = pages::sections(s.page, &s.config, &s.desktop)
         .into_iter()
         .flat_map(|section| section.rows)
         .find(|item| item.id == id)
@@ -650,7 +666,8 @@ fn dropdown(s: &State, th: &Theme) -> Option<El> {
                 })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.menu = None;
-                    s.edit((id, ""), tx, move |config| set(config, option));
+                    let option = option.clone();
+                    s.edit((id, ""), tx, move |config| set(config, &option));
                 }),
         );
     }
@@ -662,7 +679,7 @@ fn dropdown(s: &State, th: &Theme) -> Option<El> {
 
 fn palette(s: &State, th: &Theme) -> Option<El> {
     let search = s.search.as_ref()?;
-    let hits = search::results(&search.query.text, &s.config, s.desktop);
+    let hits = search::results(&search.query.text, &s.config, &s.desktop);
     let selected = search.selected.min(hits.len().saturating_sub(1));
     let mut list = col().key("search-results").w_full().padding(6.0).gap(1.0);
     if hits.is_empty() {
@@ -773,7 +790,33 @@ fn notice(s: &State, th: &Theme) -> Option<El> {
             th,
         )
     };
-    Some(row().pin(None, None, Some(20.0), Some(20.0)).child(inner))
+    Some(inner)
+}
+
+/// What sits in the corner: a newer release above the save notice.
+fn corner(s: &State, th: &Theme) -> Option<El> {
+    let update = s.update.as_ref().map(|update| {
+        update_card(
+            &update.version,
+            update.notes.is_some(),
+            |s: &mut State, _: &mut Tx| s.install_update(),
+            |s: &mut State, _: &mut Tx| s.open_release_notes(),
+            |s: &mut State, _: &mut Tx| s.dismiss_update(),
+            th,
+        )
+    });
+    let notice = notice(s, th);
+    if update.is_none() && notice.is_none() {
+        return None;
+    }
+    Some(
+        col()
+            .pin(None, None, Some(20.0), Some(20.0))
+            .gap(10.0)
+            .items_end()
+            .children(update)
+            .children(notice),
+    )
 }
 
 /// A row that opens something elsewhere. The caller says what.

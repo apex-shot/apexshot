@@ -62,6 +62,13 @@ pub mod platform;
 #[path = "../../src/promo_slot.rs"]
 pub mod promo_slot;
 pub mod recording;
+#[cfg(any(
+    feature = "rune-settings",
+    feature = "rune-history",
+    feature = "rune-cards"
+))]
+#[path = "../../src/rune_ui.rs"]
+mod rune_ui;
 pub mod settings;
 pub mod studio_entitlement;
 #[path = "../../src/studio_nudges.rs"]

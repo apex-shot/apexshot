@@ -11,7 +11,7 @@ use crate::cloud::usage::UsageError;
 use crate::config::is_cloud_logged_in;
 use crate::i18n::t;
 use crate::rune_ui::{glyph, Glyph};
-use crate::settings::usage::{Readings, BILLING_URL};
+use crate::settings::usage_model::{Readings, BILLING_URL};
 
 pub(super) fn view(s: &State, th: &Theme) -> El {
     let to_cloud = || {

@@ -64,7 +64,6 @@ pub fn show_history_window_on_cloud() -> anyhow::Result<()> {
 }
 
 fn show_history(on_cloud: bool) -> anyhow::Result<()> {
-
     // Force-set GIO_LAUNCHED_DESKTOP_FILE to the main app's desktop entry
     // so GNOME Shell shows the correct icon and name (mirrors Settings).
     if let Some(desktop_path) = crate::app_identity::desktop_file_for_portal() {

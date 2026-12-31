@@ -229,6 +229,7 @@ impl State {
             Ok(()) => {
                 self.studio.token.replace_text(String::new());
                 self.read_studio();
+                (self.services.account_changed)();
                 // The badge already says Active; only explain the rest.
                 self.studio.feedback = match self.studio.facts.as_ref().map(|facts| facts.status) {
                     None | Some(StudioStatus::Active { .. }) => None,

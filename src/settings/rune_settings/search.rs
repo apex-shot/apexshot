@@ -19,7 +19,7 @@ pub(super) struct Hit {
 /// What `query` matches. Pages by name come first, then settings by their
 /// title, then by their explanation, section or choices. An empty query lists
 /// the pages.
-pub(super) fn results(query: &str, config: &AppConfig, desktop: Desktop) -> Vec<Hit> {
+pub(super) fn results(query: &str, config: &AppConfig, desktop: &Desktop) -> Vec<Hit> {
     let wanted = query.trim().to_lowercase();
     let page_hit = |page: Page| Hit {
         page,

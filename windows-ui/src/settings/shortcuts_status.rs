@@ -7,21 +7,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::shortcuts::ShortcutSettingsWidgets;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Issue {
-    action: String,
-    binding: String,
-    reason: String,
+pub(super) struct Issue {
+    pub(super) action: String,
+    pub(super) binding: String,
+    pub(super) reason: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Status {
+pub(super) enum Status {
     Offline,
     Unavailable(String),
     Paused,
     Active(Vec<Issue>),
 }
 
-fn parse_status(status: Option<&Value>, now_ms: u64) -> Status {
+pub(super) fn parse_status(status: Option<&Value>, now_ms: u64) -> Status {
     let Some(status) = status else {
         return Status::Offline;
     };
@@ -52,8 +52,24 @@ fn parse_status(status: Option<&Value>, now_ms: u64) -> Status {
     )
 }
 
-fn legacy_replacement<'a>(value: &str, old: &str, new: &'a str) -> Option<&'a str> {
+pub(super) fn legacy_replacement<'a>(value: &str, old: &str, new: &'a str) -> Option<&'a str> {
     value.trim().eq_ignore_ascii_case(old).then_some(new)
+}
+
+/// What the shell's hotkey listener last reported.
+pub(super) fn read_status() -> Status {
+    let status = super::actions::shell_settings_path()
+        .and_then(|path| {
+            path.parent()
+                .map(|parent| parent.join("hotkeys-status.json"))
+        })
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    parse_status(status.as_ref(), now)
 }
 
 #[derive(Clone)]
@@ -72,7 +88,7 @@ struct View {
     rows: Vec<Row>,
 }
 
-fn short_reason(reason: &str) -> &str {
+pub(super) fn short_reason(reason: &str) -> &str {
     if reason == "Already in use or reserved by Windows" {
         "Already in use or reserved"
     } else {
@@ -85,19 +101,7 @@ impl View {
         let Some(root) = self.root.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let status = super::actions::shell_settings_path()
-            .and_then(|path| {
-                path.parent()
-                    .map(|parent| parent.join("hotkeys-status.json"))
-            })
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        let state = parse_status(status.as_ref(), now);
-        self.apply(&root, state);
+        self.apply(&root, read_status());
         glib::ControlFlow::Continue
     }
 

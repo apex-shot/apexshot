@@ -26,6 +26,15 @@ thread_local! {
     static FETCHES: Cell<u32> = const { Cell::new(0) };
     static FACTS: RefCell<studio_page::Facts> = RefCell::new(licensed());
     static COPIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Draw the window the Windows build opens.
+    static WINDOWS: Cell<bool> = const { Cell::new(false) };
+    /// The rows each save said were edited.
+    static EDITED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static ACCOUNT_CHANGES: Cell<u32> = const { Cell::new(0) };
+    static HEALTH: RefCell<ShortcutHealth> = RefCell::new(ShortcutHealth::default());
+    static UPDATE: Cell<bool> = const { Cell::new(false) };
+    static SNOOZED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static INSTALLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A device with Studio active and the model installed.
@@ -92,30 +101,28 @@ fn disk() -> AppConfig {
 fn fakes() -> Services {
     Services {
         load: disk,
-        apply: |config, state| {
-            actions::persist_and_apply(
-                state,
-                config,
-                |config| {
-                    anyhow::ensure!(!FAIL_SAVE.get(), "the disk is full");
-                    SAVES.set(SAVES.get() + 1);
-                    DISK.set(config.clone());
-                    Ok(())
-                },
-                |effects, _| {
-                    EFFECTS.set((
-                        effects.sync_hotkeys,
-                        effects.sync_autostart,
-                        effects.daemon_affected,
-                    ));
-                    Ok(())
-                },
-            )
-            .map(|_| ())
+        apply: |config, state, edited| {
+            EDITED.with_borrow_mut(|rows| rows.extend_from_slice(edited));
+            let followed = platform::test_apply(config, state, |config| {
+                anyhow::ensure!(!FAIL_SAVE.get(), "the disk is full");
+                SAVES.set(SAVES.get() + 1);
+                DISK.set(config.clone());
+                Ok(())
+            })?;
+            EFFECTS.set(followed);
+            Ok(())
         },
-        desktop: || Desktop {
-            custom_shutter_sound: CUSTOM_SOUND.get(),
-            portal_only: false,
+        account_changed: || ACCOUNT_CHANGES.set(ACCOUNT_CHANGES.get() + 1),
+        desktop: || desktop(CUSTOM_SOUND.get()),
+        shortcut_health: |_| Some(HEALTH.with_borrow(Clone::clone)),
+        cameras: || vec!["Integrated Camera".into()],
+        update: || {
+            UPDATE.get().then(|| Update {
+                version: "9.9.9".into(),
+                notes: Some("https://example.com/notes".into()),
+                install: |version| INSTALLED.with_borrow_mut(|v| v.push(version.into())),
+                snooze: |version| SNOOZED.with_borrow_mut(|v| v.push(version.into())),
+            })
         },
         spawn: |job| job(),
         quick_capture: || {
@@ -206,6 +213,29 @@ fn fakes() -> Services {
                 Ok(account())
             }
         },
+    }
+}
+
+/// The desktop the window is told it is on.
+fn desktop(custom_shutter_sound: bool) -> Desktop {
+    let windows = WINDOWS.get();
+    Desktop {
+        custom_shutter_sound,
+        windows,
+        presets: if windows {
+            vec![
+                (String::new(), "Built-in defaults".into()),
+                ("studio".into(), "Studio".into()),
+            ]
+        } else {
+            Vec::new()
+        },
+        cameras: if windows {
+            vec!["Integrated Camera".into()]
+        } else {
+            Vec::new()
+        },
+        ..Desktop::default()
     }
 }
 
@@ -318,7 +348,7 @@ fn the_sidebar_opens_every_page() {
     for page in Page::ALL {
         window.click(&format!("nav-{page:?}"));
         assert_eq!(window.rt.state.page, page);
-        let has_rows = !pages::sections(page, &disk(), Desktop::default()).is_empty();
+        let has_rows = !pages::sections(page, &disk(), &Desktop::default()).is_empty();
         let drawn_from_rows = !matches!(page, Page::Usage | Page::Studio | Page::About);
         assert_eq!(has_rows, drawn_from_rows, "{page:?}");
     }
@@ -358,6 +388,8 @@ fn saving_keeps_what_changed_elsewhere() {
     assert_eq!(disk().cloud_user_email, "tester@example.com");
 }
 
+// The Windows save has its own follow-ups, which its own build tests.
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn only_the_settings_that_need_it_reach_the_system() {
     let mut window = Window::open();
@@ -443,11 +475,7 @@ fn a_dropdown_is_as_wide_as_what_opened_it() {
 }
 
 fn rows_of(page: Page) -> Vec<pages::Row> {
-    let desktop = Desktop {
-        custom_shutter_sound: true,
-        portal_only: false,
-    };
-    pages::sections(page, &start_config(), desktop)
+    pages::sections(page, &start_config(), &desktop(true))
         .into_iter()
         .flat_map(|section| section.rows)
         .collect()
@@ -680,7 +708,7 @@ fn every_option_writes_its_own_field() {
             // Start on a different option, so picking this one has to write.
             let other = choices.options.iter().find(|o| o.id != choice.id).unwrap();
             let mut config = wiring_config();
-            (choices.set)(&mut config, other.id);
+            (choices.set)(&mut config, &other.id);
             DISK.set(config);
             let now = writes_only(page, field, |window| {
                 if dropdown {
@@ -883,7 +911,9 @@ fn a_recorded_shortcut_is_saved_and_syncs_the_hotkeys() {
     window.change("shortcut-set");
     assert!(!window.shows("shortcut-card"));
     assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+R");
-    assert!(EFFECTS.get().0, "hotkeys synced");
+    if !cfg!(target_os = "windows") {
+        assert!(EFFECTS.get().0, "hotkeys synced");
+    }
     assert_eq!(SUPPRESSED.with_borrow(Clone::clone), [true, false]);
     assert!(window.reads("Capture Area · Ctrl+Alt+R"));
 }
@@ -1063,17 +1093,17 @@ fn search_ranks_pages_then_titles_then_mentions() {
     let config = start_config();
     let desktop = Desktop {
         custom_shutter_sound: true,
-        portal_only: false,
+        ..Desktop::default()
     };
-    let hits = search::results("record", &config, desktop);
+    let hits = search::results("record", &config, &desktop);
     assert_eq!((hits[0].page, hits[0].row), (Page::Recording, None));
     assert!(hits.iter().skip(1).all(|hit| hit.row.is_some()));
     // A choice inside a setting finds the setting.
-    let hits = search::results("webp", &config, desktop);
+    let hits = search::results("webp", &config, &desktop);
     assert_eq!(hits[0].row, Some("screenshot-format"));
-    assert!(search::results("zzzz", &config, desktop).is_empty());
+    assert!(search::results("zzzz", &config, &desktop).is_empty());
     assert_eq!(
-        search::results("", &config, desktop).len(),
+        search::results("", &config, &desktop).len(),
         Page::ALL.len().min(11)
     );
 }
@@ -1081,12 +1111,15 @@ fn search_ranks_pages_then_titles_then_mentions() {
 #[test]
 fn every_row_has_its_own_name() {
     let config = start_config();
-    let desktop = Desktop::default();
-    let mut seen = std::collections::HashSet::new();
-    for page in Page::ALL {
-        for section in pages::sections(page, &config, desktop) {
-            for row in section.rows {
-                assert!(seen.insert(row.id), "{} is used twice", row.id);
+    for windows in [false, true] {
+        WINDOWS.set(windows);
+        let desktop = desktop(true);
+        let mut seen = std::collections::HashSet::new();
+        for page in Page::ALL {
+            for section in pages::sections(page, &config, &desktop) {
+                for row in section.rows {
+                    assert!(seen.insert(row.id), "{} is used twice", row.id);
+                }
             }
         }
     }
@@ -1129,7 +1162,7 @@ fn usage_shows_the_account_and_opens_billing() {
     window.click("manage-billing");
     assert_eq!(
         OPENED.with_borrow(Clone::clone),
-        [crate::settings::usage::BILLING_URL]
+        [crate::settings::usage_model::BILLING_URL]
     );
 }
 
@@ -1214,26 +1247,317 @@ fn studio_downloads_the_model_then_turns_names_on_and_tests_it() {
 /// Nothing spills past the window at its smallest size.
 #[test]
 fn every_page_fits_the_smallest_window_width() {
-    let mut rt = Runtime::new(
-        State::new(fakes()),
-        view::view,
-        (MIN_WIDTH, MIN_HEIGHT),
-        Env::new(true, 1.0),
-    );
-    rt.frame(0.0);
+    for windows in [false, true] {
+        WINDOWS.set(windows);
+        let mut rt = Runtime::new(
+            State::new(fakes()),
+            view::view,
+            (MIN_WIDTH, MIN_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        for page in Page::ALL {
+            rt.update(|s, _| s.go(page));
+            rt.frame(0.5);
+            for element in rt.elements() {
+                let [x, _, width, _] = element.rect;
+                assert!(
+                    element.exiting || x + width <= MIN_WIDTH + 0.5,
+                    "{page:?} (windows: {windows}): {:?} ends at {}",
+                    element.key,
+                    x + width
+                );
+            }
+        }
+    }
+}
+
+// ---- The window the Windows build opens ------------------------------------
+
+/// What the Windows recorder and shell add, beside the shared settings.
+const WINDOWS_FLAGS: &[(Page, &str, &str)] = &[
+    (
+        Page::General,
+        "after-quick-access-recording",
+        "rec_after_capture_show_quick_access",
+    ),
+    (Page::Recording, "webcam-enabled", "rec_webcam_enabled"),
+    (Page::Recording, "webcam-mirror", "rec_webcam_flip"),
+    (Page::Recording, "keystrokes", "rec_capture_keystrokes"),
+    (Page::Advanced, "retina-suffix", "adv_retina_suffix"),
+    (Page::Advanced, "ocr-layout", "ocr_keep_layout"),
+    (
+        Page::Advanced,
+        "ocr-line-breaks",
+        "adv_ocr_keep_line_breaks",
+    ),
+    (Page::Advanced, "telemetry", "windows_telemetry_enabled"),
+];
+
+const WINDOWS_CHOICES: &[(Page, &str, &str)] = &[
+    (Page::Recording, "video-codec", "rec_video_codec"),
+    (Page::Recording, "webcam-camera", "rec_webcam_device"),
+    (Page::Recording, "webcam-size", "rec_webcam_size"),
+    (Page::Recording, "webcam-shape", "rec_webcam_shape"),
+    (Page::Recording, "video-preset", "rec_video_default_preset"),
+];
+
+const WINDOWS_SHORTCUTS: &[(&str, &str)] = &[
+    #[cfg(windows)]
+    (
+        "shortcut-quick-capture-alternate",
+        "shortcut_capture_menu_alternate",
+    ),
+    ("shortcut-pause", "shortcut_recording_pause"),
+    ("shortcut-restart", "shortcut_recording_restart"),
+    ("shortcut-marker", "shortcut_recording_marker"),
+];
+
+/// Rows Windows shows but cannot honour yet.
+const WINDOWS_LOCKED: &[&str] = &[
+    "tray-icon",
+    "color-names",
+    "recording-dnd",
+    "shortcut-open-file",
+    "shortcut-open-clipboard",
+    "shortcut-restore-closed",
+    "shortcut-toggle-overlays",
+];
+
+#[test]
+fn every_windows_tick_and_switch_writes_its_own_field() {
+    WINDOWS.set(true);
+    for &(page, key, field) in WINDOWS_FLAGS {
+        DISK.set(wiring_config());
+        let was = file()[field].as_bool().unwrap();
+        let now = writes_only(page, field, |window| window.click(key));
+        assert_eq!(now, (!was).to_string(), "{key}");
+    }
+}
+
+#[test]
+fn every_windows_option_writes_its_own_field() {
+    WINDOWS.set(true);
+    for &(page, id, field) in WINDOWS_CHOICES {
+        let row = rows_of(page).into_iter().find(|row| row.id == id).unwrap();
+        let (choices, dropdown) = match row.control {
+            pages::Control::Select(choices) => (choices, true),
+            pages::Control::Segments(choices) => (choices, false),
+            _ => panic!("{id} has no options"),
+        };
+        assert!(choices.options.len() > 1, "{id}");
+        for choice in &choices.options {
+            let other = choices.options.iter().find(|o| o.id != choice.id).unwrap();
+            let mut config = wiring_config();
+            (choices.set)(&mut config, &other.id);
+            DISK.set(config);
+            writes_only(page, field, |window| {
+                if dropdown {
+                    window.click(id);
+                    window.click(&format!("menu-{}", choice.id));
+                } else {
+                    window.click(&format!("{id}-{}", choice.id));
+                }
+            });
+            let row = pages::sections(page, &disk(), &desktop(true))
+                .into_iter()
+                .flat_map(|section| section.rows)
+                .find(|row| row.id == id)
+                .unwrap();
+            match row.control {
+                pages::Control::Select(now) | pages::Control::Segments(now) => {
+                    assert_eq!(now.value, choice.id, "{id}")
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn every_windows_shortcut_writes_its_own_field() {
+    WINDOWS.set(true);
+    for &(id, field) in WINDOWS_SHORTCUTS {
+        DISK.set(wiring_config());
+        let now = writes_only(Page::Shortcuts, field, |window| {
+            window.click(id);
+            let (key, mods) = keys('u');
+            window.press(key, mods);
+            window.click("shortcut-set");
+        });
+        assert_eq!(now, "Ctrl+Alt+U", "{id}");
+    }
+}
+
+#[test]
+fn every_windows_control_is_covered_by_a_wiring_check() {
+    WINDOWS.set(true);
+    let covered: Vec<&str> = FLAGS
+        .iter()
+        .chain(CHOICES)
+        .chain(TYPED)
+        .chain(WINDOWS_FLAGS)
+        .chain(WINDOWS_CHOICES)
+        .map(|&(_, key, _)| key)
+        .chain(
+            SHORTCUTS
+                .iter()
+                .chain(WINDOWS_SHORTCUTS)
+                .map(|&(key, _)| key),
+        )
+        .chain(["overlay-size", "webcam-position"])
+        .collect();
     for page in Page::ALL {
-        rt.update(|s, _| s.go(page));
-        rt.frame(0.5);
-        for element in rt.elements() {
-            let [x, _, width, _] = element.rect;
-            assert!(
-                element.exiting || x + width <= MIN_WIDTH + 0.5,
-                "{page:?}: {:?} ends at {}",
-                element.key,
-                x + width
+        for row in rows_of(page) {
+            match row.control {
+                pages::Control::Note | pages::Control::Test | pages::Control::Link { .. } => {}
+                pages::Control::Checks(checks) => {
+                    for check in checks {
+                        let key = format!("{}-{}", row.id, check.id);
+                        assert!(covered.contains(&key.as_str()), "{key}");
+                    }
+                }
+                _ => assert!(covered.contains(&row.id), "{}", row.id),
+            }
+        }
+    }
+}
+
+#[test]
+fn what_windows_cannot_honour_is_shown_but_locked() {
+    WINDOWS.set(true);
+    for page in Page::ALL {
+        for row in rows_of(page) {
+            assert_eq!(
+                !row.enabled && WINDOWS_LOCKED.contains(&row.id),
+                WINDOWS_LOCKED.contains(&row.id),
+                "{}",
+                row.id
             );
         }
     }
+    let before = file();
+    let mut window = Window::on(Page::General);
+    window.change("tray-icon");
+    window.click("nav-Annotate");
+    window.change("color-names");
+    window.click("nav-Recording");
+    window.change("recording-dnd");
+    window.click("nav-Shortcuts");
+    window.click("shortcut-open-file");
+    assert!(!window.shows("shortcut-card"));
+    assert_eq!(file(), before);
+}
+
+#[test]
+fn a_camera_corner_is_stored_as_its_coordinates() {
+    WINDOWS.set(true);
+    let mut window = Window::on(Page::Recording);
+    window.click("webcam-position");
+    window.change("menu-top_left");
+    assert_eq!(
+        (disk().rec_webcam_rel_x, disk().rec_webcam_rel_y),
+        (0.0, 1.0)
+    );
+    // The shell's remembered choices follow the rows that were edited.
+    assert_eq!(EDITED.with_borrow(Clone::clone), ["webcam-position"]);
+}
+
+#[test]
+fn an_unplugged_camera_stays_chosen() {
+    WINDOWS.set(true);
+    DISK.set(AppConfig {
+        rec_webcam_device: "Old Camera".into(),
+        ..start_config()
+    });
+    let row = pages::sections(Page::Recording, &disk(), &desktop(true))
+        .into_iter()
+        .flat_map(|section| section.rows)
+        .find(|row| row.id == "webcam-camera")
+        .unwrap();
+    let pages::Control::Select(choices) = row.control else {
+        panic!("the camera is a list");
+    };
+    let ids: Vec<&str> = choices.options.iter().map(|o| o.id.as_ref()).collect();
+    assert_eq!(ids, ["", "Integrated Camera", "Old Camera"]);
+}
+
+#[test]
+fn the_recording_card_and_the_video_editor_replace_each_other() {
+    WINDOWS.set(true);
+    DISK.set(wiring_config());
+    let mut window = Window::open();
+    window.change("after-quick-access-recording");
+    assert!(disk().rec_after_capture_show_quick_access);
+    window.change("after-video-editor-recording");
+    assert!(disk().rec_video_open_editor);
+    assert!(!disk().rec_after_capture_show_quick_access);
+    window.change("after-quick-access-recording");
+    assert!(!disk().rec_video_open_editor);
+}
+
+#[test]
+fn a_taken_shortcut_is_explained_and_its_old_default_can_be_replaced() {
+    WINDOWS.set(true);
+    DISK.set(AppConfig {
+        shortcut_capture_area: "Shift+Super+4".into(),
+        ..start_config()
+    });
+    HEALTH.set(ShortcutHealth {
+        notice: Some((
+            "1 shortcut needs attention".into(),
+            "Choose another shortcut in the highlighted rows.".into(),
+        )),
+        issues: vec![("shortcut-capture-area", "Already in use or reserved".into())],
+        replacements: vec![("shortcut-capture-area", "Ctrl+Alt+Shift+A")],
+    });
+    let mut window = Window::on(Page::Shortcuts);
+    assert!(window.shows("shortcut-health"));
+    assert!(window.reads("1 shortcut needs attention"));
+    assert!(window.shows("issue-shortcut-capture-area"));
+    window.change("shortcut-defaults");
+    assert_eq!(disk().shortcut_capture_area, "Ctrl+Alt+Shift+A");
+    assert!(!window.shows("shortcut-defaults"));
+    // The listener takes the new keys and the notice leaves.
+    HEALTH.set(ShortcutHealth::default());
+    window.advance(HEALTH_SECONDS + 0.1);
+    assert!(!window.shows("shortcut-health"));
+    assert!(!window.shows("issue-shortcut-capture-area"));
+}
+
+#[test]
+fn a_newer_release_is_offered_until_answered() {
+    UPDATE.set(true);
+    let mut window = Window::open();
+    assert!(!window.shows("update"));
+    window.rt.update(|s, _| s.look_around());
+    window.advance(0.1);
+    assert!(window.shows("update"));
+    window.click("update-notes");
+    assert_eq!(
+        OPENED.with_borrow(Clone::clone),
+        ["https://example.com/notes"]
+    );
+    window.click("update-install");
+    assert_eq!(INSTALLED.with_borrow(Clone::clone), ["9.9.9"]);
+    assert_eq!(SNOOZED.with_borrow(Clone::clone), ["9.9.9"]);
+    assert!(!window.shows("update"));
+
+    window.rt.update(|s, _| s.look_around());
+    window.advance(0.1);
+    window.click("update-close");
+    assert_eq!(SNOOZED.with_borrow(Vec::len), 2);
+    assert_eq!(INSTALLED.with_borrow(Vec::len), 1);
+}
+
+#[test]
+fn signing_in_and_licensing_are_passed_on_to_the_platform() {
+    FACTS.set(unlicensed());
+    let mut window = Window::on(Page::Studio);
+    window.click("license-input");
+    window.type_text("good-key");
+    window.click("activate-license");
+    assert_eq!(ACCOUNT_CHANGES.get(), 1);
 }
 
 /// Renders the pages to PNGs for review:
@@ -1327,6 +1651,47 @@ fn snapshot_every_page() {
             shoot(&format!("{theme}-{name}"), theme, "en", prepare);
         }
     }
+    WINDOWS.set(true);
+    for theme in ["dark", "light"] {
+        for (name, prepare) in [
+            (
+                "general",
+                (|s, _| s.go(Page::General)) as fn(&mut State, &mut Tx),
+            ),
+            ("after-capture", |s, tx| {
+                s.reveal(Page::General, Some("after-quick-access"), tx)
+            }),
+            ("recording", |s, _| s.go(Page::Recording)),
+            ("webcam", |s, tx| {
+                s.reveal(Page::Recording, Some("webcam-mirror"), tx)
+            }),
+            ("advanced", |s, _| s.go(Page::Advanced)),
+            ("shortcuts", |s, _| {
+                HEALTH.set(ShortcutHealth {
+                    notice: Some((
+                        "1 shortcut needs attention".into(),
+                        "Choose another shortcut in the highlighted rows.".into(),
+                    )),
+                    issues: vec![(
+                        "shortcut-quick-capture",
+                        "Already in use or reserved".into(),
+                    )],
+                    replacements: vec![("shortcut-quick-capture", "Ctrl+Alt+Shift+M")],
+                });
+                s.go(Page::Shortcuts);
+                HEALTH.set(ShortcutHealth::default());
+                s.health_due = f64::MAX;
+            }),
+            ("update", |s, _| {
+                UPDATE.set(true);
+                s.look_around();
+                UPDATE.set(false);
+            }),
+        ] {
+            shoot(&format!("windows-{theme}-{name}"), theme, "en", prepare);
+        }
+    }
+    WINDOWS.set(false);
     CUSTOM_SOUND.set(false);
     shoot("sound-locked", "dark", "en", |s, tx| {
         s.go(Page::General);

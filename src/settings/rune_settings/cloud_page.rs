@@ -35,13 +35,7 @@ impl Services {
             logout: || crate::cloud::auth::logout().map_err(|error| error.to_string()),
             test_xbackbone: crate::cloud::xbackbone::test_connection,
             open_login: |url| crate::utils::open::open_url(url).is_ok(),
-            open_uploads: || {
-                let exe = std::env::current_exe()?;
-                std::process::Command::new(exe)
-                    .args(["history", "--cloud"])
-                    .spawn()
-                    .map(|_| ())
-            },
+            open_uploads: super::platform::open_uploads,
         }
     }
 }
@@ -171,6 +165,7 @@ impl State {
     fn account_changed(&mut self) {
         self.save();
         self.reload();
+        (self.services.account_changed)();
     }
 
     pub(super) fn cloud_answered(&mut self, message: Message, tx: &mut Tx) {

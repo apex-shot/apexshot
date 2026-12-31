@@ -7,17 +7,31 @@
 //! Saving keeps the GTK window's rules: a change is written after a short
 //! pause, on top of the file as it is then, and hotkeys, login startup and the
 //! daemon follow through the same code.
+//!
+//! The Windows build compiles this same window. Whatever differs between the
+//! two is in each build's `rune_platform`.
 
+// The Windows crate includes this file by path, so each child is named too.
+#[path = "rune_settings/about_page.rs"]
 mod about_page;
+#[path = "rune_settings/cloud_page.rs"]
 mod cloud_page;
+#[path = "rune_settings/controls.rs"]
 mod controls;
+#[path = "rune_settings/pages.rs"]
 mod pages;
+#[path = "rune_settings/search.rs"]
 mod search;
+#[path = "rune_settings/shortcuts_page.rs"]
 mod shortcuts_page;
+#[path = "rune_settings/studio_page.rs"]
 mod studio_page;
 #[cfg(test)]
+#[path = "rune_settings/tests.rs"]
 mod tests;
+#[path = "rune_settings/usage_page.rs"]
 mod usage_page;
+#[path = "rune_settings/view.rs"]
 mod view;
 
 use std::sync::mpsc;
@@ -26,16 +40,18 @@ use rune::{
     App, AppSpec, CloseResponse, FileDialogOptions, Key, KeyEvent, TextEdit, Titlebar, Tx, Waker,
 };
 
-use self::pages::Desktop;
+pub(super) use self::pages::Desktop;
+pub(super) use self::shortcuts_page::ShortcutHealth;
 use super::actions::{self, SaveState};
-use super::usage::{session_key, Readings, RequestState};
+use super::rune_platform as platform;
+use super::usage_model::{session_key, Readings, RequestState};
 use super::InitialPage;
 use crate::app_links::{classify_link, AppLink};
 use crate::capture::SaveConfig;
 use crate::cloud::usage::{UsageError, UsageSnapshot};
-use crate::config::{is_cloud_logged_in, load_config, AppConfig};
+use crate::config::{is_cloud_logged_in, AppConfig};
 use crate::i18n::{t, tfmt};
-use crate::rune_ui::Glyph;
+use crate::rune_ui::{Glyph, Update};
 
 const BACKEND_ENV: &str = "APEXSHOT_SETTINGS_BACKEND";
 
@@ -54,6 +70,8 @@ const HIGHLIGHT_SECONDS: f64 = 1.8;
 const RELOAD_SECONDS: f64 = 2.0;
 /// How long a copy button says it worked.
 const COPIED_SECONDS: f64 = 2.0;
+/// How often the shortcut listener's report is read while its page is open.
+const HEALTH_SECONDS: f64 = 1.0;
 /// Time for the window to minimise before the capture menu reads the screen.
 const CAPTURE_DELAY: f64 = 0.15;
 
@@ -251,8 +269,10 @@ impl Field {
 struct Services {
     /// The settings as the window should show them.
     load: fn() -> AppConfig,
-    /// Write them and apply what changed.
-    apply: fn(&AppConfig, &mut SaveState) -> anyhow::Result<()>,
+    /// Write them and apply what changed. The names are the rows edited.
+    apply: fn(&AppConfig, &mut SaveState, &[&'static str]) -> anyhow::Result<()>,
+    /// The account or the license changed beside the settings.
+    account_changed: fn(),
     desktop: fn() -> Desktop,
     spawn: fn(Box<dyn FnOnce() + Send>),
     /// Run the capture menu to its end and report its exit code.
@@ -261,42 +281,30 @@ struct Services {
     copy: fn(&str) -> bool,
     /// Pause the global hotkeys while a shortcut is being recorded.
     suppress_hotkeys: fn(bool),
+    /// Which global shortcuts failed to register, where that can be told.
+    /// None keeps what was last said.
+    shortcut_health: fn(&AppConfig) -> Option<ShortcutHealth>,
+    /// The cameras a recording can use. Slow, so asked off the window thread.
+    cameras: fn() -> Vec<String>,
+    /// A newer release to offer. Slow, so asked off the window thread.
+    update: fn() -> Option<Update>,
     cloud: cloud_page::Services,
     /// Ask the Cloud for the account's usage.
     usage: fn(&mut AppConfig) -> Result<UsageSnapshot, UsageError>,
     studio: studio_page::Services,
 }
 
-fn load_for_display() -> AppConfig {
-    let mut config = load_config().sanitized();
-    // Show the real login-startup state: a packaged install starts from its
-    // system entry whatever the saved setting says.
-    config.start_at_login = super::windowing::effective_start_at_login(config.start_at_login);
-    if crate::app_identity::portal_only() {
-        config.rec_notifications = false;
-    }
-    config
-}
-
 impl Services {
     fn system() -> Self {
         Self {
-            load: load_for_display,
-            apply: |config, state| actions::apply_config(config, state).map(|_| ()),
-            desktop: || Desktop {
-                custom_shutter_sound: crate::capture_overlay::supports_custom_shutter_sound(),
-                portal_only: crate::app_identity::portal_only(),
-            },
+            load: platform::load,
+            apply: platform::apply,
+            account_changed: platform::account_changed,
+            desktop: platform::desktop,
             spawn: |job| {
                 std::thread::spawn(job);
             },
-            quick_capture: || match super::spawn_quick_capture() {
-                Ok(exit) => exit.recv().ok().flatten(),
-                Err(error) => {
-                    eprintln!("[settings] Failed to start Quick Capture: {error}");
-                    None
-                }
-            },
+            quick_capture: platform::quick_capture,
             open_url: |url| {
                 let url = url.to_string();
                 std::thread::spawn(move || {
@@ -307,6 +315,9 @@ impl Services {
             suppress_hotkeys: |suppressed| {
                 let _ = super::shortcuts::request_hotkey_suppressed(suppressed);
             },
+            shortcut_health: platform::shortcut_health,
+            cameras: platform::cameras,
+            update: platform::update,
             cloud: cloud_page::Services::system(),
             usage: crate::cloud::usage::fetch,
             studio: studio_page::Services::system(),
@@ -325,6 +336,8 @@ enum Message {
     },
     Studio(studio_page::Message),
     Cloud(cloud_page::Message),
+    Cameras(Vec<String>),
+    Update(Option<Update>),
 }
 
 /// The usage page's answers, kept while the window is open.
@@ -377,6 +390,10 @@ struct State {
     cloud: cloud_page::Cloud,
     /// The shortcut being recorded.
     capture: Option<shortcuts_page::Capture>,
+    health: ShortcutHealth,
+    health_due: f64,
+    /// A newer release, until it is answered.
+    update: Option<Update>,
     /// The copy button that says it worked, until the time.
     copied: Option<(&'static str, f64)>,
     /// The Cloud connect link asked for a sign-in before the window was up.
@@ -412,6 +429,9 @@ impl State {
             studio: Default::default(),
             cloud: Default::default(),
             capture: None,
+            health: ShortcutHealth::default(),
+            health_due: 0.0,
+            update: None,
             copied: None,
             connect_requested: false,
             capture_due: None,
@@ -474,7 +494,8 @@ impl State {
             edit(&mut config);
         }
         let config = config.sanitized();
-        match (self.services.apply)(&config, &mut self.saver) {
+        let edited: Vec<&'static str> = self.edits.iter().map(|((id, _), _)| *id).collect();
+        match (self.services.apply)(&config, &mut self.saver, &edited) {
             Ok(()) => {
                 self.config = config;
                 let detail = self.describe_edits();
@@ -496,7 +517,7 @@ impl State {
     fn describe_edits(&self) -> Option<String> {
         let rows: Vec<pages::Row> = Page::ALL
             .into_iter()
-            .flat_map(|page| pages::sections(page, &self.config, self.desktop))
+            .flat_map(|page| pages::sections(page, &self.config, &self.desktop))
             .flat_map(|section| section.rows)
             .collect();
         let changed: Vec<(&pages::Row, &str)> = self
@@ -558,7 +579,54 @@ impl State {
         match page {
             Page::Usage => self.refresh_usage(),
             Page::Studio => self.read_studio(),
+            Page::Shortcuts => {
+                self.read_health();
+                self.health_due = self.clock + HEALTH_SECONDS;
+            }
             _ => {}
+        }
+    }
+
+    /// Run `job` off the window thread; it answers through the channel.
+    fn background(&self, job: impl FnOnce() -> Message + Send + 'static) {
+        let sender = self.sender.clone();
+        let waker = self.waker.clone();
+        (self.services.spawn)(Box::new(move || {
+            if sender.send(job()).is_ok() {
+                if let Some(wake) = waker {
+                    wake();
+                }
+            }
+        }));
+    }
+
+    /// Ask once for what takes a while to find out.
+    fn look_around(&mut self) {
+        let (cameras, update) = (self.services.cameras, self.services.update);
+        self.background(move || Message::Cameras(cameras()));
+        self.background(move || Message::Update(update()));
+    }
+
+    fn install_update(&mut self) {
+        if let Some(update) = self.update.take() {
+            (update.snooze)(&update.version);
+            (update.install)(&update.version);
+        }
+    }
+
+    fn open_release_notes(&mut self) {
+        if let Some(notes) = self
+            .update
+            .as_ref()
+            .and_then(|update| update.notes.as_deref())
+        {
+            (self.services.open_url)(notes);
+        }
+    }
+
+    fn dismiss_update(&mut self) {
+        if let Some(update) = self.update.take() {
+            (update.snooze)(&update.version);
         }
     }
 
@@ -648,7 +716,7 @@ impl State {
         let Some(search) = &self.search else {
             return false;
         };
-        let hits = search::results(&search.query.text, &self.config, self.desktop);
+        let hits = search::results(&search.query.text, &self.config, &self.desktop);
         let selected = search.selected.min(hits.len().saturating_sub(1));
         match event.key {
             Key::Escape => self.search = None,
@@ -700,17 +768,8 @@ impl State {
     }
 
     fn run_capture(&self) {
-        let sender = self.sender.clone();
-        let waker = self.waker.clone();
         let capture = self.services.quick_capture;
-        (self.services.spawn)(Box::new(move || {
-            let code = capture();
-            if sender.send(Message::CaptureEnded(code)).is_ok() {
-                if let Some(wake) = waker {
-                    wake();
-                }
-            }
-        }));
+        self.background(move || Message::CaptureEnded(capture()));
     }
 
     /// Pick up changes made elsewhere while nothing here is waiting to be
@@ -775,7 +834,22 @@ impl State {
                     self.cloud_answered(message, tx);
                     changed = true;
                 }
+                Message::Cameras(cameras) => {
+                    changed |= cameras != self.desktop.cameras;
+                    self.desktop.cameras = cameras;
+                }
+                Message::Update(update) => {
+                    changed |= update.is_some();
+                    self.update = update;
+                }
             }
+        }
+        if self.page == Page::Shortcuts {
+            if now >= self.health_due {
+                self.health_due = now + HEALTH_SECONDS;
+                changed |= self.read_health();
+            }
+            tx.wake_at(self.health_due);
         }
         if self.save_due.is_some_and(|due| now >= due) {
             self.save();
@@ -870,6 +944,7 @@ fn spec() -> AppSpec<State> {
         on_key: Some(on_key),
         setup: Some(|s: &mut State, waker| {
             s.waker = Some(waker);
+            s.look_around();
             if std::mem::take(&mut s.connect_requested) {
                 s.connect_from_link();
             }
@@ -893,7 +968,7 @@ pub(super) fn run(page: InitialPage) {
     if !rune::single_instance(&instance) {
         return;
     }
-    let _ = crate::daemon::start_daemon_subprocess();
+    platform::opened();
     let mut state = State::new(Services::system());
     match page {
         InitialPage::Default => {}
@@ -914,10 +989,7 @@ pub(super) fn run(page: InitialPage) {
         .on_key_capture(capture_key)
         .on_open_url(open_link)
         .on_close_request(close_request)
-        .on_ready(|_| {
-            crate::launch_telemetry::report_rune_window_shown(
-                crate::launch_telemetry::LaunchWindow::Settings,
-            );
-        })
+        .on_ready(|_| platform::ready())
         .run();
+    platform::closed();
 }

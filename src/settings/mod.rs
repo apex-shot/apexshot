@@ -33,6 +33,8 @@ mod general;
 mod quick_access;
 mod recording;
 #[cfg(feature = "rune-settings")]
+mod rune_platform;
+#[cfg(feature = "rune-settings")]
 mod rune_settings;
 mod screenshots;
 pub(crate) mod select;
@@ -41,6 +43,7 @@ mod studio;
 mod theme_picker;
 pub(crate) mod ui_support;
 mod usage;
+mod usage_model;
 pub(crate) mod windowing;
 
 /// Top inset for page content. The Windows surface removes the page-title row,

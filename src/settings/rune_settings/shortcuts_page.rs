@@ -5,12 +5,33 @@
 use rune::{col, el, row, Color, Direction, El, Key, KeyEvent, Tx};
 
 use super::controls::{button, field_fill, ink, styled, RADIUS};
-use super::pages::SetShortcut;
-use super::State;
+use super::pages::{self, SetShortcut};
+use super::view::INSET;
+use super::{Page, State};
 use crate::capture::editor::rune_image_editor::theme::Theme;
 use crate::i18n::t;
 use crate::rune_ui::{glyph, Glyph};
 use crate::settings::shortcuts::{handle_shortcut_key, ShortcutKeyOutcome};
+
+/// Why the global shortcuts are not all working, where the platform can tell.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(crate) struct ShortcutHealth {
+    /// The notice's heading and explanation; None when all is well.
+    pub notice: Option<(String, String)>,
+    /// Row ids, and why each shortcut could not be registered.
+    pub issues: Vec<(&'static str, String)>,
+    /// Rows still on an old default that is taken, and the one to move to.
+    pub replacements: Vec<(&'static str, &'static str)>,
+}
+
+impl ShortcutHealth {
+    pub(super) fn issue(&self, row: &str) -> Option<&str> {
+        self.issues
+            .iter()
+            .find(|(id, _)| *id == row)
+            .map(|(_, reason)| reason.as_str())
+    }
+}
 
 /// The shortcut being recorded.
 pub(super) struct Capture {
@@ -72,6 +93,31 @@ pub(super) fn key_name(key: &Key, base: Option<char>) -> Option<String> {
 }
 
 impl State {
+    /// Ask the platform how the shortcuts are doing.
+    pub(super) fn read_health(&mut self) -> bool {
+        match (self.services.shortcut_health)(&self.config) {
+            Some(health) if health != self.health => {
+                self.health = health;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Move every row still on a taken default to its replacement.
+    fn use_replacements(&mut self, tx: &mut Tx) {
+        let rows: Vec<pages::Row> = pages::sections(Page::Shortcuts, &self.config, &self.desktop)
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .collect();
+        for (id, keys) in std::mem::take(&mut self.health.replacements) {
+            let set = rows.iter().find(|row| row.id == id).map(|row| &row.control);
+            if let Some(&pages::Control::Shortcut { set, .. }) = set {
+                self.edit((id, ""), tx, move |config| set(config, keys.to_string()));
+            }
+        }
+    }
+
     /// Open the card for a row, with the global hotkeys paused so the keys
     /// reach this window.
     pub(super) fn record_shortcut(&mut self, row: &'static str, title: String, set: SetShortcut) {
@@ -127,6 +173,43 @@ impl State {
         }
         true
     }
+}
+
+/// The notice over the page when shortcuts are not all registered.
+pub(super) fn health_notice(s: &State, th: &Theme) -> Option<El> {
+    let (title, detail) = s.health.notice.as_ref()?;
+    let mut line = row()
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(10.0)
+        .items_center()
+        .radius(RADIUS)
+        .fill(field_fill(th))
+        .child(glyph(Glyph::TriangleAlert, 16.0, th.danger))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(styled(title.clone(), 12.5, 600.0, th.text).wrap())
+                .child(styled(detail.clone(), 12.0, 400.0, th.text_secondary).wrap()),
+        );
+    if !s.health.replacements.is_empty() {
+        line = line.child(
+            // Named for the shell that offers it, as the classic window does.
+            button("shortcut-defaults", "Use Windows defaults", false, true, th)
+                .on_press(|s: &mut State, tx: &mut Tx| s.use_replacements(tx)),
+        );
+    }
+    Some(
+        col()
+            .key("shortcut-health")
+            .w_full()
+            .px(INSET)
+            .pb(16.0)
+            .child(line),
+    )
 }
 
 /// A shortcut as key caps. `large` is the size used on the card.
