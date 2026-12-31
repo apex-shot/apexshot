@@ -6,7 +6,7 @@ use rune::{col, el, row, Color, Cursor, El, LineCap, Phase, Shape, SurfaceFit, T
 use super::{icons, widgets, Icon, Inspector, Stage, State, Theme, Tool};
 use crate::capture::editor::rune_image_editor::render::Frame;
 use crate::capture::editor::rune_image_editor::transport::{
-    self, button, clock, filled, pale, CLIP, FOOT, GUTTER, ROW, RULER,
+    self, button, clock, filled, tone, CLIP, FOOT, GUTTER, ROW, RULER,
 };
 use crate::capture::editor::window::font_previews::effect_label;
 use crate::recording::editor::model::{
@@ -466,13 +466,14 @@ const TITLE: u32 = 0x7c1f58;
 const TRANSITION: u32 = 0x3b414b;
 
 /// A flat clip with its name at the left.
-fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>) -> El {
+fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>, t: &Theme) -> El {
+    let tone = tone(color, t);
     let mut body = el()
         .w(width)
         .h(CLIP)
         .radius(4.0)
         .clip_rounded(4.0)
-        .fill(Color::srgb(color))
+        .fill(tone.fill)
         .inert()
         .children(content);
     if width > 26.0 {
@@ -481,11 +482,11 @@ fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>
                 .absolute(8.0, 0.0)
                 .size(width - 16.0, CLIP)
                 .items_center()
-                .child(widgets::label(name, 13.0, 600.0, Color::WHITE).truncate()),
+                .child(widgets::label(name, 13.0, 600.0, tone.ink).truncate()),
         );
     }
     if selected {
-        body = body.children(transport::selection(width, color, true));
+        body = body.children(transport::selection(width, color, true, t));
     }
     body
 }
@@ -536,16 +537,17 @@ fn change(from: MotionTransform, to: MotionTransform) -> String {
 }
 
 /// The place a click would add a clip, in that clip's colour.
-fn ghost(x: f32, width: f32, color: u32, name: &str) -> El {
+fn ghost(x: f32, width: f32, color: u32, name: &str, t: &Theme) -> El {
+    let tone = tone(color, t);
     row()
         .absolute(x, 0.0)
         .size(width, CLIP)
         .radius(4.0)
         .center()
-        .fill(Color::srgb(color).alpha(0.6))
-        .border(1.0, pale(color).alpha(0.7))
+        .fill(tone.fill.alpha(0.6))
+        .border(1.0, tone.edge.alpha(0.7))
         .inert()
-        .child(widgets::label(name, 12.0, 600.0, Color::WHITE.alpha(0.9)))
+        .child(widgets::label(name, 12.0, 600.0, tone.ink.alpha(0.9)))
 }
 
 fn lane(s: &State, lane: Lane, t: &Theme) -> El {
@@ -587,6 +589,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
                     &change(segment.incoming_pose(), segment.final_pose()),
                     m.model.selected == Some(index),
                     Some(travel(segment.timing, end - start, clip_width)),
+                    t,
                 )
             }
             Lane::Text => {
@@ -602,7 +605,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
                     .selected_text
                     .and_then(|i| m.model.text_segments.get(i))
                     .is_some_and(|line| line.start == start && line.end == end);
-                block(clip_width, TITLE, &words.join(" "), selected, None)
+                block(clip_width, TITLE, &words.join(" "), selected, None, t)
             }
         };
         // Keyed, so one clip's place is never carried over to another.
@@ -619,7 +622,7 @@ fn lane(s: &State, lane: Lane, t: &Theme) -> El {
         .filter(|hover| hover.0 == lane)
         .and_then(|(_, time)| m.add_span(lane, time));
     if let Some((start, end)) = add {
-        track = track.child(ghost(at(start), at(end - start), color, name));
+        track = track.child(ghost(at(start), at(end - start), color, name, t));
     }
     track
 }
@@ -679,20 +682,21 @@ fn transition_lane(s: &State, t: &Theme) -> El {
                         Some(
                             el().absolute(0.0, CLIP - 6.0)
                                 .size(span, 6.0)
-                                .fill(Color::WHITE.alpha(0.18)),
+                                .fill(tone(TRANSITION, t).ink.alpha(0.18)),
                         ),
+                        t,
                     )),
             );
         } else if m.timeline.edge_hover == Some(exit) {
             let name = if exit { "+ Exit" } else { "+ Enter" };
-            track = track.child(ghost(x, span, TRANSITION, name));
+            track = track.child(ghost(x, span, TRANSITION, name, t));
         }
     }
     track
 }
 
 /// The screenshot, as long as the composition.
-fn source_lane(s: &State) -> El {
+fn source_lane(s: &State, t: &Theme) -> El {
     let width = s.motion.timeline.width;
     let (w, h) = s.preview_size;
     let frame = (CLIP * w / h.max(1.0)).clamp(24.0, 90.0);
@@ -712,6 +716,7 @@ fn source_lane(s: &State) -> El {
             "Screenshot",
             false,
             Some(film),
+            t,
         )),
     )
 }
@@ -759,7 +764,7 @@ pub(in crate::capture::editor::rune_image_editor) fn dock(s: &State, t: &Theme) 
                 .child(lane(s, Lane::Text, t))
                 .child(transition_lane(s, t))
                 .child(lane(s, Lane::Motion, t))
-                .child(source_lane(s)),
+                .child(source_lane(s, t)),
         );
         if let Some(time) = m.timeline.scrub {
             tracks = tracks.child(

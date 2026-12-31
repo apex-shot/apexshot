@@ -11,7 +11,7 @@ use rune::{col, el, row, Color, Cursor, Cx, El, PlayerState, SurfaceFit, Tx};
 
 pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
     cx.reduced_motion(true);
-    let t = &theme::theme(cx.system_dark());
+    let t = &theme::theme(s.forced_dark.unwrap_or_else(|| cx.system_dark()));
     let mut root = col()
         .key("video-editor")
         .w_full()

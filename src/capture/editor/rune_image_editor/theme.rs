@@ -34,6 +34,12 @@ pub(crate) struct Theme {
     pub swatch_ring: Color,
 }
 
+impl Theme {
+    pub(crate) fn is_light(&self) -> bool {
+        self.bg == Color::srgb(0xFFFFFF)
+    }
+}
+
 pub(crate) fn theme(dark: bool) -> Theme {
     if dark {
         Theme {

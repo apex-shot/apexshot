@@ -98,23 +98,52 @@ pub(crate) fn playhead(tracks: El, x: f32, height: f32) -> El {
         )
 }
 
-/// A paler shade of a clip's colour, for its outline.
-pub(crate) fn pale(color: u32) -> Color {
+/// A colour mixed toward white by `percent`.
+fn whitened(color: u32, percent: u32) -> Color {
     let channel = |shift: u32| {
         let value = (color >> shift) & 0xff;
-        value + (255 - value) * 55 / 100
+        value + (255 - value) * percent / 100
     };
     Color::srgb((channel(16) << 16) | (channel(8) << 8) | channel(0))
 }
 
-/// The selected look of a timeline clip on either editor: a pale outline, and
-/// white grips when its ends can be dragged.
-pub(crate) fn selection(width: f32, color: u32, grips: bool) -> Vec<El> {
+/// How a timeline clip of one hue is painted.
+#[derive(Clone, Copy)]
+pub(crate) struct Tone {
+    pub fill: Color,
+    /// The clip's name and grips.
+    pub ink: Color,
+    /// The selected outline.
+    pub edge: Color,
+}
+
+/// Clips are deep behind white ink on dark chrome, and a pale wash behind deep
+/// ink on light.
+pub(crate) fn tone(color: u32, t: &Theme) -> Tone {
+    if t.is_light() {
+        Tone {
+            fill: whitened(color, 80),
+            ink: Color::srgb(color),
+            edge: Color::srgb(color),
+        }
+    } else {
+        Tone {
+            fill: Color::srgb(color),
+            ink: Color::WHITE,
+            edge: whitened(color, 55),
+        }
+    }
+}
+
+/// The selected look of a timeline clip on either editor: an outline, and grips
+/// when its ends can be dragged.
+pub(crate) fn selection(width: f32, color: u32, grips: bool, t: &Theme) -> Vec<El> {
+    let tone = tone(color, t);
     let mut layers = vec![el()
         .absolute(0.0, 0.0)
         .size(width, CLIP)
         .radius(4.0)
-        .border(1.5, pale(color))
+        .border(1.5, tone.edge)
         .inert()];
     if grips && width > 24.0 {
         for at in [2.0, width - 5.0] {
@@ -122,7 +151,7 @@ pub(crate) fn selection(width: f32, color: u32, grips: bool) -> Vec<El> {
                 el().absolute(at, 6.0)
                     .size(3.0, CLIP - 12.0)
                     .radius(1.5)
-                    .fill(Color::WHITE)
+                    .fill(tone.ink)
                     .inert(),
             );
         }

@@ -77,7 +77,12 @@ pub(crate) fn navigation_tab(
     t: &Theme,
     glyph: impl FnOnce(Color) -> El,
 ) -> El {
-    let ink = if active { t.panel } else { t.text_secondary };
+    // Inverted on dark chrome; on light, a soft wash like the GTK editor's.
+    let (fill, ink) = match (active, t.is_light()) {
+        (false, _) => (Color::TRANSPARENT, t.text_secondary),
+        (true, false) => (t.text, t.panel),
+        (true, true) => (t.selected, t.text),
+    };
 
     col()
         .key(key)
@@ -91,8 +96,8 @@ pub(crate) fn navigation_tab(
         .gap(3.0)
         .center()
         .radius(7.0)
-        .fill(if active { t.text } else { Color::TRANSPARENT })
-        .hover(if active { t.text } else { t.hover })
+        .fill(fill)
+        .hover(if active { fill } else { t.hover })
         .cursor(Cursor::Pointer)
         .child(glyph(ink))
         .child(label(name, 11.0, 500.0, ink))

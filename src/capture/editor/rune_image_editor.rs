@@ -47,8 +47,8 @@ pub(crate) mod transport;
 pub(crate) mod widgets;
 
 use rune::{
-    col, el, row, text, App, AppSpec, Color, Cursor, Cx, El, FileDialogOptions, Key, KeyEvent,
-    Mods, Pixels, TextEdit, TextStyle, Titlebar, Tx,
+    col, el, row, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, FileDialogOptions, Key,
+    KeyEvent, Mods, Pixels, TextEdit, TextStyle, Titlebar, Tx,
 };
 use std::path::PathBuf;
 
@@ -107,6 +107,8 @@ pub(super) struct RuneImageEditorState {
     pub canvas_size: [f32; 2],
     checker_dark: Pixels,
     checker_light: Pixels,
+    /// Settings → General → Theme; `None` follows the desktop.
+    forced_dark: Option<bool>,
     pub wallpapers: Vec<Wallpaper>,
     previews: previews::Previews,
     motion: motion::Inspector,
@@ -183,6 +185,7 @@ impl RuneImageEditorState {
                 canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
                 checker_dark,
                 checker_light,
+                forced_dark: None,
                 wallpapers,
                 previews,
                 motion: Default::default(),
@@ -242,6 +245,7 @@ impl RuneImageEditorState {
             canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
             checker_dark,
             checker_light,
+            forced_dark: None,
             wallpapers,
             previews,
             motion: Default::default(),
@@ -1625,7 +1629,7 @@ fn workspace(s: &RuneImageEditorState, t: &theme::Theme, dark: bool) -> Vec<El> 
 }
 
 fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
-    let dark = cx.system_dark();
+    let dark = s.forced_dark.unwrap_or_else(|| cx.system_dark());
     let t = theme::theme(dark);
     // Rune otherwise springs every change of layout, which makes the timeline
     // and canvas trail the pointer. Fades stay.
@@ -1765,6 +1769,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     crate::usage_telemetry::record_editor_opened();
     let mut state = RuneImageEditorState::load(path)?;
     state.renderer = Some(render::Renderer::new());
+    state.forced_dark = crate::config::load_config().forced_dark_theme();
     let visible: Vec<PathBuf> = state
         .wallpapers
         .iter()
@@ -1791,14 +1796,27 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
         }),
         ..AppSpec::without_init("ApexShot Editor", size, view)
     };
+    let scheme = color_scheme(state.forced_dark);
     run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
-        App::new(spec(size)).with_state(state).titlebar(
-            Titlebar::new(theme::TOP_CHROME_HEIGHT)
-                .own_frame(true)
-                .controls(false),
-        )
+        App::new(spec(size))
+            .with_state(state)
+            .color_scheme(scheme)
+            .titlebar(
+                Titlebar::new(theme::TOP_CHROME_HEIGHT)
+                    .own_frame(true)
+                    .controls(false),
+            )
     });
     Ok(())
+}
+
+/// The window's own chrome follows the same theme as its contents.
+pub(crate) fn color_scheme(forced_dark: Option<bool>) -> ColorScheme {
+    match forced_dark {
+        Some(true) => ColorScheme::Dark,
+        Some(false) => ColorScheme::Light,
+        None => ColorScheme::System,
+    }
 }
 
 /// The preferred editor size, held well inside the screen. A window wider than
@@ -1862,6 +1880,7 @@ mod tests {
             canvas_size: [1000.0, 700.0],
             checker_dark: make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]),
             checker_light: make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]),
+            forced_dark: None,
             wallpapers: Vec::new(),
             previews: previews::load(),
             motion: Default::default(),

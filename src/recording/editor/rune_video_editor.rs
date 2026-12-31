@@ -73,11 +73,14 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     let state = Editor {
         initial: path,
         wallpapers: image_editor::load_wallpapers(),
+        forced_dark: crate::config::load_config().forced_dark_theme(),
         ..Default::default()
     };
+    let scheme = image_editor::color_scheme(state.forced_dark);
     image_editor::run_fitted((1560.0, 900.0), move |size| {
         App::new(spec(size))
             .with_state(state)
+            .color_scheme(scheme)
             .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
     });
     Ok(())
@@ -100,6 +103,8 @@ struct Editor {
     menus: menus::Menus,
     fill: Option<image_editor::fill::Fill>,
     crop: Option<crop::Crop>,
+    /// Settings → General → Theme; `None` follows the desktop.
+    forced_dark: Option<bool>,
     canvas: [f32; 2],
     width: f32,
     wallpapers: Vec<image_editor::Wallpaper>,
