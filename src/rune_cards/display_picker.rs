@@ -233,6 +233,8 @@ pub(crate) fn run(request: Request) -> i32 {
         }
     });
 
+    // The choice is printed once the loop is over, so it has to return.
+    rune::orderly_exit();
     rune::run_windows_with(RunOptions { accessory: true }, move |_| {
         let host = AppSpec::new("ApexShot Display Picker", (1.0, 1.0), || (), |_, _| el());
         let mut app = App::new(host).windowless();

@@ -72,6 +72,9 @@ pub(crate) fn spec<S: 'static>(card: Card<S>) -> AppSpec<S> {
 
 /// Open the window and return when it closes.
 pub(crate) fn run<S: 'static>(card: Card<S>, state: S) {
+    // Rune would otherwise end the process as the window closes, and callers
+    // read what the card did afterwards.
+    rune::orderly_exit();
     App::new(spec(card))
         .with_state(state)
         .fit_content_height()

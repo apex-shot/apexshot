@@ -969,6 +969,9 @@ pub(super) fn run(page: InitialPage) {
         return;
     }
     platform::opened();
+    // Rune would otherwise end the process as the window closes, ahead of
+    // `closed`.
+    rune::orderly_exit();
     let mut state = State::new(Services::system());
     match page {
         InitialPage::Default => {}
