@@ -9,7 +9,7 @@ use crate::i18n::{t, tfmt};
 
 pub fn open_in_default_app(entry: &CaptureEntry) -> Result<String, String> {
     ensure_exists(&entry.path)?;
-    shell_open(&entry.path)?;
+    crate::utils::open::open_path(&entry.path)?;
     Ok(tfmt("Opened {name}", &[("name", &entry.display_name)]))
 }
 
@@ -229,39 +229,6 @@ fn ensure_exists(path: &Path) -> Result<(), String> {
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string());
     Err(tfmt("{name} is no longer on disk", &[("name", &name)]))
-}
-
-#[cfg(target_os = "windows")]
-fn shell_open(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    let file: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as usize <= 32 {
-        return Err(format!("Windows could not open {}", path.display()));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn shell_open(_path: &Path) -> Result<(), String> {
-    Err("History actions are only wired on Windows".to_string())
 }
 
 #[cfg(test)]

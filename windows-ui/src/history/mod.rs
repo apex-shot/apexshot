@@ -3,16 +3,26 @@
 //! The gallery, the Cloud page, and the window shell are shared with the
 //! Linux build. Motion Edits lists saved Motion projects and the Motion
 //! videos the editor exported; those videos stay out of Recordings.
+//!
+//! The Rune window is shared too; `rune_platform` holds what differs.
 
 pub mod actions;
 #[path = "../../../src/history/cloud_page.rs"]
 pub mod cloud_page;
+#[cfg(feature = "rune-history")]
+#[path = "../../../src/history/edits.rs"]
+pub mod edits;
 #[path = "../../../src/history/local_page.rs"]
 pub mod local_page;
 pub mod motion_edits_page;
 pub mod motion_exports;
 #[cfg(target_os = "windows")]
 pub mod placeholder_page;
+#[cfg(feature = "rune-history")]
+#[path = "../../../src/history/rune_history.rs"]
+mod rune_history;
+#[cfg(feature = "rune-history")]
+mod rune_platform;
 #[path = "../../../src/history/scan.rs"]
 pub mod scan;
 #[path = "../../../src/history/thumbnails.rs"]
@@ -68,20 +78,35 @@ pub fn windows_history_pages(
     ]
 }
 
-/// Open the History window as its own GTK application.
+/// Open the History window.
 pub fn show_history_window() -> anyhow::Result<()> {
+    show_history(false)
+}
+
+/// Open History on its Cloud page.
+pub fn show_history_window_on_cloud() -> anyhow::Result<()> {
+    show_history(true)
+}
+
+fn show_history(on_cloud: bool) -> anyhow::Result<()> {
+    #[cfg(feature = "rune-history")]
+    if rune_history::selected() {
+        rune_history::run(on_cloud);
+        return Ok(());
+    }
+
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
-    app.connect_activate(|application| {
+    app.connect_activate(move |application| {
         crate::platform::sharpen_text();
         if let Some(existing) = application.windows().first() {
             existing.present();
             return;
         }
-        window::build_history_window(application, false);
+        window::build_history_window(application, on_cloud);
     });
 
     let _ = app.run_with_args::<String>(&[]);

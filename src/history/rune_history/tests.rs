@@ -20,6 +20,13 @@ thread_local! {
     static THUMBNAILS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static PAGES: Cell<u32> = const { Cell::new(0) };
     static OFFLINE: Cell<bool> = const { Cell::new(false) };
+    static NEWER_RELEASE: Cell<bool> = const { Cell::new(false) };
+    /// What the update card and its links did, in order.
+    static UPDATE_CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn noted(call: String) {
+    UPDATE_CALLS.with_borrow_mut(|calls| calls.push(call));
 }
 
 fn start_config() -> AppConfig {
@@ -125,6 +132,15 @@ fn fakes() -> Services {
             CONNECTS.set(CONNECTS.get() + 1);
             Ok(())
         },
+        update: || {
+            NEWER_RELEASE.get().then(|| Update {
+                version: "9.9.9".into(),
+                notes: Some("https://example.com/notes".into()),
+                install: |version| noted(format!("install {version}")),
+                snooze: |version| noted(format!("snooze {version}")),
+            })
+        },
+        open_url: |url| noted(format!("open {url}")),
         spawn: |job| job(),
     }
 }
@@ -535,6 +551,36 @@ fn a_cloud_failure_offers_a_retry_and_xbackbone_says_why_it_is_empty() {
     });
     window.advance(RELOAD_SECONDS + 0.2);
     assert!(window.shows("cloud-elsewhere"));
+}
+
+#[test]
+fn history_can_open_on_the_cloud_page() {
+    DISK.set(signed_in());
+    let window = Window::sized(Section::Cloud, (WIDTH, HEIGHT));
+    assert!(window.shows("cloud:up1"));
+}
+
+#[test]
+fn a_newer_release_is_offered_until_it_is_taken_or_put_off() {
+    NEWER_RELEASE.set(true);
+    let mut window = Window::open();
+    assert!(window.shows("update"));
+    window.click("update-notes");
+    window.click("update-install");
+    assert!(!window.shows("update"));
+
+    let mut window = Window::open();
+    window.click("update-close");
+    assert!(!window.shows("update"));
+    assert_eq!(
+        UPDATE_CALLS.with_borrow(Clone::clone),
+        [
+            "open https://example.com/notes",
+            "snooze 9.9.9",
+            "install 9.9.9",
+            "snooze 9.9.9",
+        ]
+    );
 }
 
 #[test]

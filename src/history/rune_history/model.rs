@@ -8,7 +8,8 @@ use std::time::SystemTime;
 use chrono::Datelike;
 
 use crate::cloud::listing::CloudUpload;
-use crate::history::edits_page::{EditEntry, EditsKind};
+use crate::history::edits::{EditEntry, EditsKind};
+use crate::history::rune_platform as platform;
 use crate::history::scan::{CaptureEntry, MediaKind};
 use crate::i18n::{t, tfmt};
 use crate::rune_ui::Glyph;
@@ -73,10 +74,7 @@ impl Section {
                 t("No recordings yet"),
                 t("Screen recordings you make will show up here."),
             ),
-            Self::MotionEdits => (
-                t("No motion edits yet"),
-                t("Motion edits you make will show up here."),
-            ),
+            Self::MotionEdits => (t("No motion edits yet"), platform::motion_edits_empty()),
             Self::VideoEdits => (
                 t("No video edits yet"),
                 t("Video edits you make will show up here."),

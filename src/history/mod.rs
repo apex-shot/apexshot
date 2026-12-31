@@ -14,10 +14,13 @@
 
 pub mod actions;
 pub mod cloud_page;
+pub mod edits;
 pub mod edits_page;
 pub mod local_page;
 #[cfg(feature = "rune-history")]
 mod rune_history;
+#[cfg(feature = "rune-history")]
+mod rune_platform;
 pub mod scan;
 pub mod thumbnails;
 pub mod window;

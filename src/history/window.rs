@@ -29,7 +29,9 @@ use crate::settings::windowing::{
 #[cfg(not(target_os = "windows"))]
 use super::cloud_page::build_cloud_page;
 #[cfg(not(target_os = "windows"))]
-use super::edits_page::{build_edits_page, EditsKind};
+use super::edits::EditsKind;
+#[cfg(not(target_os = "windows"))]
+use super::edits_page::build_edits_page;
 use super::local_page::build_local_page;
 use super::scan::MediaKind;
 

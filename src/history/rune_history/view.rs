@@ -16,8 +16,8 @@ use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::history::scan;
 use crate::i18n::{t, tfmt};
 use crate::rune_ui::{
-    button, field_fill, glyph, icon_button, ink, nav_row, notice_card, pressable, styled, Glyph,
-    RADIUS,
+    button, field_fill, glyph, icon_button, ink, nav_row, notice_card, pressable, styled,
+    update_card, Glyph, RADIUS,
 };
 
 pub(super) const HEADER_HEIGHT: f32 = 56.0;
@@ -82,7 +82,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .children(menu(s, th, window))
         .children(confirm(s, th))
-        .children(notice(s, th));
+        .children(corner(s, th));
     if crate::i18n::is_rtl(&s.config.ui_language) {
         root = root.dir(Direction::Rtl);
     }
@@ -931,8 +931,31 @@ fn confirm(s: &State, th: &Theme) -> Option<El> {
     )
 }
 
-fn notice(s: &State, th: &Theme) -> Option<El> {
-    let toast = s.toast.as_ref()?;
-    let card = notice_card("toast", toast.failed, &toast.title, None, th);
-    Some(row().pin(None, None, Some(20.0), Some(20.0)).child(card))
+/// What sits in the corner: a newer release above the notice.
+fn corner(s: &State, th: &Theme) -> Option<El> {
+    let update = s.update.as_ref().map(|update| {
+        update_card(
+            &update.version,
+            update.notes.is_some(),
+            |s: &mut State, _: &mut Tx| s.install_update(),
+            |s: &mut State, _: &mut Tx| s.open_release_notes(),
+            |s: &mut State, _: &mut Tx| s.dismiss_update(),
+            th,
+        )
+    });
+    let notice = s
+        .toast
+        .as_ref()
+        .map(|toast| notice_card("toast", toast.failed, &toast.title, None, th));
+    if update.is_none() && notice.is_none() {
+        return None;
+    }
+    Some(
+        col()
+            .pin(None, None, Some(20.0), Some(20.0))
+            .gap(10.0)
+            .items_end()
+            .children(update)
+            .children(notice),
+    )
 }
