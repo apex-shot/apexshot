@@ -6,10 +6,16 @@
 //! `APEXSHOT_HISTORY_BACKEND=rune`; the GTK window stays the default while
 //! this one is tried out. Listing, thumbnails and every action are the GTK
 //! window's own.
+//!
+//! The Windows build compiles this file too; what differs between the two is
+//! in each build's `rune_platform`.
 
+#[path = "rune_history/model.rs"]
 mod model;
 #[cfg(test)]
+#[path = "rune_history/tests.rs"]
 mod tests;
+#[path = "rune_history/view.rs"]
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -20,12 +26,14 @@ use std::time::SystemTime;
 use rune::{App, AppSpec, Key, KeyEvent, Pixels, TextEdit, Titlebar, Tx, Waker};
 
 use self::model::{Action, Item, Section};
-use super::edits_page::EditsKind;
+use super::edits::EditsKind;
+use super::rune_platform as platform;
 use super::scan::{self, MediaKind};
 use super::thumbnails::{self, ThumbnailReady, ThumbnailRequest, ThumbnailSource};
 use crate::cloud::listing::{UploadsPage, UploadsPager, DEFAULT_PAGE_SIZE};
 use crate::config::{is_cloud_logged_in, load_config, resolve_cloud_backend_url, AppConfig};
 use crate::i18n::{t, tfmt};
+use crate::rune_ui::Update;
 
 const BACKEND_ENV: &str = "APEXSHOT_HISTORY_BACKEND";
 
@@ -104,43 +112,49 @@ struct Services {
     needs_sign_in: fn(&AppConfig) -> bool,
     /// Open Settings on the Cloud page with sign-in under way.
     connect: fn() -> std::io::Result<()>,
+    update: fn() -> Option<Update>,
+    open_url: fn(&str),
     spawn: fn(Box<dyn FnOnce() + Send>),
 }
 
 fn scan_library(section: Section) -> Listed {
     let config = load_config();
-    let captures = |kind: MediaKind| {
-        let folder = match kind {
-            MediaKind::Image => scan::screenshot_folder(&config),
-            MediaKind::Video => scan::recording_folder(&config),
-        };
-        scan::scan_folder(&folder, kind)
-            .into_iter()
-            .map(Item::capture)
-            .collect()
-    };
+    let captures = |entries: Vec<scan::CaptureEntry>| entries.into_iter().map(Item::capture);
     let edits = |kind: EditsKind| {
-        let mut items: Vec<Item> = kind
-            .list()
+        kind.list()
             .into_iter()
-            .map(|entry| Item::edit(kind, entry))
-            .collect();
-        // Newest source first, so the date headings run in order.
-        items.sort_by_key(|item| std::cmp::Reverse(item.when));
-        items
+            .map(move |entry| Item::edit(kind, entry))
     };
     let index = (section == Section::Screenshots)
         .then(crate::config::organizer_index_path)
         .flatten()
         .and_then(|path| apexshot_organizer::index::Index::load(&path).ok());
     let items = match section {
-        Section::Screenshots => captures(MediaKind::Image),
-        Section::Recordings => captures(MediaKind::Video),
-        Section::MotionEdits => edits(EditsKind::Motion),
-        Section::VideoEdits => edits(EditsKind::Video),
+        Section::Screenshots => captures(scan::scan_folder(
+            &scan::screenshot_folder(&config),
+            MediaKind::Image,
+        ))
+        .collect(),
+        Section::Recordings => captures(platform::recordings(scan::scan_folder(
+            &scan::recording_folder(&config),
+            MediaKind::Video,
+        )))
+        .collect(),
+        Section::MotionEdits => newest_first(
+            edits(EditsKind::Motion)
+                .chain(captures(platform::motion_exports()))
+                .collect(),
+        ),
+        Section::VideoEdits => newest_first(edits(EditsKind::Video).collect()),
         Section::Cloud => Vec::new(),
     };
     Listed { items, index }
+}
+
+/// Edits are listed by their source's date, so the date headings run in order.
+fn newest_first(mut items: Vec<Item>) -> Vec<Item> {
+    items.sort_by_key(|item| std::cmp::Reverse(item.when));
+    items
 }
 
 fn perform(action: Action, item: &Item) -> Result<String, String> {
@@ -157,7 +171,7 @@ fn perform(action: Action, item: &Item) -> Result<String, String> {
         (Source::Edit { source, .. }, Action::Editor) => actions::open_in_apexshot_editor(source),
         (Source::Edit { source, .. }, Action::Reveal) => actions::reveal_in_file_manager(source),
         (Source::Edit { source, kind }, Action::Delete) => {
-            kind.delete_project(&source.path);
+            platform::delete_edit(*kind, &source.path);
             Ok(t("Removed the saved edit"))
         }
         (Source::Cloud(_), Action::Browser) => actions::open_in_browser(link()),
@@ -222,12 +236,12 @@ impl Services {
             preview: preview_of,
             config: load_config,
             needs_sign_in: crate::cloud::sign_in::needs_apexshot_sign_in,
-            connect: || {
-                let exe = std::env::current_exe()?;
-                std::process::Command::new(exe)
-                    .arg("apexshot://cloud/connect")
-                    .spawn()
-                    .map(|_| ())
+            connect: platform::connect,
+            update: platform::update,
+            open_url: |url| {
+                if let Err(error) = crate::utils::open::open_url(url) {
+                    eprintln!("[history] Could not open {url}: {error}");
+                }
             },
             spawn: |job| {
                 std::thread::spawn(job);
@@ -242,6 +256,7 @@ enum Message {
     Page(u64, PageResult),
     Thumbnail(u64, Option<Picture>),
     Preview(String, PreviewData),
+    Update(Option<Update>),
     Done {
         action: Action,
         key: String,
@@ -307,6 +322,8 @@ struct State {
     /// A capture to upload once the sign-in it asked for lands.
     upload_after_sign_in: Option<String>,
     toast: Option<Toast>,
+    /// A newer release, offered in the corner.
+    update: Option<Update>,
     /// The window's width, for moving the selection by rows.
     width: f32,
     reload_due: f64,
@@ -349,6 +366,7 @@ impl State {
             cloud: Cloud::default(),
             upload_after_sign_in: None,
             toast: None,
+            update: None,
             width: WIDTH,
             reload_due: RELOAD_SECONDS,
             clock: 0.0,
@@ -399,6 +417,31 @@ impl State {
         }
         if self.section == Section::Cloud {
             self.list_cloud();
+        }
+        let update = self.services.update;
+        self.job(move || Message::Update(update()));
+    }
+
+    fn install_update(&mut self) {
+        if let Some(update) = self.update.take() {
+            (update.snooze)(&update.version);
+            (update.install)(&update.version);
+        }
+    }
+
+    fn open_release_notes(&mut self) {
+        if let Some(notes) = self
+            .update
+            .as_ref()
+            .and_then(|update| update.notes.as_deref())
+        {
+            (self.services.open_url)(notes);
+        }
+    }
+
+    fn dismiss_update(&mut self) {
+        if let Some(update) = self.update.take() {
+            (update.snooze)(&update.version);
         }
     }
 
@@ -874,6 +917,7 @@ impl State {
                     seconds: data.seconds,
                 });
             }
+            Message::Update(update) => self.update = update,
             Message::Done {
                 action,
                 key,
@@ -976,7 +1020,7 @@ fn spec() -> AppSpec<State> {
 /// Open History, on its Cloud page when asked, and return when it closes. Like
 /// the classic window it may be open more than once.
 pub(super) fn run(on_cloud: bool) {
-    let _ = crate::daemon::start_daemon_subprocess();
+    platform::opened();
     let section = if on_cloud {
         Section::Cloud
     } else {
