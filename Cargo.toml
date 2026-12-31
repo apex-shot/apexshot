@@ -107,6 +107,9 @@ nix = []
 rune-image-editor = ["dep:rune"]
 # The video editor shares the image editor’s Rune controls.
 rune-video-editor = ["rune-image-editor"]
+# The Rune port of Settings, selected at run time with
+# APEXSHOT_SETTINGS_BACKEND=rune. It shares the editors' Rune theme.
+rune-settings = ["rune-image-editor"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
 # itself is built for debugging.

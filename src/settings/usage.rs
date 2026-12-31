@@ -9,20 +9,20 @@ use crate::cloud::usage::{self, UsageError, UsageSnapshot};
 use crate::config::{is_cloud_logged_in, load_config, resolve_cloud_backend_url, AppConfig};
 use crate::i18n::{t, tfmt};
 
-const BILLING_URL: &str = "https://apexshot.org/dashboard/settings/billing";
+pub(super) const BILLING_URL: &str = "https://apexshot.org/dashboard/settings/billing";
 
-struct Readings {
-    email: String,
-    plan: String,
-    storage_used: String,
-    storage_available: String,
-    storage_fraction: f64,
-    uploads: String,
-    uploads_fraction: Option<f64>,
-    retention: String,
+pub(super) struct Readings {
+    pub(super) email: String,
+    pub(super) plan: String,
+    pub(super) storage_used: String,
+    pub(super) storage_available: String,
+    pub(super) storage_fraction: f64,
+    pub(super) uploads: String,
+    pub(super) uploads_fraction: Option<f64>,
+    pub(super) retention: String,
 }
 
-fn session_key(config: &AppConfig) -> (String, String) {
+pub(super) fn session_key(config: &AppConfig) -> (String, String) {
     (
         config.cloud_api_token.clone(),
         resolve_cloud_backend_url(config),
@@ -81,7 +81,7 @@ fn capitalize(value: &str) -> String {
 }
 
 impl Readings {
-    fn of(snapshot: &UsageSnapshot) -> Self {
+    pub(super) fn of(snapshot: &UsageSnapshot) -> Self {
         let used = snapshot.usage.storage_bytes;
         let limit = snapshot.limits.max_storage_bytes;
         let (uploads, uploads_fraction) =
@@ -116,14 +116,15 @@ impl Readings {
     }
 }
 
-struct RequestState {
-    generation: u64,
-    active: bool,
-    session: (String, String),
+#[derive(Default)]
+pub(super) struct RequestState {
+    pub(super) generation: u64,
+    pub(super) active: bool,
+    pub(super) session: (String, String),
 }
 
 impl RequestState {
-    fn begin(&mut self, session: (String, String)) -> Option<u64> {
+    pub(super) fn begin(&mut self, session: (String, String)) -> Option<u64> {
         if self.active && self.session == session {
             return None;
         }
@@ -133,12 +134,12 @@ impl RequestState {
         Some(self.generation)
     }
 
-    fn invalidate(&mut self) {
+    pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.active = false;
     }
 
-    fn complete(&mut self, generation: u64) -> bool {
+    pub(super) fn complete(&mut self, generation: u64) -> bool {
         if generation != self.generation {
             return false;
         }

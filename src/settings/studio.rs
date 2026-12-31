@@ -579,7 +579,7 @@ fn example_pairs() -> Vec<(String, String)> {
 }
 
 /// The pairs shown until the index has captures the user renamed.
-fn sample_pairs() -> Vec<(String, String)> {
+pub(super) fn sample_pairs() -> Vec<(String, String)> {
     [
         ("Home X", "Sam Lee post announcing a new keyboard"),
         ("Inbox Outlook", "Invoice reminder from Northwind Traders"),
@@ -701,7 +701,7 @@ fn start_install(
 }
 
 /// `t` with positional `{}` placeholders filled left to right.
-fn t_args(msgid: &str, values: &[&str]) -> String {
+pub(super) fn t_args(msgid: &str, values: &[&str]) -> String {
     let mut text = t(msgid);
     for value in values {
         text = text.replacen("{}", value, 1);
@@ -710,7 +710,7 @@ fn t_args(msgid: &str, values: &[&str]) -> String {
 }
 
 /// A model's download size, rounded to MB, or GB once it is large enough.
-fn size_text(bytes: u64) -> String {
+pub(super) fn size_text(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
     } else {
@@ -718,7 +718,7 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-fn mb_text(bytes: u64) -> String {
+pub(super) fn mb_text(bytes: u64) -> String {
     format!("{} MB", (bytes as f64 / 1_000_000.0).round() as u64)
 }
 
@@ -939,7 +939,7 @@ fn build_activate_row(status: &Label, pill: &Label, studio_page: &Button, root: 
 }
 
 /// The label and tint the state pill wears for each licence state.
-fn status_pill(status: StudioStatus) -> (String, &'static str) {
+pub(super) fn status_pill(status: StudioStatus) -> (String, &'static str) {
     match status {
         StudioStatus::Active { .. } => (t("Active"), "studio-status-pill-active"),
         StudioStatus::NotActivated => (t("Free"), "studio-status-pill-neutral"),
@@ -972,7 +972,7 @@ fn apply_action_label(button: &Button, status: StudioStatus) {
 }
 
 /// One line for the summary card and the activation feedback.
-fn short_message(status: StudioStatus) -> String {
+pub(super) fn short_message(status: StudioStatus) -> String {
     let date = |timestamp: i64| {
         chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
             .map(|date| date.format("%Y-%m-%d").to_string())
@@ -998,7 +998,7 @@ fn short_message(status: StudioStatus) -> String {
 /// The switch hint once the free trial is spent. Only a device that never had
 /// a licence is sold Studio; a saved licence gets the recovery,
 /// renewal, or management step its own state names.
-fn ai_names_locked_hint(status: StudioStatus) -> String {
+pub(super) fn ai_names_locked_hint(status: StudioStatus) -> String {
     match status {
         StudioStatus::NotActivated => {
             t("Your free AI names are used. Upgrade to Studio to keep them.")
@@ -1023,7 +1023,7 @@ fn ai_names_locked_hint(status: StudioStatus) -> String {
 
 /// The trial counter under the AI names, with the step for a licence that
 /// needs one. An unlicensed device keeps the first-purchase wording.
-fn ai_names_trial_hint(status: StudioStatus, left: &str, total: &str) -> String {
+pub(super) fn ai_names_trial_hint(status: StudioStatus, left: &str, total: &str) -> String {
     match status {
         StudioStatus::NotActivated => t_args(
             "{} of {} AI names left. After that, names stay rule-based until you upgrade.",
@@ -1051,7 +1051,7 @@ fn ai_names_trial_hint(status: StudioStatus, left: &str, total: &str) -> String 
     }
 }
 
-fn studio_page_action_label(status: StudioStatus) -> String {
+pub(super) fn studio_page_action_label(status: StudioStatus) -> String {
     match status {
         StudioStatus::NotActivated => t("Upgrade to Studio"),
         StudioStatus::InvalidEntitlement => t("Recover license"),

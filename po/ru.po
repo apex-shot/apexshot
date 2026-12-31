@@ -6694,3 +6694,87 @@ msgstr "Положение водяного знака"
 msgid "or click to browse"
 msgstr "или нажмите, чтобы выбрать файл"
 
+
+msgid "After capture"
+msgstr "После снимка"
+
+msgid "Capture"
+msgstr "Съёмка"
+
+msgid "Personal"
+msgstr "Личное"
+
+msgid "Choose how ApexShot looks."
+msgstr "Выберите внешний вид ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "Выберите, что происходит при входе в систему."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "Выберите, куда сохранять записи и как их называть."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "Выберите, куда сохранять снимки и как их копировать."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "Настройте звук, который ApexShot издаёт при съёмке."
+
+msgid "Start captures from the icon in your panel."
+msgstr "Запускайте съёмку из значка на панели."
+
+msgid "The card that appears after a capture."
+msgstr "Карточка, которая появляется после снимка."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "Выберите, должна ли карточка закрываться сама."
+
+msgid "What happens while you record."
+msgstr "Что происходит во время записи."
+
+msgid "How the annotation tools draw."
+msgstr "Как рисуют инструменты аннотации."
+
+msgid "The language ApexShot reads text in."
+msgstr "Язык, на котором ApexShot распознаёт текст."
+
+msgid "Show recording controls"
+msgstr "Показывать элементы управления записью"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "Показывает кнопки для остановки и управления текущей записью."
+
+msgid "Record at display scale resolution"
+msgstr "Записывать в разрешении масштаба экрана"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "Использует разрешение HiDPI экрана, если оно доступно."
+
+msgid "Do Not Disturb while recording"
+msgstr "Не беспокоить во время записи"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "Скрывает уведомления рабочего стола до конца записи."
+
+msgid "Show countdown"
+msgstr "Показывать обратный отсчёт"
+
+msgid "Show a short countdown before recording starts."
+msgstr "Показывает короткий обратный отсчёт перед началом записи."
+
+msgid "Search settings…"
+msgstr "Поиск настроек…"
+
+msgid "No matching settings"
+msgstr "Ничего не найдено"
+
+msgid "This page is not in this preview yet."
+msgstr "Этот раздел пока отсутствует в предварительной версии."
+
+msgid "It still works in the classic Settings window."
+msgstr "Он по-прежнему доступен в классическом окне настроек."
+
+msgid "Open classic Settings"
+msgstr "Открыть классические настройки"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "Объединяет записанные звуковые каналы в один."

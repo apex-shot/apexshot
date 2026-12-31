@@ -19,7 +19,7 @@ const THEME_IDS: [&str; 3] = ["system", "light", "dark"];
 
 type ChangeListeners = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
 
-fn theme_caption(theme_id: &str) -> String {
+pub(super) fn theme_caption(theme_id: &str) -> String {
     match theme_id {
         "light" => t("Light"),
         "dark" => t("Dark"),

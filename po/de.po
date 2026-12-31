@@ -6714,3 +6714,87 @@ msgstr "Position des Wasserzeichens"
 msgid "or click to browse"
 msgstr "oder klicken zum Durchsuchen"
 
+
+msgid "After capture"
+msgstr "Nach der Aufnahme"
+
+msgid "Capture"
+msgstr "Aufnahme"
+
+msgid "Personal"
+msgstr "Persönlich"
+
+msgid "Choose how ApexShot looks."
+msgstr "Wählen Sie das Aussehen von ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "Legen Sie fest, was bei der Anmeldung passiert."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "Legen Sie fest, wo Aufnahmen gespeichert werden und wie sie heißen."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "Legen Sie fest, wo Screenshots gespeichert und wie sie kopiert werden."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "Steuern Sie den Ton, den ApexShot bei der Aufnahme abspielt."
+
+msgid "Start captures from the icon in your panel."
+msgstr "Starten Sie Aufnahmen über das Symbol in Ihrer Leiste."
+
+msgid "The card that appears after a capture."
+msgstr "Die Karte, die nach einer Aufnahme erscheint."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "Legen Sie fest, ob sich die Karte von selbst schließt."
+
+msgid "What happens while you record."
+msgstr "Was während der Aufnahme passiert."
+
+msgid "How the annotation tools draw."
+msgstr "So zeichnen die Anmerkungswerkzeuge."
+
+msgid "The language ApexShot reads text in."
+msgstr "Die Sprache, in der ApexShot Text liest."
+
+msgid "Show recording controls"
+msgstr "Aufnahmesteuerung anzeigen"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "Zeigt Schaltflächen zum Stoppen und Verwalten einer laufenden Aufnahme."
+
+msgid "Record at display scale resolution"
+msgstr "Mit der Skalierungsauflösung des Bildschirms aufnehmen"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "Verwendet die HiDPI-Auflösung des Bildschirms, sofern verfügbar."
+
+msgid "Do Not Disturb while recording"
+msgstr "Nicht stören während der Aufnahme"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "Unterdrückt Desktop-Benachrichtigungen bis zum Ende der Aufnahme."
+
+msgid "Show countdown"
+msgstr "Countdown anzeigen"
+
+msgid "Show a short countdown before recording starts."
+msgstr "Zeigt vor Beginn der Aufnahme einen kurzen Countdown."
+
+msgid "Search settings…"
+msgstr "Einstellungen durchsuchen…"
+
+msgid "No matching settings"
+msgstr "Keine passenden Einstellungen"
+
+msgid "This page is not in this preview yet."
+msgstr "Diese Seite ist in dieser Vorschau noch nicht enthalten."
+
+msgid "It still works in the classic Settings window."
+msgstr "Im klassischen Einstellungsfenster funktioniert es weiterhin."
+
+msgid "Open classic Settings"
+msgstr "Klassische Einstellungen öffnen"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "Fasst die aufgenommenen Audiokanäle zu einem Kanal zusammen."

@@ -6598,3 +6598,87 @@ msgstr "水印位置"
 msgid "or click to browse"
 msgstr "或点击浏览"
 
+
+msgid "After capture"
+msgstr "捕获之后"
+
+msgid "Capture"
+msgstr "捕获"
+
+msgid "Personal"
+msgstr "个人"
+
+msgid "Choose how ApexShot looks."
+msgstr "选择 ApexShot 的外观。"
+
+msgid "Choose what happens when you sign in."
+msgstr "选择登录时执行的操作。"
+
+msgid "Choose where recordings go and what they are called."
+msgstr "选择录制文件的保存位置和名称。"
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "选择截图的保存位置和复制方式。"
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "控制 ApexShot 捕获时发出的声音。"
+
+msgid "Start captures from the icon in your panel."
+msgstr "从面板图标开始捕获。"
+
+msgid "The card that appears after a capture."
+msgstr "捕获后显示的卡片。"
+
+msgid "Decide whether the card leaves on its own."
+msgstr "决定卡片是否自动关闭。"
+
+msgid "What happens while you record."
+msgstr "录制期间的行为。"
+
+msgid "How the annotation tools draw."
+msgstr "标注工具的绘制方式。"
+
+msgid "The language ApexShot reads text in."
+msgstr "ApexShot 识别文字所用的语言。"
+
+msgid "Show recording controls"
+msgstr "显示录制控件"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "显示用于停止和管理当前录制的控件。"
+
+msgid "Record at display scale resolution"
+msgstr "以显示缩放分辨率录制"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "在可用时使用显示器的 HiDPI 分辨率。"
+
+msgid "Do Not Disturb while recording"
+msgstr "录制时开启勿扰"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "录制结束前屏蔽桌面通知。"
+
+msgid "Show countdown"
+msgstr "显示倒计时"
+
+msgid "Show a short countdown before recording starts."
+msgstr "录制开始前显示短暂倒计时。"
+
+msgid "Search settings…"
+msgstr "搜索设置…"
+
+msgid "No matching settings"
+msgstr "没有匹配的设置"
+
+msgid "This page is not in this preview yet."
+msgstr "此预览版尚未包含该页面。"
+
+msgid "It still works in the classic Settings window."
+msgstr "它在经典设置窗口中仍可使用。"
+
+msgid "Open classic Settings"
+msgstr "打开经典设置"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "将录制的音频声道合并为单声道。"
