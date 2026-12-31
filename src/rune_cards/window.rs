@@ -28,9 +28,9 @@ impl Appearance {
 
     /// A fixed look, so tests do not read the user's settings.
     #[cfg(test)]
-    pub(super) fn dark() -> Self {
+    pub(super) fn fixed(dark: bool) -> Self {
         Self {
-            forced_dark: Some(true),
+            forced_dark: Some(dark),
         }
     }
 

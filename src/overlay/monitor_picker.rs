@@ -562,6 +562,18 @@ fn select_monitor_interactive(
             ),
         })
         .collect();
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if crate::rune_cards::selected() {
+        match ask_rune_picker(monitors, &cards) {
+            Ok(place) => {
+                let code = place
+                    .and_then(|place| cards.get(place))
+                    .map_or(-1, |card| card.monitor_index);
+                return picked(monitors, code);
+            }
+            Err(error) => eprintln!("[monitor-picker] Rune picker failed: {error}; using GTK"),
+        }
+    }
     let (panel_width, panel_height) = picker_panel_size(cards.len());
     let result = Rc::new(RefCell::new(None));
     let main_loop = glib::MainLoop::new(None, false);
@@ -734,10 +746,19 @@ fn select_monitor_interactive(
     main_loop.run();
     panel.hide();
     panel.destroy();
+    let code = result.borrow().unwrap_or(-1);
+    picked(monitors, code)
+}
+
+/// The choice behind monitor `code`, or cancelled when there is none.
+fn picked(
+    monitors: &[gdk::Monitor],
+    code: i32,
+) -> Result<(gdk::Monitor, MonitorChoice), SelectionError> {
+    // Let the picker leave the screen before anything is captured.
     while glib::MainContext::default().iteration(false) {}
     std::thread::sleep(std::time::Duration::from_millis(120));
     while glib::MainContext::default().iteration(false) {}
-    let code = result.borrow().unwrap_or(-1);
     if code < 0 || code as usize >= monitors.len() {
         eprintln!("[monitor-picker] cancelled");
         return Err(SelectionError::Cancelled);
@@ -753,6 +774,76 @@ fn select_monitor_interactive(
         choice.index, choice.connector, choice.width, choice.height, choice.x, choice.y
     );
     Ok((monitor, choice))
+}
+
+/// Ask the Rune picker, in a process of its own, for the place of the chosen
+/// card: `None` when it was cancelled, an error when it could not run.
+#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+fn ask_rune_picker(
+    monitors: &[gdk::Monitor],
+    cards: &[PickerCard],
+) -> std::io::Result<Option<usize>> {
+    use crate::rune_cards::display_picker::{
+        Request, Screen, CHOSEN_LINE, EXIT_CANCELLED, EXIT_CHOSEN,
+    };
+    use std::process::{Command, Stdio};
+
+    let on = monitors
+        .iter()
+        .enumerate()
+        .find(|(index, _)| is_primary_guess(monitors, *index))
+        .map(|(_, monitor)| monitor.geometry())
+        .unwrap_or_else(|| monitors[0].geometry());
+    let request = Request {
+        on: (on.width() as f32, on.height() as f32),
+        screens: cards
+            .iter()
+            .map(|card| Screen {
+                name: card.choice.connector.clone(),
+                width: card.choice.width,
+                height: card.choice.height,
+                primary: card.choice.is_primary,
+            })
+            .collect(),
+    };
+    let child = Command::new(std::env::current_exe()?)
+        .arg("display-picker")
+        .arg(serde_json::to_string(&request)?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    // Keep this process's loop turning while the picker is up.
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = sender.send_blocking(child.wait_with_output());
+    });
+    let output = glib::MainContext::default()
+        .block_on(receiver.recv())
+        .map_err(std::io::Error::other)??;
+    match output.status.code() {
+        Some(EXIT_CANCELLED) => Ok(None),
+        Some(EXIT_CHOSEN) => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix(CHOSEN_LINE)?.parse().ok())
+            .map(Some)
+            .ok_or_else(|| std::io::Error::other("the picker named no display")),
+        _ => Err(std::io::Error::other(format!(
+            "the picker ended with {}",
+            output.status
+        ))),
+    }
+}
+
+/// Run the Rune picker as this process: `display-picker <request>`.
+#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+pub fn run_display_picker(request: Option<&str>) -> i32 {
+    match request.and_then(|json| serde_json::from_str(json).ok()) {
+        Some(request) => crate::rune_cards::display_picker::run(request),
+        None => {
+            eprintln!("Usage: display-picker <request as JSON>");
+            64
+        }
+    }
 }
 
 fn install_picker_canvas_css(display: &gdk::Display) {

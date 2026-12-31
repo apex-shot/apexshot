@@ -6783,3 +6783,9 @@ msgstr "اختر لقطة لعرض تفاصيلها"
 
 msgid "Uploading {name}…"
 msgstr "جارٍ رفع {name}…"
+
+msgid "Choose a display"
+msgstr "اختر شاشة"
+
+msgid "Pick the screen to capture."
+msgstr "اختر الشاشة المراد التقاطها."

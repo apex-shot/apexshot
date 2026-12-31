@@ -71,6 +71,8 @@ pub(crate) struct Card {
     pub notes: Vec<String>,
     pub main: Option<Action>,
     pub others: Vec<Action>,
+    /// A long job can be put out of the way.
+    pub minimizable: bool,
 }
 
 impl Card {
@@ -84,6 +86,7 @@ impl Card {
             notes: Vec::new(),
             main: None,
             others: Vec::new(),
+            minimizable: false,
         }
     }
 }
@@ -164,26 +167,94 @@ pub(crate) fn view(th: &Theme, card: Card, wire: impl Fn(&'static str, El) -> El
         words = words.child(others);
     }
 
-    let close = el()
-        .key("close")
-        .role("button")
-        .label(t("Close"))
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .size(28.0, 28.0)
-        .radius(14.0)
-        .fill(Color::BLACK.alpha(0.26))
-        .center()
-        .pin(None, Some(12.0), Some(12.0), None)
-        .child(glyph(Glyph::X, 14.0, Color::WHITE));
+    // Round buttons over the stage, counted from its right edge.
+    let corner = |id: &'static str, label: String, mark: Glyph, right: f32| {
+        let button = el()
+            .key(id)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .size(28.0, 28.0)
+            .radius(14.0)
+            .fill(Color::BLACK.alpha(0.26))
+            .center()
+            .pin(None, Some(12.0), Some(right), None)
+            .child(glyph(mark, 14.0, Color::WHITE));
+        wire(id, button)
+    };
 
-    col()
+    let mut view = col()
         .key("card")
         .w_full()
         .fill(th.panel)
         .child(stage)
         .child(words)
-        .child(wire("close", close))
+        .child(corner("close", t("Close"), Glyph::X, 12.0));
+    if card.minimizable {
+        view = view.child(corner("minimize", t("Minimize"), Glyph::Minus, 46.0));
+    }
+    view
+}
+
+/// Names and their values in a quiet box; a name alone takes the whole line.
+pub(crate) fn facts(th: &Theme, rows: &[(String, String)]) -> El {
+    let mut block = col()
+        .key("facts")
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .radius(RADIUS)
+        .fill(field_fill(th));
+    for (index, (name, value)) in rows.iter().enumerate() {
+        let mut line = row()
+            .key(format!("fact-{index}"))
+            .w_full()
+            .gap(12.0)
+            .justify_between();
+        if value.is_empty() {
+            line = line.child(styled(name.clone(), 12.0, 500.0, th.text));
+        } else {
+            line = line
+                .child(styled(name.clone(), 12.0, 400.0, th.text_muted))
+                .child(
+                    styled(value.clone(), 12.0, 600.0, th.text)
+                        .min_w(0.0)
+                        .truncate(),
+                );
+        }
+        block = block.child(line);
+    }
+    block
+}
+
+/// A bar for work with no end in sight: a piece of it going to and fro.
+pub(crate) fn pulse(th: &Theme, feature: Feature, seconds: f64, left: String) -> El {
+    const PIECE: f32 = 0.3;
+    // The track spans the card less its padding.
+    const TRACK: f32 = WIDTH - 44.0;
+    let turn = ((seconds / 1.2) % 2.0) as f32;
+    let at = if turn <= 1.0 { turn } else { 2.0 - turn };
+    col()
+        .key("progress")
+        .w_full()
+        .pt(8.0)
+        .gap(6.0)
+        .child(
+            el().w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(th.control_track)
+                .child(
+                    el().absolute(at * TRACK * (1.0 - PIECE), 0.0)
+                        .w(TRACK * PIECE)
+                        .h_full()
+                        .radius(2.0)
+                        .fill(feature.colour()),
+                ),
+        )
+        .child(styled(left, 12.0, 400.0, th.text_muted))
 }
 
 /// A sign-in code, one cell a character, as Settings draws it.

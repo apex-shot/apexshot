@@ -6756,3 +6756,9 @@ msgstr "キャプチャを選択すると詳細が表示されます"
 
 msgid "Uploading {name}…"
 msgstr "{name}をアップロード中…"
+
+msgid "Choose a display"
+msgstr "ディスプレイを選択"
+
+msgid "Pick the screen to capture."
+msgstr "キャプチャする画面を選んでください。"

@@ -9,13 +9,15 @@
 pub(crate) mod ai_names;
 pub(crate) mod card;
 pub(crate) mod cloud_limit;
+pub(crate) mod display_picker;
 #[cfg(test)]
 mod gallery;
-mod icon;
+pub(crate) mod icon;
 pub(crate) mod sign_in;
 pub(crate) mod studio;
 #[cfg(test)]
 mod tests;
+pub(crate) mod update;
 pub(crate) mod window;
 
 pub(crate) use window::selected;
