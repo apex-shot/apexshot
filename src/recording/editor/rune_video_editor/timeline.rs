@@ -39,7 +39,10 @@ const CLIP_BLUE: u32 = 0x1d3f73;
 const SOUND_GREEN: u32 = 0x0c3a2a;
 const MUSIC_PURPLE: u32 = 0x2a2154;
 const SILENT_SLATE: u32 = 0x1b2421;
-use crate::recording::editor::redaction::{redaction_group_kind_phrase, MaskEdge};
+use crate::recording::editor::{
+    model::ZoomMode,
+    redaction::{redaction_group_kind_phrase, MaskEdge},
+};
 use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -876,10 +879,16 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
         );
     }
     for (i, z) in m.zoom_clips.iter().enumerate() {
+        let width = (z.end - z.start) as f32 * scale;
+        let title = match z.mode {
+            _ if width <= 92.0 => format!("{:.2}×", z.scale),
+            ZoomMode::Auto => format!("Auto  {:.2}×", z.scale),
+            ZoomMode::Manual => format!("Manual  {:.2}×", z.scale),
+        };
         tracks = tracks.child(zoom_block(
             z.start as f32 * scale,
-            (z.end - z.start) as f32 * scale,
-            &format!("{:.2}×", z.scale),
+            width,
+            &title,
             m.selected_zoom == Some(i),
             z.hidden,
             t,

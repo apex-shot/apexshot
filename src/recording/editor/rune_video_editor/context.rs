@@ -103,13 +103,13 @@ fn zoom(c: &Clip, index: usize) -> Vec<Item<Editor>> {
             tr("Duplicate"),
             move |s: &mut Editor, _: &mut Tx| {
                 let Some(c) = &mut s.clip else { return };
-                if c.model.duplicate_zoom_clip(index, after).is_none() {
+                if !super::zoom::duplicate(&mut c.model, index, after) {
                     s.status = tr("No room for a copy after this zoom");
                 }
             },
         ),
         on_clip("menu-copy", Icon::CopyClip, "Copy", move |c| {
-            c.model.copy_zoom_clip(index);
+            super::zoom::copy(&mut c.model, index);
         }),
         on_clip("menu-cut", Icon::Cut, "Cut", move |c| {
             c.model.cut_zoom_clip(index);

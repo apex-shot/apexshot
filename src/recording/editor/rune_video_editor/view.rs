@@ -157,6 +157,8 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                             clock(c.model.trim_end_seconds)
                         );
                         timing.as_str()
+                    } else if s.status.is_empty() && super::zoom::aiming(c).is_some() {
+                        "Drag on the recording to aim the zoom  ·  Esc to finish"
                     } else if s.status.is_empty() {
                         title.as_ref()
                     } else {
@@ -235,7 +237,8 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     let (w, h) = (vw as f32 * scale, vh as f32 * scale);
     let (sw, sh) = (m.metadata.width, m.metadata.height);
     let (ox, oy, crop_w, crop_h) = m.crop_or_full();
-    let (x, y, cw, ch) = if m.add_zoom_tool || m.zoom_clips.is_empty() {
+    let whole = m.add_zoom_tool || m.zoom_clips.is_empty() || super::zoom::aiming(c).is_some();
+    let (x, y, cw, ch) = if whole {
         (ox, oy, crop_w, crop_h)
     } else {
         let (zoom, center) = m.eval_zoom_at(m.playhead_seconds, c.source_time);
@@ -268,29 +271,8 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
             viewport = viewport.cursor(Cursor::Crosshair);
         }
     }
-    if m.add_zoom_tool {
-        viewport = viewport
-            .cursor(Cursor::Crosshair)
-            .on_drag(|s: &mut Editor, d, _: &mut Tx| {
-                if d.phase != rune::Phase::Down || d.w <= 0.0 || d.h <= 0.0 {
-                    return;
-                }
-                let Some(c) = &mut s.clip else { return };
-                let m = &mut c.model;
-                let (ox, oy, cw, ch) = m.crop_or_full();
-                let target = (
-                    ox + (d.x / d.w).clamp(0.0, 1.0) as f64 * cw,
-                    oy + (d.y / d.h).clamp(0.0, 1.0) as f64 * ch,
-                );
-                if m.place_manual_zoom_at_playhead(target).is_some() {
-                    m.set_add_zoom_tool(false);
-                    s.status.clear();
-                } else {
-                    s.status = "Move the playhead to leave room for the zoom".into();
-                    m.set_add_zoom_tool(false);
-                }
-            });
-    }
+    viewport = viewport.children(super::zoom::outline(c, (x, y, cw, ch), w, h));
+    viewport = super::zoom::gestures(viewport, c, (x, y, cw, ch));
     stage.child(frame.child(viewport))
 }
 
@@ -458,19 +440,15 @@ fn zoom(c: &Clip, t: &Theme) -> El {
             w::label(&format_clip_length(z.end - z.start), 12., 500., t.text),
             t,
         ));
-        if m.supports_auto_zoom() {
-            panel = panel.child(w::property_row(
-                "Focus",
-                choices(
-                    "mode",
-                    &[("Follow", ZoomMode::Auto), ("Fixed", ZoomMode::Manual)],
-                    z.mode,
-                    |c, v| c.model.set_selected_zoom_mode(v),
-                    t,
-                ),
-                t,
-            ));
-        }
+        let focus = match z.mode {
+            ZoomMode::Auto => "Follows pointer",
+            ZoomMode::Manual => "Fixed point",
+        };
+        panel = panel.child(w::property_row(
+            "Focus",
+            w::label(focus, 12., 500., t.text),
+            t,
+        ));
         panel = panel
             .child(slider(
                 "zoom-scale",
@@ -510,7 +488,7 @@ fn camera(c: &Clip, t: &Theme) -> El {
     let mut panel = w::section("camera-settings", t)
         .gap(8.)
         .child(w::section_header("Camera", t));
-    let mut actions = row().w_full().gap(6.0).child(
+    panel = panel.child(
         w::text_button(
             "aim",
             if m.add_zoom_tool {
@@ -521,7 +499,7 @@ fn camera(c: &Clip, t: &Theme) -> El {
             t,
             m.add_zoom_tool,
         )
-        .grow(1.0)
+        .w_full()
         .on_press(|s: &mut Editor, _: &mut Tx| {
             if let Some(c) = &mut s.clip {
                 c.pause();
@@ -529,24 +507,6 @@ fn camera(c: &Clip, t: &Theme) -> El {
             }
         }),
     );
-    if m.supports_auto_zoom() {
-        actions = actions.child(
-            w::text_button("detect", "Auto zoom", t, false)
-                .grow(1.0)
-                .on_press(|s: &mut Editor, _: &mut Tx| {
-                    if let Some(c) = &mut s.clip {
-                        c.pause();
-                        c.model.set_add_zoom_tool(false);
-                        if c.model.redetect_zoom_clips() {
-                            s.status.clear();
-                        } else {
-                            s.status = "No new zooms found".into();
-                        }
-                    }
-                }),
-        );
-    }
-    panel = panel.child(actions);
     {
         let camera = m.zoom_camera;
         panel = panel

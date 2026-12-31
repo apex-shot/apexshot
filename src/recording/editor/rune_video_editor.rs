@@ -15,6 +15,7 @@ mod sequence;
 mod session;
 mod timeline;
 mod view;
+mod zoom;
 
 use super::{
     ffmpeg, project, sound_peaks, window::sound_player::SoundSync, AudioMode, VideoEditState,
@@ -149,6 +150,9 @@ struct Clip {
     drag: Option<timeline::Drag>,
     /// Where the pointer is over the camera lane while a zoom waits to paste.
     paste_hover: Option<f32>,
+    /// Where the pointer is over the picture while the Add zoom tool is armed,
+    /// as fractions of it.
+    aim_hover: Option<(f32, f32)>,
     playing: Option<usize>,
     wallpaper: Option<rune::Pixels>,
     custom_image: Option<(PathBuf, mpsc::Receiver<Option<Pixels>>)>,
@@ -301,6 +305,7 @@ impl Clip {
             waveform: None,
             drag: None,
             paste_hover: None,
+            aim_hover: None,
             playing: None,
             wallpaper: None,
             custom_image: None,
