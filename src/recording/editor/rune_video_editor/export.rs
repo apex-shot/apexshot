@@ -1,5 +1,6 @@
 //! The export sheet and the progress card, over the full editor's settings.
-use super::{theme::Theme, view::choices, widgets as w, Clip, Editor, VideoEditState};
+use super::{theme::Theme, widgets as w, Clip, Editor, VideoEditState};
+use crate::capture::editor::rune_image_editor::icons::Icon;
 use crate::recording::editor::{
     export_rate,
     export_settings::{Codec, ExportPhase, ExportProgress, ExportSettings, HardwarePreference},
@@ -322,22 +323,48 @@ impl Editor {
     }
 }
 
-pub(super) fn sheet(s: &Editor, c: &Clip, t: &Theme) -> El {
+fn segments<T: Copy + PartialEq + 'static>(
+    key: &'static str,
+    title: &'static str,
+    options: &[(&'static str, T)],
+    current: T,
+    set: fn(&mut Output, T),
+    t: &Theme,
+) -> El {
+    let mut tray = w::segment_tray(key, t);
+    for (i, &(name, value)) in options.iter().enumerate() {
+        tray = tray.child(
+            w::segment_button(format!("{key}-{i}"), name, value == current, t)
+                .grow(1.)
+                .center()
+                .on_press(move |s: &mut Editor, _: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        set(&mut c.output, value);
+                    }
+                }),
+        );
+    }
+    col()
+        .w_full()
+        .gap(6.)
+        .child(w::label(title, 12., 500., t.text_secondary))
+        .child(tray)
+}
+
+/// The export dialog, over a scrim.
+pub(super) fn dialog(s: &Editor, c: &Clip, t: &Theme) -> El {
     let output = c.output;
     let settings = output.settings();
-    let frame = c.model.output_dimensions();
-    let (width, height) = settings.dimensions(frame);
+    let (width, height) = settings.dimensions(c.model.output_dimensions());
     let source_fps = c.model.metadata.export_frame_rate();
     let fps = settings.fps.map_or(source_fps, f64::from);
-    let label = |text: &str| w::label(text, 12., 500., t.text_secondary);
-    let note = |text: &str| w::label(text, 12., 400., t.text_muted);
     let allowed = s
         .codecs
         .map(|a| a.allows(settings.effective_codec(), settings.hardware));
-    let hevc = s.codecs.is_some_and(|a| a.any_hevc());
+    let blocked = allowed == Some(false) || (allowed.is_none() && output.codec == Codec::Hevc);
 
     let mut codecs = vec![("H.264", Codec::H264)];
-    if hevc {
+    if s.codecs.is_some_and(|a| a.any_hevc()) {
         codecs.push(("HEVC", Codec::Hevc));
     }
     let tiers = [
@@ -349,20 +376,44 @@ pub(super) fn sheet(s: &Editor, c: &Clip, t: &Theme) -> El {
     let seconds = c.model.content_end_seconds().max(0.0);
     let estimate = export_rate::export_seconds((width, height), fps, seconds)
         * if output.hardware { 0.35 } else { 1.0 };
-    let summary = format!(
-        "{width} × {height}  ·  {fps:.0} FPS  ·  ≈ {}  ·  ≈ {}",
-        format_size(estimate_bytes(&c.model, &settings)),
-        export_rate::format_duration(estimate)
-    );
-    let blocked = allowed == Some(false) || (allowed.is_none() && output.codec == Codec::Hevc);
+    let fact = |name: &str, value: String| {
+        row()
+            .w_full()
+            .justify_between()
+            .child(w::label(name, 12., 400., t.text_muted))
+            .child(w::label(&value, 12., 500., t.text))
+    };
+    let format = if settings.effective_codec() == Codec::Hevc {
+        "MP4 · HEVC"
+    } else {
+        "MP4 · H.264"
+    };
 
     let mut body = col()
-        .w_full()
-        .gap(8.)
-        .child(w::label("Export video", 15., 600., t.text))
-        .child(label("Resolution"))
-        .child(choices(
+        .key("export-dialog")
+        .role("dialog")
+        .label("Export video")
+        .w(460.)
+        .padding(20.)
+        .gap(14.)
+        .radius(14.)
+        .fill(t.panel)
+        .border(1., t.border)
+        .on_press(|_: &mut Editor, _: &mut Tx| {})
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(w::label("Export video", 17., 600., t.text))
+                .child(
+                    w::plain_icon_button("export-dismiss", Icon::Close, "Close", t)
+                        .on_press(|s: &mut Editor, _: &mut Tx| s.menus.open = None),
+                ),
+        )
+        .child(segments(
             "resolution",
+            "Resolution",
             &[
                 ("Original", None),
                 ("720p", Some(720)),
@@ -370,38 +421,57 @@ pub(super) fn sheet(s: &Editor, c: &Clip, t: &Theme) -> El {
                 ("4K", Some(2160)),
             ],
             output.resolution,
-            |c, v| c.output.resolution = v,
+            |o, v| o.resolution = v,
             t,
         ))
-        .child(label("Frame rate"))
-        .child(choices(
-            "frame-rate",
-            &[
-                ("Original", None),
-                ("60", Some(60)),
-                ("30", Some(30)),
-                ("24", Some(24)),
-            ],
-            output.fps,
-            |c, v| c.output.fps = v,
-            t,
-        ))
-        .child(label("Codec"))
-        .child(choices(
-            "codec",
-            &codecs,
-            output.codec,
-            |c, v| c.output.codec = v,
-            t,
-        ))
-        .child(label("Quality"))
-        .child(choices(
+        .child(
+            row()
+                .w_full()
+                .gap(14.)
+                .items_start()
+                .child(
+                    segments(
+                        "frame-rate",
+                        "Frame rate",
+                        &[
+                            ("Original", None),
+                            ("60", Some(60)),
+                            ("30", Some(30)),
+                            ("24", Some(24)),
+                        ],
+                        output.fps,
+                        |o, v| o.fps = v,
+                        t,
+                    )
+                    .grow(1.6)
+                    .w(0.),
+                )
+                .child(
+                    segments(
+                        "codec",
+                        "Codec",
+                        &codecs,
+                        output.codec,
+                        |o, v| o.codec = v,
+                        t,
+                    )
+                    .grow(1.)
+                    .w(0.),
+                ),
+        )
+        .child(segments(
             "quality",
+            "Quality",
             &tiers,
             output.quality,
-            |c, v| c.output.quality = v,
+            |o, v| o.quality = v,
             t,
         ))
+        .child(
+            w::label(QUALITY_CHOICES[output.quality].2, 12., 400., t.text_muted)
+                .w_full()
+                .wrap(),
+        )
         .child(
             w::toggle_button("hardware", "Hardware acceleration", output.hardware, t)
                 .help("Use the GPU encoder when one is available. Falls back to the CPU.")
@@ -411,8 +481,23 @@ pub(super) fn sheet(s: &Editor, c: &Clip, t: &Theme) -> El {
                     }
                 }),
         )
-        .child(note(&summary));
-    if blocked && allowed.is_some() {
+        .child(w::group_divider(t))
+        .child(
+            col()
+                .w_full()
+                .gap(6.)
+                .child(fact("Output", format!("{width} × {height} · {fps:.0} FPS")))
+                .child(fact("Format", format.into()))
+                .child(fact(
+                    "Estimated size",
+                    format!("≈ {}", format_size(estimate_bytes(&c.model, &settings))),
+                ))
+                .child(fact(
+                    "Export time",
+                    format!("≈ {}", export_rate::format_duration(estimate)),
+                )),
+        );
+    if allowed == Some(false) {
         body = body.child(w::label(
             "This codec cannot encode on this machine",
             12.,
@@ -420,23 +505,30 @@ pub(super) fn sheet(s: &Editor, c: &Clip, t: &Theme) -> El {
             t.danger,
         ));
     }
-    body.child(
+    let body = body.child(
         row()
             .w_full()
-            .gap(6.)
+            .gap(8.)
+            .justify_between()
             .child(
                 w::text_button("export-copy", "Copy to clipboard", t, false)
-                    .grow(1.)
+                    .h(34.)
                     .disabled(blocked)
                     .on_press(Editor::export_to_clipboard),
             )
             .child(
                 w::text_button("export-file", "Export to file…", t, true)
-                    .grow(1.)
+                    .h(34.)
                     .disabled(blocked)
                     .on_press(Editor::export_to_file),
             ),
-    )
+    );
+    el().key("export-dialog-scrim")
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .fill(Color::srgb(0).alpha(0.5))
+        .center()
+        .on_press(|s: &mut Editor, _: &mut Tx| s.menus.open = None)
+        .child(body)
 }
 
 /// The modal progress and result card.

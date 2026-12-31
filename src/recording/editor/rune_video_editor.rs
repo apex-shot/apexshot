@@ -110,6 +110,7 @@ struct Clip {
     autosave: session::Autosave,
     output: export::Output,
     sound: SoundSync,
+    music: Option<audio::Music>,
     // Shake and tail settings last pushed into the pointer sidecar.
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
@@ -249,6 +250,7 @@ impl Clip {
             autosave: session::Autosave::new(&model),
             output: export::Output::new(&model),
             sound: SoundSync::new(),
+            music: None,
             filters: None,
             model,
             player,
@@ -360,6 +362,19 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             c.filters = Some(filters);
             c.model.sync_sidecar_cursor_filters();
             changed = true;
+        }
+        if let Some(wake) = s.wake.clone() {
+            changed |= c.poll_music(wake);
+        }
+        if let Some(music) = &mut c.music {
+            let length = c.model.composition_duration();
+            let key = (s.width.round() as u32, length.to_bits());
+            if let (Some(peaks), true) = (&music.peaks, key.0 > 0) {
+                if music.waveform.as_ref().map(|w| w.0) != Some(key) {
+                    music.waveform = Some((key, timeline::draw_music(peaks, length, key.0)));
+                    changed = true;
+                }
+            }
         }
         c.tick();
         c.sync_mix();
@@ -494,7 +509,7 @@ mod tests {
         let mut rt = Runtime::new(state, view::workspace, (1560.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt.click("audio-tab");
-        for key in ["volume", "mic-Podcast", "music-file"] {
+        for key in ["fader-master", "meter-voice", "mic-Podcast", "music-file"] {
             assert!(rt.find(key).is_some(), "{key}");
         }
         rt.click("camera-tab");

@@ -25,6 +25,12 @@ pub struct Peaks {
 }
 
 impl Peaks {
+    /// Seconds of sound that were measured.
+    #[cfg(feature = "rune-video-editor")]
+    pub(crate) fn seconds(&self) -> f64 {
+        self.values.len() as f64 * self.bucket_seconds
+    }
+
     /// The peak over source seconds `start..end`: the max of the buckets that
     /// overlap that span, with `end` exclusive so a span stopping on a bucket
     /// boundary does not read the bucket after it. 0 outside the measured

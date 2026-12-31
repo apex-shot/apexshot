@@ -315,32 +315,20 @@ pub(super) fn popup(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
     let Some(menu) = s.menus.open else {
         return vec![];
     };
-    let (anchor, height, content) = match menu {
-        Menu::Presets => (
-            "presets",
-            (180. + 36. * s.menus.presets.len() as f32).min(380.),
-            preset_list(s, c, t),
-        ),
-        Menu::Export => (
-            "export",
-            s.canvas[1].clamp(360., 540.),
-            export::sheet(s, c, t),
-        ),
-    };
+    if menu == Menu::Export {
+        return vec![export::dialog(s, c, t)];
+    }
+    let height = (180. + 36. * s.menus.presets.len() as f32).min(380.);
+    let content = col().w_full().px(14.).py(14.).child(preset_list(s, c, t));
     vec![
         el().key("dismiss-menu")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
             .on_press(|s: &mut Editor, _: &mut Tx| s.menus.open = None),
-        options::frame_sheet::<Editor>(col().w_full().px(14.).py(14.).child(content), height, t)
-            .anchored(
-                anchor,
-                Side::Bottom,
-                if menu == Menu::Export {
-                    Align::End
-                } else {
-                    Align::Start
-                },
-                8.,
-            ),
+        options::frame_sheet::<Editor>(content, height, t).anchored(
+            "presets",
+            Side::Bottom,
+            Align::Start,
+            8.,
+        ),
     ]
 }

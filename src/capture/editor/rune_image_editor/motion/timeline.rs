@@ -6,7 +6,7 @@ use rune::{col, el, row, Color, Cursor, El, LineCap, Phase, Shape, SurfaceFit, T
 use super::{icons, widgets, Icon, Inspector, Stage, State, Theme, Tool};
 use crate::capture::editor::rune_image_editor::render::Frame;
 use crate::capture::editor::rune_image_editor::transport::{
-    self, button, clock, filled, CLIP, FOOT, GUTTER, ROW, RULER,
+    self, button, clock, filled, pale, CLIP, FOOT, GUTTER, ROW, RULER,
 };
 use crate::capture::editor::window::font_previews::effect_label;
 use crate::recording::editor::model::{
@@ -465,15 +465,6 @@ const CAMERA: u32 = 0x1d3f73;
 const TITLE: u32 = 0x7c1f58;
 const TRANSITION: u32 = 0x3b414b;
 
-/// A paler shade of a clip's colour, for its outline.
-fn pale(color: u32) -> Color {
-    let channel = |shift: u32| {
-        let value = (color >> shift) & 0xff;
-        value + (255 - value) * 55 / 100
-    };
-    Color::srgb((channel(16) << 16) | (channel(8) << 8) | channel(0))
-}
-
 /// A flat clip with its name at the left.
 fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>) -> El {
     let mut body = el()
@@ -494,22 +485,7 @@ fn block(width: f32, color: u32, name: &str, selected: bool, content: Option<El>
         );
     }
     if selected {
-        body = body.child(
-            el().absolute(0.0, 0.0)
-                .size(width, CLIP)
-                .radius(4.0)
-                .border(1.5, pale(color)),
-        );
-        if width > 24.0 {
-            for at in [2.0, width - 5.0] {
-                body = body.child(
-                    el().absolute(at, 6.0)
-                        .size(3.0, CLIP - 12.0)
-                        .radius(1.5)
-                        .fill(Color::WHITE),
-                );
-            }
-        }
+        body = body.children(transport::selection(width, color, true));
     }
     body
 }

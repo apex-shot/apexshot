@@ -97,3 +97,35 @@ pub(crate) fn playhead(tracks: El, x: f32, height: f32) -> El {
             .inert(),
         )
 }
+
+/// A paler shade of a clip's colour, for its outline.
+pub(crate) fn pale(color: u32) -> Color {
+    let channel = |shift: u32| {
+        let value = (color >> shift) & 0xff;
+        value + (255 - value) * 55 / 100
+    };
+    Color::srgb((channel(16) << 16) | (channel(8) << 8) | channel(0))
+}
+
+/// The selected look of a timeline clip on either editor: a pale outline, and
+/// white grips when its ends can be dragged.
+pub(crate) fn selection(width: f32, color: u32, grips: bool) -> Vec<El> {
+    let mut layers = vec![el()
+        .absolute(0.0, 0.0)
+        .size(width, CLIP)
+        .radius(4.0)
+        .border(1.5, pale(color))
+        .inert()];
+    if grips && width > 24.0 {
+        for at in [2.0, width - 5.0] {
+            layers.push(
+                el().absolute(at, 6.0)
+                    .size(3.0, CLIP - 12.0)
+                    .radius(1.5)
+                    .fill(Color::WHITE)
+                    .inert(),
+            );
+        }
+    }
+    layers
+}
