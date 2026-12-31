@@ -12,9 +12,24 @@ use crate::recording::editor::{
 use rune::{col, el, row, Color, Cursor, El, FileDialogOptions, Tx, Waker};
 use std::{path::PathBuf, sync::mpsc};
 
+/// Which sound clip on the timeline is selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Pick {
+    Voice(usize),
+    Music,
+}
+
 const MUSIC_TYPES: [&str; 7] = ["mp3", "wav", "m4a", "aac", "ogg", "flac", "opus"];
 
 impl Clip {
+    /// Selecting a sound clip opens its controls on the right.
+    pub(super) fn pick_sound(&mut self, pick: Pick) {
+        self.clear_picks();
+        self.model.selected_segment = None;
+        self.model.selected_zoom = None;
+        self.audio = Some(pick);
+    }
+
     /// The mix (voice mode, music, clicks, volume) is heard instead of the
     /// footage's own track whenever export would lay it over the video.
     pub(super) fn mixes_sound(&self) -> bool {
@@ -354,6 +369,24 @@ pub(super) fn click_sound(c: &Clip, t: &Theme) -> El {
 pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
     let mut panel = col().w_full().gap(12.).child(mixer(c, t));
+
+    if let Some(Pick::Voice(i)) = c.audio {
+        if m.has_audio_track() && i < m.segments_kept.len() {
+            let muted = m.segment_is_muted(i);
+            panel = panel.child(w::section("clip-sound", t).child(
+                w::toggle_button("clip-mute", "Mute this clip", muted, t).on_press(
+                    move |s: &mut Editor, _: &mut Tx| {
+                        if let Some(c) = &mut s.clip {
+                            c.model.selected_segment = Some(i);
+                            c.model.set_selected_clip_muted(!muted);
+                            c.model.selected_segment = None;
+                            c.sync_audio();
+                        }
+                    },
+                ),
+            ));
+        }
+    }
 
     if m.has_audio_track() {
         let mut modes = w::section("microphone", t)

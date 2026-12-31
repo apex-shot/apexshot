@@ -8,6 +8,7 @@ mod export;
 mod fills;
 mod frame;
 mod menus;
+mod redact;
 mod sequence;
 mod session;
 mod timeline;
@@ -111,6 +112,10 @@ struct Clip {
     output: export::Output,
     sound: SoundSync,
     music: Option<audio::Music>,
+    /// The sound clip whose controls the inspector shows.
+    audio: Option<audio::Pick>,
+    scan: Option<redact::Scan>,
+    draft: Option<redact::Draft>,
     // Shake and tail settings last pushed into the pointer sidecar.
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
@@ -251,6 +256,9 @@ impl Clip {
             output: export::Output::new(&model),
             sound: SoundSync::new(),
             music: None,
+            audio: None,
+            scan: None,
+            draft: None,
             filters: None,
             model,
             player,
@@ -347,6 +355,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             }
         }
         changed |= c.strip.poll();
+        changed |= c.poll_scan();
         changed |= c.poll_background(&mut s.status);
         let settings = c.model.cursor;
         let filters = (
@@ -453,7 +462,12 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if let Key::Text(k) = &ev.key {
             let z = k.eq_ignore_ascii_case("z");
             if z || k.eq_ignore_ascii_case("y") {
-                return if z && !ev.mods.shift {
+                let redacting =
+                    c.tool == view::Tool::Redact && c.model.redact.can_undo() && !c.scanning();
+                return if z && !ev.mods.shift && redacting {
+                    c.model.undo_redaction_edit();
+                    true
+                } else if z && !ev.mods.shift {
                     c.model.undo_zoom_edit()
                 } else {
                     c.model.redo_zoom_edit()
@@ -467,13 +481,23 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => c.seek_edit(c.model.playhead_seconds - frame),
         Key::Right => c.seek_edit(c.model.playhead_seconds + frame),
         Key::Escape if c.trimming => c.toggle_trim(),
+        Key::Escape if c.scanning() => c.cancel_scan(),
+        Key::Escape if c.model.redact.drawing => {
+            c.model.redact.drawing = false;
+            c.draft = None;
+        }
         Key::Escape => {
             c.model.set_add_zoom_tool(false);
             c.model.selected_zoom = None;
+            c.clear_picks();
         }
         Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
         Key::Delete | Key::Backspace => {
-            if c.model.selected_zoom.is_some() {
+            if c.delete_picked_redaction() {
+            } else if c.audio == Some(audio::Pick::Music) {
+                c.model.sound.background_file = None;
+                c.audio = None;
+            } else if c.model.selected_zoom.is_some() {
                 c.model.remove_selected_zoom();
             } else {
                 c.keep(false);
@@ -508,7 +532,24 @@ mod tests {
         };
         let mut rt = Runtime::new(state, view::workspace, (1560.0, 900.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        rt.click("audio-tab");
+        rt.click("redact-tab");
+        for key in [
+            "scan-all",
+            "scan-faces",
+            "scan-text",
+            "draw-mask",
+            "redact-look",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        assert!(rt.find("fader-master").is_none());
+        rt.state
+            .clip
+            .as_mut()
+            .unwrap()
+            .pick_sound(audio::Pick::Voice(0));
+        rt.invalidate();
+        rt.frame(0.016);
         for key in ["fader-master", "meter-voice", "mic-Podcast", "music-file"] {
             assert!(rt.find(key).is_some(), "{key}");
         }

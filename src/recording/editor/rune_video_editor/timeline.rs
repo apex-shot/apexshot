@@ -7,9 +7,36 @@ use super::{
 };
 const EDIT: f32 = RULER;
 const CAMERA: f32 = EDIT + ROW;
-const AUDIO: f32 = CAMERA + ROW;
+/// Where the tracks under the camera sit; some exist only when in use.
+struct Lanes {
+    redact: Option<f32>,
+    sound: f32,
+    music: Option<f32>,
+    end: f32,
+}
+
+fn lanes(c: &Clip) -> Lanes {
+    let mut y = CAMERA + ROW;
+    let mut lane = |wanted: bool| {
+        wanted.then(|| {
+            y += ROW;
+            y - ROW
+        })
+    };
+    let redact = lane(!c.model.redactions.is_empty() || c.tool == super::view::Tool::Redact);
+    let sound = lane(true).unwrap_or_default();
+    let music = lane(c.music.is_some());
+    Lanes {
+        redact,
+        sound,
+        music,
+        end: y,
+    }
+}
 /// The blue the motion timeline gives its camera moves.
 const CLIP_BLUE: u32 = 0x1d3f73;
+const SOUND_GREEN: u32 = 0x0c3a2a;
+use crate::recording::editor::redaction::{redaction_group_kind_phrase, MaskEdge};
 use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +55,13 @@ pub(super) enum Drag {
     },
     Scrub,
     SeekEdit,
+    /// One end of a stretch of masks, trimmed when the pointer lifts.
+    Redact {
+        start: f64,
+        end: f64,
+        left: bool,
+        to: f64,
+    },
     Arrange {
         index: usize,
         origin: f32,
@@ -105,13 +139,45 @@ impl Clip {
 
     fn begin_drag(&mut self, x: f32, y: f32, width: f32) -> Drag {
         self.pause();
-        let m = &mut self.model;
-        let duration = m.composition_duration();
+        let duration = self.model.composition_duration();
         let at = seconds(x, width, duration);
-        if !self.trimming && y >= AUDIO {
-            self.tool = super::view::Tool::Audio;
+        let below = lanes(self);
+        if !self.trimming && y >= below.sound {
+            let pick = if below.music.is_some_and(|top| y >= top) {
+                super::audio::Pick::Music
+            } else {
+                super::audio::Pick::Voice(edit_index(&self.model, at))
+            };
+            self.pick_sound(pick);
             return Drag::SeekEdit;
         }
+        if !self.trimming && below.redact.is_some_and(|top| y >= top) {
+            let near = 9.0 / f64::from(width.max(1.0)) * duration;
+            let found = super::redact::groups(&self.model)
+                .into_iter()
+                .find(|g| at >= g.start - near && at <= g.end + near);
+            self.tool = super::view::Tool::Redact;
+            let Some(group) = found else {
+                self.clear_picks();
+                return Drag::SeekEdit;
+            };
+            self.pick_redaction(group.start, group.end, None);
+            let (from_start, from_end) = ((at - group.start).abs(), (group.end - at).abs());
+            if from_start.min(from_end) > near {
+                return Drag::SeekEdit;
+            }
+            let left = from_start <= from_end;
+            return Drag::Redact {
+                start: group.start,
+                end: group.end,
+                left,
+                to: if left { group.start } else { group.end },
+            };
+        }
+        if y >= EDIT {
+            self.clear_picks();
+        }
+        let m = &mut self.model;
         if self.trimming {
             if y < EDIT {
                 return Drag::Scrub;
@@ -201,6 +267,28 @@ impl Clip {
                 }
             }
             Some(Drag::SeekEdit) => self.seek_edit(at),
+            Some(Drag::Redact {
+                start, end, left, ..
+            }) => {
+                self.drag = Some(Drag::Redact {
+                    start,
+                    end,
+                    left,
+                    to: at,
+                });
+                let moved = (at - if left { start } else { end }).abs()
+                    > 3.0 / f64::from(width.max(1.0)) * duration;
+                if phase == Phase::Up && moved {
+                    let masks = super::redact::groups(&self.model)
+                        .into_iter()
+                        .find(|g| (g.start - start).abs() < 1e-6)
+                        .map(|g| g.masks);
+                    if let Some(masks) = masks {
+                        let edge = if left { MaskEdge::Start } else { MaskEdge::End };
+                        self.trim_masks(&masks, edge, at);
+                    }
+                }
+            }
             Some(Drag::Arrange { index, origin, .. }) => {
                 if (x - origin).abs() < 4.0 {
                     self.drag = Some(Drag::Arrange {
@@ -529,6 +617,50 @@ fn music_lane(c: &Clip, y: f32, width: f32) -> Option<El> {
     }))
 }
 
+/// Stretches of masked footage; drag either end to trim them.
+fn redact_lane(mut tracks: El, c: &Clip, top: f32, scale: f32) -> El {
+    let picked = c.model.redact.selected_group;
+    for group in super::redact::groups(&c.model) {
+        let (mut start, mut end) = (group.start, group.end);
+        if let Some(Drag::Redact {
+            start: held,
+            left,
+            to,
+            ..
+        }) = c.drag
+        {
+            if (held - group.start).abs() < 1e-6 {
+                if left {
+                    start = to.clamp(0.0, end);
+                } else {
+                    end = to.max(start);
+                }
+            }
+        }
+        let width = ((end - start) as f32 * scale - 1.0).max(3.0);
+        let color = super::redact::kind_color(group.majority_kind());
+        let mut block = el()
+            .absolute(start as f32 * scale, top)
+            .size(width, CLIP)
+            .fill(Color::srgb(color))
+            .clip_rounded(4.0)
+            .inert();
+        if width > 32.0 {
+            block = block.child(row().h_full().px(9.0).items_center().child(label(
+                &redaction_group_kind_phrase(&group),
+                12.0,
+                600.0,
+                Color::WHITE,
+            )));
+        }
+        if picked.is_some_and(|(at, _)| at >= group.start - 1e-6 && at < group.end) {
+            block = block.children(selection(width, color, true));
+        }
+        tracks = tracks.child(block);
+    }
+    tracks
+}
+
 /// A camera zoom, resized by the grips it shows once selected.
 fn zoom_block(left: f32, width: f32, title: &str, selected: bool) -> El {
     let size = (width - 1.0).max(1.0);
@@ -601,8 +733,28 @@ fn composition(mut tracks: El, c: &Clip, width: f32) -> El {
             video = video.children(selection(size, CLIP_BLUE, true));
         }
         tracks = tracks.child(video);
+        let top = lanes(c).sound;
+        let muted = m.segment_is_muted(i);
         if m.metadata.has_audio {
-            tracks = tracks.child(waveform(c, x, AUDIO, w, a, b, m.segment_is_muted(i)));
+            tracks = tracks.child(waveform(c, x, top, w, a, b, muted));
+        } else if i == 0 {
+            tracks = tracks.child(sound_block(
+                0.0,
+                top,
+                width + 1.0,
+                "No recording audio  ·  click to add music",
+                0x1b2421,
+                None,
+            ));
+        }
+        if c.audio == Some(super::audio::Pick::Voice(i)) && m.metadata.has_audio {
+            let size = (w - 1.).max(1.);
+            tracks = tracks.child(
+                el().absolute(x, top)
+                    .size(size, CLIP)
+                    .inert()
+                    .children(selection(size, SOUND_GREEN, false)),
+            );
         }
         if let Some(Drag::Arrange { index, target, .. }) = c.drag {
             if target == i && index != i {
@@ -630,27 +782,37 @@ fn composition(mut tracks: El, c: &Clip, width: f32) -> El {
             m.selected_zoom == Some(i),
         ));
     }
-    let music_y = if m.metadata.has_audio {
-        AUDIO + ROW
-    } else {
-        AUDIO
-    };
-    let mut floor = music_y;
-    if let Some(lane) = music_lane(c, music_y, width) {
-        tracks = tracks.child(lane);
-        floor += ROW;
+    let below = lanes(c);
+    if let Some(top) = below.redact {
+        tracks = redact_lane(tracks, c, top, scale);
+    }
+    if let Some(top) = below.music {
+        if let Some(lane) = music_lane(c, top, width) {
+            tracks = tracks.child(lane);
+        }
+        if c.audio == Some(super::audio::Pick::Music) {
+            tracks = tracks.child(
+                el().absolute(0.0, top)
+                    .size(width, CLIP)
+                    .inert()
+                    .children(selection(width, 0x2a2154, false)),
+            );
+        }
     }
     let x = m.playhead_seconds as f32 * scale;
-    playhead(tracks, x.clamp(1., width.max(2.) - 1.), floor)
+    playhead(tracks, x.clamp(1., width.max(2.) - 1.), below.end)
 }
 
 pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
     let meta = &c.model.metadata;
     let duration = meta.duration_seconds;
-    let lanes = if meta.has_audio { 2.0 } else { 1.0 } * ROW;
-    let music = !c.trimming && c.music.is_some();
-    let height =
-        if c.trimming { EDIT } else { CAMERA } + lanes + if music { ROW } else { 0.0 } + FOOT;
+    let trimmed = if meta.has_audio { 2.0 } else { 1.0 } * ROW;
+    let below = lanes(c);
+    let height = if c.trimming {
+        EDIT + trimmed
+    } else {
+        below.end
+    } + FOOT;
     let name = |title: &str| {
         row()
             .w_full()
@@ -731,14 +893,17 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 ),
             );
     }
-    if meta.has_audio {
+    if !c.trimming && below.redact.is_some() {
+        names = names.child(name("Redact"));
+    }
+    if !c.trimming || meta.has_audio {
         names = names.child(name(if c.model.audio_mode == AudioMode::Muted {
             "Sound · muted"
         } else {
             "Sound"
         }));
     }
-    if music {
+    if !c.trimming && below.music.is_some() {
         names = names.child(name("Music"));
     }
     let width = s.width;
@@ -785,7 +950,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 if !c.model.segments_kept[i] {
                     tracks = tracks.child(
                         el().absolute(left, EDIT)
-                            .size(w, lanes)
+                            .size(w, trimmed)
                             .fill(t.bg.alpha(0.87))
                             .inert(),
                     );
@@ -800,7 +965,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 if i > 0 {
                     tracks = tracks.child(
                         el().absolute(left - 1.0, EDIT)
-                            .size(2.0, lanes)
+                            .size(2.0, trimmed)
                             .fill(t.bg)
                             .inert(),
                     );
@@ -808,7 +973,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 if c.model.selected_segment == Some(i) {
                     tracks = tracks.child(
                         el().absolute(left, EDIT)
-                            .size(w, lanes)
+                            .size(w, trimmed)
                             .radius(4.0)
                             .border(1.5, pale(CLIP_BLUE))
                             .inert(),
@@ -818,7 +983,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
             for (left, w) in [(0.0, start), (end, width - end)] {
                 tracks = tracks.child(
                     el().absolute(left, EDIT)
-                        .size(w, lanes)
+                        .size(w, trimmed)
                         .fill(t.bg.alpha(0.8))
                         .inert(),
                 );
@@ -826,7 +991,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
             // The kept range wears the selected look, with grips at both ends.
             tracks = tracks.child(
                 el().absolute(start, EDIT)
-                    .size((end - start).max(1.0), lanes)
+                    .size((end - start).max(1.0), trimmed)
                     .radius(4.0)
                     .border(1.5, pale(CLIP_BLUE))
                     .inert(),
@@ -834,7 +999,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
             for edge in [start + 2.0, (end - 6.0).max(start)] {
                 tracks = tracks.child(
                     el().absolute(edge, EDIT + 8.0)
-                        .size(4.0, lanes - 16.0)
+                        .size(4.0, trimmed - 16.0)
                         .radius(2.0)
                         .fill(Color::WHITE)
                         .inert(),
@@ -842,7 +1007,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
             }
             tracks = tracks.child(
                 el().absolute(x(c.source_time).min(width - 2.0), EDIT)
-                    .size(2.0, lanes)
+                    .size(2.0, trimmed)
                     .fill(t.text_secondary)
                     .inert(),
             );

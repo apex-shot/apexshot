@@ -94,13 +94,19 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
             Tool::Appearance => w::sidebar_scroll("appearance", appearance(s, c, t)),
             Tool::Cursor => w::sidebar_scroll("cursor-scroll", super::cursor::panel(c, t)),
             Tool::Camera => w::sidebar_scroll("camera-scroll", camera(c, t)),
-            Tool::Audio => w::sidebar_scroll("audio-scroll", super::audio::panel(c, t)),
+            Tool::Redact => w::sidebar_scroll("redact-scroll", super::redact::panel(c, t)),
         });
     if cropping {
         left = left.inert().opacity(0.55);
     }
     let export = w::text_button("export", "Export", t, true)
-        .disabled(s.loading.is_some() || s.export.is_some() || cropping || c.custom_image.is_some())
+        .disabled(
+            s.loading.is_some()
+                || s.export.is_some()
+                || cropping
+                || c.custom_image.is_some()
+                || c.scanning(),
+        )
         .on_press(|s: &mut Editor, _: &mut Tx| s.open_menu(super::menus::Menu::Export));
     let right = w::sidebar(t)
         .key("right-sidebar")
@@ -259,18 +265,25 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
     };
     let sx = w / cw.max(1.0) as f32;
     let sy = h / ch.max(1.0) as f32;
+    let footage = el()
+        .key("video-surface")
+        .absolute(-x as f32 * sx, -y as f32 * sy)
+        .size(sw as f32 * sx, sh as f32 * sy)
+        .video(&c.player, SurfaceFit::Stretch)
+        .inert();
     let mut viewport = el()
         .key("footage")
         .size(w, h)
         .clip_rounded(m.background_corner_radius_px() as f32 * scale)
-        .child(
-            el().key("video-surface")
-                .absolute(-x as f32 * sx, -y as f32 * sy)
-                .size(sw as f32 * sx, sh as f32 * sy)
-                .video(&c.player, SurfaceFit::Stretch)
-                .inert(),
-        );
+        .child(super::redact::conceal(c, footage));
     viewport = viewport.children(super::cursor::overlay(c, (x, y, cw, ch), w, h));
+    viewport = viewport.children(super::redact::outlines(c, (x, y, cw, ch), w, h));
+    if !m.add_zoom_tool && (c.tool == Tool::Redact || m.redact.selected.is_some()) {
+        viewport = super::redact::gestures(viewport, (x, y, cw, ch));
+        if m.redact.drawing {
+            viewport = viewport.cursor(Cursor::Crosshair);
+        }
+    }
     if m.add_zoom_tool {
         viewport = viewport
             .cursor(Cursor::Crosshair)
@@ -402,40 +415,30 @@ pub(super) enum Tool {
     Appearance,
     Cursor,
     Camera,
-    Audio,
+    Redact,
 }
 
 fn tools(c: &Clip, t: &Theme) -> El {
     let mut tabs = w::navigation("video-navigation", t);
     for (tool, key, name, glyph) in [
-        (
-            Tool::Appearance,
-            "appearance-tab",
-            "Canvas",
-            Some(Icon::Canvas),
-        ),
-        (Tool::Cursor, "cursor-tab", "Cursor", Some(Icon::Select)),
-        (Tool::Camera, "camera-tab", "Camera", Some(Icon::Zoom)),
-        (Tool::Audio, "audio-tab", "Audio", None),
+        (Tool::Appearance, "appearance-tab", "Canvas", Icon::Canvas),
+        (Tool::Cursor, "cursor-tab", "Cursor", Icon::Select),
+        (Tool::Camera, "camera-tab", "Camera", Icon::Zoom),
+        (Tool::Redact, "redact-tab", "Redact", Icon::Obfuscate),
     ] {
         if tool == Tool::Cursor && !super::cursor::available(&c.model) {
             continue;
         }
         tabs = tabs.child(
-            w::navigation_tab(key, name, c.tool == tool, t, |ink| match glyph {
-                Some(kind) => icon(kind, 18., ink),
-                None => super::transport::filled(
-                    "M3 10h2v4H3zM7 6h2v12H7zM11 2h2v20h-2zM15 8h2v8h-2zM19 5h2v14h-2z",
-                    18.,
-                    ink,
-                ),
-            })
-            .on_press(move |s: &mut Editor, _: &mut Tx| {
-                if let Some(c) = &mut s.clip {
-                    c.tool = tool;
-                    c.model.set_add_zoom_tool(false);
-                }
-            }),
+            w::navigation_tab(key, name, c.tool == tool, t, |ink| icon(glyph, 18., ink)).on_press(
+                move |s: &mut Editor, _: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        c.tool = tool;
+                        c.model.set_add_zoom_tool(false);
+                        c.model.redact.drawing = false;
+                    }
+                },
+            ),
         );
     }
     tabs
@@ -695,12 +698,11 @@ fn inspector(c: &Clip, t: &Theme) -> El {
     }
     if let Some(i) = m.selected_segment.filter(|&i| i < m.segments_kept.len()) {
         clip_panel(c, i, t)
+    } else if let Some(panel) = super::redact::inspector(c, t) {
+        panel
+    } else if c.audio.is_some() {
+        super::audio::panel(c, t)
     } else {
-        w::section("selection", t).child(w::label(
-            "Select a clip or zoom to edit",
-            12.,
-            500.,
-            t.text_muted,
-        ))
+        w::section("selection", t).child(w::label("Select a clip to edit", 12., 500., t.text_muted))
     }
 }

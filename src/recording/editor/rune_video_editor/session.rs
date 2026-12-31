@@ -96,6 +96,7 @@ impl super::Editor {
 // Also cover a compositor close, which bypasses the titlebar button.
 impl Drop for super::Clip {
     fn drop(&mut self) {
+        self.model.redact.cancel_scan();
         if !std::thread::panicking() {
             if let Err(e) = self.autosave.persist(&mut self.model, false) {
                 eprintln!("Could not autosave recording: {e}");
@@ -118,7 +119,6 @@ pub(super) fn read(path: &Path) -> anyhow::Result<Option<VideoProjectFile>> {
 
 pub(super) fn supported(file: &VideoProjectFile) -> bool {
     if file.version != project::VIDEO_PROJECT_VERSION
-        || !file.redactions.is_empty()
         || file.crop.is_some_and(|crop| {
             crop.width < 2
                 || crop.height < 2
