@@ -67,11 +67,7 @@ pub mod recording;
 #[allow(dead_code)]
 #[path = "../../src/rune_cards.rs"]
 mod rune_cards;
-#[cfg(any(
-    feature = "rune-settings",
-    feature = "rune-history",
-    feature = "rune-cards"
-))]
+#[cfg(feature = "rune-image-editor")]
 #[path = "../../src/rune_ui.rs"]
 mod rune_ui;
 pub mod settings;

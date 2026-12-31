@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Shell};
 
-use super::card::WIDTH;
 use super::window::{escape_closes, Appearance};
 use super::{ai_names, cloud_limit, sign_in, studio};
 #[cfg(not(target_os = "windows"))]
@@ -14,6 +13,7 @@ use crate::ai_names::CardKind;
 use crate::cloud::auth::{DeviceLogin, LoginError};
 use crate::cloud::listing::CloudAccount;
 use crate::cloud::upload::{CloudLimit, CloudLimitKind};
+use crate::rune_ui::card::WIDTH;
 use crate::studio_entitlement::StudioEntitlementError;
 #[cfg(not(target_os = "windows"))]
 use crate::update::UpdateInfo;
@@ -154,12 +154,12 @@ fn signing_in(purpose: sign_in::Purpose) -> Window<sign_in::State> {
 fn an_upload_asks_for_a_code_only_when_told_to_and_closes_once_connected() {
     let mut window = signing_in(sign_in::Purpose::Upload);
     assert!(done().is_empty(), "nothing is asked before the button");
-    window.click("primary");
+    window.click("signin-connect");
     assert_eq!(
         done(),
         ["begin", "open https://example.com/device?code=ABCD"]
     );
-    assert!(window.shows("code") && window.shows("copy"));
+    assert!(window.shows("signin-code") && window.shows("signin-copy"));
     window.advance(2.0);
     assert!(window.reads("Connected as someone@example.com"));
     assert!(window.reads("Uploading your capture…"));
@@ -176,7 +176,7 @@ fn an_upload_asks_for_a_code_only_when_told_to_and_closes_once_connected() {
 #[test]
 fn not_now_closes_without_asking_for_a_code() {
     let mut window = signing_in(sign_in::Purpose::Upload);
-    window.click("not-now");
+    window.click("signin-not-now");
     assert!(window.closed());
     assert!(!window.rt.state.connected.get());
     assert!(done().is_empty());
@@ -186,7 +186,7 @@ fn not_now_closes_without_asking_for_a_code() {
 fn taking_up_the_invitation_is_counted() {
     let mut window = signing_in(sign_in::Purpose::Nudge);
     assert!(window.reads("Copied. Want a link instead?"));
-    window.click("primary");
+    window.click("signin-connect");
     assert_eq!(done()[..2], ["invited", "begin"]);
 }
 
@@ -194,19 +194,19 @@ fn taking_up_the_invitation_is_counted() {
 fn connect_asks_for_a_code_straight_away() {
     let window = signing_in(sign_in::Purpose::Connect);
     assert_eq!(done()[0], "begin");
-    assert!(window.shows("code"));
+    assert!(window.shows("signin-code"));
 }
 
 #[test]
 fn the_code_can_be_copied_and_the_page_reopened() {
     AUTHORIZE_AFTER.set(u32::MAX);
     let mut window = signing_in(sign_in::Purpose::Connect);
-    window.click("copy");
+    window.click("signin-copy");
     assert!(done().contains(&"copy ABCD-EFGH".to_string()));
     assert!(window.reads("Copied"));
     window.advance(1.6);
     assert!(window.reads("Copy code"));
-    window.click("primary");
+    window.click("signin-open");
     let opened = done()
         .iter()
         .filter(|what| what.starts_with("open "))
@@ -223,8 +223,8 @@ fn a_code_that_expires_offers_a_new_one() {
     let asked = POLLS.get();
     window.advance(3.0);
     assert_eq!(POLLS.get(), asked, "an expired code is not asked about");
-    window.click("primary");
-    assert!(window.shows("code"));
+    window.click("signin-open");
+    assert!(window.shows("signin-code"));
     assert_eq!(done().iter().filter(|what| *what == "begin").count(), 2);
 }
 
@@ -234,8 +234,8 @@ fn a_server_that_cannot_be_reached_is_said_and_can_be_retried() {
     let mut window = signing_in(sign_in::Purpose::Connect);
     assert!(window.reads("Not connected"));
     OFFLINE.set(false);
-    window.click("primary");
-    assert!(window.shows("code"));
+    window.click("signin-open");
+    assert!(window.shows("signin-code"));
 }
 
 fn offer() -> Window<studio::State> {
@@ -355,7 +355,7 @@ fn full(kind: CloudLimitKind) -> Window<cloud_limit::State> {
 
 #[test]
 fn a_full_account_offers_more_room_or_tidying_up() {
-    for key in ["upgrade", "manage", "keep"] {
+    for key in ["limit-go-pro", "limit-manage", "limit-keep"] {
         let mut window = full(CloudLimitKind::Storage);
         window.click(key);
         assert!(window.closed(), "{key}");

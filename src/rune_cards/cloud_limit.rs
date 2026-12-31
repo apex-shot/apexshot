@@ -2,12 +2,12 @@
 
 use rune::{Cx, El, Tx};
 
-use super::card::{self, Action, Feature, WIDTH};
-use super::icon::Icon;
 use super::window::{self, Appearance};
-use crate::cloud::upgrade::{copy_for, BILLING_URL, DASHBOARD_URL};
-use crate::cloud::upload::{CloudLimit, CloudLimitKind};
+use crate::cloud::upgrade::{BILLING_URL, DASHBOARD_URL};
+use crate::cloud::upload::CloudLimit;
 use crate::i18n::t;
+use crate::rune_ui::card::{self, WIDTH};
+use crate::rune_ui::cloud;
 
 /// What the card asks of the rest of the app.
 #[derive(Clone, Copy)]
@@ -37,17 +37,7 @@ pub(crate) struct State {
 }
 
 pub(super) fn content(s: &State) -> card::Card {
-    let (title, body, note) = copy_for(&s.limit, s.almost);
-    let mut content = card::Card::new(Feature::Cloud, Icon::Storage, title, body);
-    content.notes = note.into_iter().collect();
-    content.main = Some(Action::new("upgrade", t("Go Pro")));
-    if s.limit.kind == CloudLimitKind::Storage {
-        content
-            .others
-            .push(Action::new("manage", t("Manage uploads")));
-    }
-    content.others.push(Action::new("keep", t("Keep working")));
-    content
+    cloud::limit(&s.limit, s.almost)
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -59,8 +49,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn press(s: &mut State, id: &str, tx: &mut Tx) {
     match id {
-        "upgrade" => (s.services.upgrade)(),
-        "manage" => (s.services.manage)(),
+        "limit-go-pro" => (s.services.upgrade)(),
+        "limit-manage" => (s.services.manage)(),
         _ => {}
     }
     tx.close_window();

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 
-OUT = pathlib.Path(__file__).resolve().parents[1] / "src" / "rune_cards" / "icons"
+OUT = pathlib.Path(__file__).resolve().parents[1] / "src" / "rune_ui" / "marks"
 SIZE = 320
 
 

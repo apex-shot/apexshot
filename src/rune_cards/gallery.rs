@@ -5,13 +5,13 @@
 use rune::tooling::{HeadlessStepper, HeadlessStepperConfig};
 use rune::{el, App, AppSpec, Color, Cx, El};
 
-use super::card::{self, Card, WIDTH};
 use super::window::Appearance;
 use super::{ai_names, cloud_limit, display_picker, sign_in, studio, update};
 use crate::ai_names::CardKind;
 use crate::capture::editor::rune_image_editor::theme::{theme, Theme};
 use crate::cloud::auth::DeviceLogin;
 use crate::cloud::upload::{CloudLimit, CloudLimitKind};
+use crate::rune_ui::card::{self, Card, WIDTH};
 use crate::update::UpdateInfo;
 use crate::update_window::download::Downloaded;
 use crate::update_window::install::{InstallMethod, PackageFormat};
