@@ -24,7 +24,9 @@ fn lanes(c: &Clip) -> Lanes {
             y - ROW
         })
     };
-    let redact = lane(!c.model.redactions.is_empty() || c.tool == super::view::Tool::Redact);
+    let redact = lane(
+        !c.model.redactions.is_empty() || c.scanning() || c.tool == super::view::Tool::Redact,
+    );
     let sound = lane(true).unwrap_or_default();
     let music = lane(c.music.is_some());
     Lanes {
@@ -158,6 +160,11 @@ impl Clip {
             return Drag::SeekEdit;
         }
         if !self.trimming && below.redact.is_some_and(|top| y >= top) {
+            if self.scanning() {
+                // The lane is being rebuilt, so there is no stretch to pick.
+                self.tool = super::view::Tool::Redact;
+                return Drag::SeekEdit;
+            }
             let near = 9.0 / f64::from(width.max(1.0)) * duration;
             let found = super::redact::groups(&self.model)
                 .into_iter()
@@ -264,6 +271,10 @@ impl Clip {
         let duration = self.model.composition_duration();
         let at = seconds(x, width, duration);
         if below.redact.is_some_and(|top| y >= top) {
+            if self.scanning() {
+                self.tool = super::view::Tool::Redact;
+                return Some(Target::RedactLane);
+            }
             let near = 9.0 / f64::from(width) * duration;
             let found = super::redact::groups(&self.model)
                 .into_iter()
@@ -730,6 +741,7 @@ fn redact_lane(mut tracks: El, c: &Clip, top: f32, scale: f32, t: &Theme) -> El 
             .size(width, CLIP)
             .fill(tone.fill)
             .clip_rounded(4.0)
+            .opacity(c.settle.map_or(1.0, |settle| settle.opacity()))
             .inert();
         if width > 32.0 {
             block = block.child(row().h_full().px(9.0).items_center().child(label(
@@ -913,7 +925,12 @@ fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
     }
     let below = lanes(c);
     if let Some(top) = below.redact {
-        tracks = redact_lane(tracks, c, top, scale, t);
+        tracks = match c.live_scan() {
+            Some((live, targets)) => tracks.child(super::scanlane::lane(
+                c, live, targets, top, scale, width, t,
+            )),
+            None => redact_lane(tracks, c, top, scale, t),
+        };
     }
     if let Some(top) = below.music {
         if let Some(lane) = music_lane(c, top, width, t) {
@@ -1023,7 +1040,11 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
             );
     }
     if !c.trimming && below.redact.is_some() {
-        names = names.child(name("Redact"));
+        let title = c.live_scan().map_or_else(
+            || "Redact".to_owned(),
+            |(live, _)| format!("Redact  ·  scanning {}%", live.percent()),
+        );
+        names = names.child(name(&title));
     }
     if !c.trimming || meta.has_audio {
         names = names.child(name(if c.model.audio_mode == AudioMode::Muted {

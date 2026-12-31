@@ -6,9 +6,10 @@ use crate::capture::editor::rune_image_editor::icons::Icon;
 use crate::recording::editor::redaction::{
     group_redaction_ranges, redaction_group_kind_phrase, redaction_group_timecode,
     remaining_scan_targets, scan_redactions, MaskEdge, RedactionGroup, RedactionKind,
-    RedactionMask, RedactionNotice, RedactionRect, RedactionSpan, RedactionStyle, ScanReport,
-    ScanTargets,
+    RedactionMask, RedactionNotice, RedactionRect, RedactionSpan, RedactionStyle, ScanHit,
+    ScanReport, ScanTargets,
 };
+use super::scanlane;
 use rune::{col, el, row, Color, Cursor, El, ElementShader, Phase, ShaderSpec, Tx, Waker};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -19,10 +20,16 @@ use std::sync::{
 pub(super) struct Scan {
     targets: ScanTargets,
     cancel: Arc<AtomicBool>,
-    /// Fraction done, faces found, texts found.
-    progress: Arc<Mutex<(f64, usize, usize)>>,
+    progress: Arc<Mutex<Progress>>,
     result: mpsc::Receiver<Result<ScanReport, String>>,
-    shown: (u32, usize, usize),
+    live: scanlane::Live,
+}
+
+/// What the scan thread has reported since the lane last looked.
+#[derive(Default)]
+struct Progress {
+    fraction: f64,
+    hits: Vec<ScanHit>,
 }
 
 /// A mask being drawn, moved or resized on the preview. Corners are fractions
@@ -78,29 +85,35 @@ impl Grip {
     }
 }
 
+/// Source stretches laid onto the edit, in composition time.
+pub(super) fn placed(
+    m: &VideoEditState,
+    spans: impl Iterator<Item = (Option<usize>, RedactionKind, f64, f64)> + Clone,
+) -> Vec<(Option<usize>, RedactionKind, f64, f64)> {
+    let mut ranges = Vec::new();
+    for (segment, at, start, end) in m.placed_segment_slots() {
+        let speed = m.segment_speed(segment);
+        for (index, kind, from, to) in spans.clone() {
+            let (a, b) = (from.max(start), to.min(end));
+            if a < b {
+                ranges.push((index, kind, at + (a - start) / speed, at + (b - start) / speed));
+            }
+        }
+    }
+    ranges
+}
+
 /// The masks active at each stretch of the edit, in composition time.
 pub(super) fn groups(m: &VideoEditState) -> Vec<RedactionGroup> {
     if m.redactions.is_empty() {
         return Vec::new();
     }
-    let mut ranges = Vec::new();
-    for (segment, at, start, end) in m.placed_segment_slots() {
-        let speed = m.segment_speed(segment);
-        for (index, mask) in m.redactions.iter().enumerate() {
-            for span in &mask.spans {
-                let (a, b) = (span.start.max(start), span.end.min(end));
-                if a < b {
-                    ranges.push((
-                        Some(index),
-                        mask.kind,
-                        at + (a - start) / speed,
-                        at + (b - start) / speed,
-                    ));
-                }
-            }
-        }
-    }
-    group_redaction_ranges(&ranges)
+    let spans = m.redactions.iter().enumerate().flat_map(|(index, mask)| {
+        mask.spans
+            .iter()
+            .map(move |span| (Some(index), mask.kind, span.start, span.end))
+    });
+    group_redaction_ranges(&placed(m, spans))
 }
 
 pub(super) fn kind_color(kind: Option<RedactionKind>) -> u32 {
@@ -122,6 +135,11 @@ fn kind_name(kind: RedactionKind) -> &'static str {
 impl Clip {
     pub(super) fn scanning(&self) -> bool {
         self.scan.is_some()
+    }
+
+    /// What the lane draws while a scan runs.
+    pub(super) fn live_scan(&self) -> Option<(&scanlane::Live, ScanTargets)> {
+        self.scan.as_ref().map(|scan| (&scan.live, scan.targets))
     }
 
     /// Run the detectors that have not already finished on this recording.
@@ -155,27 +173,25 @@ impl Clip {
         session.notice = None;
         let path = self.model.footage_path();
         let duration = self.model.metadata.duration_seconds;
-        let progress = Arc::new(Mutex::new((0.0, 0, 0)));
+        let progress = Arc::new(Mutex::new(Progress::default()));
         let (flag, report, notify) = (cancel.clone(), progress.clone(), wake.clone());
         let result = background(wake, move || {
-            scan_redactions(&path, duration, targets, &flag, |fraction, _, frame| {
+            scan_redactions(&path, duration, targets, &flag, |fraction, hits, _| {
                 if let Ok(mut progress) = report.lock() {
-                    progress.0 = fraction.clamp(0.0, 1.0);
-                    if let Some(frame) = frame {
-                        progress.1 = frame.counts.faces;
-                        progress.2 = frame.counts.texts;
-                    }
+                    progress.fraction = fraction.clamp(0.0, 1.0);
+                    progress.hits.extend_from_slice(hits);
                 }
                 notify();
             })
             .map_err(|error| error.to_string())
         });
+        self.settle = None;
         self.scan = Some(Scan {
             targets,
             cancel,
             progress,
             result,
-            shown: (0, 0, 0),
+            live: Default::default(),
         });
     }
 
@@ -195,11 +211,15 @@ impl Clip {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Disconnected) => Err("Scan did not finish".to_owned()),
             Err(mpsc::TryRecvError::Empty) => {
-                let now = scan.progress.lock().map(|p| *p).unwrap_or_default();
-                let now = ((now.0 * 100.0) as u32, now.1, now.2);
-                let changed = now != scan.shown;
-                scan.shown = now;
-                return changed;
+                let (fraction, hits) = scan
+                    .progress
+                    .lock()
+                    .map(|mut p| (p.fraction, std::mem::take(&mut p.hits)))
+                    .unwrap_or_default();
+                for hit in &hits {
+                    scan.live.add(hit);
+                }
+                return scan.live.advance(fraction) || !hits.is_empty();
             }
         };
         let targets = scan.targets;
@@ -212,6 +232,7 @@ impl Clip {
                 let empty = report.masks.is_empty();
                 let text_failed = report.warning.is_some();
                 self.model.apply_scan_result(targets, report.masks);
+                self.settle = (!empty).then(scanlane::Settle::begin);
                 // A failed text pass keeps the faces it found, so only the
                 // face scan counts as finished.
                 self.model.redact.scanned.faces |= targets.faces;
@@ -266,15 +287,14 @@ impl Clip {
     }
 
     /// The selected mask, or every mask of the selected stretch.
-    pub(super) fn delete_picked_redaction(&mut self) -> bool {
-        let masks = match (self.model.redact.selected, self.picked_group()) {
-            (Some(index), _) => vec![index],
-            (None, Some(group)) => group.masks,
-            _ => return false,
-        };
-        self.delete_masks(&masks);
-        self.model.redact.selected_group = None;
-        true
+    pub(super) fn picked_masks(&self) -> Option<Vec<usize>> {
+        if self.scanning() {
+            return None;
+        }
+        match (self.model.redact.selected, self.picked_group()) {
+            (Some(index), _) => Some(vec![index]),
+            (None, group) => group.map(|group| group.masks),
+        }
     }
 
     pub(super) fn trim_masks(&mut self, masks: &[usize], edge: MaskEdge, at: f64) {
@@ -334,7 +354,7 @@ impl Clip {
 
     /// Where masks are on the frame being shown.
     fn masks_now(&self) -> Vec<(usize, RedactionRect)> {
-        let time = self.player.presented_time().unwrap_or(self.source_time);
+        let time = self.shown_time().unwrap_or(self.source_time);
         let time = if self.playing.is_some() {
             time
         } else {
@@ -714,39 +734,9 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     let mut find = w::section("redact", t)
         .gap(6.)
         .child(w::section_header("Redact", t));
-    if let Some(scan) = &c.scan {
-        let (done, faces, texts) = scan.shown;
-        let what = match (scan.targets.faces, scan.targets.text) {
-            (true, true) => "faces and private text",
-            (true, false) => "faces",
-            _ => "private text",
-        };
+    if c.scanning() {
+        // Progress is drawn on the timeline's Redact lane.
         find = find
-            .child(
-                w::label(
-                    &format!("Scanning for {what}  ·  {done}%"),
-                    12.,
-                    500.,
-                    t.text,
-                )
-                .w_full()
-                .wrap(),
-            )
-            .child(
-                el().w_full().h(6.).radius(3.).fill(t.hover).child(
-                    el().absolute(0., 0.)
-                        .w_frac(done.min(100) as f32 / 100.)
-                        .h_full()
-                        .radius(3.)
-                        .fill(t.text.alpha(0.8)),
-                ),
-            )
-            .child(w::label(
-                &format!("Found {faces} faces and {texts} texts"),
-                12.,
-                400.,
-                t.text_muted,
-            ))
             .child(
                 w::text_button("scan-cancel", "Cancel scan", t, false).on_press(
                     |s: &mut Editor, _: &mut Tx| {

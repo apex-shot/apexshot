@@ -84,7 +84,19 @@ impl Clip {
         self.source_time = source.clamp(0.0, self.model.metadata.duration_seconds);
         self.model.playhead_seconds = composition_time(&self.model, self.source_time);
         self.sync_audio();
-        self.player.seek(self.source_time);
+        self.reseek();
+    }
+
+    /// Put the player on the frame at `source_time`.
+    pub(super) fn reseek(&mut self) {
+        self.player.seek(self.source_time + self.media_start);
+    }
+
+    /// Source time of the picture on screen.
+    pub(super) fn shown_time(&self) -> Option<f64> {
+        self.player
+            .presented_time()
+            .map(|time| time - self.media_start)
     }
 
     pub(super) fn seek_edit(&mut self, at: f64) {
@@ -160,7 +172,7 @@ impl Clip {
         if self.player.rate() != speed {
             self.player.set_rate(speed);
         }
-        self.player.seek(source);
+        self.player.seek(source + self.media_start);
         self.player.play();
     }
 
@@ -174,7 +186,7 @@ impl Clip {
             return;
         }
         let (start, end) = bounds(&self.model, i);
-        let at = self.player.time();
+        let at = self.player.time() - self.media_start;
         let ended = matches!(self.player.state(), PlayerState::Ended);
         if !ended && at < end {
             self.source_time = at.max(start);

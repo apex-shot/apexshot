@@ -11,6 +11,7 @@ mod fills;
 mod frame;
 mod menus;
 mod redact;
+mod scanlane;
 mod sequence;
 mod session;
 mod timeline;
@@ -96,7 +97,8 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
 struct Editor {
     initial: Option<PathBuf>,
     wake: Option<Waker>,
-    loading: Option<mpsc::Receiver<anyhow::Result<VideoEditState>>>,
+    /// The recording being opened, with where its media clock starts.
+    loading: Option<mpsc::Receiver<anyhow::Result<(VideoEditState, f64)>>>,
     clip: Option<Clip>,
     modals: image_editor::modal::Modals<Editor>,
     /// The next recording was picked by the user, not given at launch.
@@ -133,6 +135,8 @@ struct Clip {
     /// The sound clip whose controls the inspector shows.
     audio: Option<audio::Pick>,
     scan: Option<redact::Scan>,
+    /// The finished masks are still fading in.
+    settle: Option<scanlane::Settle>,
     /// The detectors the last scan was asked for.
     scan_targets: crate::recording::editor::redaction::ScanTargets,
     draft: Option<redact::Draft>,
@@ -140,6 +144,8 @@ struct Clip {
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
+    /// The player's time for the first frame; see `ffmpeg::probe_start_time`.
+    media_start: f64,
     // The source strip spans the full recording, even outside the kept range.
     source_time: f64,
     strip: timeline::Filmstrip,
@@ -206,7 +212,8 @@ impl Editor {
             );
             let mut model = VideoEditState::new(meta);
             session::restore(&mut model)?;
-            Ok(model)
+            let start = ffmpeg::probe_start_time(&model.footage_path());
+            Ok((model, start))
         }));
     }
 
@@ -292,11 +299,13 @@ impl Clip {
             music: None,
             audio: None,
             scan: None,
+            settle: None,
             scan_targets: Default::default(),
             draft: None,
             filters: None,
             model,
             player,
+            media_start: 0.0,
             strip,
             trimming: false,
             measuring,
@@ -335,7 +344,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
         s.loading = None;
         match result {
-            Ok(model) => {
+            Ok((model, media_start)) => {
                 s.frame = frame::Picker::default();
                 s.menus = Default::default();
                 s.crop = None;
@@ -343,7 +352,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.fill = None;
                 s.finished = None;
                 s.modals = Default::default();
-                s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
+                let mut clip = Clip::new(model, s.wake.clone().unwrap());
+                clip.media_start = media_start;
+                clip.reseek();
+                s.clip = Some(clip);
                 s.status.clear();
                 let manual = s
                     .clip
@@ -411,6 +423,15 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         }
         changed |= c.strip.poll();
         changed |= c.poll_scan();
+        if let Some(settle) = c.settle {
+            changed = true;
+            if settle.done() {
+                c.settle = None;
+            }
+        }
+        if c.scanning() || c.settle.is_some() {
+            tx.wake_after(Duration::from_millis(33));
+        }
         changed |= c.poll_background(&mut s.status);
         let settings = c.model.cursor;
         let filters = (
@@ -564,21 +585,20 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
         Key::Delete | Key::Backspace => {
-            // Masks go at once, as on the GTK lane; the rest asks first.
-            if !c.delete_picked_redaction() {
-                let what = if c.audio == Some(audio::Pick::Music) {
-                    Some(dialogs::Delete::Music)
-                } else if let Some(zoom) = c.model.selected_zoom {
-                    Some(dialogs::Delete::Zoom(zoom))
-                } else {
-                    c.model
-                        .selected_segment
-                        .filter(|&i| c.model.segments_kept.get(i) == Some(&true))
-                        .map(dialogs::Delete::Clip)
-                };
-                if let Some(what) = what {
-                    s.confirm_delete(what);
-                }
+            let what = if let Some(masks) = c.picked_masks() {
+                Some(dialogs::Delete::Masks(masks))
+            } else if c.audio == Some(audio::Pick::Music) {
+                Some(dialogs::Delete::Music)
+            } else if let Some(zoom) = c.model.selected_zoom {
+                Some(dialogs::Delete::Zoom(zoom))
+            } else {
+                c.model
+                    .selected_segment
+                    .filter(|&i| c.model.segments_kept.get(i) == Some(&true))
+                    .map(dialogs::Delete::Clip)
+            };
+            if let Some(what) = what {
+                s.confirm_delete(what);
             }
         }
         _ => return false,
@@ -804,6 +824,8 @@ mod tests {
         assert_eq!(model(&rt).zoom_clips.len(), 2);
         right_click(&mut rt, first + length, 1.0);
         press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).zoom_clips.len(), 2);
+        press(&mut rt, "confirm-primary");
         assert_eq!(model(&rt).zoom_clips.len(), 1);
 
         // Cut holds the zoom until a click on the empty lane places it.
@@ -864,6 +886,8 @@ mod tests {
 
         right_click(&mut rt, 4.0, 0.0);
         press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).segments_kept, [true, true]);
+        press(&mut rt, "confirm-primary");
         assert_eq!(model(&rt).segments_kept, [true, false]);
         // The last clip cannot go.
         right_click(&mut rt, 1.0, 0.0);
@@ -917,6 +941,8 @@ mod tests {
         assert!((span(&rt).1 - 4.0).abs() < 0.05);
         right_click(&mut rt, 3.0, 2.0);
         press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).redactions.len(), 1);
+        press(&mut rt, "confirm-primary");
         assert!(model(&rt).redactions.is_empty());
     }
 }
