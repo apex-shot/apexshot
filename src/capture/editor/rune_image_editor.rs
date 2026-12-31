@@ -381,6 +381,11 @@ impl RuneImageEditorState {
                 self.pan_start = [0.0, 0.0];
                 self.transform_views.mark_stale();
                 self.sync_transform_views();
+                #[cfg(target_os = "windows")]
+                if !cfg!(test) {
+                    crate::update::open_windows::register_image_editor(self.path.as_deref());
+                    crate::update::open_windows::set_busy(self.busy_exporting());
+                }
             }
             Err(error) => eprintln!("Failed to load image for editing: {error}"),
         }
@@ -1614,7 +1619,7 @@ impl RuneImageEditorState {
         let snapshot = editor.export_snapshot();
         let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
         let exporting = self.exporting.clone();
-        exporting.store(true, std::sync::atomic::Ordering::Release);
+        set_exporting(&exporting, true);
         std::thread::spawn(move || {
             let mut edited = snapshot();
             edited.source_upscale = scale;
@@ -1629,13 +1634,21 @@ impl RuneImageEditorState {
                 }
             };
             // Free the button before the report that redraws it arrives.
-            exporting.store(false, std::sync::atomic::Ordering::Release);
+            set_exporting(&exporting, false);
             let _ = reports.send(report);
             if let Some(waker) = waker {
                 waker();
             }
         });
     }
+}
+
+/// Locks or frees the editor around a background export. On Windows an update
+/// install waits for it too.
+fn set_exporting(exporting: &std::sync::atomic::AtomicBool, on: bool) {
+    exporting.store(on, std::sync::atomic::Ordering::Release);
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::set_busy(on);
 }
 
 fn write_export(editor: &EditorState, path: &std::path::Path) -> Result<(), String> {
@@ -1963,16 +1976,23 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
         ..AppSpec::without_init("ApexShot Editor", size, view)
     };
     let scheme = color_scheme(state.forced_dark);
+    // Settings → Annotate → Always on top.
+    #[cfg(target_os = "windows")]
+    let pinned = crate::config::load_config().annotate_always_on_top;
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::register_image_editor(state.path.as_deref());
     run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
-        App::new(spec(size))
-            .with_state(state)
-            .color_scheme(scheme)
-            .titlebar(
-                Titlebar::new(theme::TOP_CHROME_HEIGHT)
-                    .own_frame(true)
-                    .controls(false),
-            )
+        let app = App::new(spec(size)).with_state(state).color_scheme(scheme);
+        #[cfg(target_os = "windows")]
+        let app = app.window_options(rune::WindowOptions::default().always_on_top(pinned));
+        app.titlebar(
+            Titlebar::new(theme::TOP_CHROME_HEIGHT)
+                .own_frame(true)
+                .controls(false),
+        )
     });
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::unregister();
     Ok(())
 }
 
@@ -2000,6 +2020,9 @@ pub(crate) fn run_fitted<S: 'static>(
     preferred: (f32, f32),
     build: impl FnOnce((f32, f32)) -> App<S> + 'static,
 ) {
+    // Rune would otherwise end the process as the window closes, skipping the
+    // editor's last save, its cleanup and whatever follows the run.
+    rune::orderly_exit();
     rune::run_windows(move |displays| {
         let screen = displays
             .iter()

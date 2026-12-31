@@ -82,6 +82,8 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
         ..Default::default()
     };
     let scheme = image_editor::color_scheme(state.forced_dark);
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::register_video_editor(state.initial.as_deref());
     image_editor::run_fitted((1560.0, 900.0), move |size| {
         App::new(spec(size))
             .with_state(state)
@@ -89,6 +91,8 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
             .color_scheme(scheme)
             .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
     });
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::unregister();
     Ok(())
 }
 
@@ -336,6 +340,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.loading = None;
         match result {
             Ok(model) => {
+                #[cfg(target_os = "windows")]
+                if !cfg!(test) {
+                    crate::update::open_windows::register_video_editor(Some(&model.metadata.path));
+                }
                 s.frame = frame::Picker::default();
                 s.menus = Default::default();
                 s.crop = None;
@@ -361,6 +369,8 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
     }
     if s.export.as_ref().is_some_and(export::Job::finished) {
         s.finished = s.export.take().map(export::Job::finish);
+        #[cfg(target_os = "windows")]
+        crate::update::open_windows::set_busy(false);
         changed = true;
     } else if let Some(job) = &s.export {
         let (percent, _, left) = job.snapshot();
