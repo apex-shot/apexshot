@@ -42,7 +42,13 @@ pub mod preview_launch;
 pub mod promo_slot;
 pub mod qr;
 pub mod recording;
-#[cfg(any(feature = "rune-settings", feature = "rune-history"))]
+#[cfg(feature = "rune-cards")]
+mod rune_cards;
+#[cfg(any(
+    feature = "rune-settings",
+    feature = "rune-history",
+    feature = "rune-cards"
+))]
 mod rune_ui;
 pub mod settings;
 pub(crate) mod studio_entitlement;

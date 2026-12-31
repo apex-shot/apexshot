@@ -113,6 +113,8 @@ rune-settings = ["rune-image-editor"]
 # Experimental Rune port of History, selected with
 # APEXSHOT_HISTORY_BACKEND=rune. It shares the Rune Settings window's controls.
 rune-history = ["rune-image-editor"]
+# Small windows drawn with Rune: offers, sign-in, updates, the display picker.
+rune-cards = ["rune-image-editor"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
 # itself is built for debugging.
