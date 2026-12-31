@@ -29,6 +29,7 @@ fn canvas_watermark_text(
     font_px: f64,
     max_width: f64,
 ) -> CanvasWatermarkText {
+    crate::capture::editor::ui_support::use_bundled_fonts();
     let layout = pangocairo::functions::create_layout(context);
     let mut description = pango::FontDescription::new();
     description.set_family(crate::typography::UI_FONT_FAMILY);

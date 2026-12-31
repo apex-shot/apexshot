@@ -393,6 +393,7 @@ fn shadow(
 }
 
 fn text_layout(context: &Context, text: &str, size: f64, weight: pango::Weight) -> pango::Layout {
+    super::ui_support::use_bundled_fonts();
     let layout = pangocairo::functions::create_layout(context);
     let mut font = pango::FontDescription::new();
     font.set_family(FAMILY);

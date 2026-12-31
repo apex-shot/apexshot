@@ -341,6 +341,7 @@ fn motion_text_layout(
     font_size: f64,
     wrap_width: f64,
 ) -> pango::Layout {
+    crate::capture::editor::ui_support::use_bundled_fonts();
     let layout = pangocairo::functions::create_layout(context);
     let mut description = pango::FontDescription::new();
     description.set_family(&format.font_family);

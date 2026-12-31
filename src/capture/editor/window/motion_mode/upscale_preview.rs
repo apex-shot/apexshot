@@ -444,6 +444,7 @@ impl Tag {
     const PAD_Y: f64 = 3.0;
 
     fn new(context: &Context, text: &str) -> Self {
+        crate::capture::editor::ui_support::use_bundled_fonts();
         let layout = pangocairo::functions::create_layout(context);
         let mut font = pango::FontDescription::new();
         font.set_family("Inter,Noto Sans");
