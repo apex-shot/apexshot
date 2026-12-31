@@ -6754,3 +6754,21 @@ msgstr "选择显示器"
 
 msgid "Pick the screen to capture."
 msgstr "选择要截取的屏幕。"
+
+msgid "Alternate Quick Capture:"
+msgstr "备用快速截取："
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "按键记录会与录屏一起保存，以便编辑器显示键盘快捷键。默认关闭。"
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "像常见预览那样以镜像方式显示摄像头画面。"
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "摄像头画面与视频分开录制，编辑器会将其作为图层添加，可保留或删除。"
+
+msgid "Use Windows defaults"
+msgstr "使用 Windows 默认设置"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "ApexShot 在后台运行时即可使用快捷键。"

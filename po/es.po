@@ -6868,3 +6868,21 @@ msgstr "Elige una pantalla"
 
 msgid "Pick the screen to capture."
 msgstr "Elige la pantalla que quieres capturar."
+
+msgid "Alternate Quick Capture:"
+msgstr "Captura rápida alternativa:"
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "Las pulsaciones se guardan junto a la grabación para que el editor muestre atajos de teclado. Desactivado de forma predeterminada."
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "Muestra la cámara como en un espejo, como suele hacerlo una vista previa."
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "La cámara se graba junto al vídeo y el editor la añade como una capa que puedes conservar o quitar."
+
+msgid "Use Windows defaults"
+msgstr "Usar los valores de Windows"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "Usa los atajos mientras ApexShot se ejecuta en segundo plano."

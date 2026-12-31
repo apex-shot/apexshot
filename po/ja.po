@@ -6762,3 +6762,21 @@ msgstr "ディスプレイを選択"
 
 msgid "Pick the screen to capture."
 msgstr "キャプチャする画面を選んでください。"
+
+msgid "Alternate Quick Capture:"
+msgstr "クイックキャプチャ（代替）:"
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "エディターでキーボードショートカットを表示できるように、キー入力を録画と一緒に保存します。初期設定はオフです。"
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "一般的なプレビューのように、カメラ映像を左右反転して表示します。"
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "カメラは動画とは別に録画され、エディターがレイヤーとして追加します。残すことも削除することもできます。"
+
+msgid "Use Windows defaults"
+msgstr "Windows の初期設定を使う"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "ApexShot がバックグラウンドで動作している間、ショートカットを使用できます。"
