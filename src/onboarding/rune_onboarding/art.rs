@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gtk4::{cairo, gdk_pixbuf, gio, glib, prelude::*};
-use rune::{canvas, el, Color, El, LineCap, Pixels, Shape, SurfaceFit};
+use rune::{canvas, el, Color, El, LineCap, LineJoin, Pixels, Shape, StrokeStyle, SurfaceFit};
 
 use crate::capture::editor::render::cairo_argb_to_rgba_image;
-use crate::capture::editor::window::icon_names;
+use crate::capture::editor::window::icon_names::{self, custom};
 use crate::onboarding::{showcase, OnboardingStep};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -168,7 +168,64 @@ pub(super) fn rasterize(name: &str, ink: u32, edge: i32) -> Option<Pixels> {
     Some(Pixels::from_rgba(width as u32, height as u32, rgba))
 }
 
+/// The line icon Settings and History would draw for `name`. The logos keep
+/// their own artwork.
+fn line_icon(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        custom::OVERLAPPING_WINDOWS_SYMBOLIC => OVERLAPPING_WINDOWS_SYMBOLIC,
+        custom::SETTINGS_SYMBOLIC => SETTINGS_SYMBOLIC,
+        custom::SCREENSHOOTER_SYMBOLIC => SCREENSHOOTER_SYMBOLIC,
+        custom::ARROW2_TOP_RIGHT_SYMBOLIC => ARROW2_TOP_RIGHT_SYMBOLIC,
+        custom::SEARCH => SEARCH,
+        custom::SEARCH_LIGHT => SEARCH_LIGHT,
+        custom::CHECK_SYMBOLIC => CHECK_SYMBOLIC,
+        custom::CHEVRON_LEFT_SYMBOLIC => CHEVRON_LEFT_SYMBOLIC,
+        _ => return None,
+    })
+}
+
+/// Lucide's line art (ISC, see `data/icons/LICENSE-LUCIDE.txt`) with round
+/// ends on its 24-point grid.
+fn lines(paths: &[&str], size: f32, ink: Color) -> El {
+    let width = (size * 0.09).clamp(1.2, 2.0);
+    let style = StrokeStyle::new()
+        .with_cap(LineCap::Round)
+        .with_join(LineJoin::Round);
+    let shape = paths.iter().fold(Shape::new(), |shape, path| {
+        shape.stroke_svg_styled(path, width, &style, ink)
+    });
+    canvas(shape.view_box(24.0, 24.0))
+        .size(size, size)
+        .a11y_hidden()
+        .inert()
+}
+
+const OVERLAPPING_WINDOWS_SYMBOLIC: &[&str] = &[
+    "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2Z",
+    "M10 4v4",
+    "M2 8h20",
+    "M6 4v4",
+];
+const SETTINGS_SYMBOLIC: &[&str] = &[
+    "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
+    "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+];
+const SCREENSHOOTER_SYMBOLIC: &[&str] = &[
+    "M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z",
+    "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+];
+const ARROW2_TOP_RIGHT_SYMBOLIC: &[&str] = &["M13 5H19V11", "M19 5L5 19"];
+const SEARCH: &[&str] = &["m21 21-4.34-4.34", "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"];
+const SEARCH_LIGHT: &[&str] = &["m21 21-4.34-4.34", "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"];
+const CHECK_SYMBOLIC: &[&str] = &["M20 6 9 17l-5-5"];
+const CHEVRON_LEFT_SYMBOLIC: &[&str] = &["m15 18-6-6 6-6"];
+const MINIMIZE: &[&str] = &["M5 12h14"];
+const CLOSE: &[&str] = &["M18 6 6 18", "m6 6 12 12"];
+
 pub(super) fn icon(name: &'static str, size: f32, ink: u32, scale: f32) -> El {
+    if let Some(paths) = line_icon(name) {
+        return lines(paths, size, Color::srgb(ink & 0xFF_FFFF));
+    }
     let edge = (size * scale).round() as i32;
     let pixels = cached(Key::Icon { name, ink, edge }, || rasterize(name, ink, edge));
     picture(pixels, size, size)
@@ -182,19 +239,11 @@ fn glyph(shape: Shape, size: f32) -> El {
 }
 
 pub(super) fn minimize_glyph(ink: Color) -> El {
-    glyph(Shape::new().fill_svg("M4 10h8v2H4z", ink), 16.0)
+    lines(MINIMIZE, 16.0, ink)
 }
 
 pub(super) fn close_glyph(ink: Color) -> El {
-    glyph(
-        Shape::new().stroke_svg(
-            "M4.75 4.75l6.5 6.5M11.25 4.75l-6.5 6.5",
-            1.9,
-            LineCap::Round,
-            ink,
-        ),
-        16.0,
-    )
+    lines(CLOSE, 16.0, ink)
 }
 
 /// The ring of a busy indicator. The arc is turned by the caller.
