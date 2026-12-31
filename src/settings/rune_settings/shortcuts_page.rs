@@ -324,7 +324,7 @@ pub(super) fn keys(shortcut: &str, th: &Theme) -> El {
     caps
 }
 
-/// The popover's colours: keys a shade darker than what they sit on.
+/// The popover's colours.
 struct Look {
     panel: Color,
     edge: Color,
@@ -337,26 +337,33 @@ struct Look {
 
 fn look(th: &Theme) -> Look {
     let rgb = Color::srgb;
-    if th.bg == rgb(0xFFFFFF) {
-        Look {
-            panel: rgb(0xE7E8EC),
-            edge: Color::BLACK.alpha(0.10),
-            face: [rgb(0xFFFFFF), rgb(0xF4F5F7)],
-            lip: rgb(0xB9BBC2),
-            ink: rgb(0x55575E),
-            refused: rgb(0xC8323D),
-            saved: rgb(0x12853F),
-        }
+    let light = th.is_light();
+    let (face, lip, ink, refused, saved) = if light {
+        (
+            [rgb(0xFFFFFF), rgb(0xF4F4F5)],
+            rgb(0xBDBEC2),
+            rgb(0x55575E),
+            rgb(0xC8323D),
+            rgb(0x12853F),
+        )
     } else {
-        Look {
-            panel: rgb(0x2B2B2F),
-            edge: Color::WHITE.alpha(0.10),
-            face: [rgb(0x2A2A2D), rgb(0x1B1B1D)],
-            lip: rgb(0x0B0B0C),
-            ink: rgb(0xB4B4BA),
-            refused: rgb(0xFF8F98),
-            saved: rgb(0x74D99C),
-        }
+        (
+            [rgb(0x262626), rgb(0x191919)],
+            rgb(0x000000),
+            rgb(0xB6B6B6),
+            rgb(0xFF8F98),
+            rgb(0x74D99C),
+        )
+    };
+    Look {
+        // The window's own surface, as the other cards have it.
+        panel: th.panel,
+        edge: th.border_strong,
+        face,
+        lip,
+        ink,
+        refused,
+        saved,
     }
 }
 
