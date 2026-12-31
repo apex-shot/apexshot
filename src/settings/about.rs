@@ -1,8 +1,11 @@
 use crate::i18n::{t, tfmt};
 use gtk4::{prelude::*, Align, Box as GtkBox, Button, Label, Orientation, Separator};
 
-const KOFI_URL: &str = "https://ko-fi.com/codegoddy";
-const CLOUD_PLANS_URL: &str = "https://apexshot.org/pricing";
+pub(super) const KOFI_URL: &str = "https://ko-fi.com/codegoddy";
+pub(super) const CLOUD_PLANS_URL: &str = "https://apexshot.org/pricing";
+pub(super) const RELEASES_URL: &str = "https://github.com/apex-shot/apexshot/releases";
+pub(super) const LATEST_RELEASE_URL: &str = "https://github.com/apex-shot/apexshot/releases/latest";
+pub(super) const WEBSITE_URL: &str = "https://apexshot.org/";
 
 fn open_in_browser(url: &'static str) {
     std::thread::spawn(move || {
@@ -76,7 +79,7 @@ pub fn build_about_section() -> AboutSettingsWidgets {
     check_btn.set_width_request(200);
     check_btn.set_halign(Align::Center);
     check_btn.connect_clicked(|_| {
-        open_in_browser("https://github.com/apex-shot/apexshot/releases");
+        open_in_browser(RELEASES_URL);
     });
 
     let whats_new_btn = Button::with_label(&t("What's New"));
@@ -84,7 +87,7 @@ pub fn build_about_section() -> AboutSettingsWidgets {
     whats_new_btn.set_width_request(200);
     whats_new_btn.set_halign(Align::Center);
     whats_new_btn.connect_clicked(|_| {
-        open_in_browser("https://github.com/apex-shot/apexshot/releases/latest");
+        open_in_browser(LATEST_RELEASE_URL);
     });
 
     update_vbox.append(&check_btn);
@@ -103,7 +106,7 @@ pub fn build_about_section() -> AboutSettingsWidgets {
         btn.add_css_class("about-link-button");
         btn.connect_clicked(|_| {
             std::thread::spawn(move || {
-                let _ = crate::utils::open::open_url("https://apexshot.org/");
+                let _ = crate::utils::open::open_url(WEBSITE_URL);
             });
         });
         btn

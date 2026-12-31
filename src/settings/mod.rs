@@ -32,6 +32,8 @@ pub(crate) mod cloud;
 mod general;
 mod quick_access;
 mod recording;
+#[cfg(feature = "rune-settings")]
+mod rune_settings;
 mod screenshots;
 pub(crate) mod select;
 mod shortcuts;
@@ -228,6 +230,14 @@ fn show_settings_window_with(initial_page: InitialPage) -> anyhow::Result<()> {
             "GIO_LAUNCHED_DESKTOP_FILE_PID",
             std::process::id().to_string(),
         );
+    }
+
+    // This stays below the desktop-entry variables: saving restarts the daemon
+    // only in a session they mark as desktop-managed.
+    #[cfg(feature = "rune-settings")]
+    if rune_settings::selected() {
+        rune_settings::run(initial_page);
+        return Ok(());
     }
 
     let app = Application::builder()

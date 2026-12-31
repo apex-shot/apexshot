@@ -265,6 +265,11 @@ pub fn show_prompt_almost(window: &impl IsA<Window>, limit: &CloudLimit) {
 }
 
 fn show_prompt_with(window: &impl IsA<Window>, limit: &CloudLimit, almost: bool) {
+    // The Rune card is a window of its own, in a process of its own.
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if crate::rune_cards::selected() && crate::cloud::limit_prompt::spawn_card(limit, almost) {
+        return;
+    }
     install_css();
     let parent: &Window = window.upcast_ref();
     let dark = theme_is_dark(parent);
@@ -307,6 +312,11 @@ fn show_prompt_standalone_with(app: &Application, limit: &CloudLimit, almost: bo
 
 /// Run the standalone card as this process's whole GTK application.
 pub fn show_standalone(limit: CloudLimit, almost: bool) -> Result<(), String> {
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if crate::rune_cards::selected() {
+        crate::rune_cards::cloud_limit::run(limit, almost);
+        return Ok(());
+    }
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)

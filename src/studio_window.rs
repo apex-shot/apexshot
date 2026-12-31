@@ -27,6 +27,13 @@ pub fn show() -> anyhow::Result<()> {
     };
     crate::usage_telemetry::record_studio_upsell_shown();
 
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if crate::rune_cards::selected() {
+        let (title, body) = crate::studio_upsell::offer_copy();
+        crate::rune_cards::studio::run(title, body);
+        return Ok(());
+    }
+
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)

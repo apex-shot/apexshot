@@ -6725,3 +6725,159 @@ msgstr "Position du filigrane"
 msgid "or click to browse"
 msgstr "ou cliquez pour parcourir"
 
+
+msgid "After capture"
+msgstr "Après la capture"
+
+msgid "Capture"
+msgstr "Capture"
+
+msgid "Personal"
+msgstr "Personnel"
+
+msgid "Choose how ApexShot looks."
+msgstr "Choisissez l’apparence d’ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "Choisissez ce qui se passe à l’ouverture de session."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "Choisissez où vont les enregistrements et comment ils sont nommés."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "Choisissez où vont les captures et comment elles sont copiées."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "Réglez le son émis par ApexShot lors d’une capture."
+
+msgid "Start captures from the icon in your panel."
+msgstr "Lancez des captures depuis l’icône du panneau."
+
+msgid "The card that appears after a capture."
+msgstr "La carte qui apparaît après une capture."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "Décidez si la carte se ferme d’elle-même."
+
+msgid "What happens while you record."
+msgstr "Ce qui se passe pendant l’enregistrement."
+
+msgid "How the annotation tools draw."
+msgstr "La façon dont les outils d’annotation dessinent."
+
+msgid "The language ApexShot reads text in."
+msgstr "La langue dans laquelle ApexShot lit le texte."
+
+msgid "Show recording controls"
+msgstr "Afficher les commandes d’enregistrement"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "Affiche des commandes pour arrêter et gérer l’enregistrement en cours."
+
+msgid "Record at display scale resolution"
+msgstr "Enregistrer à la résolution de l’échelle d’affichage"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "Utilise la résolution HiDPI de l’écran lorsqu’elle est disponible."
+
+msgid "Do Not Disturb while recording"
+msgstr "Ne pas déranger pendant l’enregistrement"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "Masque les notifications du bureau jusqu’à la fin de l’enregistrement."
+
+msgid "Show countdown"
+msgstr "Afficher le compte à rebours"
+
+msgid "Show a short countdown before recording starts."
+msgstr "Affiche un court compte à rebours avant le début de l’enregistrement."
+
+msgid "Search settings…"
+msgstr "Rechercher dans les réglages…"
+
+msgid "No matching settings"
+msgstr "Aucun réglage correspondant"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "Réunit les canaux audio enregistrés en un seul."
+
+msgid "On"
+msgstr "Activé"
+
+msgid "Open the screenshot and recording menu"
+msgstr "Ouvrir le menu de capture et d’enregistrement"
+
+msgid "Drag to select an area of the screen"
+msgstr "Faites glisser pour sélectionner une zone de l’écran"
+
+msgid "Connected — token is valid."
+msgstr "Connecté : le jeton est valide."
+
+msgid "View uploads"
+msgstr "Voir les envois"
+
+msgid "January"
+msgstr "Janvier"
+
+msgid "February"
+msgstr "Février"
+
+msgid "March"
+msgstr "Mars"
+
+msgid "April"
+msgstr "Avril"
+
+msgid "May"
+msgstr "Mai"
+
+msgid "June"
+msgstr "Juin"
+
+msgid "July"
+msgstr "Juillet"
+
+msgid "August"
+msgstr "Août"
+
+msgid "September"
+msgstr "Septembre"
+
+msgid "October"
+msgstr "Octobre"
+
+msgid "November"
+msgstr "Novembre"
+
+msgid "December"
+msgstr "Décembre"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "Aujourd’hui"
+
+msgid "Earlier this week"
+msgstr "Plus tôt cette semaine"
+
+msgid "Edits"
+msgstr "Modifications"
+
+msgid "No matching captures"
+msgstr "Aucune capture correspondante"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Rien ici ne correspond à « {search} »."
+
+msgid "Select a capture to see its details"
+msgstr "Sélectionnez une capture pour voir ses détails"
+
+msgid "Uploading {name}…"
+msgstr "Envoi de {name}…"
+
+msgid "Choose a display"
+msgstr "Choisissez un écran"
+
+msgid "Pick the screen to capture."
+msgstr "Choisissez l'écran à capturer."

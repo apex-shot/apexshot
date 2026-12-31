@@ -140,6 +140,13 @@ pub(crate) fn watch_window_map(window: &gtk4::ApplicationWindow, kind: LaunchWin
     });
 }
 
+/// The Rune backend's counterpart of [`watch_window_map`], for its first-frame
+/// hook. The attempt is taken once, so later calls send nothing.
+#[cfg(feature = "rune-settings")]
+pub(crate) fn report_rune_window_shown(window: LaunchWindow) {
+    report_launch_window_shown(window, WindowMapped(()));
+}
+
 fn should_report_with(config: &AppConfig, attempt: &LaunchAttempt) -> bool {
     usage_telemetry::telemetry_enabled(config) && canonical_uuid(&attempt.attempt_id).is_some()
 }

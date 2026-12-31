@@ -324,7 +324,7 @@ pub fn save_settings(inputs: &SaveInputs, state: &mut SaveState) -> anyhow::Resu
     config.play_sounds = inputs.play_sounds.is_active();
     config.shutter_sound = combo_value(&inputs.shutter_sound, crate::config::DEFAULT_SHUTTER_SOUND);
     config.show_menu_bar_icon = inputs.show_menu_bar_icon.is_active();
-    config.export_location.clear();
+    drop_legacy_fields(&mut config);
     config.screenshot_export_location = inputs.screenshot_export_location.text().to_string();
     config.video_export_location = inputs.video_export_location.text().to_string();
     config.rec_filename_pattern = inputs.rec_filename_pattern.text().to_string();
@@ -405,7 +405,6 @@ pub fn save_settings(inputs: &SaveInputs, state: &mut SaveState) -> anyhow::Resu
     config.shortcut_capture_fullscreen = button_label_value(&inputs.shortcut_capture_fullscreen);
     config.shortcut_show_last_preview = button_label_value(&inputs.shortcut_show_last_preview);
     config.shortcut_save_last_capture = button_label_value(&inputs.shortcut_save_last_capture);
-    config.shortcut_open_recording_ui.clear();
     config.shortcut_record_screen = button_label_value(&inputs.shortcut_record_screen);
     config.shortcut_recording_stop_save = button_label_value(&inputs.shortcut_recording_stop_save);
 
@@ -430,9 +429,28 @@ pub fn save_settings(inputs: &SaveInputs, state: &mut SaveState) -> anyhow::Resu
     config.xbackbone_api_token = inputs.xbackbone_api_token.text().to_string();
 
     let config = config.sanitized();
+    let outcome = apply_config(&config, state)?;
+    inputs
+        .cloud_auto_upload_sync
+        .note_saved(config.cloud_auto_upload_after_capture);
+    Ok(outcome)
+}
+
+/// Fields older builds wrote that the current settings replaced.
+pub(super) fn drop_legacy_fields(config: &mut crate::config::AppConfig) {
+    config.export_location.clear();
+    config.shortcut_open_recording_ui.clear();
+}
+
+/// Persist a sanitized `config`, then apply what changed since the last save:
+/// hotkeys, login startup and the daemon.
+pub(super) fn apply_config(
+    config: &crate::config::AppConfig,
+    state: &mut SaveState,
+) -> anyhow::Result<SaveOutcome> {
     let effects = persist_and_apply(
         state,
-        &config,
+        config,
         |config| save_config(config).map(|_| ()),
         |effects, config| {
             if effects.sync_hotkeys {
@@ -449,9 +467,6 @@ pub fn save_settings(inputs: &SaveInputs, state: &mut SaveState) -> anyhow::Resu
             Ok(())
         },
     )?;
-    inputs
-        .cloud_auto_upload_sync
-        .note_saved(config.cloud_auto_upload_after_capture);
 
     if effects.language_changed {
         crate::i18n::init(&config.ui_language);

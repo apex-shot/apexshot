@@ -483,6 +483,12 @@ fn primary_action(error: &StudioEntitlementError) -> PrimaryAction {
     }
 }
 
+/// The heading and line of the offer, for a window that draws its own card.
+#[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+pub(crate) fn offer_copy() -> (String, String) {
+    card_copy(&StudioEntitlementError::NotActivated)
+}
+
 fn card_copy(error: &StudioEntitlementError) -> (String, String) {
     match (kind_for(error), error) {
         (Kind::Purchase, _) => {

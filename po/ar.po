@@ -6633,3 +6633,159 @@ msgstr "موضع العلامة المائية"
 msgid "or click to browse"
 msgstr "أو انقر للتصفح"
 
+
+msgid "After capture"
+msgstr "بعد الالتقاط"
+
+msgid "Capture"
+msgstr "الالتقاط"
+
+msgid "Personal"
+msgstr "شخصي"
+
+msgid "Choose how ApexShot looks."
+msgstr "اختر مظهر ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "اختر ما يحدث عند تسجيل الدخول."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "اختر مكان حفظ التسجيلات وأسماءها."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "اختر مكان حفظ لقطات الشاشة وطريقة نسخها."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "تحكم في الصوت الذي يصدره ApexShot عند الالتقاط."
+
+msgid "Start captures from the icon in your panel."
+msgstr "ابدأ الالتقاط من الأيقونة في اللوحة."
+
+msgid "The card that appears after a capture."
+msgstr "البطاقة التي تظهر بعد الالتقاط."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "حدد ما إذا كانت البطاقة تُغلق من تلقاء نفسها."
+
+msgid "What happens while you record."
+msgstr "ما يحدث أثناء التسجيل."
+
+msgid "How the annotation tools draw."
+msgstr "كيف ترسم أدوات التعليق التوضيحي."
+
+msgid "The language ApexShot reads text in."
+msgstr "اللغة التي يقرأ بها ApexShot النص."
+
+msgid "Show recording controls"
+msgstr "إظهار عناصر التحكم في التسجيل"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "يعرض عناصر لإيقاف التسجيل الجاري وإدارته."
+
+msgid "Record at display scale resolution"
+msgstr "التسجيل بدقة مقياس العرض"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "استخدام دقة HiDPI للشاشة عند توفرها."
+
+msgid "Do Not Disturb while recording"
+msgstr "عدم الإزعاج أثناء التسجيل"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "إخفاء إشعارات سطح المكتب حتى انتهاء التسجيل."
+
+msgid "Show countdown"
+msgstr "إظهار العد التنازلي"
+
+msgid "Show a short countdown before recording starts."
+msgstr "إظهار عد تنازلي قصير قبل بدء التسجيل."
+
+msgid "Search settings…"
+msgstr "البحث في الإعدادات…"
+
+msgid "No matching settings"
+msgstr "لا توجد إعدادات مطابقة"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "دمج قنوات الصوت المسجلة في قناة واحدة."
+
+msgid "On"
+msgstr "مفعّل"
+
+msgid "Open the screenshot and recording menu"
+msgstr "فتح قائمة لقطات الشاشة والتسجيل"
+
+msgid "Drag to select an area of the screen"
+msgstr "اسحب لتحديد منطقة من الشاشة"
+
+msgid "Connected — token is valid."
+msgstr "تم الاتصال — الرمز صالح."
+
+msgid "View uploads"
+msgstr "عرض الملفات المرفوعة"
+
+msgid "January"
+msgstr "يناير"
+
+msgid "February"
+msgstr "فبراير"
+
+msgid "March"
+msgstr "مارس"
+
+msgid "April"
+msgstr "أبريل"
+
+msgid "May"
+msgstr "مايو"
+
+msgid "June"
+msgstr "يونيو"
+
+msgid "July"
+msgstr "يوليو"
+
+msgid "August"
+msgstr "أغسطس"
+
+msgid "September"
+msgstr "سبتمبر"
+
+msgid "October"
+msgstr "أكتوبر"
+
+msgid "November"
+msgstr "نوفمبر"
+
+msgid "December"
+msgstr "ديسمبر"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "اليوم"
+
+msgid "Earlier this week"
+msgstr "في وقت سابق من هذا الأسبوع"
+
+msgid "Edits"
+msgstr "التعديلات"
+
+msgid "No matching captures"
+msgstr "لا توجد لقطات مطابقة"
+
+msgid "Nothing here matches “{search}”."
+msgstr "لا شيء هنا يطابق «{search}»."
+
+msgid "Select a capture to see its details"
+msgstr "اختر لقطة لعرض تفاصيلها"
+
+msgid "Uploading {name}…"
+msgstr "جارٍ رفع {name}…"
+
+msgid "Choose a display"
+msgstr "اختر شاشة"
+
+msgid "Pick the screen to capture."
+msgstr "اختر الشاشة المراد التقاطها."

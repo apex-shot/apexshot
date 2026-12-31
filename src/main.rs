@@ -118,6 +118,14 @@ fn main() {
         std::process::exit(apexshot::cloud::upload_helper::run_command(&args[2..]));
     }
 
+    // The display picker another ApexShot process is waiting on.
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if args.get(1).map(String::as_str) == Some("display-picker") {
+        std::process::exit(apexshot::overlay::run_display_picker(
+            args.get(2).map(String::as_str),
+        ));
+    }
+
     apexshot::recording::dnd::recover_stale_gnome_dnd();
 
     if args.len() < 2 {
@@ -229,6 +237,12 @@ fn main() {
             }
             return;
         }
+        #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+        "sign-in-card" => {
+            std::process::exit(apexshot::cloud::sign_in::run_card(
+                args.get(2).map(String::as_str),
+            ));
+        }
         "studio-offer" => {
             if let Err(error) = apexshot::studio_window::show() {
                 eprintln!("Failed to open the Studio offer window: {error}");
@@ -251,7 +265,12 @@ fn main() {
             return;
         }
         "history-internal" => {
-            if let Err(e) = apexshot::history::show_history_window() {
+            let shown = if args.iter().any(|argument| argument == "--cloud") {
+                apexshot::history::show_history_window_on_cloud()
+            } else {
+                apexshot::history::show_history_window()
+            };
+            if let Err(e) = shown {
                 eprintln!("Failed to open history window: {e}");
                 std::process::exit(1);
             }
@@ -646,10 +665,13 @@ async fn async_main(args: Vec<String>) {
         "history" => {
             // Run history as a subprocess to avoid tokio runtime conflicts
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot"));
-            let status = std::process::Command::new(&exe)
-                .arg("history-internal")
-                .status()
-                .expect("Failed to spawn history");
+            let mut command = std::process::Command::new(&exe);
+            command.arg("history-internal");
+            // Settings links straight to the uploads.
+            if args.iter().any(|argument| argument == "--cloud") {
+                command.arg("--cloud");
+            }
+            let status = command.status().expect("Failed to spawn history");
             if !status.success() {
                 std::process::exit(status.code().unwrap_or(1));
             }

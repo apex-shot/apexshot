@@ -6705,3 +6705,159 @@ msgstr "Posição da marca d'água"
 msgid "or click to browse"
 msgstr "ou clique para procurar"
 
+
+msgid "After capture"
+msgstr "Depois da captura"
+
+msgid "Capture"
+msgstr "Captura"
+
+msgid "Personal"
+msgstr "Pessoal"
+
+msgid "Choose how ApexShot looks."
+msgstr "Escolha a aparência do ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "Escolha o que acontece ao iniciar a sessão."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "Escolha onde as gravações são salvas e como são nomeadas."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "Escolha onde as capturas são salvas e como são copiadas."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "Controle o som que o ApexShot emite ao capturar."
+
+msgid "Start captures from the icon in your panel."
+msgstr "Inicie capturas pelo ícone no painel."
+
+msgid "The card that appears after a capture."
+msgstr "O cartão que aparece após uma captura."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "Decida se o cartão fecha sozinho."
+
+msgid "What happens while you record."
+msgstr "O que acontece enquanto você grava."
+
+msgid "How the annotation tools draw."
+msgstr "Como as ferramentas de anotação desenham."
+
+msgid "The language ApexShot reads text in."
+msgstr "O idioma em que o ApexShot lê o texto."
+
+msgid "Show recording controls"
+msgstr "Mostrar controles de gravação"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "Exibe controles para parar e gerenciar uma gravação em andamento."
+
+msgid "Record at display scale resolution"
+msgstr "Gravar na resolução da escala da tela"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "Usa a resolução HiDPI da tela quando disponível."
+
+msgid "Do Not Disturb while recording"
+msgstr "Não perturbe durante a gravação"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "Suprime as notificações da área de trabalho até o fim da gravação."
+
+msgid "Show countdown"
+msgstr "Mostrar contagem regressiva"
+
+msgid "Show a short countdown before recording starts."
+msgstr "Mostra uma breve contagem regressiva antes de gravar."
+
+msgid "Search settings…"
+msgstr "Pesquisar configurações…"
+
+msgid "No matching settings"
+msgstr "Nenhuma configuração encontrada"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "Combina os canais de áudio gravados em um só."
+
+msgid "On"
+msgstr "Ativado"
+
+msgid "Open the screenshot and recording menu"
+msgstr "Abrir o menu de capturas e gravação"
+
+msgid "Drag to select an area of the screen"
+msgstr "Arraste para selecionar uma área da tela"
+
+msgid "Connected — token is valid."
+msgstr "Conectado: o token é válido."
+
+msgid "View uploads"
+msgstr "Ver envios"
+
+msgid "January"
+msgstr "Janeiro"
+
+msgid "February"
+msgstr "Fevereiro"
+
+msgid "March"
+msgstr "Março"
+
+msgid "April"
+msgstr "Abril"
+
+msgid "May"
+msgstr "Maio"
+
+msgid "June"
+msgstr "Junho"
+
+msgid "July"
+msgstr "Julho"
+
+msgid "August"
+msgstr "Agosto"
+
+msgid "September"
+msgstr "Setembro"
+
+msgid "October"
+msgstr "Outubro"
+
+msgid "November"
+msgstr "Novembro"
+
+msgid "December"
+msgstr "Dezembro"
+
+msgid "{month} {year}"
+msgstr "{month} de {year}"
+
+msgid "Today"
+msgstr "Hoje"
+
+msgid "Earlier this week"
+msgstr "No início desta semana"
+
+msgid "Edits"
+msgstr "Edições"
+
+msgid "No matching captures"
+msgstr "Nenhuma captura correspondente"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Nada aqui corresponde a “{search}”."
+
+msgid "Select a capture to see its details"
+msgstr "Selecione uma captura para ver os detalhes"
+
+msgid "Uploading {name}…"
+msgstr "Enviando {name}…"
+
+msgid "Choose a display"
+msgstr "Escolha uma tela"
+
+msgid "Pick the screen to capture."
+msgstr "Escolha a tela a capturar."

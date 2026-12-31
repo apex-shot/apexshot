@@ -6606,3 +6606,159 @@ msgstr "透かしの位置"
 msgid "or click to browse"
 msgstr "またはクリックして参照"
 
+
+msgid "After capture"
+msgstr "キャプチャ後"
+
+msgid "Capture"
+msgstr "キャプチャ"
+
+msgid "Personal"
+msgstr "個人"
+
+msgid "Choose how ApexShot looks."
+msgstr "ApexShot の外観を選びます。"
+
+msgid "Choose what happens when you sign in."
+msgstr "サインイン時の動作を選びます。"
+
+msgid "Choose where recordings go and what they are called."
+msgstr "録画の保存先と名前を選びます。"
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "スクリーンショットの保存先とコピー方法を選びます。"
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "キャプチャ時の ApexShot の音を設定します。"
+
+msgid "Start captures from the icon in your panel."
+msgstr "パネルのアイコンからキャプチャを開始します。"
+
+msgid "The card that appears after a capture."
+msgstr "キャプチャ後に表示されるカードです。"
+
+msgid "Decide whether the card leaves on its own."
+msgstr "カードを自動で閉じるかを選びます。"
+
+msgid "What happens while you record."
+msgstr "録画中の動作です。"
+
+msgid "How the annotation tools draw."
+msgstr "注釈ツールの描き方です。"
+
+msgid "The language ApexShot reads text in."
+msgstr "ApexShot が文字を読み取る言語です。"
+
+msgid "Show recording controls"
+msgstr "録画コントロールを表示"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "録画の停止と管理を行うコントロールを表示します。"
+
+msgid "Record at display scale resolution"
+msgstr "表示スケールの解像度で録画"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "利用できる場合はディスプレイの HiDPI 解像度を使います。"
+
+msgid "Do Not Disturb while recording"
+msgstr "録画中はおやすみモード"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "録画が終わるまでデスクトップ通知を抑止します。"
+
+msgid "Show countdown"
+msgstr "カウントダウンを表示"
+
+msgid "Show a short countdown before recording starts."
+msgstr "録画開始前に短いカウントダウンを表示します。"
+
+msgid "Search settings…"
+msgstr "設定を検索…"
+
+msgid "No matching settings"
+msgstr "一致する設定はありません"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "録音した音声チャンネルを1つにまとめます。"
+
+msgid "On"
+msgstr "オン"
+
+msgid "Open the screenshot and recording menu"
+msgstr "スクリーンショットと録画のメニューを開きます"
+
+msgid "Drag to select an area of the screen"
+msgstr "ドラッグして画面の範囲を選択します"
+
+msgid "Connected — token is valid."
+msgstr "接続しました。トークンは有効です。"
+
+msgid "View uploads"
+msgstr "アップロードを表示"
+
+msgid "January"
+msgstr "1月"
+
+msgid "February"
+msgstr "2月"
+
+msgid "March"
+msgstr "3月"
+
+msgid "April"
+msgstr "4月"
+
+msgid "May"
+msgstr "5月"
+
+msgid "June"
+msgstr "6月"
+
+msgid "July"
+msgstr "7月"
+
+msgid "August"
+msgstr "8月"
+
+msgid "September"
+msgstr "9月"
+
+msgid "October"
+msgstr "10月"
+
+msgid "November"
+msgstr "11月"
+
+msgid "December"
+msgstr "12月"
+
+msgid "{month} {year}"
+msgstr "{month}（{year}年）"
+
+msgid "Today"
+msgstr "今日"
+
+msgid "Earlier this week"
+msgstr "今週"
+
+msgid "Edits"
+msgstr "編集"
+
+msgid "No matching captures"
+msgstr "一致するキャプチャがありません"
+
+msgid "Nothing here matches “{search}”."
+msgstr "「{search}」に一致するものはありません。"
+
+msgid "Select a capture to see its details"
+msgstr "キャプチャを選択すると詳細が表示されます"
+
+msgid "Uploading {name}…"
+msgstr "{name}をアップロード中…"
+
+msgid "Choose a display"
+msgstr "ディスプレイを選択"
+
+msgid "Pick the screen to capture."
+msgstr "キャプチャする画面を選んでください。"
