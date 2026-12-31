@@ -26,6 +26,12 @@ from any output pixel; the 8-pixel halo covers that reach, so core pixels match
 what the network would produce on the whole image. Halo pixels beyond the image
 edge repeat the nearest edge pixel.
 
+Both networks clip between layers, which darkens saturated colours when values
+sit at the ends of the range: pure green came out 46 levels darker at 2×.
+ApexShot maps each input value `v` to `h + (1 − 2h)·v` and reverses the mapping
+on the output, with `h` = 0.2 for 2× and 0.1 for 4×. Flat colours then come out
+within two levels.
+
 Alpha is handled outside the network. Each input sample is premultiplied by its
 source alpha before inference, and each output colour is decoded by dividing by
 the enlarged alpha. That enlarged alpha is the source alpha resampled with

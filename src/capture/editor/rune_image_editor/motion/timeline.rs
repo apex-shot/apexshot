@@ -93,25 +93,22 @@ impl Inspector {
         });
     }
 
-    /// What the worker needs to draw the frame at the playhead.
+    /// Whether the canvas shows the timeline's own frames.
+    pub(in crate::capture::editor::rune_image_editor) fn plays_video(&self) -> bool {
+        self.active() && self.timeline.live && self.transition.is_none()
+    }
+
+    /// The entrance or exit being shown over the still.
     pub(in crate::capture::editor::rune_image_editor) fn frame(&self) -> Option<Frame> {
-        if let Some(transition) = &self.transition {
-            let effect = if transition.exit {
-                self.model.exit_animation
-            } else {
-                self.model.enter_animation
-            };
-            return Some(Frame {
-                edge: Some((effect, transition.exit, transition.progress)),
-                titles: self.still_titles(),
-            });
-        }
-        self.live().then(|| Frame {
-            edge: crate::capture::editor::window::motion_render::edge_at(
-                &self.model,
-                self.model.playhead,
-            ),
-            titles: self.titles().cloned(),
+        let transition = self.transition.as_ref()?;
+        let effect = if transition.exit {
+            self.model.exit_animation
+        } else {
+            self.model.enter_animation
+        };
+        Some(Frame {
+            edge: Some((effect, transition.exit, transition.progress)),
+            titles: self.still_titles(),
         })
     }
 

@@ -28,7 +28,10 @@ const PAD_SIZE: f32 = 112.0;
 const PAD_TRAVEL: f32 = 40.0;
 
 pub(super) fn appearance_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
-    let mut sidebar = widgets::sidebar(t).key("left-sidebar").child(share_row(t));
+    let sharing = s.share_busy.load(std::sync::atomic::Ordering::Acquire);
+    let mut sidebar = widgets::sidebar(t)
+        .key("left-sidebar")
+        .child(share_row(sharing, t));
     if s.motion.active() {
         sidebar = sidebar.child(super::motion::navigation(s, t));
         if let Some(page) = super::motion::left_page(s, t) {
@@ -41,8 +44,10 @@ pub(super) fn appearance_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
     ))
 }
 
-fn share_row(t: &Theme) -> El {
+/// `busy` while the upload runs; a video is encoded first, which takes a while.
+fn share_row(busy: bool, t: &Theme) -> El {
     let blue = Color::srgb(0x0A84FF);
+    let label = if busy { "Sharing…" } else { "Share" };
     row()
         .key("share-row")
         .w_full()
@@ -56,9 +61,12 @@ fn share_row(t: &Theme) -> El {
             row()
                 .key("share-button")
                 .role("button")
-                .label("Share")
+                .label(label)
                 .focusable(true)
-                .w(92.0)
+                .min_w(92.0)
+                .px(10.0)
+                .disabled(busy)
+                .opacity(if busy { 0.6 } else { 1.0 })
                 .h(30.0)
                 .gap(6.0)
                 .radius(8.0)
@@ -69,7 +77,7 @@ fn share_row(t: &Theme) -> El {
                 .press(t.press)
                 .cursor(Cursor::Pointer)
                 .child(icons::icon(Icon::ShareNodes, 16.0, Color::WHITE))
-                .child(widgets::label("Share", 13.0, 500.0, Color::WHITE))
+                .child(widgets::label(label, 13.0, 500.0, Color::WHITE))
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.share_image()),
         )
         .child(

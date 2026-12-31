@@ -104,10 +104,9 @@ impl RuneImageEditorState {
             }
             if !posed {
                 if let Some(mut t) = self.view_transform() {
-                    if let Some(fit) = self.motion.card_fit(self.title_scene()) {
-                        t.offset_x = t.offset_x * fit.scale + fit.x;
-                        t.offset_y = t.offset_y * fit.scale + fit.y;
-                        t.scale *= fit.scale;
+                    if let Some(shift) = self.motion.card_shift(self.title_scene()) {
+                        t.offset_x += shift.x;
+                        t.offset_y += shift.y;
                     }
                     draw_document(&context, editor, t, self.motion.active());
                 }

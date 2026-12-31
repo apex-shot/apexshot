@@ -20,6 +20,8 @@ use crate::recording::editor::model::{
 pub(super) mod drag;
 #[path = "motion/easing.rs"]
 mod easing;
+#[path = "motion/export.rs"]
+pub(super) mod export;
 #[path = "motion/preview.rs"]
 mod preview;
 pub(super) use preview::Sample;

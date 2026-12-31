@@ -113,30 +113,15 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             } else {
                 canvas
             };
-            // In Motion the card shrinks into the room the titles leave, and a
-            // zoomed card is cropped there.
-            let fit = s.motion.card_fit(s.title_scene());
-            let zoomed = s.transform().zoom > 1.001;
-            let (scale, left, top) = fit.map_or((1.0, x, y), |fit| {
-                (
-                    fit.scale as f32,
-                    x * fit.scale as f32 + fit.x as f32,
-                    y * fit.scale as f32 + fit.y as f32,
-                )
-            });
-            let [clip_x, clip_y, clip_w, clip_h] = fit
-                .filter(|_| zoomed)
-                .map_or([x, y, w, h], |fit| fit.region.map(|v| v as f32));
+            // In Motion the card moves aside for the titles, as in the video,
+            // and the frame crops it.
+            let shift = s.motion.card_shift(s.title_scene()).unwrap_or_default();
             canvas.child(
                 el().key("card-frame")
-                    .absolute(clip_x, clip_y)
-                    .size(clip_w, clip_h)
+                    .absolute(x, y)
+                    .size(w, h)
                     .clip_rounded(s.frame_radius())
-                    .child(
-                        layer("image", &s.pixels)
-                            .size(w * scale, h * scale)
-                            .absolute(left - clip_x, top - clip_y),
-                    ),
+                    .child(layer("image", &s.pixels).absolute(shift.x as f32, shift.y as f32)),
             )
         } else {
             canvas

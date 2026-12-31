@@ -322,7 +322,7 @@ pub(in crate::capture::editor) mod cursor;
 mod custom_color;
 mod effects;
 mod empty_state;
-mod events;
+pub(in crate::capture::editor) mod events;
 mod floating_bar;
 mod focus_bar;
 pub(super) mod font_previews;

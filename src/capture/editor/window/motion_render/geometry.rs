@@ -126,7 +126,7 @@ pub(super) fn motion_source_size(surface: &ImageSurface, card_scale: f64) -> (f6
 /// The composition canvas for a still: source dimensions, the shared
 /// Appearance and the Frame ratio in one place, for the backdrop clip, the
 /// card, the controls and the export size.
-pub(super) fn motion_canvas(
+pub(in crate::capture::editor) fn motion_canvas(
     source_w: f64,
     source_h: f64,
     appearance: &MotionAppearance,

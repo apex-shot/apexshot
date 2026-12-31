@@ -24,7 +24,9 @@ use crate::capture::editor::window::motion_mode::{
     draw_comparison, input_unavailable_reason, mode_label, placement, progress_message,
     render_comparison, worth_enlarging, Look, Placement, Zoom,
 };
+use crate::capture::editor::window::motion_render::motion_frame_output_size;
 use crate::i18n::{t as tr, tfmt};
+use crate::recording::editor::model::MotionState;
 use crate::studio_entitlement::{StudioAccess, StudioCapabilities};
 
 const PANEL: f32 = 272.0;
@@ -40,6 +42,8 @@ pub(super) enum Upscale {
 }
 
 pub(super) struct Compare {
+    /// The video being exported; the frame keeps its size whatever the mode.
+    motion: Option<MotionState>,
     mode: SourceUpscale,
     zoom: Zoom,
     divider: f64,
@@ -92,19 +96,19 @@ impl RuneImageEditorState {
     /// Raises the question when this export is small enough to be worth
     /// enhancing. Returns whether it did.
     pub(super) fn offer_upscale(&mut self) -> bool {
-        if self.motion.active() {
-            return false;
-        }
+        let motion = self.video_project();
         let Some(editor) = &self.editor else {
             return false;
         };
         let source = editor.working_image.dimensions();
+        let frame = motion.as_ref().map(|motion| video_size(source, motion));
         if source.0 == 0
-            || !worth_enlarging(source, None)
+            || !worth_enlarging(source, frame)
             || input_unavailable_reason(source).is_some()
-            || editor
-                .validate_upscale_export(SourceUpscale::Neural2x)
-                .is_err()
+            || (motion.is_none()
+                && editor
+                    .validate_upscale_export(SourceUpscale::Neural2x)
+                    .is_err())
         {
             return false;
         }
@@ -112,19 +116,27 @@ impl RuneImageEditorState {
             let (w, h) = editor.export_dimensions(mode);
             format!("{w} × {h} px")
         };
-        let detail = tfmt(
-            "Studio can enlarge your edited image from {before} to {after} at 2×.",
-            &[
-                ("before", &size(SourceUpscale::Off)),
-                ("after", &size(SourceUpscale::Neural2x)),
-            ],
-        );
+        let detail = if motion.is_some() {
+            tfmt(
+                "Studio can enhance your {size} image without changing the video frame size.",
+                &[("size", &format!("{} × {} px", source.0, source.1))],
+            )
+        } else {
+            tfmt(
+                "Studio can enlarge your edited image from {before} to {after} at 2×.",
+                &[
+                    ("before", &size(SourceUpscale::Off)),
+                    ("after", &size(SourceUpscale::Neural2x)),
+                ],
+            )
+        };
         self.close_menu();
         self.upscale = Some(Upscale::Ask { detail });
         true
     }
 
     fn compare_upscale(&mut self) {
+        let motion = self.video_project();
         let Some(editor) = &self.editor else { return };
         let access = crate::studio_entitlement::studio_access(capabilities());
         let licensed = matches!(access, StudioAccess::Licensed);
@@ -140,14 +152,19 @@ impl RuneImageEditorState {
             error: None,
             progress: tr("Preparing before / after preview…"),
             source: editor.working_image.dimensions(),
-            outputs: [
-                editor.export_dimensions(SourceUpscale::Neural2x),
-                editor.export_dimensions(SourceUpscale::Neural4x),
-            ],
+            outputs: match &motion {
+                Some(motion) => [video_size(editor.working_image.dimensions(), motion); 2],
+                None => [
+                    editor.export_dimensions(SourceUpscale::Neural2x),
+                    editor.export_dimensions(SourceUpscale::Neural4x),
+                ],
+            },
             four_unavailable: editor
                 .validate_upscale_export(SourceUpscale::Neural4x)
                 .err()
+                .filter(|_| motion.is_none())
                 .map(|reason| tr(&reason)),
+            motion,
             note: (!licensed).then(|| {
                 crate::studio_trial::tooltip_text(access)
                     .unwrap_or_else(|| tr("Upscaling requires Studio. Previewing is free."))
@@ -174,12 +191,20 @@ impl RuneImageEditorState {
         c.progress = tr("Preparing before / after preview…");
         let snapshot = editor.export_snapshot();
         let (width, height) = c.source;
-        let (mode, cancel) = (c.mode, c.cancel.clone());
+        let (mode, cancel, motion) = (c.mode, c.cancel.clone(), c.motion.clone());
+        let prefers_dark = self.forced_dark.unwrap_or(true);
         let done = Arc::new(AtomicUsize::new(0));
         let tiles = done.clone();
         let (send, result) = mpsc::channel();
         std::thread::spawn(move || {
-            let rendered = render_comparison(snapshot(), mode, None, false, &cancel, &tiles);
+            let rendered = render_comparison(
+                snapshot(),
+                mode,
+                motion.as_ref(),
+                prefers_dark,
+                &cancel,
+                &tiles,
+            );
             if send.send(rendered).is_ok() {
                 wake();
             }
@@ -241,6 +266,11 @@ impl RuneImageEditorState {
         self.upscale = None;
         self.export_scaled(scale, tx);
     }
+}
+
+fn video_size((width, height): (u32, u32), motion: &MotionState) -> (u32, u32) {
+    let (width, height) = motion_frame_output_size(f64::from(width), f64::from(height), motion);
+    (width.max(0) as u32, height.max(0) as u32)
 }
 
 fn compare(s: &mut RuneImageEditorState) -> Option<&mut Compare> {

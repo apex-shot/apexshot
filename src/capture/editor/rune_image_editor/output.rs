@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::modal::{self, ModalHost};
+use super::motion::export;
 use super::{cloud_cards, Report, RuneImageEditorState};
 use crate::capture::editor::state::EditorState;
+use crate::capture::editor::upscale::SourceUpscale;
 use crate::i18n::t;
 use crate::utils::notify::{desktop_notification, desktop_notification_important};
 
@@ -65,12 +67,14 @@ impl RuneImageEditorState {
 
     pub(super) fn share_image(&mut self) {
         let Some((capabilities, snapshot)) = self
-            .editor
-            .as_ref()
-            .map(|editor| (editor.studio_capabilities(), editor.export_snapshot()))
+            .export_capabilities()
+            .zip(self.editor.as_ref().map(|editor| editor.export_snapshot()))
         else {
             return;
         };
+        // Motion shares the video it would export.
+        let motion = self.video_project();
+        let prefers_dark = self.forced_dark.unwrap_or(true);
         if !self.studio_gate(capabilities, |s, _| s.share_image(), None) {
             return;
         }
@@ -94,6 +98,12 @@ impl RuneImageEditorState {
             .and_then(|path| path.file_name())
             .map(|name| name.to_os_string())
             .unwrap_or_else(|| "upload.png".into());
+        let name = match &motion {
+            Some(_) => std::path::Path::new(&name)
+                .with_extension("mp4")
+                .into_os_string(),
+            None => name,
+        };
         let sender = self.reports.send.clone();
         let waker = self.waker.clone();
         let busy = self.share_busy.clone();
@@ -107,13 +117,17 @@ impl RuneImageEditorState {
             let file = directory.join(name);
             let prepared = std::fs::create_dir_all(&directory)
                 .map_err(|error| error.to_string())
-                .and_then(|()| {
-                    snapshot()
+                .and_then(|()| match &motion {
+                    Some(motion) => {
+                        export::write(snapshot(), motion, SourceUpscale::Off, prefers_dark, &file)
+                            .map(|_| ())
+                    }
+                    None => snapshot()
                         .to_final_image()
                         .and_then(|image| {
                             crate::capture::editor::io_ops::save_edited_image_snapshot(&file, image)
                         })
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string()),
                 });
             let mut reports = Vec::new();
             match prepared {
@@ -154,10 +168,14 @@ impl RuneImageEditorState {
                 Err(error) => desktop_notification_important(&t("Upload failed"), &error),
             }
             let _ = std::fs::remove_dir_all(&directory);
+            // Free the button before the report that redraws it arrives.
+            busy.store(false, Ordering::SeqCst);
+            if reports.is_empty() {
+                reports.push(Report::Done);
+            }
             for report in reports {
                 let _ = sender.send(report);
             }
-            busy.store(false, Ordering::SeqCst);
             if let Some(waker) = waker {
                 waker();
             }

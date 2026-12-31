@@ -483,6 +483,9 @@ impl RuneImageEditorState {
     }
 
     fn render_job(&mut self, draft: Option<AnnotationAction>, canvas: bool) {
+        let video = (canvas && self.motion.plays_video())
+            .then(|| self.video_project())
+            .flatten();
         let (Some(editor), Some(renderer)) = (&self.editor, &mut self.renderer) else {
             return;
         };
@@ -502,6 +505,8 @@ impl RuneImageEditorState {
         let job = |draft| render::Job {
             titles: titles.clone(),
             frame: frame.clone(),
+            video: video.clone(),
+            motion: self.motion.active(),
             snapshot: Box::new(self.motion.preview_snapshot(editor)),
             draft,
             edge,
@@ -1502,12 +1507,26 @@ impl RuneImageEditorState {
         );
     }
 
+    /// What the current output needs: Motion's video always needs Studio, a
+    /// still only for its Studio looks.
+    pub(super) fn export_capabilities(
+        &self,
+    ) -> Option<crate::studio_entitlement::StudioCapabilities> {
+        let editor = self.editor.as_ref()?;
+        Some(if self.motion.active() {
+            crate::studio_entitlement::capabilities_for_motion_export()
+        } else {
+            editor.studio_capabilities()
+        })
+    }
+
+    /// An export holds the editor until its file is written.
+    fn busy_exporting(&self) -> bool {
+        self.exporting.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
-        let Some(capabilities) = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.studio_capabilities())
-        else {
+        let Some(capabilities) = self.export_capabilities() else {
             return;
         };
         if self.exporting.load(std::sync::atomic::Ordering::Acquire) {
@@ -1524,16 +1543,13 @@ impl RuneImageEditorState {
     }
 
     fn export_scaled(&mut self, scale: SourceUpscale, tx: &mut Tx) {
-        let Some(mut capabilities) = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.studio_capabilities())
-        else {
+        let Some(mut capabilities) = self.export_capabilities() else {
             return;
         };
+        let video = self.motion.active();
         capabilities.image_upscale = scale != SourceUpscale::Off;
         let choice = std::rc::Rc::new(std::cell::Cell::new(scale));
-        let escape = (scale != SourceUpscale::Off).then(|| {
+        let escape = (!video && scale != SourceUpscale::Off).then(|| {
             let choice = choice.clone();
             modal::StudioEscape {
                 label: crate::i18n::t("Export without upscaling"),
@@ -1548,6 +1564,10 @@ impl RuneImageEditorState {
             return;
         }
         let access = crate::studio_entitlement::studio_access(capabilities);
+        if video {
+            self.choose_video(scale, access, tx);
+            return;
+        }
         let file_name = self
             .path
             .as_ref()
@@ -1816,6 +1836,12 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .children(s.motion.font_popup(&t))
         .children(s.clip_menu(&t))
         .children(upscale_sheet::view(s, window, &t, dark))
+        // Like the other editor, nothing is editable while a file is written.
+        .children(s.busy_exporting().then(|| {
+            el().key("export-lock")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
+        }))
         .children(modal::view(s, &t, dark))
 }
 
@@ -1867,7 +1893,7 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-    if s.modals.is_open() {
+    if s.modals.is_open() || s.busy_exporting() {
         return false;
     }
     if s.upscale.is_some() {
@@ -2278,10 +2304,8 @@ mod tests {
         rt.frame(0.1);
         // How far the card's middle stands from the frame's.
         let shift = |s: &RuneImageEditorState| {
-            let fit = s.motion.card_fit(s.title_scene()).unwrap();
-            let (x, y, w, h) = s.image_rect().unwrap();
-            let (x, y) = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
-            (x * fit.scale + fit.x - x, y * fit.scale + fit.y - y)
+            let shift = s.motion.card_shift(s.title_scene()).unwrap();
+            (shift.x, shift.y)
         };
         rt.click("text-anchor-1");
         rt.update(|s, tx| {
@@ -2340,13 +2364,6 @@ mod tests {
         // A side title moves the card sideways only.
         let left = shift(&rt.state);
         assert!(left.0 > 0.0 && left.1.abs() < 1.0, "{left:?}");
-        // Any pose stays inside the frame, whole and clear of the title.
-        let fit = rt.state.motion.card_fit(rt.state.title_scene()).unwrap();
-        let (x, y, w, h) = rt.state.image_rect().unwrap();
-        let [left, top, width, height] = fit.region.map(|v| v as f32);
-        assert!(fit.scale <= 1.0);
-        assert!(left > x && left + width <= x + w, "{:?}", fit.region);
-        assert!(top >= y && top + height <= y + h, "{:?}", fit.region);
     }
 
     #[test]
