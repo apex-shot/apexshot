@@ -342,6 +342,13 @@ impl EditorState {
             let after = self.document_snapshot();
             let mut before = after.clone();
             before.actions.pop();
+            // A restored document has no earlier picture to go back to, so the
+            // effects are drawn again without the one being removed.
+            if Self::action_requires_effect_rebuild(&action) {
+                let mut working = (*before.base_image).clone();
+                super::apply_effect_actions(&mut working, &before.actions);
+                before.working_image = Arc::new(working);
+            }
             let next_number_after_undo = match &action {
                 AnnotationAction::Number { number, style, .. }
                     if *style == self.numbering_style =>

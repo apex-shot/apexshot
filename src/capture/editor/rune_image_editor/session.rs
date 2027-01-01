@@ -643,6 +643,20 @@ mod tests {
     }
 
     #[test]
+    fn undoing_a_restored_redaction_shows_what_the_document_now_holds() {
+        let capture = Capture::new("undo-restored");
+        persist_image_session(&capture.path, &capture.redacted()).unwrap();
+
+        let mut editor = load_editor_state(&capture.path).unwrap().editor;
+        assert!(editor.undo());
+        assert!(editor.actions.is_empty());
+        // The screen and the export must not claim a redaction that is gone.
+        assert_eq!(pixel_in_secret(&editor.working_image), SECRET);
+        assert!(editor.redo());
+        assert_eq!(pixel_in_secret(&editor.working_image), [0, 0, 0, 255]);
+    }
+
+    #[test]
     fn edits_that_cannot_be_read_leave_the_exported_picture() {
         for (from, to) in [
             ("\"version\": \"1.1\"", "\"version\": \"9.0\""),
