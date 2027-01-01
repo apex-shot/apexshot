@@ -35,6 +35,20 @@ enum Stroke {
     Other,
 }
 
+struct Preedit {
+    text: String,
+    /// Where the input method's own caret is in it, in bytes.
+    cursor: Option<(usize, usize)>,
+}
+
+/// The open block with what is being composed set into it.
+pub struct Composing {
+    pub action: AnnotationAction,
+    /// The composed bytes, to underline.
+    pub range: (usize, usize),
+    pub caret: usize,
+}
+
 pub struct TextSession {
     index: usize,
     /// Byte offsets into the block's text.
@@ -48,6 +62,12 @@ pub struct TextSession {
     created: bool,
     /// Where a new callout's tip sits under its block, until it is dragged.
     tip_offset: Option<(f64, f64)>,
+    /// What an input method is still composing: shown at the caret, not yet in
+    /// the text.
+    preedit: Option<Preedit>,
+    /// With [`Self::composition`], names the caret the input method writes to.
+    serial: u64,
+    composition: u32,
     undo: Vec<Typed>,
     redo: Vec<Typed>,
     last: Option<Stroke>,
@@ -60,6 +80,12 @@ impl TextSession {
 
     pub fn caret(&self) -> usize {
         self.caret
+    }
+
+    /// Changes whenever a composition must not carry on: another block, or a
+    /// caret that moved while composing.
+    pub fn input_target(&self) -> (u64, u32) {
+        (self.serial, self.composition)
     }
 
     /// The selected bytes, empty when there is only a caret.
@@ -88,6 +114,20 @@ pub enum CaretMove {
     LineEnd,
     Start,
     End,
+}
+
+/// Where Backspace reaches from `index`.
+fn erase_back_to(text: &str, index: usize) -> usize {
+    let start = previous_grapheme(text, index);
+    let cluster = &text[start..index];
+    let emoji = cluster.chars().any(|c| {
+        matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{20e3}' | '\u{1f1e6}'..='\u{1f1ff}'
+            | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}')
+    });
+    match cluster.chars().next_back() {
+        Some(last) if !emoji && cluster != "\r\n" => index - last.len_utf8(),
+        _ => start,
+    }
 }
 
 fn previous_grapheme(text: &str, index: usize) -> usize {
@@ -258,7 +298,11 @@ impl EditorState {
         self.select_drag_anchor = None;
         self.select_resize_handle = None;
         self.history_interaction_before = None;
+        self.text_input_session_id = self.text_input_session_id.wrapping_add(1);
         self.text_session = Some(TextSession {
+            serial: self.text_input_session_id,
+            composition: 0,
+            preedit: None,
             index,
             caret,
             anchor: caret,
@@ -273,8 +317,64 @@ impl EditorState {
         });
     }
 
+    /// Shows what an input method is composing; empty ends the composition.
+    pub fn set_text_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        if let Some(session) = &mut self.text_session {
+            session.preedit = (!text.is_empty()).then(|| Preedit {
+                text: text.to_string(),
+                cursor,
+            });
+            session.caret_visible = true;
+        }
+    }
+
+    /// Takes what an input method committed in place of what it was composing.
+    pub fn commit_composed_text(&mut self, text: &str) -> bool {
+        if let Some(session) = &mut self.text_session {
+            session.preedit = None;
+        }
+        self.insert_text(text)
+    }
+
+    /// Keeps a composition the user walked away from, as typed, and stops the
+    /// input method writing it again somewhere else.
+    pub fn end_composition(&mut self) {
+        let Some(preedit) = self
+            .text_session
+            .as_mut()
+            .and_then(|session| session.preedit.take())
+        else {
+            return;
+        };
+        if let Some(session) = &mut self.text_session {
+            session.composition = session.composition.wrapping_add(1);
+        }
+        self.insert_text(&preedit.text);
+    }
+
+    /// The open block as it reads mid-composition, or `None` between them.
+    pub fn composing_text(&self) -> Option<Composing> {
+        let session = self.text_session.as_ref()?;
+        let preedit = session.preedit.as_ref()?;
+        let mut action = self.actions.get(session.index)?.clone();
+        let AnnotationAction::Text { text, .. } = &mut action else {
+            return None;
+        };
+        let (from, to) = session.selection();
+        text.replace_range(from..to, &preedit.text);
+        let within = preedit
+            .cursor
+            .map_or(preedit.text.len(), |(_, end)| end.min(preedit.text.len()));
+        Some(Composing {
+            action,
+            range: (from, from + preedit.text.len()),
+            caret: from + within,
+        })
+    }
+
     /// Closes the open block. One left without letters is removed.
     pub fn finish_text_session(&mut self) -> bool {
+        self.end_composition();
         let Some(session) = self.text_session.take() else {
             return false;
         };
@@ -367,6 +467,7 @@ impl EditorState {
 
     /// Types or pastes at the caret, over any selection.
     pub fn insert_text(&mut self, new: &str) -> bool {
+        self.end_composition();
         let clean: String = super::normalize_pasted_line_endings(new)
             .chars()
             .filter(|c| !c.is_control() || *c == '\n')
@@ -387,6 +488,7 @@ impl EditorState {
 
     /// Backspace (`forward` false) and Delete, by character or by word.
     pub fn erase_text(&mut self, forward: bool, word: bool) -> bool {
+        self.end_composition();
         let Some(session) = &self.text_session else {
             return false;
         };
@@ -398,7 +500,7 @@ impl EditorState {
             return false;
         };
         let other = match (forward, word) {
-            (false, false) => previous_grapheme(text, from),
+            (false, false) => erase_back_to(text, from),
             (false, true) => previous_word(text, from),
             (true, false) => next_grapheme(text, from),
             (true, true) => next_word(text, from),
@@ -408,6 +510,7 @@ impl EditorState {
     }
 
     pub fn move_text_caret(&mut self, movement: CaretMove, extend: bool) {
+        self.end_composition();
         let Some(session) = &self.text_session else {
             return;
         };
@@ -422,11 +525,26 @@ impl EditorState {
         // Without Shift an arrow first collapses a selection to that side.
         let collapsing = !extend && from != to;
         let mut keep = None;
+        let backward = block.right_to_left();
         let next = match movement {
-            CaretMove::Left if collapsing => from,
-            CaretMove::Right if collapsing => to,
-            CaretMove::Left => previous_grapheme(text, caret),
-            CaretMove::Right => next_grapheme(text, caret),
+            CaretMove::Left if collapsing => {
+                if backward {
+                    to
+                } else {
+                    from
+                }
+            }
+            CaretMove::Right if collapsing => {
+                if backward {
+                    from
+                } else {
+                    to
+                }
+            }
+            CaretMove::Left => block.move_sideways(caret, false),
+            CaretMove::Right => block.move_sideways(caret, true),
+            CaretMove::WordLeft if backward => next_word(text, caret),
+            CaretMove::WordRight if backward => previous_word(text, caret),
             CaretMove::WordLeft => previous_word(text, caret),
             CaretMove::WordRight => next_word(text, caret),
             CaretMove::Up | CaretMove::Down => {
@@ -460,6 +578,7 @@ impl EditorState {
     /// A press in the open block: one places the caret, two take a word,
     /// three everything.
     pub fn press_text(&mut self, at: Point, clicks: u32, extend: bool) {
+        self.end_composition();
         let Some(index) = self.text_session.as_ref().map(TextSession::index) else {
             return;
         };
@@ -489,6 +608,7 @@ impl EditorState {
     }
 
     pub fn select_all_text(&mut self) {
+        self.end_composition();
         let end = self.editing_text().map_or(0, str::len);
         self.set_text_caret(0, false);
         self.set_text_caret(end, true);
@@ -502,6 +622,7 @@ impl EditorState {
     /// Steps back through what was typed. False when there is nothing left, so
     /// the document's own undo can take over.
     pub fn undo_typing(&mut self, redo: bool) -> bool {
+        self.end_composition();
         let Some(session) = &mut self.text_session else {
             return false;
         };
@@ -801,5 +922,99 @@ impl EditorState {
         };
         let alignment = self.text_alignment;
         self.restyle_text(|font, _, _| font.alignment = alignment)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+
+    fn open(text: &str) -> EditorState {
+        let mut state = EditorState::new(RgbaImage::new(600, 400));
+        state.begin_new_text(Point { x: 60.0, y: 100.0 }, None, None);
+        if !text.is_empty() {
+            state.insert_text(text);
+        }
+        state
+    }
+
+    fn caret(state: &EditorState) -> usize {
+        state.text_session().unwrap().caret()
+    }
+
+    #[test]
+    fn a_composition_shows_at_the_caret_and_is_typed_once() {
+        let mut state = open("Xin ");
+        state.set_text_preedit("chà", Some((4, 4)));
+        assert_eq!(
+            state.editing_text(),
+            Some("Xin "),
+            "nothing is committed yet"
+        );
+        let composing = state.composing_text().unwrap();
+        assert!(
+            matches!(&composing.action, AnnotationAction::Text { text, .. } if text == "Xin chà")
+        );
+        assert_eq!((composing.range, composing.caret), ((4, 8), 8));
+
+        state.commit_composed_text("chào");
+        assert!(state.composing_text().is_none());
+        assert_eq!(state.editing_text(), Some("Xin chào"));
+    }
+
+    #[test]
+    fn walking_away_mid_composition_keeps_it_and_renames_the_caret() {
+        let mut state = open("日本");
+        let target = state.text_session().unwrap().input_target();
+        state.set_text_preedit("ご", None);
+        state.press_text(Point { x: 0.0, y: 100.0 }, 1, false);
+        assert_eq!(state.editing_text(), Some("日本ご"));
+        assert_ne!(state.text_session().unwrap().input_target(), target);
+
+        state.set_text_preedit("한", None);
+        state.finish_text_session();
+        assert!(
+            matches!(&state.actions[0], AnnotationAction::Text { text, .. } if text.contains('한'))
+        );
+    }
+
+    #[test]
+    fn backspace_takes_one_mark_but_a_whole_emoji() {
+        // Thai ko kai with a tone mark, then a family made of three people.
+        let mut state = open("\u{e01}\u{e49}");
+        state.erase_text(false, false);
+        assert_eq!(state.editing_text(), Some("\u{e01}"));
+        state.insert_text("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}");
+        state.erase_text(false, false);
+        assert_eq!(state.editing_text(), Some("\u{e01}"));
+        state.insert_text("\u{1f1fb}\u{1f1f3}");
+        state.erase_text(false, false);
+        assert_eq!(state.editing_text(), Some("\u{e01}"));
+    }
+
+    #[test]
+    fn arrows_follow_the_screen_in_right_to_left_writing() {
+        for text in [
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+        ] {
+            let mut state = open(text);
+            assert_eq!(caret(&state), text.len());
+            let block = state.text_block(0).unwrap();
+            assert!(block.right_to_left());
+            // The end of the word is on the left, so Right heads back into it.
+            let at_end = block.caret(text.len()).0;
+            state.move_text_caret(CaretMove::Right, false);
+            assert!(caret(&state) < text.len());
+            assert!(block.caret(caret(&state)).0 > at_end);
+            state.move_text_caret(CaretMove::Left, false);
+            assert_eq!(caret(&state), text.len());
+        }
+        let mut state = open("abc");
+        state.move_text_caret(CaretMove::Left, false);
+        assert_eq!(caret(&state), 2);
+        state.move_text_caret(CaretMove::Right, false);
+        assert_eq!(caret(&state), 3);
     }
 }

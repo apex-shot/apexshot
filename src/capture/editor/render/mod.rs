@@ -29,10 +29,11 @@ pub use effects::{
 pub use noise::{apply_background_noise, paint_background_noise};
 #[allow(unused_imports)]
 pub use text::{
-    cursor_position_for_text_point, draw_active_text_input, draw_pointer_handle, draw_text,
-    draw_text_caret, draw_text_chrome, draw_text_edit_border, draw_text_edit_handles,
-    draw_wrapped_text, layout_wrapped_text, measure_text_width, text_action_bounds, text_handles,
-    text_ink, text_padding, BoxF, TextBlock, TextHandle, TextLayout, TextLayoutLine,
+    cursor_position_for_text_point, draw_active_text_input, draw_pointer_handle,
+    draw_preedit_underline, draw_text, draw_text_caret, draw_text_chrome, draw_text_edit_border,
+    draw_text_edit_handles, draw_wrapped_text, layout_wrapped_text, measure_text_width,
+    text_action_bounds, text_handles, text_ink, text_padding, BoxF, TextBlock, TextHandle,
+    TextLayout, TextLayoutLine,
 };
 
 pub fn draw_rgba_to_context(context: &cairo::Context, image: &RgbaImage) {

@@ -2432,6 +2432,9 @@ fn wired(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
     saving_on_close(app)
         .app_id(crate::app_identity::app_id())
         .on_key_capture(capture_key)
+        // Vietnamese, Chinese, Japanese and Korean typing, dead keys and the
+        // emoji picker all compose through the input method.
+        .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| s.composed_input(ime))
 }
 
 /// Saves the document however the window goes, and keeps it open while an
@@ -3750,6 +3753,41 @@ mod tests {
         }
         let editor = rt.state.editor.as_ref().unwrap();
         assert_eq!(editor.editing_text(), Some("two\nlines"));
+    }
+
+    #[test]
+    fn an_input_method_composes_into_the_open_block() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = wired(App::new(spec).with_state(canvas_state(Tool::Text)))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            let (x, y) = at(s, 0.3, 0.5);
+            s.pointer_down(x, y, 1, false);
+            s.pointer_up(x, y, false);
+        });
+        rt.frame(0.1);
+        rt.ime(rune::Ime::Preedit("tie".into(), Some((3, 3)), Vec::new()));
+        rt.frame(0.2);
+        rt.ime(rune::Ime::Preedit("tiế".into(), Some((5, 5)), Vec::new()));
+        rt.frame(0.3);
+        rt.ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
+        rt.ime(rune::Ime::Commit("tiếng".into()));
+        rt.frame(0.4);
+        let editor = rt.state.editor.as_ref().unwrap();
+        assert_eq!(editor.editing_text(), Some("tiếng"));
+
+        // What is still composing when the block closes is kept.
+        rt.ime(rune::Ime::Preedit(" Việt".into(), None, Vec::new()));
+        rt.frame(0.5);
+        rt.update(|s, _| s.commit_text_edit());
+        assert!(matches!(
+            &actions(&rt.state)[0],
+            AnnotationAction::Text { text, .. } if text == "tiếng Việt"
+        ));
     }
 
     #[test]

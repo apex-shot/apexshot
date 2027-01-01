@@ -148,6 +148,16 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             ),
             None => canvas,
         };
+        // Draws nothing: it turns the input method on while a block is open.
+        let canvas = match s.text_caret_on_screen() {
+            Some((key, x, y, height)) => canvas.child(
+                el().key(key)
+                    .absolute(x, y)
+                    .size(1.0, height.max(1.0))
+                    .ime_cursor(),
+            ),
+            None => canvas,
+        };
         match s.studio_mark() {
             Some(mark) => {
                 let [x, y, w, h] = mark.bounds;

@@ -10,8 +10,8 @@ use crate::capture::editor::color::selection_hit_padding_for_scale;
 use crate::capture::editor::render::{
     arrow_handle_centres, clip_annotation_content_to_canvas, draw_annotation_action,
     draw_arrow_control_handles, draw_arrow_selection_outline, draw_crop_overlay, draw_draft_action,
-    draw_pointer_handle, draw_selection_handles, draw_selection_outline, draw_text_caret,
-    draw_text_chrome, rounded_rect_path, text_ink,
+    draw_pointer_handle, draw_preedit_underline, draw_selection_handles, draw_selection_outline,
+    draw_text_caret, draw_text_chrome, rounded_rect_path, text_ink, TextBlock,
 };
 use crate::capture::editor::selection::{action_bounds_with_padding, action_resize_handles};
 use crate::capture::editor::state::EditorState;
@@ -217,7 +217,16 @@ fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransfor
 
     let _ = context.save();
     clip_annotation_content_to_canvas(context, t);
-    for action in &editor.actions {
+    let composing = editor.composing_text();
+    let composed_at = composing
+        .as_ref()
+        .and(editor.text_session())
+        .map(|session| session.index());
+    for (index, action) in editor.actions.iter().enumerate() {
+        let action = match &composing {
+            Some(composing) if Some(index) == composed_at => &composing.action,
+            _ => action,
+        };
         // Obfuscate and Focus are already part of the picture underneath.
         if matches!(
             action,
@@ -328,20 +337,38 @@ fn draw_text_selection(context: &cairo::Context, editor: &EditorState, t: ViewTr
     let Some(index) = editor.text_target() else {
         return;
     };
-    let (Some(block), Some(AnnotationAction::Text { color, shape, .. })) =
-        (editor.text_block(index), editor.actions.get(index))
+    let composing = editor.composing_text();
+    let action = match &composing {
+        Some(composing) => Some(&composing.action),
+        None => editor.actions.get(index),
+    };
+    let (Some(action @ AnnotationAction::Text { color, shape, .. }), Some(session)) =
+        (action, editor.text_session())
     else {
+        // Selected, not open: only the box and handles.
+        if let Some(block) = editor.text_block(index) {
+            draw_text_chrome(context, &block, t.scale);
+        }
         return;
     };
+    let Some(block) = TextBlock::of(action) else {
+        return;
+    };
+    let ink = text_ink(*color, *shape);
     draw_text_chrome(context, &block, t.scale);
-    if let Some(session) = editor.text_session() {
-        draw_text_caret(
-            context,
-            &block,
-            session.selection(),
-            session.caret_visible.then(|| session.caret()),
-            text_ink(*color, *shape),
-            t.scale,
-        );
-    }
+    let (selection, caret) = match &composing {
+        Some(composing) => {
+            draw_preedit_underline(context, &block, composing.range, ink, t.scale);
+            ((0, 0), composing.caret)
+        }
+        None => (session.selection(), session.caret()),
+    };
+    draw_text_caret(
+        context,
+        &block,
+        selection,
+        session.caret_visible.then_some(caret),
+        ink,
+        t.scale,
+    );
 }

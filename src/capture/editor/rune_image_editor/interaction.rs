@@ -1,13 +1,13 @@
 //! Canvas pointer and keyboard gestures. They follow the GTK editor's press,
 //! drag and release handlers and drive the same document operations.
 
-use rune::{Key, Mods};
+use rune::{Ime, Key, Mods};
 
 use super::RuneImageEditorState;
 use crate::capture::editor::color::{
     selection_handle_hit_radius_for_scale, selection_hit_padding_for_scale,
 };
-use crate::capture::editor::render::{text_handles, TextHandle};
+use crate::capture::editor::render::{text_handles, TextBlock, TextHandle};
 use crate::capture::editor::selection::{
     action_contains_point_with_padding, action_resize_handle_at_point_with_radius,
 };
@@ -690,6 +690,53 @@ impl RuneImageEditorState {
             return;
         };
         editor.insert_text(text);
+    }
+
+    /// What an input method composes or commits, for the open block.
+    pub(super) fn composed_input(&mut self, ime: &Ime) -> bool {
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        if editor.text_session().is_none() {
+            return false;
+        }
+        match ime {
+            Ime::Preedit(text, cursor, ..) => editor.set_text_preedit(text, *cursor),
+            Ime::Commit(text) => {
+                editor.commit_composed_text(text);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Where the open block's caret is on the canvas, as a key, position and
+    /// height. The input method follows it, and puts its candidates there.
+    pub(super) fn text_caret_on_screen(&self) -> Option<(String, f32, f32, f32)> {
+        if self.motion.active()
+            || self.modals.is_open()
+            || self.upscale.is_some()
+            || self.busy_exporting()
+        {
+            return None;
+        }
+        let editor = self.editor.as_ref()?;
+        let session = editor.text_session()?;
+        let t = self.view_transform()?;
+        let (block, caret) = match editor.composing_text() {
+            Some(composing) => (TextBlock::of(&composing.action)?, composing.caret),
+            None => (editor.text_block(session.index())?, session.caret()),
+        };
+        let (x, top, height) = block.caret(caret);
+        let at = t.image_to_view(Point { x, y: top });
+        // Naming the caret after its session drops a composition left behind.
+        let (serial, composition) = session.input_target();
+        Some((
+            format!("text-caret-{serial}-{composition}"),
+            at.x as f32,
+            at.y as f32,
+            (height * t.scale) as f32,
+        ))
     }
 
     /// Typing into the open text block. Returns false for keys it leaves alone.

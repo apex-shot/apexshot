@@ -72,7 +72,9 @@ struct Line {
 /// which is where text saved by earlier versions was drawn.
 pub struct TextBlock {
     /// The lines point back into the layout, so it lives as long as they do.
-    _layout: pango::Layout,
+    layout: pango::Layout,
+    /// The text reads from the right, as Arabic and Hebrew do.
+    right_to_left: bool,
     lines: Vec<Line>,
     text: String,
     content: BoxF,
@@ -298,14 +300,16 @@ impl TextBlock {
             .collect();
 
         let widest = lines.iter().map(|line| line.width).fold(0.0, f64::max);
+        let right_to_left = pango::find_base_dir(text) == pango::Direction::Rtl;
         // An empty block is still wide enough to show the caret.
         let width = wrap.map_or(widest, |wrap| wrap.max(size)).max(size * 0.5);
         for line in &mut lines {
+            // Left means the side lines start from.
             line.x += (width - line.width)
-                * match font.alignment {
-                    TextAlignment::Left => 0.0,
-                    TextAlignment::Center => 0.5,
-                    TextAlignment::Right => 1.0,
+                * match (font.alignment, right_to_left) {
+                    (TextAlignment::Center, _) => 0.5,
+                    (TextAlignment::Left, false) | (TextAlignment::Right, true) => 0.0,
+                    _ => 1.0,
                 };
         }
         let content = BoxF {
@@ -316,7 +320,8 @@ impl TextBlock {
         };
         let (pad_x, pad_y) = text_padding(shape, size);
         Self {
-            _layout: layout,
+            layout,
+            right_to_left,
             lines,
             text: text.to_string(),
             content,
@@ -397,6 +402,30 @@ impl TextBlock {
         !(negative && positive)
     }
 
+    pub fn right_to_left(&self) -> bool {
+        self.right_to_left
+    }
+
+    /// One grapheme to the left or right on screen from byte `index`.
+    pub fn move_sideways(&self, index: usize, right: bool) -> usize {
+        let direction = if right { 1 } else { -1 };
+        let (next, trailing) = self
+            .layout
+            .move_cursor_visually(true, index as i32, 0, direction);
+        match usize::try_from(next) {
+            Err(_) => 0,
+            Ok(next) if next >= self.text.len() => self.text.len(),
+            Ok(next) => {
+                let trailing = usize::try_from(trailing).unwrap_or(0);
+                next + self.text[next..]
+                    .chars()
+                    .take(trailing)
+                    .map(char::len_utf8)
+                    .sum::<usize>()
+            }
+        }
+    }
+
     /// The line a caret at byte `index` stands on.
     fn line_of(&self, index: usize) -> usize {
         self.lines
@@ -414,7 +443,12 @@ impl TextBlock {
 
     fn x_at(&self, line: &Line, index: usize) -> f64 {
         let index = index.clamp(line.start, line.end);
-        line.x + pixels(line.line.index_to_x(index as i32, false))
+        // The end of a line is the far edge of its last letter, on either side.
+        let (at, trailing) = match self.text[line.start..index].char_indices().next_back() {
+            Some((offset, _)) if index == line.end => (line.start + offset, true),
+            _ => (index, false),
+        };
+        line.x + pixels(line.line.index_to_x(at as i32, trailing))
     }
 
     fn line_top(&self, line: usize) -> f64 {
@@ -713,6 +747,25 @@ pub fn draw_text_chrome(cr: &cairo::Context, block: &TextBlock, view_scale: f64)
         cr.set_line_width(2.0 * px);
         let _ = cr.stroke();
     }
+    let _ = cr.restore();
+}
+
+/// The line under text an input method is still composing.
+pub fn draw_preedit_underline(
+    cr: &cairo::Context,
+    block: &TextBlock,
+    range: (usize, usize),
+    ink: DrawColor,
+    view_scale: f64,
+) {
+    let thickness = (block.font.size * 0.05).max(1.5 / view_scale.max(0.01));
+    let _ = cr.save();
+    cr.new_path();
+    for area in block.selection(range.0, range.1) {
+        cr.rectangle(area.x, area.y + area.h * 0.9, area.w, thickness);
+    }
+    source(cr, DrawColor::new(ink.r, ink.g, ink.b, 1.0));
+    let _ = cr.fill();
     let _ = cr.restore();
 }
 
