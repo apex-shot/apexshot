@@ -7089,3 +7089,414 @@ msgstr "هل تريد فتح صورة أخرى؟"
 
 msgid "Your edits to {name} are saved and come back when you open it again."
 msgstr "حُفظت تعديلاتك على {name} وستعود عند فتحها مرة أخرى."
+
+msgid "Drag the knob or click anywhere"
+msgstr "اسحب المقبض أو انقر في أي مكان"
+
+msgid "Drag to move the view"
+msgstr "اسحب لتحريك العرض"
+
+msgid "Highlighter mode"
+msgstr "وضع قلم التمييز"
+
+msgid "Numbering"
+msgstr "الترقيم"
+
+msgid "Lower start"
+msgstr "إنقاص رقم البداية"
+
+msgid "Raise start"
+msgstr "زيادة رقم البداية"
+
+msgid "Number size"
+msgstr "حجم الرقم"
+
+msgid "Crop ratio"
+msgstr "نسبة الاقتصاص"
+
+msgid "Canvas ratio"
+msgstr "نسبة لوحة الرسم"
+
+msgid "Switch to {name}"
+msgstr "التبديل إلى {name}"
+
+msgid "Color {number}"
+msgstr "اللون {number}"
+
+msgid "Export 4×"
+msgstr "تصدير 4×"
+
+msgid "Choose color"
+msgstr "اختر لونًا"
+
+msgid "Wallpaper {number}"
+msgstr "خلفية {number}"
+
+msgid "Use this wallpaper"
+msgstr "استخدم هذه الخلفية"
+
+msgid "Motion {number}"
+msgstr "الحركة {number}"
+
+msgid "Clear effects"
+msgstr "مسح المؤثرات"
+
+msgid "Exit Animations"
+msgstr "حركات الخروج"
+
+msgid "Back 1s"
+msgstr "للخلف ثانية"
+
+msgid "Forward 1s"
+msgstr "للأمام ثانية"
+
+msgid "Zoom {amount}×"
+msgstr "تكبير {amount}×"
+
+msgid "Pan"
+msgstr "تحريك أفقي"
+
+msgid "Hold"
+msgstr "ثبات"
+
+msgid "{effect} out"
+msgstr "خروج: {effect}"
+
+msgid "{effect} in"
+msgstr "دخول: {effect}"
+
+msgid "+ Exit"
+msgstr "+ خروج"
+
+msgid "+ Enter"
+msgstr "+ دخول"
+
+msgid "Go"
+msgstr "هيا"
+
+msgid "live"
+msgstr "نبث"
+
+msgid "now"
+msgstr "الآن"
+
+msgid "First line"
+msgstr "السطر الأول"
+
+msgid "then next"
+msgstr "ثم التالي"
+
+msgid "All lines"
+msgstr "كل الأسطر"
+
+msgid "together"
+msgstr "معًا"
+
+msgid "Line {number}"
+msgstr "السطر {number}"
+
+msgid "Type your text"
+msgstr "اكتب النص"
+
+msgid "Emphasis Animations"
+msgstr "حركات التأكيد"
+
+msgid "Search fonts"
+msgstr "البحث في الخطوط"
+
+msgid "Choose background image"
+msgstr "اختر صورة الخلفية"
+
+msgid "Charcoal"
+msgstr "فحمي"
+
+msgid "Dark gray"
+msgstr "رمادي داكن"
+
+msgid "Gray"
+msgstr "رمادي"
+
+msgid "Silver"
+msgstr "فضي"
+
+msgid "Light gray"
+msgstr "رمادي فاتح"
+
+msgid "Maroon"
+msgstr "كستنائي"
+
+msgid "Crimson"
+msgstr "قرمزي"
+
+msgid "Red"
+msgstr "أحمر"
+
+msgid "Coral"
+msgstr "مرجاني"
+
+msgid "Salmon"
+msgstr "سلموني"
+
+msgid "Rose"
+msgstr "وردي غامق"
+
+msgid "Pink"
+msgstr "وردي"
+
+msgid "Light pink"
+msgstr "وردي فاتح"
+
+msgid "Brown"
+msgstr "بني"
+
+msgid "Tan"
+msgstr "أسمر مصفر"
+
+msgid "Beige"
+msgstr "بيج"
+
+msgid "Orange"
+msgstr "برتقالي"
+
+msgid "Peach"
+msgstr "خوخي"
+
+msgid "Gold"
+msgstr "ذهبي"
+
+msgid "Yellow"
+msgstr "أصفر"
+
+msgid "Cream"
+msgstr "كريمي"
+
+msgid "Olive"
+msgstr "زيتوني"
+
+msgid "Lime"
+msgstr "ليموني"
+
+msgid "Green"
+msgstr "أخضر"
+
+msgid "Dark green"
+msgstr "أخضر داكن"
+
+msgid "Mint"
+msgstr "نعناعي"
+
+msgid "Teal"
+msgstr "أزرق مخضر"
+
+msgid "Turquoise"
+msgstr "فيروزي"
+
+msgid "Cyan"
+msgstr "سماوي"
+
+msgid "Sky blue"
+msgstr "أزرق سماوي"
+
+msgid "Blue"
+msgstr "أزرق"
+
+msgid "Royal blue"
+msgstr "أزرق ملكي"
+
+msgid "Navy"
+msgstr "كحلي"
+
+msgid "Indigo"
+msgstr "نيلي"
+
+msgid "Purple"
+msgstr "أرجواني"
+
+msgid "Violet"
+msgstr "بنفسجي"
+
+msgid "Lavender"
+msgstr "خزامي"
+
+msgid "Plum"
+msgstr "برقوقي"
+
+msgid "Clean"
+msgstr "نقي"
+
+msgid "Smoke"
+msgstr "دخاني"
+
+msgid "Prism"
+msgstr "موشور"
+
+msgid "Pearl"
+msgstr "لؤلؤي"
+
+msgid "Slate"
+msgstr "أردوازي"
+
+msgid "Halo"
+msgstr "هالة"
+
+msgid "Ink"
+msgstr "حبر"
+
+msgid "Offset"
+msgstr "إزاحة"
+
+msgid "Bevel"
+msgstr "حافة مشطوفة"
+
+msgid "Cascade"
+msgstr "تتابع"
+
+msgid "Slide Right"
+msgstr "انزلاق لليمين"
+
+msgid "Slide Left"
+msgstr "انزلاق لليسار"
+
+msgid "Drop"
+msgstr "سقوط"
+
+msgid "Rise"
+msgstr "صعود"
+
+msgid "Scatter In"
+msgstr "تجمّع"
+
+msgid "Reveal"
+msgstr "كشف"
+
+msgid "Fade Up"
+msgstr "تلاشي للأعلى"
+
+msgid "Fade Down"
+msgstr "تلاشي للأسفل"
+
+msgid "Letters Rise"
+msgstr "صعود الأحرف"
+
+msgid "Wave"
+msgstr "موجة"
+
+msgid "Shimmer"
+msgstr "لمعان"
+
+msgid "Twinkle"
+msgstr "وميض"
+
+msgid "Pulse"
+msgstr "نبض"
+
+msgid "Grow"
+msgstr "تكبّر"
+
+msgid "Typewriter Out"
+msgstr "مسح بالآلة الكاتبة"
+
+msgid "Pop Out"
+msgstr "انبثاق للخارج"
+
+msgid "Cascade Out"
+msgstr "خروج متتابع"
+
+msgid "Scatter"
+msgstr "تبعثر"
+
+msgid "Sink"
+msgstr "غوص"
+
+msgid "Lift"
+msgstr "ارتفاع"
+
+msgid "Shrink"
+msgstr "تقلّص"
+
+msgid "Expand"
+msgstr "توسّع"
+
+msgid "Letters Sink"
+msgstr "غوص الأحرف"
+
+msgid "Letter"
+msgstr "حرف"
+
+msgid "Block"
+msgstr "كتلة"
+
+msgid "Top"
+msgstr "أعلى"
+
+msgid "Bottom"
+msgstr "أسفل"
+
+msgid "Emerge"
+msgstr "بزوغ"
+
+msgid "Lean left"
+msgstr "ميل لليسار"
+
+msgid "Lean right"
+msgstr "ميل لليمين"
+
+msgid "Tilt back left"
+msgstr "إمالة للخلف واليسار"
+
+msgid "Tilt back"
+msgstr "إمالة للخلف"
+
+msgid "Turn left"
+msgstr "استدارة لليسار"
+
+msgid "Tilt forward"
+msgstr "إمالة للأمام"
+
+msgid "Turn right"
+msgstr "استدارة لليمين"
+
+msgid "Diagonal"
+msgstr "قطري"
+
+msgid "Ease In"
+msgstr "بداية متدرجة"
+
+msgid "Ease Out"
+msgstr "نهاية متدرجة"
+
+msgid "Ease In & Out"
+msgstr "بداية ونهاية متدرجتان"
+
+msgid "Emphasis"
+msgstr "تأكيد"
+
+msgid "Regular"
+msgstr "عادي"
+
+msgid "Sharp"
+msgstr "حادة"
+
+msgid "Round"
+msgstr "دائرية"
+
+msgid "Both"
+msgstr "كلاهما"
+
+msgid "Plain"
+msgstr "بسيط"
+
+msgid "Glass"
+msgstr "زجاجي"
+
+msgid "Badge"
+msgstr "شارة"
+
+msgid "Fit"
+msgstr "ملاءمة"
+
+msgid "+ Camera move"
+msgstr "+ حركة الكاميرا"
+
+msgid "+ Title"
+msgstr "+ عنوان"

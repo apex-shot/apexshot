@@ -1,5 +1,6 @@
 //! Left Appearance panel and right Transform panel.
 
+use crate::i18n;
 use rune::{row, El, Tx};
 
 use super::icons::{self, Icon};
@@ -26,17 +27,25 @@ pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
                 .items_center()
                 .gap(6.0)
                 .child(
-                    widgets::plain_icon_button("window-minimize", Icon::Minimize, "Minimize", t)
-                        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.minimize()),
+                    widgets::plain_icon_button(
+                        "window-minimize",
+                        Icon::Minimize,
+                        &i18n::t("Minimize"),
+                        t,
+                    )
+                    .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.minimize()),
                 )
                 .child(
-                    widgets::plain_icon_button("window-maximize", Icon::Maximize, "Maximize", t)
-                        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| {
-                            tx.toggle_maximized()
-                        }),
+                    widgets::plain_icon_button(
+                        "window-maximize",
+                        Icon::Maximize,
+                        &i18n::t("Maximize"),
+                        t,
+                    )
+                    .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.toggle_maximized()),
                 )
                 .child(
-                    widgets::plain_icon_button("window-close", Icon::Close, "Close", t)
+                    widgets::plain_icon_button("window-close", Icon::Close, &i18n::t("Close"), t)
                         .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window()),
                 ),
         );
@@ -51,11 +60,15 @@ pub(super) fn transform_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
 
 /// `busy` while an enhanced export renders, which takes a while.
 fn export_button(busy: bool, t: &Theme) -> El {
-    let label = if busy { "Exporting…" } else { "Export" };
+    let label = if busy {
+        i18n::t("Exporting…")
+    } else {
+        i18n::t("Export")
+    };
     row()
         .key("export-button")
         .role("button")
-        .label(label)
+        .label(label.clone())
         .focusable(true)
         .min_w(96.0)
         .px(10.0)
@@ -69,7 +82,7 @@ fn export_button(busy: bool, t: &Theme) -> El {
         .press(t.press)
         .cursor(rune::Cursor::Pointer)
         .child(icons::icon(Icon::Export, 16.0, t.accent_text))
-        .child(widgets::label(label, 13.0, 500.0, t.accent_text))
+        .child(widgets::label(&label, 13.0, 500.0, t.accent_text))
         .disabled(busy)
         .opacity(if busy { 0.6 } else { 1.0 })
         .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.export_dialog(tx))

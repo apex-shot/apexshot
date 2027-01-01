@@ -1,6 +1,7 @@
 //! The Text tool owns the left editor and selects the corresponding right gallery.
 
 use super::{action, icons, widgets, Icon, Inspector, State, Theme};
+use crate::i18n;
 use crate::recording::editor::model::{
     MotionTextAlignment, MotionTextAnimation as Effect, MotionTextFormat, MotionTextScope,
     MotionTextSegment, TextDirection, TextScale, MAX_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_SIZE,
@@ -140,16 +141,16 @@ fn scope_picture(scope: MotionTextScope, active: bool, t: &Theme) -> El {
                 .map(|(i, c)| chip(i, el().size(18.0, 26.0)).child(word(c, i, 14.0))),
         ),
         MotionTextScope::Word => row().gap(3.0).children(
-            ["Go", "live", "now"]
+            [i18n::t("Go"), i18n::t("live"), i18n::t("now")]
                 .into_iter()
                 .enumerate()
-                .map(|(i, w)| chip(i, el().h(26.0).px(6.0)).child(word(w, i, 13.0))),
+                .map(|(i, w)| chip(i, el().h(26.0).px(6.0)).child(word(&w, i, 13.0))),
         ),
         MotionTextScope::Line => col().gap(3.0).items_center().children(
-            ["First line", "then next"]
+            [i18n::t("First line"), i18n::t("then next")]
                 .into_iter()
                 .enumerate()
-                .map(|(i, l)| chip(i, el().h(19.0).px(8.0)).child(word(l, i, 11.0))),
+                .map(|(i, l)| chip(i, el().h(19.0).px(8.0)).child(word(&l, i, 11.0))),
         ),
         MotionTextScope::Block => chip(
             0,
@@ -157,8 +158,8 @@ fn scope_picture(scope: MotionTextScope, active: bool, t: &Theme) -> El {
                 .px(10.0)
                 .py(5.0)
                 .gap(1.0)
-                .child(word("All lines", 0, 11.0))
-                .child(word("together", 0, 11.0)),
+                .child(word(&i18n::t("All lines"), 0, 11.0))
+                .child(word(&i18n::t("together"), 0, 11.0)),
         ),
     }
 }
@@ -220,7 +221,7 @@ pub(super) fn empty(t: &Theme) -> El {
         .gap(8.0)
         .child(
             widgets::label(
-                "Select a text clip, or add one at the playhead.",
+                &i18n::t("Select a text clip, or add one at the playhead."),
                 12.0,
                 400.0,
                 t.text_muted,
@@ -228,7 +229,7 @@ pub(super) fn empty(t: &Theme) -> El {
             .wrap(),
         )
         .child(
-            action("motion-text-add", "+ Add Text", t)
+            action("motion-text-add", &i18n::t("+ Add Text"), t)
                 .w_full()
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     let m = &mut s.motion;
@@ -247,7 +248,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
         (true, "motion-animate", "Animate"),
     ] {
         tabs = tabs.child(
-            widgets::segment_button(key, name, m.text.animate == animate, t)
+            widgets::segment_button(key, &i18n::t(name), m.text.animate == animate, t)
                 .grow(1.0)
                 .w_full()
                 .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -280,13 +281,13 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
             phases = phases.child(
                 super::card(
                     format!("text-phase-{id}"),
-                    name,
+                    &i18n::t(name),
                     glyph.key(format!("text-phase-icon-{id}-{effect:?}")),
-                    effect.label(),
+                    &i18n::t(effect.label()),
                     id == phase,
                     t,
                 )
-                .help(format!("{name}: {}", effect.label()))
+                .help(format!("{}: {}", i18n::t(name), i18n::t(effect.label())))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.motion.hover = None;
                     s.motion.text.phase = id;
@@ -303,7 +304,11 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
             let mirror = widgets::segment_tray("text-mirror-tray", t).child(
                 widgets::segment_button(
                     "text-mirror",
-                    if mirrored { "On" } else { "Off" },
+                    &if mirrored {
+                        i18n::t("On")
+                    } else {
+                        i18n::t("Off")
+                    },
                     mirrored,
                     t,
                 )
@@ -317,7 +322,8 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                     }
                 }),
             );
-            phase_section = phase_section.child(widgets::property_row("Mirror", mirror, t));
+            phase_section =
+                phase_section.child(widgets::property_row(&i18n::t("Mirror"), mirror, t));
         }
         let page = page.child(phase_section);
         let effect = line.phase_effect(phase);
@@ -334,7 +340,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 let active = line.phase_scope(phase) == scope;
                 scope_tile(
                     format!("scope-{scope:?}"),
-                    scope.label(),
+                    &i18n::t(scope.label()),
                     active,
                     super::preview::Sample::Scope(effect, phase, scope),
                     scope_picture(scope, active, t),
@@ -351,10 +357,14 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
         let timing = widgets::panel_section("text-timing", t)
             .pb(12.0)
             .gap(8.0)
-            .child(widgets::section_header("Timing", t).h(32.0))
+            .child(widgets::section_header(&i18n::t("Timing"), t).h(32.0))
             .child(widgets::field_slider(
                 "text-duration",
-                if period { "Period" } else { "Duration" },
+                &if period {
+                    i18n::t("Period")
+                } else {
+                    i18n::t("Duration")
+                },
                 duration as f32,
                 if period { 0.5 } else { 0.05 },
                 if period { 4.0 } else { line.duration() as f32 },
@@ -366,17 +376,17 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
             ));
         let split = widgets::panel_section("text-split", t)
             .pb(12.0)
-            .child(widgets::section_header("Animate by", t))
+            .child(widgets::section_header(&i18n::t("Animate by"), t))
             .child(super::pairs(scopes));
         return page.child(timing).child(split);
     }
-    let mut header = widgets::section_header("Content", t).h(32.0);
+    let mut header = widgets::section_header(&i18n::t("Content"), t).h(32.0);
     if m.model.text_group_indices().count() < 3 {
         header = header.child(
             el().key("text-new")
                 .role("button")
-                .label("New text")
-                .help("New text")
+                .label(i18n::t("New text"))
+                .help(i18n::t("New text"))
                 .focusable(true)
                 .size(22.0, 22.0)
                 .radius(widgets::FIELD_RADIUS)
@@ -403,7 +413,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
             lines = lines.child(
                 widgets::segment(
                     format!("text-line-{i}"),
-                    "Line",
+                    &i18n::t("Line"),
                     Some(i) == m.model.selected_text,
                     t,
                 )
@@ -414,7 +424,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                     s.motion.select_text(i)
                 })
                 .child(widgets::label(
-                    &format!("Line {}", i + 1),
+                    &i18n::tfmt("Line {number}", &[("number", &(i + 1).to_string())]),
                     12.0,
                     500.0,
                     if Some(i) == m.model.selected_text {
@@ -443,14 +453,14 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                         .min_w(0.0)
                         .px(0.0)
                         .color(t.text)
-                        .placeholder("Type your text", t.text_muted)
+                        .placeholder(i18n::t("Type your text"), t.text_muted)
                         .on_edit(|s: &mut State| &mut s.motion.text.content)
                         .on_input_change(|s: &mut State, _: &mut Tx| s.motion.sync_content()),
                 ),
         )
         .child(widgets::field_slider(
             "text-group-size",
-            "Size",
+            &i18n::t("Size"),
             line.size as f32,
             MIN_MOTION_TEXT_SIZE as f32,
             MAX_MOTION_TEXT_SIZE as f32,
@@ -511,7 +521,7 @@ fn position(m: &Inspector, t: &Theme) -> El {
                 .child(
                     el().key(format!("text-anchor-{anchor}"))
                         .role("button")
-                        .label(name)
+                        .label(i18n::t(name))
                         .checked(active)
                         .focusable(true)
                         .w_full()
@@ -563,7 +573,7 @@ fn position(m: &Inspector, t: &Theme) -> El {
         alignment = alignment.child(
             toggle(
                 format!("align-{align:?}"),
-                align.label(),
+                &i18n::t(align.label()),
                 icon,
                 f.alignment == align,
             )
@@ -575,9 +585,9 @@ fn position(m: &Inspector, t: &Theme) -> El {
     let mut page = widgets::panel_section("text-position", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Position", t).h(32.0))
+        .child(widgets::section_header(&i18n::t("Position"), t).h(32.0))
         .child(anchors)
-        .child(widgets::property_row("Align", alignment, t));
+        .child(widgets::property_row(&i18n::t("Align"), alignment, t));
     if f.outside_anchor % 2 == 0 {
         let mut directions = widgets::segment_tray("text-directions", t);
         for (id, name, icon) in [
@@ -588,7 +598,7 @@ fn position(m: &Inspector, t: &Theme) -> El {
             directions = directions.child(
                 toggle(
                     format!("text-direction-{id}"),
-                    name,
+                    &i18n::t(name),
                     icon,
                     f.outside_alignment == id,
                 )
@@ -601,12 +611,12 @@ fn position(m: &Inspector, t: &Theme) -> El {
         }
         let width = widgets::slider_field(
             "text-width",
-            "Width",
+            &i18n::t("Width"),
             f.wrap_width as f32,
             0.,
             0.6,
             if f.wrap_width <= 0. {
-                "Auto".into()
+                i18n::t("Auto")
             } else {
                 format!("{:.0}%", f.wrap_width * 100.)
             },
@@ -623,7 +633,7 @@ fn position(m: &Inspector, t: &Theme) -> El {
             true,
             false,
         );
-        let auto = widgets::text_button("text-width-auto", "Auto", t, false)
+        let auto = widgets::text_button("text-width-auto", i18n::t("Auto"), t, false)
             .h(widgets::FIELD_HEIGHT)
             .px(8.0)
             .on_press(|s: &mut State, _: &mut Tx| s.motion.edit_placement(|f| f.wrap_width = 0.));
@@ -633,12 +643,12 @@ fn position(m: &Inspector, t: &Theme) -> El {
             .child(col().w(0.).grow(1.).child(width))
             .child(auto);
         page = page
-            .child(widgets::property_row("Stack", directions, t))
-            .child(widgets::property_row("Width", sized, t));
+            .child(widgets::property_row(&i18n::t("Stack"), directions, t))
+            .child(widgets::property_row(&i18n::t("Width"), sized, t));
     }
     page.child(widgets::field_slider(
         "text-gap",
-        "Gap",
+        &i18n::t("Gap"),
         f.outside_gap as f32,
         0.,
         300.,
@@ -654,8 +664,11 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
     let line = m.model.selected_text_segment().unwrap();
     if m.text.animate {
         let phase = m.text.phase;
-        let heading =
-            ["Enter Animations", "Emphasis Animations", "Exit Animations"][phase as usize];
+        let heading = &[
+            i18n::t("Enter Animations"),
+            i18n::t("Emphasis Animations"),
+            i18n::t("Exit Animations"),
+        ][phase as usize];
         let mut motion = widgets::panel_section("text-movement", t)
             .pb(12.0)
             .gap(8.0)
@@ -707,11 +720,11 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                 );
             }
             motion = motion
-                .child(widgets::property_row("Scale", scale, t))
-                .child(widgets::property_row("Direction", direction, t))
+                .child(widgets::property_row(&i18n::t("Scale"), scale, t))
+                .child(widgets::property_row(&i18n::t("Direction"), direction, t))
                 .child(widgets::field_slider(
                     "text-strength",
-                    "Strength",
+                    &i18n::t("Strength"),
                     movement.strength as f32,
                     0.0,
                     100.0,
@@ -725,13 +738,13 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
         let mut effects = widgets::panel_section("text-effects", t)
             .pb(12.0)
             .gap(8.0)
-            .child(widgets::section_header("Effects", t).h(32.0));
+            .child(widgets::section_header(&i18n::t("Effects"), t).h(32.0));
         let backdrop = super::preview::text_background(m, t);
         for &effect in Effect::phase_animations(phase) {
             effects = effects.child(
                 super::effect_tile(
                     format!("text-effect-{effect:?}"),
-                    effect.label(),
+                    &i18n::t(effect.label()),
                     effect,
                     effect == shown_effect(line, phase),
                     &backdrop,

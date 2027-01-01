@@ -23,6 +23,7 @@ mod interaction;
 pub(crate) mod modal;
 #[path = "rune_image_editor/motion.rs"]
 mod motion;
+use crate::i18n;
 use motion::Sample;
 #[path = "rune_image_editor/options.rs"]
 pub(crate) mod options;
@@ -264,7 +265,7 @@ impl RuneImageEditorState {
                 look_changed_at: f64::NEG_INFINITY,
                 pixels: Pixels::new(),
                 preview_size: (0.0, 0.0),
-                title: "ApexShot Editor".to_string(),
+                title: i18n::t("ApexShot Editor"),
                 empty: true,
                 path: None,
                 zoom: 1.0,
@@ -331,11 +332,7 @@ impl RuneImageEditorState {
                 return Ok(state);
             }
         };
-        let title = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| format!("{name} — ApexShot Editor"))
-            .unwrap_or_else(|| "ApexShot Editor".to_string());
+        let title = window_title(&path);
         let mut state = Self {
             preview_mark: Default::default(),
             seen_look: Some(Look::of(&editor)),
@@ -523,11 +520,7 @@ impl RuneImageEditorState {
                 self.preview_size = preview_size;
                 self.path = Some(path.clone());
                 self.empty = false;
-                self.title = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| format!("{name} — ApexShot Editor"))
-                    .unwrap_or_else(|| "ApexShot Editor".to_string());
+                self.title = window_title(&path);
                 self.zoom = 1.0;
                 self.pan = [0.0, 0.0];
                 self.pan_start = [0.0, 0.0];
@@ -1271,10 +1264,10 @@ impl RuneImageEditorState {
 
     pub(super) fn choose_watermark_image(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Choose Watermark Image".to_string(),
+            title: i18n::t("Choose Watermark Image"),
             ..FileDialogOptions::default()
         }
-        .filter("Images", &["png", "jpg", "jpeg", "webp"]);
+        .filter(i18n::t("Images"), &["png", "jpg", "jpeg", "webp"]);
         tx.open_file(
             options,
             |s: &mut RuneImageEditorState, result, _: &mut Tx| {
@@ -1370,10 +1363,10 @@ impl RuneImageEditorState {
 
     pub(super) fn choose_background_image(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Choose background image".to_string(),
+            title: i18n::t("Choose background image"),
             ..FileDialogOptions::default()
         }
-        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        .filter(i18n::t("Images"), &["png", "jpg", "jpeg", "webp", "bmp"]);
         tx.open_file(
             options,
             |s: &mut RuneImageEditorState, result, _: &mut Tx| match result {
@@ -1684,10 +1677,10 @@ impl RuneImageEditorState {
 
     pub(super) fn choose_image(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Open image".to_string(),
+            title: i18n::t("Open image"),
             ..FileDialogOptions::default()
         }
-        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        .filter(i18n::t("Images"), &["png", "jpg", "jpeg", "webp", "bmp"]);
         tx.open_file(
             options,
             |s: &mut RuneImageEditorState, result, _: &mut Tx| {
@@ -2021,6 +2014,14 @@ pub(crate) fn is_supported_image(path: &std::path::Path) -> bool {
     )
 }
 
+fn window_title(path: &std::path::Path) -> String {
+    let editor = i18n::t("ApexShot Editor");
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| format!("{name} — {editor}"))
+        .unwrap_or(editor)
+}
+
 /// A document read from disk, with the first picture of it.
 struct Loaded {
     editor: EditorState,
@@ -2131,7 +2132,7 @@ pub(crate) fn load_wallpapers() -> Vec<Wallpaper> {
 }
 
 fn close_button(t: &theme::Theme) -> El {
-    widgets::plain_icon_button("window-close", icons::Icon::Close, "Close", t)
+    widgets::plain_icon_button("window-close", icons::Icon::Close, &i18n::t("Close"), t)
         .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window())
 }
 
@@ -2360,7 +2361,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
                 renderer.set_waker(waker);
             }
         }),
-        ..AppSpec::without_init("ApexShot Editor", size, view)
+        ..AppSpec::without_init(i18n::t("ApexShot Editor"), size, view)
     };
     let scheme = color_scheme(state.forced_dark);
     // Settings → Annotate → Always on top.
@@ -3574,7 +3575,10 @@ mod tests {
         assert!((y - top - height / 2.0).abs() < 40.0);
         let mark = rt.state.studio_mark().unwrap();
         let (_, _, pixels) = mark.pixels.to_rgba().unwrap();
-        assert!(pixels.chunks(4).any(|pixel| pixel[3] > 200), "it is painted");
+        assert!(
+            pixels.chunks(4).any(|pixel| pixel[3] > 200),
+            "it is painted"
+        );
         // Cropping hides it, and so does a licence.
         rt.state.select_tool(Tool::Crop);
         assert!(rt.state.studio_mark().is_none());

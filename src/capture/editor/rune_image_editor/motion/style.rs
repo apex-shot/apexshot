@@ -5,6 +5,7 @@ use crate::capture::editor::{
     types::DrawColor,
     window::motion_mode::{font_entries, font_matches_query, FontEntry},
 };
+use crate::i18n;
 use crate::recording::editor::model::{
     motion_text_word_spans, MotionTextSegment, MotionTextWordStyle, MAX_MOTION_TEXT_LETTER_SPACING,
     MAX_MOTION_TEXT_LINE_SPACING, MAX_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_LETTER_SPACING,
@@ -251,7 +252,7 @@ impl Inspector {
         }
         if category.is_empty() {
             list = list.child(widgets::label(
-                "No fonts found",
+                &i18n::t("No fonts found"),
                 12.0,
                 400.0,
                 t.text_secondary,
@@ -282,7 +283,7 @@ impl Inspector {
                             .grow(1.0)
                             .min_w(0.0)
                             .color(t.text)
-                            .placeholder("Search fonts", t.text_muted)
+                            .placeholder(i18n::t("Search fonts"), t.text_muted)
                             .on_edit(|s: &mut State| &mut s.motion.style.search)
                             .on_input_change(|_: &mut State, tx: &mut Tx| {
                                 tx.scroll_to_instant("motion-font-list", 0.0, 0.0)
@@ -312,16 +313,21 @@ impl Inspector {
 fn word_panel(m: &Inspector, line: &MotionTextSegment, t: &Theme) -> El {
     let selection = &m.style.words;
     let heading = match selection.len() {
-        0 => "Styling All".to_owned(),
-        1 => "Styling 1 Item".to_owned(),
-        n => format!("Styling {n} Items"),
+        0 => i18n::t("Styling All"),
+        1 => i18n::tfmt("Styling {count} Item", &[("count", "1")]),
+        n => i18n::tfmt("Styling {count} Items", &[("count", &n.to_string())]),
     };
     let mut header = widgets::section_header(&heading, t).h(32.0);
     if !selection.is_empty() {
         header = header.child(
-            widgets::plain_icon_button("motion-clear-words", Icon::Trash, "Clear word styling", t)
-                .size(22.0, 22.0)
-                .on_press(|s: &mut State, _: &mut Tx| s.confirm_clear_words()),
+            widgets::plain_icon_button(
+                "motion-clear-words",
+                Icon::Trash,
+                &i18n::t("Clear word styling"),
+                t,
+            )
+            .size(22.0, 22.0)
+            .on_press(|s: &mut State, _: &mut Tx| s.confirm_clear_words()),
         );
     }
     let mut panel = widgets::panel_section("text-words", t)
@@ -377,7 +383,7 @@ fn font_button(family: &str, t: &Theme) -> El {
     row()
         .key("motion-font")
         .role("button")
-        .label("Font family")
+        .label(i18n::t("Font family"))
         .focusable(true)
         .h(widgets::FIELD_HEIGHT)
         .w_full()
@@ -445,6 +451,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
                     350..=449 => 400,
                     _ => 500,
                 };
+        let name = &i18n::t(name);
         weights = weights.child(
             toggle(
                 &format!("motion-weight-{value}"),
@@ -460,7 +467,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         .child(
             toggle(
                 "motion-bold",
-                "Bold",
+                &i18n::t("Bold"),
                 bold,
                 Change::Weight(if bold { 400 } else { 700 }),
                 t,
@@ -470,7 +477,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         .child(
             toggle(
                 "motion-italic",
-                "Italic",
+                &i18n::t("Italic"),
                 italic,
                 Change::Italic(!italic),
                 t,
@@ -480,7 +487,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         .child(
             toggle(
                 "motion-shadow",
-                "Shadow",
+                &i18n::t("Shadow"),
                 shadow,
                 Change::Shadow(!shadow),
                 t,
@@ -490,11 +497,14 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
     let font = widgets::panel_section("text-font", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Font", t).h(32.0))
-        .child(widgets::property_row("Family", font_button(family, t), t).key("motion-font-row"))
+        .child(widgets::section_header(&i18n::t("Font"), t).h(32.0))
+        .child(
+            widgets::property_row(&i18n::t("Family"), font_button(family, t), t)
+                .key("motion-font-row"),
+        )
         .child(widgets::field_slider(
             "motion-text-size",
-            "Size",
+            &i18n::t("Size"),
             size as f32,
             MIN_MOTION_TEXT_SIZE as f32,
             MAX_MOTION_TEXT_SIZE as f32,
@@ -504,11 +514,11 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
             true,
             false,
         ))
-        .child(widgets::property_row("Weight", weights, t))
-        .child(widgets::property_row("Style", styles, t))
+        .child(widgets::property_row(&i18n::t("Weight"), weights, t))
+        .child(widgets::property_row(&i18n::t("Style"), styles, t))
         .child(widgets::field_slider(
             "motion-line-spacing",
-            "Line",
+            &i18n::t("Line"),
             f.line_spacing as f32,
             MIN_MOTION_TEXT_LINE_SPACING as f32,
             MAX_MOTION_TEXT_LINE_SPACING as f32,
@@ -520,7 +530,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "motion-letter-spacing",
-            "Spacing",
+            &i18n::t("Spacing"),
             spacing as f32,
             MIN_MOTION_TEXT_LETTER_SPACING as f32,
             MAX_MOTION_TEXT_LETTER_SPACING as f32,
@@ -539,7 +549,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         .child(
             widgets::panel_section("text-colors", t)
                 .pb(12.0)
-                .child(widgets::section_header("Color", t).h(36.0))
+                .child(widgets::section_header(&i18n::t("Color"), t).h(36.0))
                 .child(palette(rgb, t)),
         )
 }

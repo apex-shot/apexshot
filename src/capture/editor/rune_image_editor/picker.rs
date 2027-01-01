@@ -1,6 +1,7 @@
 //! The custom colour panel, floating beside the canvas on the side away from
 //! the object being coloured.
 
+use crate::i18n;
 use rune::{
     col, el, row, text_input, Color, Cursor, El, Pixels, SurfaceFit, TextEdit, TextStyle, Tx,
 };
@@ -203,15 +204,20 @@ pub(super) fn panel(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
         .w_full()
         .items_center()
         .justify_between()
-        .child(widgets::label("Custom color", 13.0, 600.0, t.text))
+        .child(widgets::label(
+            &i18n::t("Custom color"),
+            13.0,
+            600.0,
+            t.text,
+        ))
         .child(
-            widgets::plain_icon_button("picker-close", Icon::Close, "Close", t)
+            widgets::plain_icon_button("picker-close", Icon::Close, &i18n::t("Close"), t)
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.close_menu()),
         );
     let field = el()
         .key("picker-square")
         .role("slider")
-        .label("Saturation and brightness")
+        .label(i18n::t("Saturation and brightness"))
         .range_value(f64::from(picker.saturation), 0.0, 1.0)
         .focusable(true)
         .size(FIELD, SQUARE)
@@ -241,7 +247,7 @@ pub(super) fn panel(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
     let spectrum = el()
         .key("picker-hue")
         .role("slider")
-        .label("Hue")
+        .label(i18n::t("Hue"))
         .range_value(f64::from(picker.hue), 0.0, 1.0)
         .focusable(true)
         .size(FIELD, 16.0)
@@ -292,15 +298,25 @@ pub(super) fn panel(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
         .w_full()
         .gap(10.0)
         .items_center()
-        .child(widgets::label("Opacity", 12.0, 500.0, t.text_secondary))
+        .child(widgets::label(
+            &i18n::t("Opacity"),
+            12.0,
+            500.0,
+            t.text_secondary,
+        ))
         .child(
-            options::track("picker-opacity", "Opacity", picker.alpha, 130.0, t).on_drag(
-                |s: &mut RuneImageEditorState, d, _: &mut Tx| {
-                    if d.w > 0.0 {
-                        s.edit_picker(|picker| picker.alpha = (d.x / d.w).clamp(0.0, 1.0));
-                    }
-                },
-            ),
+            options::track(
+                "picker-opacity",
+                &i18n::t("Opacity"),
+                picker.alpha,
+                130.0,
+                t,
+            )
+            .on_drag(|s: &mut RuneImageEditorState, d, _: &mut Tx| {
+                if d.w > 0.0 {
+                    s.edit_picker(|picker| picker.alpha = (d.x / d.w).clamp(0.0, 1.0));
+                }
+            }),
         )
         .child(widgets::label(
             &format!("{:.0}%", picker.alpha * 100.0),

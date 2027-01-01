@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use image::RgbaImage;
 
+use super::motion::export::project;
 use crate::annotations::{
     AnnotationError, AnnotationFile, ImageSessionSnapshot, ObfuscateMethod, SerializableAnnotation,
 };
-use super::motion::export::project;
 use crate::capture::editor::color::MIN_OBFUSCATE_AMOUNT;
 use crate::capture::editor::motion_project::{
     load_project, persist_motion_session, to_project, MotionProjectFile,
@@ -405,11 +405,11 @@ pub(super) fn apply(editor: &mut EditorState, edits: &AnnotationFile) {
 mod tests {
     use super::super::*;
     use super::*;
-    use crate::recording::editor::model::MotionState;
     use crate::capture::editor::io_ops::save_edited_image;
     use crate::capture::editor::types::{ObfuscateMethod, Rect};
-    use rune::{AppSpec, Env, Runtime};
     use crate::capture::editor::window::events::output::persist_image_session;
+    use crate::recording::editor::model::MotionState;
+    use rune::{AppSpec, Env, Runtime};
     use sha2::{Digest, Sha256};
     use std::path::PathBuf;
 
@@ -547,7 +547,10 @@ mod tests {
         assert_eq!(reopened.editor.actions, first);
         // Re-editable: the original is back, under its redaction.
         assert_eq!(pixel_in_secret(&reopened.editor.base_image), SECRET);
-        assert_eq!(pixel_in_secret(&reopened.editor.working_image), [0, 0, 0, 255]);
+        assert_eq!(
+            pixel_in_secret(&reopened.editor.working_image),
+            [0, 0, 0, 255]
+        );
 
         let second = capture.folder.join("second.png");
         let mut state = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
@@ -586,13 +589,20 @@ mod tests {
         rt.update(|s, _| {
             black_out(s);
             let editor = s.editor.as_mut().unwrap();
-            editor.begin_text_input(crate::capture::editor::types::Point { x: 4.0, y: 40.0 }, 80.0, 40.0);
+            editor.begin_text_input(
+                crate::capture::editor::types::Point { x: 4.0, y: 40.0 },
+                80.0,
+                40.0,
+            );
             editor.insert_text_input_str("draft");
         });
         rt.request_close();
         assert_eq!(saved_actions(&capture.path), 2);
         let reopened = load_editor_state(&capture.path).unwrap();
-        assert_eq!(pixel_in_secret(&reopened.editor.working_image), [0, 0, 0, 255]);
+        assert_eq!(
+            pixel_in_secret(&reopened.editor.working_image),
+            [0, 0, 0, 255]
+        );
     }
 
     #[test]
@@ -709,7 +719,10 @@ mod tests {
         let reopened = load_editor_state(&capture.path).unwrap();
         assert_eq!(reopened.warning, Some(Warning::Background));
         assert_eq!(reopened.editor.actions, first.actions);
-        assert_eq!(pixel_in_secret(&reopened.editor.working_image), [0, 0, 0, 255]);
+        assert_eq!(
+            pixel_in_secret(&reopened.editor.working_image),
+            [0, 0, 0, 255]
+        );
     }
 
     fn command(rt: &mut Runtime<RuneImageEditorState>, key: char, shift: bool) {
@@ -859,9 +872,7 @@ mod tests {
         rt.update(|s, _| black_out(s));
         let destination = capture.folder.join("closed.png");
         let access = crate::studio_entitlement::studio_access(Default::default());
-        rt.update(|s, tx| {
-            s.save_export(destination.clone(), SourceUpscale::Off, access, true, tx)
-        });
+        rt.update(|s, tx| s.save_export(destination.clone(), SourceUpscale::Off, access, true, tx));
         assert_eq!(rt.take_shell_request(), Some(rune::Shell::Close));
         assert_eq!(saved_actions(&destination), 1);
         assert!(rt.state.modals.current().is_none());

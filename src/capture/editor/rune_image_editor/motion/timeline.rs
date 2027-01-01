@@ -1,6 +1,7 @@
 //! The Motion timeline: transport, ruler and the source, motion and text lanes.
 //! It edits the same `MotionState` ranges as the GTK timeline.
 
+use crate::i18n;
 use rune::{col, el, row, Color, Cursor, El, LineCap, Phase, PointerPress, Shape, SurfaceFit, Tx};
 
 use super::{icons, widgets, Icon, Inspector, Stage, State, Theme, Tool};
@@ -445,7 +446,7 @@ pub(in crate::capture::editor::rune_image_editor) struct Transition {
 /// Transport, delete and the time, above the track names.
 fn controls(m: &Inspector, t: &Theme) -> El {
     let ink = t.text_secondary;
-    let step = |key: &'static str, name, path, by: f64| {
+    let step = |key: &'static str, name: &str, path, by: f64| {
         button(key, name, t)
             .child(icons::icon(path, 17.0, ink))
             .on_press(move |s: &mut State, _: &mut Tx| {
@@ -454,9 +455,9 @@ fn controls(m: &Inspector, t: &Theme) -> El {
             })
     };
     let (name, path) = if m.timeline.playing {
-        ("Pause", Icon::Pause)
+        (i18n::t("Pause"), Icon::Pause)
     } else {
-        ("Play", Icon::Play)
+        (i18n::t("Play"), Icon::Play)
     };
     row()
         .w_full()
@@ -464,15 +465,20 @@ fn controls(m: &Inspector, t: &Theme) -> El {
         .px(10.0)
         .gap(4.0)
         .items_center()
-        .child(step("timeline-back", "Back 1s", Icon::SkipBack, -1.0))
+        .child(step(
+            "timeline-back",
+            &i18n::t("Back 1s"),
+            Icon::SkipBack,
+            -1.0,
+        ))
         .child(
-            button("timeline-play", name, t)
+            button("timeline-play", &name, t)
                 .child(icons::icon(path, 17.0, t.text))
                 .on_press(|s: &mut State, tx: &mut Tx| s.toggle_playback(tx)),
         )
         .child(step(
             "timeline-forward",
-            "Forward 1s",
+            &i18n::t("Forward 1s"),
             Icon::SkipForward,
             1.0,
         ))
@@ -494,24 +500,28 @@ fn track_name(m: &Inspector, icon: Icon, name: &str, adds: Option<Lane>, t: &The
         .gap(10.0)
         .items_center()
         .child(icons::icon(icon, 18.0, t.text_secondary))
-        .child(widgets::label(name, 13.0, 500.0, t.text))
+        .child(widgets::label(&i18n::t(name), 13.0, 500.0, t.text))
         .child(el().grow(1.0));
     if let Some(lane) = adds {
         let free = m.add_span(lane, m.model.playhead).is_some();
         line = line.child(
-            button(format!("timeline-add-{name}"), "Add at playhead", t)
-                .opacity(if free { 1.0 } else { 0.3 })
-                .child(icons::icon(Icon::Plus, 16.0, t.text_secondary))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    let at = s.motion.model.playhead;
-                    let added = match lane {
-                        Lane::Motion => s.motion.model.add_segment_at(at),
-                        Lane::Text => s.motion.model.add_text_at(at),
-                    };
-                    if let Some(index) = added {
-                        s.select_on_lane(lane, index, tx);
-                    }
-                }),
+            button(
+                format!("timeline-add-{name}"),
+                &i18n::t("Add at playhead"),
+                t,
+            )
+            .opacity(if free { 1.0 } else { 0.3 })
+            .child(icons::icon(Icon::Plus, 16.0, t.text_secondary))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                let at = s.motion.model.playhead;
+                let added = match lane {
+                    Lane::Motion => s.motion.model.add_segment_at(at),
+                    Lane::Text => s.motion.model.add_text_at(at),
+                };
+                if let Some(index) = added {
+                    s.select_on_lane(lane, index, tx);
+                }
+            }),
         );
     }
     line
@@ -603,19 +613,22 @@ fn change(from: MotionTransform, to: MotionTransform) -> String {
     let differs = |a: f64, b: f64| (a - b).abs() > 1e-6;
     let mut parts = Vec::new();
     if differs(from.scale, to.scale) {
-        parts.push(format!("Zoom {:.1}×", to.scale));
+        parts.push(i18n::tfmt(
+            "Zoom {amount}×",
+            &[("amount", &format!("{:.1}", to.scale))],
+        ));
     }
     if differs(from.rotation_x, to.rotation_x)
         || differs(from.rotation_y, to.rotation_y)
         || differs(from.rotation_z, to.rotation_z)
     {
-        parts.push("Tilt".to_owned());
+        parts.push(i18n::t("Tilt"));
     }
     if differs(from.pos_x, to.pos_x) || differs(from.pos_y, to.pos_y) {
-        parts.push("Pan".to_owned());
+        parts.push(i18n::t("Pan"));
     }
     if parts.is_empty() {
-        "Hold".to_owned()
+        i18n::t("Hold")
     } else {
         parts.join(" + ")
     }
@@ -632,7 +645,12 @@ fn ghost(x: f32, width: f32, color: u32, name: &str, t: &Theme) -> El {
         .fill(tone.fill.alpha(0.6))
         .border(1.0, tone.edge.alpha(0.7))
         .inert()
-        .child(widgets::label(name, 12.0, 600.0, tone.ink.alpha(0.9)))
+        .child(widgets::label(
+            &i18n::t(name),
+            12.0,
+            600.0,
+            tone.ink.alpha(0.9),
+        ))
 }
 
 fn lane(s: &State, lane: Lane, t: &Theme) -> El {
@@ -770,7 +788,10 @@ fn transition_lane(s: &State, t: &Theme) -> El {
                     .child(block(
                         span,
                         TRANSITION,
-                        &format!("{} {side}", effect_label(effect)),
+                        &i18n::tfmt(
+                            if exit { "{effect} out" } else { "{effect} in" },
+                            &[("effect", &i18n::t(effect_label(effect)))],
+                        ),
                         selected,
                         Some(
                             el().absolute(0.0, CLIP - 6.0)
@@ -806,7 +827,7 @@ fn source_lane(s: &State, t: &Theme) -> El {
         el().absolute(0.0, 1.0).inert().child(block(
             width,
             0x23272e,
-            "Screenshot",
+            &i18n::t("Screenshot"),
             false,
             Some(film),
             t,

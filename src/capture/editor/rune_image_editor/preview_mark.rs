@@ -61,7 +61,8 @@ impl PreviewMark {
 
     fn layer(&self, rect: MarkRect, ink: Ink, clip: ScreenRect, scale: f32) -> Option<Layer> {
         if let Some(drawn) = self.drawn.borrow().as_ref() {
-            if drawn.rect == rect && drawn.ink == ink && drawn.clip == clip && drawn.scale == scale {
+            if drawn.rect == rect && drawn.ink == ink && drawn.clip == clip && drawn.scale == scale
+            {
                 return Some(drawn.layer.clone());
             }
         }

@@ -1,6 +1,7 @@
 //! Canvas workspace: checkerboard, rendered preview, floating toolbar and
 //! floating zoom/history controls.
 
+use crate::i18n;
 use rune::{el, row, Cursor, El, Phase, Pixels, PointerButton, SurfaceFit, Tx};
 
 use super::icons::Icon;
@@ -240,15 +241,20 @@ fn empty_state(t: &Theme) -> El {
             rune::col()
                 .gap(10.0)
                 .center()
-                .child(widgets::label("Drop an image here", 15.0, 600.0, t.text))
                 .child(widgets::label(
-                    "or open a file to start editing",
+                    &i18n::t("Drop an image here"),
+                    15.0,
+                    600.0,
+                    t.text,
+                ))
+                .child(widgets::label(
+                    &i18n::t("or open a file to start editing"),
                     13.0,
                     400.0,
                     t.text_secondary,
                 ))
                 .child(
-                    widgets::text_button("open-image", "Open image", t, true)
+                    widgets::text_button("open-image", i18n::t("Open image"), t, true)
                         .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.choose_image(tx)),
                 ),
         )
@@ -263,14 +269,14 @@ fn zoom_control(s: &RuneImageEditorState, t: &Theme) -> El {
         .gap(2.0)
         .items_center()
         .child(
-            widgets::plain_icon_button("zoom-minus", Icon::Minus, "Zoom out", t)
+            widgets::plain_icon_button("zoom-minus", Icon::Minus, &i18n::t("Zoom out"), t)
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.zoom_out()),
         )
         .child(
             el().key("zoom-reset")
                 .role("button")
-                .label("Fit to screen")
-                .help("Fit to screen")
+                .label(i18n::t("Fit to screen"))
+                .help(i18n::t("Fit to screen"))
                 .focusable(true)
                 .h(34.0)
                 .px(10.0)
@@ -288,7 +294,7 @@ fn zoom_control(s: &RuneImageEditorState, t: &Theme) -> El {
                 )),
         )
         .child(
-            widgets::plain_icon_button("zoom-plus", Icon::Plus, "Zoom in", t)
+            widgets::plain_icon_button("zoom-plus", Icon::Plus, &i18n::t("Zoom in"), t)
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.zoom_in()),
         )
 }
@@ -303,18 +309,23 @@ fn history_control(s: &RuneImageEditorState, t: &Theme) -> El {
         .gap(2.0)
         .items_center()
         .child(
-            widgets::plain_icon_button("history-undo", Icon::Undo, "Undo", t)
+            widgets::plain_icon_button("history-undo", Icon::Undo, &i18n::t("Undo"), t)
                 .opacity(if can_undo { 1.0 } else { 0.35 })
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.undo()),
         )
         .child(
-            widgets::plain_icon_button("history-redo", Icon::Redo, "Redo", t)
+            widgets::plain_icon_button("history-redo", Icon::Redo, &i18n::t("Redo"), t)
                 .opacity(if can_redo { 1.0 } else { 0.35 })
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.redo()),
         )
         .child(
-            widgets::plain_icon_button("history-delete", Icon::Trash, "Delete selected", t)
-                .opacity(if can_delete { 1.0 } else { 0.35 })
-                .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.delete_selected()),
+            widgets::plain_icon_button(
+                "history-delete",
+                Icon::Trash,
+                &i18n::t("Delete selected"),
+                t,
+            )
+            .opacity(if can_delete { 1.0 } else { 0.35 })
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.delete_selected()),
         )
 }

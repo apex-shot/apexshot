@@ -7054,3 +7054,414 @@ msgstr "打开另一张图片？"
 
 msgid "Your edits to {name} are saved and come back when you open it again."
 msgstr "对 {name} 的编辑已保存，再次打开时会恢复。"
+
+msgid "Drag the knob or click anywhere"
+msgstr "拖动旋钮或点击任意位置"
+
+msgid "Drag to move the view"
+msgstr "拖动以移动视图"
+
+msgid "Highlighter mode"
+msgstr "荧光笔模式"
+
+msgid "Numbering"
+msgstr "编号"
+
+msgid "Lower start"
+msgstr "减小起始编号"
+
+msgid "Raise start"
+msgstr "增大起始编号"
+
+msgid "Number size"
+msgstr "编号大小"
+
+msgid "Crop ratio"
+msgstr "裁剪比例"
+
+msgid "Canvas ratio"
+msgstr "画布比例"
+
+msgid "Switch to {name}"
+msgstr "切换到{name}"
+
+msgid "Color {number}"
+msgstr "颜色 {number}"
+
+msgid "Export 4×"
+msgstr "以 4× 导出"
+
+msgid "Choose color"
+msgstr "选择颜色"
+
+msgid "Wallpaper {number}"
+msgstr "壁纸 {number}"
+
+msgid "Use this wallpaper"
+msgstr "使用此壁纸"
+
+msgid "Motion {number}"
+msgstr "动效 {number}"
+
+msgid "Clear effects"
+msgstr "清除效果"
+
+msgid "Exit Animations"
+msgstr "出场动画"
+
+msgid "Back 1s"
+msgstr "后退 1 秒"
+
+msgid "Forward 1s"
+msgstr "前进 1 秒"
+
+msgid "Zoom {amount}×"
+msgstr "缩放 {amount}×"
+
+msgid "Pan"
+msgstr "平移"
+
+msgid "Hold"
+msgstr "保持"
+
+msgid "{effect} out"
+msgstr "出场：{effect}"
+
+msgid "{effect} in"
+msgstr "入场：{effect}"
+
+msgid "+ Exit"
+msgstr "+ 出场"
+
+msgid "+ Enter"
+msgstr "+ 入场"
+
+msgid "Go"
+msgstr "现在"
+
+msgid "live"
+msgstr "开始"
+
+msgid "now"
+msgstr "直播"
+
+msgid "First line"
+msgstr "第一行"
+
+msgid "then next"
+msgstr "然后下一行"
+
+msgid "All lines"
+msgstr "所有行"
+
+msgid "together"
+msgstr "一起"
+
+msgid "Line {number}"
+msgstr "第 {number} 行"
+
+msgid "Type your text"
+msgstr "输入文字"
+
+msgid "Emphasis Animations"
+msgstr "强调动画"
+
+msgid "Search fonts"
+msgstr "搜索字体"
+
+msgid "Choose background image"
+msgstr "选择背景图片"
+
+msgid "Charcoal"
+msgstr "炭灰色"
+
+msgid "Dark gray"
+msgstr "深灰色"
+
+msgid "Gray"
+msgstr "灰色"
+
+msgid "Silver"
+msgstr "银色"
+
+msgid "Light gray"
+msgstr "浅灰色"
+
+msgid "Maroon"
+msgstr "栗色"
+
+msgid "Crimson"
+msgstr "深红色"
+
+msgid "Red"
+msgstr "红色"
+
+msgid "Coral"
+msgstr "珊瑚色"
+
+msgid "Salmon"
+msgstr "鲑红色"
+
+msgid "Rose"
+msgstr "玫瑰色"
+
+msgid "Pink"
+msgstr "粉红色"
+
+msgid "Light pink"
+msgstr "浅粉色"
+
+msgid "Brown"
+msgstr "棕色"
+
+msgid "Tan"
+msgstr "茶褐色"
+
+msgid "Beige"
+msgstr "米色"
+
+msgid "Orange"
+msgstr "橙色"
+
+msgid "Peach"
+msgstr "桃色"
+
+msgid "Gold"
+msgstr "金色"
+
+msgid "Yellow"
+msgstr "黄色"
+
+msgid "Cream"
+msgstr "奶油色"
+
+msgid "Olive"
+msgstr "橄榄色"
+
+msgid "Lime"
+msgstr "青柠色"
+
+msgid "Green"
+msgstr "绿色"
+
+msgid "Dark green"
+msgstr "深绿色"
+
+msgid "Mint"
+msgstr "薄荷绿"
+
+msgid "Teal"
+msgstr "蓝绿色"
+
+msgid "Turquoise"
+msgstr "绿松石色"
+
+msgid "Cyan"
+msgstr "青色"
+
+msgid "Sky blue"
+msgstr "天蓝色"
+
+msgid "Blue"
+msgstr "蓝色"
+
+msgid "Royal blue"
+msgstr "宝蓝色"
+
+msgid "Navy"
+msgstr "藏青色"
+
+msgid "Indigo"
+msgstr "靛蓝色"
+
+msgid "Purple"
+msgstr "紫色"
+
+msgid "Violet"
+msgstr "紫罗兰色"
+
+msgid "Lavender"
+msgstr "薰衣草色"
+
+msgid "Plum"
+msgstr "梅子色"
+
+msgid "Clean"
+msgstr "简洁"
+
+msgid "Smoke"
+msgstr "烟色"
+
+msgid "Prism"
+msgstr "棱镜"
+
+msgid "Pearl"
+msgstr "珍珠"
+
+msgid "Slate"
+msgstr "石板"
+
+msgid "Halo"
+msgstr "光环"
+
+msgid "Ink"
+msgstr "墨色"
+
+msgid "Offset"
+msgstr "错位"
+
+msgid "Bevel"
+msgstr "斜角"
+
+msgid "Cascade"
+msgstr "层叠"
+
+msgid "Slide Right"
+msgstr "向右滑动"
+
+msgid "Slide Left"
+msgstr "向左滑动"
+
+msgid "Drop"
+msgstr "下落"
+
+msgid "Rise"
+msgstr "上升"
+
+msgid "Scatter In"
+msgstr "聚合"
+
+msgid "Reveal"
+msgstr "揭示"
+
+msgid "Fade Up"
+msgstr "向上淡入"
+
+msgid "Fade Down"
+msgstr "向下淡入"
+
+msgid "Letters Rise"
+msgstr "字母上升"
+
+msgid "Wave"
+msgstr "波浪"
+
+msgid "Shimmer"
+msgstr "微光"
+
+msgid "Twinkle"
+msgstr "闪烁"
+
+msgid "Pulse"
+msgstr "脉动"
+
+msgid "Grow"
+msgstr "放大"
+
+msgid "Typewriter Out"
+msgstr "打字机退场"
+
+msgid "Pop Out"
+msgstr "弹出消失"
+
+msgid "Cascade Out"
+msgstr "层叠退场"
+
+msgid "Scatter"
+msgstr "散开"
+
+msgid "Sink"
+msgstr "下沉"
+
+msgid "Lift"
+msgstr "上浮"
+
+msgid "Shrink"
+msgstr "缩小"
+
+msgid "Expand"
+msgstr "扩展"
+
+msgid "Letters Sink"
+msgstr "字母下沉"
+
+msgid "Letter"
+msgstr "字母"
+
+msgid "Block"
+msgstr "文本块"
+
+msgid "Top"
+msgstr "顶部"
+
+msgid "Bottom"
+msgstr "底部"
+
+msgid "Emerge"
+msgstr "浮现"
+
+msgid "Lean left"
+msgstr "向左倾斜"
+
+msgid "Lean right"
+msgstr "向右倾斜"
+
+msgid "Tilt back left"
+msgstr "向左后倾"
+
+msgid "Tilt back"
+msgstr "后倾"
+
+msgid "Turn left"
+msgstr "向左转"
+
+msgid "Tilt forward"
+msgstr "前倾"
+
+msgid "Turn right"
+msgstr "向右转"
+
+msgid "Diagonal"
+msgstr "对角"
+
+msgid "Ease In"
+msgstr "缓入"
+
+msgid "Ease Out"
+msgstr "缓出"
+
+msgid "Ease In & Out"
+msgstr "缓入缓出"
+
+msgid "Emphasis"
+msgstr "强调"
+
+msgid "Regular"
+msgstr "常规"
+
+msgid "Sharp"
+msgstr "直角"
+
+msgid "Round"
+msgstr "圆形"
+
+msgid "Both"
+msgstr "两者"
+
+msgid "Plain"
+msgstr "朴素"
+
+msgid "Glass"
+msgstr "玻璃"
+
+msgid "Badge"
+msgstr "徽章"
+
+msgid "Fit"
+msgstr "适应"
+
+msgid "+ Camera move"
+msgstr "+ 镜头移动"
+
+msgid "+ Title"
+msgstr "+ 标题"

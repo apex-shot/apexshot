@@ -25,7 +25,7 @@ pub(crate) fn label(s: &str, size: f32, weight: f32, color: Color) -> El {
 pub(crate) fn icon_button(
     key: &'static str,
     kind: Icon,
-    label: &'static str,
+    label: &str,
     active: bool,
     t: &Theme,
 ) -> El {
@@ -51,12 +51,7 @@ pub(crate) fn icon_button(
         .child(icons::icon(kind, 18.0, color))
 }
 
-pub(crate) fn plain_icon_button(
-    key: &'static str,
-    kind: Icon,
-    label: &'static str,
-    t: &Theme,
-) -> El {
+pub(crate) fn plain_icon_button(key: &'static str, kind: Icon, label: &str, t: &Theme) -> El {
     icon_button(key, kind, label, false, t)
 }
 
@@ -72,7 +67,7 @@ pub(crate) fn navigation(key: &'static str, t: &Theme) -> El {
 
 pub(crate) fn navigation_tab(
     key: &'static str,
-    name: &'static str,
+    name: &str,
     active: bool,
     t: &Theme,
     glyph: impl FnOnce(Color) -> El,
@@ -193,7 +188,7 @@ pub(super) fn section_heading(s: &str, t: &Theme) -> El {
 
 pub(super) fn slider_row(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -206,7 +201,7 @@ pub(super) fn slider_row(
 
 pub(super) fn slider_row_enabled(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -223,7 +218,7 @@ pub(super) fn slider_row_enabled(
 /// A slider whose whole drag is one undo step.
 pub(super) fn history_slider_row(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -239,7 +234,7 @@ pub(super) fn history_slider_row(
 
 fn slider_body(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -388,7 +383,7 @@ pub(super) fn field_fill(t: &Theme) -> Color {
 /// A labelled field that is dragged like a slider and reads like a value box.
 pub(super) fn field_slider(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -406,7 +401,7 @@ pub(super) fn field_slider(
 
 pub(super) fn slider_field(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -440,7 +435,7 @@ pub(super) fn slider_field(
 
 pub(crate) fn value_field<S: 'static>(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     value: f32,
     min: f32,
     max: f32,
@@ -509,7 +504,7 @@ pub(crate) fn segment_tray(key: &'static str, t: &Theme) -> El {
         .fill(field_fill(t))
 }
 
-pub(super) fn segment(key: impl Into<String>, title: &'static str, active: bool, t: &Theme) -> El {
+pub(super) fn segment(key: impl Into<String>, title: &str, active: bool, t: &Theme) -> El {
     let ink = ink_color(t);
     let fill = if active {
         ink.alpha(0.11)
@@ -530,12 +525,7 @@ pub(super) fn segment(key: impl Into<String>, title: &'static str, active: bool,
         .cursor(Cursor::Pointer)
 }
 
-pub(crate) fn segment_button(
-    key: impl Into<String>,
-    title: &'static str,
-    active: bool,
-    t: &Theme,
-) -> El {
+pub(crate) fn segment_button(key: impl Into<String>, title: &str, active: bool, t: &Theme) -> El {
     segment(key, title, active, t).child(label(
         title,
         12.0,

@@ -1,6 +1,7 @@
 //! How a camera move is timed: hold, an easing curve with draggable handles, or
 //! a spring.
 
+use crate::i18n;
 use rune::{col, el, row, text_input, Cursor, El, LineCap, Phase, Shape, TextEdit, TextStyle, Tx};
 
 use super::preview::Sample;
@@ -134,7 +135,7 @@ fn tabs(timing: Timing, t: &Theme) -> El {
             next.transition_duration = DEFAULT_MOTION_TRANSITION_SECONDS;
         }
         tabs = tabs.child(
-            widgets::segment_button(key, name, active, t)
+            widgets::segment_button(key, &i18n::t(name), active, t)
                 .grow(1.0)
                 .w_full()
                 .on_press(move |s: &mut State, _: &mut Tx| s.motion.set_timing(next)),
@@ -292,18 +293,23 @@ fn presets(m: &Inspector, timing: Timing, t: &Theme) -> El {
         .iter()
         .find(|(_, next)| close(*next, timing))
         .map_or("Custom", |(name, _)| name);
+    let name = i18n::t(name);
     let button = well(t)
         .key("timing-preset")
         .role("button")
-        .label("Curve preset")
+        .label(i18n::t("Curve preset"))
         .focusable(true)
         .cursor(Cursor::Pointer)
         .justify_between()
-        .child(widgets::label(name, 12.0, 500.0, t.text))
+        .child(widgets::label(&name, 12.0, 500.0, t.text))
         .child(icons::icon(Icon::ChevronDown, 13.0, t.text_secondary))
         .on_press(|s: &mut State, _: &mut Tx| s.motion.easing.open = !s.motion.easing.open);
     let mut block = col().w_full().gap(4.0).child(timing_field(
-        if spring { "Spring" } else { "Ease" },
+        &if spring {
+            i18n::t("Spring")
+        } else {
+            i18n::t("Ease")
+        },
         button,
         t,
     ));
@@ -317,11 +323,12 @@ fn presets(m: &Inspector, timing: Timing, t: &Theme) -> El {
             .border(1.0, t.border);
         for (index, (name, next)) in choices.into_iter().enumerate() {
             let active = close(next, timing);
+            let name = i18n::t(name);
             list = list.child(
                 row()
                     .key(format!("timing-preset-{index}"))
                     .role("button")
-                    .label(name)
+                    .label(name.clone())
                     .checked(active)
                     .focusable(true)
                     .w_full()
@@ -332,7 +339,7 @@ fn presets(m: &Inspector, timing: Timing, t: &Theme) -> El {
                     .justify_between()
                     .hover(t.hover)
                     .cursor(Cursor::Pointer)
-                    .child(widgets::label(name, 13.0, 500.0, t.text))
+                    .child(widgets::label(&name, 13.0, 500.0, t.text))
                     .children(active.then(|| icons::icon(Icon::Check, 13.0, t.accent)))
                     .on_press(move |s: &mut State, _: &mut Tx| {
                         s.motion.easing.open = false;
@@ -364,7 +371,7 @@ fn preview(m: &Inspector, timing: Timing, t: &Theme) -> El {
         .inert(),
     );
     timing_field(
-        "Preview",
+        &i18n::t("Preview"),
         well(t).key("timing-preview").child(lane).on_hover_change(
             move |s: &mut State, over, tx: &mut Tx| s.hover_effect(Sample::Timing, over, light, tx),
         ),
@@ -379,12 +386,12 @@ pub(super) fn panel(m: &Inspector, clip: &MotionSegment, t: &Theme) -> El {
     let mut panel = widgets::panel_section("timing-panel", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Interpolation", t).h(32.0))
+        .child(widgets::section_header(&i18n::t("Interpolation"), t).h(32.0))
         .child(tabs(timing, t))
         .child(graph(timing, t));
     if current == Mode::Hold {
         return panel.child(widgets::label(
-            "The camera jumps to its target.",
+            &i18n::t("The camera jumps to its target."),
             12.0,
             400.0,
             t.text_secondary,
@@ -395,7 +402,7 @@ pub(super) fn panel(m: &Inspector, clip: &MotionSegment, t: &Theme) -> El {
         let input = well(t).child(
             text_input(&m.easing.bezier, TextStyle::new(12.0, 400.0))
                 .key("timing-bezier")
-                .label("Bezier points")
+                .label(i18n::t("Bezier points"))
                 .grow(1.0)
                 .min_w(0.0)
                 .px(0.0)
@@ -403,12 +410,12 @@ pub(super) fn panel(m: &Inspector, clip: &MotionSegment, t: &Theme) -> El {
                 .on_edit(|s: &mut State| &mut s.motion.easing.bezier)
                 .on_submit(|s: &mut State, _: &mut Tx| s.motion.submit_bezier()),
         );
-        panel.child(timing_field("Bezier", input, t))
+        panel.child(timing_field(&i18n::t("Bezier"), input, t))
     } else {
         let bounce = timing.spring_bounce;
         panel.child(widgets::field_slider(
             "timing-bounce",
-            "Bounce",
+            &i18n::t("Bounce"),
             bounce as f32,
             0.0,
             0.5,
@@ -428,7 +435,7 @@ pub(super) fn panel(m: &Inspector, clip: &MotionSegment, t: &Theme) -> El {
         .child(preview(m, timing, t))
         .child(widgets::field_slider(
             "motion-move-duration",
-            "Duration",
+            &i18n::t("Duration"),
             seconds as f32,
             0.05,
             MAX_MOTION_DURATION_SECONDS as f32,

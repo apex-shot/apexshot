@@ -282,11 +282,11 @@ fn compare(s: &mut RuneImageEditorState) -> Option<&mut Compare> {
     }
 }
 
-fn close_button(key: &'static str, name: &'static str, dark: bool) -> El {
+fn close_button(key: &'static str, name: &str, dark: bool) -> El {
     el().key(key)
         .role("button")
-        .label(name)
-        .help(name)
+        .label(name.to_string())
+        .help(name.to_string())
         .focusable(true)
         .size(28.0, 28.0)
         .radius(14.0)
@@ -424,7 +424,7 @@ fn stage(c: &Compare, size: (f32, f32), device: f64, dark: bool) -> El {
     area = area
         .pixels_fit(&pixels, SurfaceFit::Stretch)
         .cursor(Cursor::ResizeColumn)
-        .label("Before / after divider")
+        .label(crate::i18n::t("Before / after divider"))
         .on_drag(move |s: &mut RuneImageEditorState, d, _: &mut Tx| {
             let Some(c) = compare(s) else { return };
             let Some((place, pan)) = placed(c, stage, device) else {
@@ -536,7 +536,11 @@ fn comparison(c: &Compare, window: (f32, f32), device: f64, t: &Theme, dark: boo
                     .w_full(),
                 ),
         )
-        .child(close_button("upscale-close", "Close", dark));
+        .child(close_button(
+            "upscale-close",
+            &crate::i18n::t("Close"),
+            dark,
+        ));
 
     let mut four = size_option(
         "upscale-4x",
@@ -556,7 +560,7 @@ fn comparison(c: &Compare, window: (f32, f32), device: f64, t: &Theme, dark: boo
         ("zoom-200", "200%", Zoom::Double),
     ] {
         zooms = zooms.child(
-            widgets::segment_button(key, name, c.zoom == zoom, t)
+            widgets::segment_button(key, &crate::i18n::t(name), c.zoom == zoom, t)
                 .grow(1.0)
                 .center()
                 .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| {

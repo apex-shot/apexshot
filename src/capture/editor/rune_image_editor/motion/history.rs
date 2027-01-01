@@ -43,10 +43,7 @@ impl History {
     pub(super) fn observe(&mut self, current: Step, now: f64) {
         if let Some(last) = self.last.take() {
             if !last.same(&current) {
-                if self
-                    .changed_at
-                    .is_none_or(|at| now - at > BURST_SECONDS)
-                {
+                if self.changed_at.is_none_or(|at| now - at > BURST_SECONDS) {
                     self.undo.push(last);
                     if self.undo.len() > LIMIT {
                         self.undo.remove(0);

@@ -775,7 +775,10 @@ pub(in crate::capture::editor) fn is_jpeg(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
 }
 
-pub(in crate::capture::editor) fn static_export_needs_chooser(path: &Path, overwrite_original: bool) -> bool {
+pub(in crate::capture::editor) fn static_export_needs_chooser(
+    path: &Path,
+    overwrite_original: bool,
+) -> bool {
     !overwrite_original || is_unsaved_capture(path)
 }
 
@@ -783,7 +786,10 @@ fn is_unsaved_capture(path: &Path) -> bool {
     crate::capture::unsaved::UnsavedCaptureStore::app_owned().owns(path)
 }
 
-pub(in crate::capture::editor) fn edited_image_suggestion(source: &Path, config: &crate::config::AppConfig) -> PathBuf {
+pub(in crate::capture::editor) fn edited_image_suggestion(
+    source: &Path,
+    config: &crate::config::AppConfig,
+) -> PathBuf {
     let suggestion = if is_unsaved_capture(source) {
         let store = crate::capture::unsaved::UnsavedCaptureStore::app_owned();
         let output_dir = crate::capture::save_dialog::save_dialog_folder(config)
