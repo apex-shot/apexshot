@@ -2,6 +2,7 @@ pub mod auto_zoom;
 pub mod camera_shadow;
 pub mod camera_time;
 pub mod click_effect;
+mod cursor_blend;
 pub mod cursor_export;
 pub mod cursor_path;
 pub mod cursor_planner;

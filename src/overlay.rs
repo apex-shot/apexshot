@@ -32,4 +32,4 @@ pub use capture_menu::{choose_capture_mode, CaptureMenuAction, CaptureMenuResult
 pub(crate) use monitor_picker::default_target_monitor_choice;
 #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
 pub use monitor_picker::run_display_picker;
-pub use monitor_picker::{select_target_monitor_choice, MonitorChoice};
+pub use monitor_picker::{list_monitors, select_target_monitor_choice, MonitorChoice};

@@ -1535,6 +1535,59 @@ pub(super) fn handle_capture_crosshair_with_active_session(state: Arc<Mutex<Daem
     }
 }
 
+pub(super) fn handle_capture_previous_area(
+    state: Arc<Mutex<DaemonState>>,
+    session_guard: CaptureOverlayGuard<'static>,
+) {
+    let Some(_session_guard) = validate_capture_session_guard("previous-area", session_guard)
+    else {
+        return;
+    };
+    // Cards step out of the way for the capture and return when it ends.
+    let _cards = suspend_preview_cards(&state);
+
+    let gtk_tx = state.lock().unwrap().gtk_tx.clone();
+    let previous = if let Some(gtk_tx) = gtk_tx {
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(0);
+        match gtk_tx.send(super::GtkWork::CapturePreviousArea { reply: reply_tx }) {
+            Ok(()) => match reply_rx.recv() {
+                Ok(result) => result.map_err(|err| match err.as_str() {
+                    "cancelled" => crate::overlay::SelectionError::Cancelled,
+                    other => crate::overlay::SelectionError::InitError(other.to_string()),
+                }),
+                Err(err) => Err(crate::overlay::SelectionError::InitError(format!(
+                    "GTK main-thread previous-area reply failed: {err}"
+                ))),
+            },
+            Err(err) => Err(crate::overlay::SelectionError::InitError(format!(
+                "GTK main-thread previous-area dispatch failed: {err}"
+            ))),
+        }
+    } else {
+        crate::capture_overlay::capture_previous_area_file_via_cpp()
+    };
+
+    match previous {
+        Ok(Some(path)) => save_existing_png_and_open(path, state),
+        Ok(None) => {
+            eprintln!("[daemon] No previous capture area is available.");
+            send_desktop_notification(
+                &crate::i18n::t("Screenshot failed"),
+                &crate::i18n::t("No previous capture area is available."),
+            );
+        }
+        Err(err) if is_launch_blocked_error(&err) => {
+            eprintln!("[daemon] Previous-area capture blocked: {err}");
+        }
+        Err(crate::overlay::SelectionError::Cancelled) => {
+            eprintln!("[daemon] Previous-area capture cancelled.");
+        }
+        Err(err) => {
+            notify_screenshot_capture_failed("Previous area", &err);
+        }
+    }
+}
+
 pub(super) fn handle_capture_screen(
     state: Arc<Mutex<DaemonState>>,
     session_guard: CaptureOverlayGuard<'static>,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One command: incremental .deb build, then purge + install for local testing.
+# One command: local .deb build, then purge + install for local testing.
 #   ./reinstall-dev-deb.sh
 #
 # Does not cargo clean. Cargo reuses crates. Stages the capture helper from
@@ -38,16 +38,16 @@ if ! command -v cargo-clippy >/dev/null 2>&1 || ! command -v cargo-fmt >/dev/nul
   sudo apt-get install -y "$CLIPPY_PKG" rustfmt
 fi
 
-# Release incremental is ON here because this is the local dev loop. `apexshot`
-# is one big crate, so any source change otherwise recodes all ~536 units at
-# opt-level 3: minutes per run. Incremental reuses the previous codegen instead
-# (measured ~3m20s -> ~6s on this machine). It once tripped a rustc link bug
-# (`undefined reference to core::ptr::drop_in_place<...>` out of tokio/zbus)
-# when stale incremental units were reused after a source change; current rustc
-# no longer reproduces it. The build below still guards against it: on failure
-# it drops only the release incremental cache and rebuilds clean once. Set
-# APEXSHOT_RELEASE_INCREMENTAL=0 to force the old non-incremental behaviour.
-if [[ "${APEXSHOT_RELEASE_INCREMENTAL:-1}" != "0" ]]; then
+# Release incremental is OFF by default so the shared build directory stays
+# small and never reuses stale incremental units. Set
+# APEXSHOT_RELEASE_INCREMENTAL=1 to opt into incremental release builds for
+# faster local rebuilds: `apexshot` is one big crate, so any source change
+# otherwise recodes all ~536 units at opt-level 3 (measured ~3m20s -> ~6s on
+# this machine). It once tripped a rustc link bug (`undefined reference to
+# core::ptr::drop_in_place<...>` out of tokio/zbus) when stale incremental units
+# were reused after a source change; current rustc no longer reproduces it. The
+# build below still guards against that when incremental is enabled.
+if [[ "${APEXSHOT_RELEASE_INCREMENTAL:-0}" == "1" ]]; then
   export CARGO_INCREMENTAL=1
 else
   export CARGO_INCREMENTAL=0
@@ -80,18 +80,22 @@ source "$ROOT_DIR/scripts/studio-build-env.sh"
 
 echo "Building ApexShot .deb..."
 if [[ "$CARGO_INCREMENTAL" == "1" ]]; then
-  echo "→ cargo release (incremental; see note above)"
+  echo "→ cargo release (incremental; APEXSHOT_RELEASE_INCREMENTAL=1)"
 else
-  echo "→ cargo release (non-incremental, forced by APEXSHOT_RELEASE_INCREMENTAL=0)"
+  echo "→ cargo release (non-incremental; set APEXSHOT_RELEASE_INCREMENTAL=1 to opt in)"
 fi
 build_start=$SECONDS
 if ! cargo build --release "${cargo_jobs_args[@]}"; then
-  # The historical failure mode: stale incremental units leave dangling
-  # `drop_in_place` symbols at link time. Drop just the release incremental
-  # cache (never the whole target/) and rebuild clean for this run.
-  echo "warning: release build failed; clearing the incremental cache and retrying clean..." >&2
-  rm -rf "$ROOT_DIR/target/release/incremental"
-  CARGO_INCREMENTAL=0 cargo build --release "${cargo_jobs_args[@]}"
+  if [[ "$CARGO_INCREMENTAL" == "1" ]]; then
+    # The historical failure mode: stale incremental units leave dangling
+    # `drop_in_place` symbols at link time. Drop just the release incremental
+    # cache (never the whole target/) and rebuild clean for this run.
+    echo "warning: release build failed; clearing the incremental cache and retrying clean..." >&2
+    rm -rf "$ROOT_DIR/target/release/incremental"
+    CARGO_INCREMENTAL=0 cargo build --release "${cargo_jobs_args[@]}"
+  else
+    exit 1
+  fi
 fi
 build_seconds=$((SECONDS - build_start))
 

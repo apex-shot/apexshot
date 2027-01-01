@@ -17,9 +17,16 @@ fn parse_area_capture_output_with_stderr(
     stdout: &str,
     stderr: &str,
 ) -> Result<AreaCapturePathResult, SelectionError> {
-    parse_area_capture_output_with_persist(exit_code, stdout, stderr, |request| {
+    let result = parse_area_capture_output_with_persist(exit_code, stdout, stderr, |request| {
         crate::recording::persist_overlay_recording_request_state(request)
-    })
+    });
+    if matches!(
+        result,
+        Ok(AreaCapturePathResult::Captured(_) | AreaCapturePathResult::CapturedOnDisplay(..))
+    ) {
+        remember_area_from_helper_output(stdout);
+    }
+    result
 }
 
 fn parse_area_capture_output_with_persist(

@@ -70,6 +70,7 @@ pub enum DaemonAction {
     QuickCapture,
     CaptureArea,
     CaptureCrosshair,
+    CapturePreviousArea,
     CaptureScreen,
     CaptureWindow,
     OpenFile,
@@ -475,6 +476,9 @@ pub enum GtkWork {
     },
     CaptureCrosshair {
         reply: std::sync::mpsc::SyncSender<Result<std::path::PathBuf, String>>,
+    },
+    CapturePreviousArea {
+        reply: std::sync::mpsc::SyncSender<Result<Option<std::path::PathBuf>, String>>,
     },
     CaptureScreen {
         reply: std::sync::mpsc::SyncSender<Result<std::path::PathBuf, String>>,
@@ -888,6 +892,7 @@ pub(super) fn parse_trigger_action(action: &str) -> Option<DaemonAction> {
         "quick_capture" | "capture_menu" => Some(DaemonAction::QuickCapture),
         "capture_area" => Some(DaemonAction::CaptureArea),
         "capture_crosshair" => Some(DaemonAction::CaptureCrosshair),
+        "capture_previous_area" => Some(DaemonAction::CapturePreviousArea),
         "capture_screen" => Some(DaemonAction::CaptureScreen),
         "capture_window" => Some(DaemonAction::CaptureWindow),
         "record_screen" => Some(DaemonAction::RecordScreen),
@@ -1515,5 +1520,30 @@ mod tests {
             binding_to_daemon_action(&crosshair),
             Some(super::DaemonAction::CaptureCrosshair)
         ));
+    }
+
+    #[test]
+    fn the_previous_area_shortcut_and_command_reach_the_same_action() {
+        let by_name = crate::hotkeys::HotkeyBinding {
+            accelerator: "CTRL+ALT+P".into(),
+            args: vec![],
+            name: Some("capture_previous_area".into()),
+        };
+        let by_args = crate::hotkeys::HotkeyBinding {
+            accelerator: "CTRL+ALT+P".into(),
+            args: vec!["capture".into(), "previous-area".into()],
+            name: None,
+        };
+
+        for action in [
+            binding_to_daemon_action(&by_name),
+            binding_to_daemon_action(&by_args),
+            super::parse_trigger_action("capture_previous_area"),
+        ] {
+            assert!(matches!(
+                action,
+                Some(super::DaemonAction::CapturePreviousArea)
+            ));
+        }
     }
 }

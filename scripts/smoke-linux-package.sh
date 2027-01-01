@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for an installed ApexShot package: the binary starts, and short
 # screen recordings through the real recorder produce playable MP4s. Needs
-# xvfb-run and dbus-run-session; running as root is fine.
+# xvfb-run, dbus-run-session, ffmpeg and ffprobe; running as root is fine.
 #
 # Two recordings, both stopped with `apexshot record stop`: one through
 # --overlay-stop, the path the app's own controls take, and one bare
@@ -14,6 +14,33 @@ apexshot --version
 
 # The recorder needs an X display; Xvfb stands in for a desktop session.
 unset WAYLAND_DISPLAY
+
+# A recording of Xvfb's blank screen compresses to a few kilobytes with some
+# encoders, so its size says nothing. Decode it and count the frames instead.
+check_recording() {
+    local name=$1 out=$2
+    if [[ ! -s $out ]]; then
+        echo "::error::$name recording is missing or empty: $out" >&2
+        return 1
+    fi
+    local errors
+    if ! errors=$(ffmpeg -nostdin -v error -xerror -i "$out" -f null - 2>&1) || [[ -n $errors ]]; then
+        echo "::error::$name recording does not decode cleanly: $out" >&2
+        echo "$errors" >&2
+        return 1
+    fi
+    local frames duration
+    frames=$(ffprobe -v error -count_frames -select_streams v:0 \
+        -show_entries stream=nb_read_frames -of csv=p=0 "$out")
+    frames=${frames%%[!0-9]*}
+    duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")
+    echo "recorded $(stat -c %s "$out") bytes, $frames frames, ${duration}s ($name)"
+    # Several seconds are recorded, so a working recorder is well past one.
+    if ! awk -v f="$frames" -v d="$duration" 'BEGIN { exit !(f >= 30 && d >= 1.0) }'; then
+        echo "::error::$name recording is shorter than one second ($frames frames, ${duration}s)" >&2
+        return 1
+    fi
+}
 
 record_and_check() {
     local name=$1
@@ -59,23 +86,7 @@ record_and_check() {
         return 1
     fi
 
-    local size
-    size=$(stat -c %s "$out" 2>/dev/null || echo 0)
-    if (( size < 10000 )); then
-        echo "::error::$name recording missing or too small ($size bytes): $out" >&2
-        return 1
-    fi
-    if command -v ffprobe >/dev/null; then
-        local duration
-        duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")
-        echo "recorded $size bytes, ${duration}s ($name)"
-        awk -v d="$duration" 'BEGIN { exit !(d >= 1.0) }' || {
-            echo "::error::$name recording is shorter than one second (${duration}s)" >&2
-            return 1
-        }
-    else
-        echo "recorded $size bytes ($name; ffprobe not installed, duration not checked)"
-    fi
+    check_recording "$name" "$out"
 }
 
 record_and_check controls --overlay-stop

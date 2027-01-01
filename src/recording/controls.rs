@@ -910,6 +910,8 @@ pub async fn run_recording_with_controls(
     show_controls: bool,
 ) -> anyhow::Result<(PathBuf, StopAction)> {
     let _busy = super::control_session::RecordingBusyGuard::acquire()?;
+    // Declared after `_busy`, so banners come back before another take starts.
+    let _dnd = crate::recording::dnd::DndGuard::for_recording();
     run_recording_with_controls_locked(config, params, show_controls).await
 }
 
@@ -1790,41 +1792,7 @@ pub fn run_overlay_recording_request_with_gtk(
             Ok(path)
         }
         Ok((path, StopAction::Save)) => {
-            eprintln!("Recording saved to {:?}", path);
-            let config = crate::config::load_config().sanitized();
-
-            if config.rec_after_capture_copy_to_clipboard {
-                if let Err(e) = crate::utils::clipboard::copy_uri_to_clipboard(&path) {
-                    eprintln!("[recording] Failed to copy recording to clipboard: {e}");
-                }
-            }
-
-            if !config.rec_after_capture_save {
-                delete_recording_outputs(&path);
-                eprintln!(
-                    "[recording] Recording discarded because Save is disabled in after-capture settings"
-                );
-                crate::utils::notify::desktop_notification(
-                    &crate::i18n::t("Recording not saved"),
-                    &crate::i18n::t("Save is disabled in After capture settings"),
-                );
-                return Ok(path);
-            }
-
-            validate_saved_recording(&path)?;
-
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("recording");
-            crate::utils::notify::desktop_notification(
-                &crate::i18n::t("Recording saved"),
-                file_name,
-            );
-
-            if should_open_recording_editor(open_editor) {
-                spawn_recording_editor_subprocess(path.clone());
-            }
+            finish_saved_recording(&path, open_editor, false)?;
             Ok(path)
         }
         Err(err) => {
@@ -1850,6 +1818,53 @@ pub fn run_overlay_recording_request_with_gtk(
             Err(anyhow::Error::new(super::RecordingFailureNotified(err)))
         }
     }
+}
+
+/// Do what Settings → "After capture" asks of a finished recording, however it
+/// was started: copy it, keep or delete it, and open the video editor.
+/// `named_output` keeps a file the caller asked for by name with Save off.
+pub fn finish_saved_recording(
+    path: &Path,
+    open_editor: bool,
+    named_output: bool,
+) -> anyhow::Result<()> {
+    let config = crate::config::load_config().sanitized();
+
+    if config.rec_after_capture_copy_to_clipboard {
+        if let Err(e) = crate::utils::clipboard::copy_uri_to_clipboard(path) {
+            eprintln!("[recording] Failed to copy recording to clipboard: {e}");
+        }
+    }
+
+    if !keeps_recording(&config, named_output) {
+        delete_recording_outputs(path);
+        eprintln!(
+            "[recording] Recording discarded because Save is disabled in after-capture settings"
+        );
+        crate::utils::notify::desktop_notification(
+            &crate::i18n::t("Recording not saved"),
+            &crate::i18n::t("Save is disabled in After capture settings"),
+        );
+        return Ok(());
+    }
+
+    validate_saved_recording(path)?;
+    eprintln!("Recording saved to {:?}", path);
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording");
+    crate::utils::notify::desktop_notification(&crate::i18n::t("Recording saved"), file_name);
+
+    if should_open_recording_editor(open_editor) {
+        spawn_recording_editor_subprocess(path.to_path_buf());
+    }
+    Ok(())
+}
+
+fn keeps_recording(config: &crate::config::AppConfig, named_output: bool) -> bool {
+    config.rec_after_capture_save || named_output
 }
 
 /// Spawn the recording editor as a **subprocess** so it gets its own GTK
@@ -2137,6 +2152,18 @@ mod tests {
     fn recording_editor_launch_respects_the_open_editor_setting() {
         assert!(should_open_recording_editor(true));
         assert!(!should_open_recording_editor(false));
+    }
+
+    #[test]
+    fn save_off_drops_a_recording_unless_the_caller_named_its_file() {
+        let mut config = crate::config::AppConfig {
+            rec_after_capture_save: false,
+            ..Default::default()
+        };
+        assert!(!keeps_recording(&config, false));
+        assert!(keeps_recording(&config, true));
+        config.rec_after_capture_save = true;
+        assert!(keeps_recording(&config, false));
     }
 
     #[test]

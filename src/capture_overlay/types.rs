@@ -13,6 +13,8 @@ pub enum OverlayExitCode {
     SwitchToArea = 4,
     SwitchToFullscreen = 5,
     RecordConfigUpdated = 6,
+    /// The area asked for is not on a connected display.
+    RegionUnavailable = 7,
     ForwardedToExistingOverlay = 10,
     BlockedByBuiltinOverlay = 11,
 }

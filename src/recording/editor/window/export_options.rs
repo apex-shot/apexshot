@@ -132,6 +132,11 @@ fn summary_row(summary: &GtkBox, label: &str) -> Label {
     value
 }
 
+/// Whether an export `size` loses pixels against the composed `frame`.
+fn shrinks(size: (u32, u32), frame: (u32, u32)) -> bool {
+    size.0 < frame.0 || size.1 < frame.1
+}
+
 pub(in crate::recording::editor) fn estimate_bytes(
     state: &VideoEditState,
     settings: &ExportSettings,
@@ -296,6 +301,14 @@ pub(super) fn show(
     }
     let resolution_section = section("Resolution");
     resolution_section.append(&resolution_track);
+    let downscale_note = Label::new(Some(&t(
+        "Smaller than the original, so fine text will look softer.",
+    )));
+    downscale_note.add_css_class("recording-editor-export-muted");
+    downscale_note.set_xalign(0.0);
+    downscale_note.set_wrap(true);
+    downscale_note.set_visible(false);
+    resolution_section.append(&downscale_note);
     content.append(&resolution_section);
 
     let fps_choice = Rc::new(Cell::new(0usize));
@@ -480,6 +493,7 @@ pub(super) fn show(
         let quality_choice = quality_choice.clone();
         let availability = availability.clone();
         let codec_note = codec_note.clone();
+        let downscale_note = downscale_note.clone();
         let output_value = output_value.clone();
         let format_value = format_value.clone();
         let size_value = size_value.clone();
@@ -493,6 +507,7 @@ pub(super) fn show(
             let settings = current_settings().sanitized();
             let (w, h) = settings.dimensions(frame_size);
             let fps = settings.fps.map_or(source_fps, f64::from);
+            downscale_note.set_visible(shrinks((w, h), frame_size));
             output_value.set_text(&format!("{w} × {h} · {}", fps_text(fps)));
             let hevc = settings.effective_codec() == Codec::Hevc;
             format_value.set_text(if hevc { "MP4 · HEVC" } else { "MP4 · H.264" });
@@ -703,6 +718,21 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_smaller_export_warns_about_softer_text() {
+        let size = |edge| {
+            ExportSettings {
+                resolution: edge,
+                ..ExportSettings::default()
+            }
+            .dimensions((1920, 1200))
+        };
+        assert!(shrinks(size(Some(1080)), (1920, 1200)));
+        assert!(shrinks(size(Some(720)), (1920, 1200)));
+        assert!(!shrinks(size(None), (1920, 1200)));
+        assert!(!shrinks(size(Some(2160)), (1920, 1200)));
+    }
 
     #[test]
     fn the_nearest_quality_tier_tracks_the_project_crf() {

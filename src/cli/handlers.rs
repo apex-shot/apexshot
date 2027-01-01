@@ -4,16 +4,16 @@ use apexshot::{
     backend::{CaptureData, DisplayBackend, WaylandBackend, X11Backend},
     capture::{save_capture, ImageFormat, SaveConfig},
     capture_overlay::{
-        capture_area_via_cpp, capture_crosshair_via_cpp, capture_screen_via_cpp,
-        is_launch_blocked_error, quick_capture_via_cpp,
+        capture_area_via_cpp, capture_crosshair_via_cpp, capture_previous_area_via_cpp,
+        capture_screen_via_cpp, is_launch_blocked_error, quick_capture_via_cpp,
         quick_capture_via_layer_shell_menu_on_main_thread, AreaCaptureResult,
     },
     hotkeys::ensure_desktop_entry_pub,
     ocr::{extract_text_from_capture, extract_text_from_path, ContentSource, OcrConfig, OcrOutput},
     preview_launch::{launch_preview_on_display, show_preview_direct_on_display},
     recording::{
-        run_recording_with_controls, start_recording_until_interrupted, RecordError,
-        RecordingConfig, RecordingControlsParams, RecordingTarget, StopAction,
+        finish_saved_recording, run_recording_with_controls, start_recording_until_interrupted,
+        RecordError, RecordingConfig, RecordingControlsParams, RecordingTarget, StopAction,
     },
 };
 use std::path::PathBuf;
@@ -23,7 +23,7 @@ pub(crate) fn capture_daemon_action(capture_type: &str) -> Option<&'static str> 
         "menu" | "quick" => Some("quick_capture"),
         "area" => Some("capture_area"),
         "crosshair" => Some("capture_crosshair"),
-        "previous-area" | "previous_area" => Some("capture_area"),
+        "previous-area" | "previous_area" => Some("capture_previous_area"),
         "screen" => Some("capture_screen"),
         "window" => Some("capture_window"),
         _ => None,
@@ -286,6 +286,25 @@ pub(crate) fn run_capture(args: &[String]) {
             }
             Err(err) => {
                 eprintln!("[capture] C++ area-init capture failed: {err}");
+                std::process::exit(1);
+            }
+        },
+        "previous-area" | "previous_area" => match capture_previous_area_via_cpp() {
+            Ok(Some(capture)) => capture,
+            Ok(None) => {
+                eprintln!("No previous capture area is available.");
+                apexshot::utils::notify::desktop_notification(
+                    &apexshot::i18n::t("Screenshot failed"),
+                    &apexshot::i18n::t("No previous capture area is available."),
+                );
+                std::process::exit(1);
+            }
+            Err(apexshot::SelectionError::Cancelled) => {
+                eprintln!("Selection cancelled");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("[capture] previous-area capture failed: {err}");
                 std::process::exit(1);
             }
         },
@@ -729,6 +748,7 @@ pub(crate) async fn run_record(args: &[String]) -> Result<(), Box<dyn std::error
     }
 
     // Configure output path
+    let named_output = output_path.is_some();
     if let Some(p) = output_path {
         config.output_path = p;
     }
@@ -756,7 +776,7 @@ pub(crate) async fn run_record(args: &[String]) -> Result<(), Box<dyn std::error
         std::process::exit(1);
     }
 
-    let _final_path = if overlay_stop || window_recording {
+    let (path, action) = if overlay_stop || window_recording {
         let params = RecordingControlsParams {
             capture_x: 0,
             capture_y: 0,
@@ -771,29 +791,17 @@ pub(crate) async fn run_record(args: &[String]) -> Result<(), Box<dyn std::error
             session_id: None,
         };
 
-        let controls_outcome =
-            match run_recording_with_controls(config, params, app_config.rec_controls).await {
-                Err(e)
-                    if e.downcast_ref::<RecordError>()
-                        .is_some_and(|e| matches!(e, RecordError::Cancelled)) =>
-                {
-                    eprintln!("Recording cancelled.");
-                    return Ok(());
-                }
-                other => other.map_err(|e| {
-                    Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error>
-                })?,
-            };
-
-        match controls_outcome {
-            (path, StopAction::Discard) => {
-                let _ = std::fs::remove_file(&path);
+        match run_recording_with_controls(config, params, app_config.rec_controls).await {
+            Err(e)
+                if e.downcast_ref::<RecordError>()
+                    .is_some_and(|e| matches!(e, RecordError::Cancelled)) =>
+            {
+                eprintln!("Recording cancelled.");
                 return Ok(());
             }
-            (path, StopAction::Save) => {
-                eprintln!("Recording saved: {:?}", path);
-                path
-            }
+            other => other.map_err(|e| {
+                Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error>
+            })?,
         }
     } else {
         if app_config.rec_countdown {
@@ -815,6 +823,16 @@ pub(crate) async fn run_record(args: &[String]) -> Result<(), Box<dyn std::error
             other => other.map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?,
         }
     };
+
+    match action {
+        // The recorder has already removed the file of a discarded take.
+        StopAction::Discard => {
+            let _ = std::fs::remove_file(&path);
+        }
+        StopAction::Save => {
+            finish_saved_recording(&path, app_config.rec_video_open_editor, named_output)?;
+        }
+    }
 
     Ok(())
 }

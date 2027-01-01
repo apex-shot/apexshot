@@ -4545,6 +4545,9 @@ msgstr "Aceleración por hardware"
 msgid "Use the GPU encoder when one is available. Falls back to the CPU automatically."
 msgstr "Usa el codificador de la GPU cuando haya uno disponible. Vuelve a la CPU automáticamente."
 
+msgid "Smaller than the original, so fine text will look softer."
+msgstr "Es más pequeño que el original, así que el texto fino se verá menos nítido."
+
 msgid "Always use the default cursor"
 msgstr "Usar siempre el cursor predeterminado"
 
@@ -6892,3 +6895,6 @@ msgstr "Ya lo usa {name}"
 
 msgid "Your desktop uses this for {name}"
 msgstr "Tu escritorio usa esto para {name}"
+
+msgid "No previous capture area is available."
+msgstr "No hay ninguna área de captura anterior disponible."
