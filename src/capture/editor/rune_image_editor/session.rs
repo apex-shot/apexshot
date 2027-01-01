@@ -94,7 +94,15 @@ pub(super) fn restore_motion(
 }
 
 /// Held while a record is written, so writes never interleave.
-pub(super) type Writes = Arc<Mutex<u64>>;
+pub(super) type Writes = Arc<Mutex<Queue>>;
+
+#[derive(Default)]
+pub(super) struct Queue {
+    /// The newest write asked for; an older one still waiting is dropped.
+    asked: u64,
+    /// The newest write known to be on disk.
+    written: u64,
+}
 
 fn snapshot(editor: &EditorState) -> ImageSessionSnapshot {
     let (shadow_profile, cast_light) = persisted_shadows(editor);
@@ -117,7 +125,7 @@ fn snapshot(editor: &EditorState) -> ImageSessionSnapshot {
 }
 
 /// Writes the record, or drops it when nothing is left to edit again.
-fn write(path: &Path, editor: &EditorState, delete: bool) {
+fn write(path: &Path, editor: &EditorState, delete: bool) -> bool {
     let result = if !delete {
         persist_image_session(path, editor)
     } else if crate::annotations::annotations_exist(path) {
@@ -125,12 +133,13 @@ fn write(path: &Path, editor: &EditorState, delete: bool) {
     } else {
         Ok(())
     };
-    if let Err(error) = result {
+    if let Err(error) = &result {
         eprintln!("[editor] Warning: Failed to save annotations: {error}");
     }
+    result.is_ok()
 }
 
-fn locked(writes: &Writes) -> std::sync::MutexGuard<'_, u64> {
+fn locked(writes: &Writes) -> std::sync::MutexGuard<'_, Queue> {
     writes
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -143,8 +152,8 @@ pub(super) fn persist_export(
     destination: &Path,
     editor: &EditorState,
 ) -> Result<(), AnnotationError> {
-    let mut latest = locked(&record.writes);
-    *latest += 1;
+    let mut queue = locked(&record.writes);
+    queue.asked += 1;
     let separate = !crate::utils::paths_alias(source, destination);
     persist_image_session(source, editor)?;
     if separate {
@@ -156,6 +165,7 @@ pub(super) fn persist_export(
             persist_motion_session(motion, destination);
         }
     }
+    queue.written = queue.asked;
     Ok(())
 }
 
@@ -259,9 +269,9 @@ impl Session {
         let delete = self.deletes(&current);
         self.last_written = current;
         let generation = {
-            let mut latest = locked(&self.writes);
-            *latest += 1;
-            *latest
+            let mut queue = locked(&self.writes);
+            queue.asked += 1;
+            queue.asked
         };
         let (writes, path, job) = (
             self.writes.clone(),
@@ -269,9 +279,9 @@ impl Session {
             editor.export_snapshot(),
         );
         std::thread::spawn(move || {
-            let latest = locked(&writes);
-            if *latest == generation {
-                write(&path, &job(), delete);
+            let mut queue = locked(&writes);
+            if queue.asked == generation && write(&path, &job(), delete) {
+                queue.written = generation;
             }
         });
         None
@@ -281,14 +291,19 @@ impl Session {
     pub(super) fn save(&mut self, path: &Path, editor: &EditorState) {
         // Supersede a waiting autosave, and wait out one that is writing.
         let writes = self.writes.clone();
-        let mut latest = locked(&writes);
-        *latest += 1;
+        let mut queue = locked(&writes);
+        // A superseded or failed autosave never reached the disk.
+        let lost = queue.written != queue.asked;
+        queue.asked += 1;
         let current = snapshot(editor);
-        if current == self.last_written {
+        if current == self.last_written && !lost {
+            queue.written = queue.asked;
             return;
         }
-        write(path, editor, self.deletes(&current));
-        self.last_written = current;
+        if write(path, editor, self.deletes(&current)) {
+            queue.written = queue.asked;
+            self.last_written = current;
+        }
     }
 }
 
@@ -603,6 +618,19 @@ mod tests {
             pixel_in_secret(&reopened.editor.working_image),
             [0, 0, 0, 255]
         );
+    }
+
+    #[test]
+    fn closing_writes_an_autosave_that_never_reached_the_disk() {
+        let capture = Capture::new("queued");
+        let mut editor = load_editor_state(&capture.path).unwrap().editor;
+        let mut session = Session::new(&editor, None);
+        editor.push_action(capture.redacted().actions.remove(0));
+        // Asked for, as by an autosave whose worker has not run yet.
+        session.wrote(&editor);
+        locked(&session.writes()).asked += 1;
+        session.save(&capture.path, &editor);
+        assert_eq!(saved_actions(&capture.path), 1);
     }
 
     #[test]
