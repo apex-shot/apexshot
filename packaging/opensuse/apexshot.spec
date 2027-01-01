@@ -48,6 +48,12 @@ Requires:       wget
 Requires:       wl-clipboard
 Requires:       xdg-desktop-portal
 Requires:       xdg-utils
+# Loaded at run time by the editors and Settings.
+Requires:       libvulkan1
+Requires:       libxkbcommon-x11-0
+Recommends:     libvulkan_intel
+Recommends:     libvulkan_radeon
+Recommends:     libvulkan_lvp
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     xdg-desktop-portal-kde
 Recommends:     xdg-desktop-portal-wlr

@@ -13,6 +13,10 @@ _APEXSHOT_STUDIO_RELEASE_TIMESTAMP=''
 depends=(
     'gtk4-layer-shell'
 
+    # Loaded at run time by the editors and Settings
+    'vulkan-icd-loader'
+    'libxkbcommon-x11'
+
     # Core clipboard / notifications
     'wl-clipboard'
     'libnotify'
@@ -61,6 +65,7 @@ depends=(
     'unzip'
 )
 optdepends=(
+    'vulkan-driver: GPU drawing for the editors and Settings'
     # Portal backends — install the one matching your desktop
     'xdg-desktop-portal-gnome: for GNOME Wayland'
     'xdg-desktop-portal-hyprland: for Hyprland'

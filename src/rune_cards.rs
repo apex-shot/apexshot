@@ -2,8 +2,8 @@
 //! Studio offer, AI names, the Cloud limit and sign-in, updates and the
 //! display picker.
 //!
-//! Built with the `rune-cards` feature and selected with
-//! `APEXSHOT_CARDS_BACKEND=rune`; the GTK windows stay the default. The cards
+//! Built with the `rune-cards` feature, which is on by default;
+//! `APEXSHOT_CARDS_BACKEND=gtk` opens the GTK windows instead. The cards
 //! themselves are `rune_ui::card`, which the editors and Settings also draw.
 
 // The Windows crate includes this file by path, so each child is named too.

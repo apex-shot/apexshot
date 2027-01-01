@@ -1,8 +1,7 @@
-//! Experimental Rune shell for the image editor.
+//! The Rune shell for the image editor.
 //!
-//! This module is gated behind the `rune-image-editor` feature and selected with
-//! `APEXSHOT_IMAGE_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
-//! Rune implementation is brought to parity.
+//! This module is gated behind the `rune-image-editor` feature, which is on by
+//! default; `APEXSHOT_IMAGE_EDITOR_BACKEND=gtk` opens the GTK editor instead.
 
 #[path = "rune_image_editor/appearance.rs"]
 pub(crate) mod appearance;

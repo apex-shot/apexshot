@@ -1,8 +1,7 @@
-//! Experimental Rune port of first-run onboarding.
+//! The Rune first-run onboarding.
 //!
-//! Built with the `rune-onboarding` feature and selected with
-//! `APEXSHOT_ONBOARDING_BACKEND=rune`; the GTK window stays the default while
-//! this one is brought to parity. The steps, copy, drawing code and setup
+//! Built with the `rune-onboarding` feature, which is on by default;
+//! `APEXSHOT_ONBOARDING_BACKEND=gtk` opens the GTK window instead. The steps, copy, drawing code and setup
 //! actions are the GTK window's.
 
 mod art;
@@ -46,9 +45,9 @@ const WELCOME_ENTRANCE_MS: f64 = 1950.0;
 /// How long a copy button says what happened.
 const COPIED_SECONDS: f64 = 1.6;
 
-/// Whether this process was asked to draw onboarding with Rune.
+/// Rune draws onboarding unless this process was asked for the GTK window.
 pub(super) fn selected() -> bool {
-    std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("rune"))
+    !std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("gtk"))
 }
 
 /// Everything the window does outside itself, so tests can stand in for it.

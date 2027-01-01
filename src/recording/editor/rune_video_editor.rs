@@ -1,5 +1,5 @@
-//! Opt-in Rune frontend for single-source MP4 edits.
-//! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
+//! Rune frontend for single-source MP4 edits, built by default with
+//! rune-video-editor. APEXSHOT_VIDEO_EDITOR_BACKEND=gtk opens the GTK editor.
 //! Keep the project and export formats owned by the recording editor.
 mod audio;
 mod context;
@@ -50,7 +50,7 @@ fn raster(width: u32, height: u32, paint: impl FnOnce(&Context)) -> Option<Pixel
 }
 
 pub(super) fn selected() -> bool {
-    std::env::var("APEXSHOT_VIDEO_EDITOR_BACKEND").is_ok_and(|s| s.eq_ignore_ascii_case("rune"))
+    !std::env::var("APEXSHOT_VIDEO_EDITOR_BACKEND").is_ok_and(|s| s.eq_ignore_ascii_case("gtk"))
 }
 
 fn supported(path: &Path) -> bool {

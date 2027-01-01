@@ -4,8 +4,8 @@
 //! The window is a small, borderless surface built from the onboarding
 //! stylesheet, so it reads as part of the same first-run flow: the brand mark
 //! above a centred headline, a quiet fact card, and one primary action. It has
-//! no entrance or page-transition animation. `APEXSHOT_CARDS_BACKEND=rune`
-//! draws the Rune card instead, with the same steps.
+//! no entrance or page-transition animation. Rune draws the card by
+//! default with the same steps; `APEXSHOT_CARDS_BACKEND=gtk` draws the GTK one.
 //!
 //! `--check` runs discovery in `check`, which mirrors the Linux app: one
 //! stable-release lookup per day, cached locally, and a per-version 24-hour
