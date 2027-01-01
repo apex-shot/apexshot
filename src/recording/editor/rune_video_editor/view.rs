@@ -264,7 +264,8 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         .key("footage")
         .size(w, h)
         .clip_rounded(m.background_corner_radius_px() as f32 * scale)
-        .child(super::cursor::ripple(c, super::redact::conceal(c, footage)));
+        .child(super::cursor::ripple(c, super::redact::conceal(c, footage)))
+        .children(super::redact::covers(c, (x, y, cw, ch), w, h));
     viewport = viewport.children(super::cursor::overlay(c, (x, y, cw, ch), w, h));
     viewport = viewport.children(super::redact::outlines(c, (x, y, cw, ch), w, h));
     if !m.add_zoom_tool && (c.tool == Tool::Redact || m.redact.selected.is_some()) {
