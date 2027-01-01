@@ -6697,3 +6697,5 @@ msgstr "Положение водяного знака"
 msgid "or click to browse"
 msgstr "или нажмите, чтобы выбрать файл"
 
+msgid "No previous capture area is available."
+msgstr "Предыдущая область захвата недоступна."

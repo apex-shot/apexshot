@@ -57,6 +57,7 @@
 namespace {
 
 constexpr int kExitRecordConfigUpdated = 6;
+constexpr int kExitRegionUnavailable = 7;
 constexpr int kExitForwardedToExistingOverlay = 10;
 constexpr char kOverlayFocusRequest[] = "focus";
 constexpr char kOverlayCancelRequest[] = "cancel";
@@ -127,7 +128,8 @@ QByteArray jsonEscape(const QString& value)
 void printCaptureScreenJson(const QString& path,
                             const QSize& size,
                             const char* mode = nullptr,
-                            const QRect& targetDisplay = QRect())
+                            const QRect& targetDisplay = QRect(),
+                            const QRect& selectedArea = QRect())
 {
     const auto escapedPath = jsonEscape(path);
     QByteArray fields;
@@ -143,6 +145,16 @@ void printCaptureScreenJson(const QString& path,
                       .arg(targetDisplay.y())
                       .arg(targetDisplay.width())
                       .arg(targetDisplay.height())
+                      .toUtf8();
+    }
+    // What "Capture Previous Area" repeats, in desktop coordinates.
+    if (selectedArea.isValid()) {
+        fields += QStringLiteral(",\"area_x\":%1,\"area_y\":%2,"
+                                 "\"area_width\":%3,\"area_height\":%4")
+                      .arg(selectedArea.x())
+                      .arg(selectedArea.y())
+                      .arg(selectedArea.width())
+                      .arg(selectedArea.height())
                       .toUtf8();
     }
     std::printf("{\"path\":\"%s\",\"width\":%d,\"height\":%d%s}\n",
@@ -794,6 +806,7 @@ int runCaptureJob(QApplication& app, int argc, char* argv[])
     bool controlFullscreen = false;
     bool controlShowTimer = true;
     QRect restoreSel;
+    QRect captureRegion;
     bool initialMic = false;
     QString initialMicDevice;
     bool initialSpeaker = false;
@@ -897,6 +910,13 @@ int runCaptureJob(QApplication& app, int argc, char* argv[])
             if (parts.size() == 4) {
                 restoreSel = QRect(parts[0].toInt(), parts[1].toInt(),
                                    parts[2].toInt(), parts[3].toInt());
+            }
+        } else if (QString(argv[i]).startsWith("--capture-region=")) {
+            // Format: --capture-region=x,y,w,h
+            const QStringList parts = QString(argv[i]).mid(17).split(',');
+            if (parts.size() == 4) {
+                captureRegion = QRect(parts[0].toInt(), parts[1].toInt(),
+                                      parts[2].toInt(), parts[3].toInt());
             }
         } else if (QString(argv[i]).startsWith("--selection-cursor=")) {
             selectionCursor = QString(argv[i]).mid(19);
@@ -1087,6 +1107,58 @@ int runCaptureJob(QApplication& app, int argc, char* argv[])
           controlShowTimer);
         controls.show();
         return app.exec();
+    }
+
+    if (captureRegion.isValid()) {
+        const auto unavailable = [] {
+            std::fprintf(stderr,
+                         "apexshot-capture: the area is not on a connected display\n");
+            return kExitRegionUnavailable;
+        };
+        QScreen* screen = QGuiApplication::screenAt(captureRegion.center());
+        if (!screen) {
+            return unavailable();
+        }
+        // Cards that just hid must be off the screen before it is read.
+        waitForOverlayUnmap();
+        QString error;
+        if (const auto status = captureSession.prepare(screen, screenshotCursor, error);
+            status != ScreenCapture::CaptureStatus::Ok) {
+            std::fprintf(stderr,
+                         "apexshot-capture: area capture failed: %s\n",
+                         error.toLocal8Bit().constData());
+            return exitCodeForStatus(status);
+        }
+        if (!captureSession.captureRect().contains(captureRegion)) {
+            return unavailable();
+        }
+        if (screenshotTimerSeconds > 0
+            && !CaptureCountdownPill::run(screen, screenshotTimerSeconds)) {
+            return 1;
+        }
+        QImage frame;
+        if (const auto status = captureSession.captureFresh(frame, error);
+            status != ScreenCapture::CaptureStatus::Ok) {
+            std::fprintf(stderr,
+                         "apexshot-capture: area capture failed: %s\n",
+                         error.toLocal8Bit().constData());
+            return exitCodeForStatus(status);
+        }
+        QString imagePath;
+        QSize imageSize;
+        if (!ScreenCapture::cropLogicalSelectionToTempPng(frame,
+                                                          captureSession.captureRect(),
+                                                          captureRegion,
+                                                          imagePath,
+                                                          imageSize,
+                                                          error)) {
+            std::fprintf(stderr,
+                         "apexshot-capture: area capture failed: %s\n",
+                         error.toLocal8Bit().constData());
+            return 2;
+        }
+        printCaptureScreenJson(imagePath, imageSize);
+        return 0;
     }
 
     if (captureScreenMode) {
@@ -1886,7 +1958,8 @@ int runCaptureJob(QApplication& app, int argc, char* argv[])
           imagePath,
           imageSize,
           crosshairCaptureMode ? "area" : (ocrRequested ? "ocr" : "area"),
-          captureMenuMode && targetScreen ? targetScreen->geometry() : QRect());
+          captureMenuMode && targetScreen ? targetScreen->geometry() : QRect(),
+          fullscreenRequested || windowCaptureMode || ocrRequested ? QRect() : selGlobal);
     } else {
         const QRect selGlobal = overlay->desktopSelection();
         std::printf("{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d}\n",

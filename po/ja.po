@@ -6609,3 +6609,5 @@ msgstr "透かしの位置"
 msgid "or click to browse"
 msgstr "またはクリックして参照"
 
+msgid "No previous capture area is available."
+msgstr "前回のキャプチャ領域はありません。"

@@ -307,6 +307,7 @@ fn open_quick_capture_via_gtk_layer_shell_wlroots() -> Result<AreaCapturePathRes
             ) {
                 Ok(crate::overlay::OverlaySelection::Area(Some(area))) => {
                     let capture = crop_selected_still(&still, &full_capture, area, countdown)?;
+                    remember_previous_area(&PreviousArea::on_display(&still.choice, area));
                     Ok(AreaCapturePathResult::CapturedOnDisplay(
                         save_capture_to_temp_png(&capture)?,
                         selected_display(&monitor_choice),
@@ -354,6 +355,7 @@ fn capture_area_file_via_gtk_layer_shell_wlroots() -> Result<AreaCapturePathResu
             // Crop from the frozen background instead of capturing from the
             // live screen — avoids capturing our own overlay UI.
             let capture = crop_selected_still(&still, &full_capture, area, countdown)?;
+            remember_previous_area(&PreviousArea::on_display(&still.choice, area));
             save_capture_to_temp_png(&capture).map(AreaCapturePathResult::Captured)
         }
         Ok(crate::overlay::OverlaySelection::Area(None)) => Err(SelectionError::Cancelled),
@@ -431,6 +433,7 @@ fn capture_crosshair_file_via_gtk_layer_shell_wlroots() -> Result<PathBuf, Selec
     // Crop from the frozen background — the overlay was just visible and may
     // not have been fully unmapped by the compositor yet.
     let capture = crop_selected_still(&still, &full_capture, area, countdown)?;
+    remember_previous_area(&PreviousArea::on_display(&still.choice, area));
 
     save_capture_to_temp_png(&capture)
 }
@@ -440,6 +443,50 @@ fn capture_crosshair_via_gtk_layer_shell_wlroots() -> Result<AreaCaptureResult, 
     let capture = load_capture_data_from_path(&path);
     let _ = std::fs::remove_file(&path);
     capture.map(AreaCaptureResult::Captured)
+}
+
+/// The stored area of one display again. `None` when that display is no longer
+/// where it was.
+fn capture_display_area_via_wlroots(
+    connector: &str,
+    display: [i32; 4],
+    area: [i32; 4],
+) -> Result<Option<PathBuf>, SelectionError> {
+    force_wayland_gdk_for_layer_shell();
+    if let Err(err) = gtk4::init() {
+        if gdk::Display::default().is_none() {
+            return Err(SelectionError::InitError(format!("GTK init failed: {err}")));
+        }
+    }
+    let Some(screens) = gdk::Display::default() else {
+        return Ok(None);
+    };
+    let choice = crate::overlay::list_monitors(&screens)
+        .iter()
+        .enumerate()
+        .map(|(index, monitor)| {
+            crate::overlay::MonitorChoice::from_monitor(index as u32, monitor, false)
+        })
+        .find(|choice| {
+            choice.connector == connector
+                && [choice.x, choice.y, choice.width, choice.height] == display
+        });
+    let Some(choice) = choice else {
+        return Ok(None);
+    };
+
+    let still = MonitorStill::prepare(choice)?;
+    let seconds = crate::config::load_config().screenshot_timer_interval;
+    if seconds > 0 {
+        std::thread::sleep(std::time::Duration::from_secs(u64::from(seconds)));
+    }
+    let full = still.capture(true)?;
+    let [x, y, width, height] = area;
+    // A change of resolution or scale can leave the area outside the picture.
+    let Ok(capture) = crop_background(&full, x, y, width, height) else {
+        return Ok(None);
+    };
+    save_capture_to_temp_png(&capture).map(Some)
 }
 
 fn capture_screen_file_via_wlroots() -> Result<PathBuf, SelectionError> {

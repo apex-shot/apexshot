@@ -432,6 +432,9 @@ pub(super) fn binding_to_daemon_action(binding: &HotkeyBinding) -> Option<Daemon
             "capture_crosshair" | "capture-crosshair" => {
                 return Some(super::DaemonAction::CaptureCrosshair);
             }
+            "capture_previous_area" | "capture-previous-area" => {
+                return Some(super::DaemonAction::CapturePreviousArea);
+            }
             "capture_screen" | "capture-screen" => return Some(super::DaemonAction::CaptureScreen),
             "capture_window" | "capture-window" => return Some(super::DaemonAction::CaptureWindow),
             "open_file" | "open-file" => {
@@ -500,6 +503,7 @@ pub(super) fn binding_to_daemon_action(binding: &HotkeyBinding) -> Option<Daemon
             Some("menu") => Some(super::DaemonAction::QuickCapture),
             Some("area") => Some(super::DaemonAction::CaptureArea),
             Some("crosshair") => Some(super::DaemonAction::CaptureCrosshair),
+            Some("previous-area") => Some(super::DaemonAction::CapturePreviousArea),
             Some("screen") => Some(super::DaemonAction::CaptureScreen),
             Some("window") => Some(super::DaemonAction::CaptureWindow),
             _ => None,

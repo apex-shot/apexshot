@@ -177,6 +177,18 @@ fn quick_capture_menu_result_json(
     serde_json::to_string(&menu).map_err(|error| format!("Serialize Quick Capture menu: {error}"))
 }
 
+/// Capture `[x, y, width, height]` of the desktop again, with no selector.
+fn build_previous_area_args(config: &crate::config::AppConfig, area: [i32; 4]) -> Vec<String> {
+    let [x, y, width, height] = area;
+    let mut args = vec![format!("--capture-region={x},{y},{width},{height}")];
+    append_screenshot_timer_args(&mut args, config);
+    args.push(format!(
+        "--screenshot-cursor={}",
+        if config.screenshot_show_cursor { 1 } else { 0 }
+    ));
+    args
+}
+
 fn build_crosshair_args(config: &crate::config::AppConfig) -> Vec<String> {
     let mut args = vec!["--crosshair-capture".into()];
     append_screenshot_timer_args(&mut args, config);

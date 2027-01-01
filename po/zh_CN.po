@@ -6601,3 +6601,5 @@ msgstr "水印位置"
 msgid "or click to browse"
 msgstr "或点击浏览"
 
+msgid "No previous capture area is available."
+msgstr "没有可用的上一次截图区域。"

@@ -44,6 +44,7 @@ include!("capture_overlay/protocol.rs");
 include!("capture_overlay/errors.rs");
 include!("capture_overlay/image_io.rs");
 include!("capture_overlay/arguments.rs");
+include!("capture_overlay/previous_area.rs");
 include!("capture_overlay/wlroots.rs");
 include!("capture_overlay/portal.rs");
 include!("capture_overlay/recording_controls.rs");
