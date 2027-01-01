@@ -73,28 +73,7 @@ pub fn build(body: &GtkBox, actions: &GtkBox, nav: &Nav) {
     try_btn.set_tooltip_text(Some(&t(
         "Starts the tray daemon if needed, then takes a full screenshot",
     )));
-    try_btn.connect_clicked(|_| {
-        std::thread::spawn(|| {
-            if !ensure_daemon_running() {
-                eprintln!("[onboarding] Could not start daemon for test capture");
-                // Fallback: one-shot CLI path without daemon.
-                let exe = std::env::current_exe()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("apexshot"));
-                let _ = std::process::Command::new(exe)
-                    .args(["capture", "screen"])
-                    .spawn();
-                return;
-            }
-            if !trigger_daemon_action_sync("capture_screen") {
-                eprintln!("[onboarding] Daemon did not accept capture_screen");
-                let exe = std::env::current_exe()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("apexshot"));
-                let _ = std::process::Command::new(exe)
-                    .args(["capture", "screen"])
-                    .spawn();
-            }
-        });
-    });
+    try_btn.connect_clicked(|_| take_test_screenshot());
     actions.append(&try_btn);
 
     let continue_btn = Button::with_label(&t("Continue"));
@@ -104,7 +83,32 @@ pub fn build(body: &GtkBox, actions: &GtkBox, nav: &Nav) {
     actions.append(&continue_btn);
 }
 
-fn display_shortcut(value: &str, fallback: &str) -> String {
+/// Take a full screenshot through the daemon, starting it if needed, on a
+/// worker thread.
+pub(super) fn take_test_screenshot() {
+    std::thread::spawn(|| {
+        if !ensure_daemon_running() {
+            eprintln!("[onboarding] Could not start daemon for test capture");
+            // Fallback: one-shot CLI path without daemon.
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("apexshot"));
+            let _ = std::process::Command::new(exe)
+                .args(["capture", "screen"])
+                .spawn();
+            return;
+        }
+        if !trigger_daemon_action_sync("capture_screen") {
+            eprintln!("[onboarding] Daemon did not accept capture_screen");
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("apexshot"));
+            let _ = std::process::Command::new(exe)
+                .args(["capture", "screen"])
+                .spawn();
+        }
+    });
+}
+
+pub(super) fn display_shortcut(value: &str, fallback: &str) -> String {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         fallback.to_string()
