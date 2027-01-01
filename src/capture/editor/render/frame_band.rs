@@ -1,4 +1,4 @@
-//! Insets painted into the card's own edge in a shade of the picture. They are
+//! Insets painted into the card's own edge in a shade of what is beside them. They are
 //! part of the card's pixels, so the preview, the export and a tilted pose all
 //! match.
 
@@ -103,7 +103,10 @@ pub fn bake_frame_band(card: &mut RgbaImage, style: FrameStyle, radius: f64, thi
                 let length = (ex.powi(4) + ey.powi(4)).sqrt().sqrt();
                 let (gx, gy) = (ex.powi(3) * dx.signum(), ey.powi(3) * dy.signum());
                 let g = (gx * gx + gy * gy).sqrt().max(1e-6);
-                (radius - length, gx / g, gy / g)
+                // Levels of the superellipse bunch up at the corner; dividing
+                // by how fast they change gives a true distance.
+                let depth = (radius - length) * length.powi(3) / g;
+                (depth, gx / g, gy / g)
             } else if half_w - dx.abs() < half_h - dy.abs() {
                 (half_w - dx.abs(), dx.signum(), 0.0)
             } else {
@@ -112,12 +115,18 @@ pub fn bake_frame_band(card: &mut RgbaImage, style: FrameStyle, radius: f64, thi
             let coverage = (band - depth + 0.5).clamp(0.0, 1.0);
             if coverage > 0.0 {
                 let picture = soft.at(px - nx * band * 2.0, py - ny * band * 2.0);
+                // A fine line along the outer edge, and the light caught at
+                // the bottom right corner.
+                let rim = gauss(depth - 0.7, 0.9);
+                let catch = (nx * 0.66 + ny * 0.75).max(0.0).powi(6) * gauss(depth, band * 0.6);
                 let color = if style == FrameStyle::LightInset {
-                    let c = mix(saturate(picture, 1.9), [1.0; 3], 0.52);
+                    let lifted = saturate(picture, 1.5).map(|v| (v * 1.35 + 0.11).min(1.0));
+                    let c = mix(lifted, [1.0; 3], (rim * 0.34 + catch * 1.1).min(1.0));
                     // A hairline keeps a pale band apart from a pale page.
                     scale(c, 1.0 - 0.10 * gauss(depth - band + 0.8, 0.8))
                 } else {
-                    scale(saturate(picture, 2.1), 0.36)
+                    let deep = scale(saturate(picture, 1.4), 0.52);
+                    mix(deep, [1.0; 3], (rim * 0.09 + catch * 0.45).min(1.0))
                 };
                 let pixel = card.get_pixel_mut(x, y);
                 for i in 0..3 {

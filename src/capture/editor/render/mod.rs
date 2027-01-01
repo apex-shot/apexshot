@@ -10,6 +10,7 @@ mod arrows;
 mod background_blur;
 mod effects;
 mod frame_band;
+mod liquid_glass;
 mod noise;
 pub(crate) mod scene_shadow;
 mod text;
@@ -1093,21 +1094,76 @@ pub fn rounded_rect_path(
     height: f64,
     radius: f64,
 ) {
-    if width <= 0.01 || height <= 0.01 {
+    grown_rounded_rect_path(context, x, y, width, height, radius, 0.0);
+}
+
+/// The outline of the rounded rect grown by `grow`, or shrunk when negative.
+pub fn grown_rounded_rect_path(
+    context: &cairo::Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    grow: f64,
+) {
+    if width + grow * 2.0 <= 0.01 || height + grow * 2.0 <= 0.01 {
         return;
     }
-    let radius = radius.clamp(0.0, width.min(height) / 2.0);
     if radius <= 0.0 {
-        context.rectangle(x, y, width, height);
+        context.rectangle(x - grow, y - grow, width + grow * 2.0, height + grow * 2.0);
         return;
     }
-    // Quarter-superellipse per corner: `|cos|^(2/n)` shaping via sqrt, which
-    // for the shared exponent (n = 4) is exact and cheaper than powf. Curvature
-    // is zero where the corner leaves the straight edge and maximal at 45
-    // degrees: no tangent break, no "curve then straight line" step.
+    context.new_sub_path();
+    for (index, (px, py)) in rounded_rect_outline(x, y, width, height, radius, grow)
+        .into_iter()
+        .enumerate()
+    {
+        if index == 0 {
+            context.move_to(px, py);
+        } else {
+            context.line_to(px, py);
+        }
+    }
+    context.close_path();
+}
+
+/// Points round a rounded rect grown by `grow`.
+///
+/// Each corner is a quarter superellipse. Adding the growth to its radius
+/// would not give a parallel curve, and a band built that way leaves slivers
+/// of backdrop at the corners, so every point instead moves `grow` along the
+/// corner's own normal.
+pub fn rounded_rect_outline(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    grow: f64,
+) -> Vec<(f64, f64)> {
+    let radius = radius.clamp(0.0, (width.min(height) / 2.0).max(0.0));
+    if radius <= 0.001 {
+        let (left, top) = (x - grow, y - grow);
+        let (right, bottom) = (x + width + grow, y + height + grow);
+        return vec![(right, top), (right, bottom), (left, bottom), (left, top)];
+    }
+    // Past its tightest curve an inward offset folds over itself.
+    if -grow > radius * 0.39 {
+        return rounded_rect_outline(
+            x - grow,
+            y - grow,
+            (width + grow * 2.0).max(0.0),
+            (height + grow * 2.0).max(0.0),
+            radius + grow,
+            0.0,
+        );
+    }
+    // `|cos|^(2/n)` shaping via sqrt, exact for the shared exponent (n = 4).
+    // Curvature is zero where the corner leaves the straight edge and maximal
+    // at 45 degrees: no tangent break, no "curve then straight line" step.
     const SEGMENTS_PER_CORNER: usize = 16;
-    let right = x + width;
-    let bottom = y + height;
+    let (right, bottom) = (x + width, y + height);
     // (center_x, center_y, start_angle) in path order: TR, BR, BL, TL.
     let corners = [
         (right - radius, y + radius, -std::f64::consts::FRAC_PI_2),
@@ -1115,24 +1171,23 @@ pub fn rounded_rect_path(
         (x + radius, bottom - radius, std::f64::consts::FRAC_PI_2),
         (x + radius, y + radius, std::f64::consts::PI),
     ];
-    context.new_sub_path();
-    let mut first = true;
+    let mut points = Vec::with_capacity(4 * (SEGMENTS_PER_CORNER + 1));
     for (center_x, center_y, start) in corners {
         for step in 0..=SEGMENTS_PER_CORNER {
             let angle =
                 start + (step as f64) / (SEGMENTS_PER_CORNER as f64) * std::f64::consts::FRAC_PI_2;
             let (sine, cosine) = angle.sin_cos();
-            let point_x = center_x + radius * cosine.signum() * cosine.abs().sqrt();
-            let point_y = center_y + radius * sine.signum() * sine.abs().sqrt();
-            if first {
-                context.move_to(point_x, point_y);
-                first = false;
-            } else {
-                context.line_to(point_x, point_y);
-            }
+            let shape = |v: f64| v.signum() * v.abs().sqrt();
+            let (ux, uy) = (shape(cosine), shape(sine));
+            let (nx, ny) = (ux.powi(3), uy.powi(3));
+            let length = nx.hypot(ny).max(1e-9);
+            points.push((
+                center_x + radius * ux + grow * nx / length,
+                center_y + radius * uy + grow * ny / length,
+            ));
         }
     }
-    context.close_path();
+    points
 }
 
 /// Styles whose main border joins the image rather than leaving a gap.
@@ -1165,22 +1220,9 @@ pub fn paint_attached_frame_border(
     let _ = context.save();
     context.new_path();
     context.set_fill_rule(cairo::FillRule::EvenOdd);
-    rounded_rect_path(
-        context,
-        image_rect.x - outer,
-        image_rect.y - outer,
-        image_rect.width + outer * 2.0,
-        image_rect.height + outer * 2.0,
-        if radius <= 0.0 { 0.0 } else { radius + outer },
-    );
-    rounded_rect_path(
-        context,
-        image_rect.x + inner,
-        image_rect.y + inner,
-        image_rect.width - inner * 2.0,
-        image_rect.height - inner * 2.0,
-        (radius - inner).max(0.0),
-    );
+    let r = image_rect;
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, outer);
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, -inner);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     let _ = context.fill();
     let _ = context.restore();
@@ -1280,26 +1322,9 @@ pub fn paint_frame_underlay(
     let _ = context.save();
     context.new_path();
     context.set_fill_rule(cairo::FillRule::EvenOdd);
-    rounded_rect_path(
-        context,
-        rect.x - thickness,
-        rect.y - thickness,
-        rect.width + thickness * 2.0,
-        rect.height + thickness * 2.0,
-        if radius <= 0.0 {
-            0.0
-        } else {
-            radius + thickness
-        },
-    );
-    rounded_rect_path(
-        context,
-        rect.x + 1.0,
-        rect.y + 1.0,
-        rect.width - 2.0,
-        rect.height - 2.0,
-        (radius - 1.0).max(0.0),
-    );
+    let r = rect;
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, thickness);
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, -1.0);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     let _ = context.fill();
     let _ = context.restore();
@@ -1389,7 +1414,7 @@ impl LiquidFrame {
 
         match self.style {
             FrameStyle::LiquidGlass => {
-                self.paint_clear_glass(context, &path);
+                let _ = liquid_glass::paint(context, gap, &path);
                 let _ = context.restore();
                 return;
             }
@@ -1411,10 +1436,10 @@ impl LiquidFrame {
                 context.set_source_rgb(0.40, 0.40, 0.40);
                 let _ = context.fill();
                 context.new_path();
-                path(context, gap * 0.2);
-                context.set_line_width(gap * 0.4);
+                path(context, gap * 0.4);
+                path(context, -0.6);
                 context.set_source_rgb(0.90, 0.90, 0.90);
-                let _ = context.stroke();
+                let _ = context.fill();
                 context.set_operator(Operator::Over);
             }
             FrameStyle::Liquid => {
@@ -1457,6 +1482,15 @@ impl LiquidFrame {
     }
 }
 
+fn is_chrome(tint: DrawColor) -> bool {
+    let t = [tint.r, tint.g, tint.b];
+    let (high, low) = (
+        t.iter().copied().fold(0.0, f64::max),
+        t.iter().copied().fold(1.0, f64::min),
+    );
+    high - low < 0.08 && low > 0.8
+}
+
 /// Angles round the card, in degrees clockwise from its right side, and the
 /// part of the metal's ramp seen there. Close pairs make the sharp glints.
 const METAL_STOPS: [(f64, usize); 21] = [
@@ -1483,23 +1517,20 @@ const METAL_STOPS: [(f64, usize); 21] = [
     (180.0, 3),
 ];
 
-/// White, pale, mid, dark, black, and the two colours of a glint. Chrome
-/// reflects a warm room; any other tint is shaded from itself.
+/// White, pale, mid, dark, black, and the two colours of a glint. Chrome is a
+/// cool silver that takes its hues from around it; any other tint is shaded
+/// from itself.
 fn metal_ramp(tint: DrawColor) -> [[f64; 3]; 7] {
     let t = [tint.r, tint.g, tint.b];
-    let (high, low) = (
-        t.iter().copied().fold(0.0, f64::max),
-        t.iter().copied().fold(1.0, f64::min),
-    );
-    if high - low < 0.08 && low > 0.8 {
+    if is_chrome(tint) {
         return [
-            [0.93, 0.92, 0.95],
-            [0.85, 0.81, 0.60],
-            [0.66, 0.52, 0.09],
-            [0.36, 0.13, 0.07],
-            [0.09, 0.03, 0.02],
-            [0.74, 0.10, 0.03],
-            [1.00, 0.85, 0.08],
+            [0.93, 0.95, 0.98],
+            [0.82, 0.85, 0.92],
+            [0.70, 0.74, 0.84],
+            [0.30, 0.33, 0.50],
+            [0.17, 0.19, 0.34],
+            [0.76, 0.79, 0.88],
+            [1.00, 1.00, 1.00],
         ];
     }
     let shade = |k: f64| t.map(|v| v * k);
@@ -1535,36 +1566,6 @@ impl LiquidFrame {
         path(context, expand);
         context.set_line_width(width);
         let _ = context.stroke();
-    }
-
-    /// Clear liquid glass: the backdrop shows through a pale rim that catches
-    /// the light on its outer edge.
-    fn paint_clear_glass<F: Fn(&cairo::Context, f64)>(&self, context: &cairo::Context, path: &F) {
-        let gap = self.gap;
-        let hair = (gap * 0.14).max(0.8);
-        context.new_path();
-        path(context, gap);
-        let Ok((x1, y1, x2, y2)) = context.path_extents() else {
-            return;
-        };
-        // Lit from the top left, with an answer at the bottom right.
-        let lit = |ends: f64, middle: f64| {
-            let gradient = cairo::LinearGradient::new(x1, y1, x2, y2);
-            gradient.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, ends);
-            gradient.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, middle);
-            gradient.add_color_stop_rgba(0.72, 1.0, 1.0, 1.0, middle);
-            gradient.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, ends * 0.85);
-            gradient
-        };
-        self.ring(context, path);
-        let _ = context.set_source(lit(0.62, 0.38));
-        let _ = context.fill();
-        let _ = context.set_source(lit(0.95, 0.45));
-        Self::line(context, path, gap - hair, hair);
-        let _ = context.set_source(lit(0.55, 0.20));
-        Self::line(context, path, hair, hair);
-        context.set_source_rgba(0.0, 0.0, 0.0, 0.10);
-        Self::line(context, path, gap - 0.5, 1.0);
     }
 
     /// A thin metal band whose reflections turn with the card's edge.
@@ -1610,9 +1611,31 @@ impl LiquidFrame {
                 mesh.end_patch();
             }
         }
+        // Read what surrounds the band before it is covered.
+        let around = liquid_glass::surroundings(context, gap, path);
         self.ring(context, path);
         let _ = context.set_source(&mesh);
         let _ = context.fill();
+        if let Some((around, left, top, cell)) = around {
+            // A coloured metal keeps more of its own hue than chrome does.
+            let strength = if is_chrome(self.tint) { 1.0 } else { 0.4 };
+            let _ = context.save();
+            self.ring(context, path);
+            context.clip();
+            context.identity_matrix();
+            context.translate(left, top);
+            context.scale(cell, cell);
+            if context.set_source_surface(&around, 0.0, 0.0).is_ok() {
+                context.source().set_extend(cairo::Extend::Pad);
+                context.source().set_filter(cairo::Filter::Bilinear);
+                // Its colour first, then some of its light and shade.
+                context.set_operator(cairo::Operator::HslColor);
+                let _ = context.paint_with_alpha(0.4 * strength);
+                context.set_operator(cairo::Operator::Over);
+                let _ = context.paint_with_alpha(0.12 * strength);
+            }
+            let _ = context.restore();
+        }
         // The tube's shine and its two edges.
         context.set_source_rgba(1.0, 1.0, 1.0, 0.28);
         Self::line(context, path, gap * 0.58, gap * 0.22);

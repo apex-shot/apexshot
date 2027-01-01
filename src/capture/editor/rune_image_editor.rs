@@ -710,7 +710,14 @@ impl RuneImageEditorState {
             document.rebuild_effect_layer();
         }
         let resend = std::mem::take(&mut self.backdrop_overridden);
-        let frame = render::compose(&document, draft.as_ref(), &mut self.last_backdrop, resend);
+        let baked = self.motion.active() && !document.static_image_transform.is_identity();
+        let frame = render::compose(
+            &document,
+            draft.as_ref(),
+            &mut self.last_backdrop,
+            resend,
+            baked,
+        );
         if let Some((image, layering)) = frame {
             let (width, height) = image.dimensions();
             self.apply_layering(layering);
@@ -1025,13 +1032,10 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn apply_color(&mut self, color: DrawColor) {
-        let frame = self.picker.as_ref().is_some_and(|picker| picker.frame);
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if frame {
-            editor.border_color = color;
-        } else if editor.selected_tool == Tool::Background {
+        if editor.selected_tool == Tool::Background {
             editor.background_style = BackgroundStyle::PlainColor(color);
         } else {
             editor.selected_color = color;
@@ -1090,7 +1094,7 @@ impl RuneImageEditorState {
         self.request_preview();
     }
 
-    /// A tile press. Metal also opens its colour panel, and pressing it again
+    /// A tile press. Metal also opens its colour popover, and pressing it again
     /// keeps the colour already chosen.
     pub(super) fn pick_frame_style(&mut self, style: FrameStyle) {
         self.close_menu();
@@ -1098,7 +1102,7 @@ impl RuneImageEditorState {
             self.set_frame_style(style);
         }
         if style == FrameStyle::LiquidMetal {
-            self.open_frame_picker();
+            self.open_frame_fill();
         }
     }
 
@@ -1110,19 +1114,15 @@ impl RuneImageEditorState {
             })
     }
 
-    pub(super) fn open_frame_picker(&mut self) {
-        let mut picker = picker::Picker::new(self.frame_tint());
-        picker.frame = true;
-        self.close_menu();
-        self.picker = Some(picker);
+    /// A ready metal's swatch.
+    pub(super) fn set_frame_tint(&mut self, color: DrawColor) {
+        self.tint_frame(color);
+        self.sync_frame_fill();
     }
 
-    pub(super) fn set_frame_tint(&mut self, color: DrawColor) {
+    pub(super) fn tint_frame(&mut self, color: DrawColor) {
         if let Some(editor) = &mut self.editor {
             editor.border_color = color;
-        }
-        if self.picker.as_ref().is_some_and(|picker| picker.frame) {
-            self.open_frame_picker();
         }
         self.request_preview();
     }
@@ -2366,10 +2366,6 @@ fn capture_key(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool
 /// A key for the open text block, with whatever it copied.
 fn typed(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let taken = s.text_key(&ev.key, ev.mods);
-    // A posed card carries the letters, so it is drawn again.
-    if taken && s.pose_active() {
-        s.request_preview();
-    }
     if let Some(text) = s.clipboard_out.take() {
         tx.copy(text);
     }
@@ -2479,11 +2475,7 @@ fn wired(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
         // Vietnamese, Chinese, Japanese and Korean typing, dead keys and the
         // emoji picker all compose through the input method.
         .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| {
-            let taken = s.composed_input(ime);
-            if taken && s.pose_active() {
-                s.request_preview();
-            }
-            taken
+            s.composed_input(ime)
         })
 }
 
@@ -3410,6 +3402,57 @@ mod tests {
     }
 
     #[test]
+    fn a_tilted_still_maps_the_pointer_onto_the_exported_card_and_draws_live() {
+        use crate::capture::editor::image_transform::StaticImageTransform;
+        use crate::capture::editor::types::{BackgroundStyle, DrawColor, Point};
+        let mut state = canvas_state(Tool::Box);
+        let editor = state.editor.as_mut().unwrap();
+        editor.background_style = BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.0, 1.0, 1.0));
+        editor.background_padding = 40.0;
+        editor.shadow_opacity = 0.0;
+        assert!(editor.set_static_image_transform(StaticImageTransform {
+            pitch: 18.0,
+            yaw: -22.0,
+            roll: 6.0,
+            ..StaticImageTransform::default()
+        }));
+        state.render_preview(None);
+        let picture = state.editor.as_ref().unwrap().render_final_image().unwrap();
+        let t = state.view_transform().unwrap();
+        let (x, y, width, _) = state.image_rect().unwrap();
+        let scale = f64::from(picture.width()) / f64::from(width);
+        // Just inside each corner of the card is picture, just outside is fill.
+        for (at, inside) in [
+            ((4.0, 150.0), true),
+            ((396.0, 150.0), true),
+            ((200.0, 4.0), true),
+            ((200.0, 296.0), true),
+            ((-5.0, 150.0), false),
+            ((405.0, 150.0), false),
+            ((200.0, -5.0), false),
+            ((200.0, 305.0), false),
+        ] {
+            let view = t.image_to_view(Point { x: at.0, y: at.1 });
+            let pixel = picture.get_pixel(
+                ((view.x - f64::from(x)) * scale) as u32,
+                ((view.y - f64::from(y)) * scale) as u32,
+            );
+            assert_eq!(pixel[0] > 128, inside, "{at:?} {pixel:?}");
+        }
+        // The stroke shows on the overlay while the button is still down.
+        state.select_tool(Tool::Box);
+        let (from, to) = (Point { x: 100.0, y: 80.0 }, Point { x: 260.0, y: 200.0 });
+        let (a, b) = (t.image_to_view(from), t.image_to_view(to));
+        state.pointer_down(a.x as f32, a.y as f32, 1, false);
+        state.pointer_move(b.x as f32, b.y as f32, false);
+        let edge = t.image_to_view(Point { x: 180.0, y: 80.0 });
+        let overlay = state.overlay_image().expect("an overlay");
+        let drawn = (-4..=4)
+            .any(|dy| overlay.get_pixel(edge.x as u32, (edge.y + f64::from(dy)) as u32)[3] > 128);
+        assert!(drawn, "nothing under the pointer while dragging");
+    }
+
+    #[test]
     fn a_band_style_reaches_the_export_and_the_posed_card() {
         use crate::capture::editor::types::FrameStyle;
         let mut state = test_state_sized(800, 500);
@@ -3474,15 +3517,81 @@ mod tests {
         let mut state = test_state_sized(400, 300);
         state.select_tool(Tool::Background);
         state.pick_frame_style(FrameStyle::LiquidMetal);
-        assert!(state.picker.as_ref().is_some_and(|picker| picker.frame));
+        assert!(state.open_fill_kind() == Some(fill::FillKind::Frame));
         let blue = DrawColor::new(0.2, 0.4, 1.0, 1.0);
         let fill = state.editor.as_ref().unwrap().background_style.clone();
-        state.apply_color(blue);
+        state.choose_fill_color(blue);
         let editor = state.editor.as_ref().unwrap();
         assert_eq!(editor.border_color, blue);
         assert_eq!(editor.background_style, fill, "the wallpaper stays");
         state.pick_frame_style(FrameStyle::LiquidMetal);
         assert_eq!(state.frame_tint(), blue);
+    }
+
+    #[test]
+    fn chrome_takes_on_the_colour_of_what_is_around_it() {
+        use crate::capture::editor::types::{BackgroundStyle, DrawColor, FrameStyle};
+        // The band's colour halfway down the left side, over a fill.
+        let band = |fill: DrawColor| {
+            let mut state = test_state_sized(400, 300);
+            state.editor.as_mut().unwrap().background_style = BackgroundStyle::PlainColor(fill);
+            state.set_frame_style(FrameStyle::LiquidMetal);
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let card = editor
+                .background_layout_for(&editor.working_image)
+                .image_rect;
+            image
+                .get_pixel((card.x - 1.5) as u32, (card.y + card.height / 2.0) as u32)
+                .0
+        };
+        let red = band(DrawColor::new(1.0, 0.1, 0.1, 1.0));
+        let blue = band(DrawColor::new(0.1, 0.1, 1.0, 1.0));
+        assert!(
+            i32::from(red[0]) - i32::from(red[2]) > i32::from(blue[0]) - i32::from(blue[2]) + 20,
+            "{red:?} {blue:?}"
+        );
+    }
+
+    #[test]
+    fn every_offered_frame_is_the_same_width() {
+        use crate::capture::editor::types::{FrameStyle, FRAME_WIDTH};
+        for style in FrameStyle::OFFERED {
+            if style == FrameStyle::Default {
+                continue;
+            }
+            let spec = style.spec();
+            let rim = spec.outer1.map_or(0.0, |outer| outer.thickness);
+            assert_eq!(spec.border_thickness + rim, FRAME_WIDTH, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn the_metal_colour_popover_opens_beside_its_swatches() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(400, 300);
+        state.select_tool(Tool::Background);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("appearance-toggle-style");
+        rt.frame(0.05);
+        rt.click("frame-style-liquid metal");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let (row_x, row_y) = rt.find("metal-row").expect("the ready metals");
+        let (x, y) = rt.find("fill-popover").expect("the colour popover");
+        assert!(x > row_x + 100.0, "{x} beside {row_x}");
+        assert!((y - row_y).abs() < 260.0, "{y} level with {row_y}");
+        assert!(rt.find("fill-tabs").is_none(), "a metal has no gradient");
+        rt.click("Gold");
+        rt.frame(0.3);
+        assert!(rt.find("fill-popover").is_some());
+        assert!(rt.state.frame_tint().r > 0.9 && rt.state.frame_tint().b < 0.5);
     }
 
     #[test]

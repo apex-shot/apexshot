@@ -31,6 +31,8 @@ pub(crate) enum FillKind {
     Text,
     Color,
     Image,
+    /// The tint of the metal frame.
+    Frame,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,6 +119,7 @@ pub(crate) trait FillHost: Sized + 'static {
     fn choose_fill_image(&mut self, tx: &mut Tx);
     fn drop_fill_image(&mut self, paths: &[std::path::PathBuf]);
     fn write_text_color(&mut self, _color: DrawColor) {}
+    fn write_frame_color(&mut self, _color: DrawColor) {}
     fn close_fill(&mut self) {
         *self.fill_mut() = None;
     }
@@ -135,6 +138,9 @@ impl FillHost for RuneImageEditorState {
     }
     fn write_text_color(&mut self, c: DrawColor) {
         self.motion.apply_text_color([c.r, c.g, c.b]);
+    }
+    fn write_frame_color(&mut self, color: DrawColor) {
+        self.tint_frame(color);
     }
     fn choose_fill_image(&mut self, tx: &mut Tx) {
         self.close_menu();
@@ -167,8 +173,12 @@ impl RuneImageEditorState {
         if open {
             return;
         }
-        if kind == FillKind::Text {
-            let Some(color) = self.motion.text_color() else {
+        if matches!(kind, FillKind::Text | FillKind::Frame) {
+            let color = match kind {
+                FillKind::Frame => Some(self.frame_tint()),
+                _ => self.motion.text_color(),
+            };
+            let Some(color) = color else {
                 return;
             };
             self.fill = Some(Fill {
@@ -183,6 +193,39 @@ impl RuneImageEditorState {
             return;
         }
         open_background(self, kind);
+    }
+
+    /// Opens the metal's colour, leaving it open if it already is.
+    pub(super) fn open_frame_fill(&mut self) {
+        if !self
+            .fill
+            .as_ref()
+            .is_some_and(|fill| fill.kind == FillKind::Frame)
+        {
+            self.toggle_fill(FillKind::Frame);
+        }
+    }
+
+    /// Shows a tint chosen elsewhere in the open colour popover.
+    pub(super) fn sync_frame_fill(&mut self) {
+        let tint = self.frame_tint();
+        if let Some(fill) = self
+            .fill
+            .as_mut()
+            .filter(|fill| fill.kind == FillKind::Frame)
+        {
+            fill.picker = Picker::new(tint);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_fill_kind(&self) -> Option<FillKind> {
+        self.fill.as_ref().map(|fill| fill.kind)
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_fill_color(&mut self, color: DrawColor) {
+        self.set_fill_color(bytes(color));
     }
 }
 
@@ -263,6 +306,8 @@ trait FillActions: FillHost {
         if fill.kind == FillKind::Text {
             let c = draw_color(color);
             self.write_text_color(c);
+        } else if fill.kind == FillKind::Frame {
+            self.write_frame_color(draw_color(color));
         } else if fill.tab == Tab::Gradient {
             let index = fill.point;
             self.edit_gradient(|gradient| {
@@ -912,6 +957,12 @@ pub(crate) fn popover<S: FillHost>(s: &S, t: &Theme) -> Option<El> {
             );
         }
         FillKind::Image => (image_card::<S>(t), "background-image-field", GAP),
+        FillKind::Frame => {
+            let content = sheet::<S>(t)
+                .children(color_page::<S>(fill))
+                .child(hex_row::<S>(fill, t));
+            (content, "metal-row", GAP)
+        }
         FillKind::Color => {
             let tabs = row()
                 .key("fill-tabs")

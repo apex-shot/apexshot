@@ -25,8 +25,6 @@ pub(super) struct Picker {
     pub(super) hex: TextEdit,
     pub(super) square: Pixels,
     pub(super) spectrum: Pixels,
-    /// It colours the frame's metal, not the fill or a drawing.
-    pub(super) frame: bool,
 }
 
 pub(super) fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -79,7 +77,6 @@ impl Picker {
             hex: TextEdit::default(),
             square: square(hue),
             spectrum: raster(180, 1, |x, _| hsv_to_rgb(x.min(0.999), 1.0, 1.0)),
-            frame: false,
         };
         picker.sync_hex();
         picker

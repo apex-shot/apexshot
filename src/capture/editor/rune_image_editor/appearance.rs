@@ -622,7 +622,7 @@ fn preview_tile(
             title,
             10.0,
             if active { 600.0 } else { 400.0 },
-            if active { t.text } else { t.text_muted },
+            if active { t.accent } else { t.text_muted },
         ))
 }
 
@@ -658,7 +658,7 @@ const METALS: [(&str, u32); 4] = [
     ("Gunmetal", 0x8d949e),
 ];
 
-/// The ready metals, and a swatch that opens the colour panel.
+/// The ready metals, and a swatch that opens the colour popover.
 fn metal_row(s: &RuneImageEditorState, t: &Theme) -> El {
     let tint = s.frame_tint();
     let swatch = |key: &'static str, name: String, chosen: bool| {
@@ -690,7 +690,7 @@ fn metal_row(s: &RuneImageEditorState, t: &Theme) -> El {
         swatch("metal-custom", i18n::t("Custom colour"), false)
             .fill(t.selected)
             .child(icons::icon(Icon::Plus, 12.0, t.text))
-            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.open_frame_picker()),
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.open_frame_fill()),
     )
 }
 

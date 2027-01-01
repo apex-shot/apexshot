@@ -145,6 +145,11 @@ pub enum FrameStyle {
     DarkInset,
 }
 
+/// How wide every offered frame is, in slider px, so that changing style never
+/// changes the weight of the frame. Frost, Smoke and Prism make it up from a
+/// band and a rim.
+pub const FRAME_WIDTH: f64 = 3.5;
+
 /// One outer accent stroke: thickness in slider px, color, and gap in slider
 /// px between the previous stroke's outer edge and this stroke's inner edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -251,7 +256,7 @@ impl FrameStyle {
     pub fn spec(self) -> FrameSpec {
         match self {
             Self::LiquidGlass | Self::LiquidMetal => FrameSpec {
-                border_thickness: if self == Self::LiquidGlass { 3.6 } else { 2.8 },
+                border_thickness: FRAME_WIDTH,
                 // Around the picture, painted by `render::LiquidFrame`.
                 inset_border: false,
                 liquid: true,
@@ -264,7 +269,7 @@ impl FrameStyle {
                 backing2: None,
             },
             Self::LightInset | Self::DarkInset => FrameSpec {
-                border_thickness: 4.5,
+                border_thickness: FRAME_WIDTH,
                 // Inside the card, so it needs no extra canvas.
                 inset_border: true,
                 liquid: false,
@@ -369,7 +374,7 @@ impl FrameStyle {
                 backing2: None,
             },
             Self::Border => FrameSpec {
-                border_thickness: 3.0,
+                border_thickness: FRAME_WIDTH,
                 inset_border: false,
                 liquid: false,
                 frost: false,
@@ -380,7 +385,7 @@ impl FrameStyle {
                 backing2: None,
             },
             Self::Retro => FrameSpec {
-                border_thickness: 3.0,
+                border_thickness: FRAME_WIDTH,
                 inset_border: false,
                 liquid: false,
                 frost: false,

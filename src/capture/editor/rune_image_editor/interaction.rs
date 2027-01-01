@@ -523,7 +523,6 @@ impl RuneImageEditorState {
         };
         let view = Self::view_point(x, y);
         let gesture = self.gesture;
-        let posed = self.pose_active();
         let Some(editor) = &mut self.editor else {
             return;
         };
@@ -539,7 +538,6 @@ impl RuneImageEditorState {
                     t.view_to_image_clamped(view)
                 };
                 editor.move_arrow_control_handle(handle, at);
-                recompose = posed;
             }
             Gesture::Move => {
                 if editor.update_select_drag(t.view_to_image_clamped(view)) {
@@ -549,14 +547,10 @@ impl RuneImageEditorState {
                         self.effects_live = true;
                         recompose = true;
                     }
-                    recompose |= posed;
                 }
             }
             Gesture::Text => {
                 self.drag_text(t, view);
-                if posed {
-                    self.request_preview();
-                }
                 return;
             }
             Gesture::Number { press, .. } => {
@@ -567,17 +561,10 @@ impl RuneImageEditorState {
             }
             Gesture::NumberTail(index) => {
                 editor.point_number_tail(index, t.view_to_image(view));
-                recompose = posed;
             }
             Gesture::Draw { .. } => {
                 editor.drag_shift_active = shift;
                 editor.update_drag(t.view_to_image(view));
-                // The stroke being drawn is part of the posed card.
-                if posed {
-                    let draft = editor.draft_action();
-                    self.render_preview(draft);
-                    return;
-                }
             }
         }
         if recompose {
@@ -699,9 +686,6 @@ impl RuneImageEditorState {
             return;
         };
         editor.insert_text(text);
-        if self.pose_active() {
-            self.request_preview();
-        }
     }
 
     /// What an input method composes or commits, for the open block.
