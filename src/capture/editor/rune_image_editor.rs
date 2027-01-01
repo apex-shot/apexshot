@@ -32,6 +32,8 @@ mod output;
 mod overlay;
 #[path = "rune_image_editor/picker.rs"]
 mod picker;
+#[path = "rune_image_editor/preview_mark.rs"]
+mod preview_mark;
 #[path = "rune_image_editor/previews.rs"]
 mod previews;
 #[path = "rune_image_editor/render.rs"]
@@ -91,6 +93,8 @@ const DEFAULT_WIDTH: f32 = 1560.0;
 const AUTOSAVE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
 /// Look changes closer together than this share one undo step.
 const LOOK_BURST_SECONDS: f64 = 0.35;
+/// While the Studio mark is up, look again for a licence activated elsewhere.
+const LICENSE_WAKE: rune::WakeKey = rune::WakeKey::new(2);
 const DEFAULT_HEIGHT: f32 = 900.0;
 const MIN_WIDTH: f32 = 980.0;
 const MIN_HEIGHT: f32 = 560.0;
@@ -168,6 +172,7 @@ pub(super) struct RuneImageEditorState {
     editor: Option<EditorState>,
     /// What is saved for the open document; None without one.
     session: Option<session::Session>,
+    preview_mark: preview_mark::PreviewMark,
     /// The look as last seen, and when it last changed, for undo.
     seen_look: Option<Look>,
     look_changed_at: f64,
@@ -254,6 +259,7 @@ impl RuneImageEditorState {
             return Ok(Self {
                 editor: None,
                 session: None,
+                preview_mark: Default::default(),
                 seen_look: None,
                 look_changed_at: f64::NEG_INFINITY,
                 pixels: Pixels::new(),
@@ -331,6 +337,7 @@ impl RuneImageEditorState {
             .map(|name| format!("{name} — ApexShot Editor"))
             .unwrap_or_else(|| "ApexShot Editor".to_string());
         let mut state = Self {
+            preview_mark: Default::default(),
             seen_look: Some(Look::of(&editor)),
             look_changed_at: f64::NEG_INFINITY,
             session: Some(session::Session::new(&editor, motion.clone())),
@@ -2260,6 +2267,17 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
             tx.wake_after_key(AUTOSAVE_WAKE, std::time::Duration::from_secs_f64(wait));
         }
     }
+    let marked = s.studio_mark_due();
+    if marked {
+        tx.wake_after_key(LICENSE_WAKE, std::time::Duration::from_secs(1));
+    }
+    if marked != s.preview_mark.was_due {
+        s.preview_mark.was_due = marked;
+        if marked && !cfg!(test) {
+            crate::usage_telemetry::record_studio_tool_opened();
+        }
+        changed = true;
+    }
     let rendering = s.renderer.as_ref().is_some_and(|renderer| renderer.busy);
     if (s.preview_dirty && !changed)
         || rendering
@@ -2440,6 +2458,7 @@ mod tests {
         let rendered = editor.render_final_image().unwrap();
         let (width, height) = rendered.dimensions();
         RuneImageEditorState {
+            preview_mark: Default::default(),
             seen_look: Some(Look::of(&editor)),
             look_changed_at: f64::NEG_INFINITY,
             editor: Some(editor),
@@ -3533,6 +3552,40 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_studio_look_wears_the_preview_mark_until_licensed() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.state.preview_mark.assume_license(false);
+        rt.frame(0.0);
+        assert!(rt.find("studio-mark").is_none());
+        rt.state.set_frame_style(FrameStyle::Retro);
+        rt.invalidate();
+        rt.frame(0.1);
+        let (x, y) = rt.find("studio-mark").expect("the mark over a Studio look");
+        let (left, top, width, height) = rt.state.image_rect().unwrap();
+        assert!((x - theme::SIDEBAR_WIDTH - left - width / 2.0).abs() < 40.0);
+        assert!((y - top - height / 2.0).abs() < 40.0);
+        let mark = rt.state.studio_mark().unwrap();
+        let (_, _, pixels) = mark.pixels.to_rgba().unwrap();
+        assert!(pixels.chunks(4).any(|pixel| pixel[3] > 200), "it is painted");
+        // Cropping hides it, and so does a licence.
+        rt.state.select_tool(Tool::Crop);
+        assert!(rt.state.studio_mark().is_none());
+        rt.state.select_tool(Tool::Pen);
+        rt.state.preview_mark.assume_license(true);
+        assert!(rt.state.studio_mark().is_none());
+        // Motion is Studio content whatever the still's look.
+        rt.state.set_frame_style(FrameStyle::Default);
+        rt.state.preview_mark.assume_license(false);
+        rt.click("switch-motion");
+        assert!(rt.state.studio_mark().is_some());
     }
 
     #[test]

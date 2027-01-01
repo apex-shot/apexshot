@@ -137,7 +137,7 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             ),
             _ => canvas,
         };
-        match s.paint_overlay() {
+        let canvas = match s.paint_overlay() {
             Some(layer) => canvas.child(
                 el().absolute(0.0, 0.0)
                     .w_full()
@@ -145,6 +145,19 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                     .pixels_fit(layer, SurfaceFit::Fill)
                     .inert(),
             ),
+            None => canvas,
+        };
+        match s.studio_mark() {
+            Some(mark) => {
+                let [x, y, w, h] = mark.bounds;
+                canvas.child(
+                    el().key("studio-mark")
+                        .absolute(x, y)
+                        .size(w, h)
+                        .pixels_fit(&mark.pixels, SurfaceFit::Stretch)
+                        .inert(),
+                )
+            }
             None => canvas,
         }
     };
