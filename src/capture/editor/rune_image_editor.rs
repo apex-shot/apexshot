@@ -2474,9 +2474,7 @@ fn wired(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
         .on_key_capture(capture_key)
         // Vietnamese, Chinese, Japanese and Korean typing, dead keys and the
         // emoji picker all compose through the input method.
-        .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| {
-            s.composed_input(ime)
-        })
+        .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| s.composed_input(ime))
 }
 
 /// Saves the document however the window goes, and keeps it open while an
