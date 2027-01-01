@@ -324,7 +324,7 @@ fn word_panel(m: &Inspector, line: &MotionTextSegment, t: &Theme) -> El {
                 .on_press(|s: &mut State, _: &mut Tx| s.confirm_clear_words()),
         );
     }
-    let mut panel = widgets::section("text-words", t)
+    let mut panel = widgets::panel_section("text-words", t)
         .pb(12.0)
         .gap(8.0)
         .child(header);
@@ -487,7 +487,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
             )
             .child(icons::icon(Icon::Shadow, 14.0, ink(shadow))),
         );
-    let font = widgets::section("text-font", t)
+    let font = widgets::panel_section("text-font", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Font", t).h(32.0))
@@ -537,7 +537,7 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         .child(font)
         .child(widgets::group_divider(t))
         .child(
-            widgets::section("text-colors", t)
+            widgets::panel_section("text-colors", t)
                 .pb(12.0)
                 .child(widgets::section_header("Color", t).h(36.0))
                 .child(palette(rgb, t)),

@@ -227,7 +227,7 @@ pub(super) fn overlay(c: &Clip, view: (f64, f64, f64, f64), width: f32, height: 
 
 pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     let settings = c.model.cursor;
-    let mut style = w::section("cursor-style", t).gap(6.0).child(
+    let mut style = w::panel_section("cursor-style", t).gap(6.0).child(
         w::toggle_button("pointer-visible", "Show pointer", !settings.hidden, t).on_press(
             |s: &mut Editor, _: &mut Tx| {
                 if let Some(c) = &mut s.clip {
@@ -297,7 +297,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             ),
             t,
         ));
-    let motion = w::section("cursor-motion", t)
+    let motion = w::panel_section("cursor-motion", t)
         .gap(6.0)
         .child(w::section_header("Movement", t))
         .child(w::property_row(
@@ -351,7 +351,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             ),
             t,
         ));
-    let rotation = w::section("cursor-rotation", t)
+    let rotation = w::panel_section("cursor-rotation", t)
         .gap(6.0)
         .child(w::section_header("Rotation", t))
         .child(choices(
@@ -380,7 +380,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
             t,
             |c, v| c.model.cursor.base_rotation_deg = v.round(),
         ));
-    let mut visibility = w::section("cursor-visibility", t)
+    let mut visibility = w::panel_section("cursor-visibility", t)
         .gap(6.0)
         .child(w::section_header("Visibility", t))
         .child(w::property_row(
@@ -437,7 +437,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
         t,
         |c, v| c.model.cursor.stop_movement_in_last_part_ms = v.round(),
     ));
-    let mut effects = w::section("clicks", t)
+    let mut effects = w::panel_section("clicks", t)
         .gap(6.0)
         .child(w::section_header("Click effect", t))
         .child(choices(

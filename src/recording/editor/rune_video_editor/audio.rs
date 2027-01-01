@@ -305,7 +305,7 @@ fn mixer(c: &Clip, t: &Theme) -> El {
     for channel in channels {
         desk = desk.child(strip(channel, t));
     }
-    w::section("mixer", t)
+    w::panel_section("mixer", t)
         .gap(8.)
         .child(w::section_header("Mixer", t))
         .child(desk)
@@ -334,7 +334,7 @@ impl Editor {
 pub(super) fn click_sound(c: &Clip, t: &Theme) -> El {
     let settings = &c.model.sound;
     let on = settings.click_sound.is_some();
-    let mut section = w::section("click-sound", t)
+    let mut section = w::panel_section("click-sound", t)
         .gap(6.0)
         .child(w::section_header("Click sound", t))
         .child(choices(
@@ -373,7 +373,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     if let Some(Pick::Voice(i)) = c.audio {
         if m.has_audio_track() && i < m.segments_kept.len() {
             let muted = m.segment_is_muted(i);
-            panel = panel.child(w::section("clip-sound", t).child(
+            panel = panel.child(w::panel_section("clip-sound", t).child(
                 w::toggle_button("clip-mute", "Mute this clip", muted, t).on_press(
                     move |s: &mut Editor, _: &mut Tx| {
                         if let Some(c) = &mut s.clip {
@@ -389,7 +389,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     }
 
     if m.has_audio_track() {
-        let mut modes = w::section("microphone", t)
+        let mut modes = w::panel_section("microphone", t)
             .gap(6.)
             .child(w::section_header("Microphone", t));
         for pair in MicPreset::ALL.chunks(2) {
@@ -434,7 +434,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
         || "Select music…".into(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let mut music = w::section("music", t)
+    let mut music = w::panel_section("music", t)
         .gap(6.)
         .child(w::section_header("Background music", t))
         .child(

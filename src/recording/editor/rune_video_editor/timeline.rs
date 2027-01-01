@@ -43,11 +43,11 @@ const CLIP_BLUE: u32 = 0x1d3f73;
 const SOUND_GREEN: u32 = 0x0c3a2a;
 const MUSIC_PURPLE: u32 = 0x2a2154;
 const SILENT_SLATE: u32 = 0x1b2421;
+use crate::capture::editor::rune_image_editor::icons::{self, Icon};
 use crate::recording::editor::{
     model::ZoomMode,
     redaction::{redaction_group_kind_phrase, MaskEdge},
 };
-use crate::capture::editor::rune_image_editor::icons::{self, Icon};
 use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -470,12 +470,7 @@ fn controls(c: &Clip, t: &Theme) -> El {
                     }
                 }),
         )
-        .child(step(
-            "next",
-            "Forward 1s",
-            Icon::SkipForward,
-            1.0,
-        ))
+        .child(step("next", "Forward 1s", Icon::SkipForward, 1.0))
         .child(
             button(
                 "trim-mode",

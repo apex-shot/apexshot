@@ -744,7 +744,7 @@ fn scan_tile(
 pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
     let targets = |faces, text| ScanTargets { faces, text };
-    let mut find = w::section("redact", t)
+    let mut find = w::panel_section("redact", t)
         .gap(6.)
         .child(w::section_header("Redact", t));
     if c.scanning() {
@@ -850,7 +850,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
     }
     let mut panel = col().w_full().gap(12.).child(find);
 
-    let mut look = w::section("redact-style", t)
+    let mut look = w::panel_section("redact-style", t)
         .gap(6.)
         .child(w::section_header("Style", t));
     let mut styles = w::segment_tray("redact-look", t);
@@ -889,7 +889,7 @@ pub(super) fn panel(c: &Clip, t: &Theme) -> El {
 
     let found = groups(m);
     if !found.is_empty() || m.redact.can_undo() {
-        let mut list = w::section("redact-list", t)
+        let mut list = w::panel_section("redact-list", t)
             .gap(4.)
             .child(w::section_header("Masks", t));
         for (i, group) in found.into_iter().enumerate() {
@@ -957,7 +957,7 @@ pub(super) fn inspector(c: &Clip, t: &Theme) -> Option<El> {
         (None, Some(index)) if index < m.redactions.len() => vec![index],
         _ => return None,
     };
-    let mut panel = w::section("redaction-inspector", t)
+    let mut panel = w::panel_section("redaction-inspector", t)
         .gap(6.)
         .child(w::section_header("Redaction", t));
     for &index in masks.iter().take(40) {

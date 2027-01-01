@@ -380,7 +380,7 @@ pub(super) fn percent(
 
 fn appearance(s: &Editor, c: &Clip, t: &Theme) -> El {
     let m = &c.model;
-    let background = w::section("background", t)
+    let background = w::panel_section("background", t)
         .gap(10.0)
         .child(w::section_header("Background", t))
         .children(super::fills::fields(s, c, t))
@@ -456,7 +456,7 @@ fn tools(c: &Clip, t: &Theme) -> El {
 
 fn zoom(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
-    let mut panel = w::section("camera-inspector", t).gap(6.0).child(
+    let mut panel = w::panel_section("camera-inspector", t).gap(6.0).child(
         w::section_header("Selected zoom", t).child(
             row()
                 .gap(2.0)
@@ -529,7 +529,7 @@ fn zoom(c: &Clip, t: &Theme) -> El {
 
 fn camera(c: &Clip, t: &Theme) -> El {
     let m = &c.model;
-    let mut panel = w::section("camera-settings", t)
+    let mut panel = w::panel_section("camera-settings", t)
         .gap(8.)
         .child(w::section_header("Camera", t));
     panel = panel.child(
@@ -605,7 +605,7 @@ fn camera(c: &Clip, t: &Theme) -> El {
 fn clip_panel(c: &Clip, i: usize, t: &Theme) -> El {
     let m = &c.model;
     let kept = m.segments_kept[i];
-    let mut panel = w::section("clip-inspector", t).gap(6.0).child(
+    let mut panel = w::panel_section("clip-inspector", t).gap(6.0).child(
         w::section_header(&format!("Clip {}", i + 1), t).child(
             w::text_button("keep", if kept { "Remove" } else { "Restore" }, t, !kept)
                 .disabled(kept && m.segments_kept.iter().filter(|&&k| k).count() == 1)
@@ -695,6 +695,11 @@ fn inspector(c: &Clip, t: &Theme) -> El {
     } else if c.audio.is_some() {
         super::audio::panel(c, t)
     } else {
-        w::section("selection", t).child(w::label("Select a clip to edit", 12., 500., t.text_muted))
+        w::panel_section("selection", t).child(w::label(
+            "Select a clip to edit",
+            12.,
+            500.,
+            t.text_muted,
+        ))
     }
 }

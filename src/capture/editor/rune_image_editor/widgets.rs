@@ -344,7 +344,7 @@ pub(super) const FIELD_HEIGHT: f32 = 28.0;
 pub(super) const FIELD_RADIUS: f32 = 6.0;
 
 /// A block of the inspector. Spacing and its heading set it apart.
-pub(crate) fn section(key: impl Into<String>, _t: &Theme) -> El {
+pub(crate) fn panel_section(key: impl Into<String>, _t: &Theme) -> El {
     col().key(key.into()).w_full().px(INSET)
 }
 

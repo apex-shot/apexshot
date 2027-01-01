@@ -214,7 +214,7 @@ fn scope_tile(
 }
 
 pub(super) fn empty(t: &Theme) -> El {
-    widgets::section("motion-text-empty", t)
+    widgets::panel_section("motion-text-empty", t)
         .pt(12.0)
         .pb(12.0)
         .gap(8.0)
@@ -256,7 +256,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 }),
         );
     }
-    let top = widgets::section("text-top", t).py(8.0).child(tabs);
+    let top = widgets::panel_section("text-top", t).py(8.0).child(tabs);
     let page = col().w_full().child(top);
     let line = m.model.selected_text_segment().unwrap();
     if m.text.animate {
@@ -294,7 +294,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 }),
             );
         }
-        let mut phase_section = widgets::section("text-phase", t)
+        let mut phase_section = widgets::panel_section("text-phase", t)
             .py(12.0)
             .gap(8.0)
             .child(phases);
@@ -348,7 +348,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 })
             })
             .collect();
-        let timing = widgets::section("text-timing", t)
+        let timing = widgets::panel_section("text-timing", t)
             .pb(12.0)
             .gap(8.0)
             .child(widgets::section_header("Timing", t).h(32.0))
@@ -364,7 +364,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 !mirrored && (!period || effect.emphasis_loop_period().is_some()),
                 false,
             ));
-        let split = widgets::section("text-split", t)
+        let split = widgets::panel_section("text-split", t)
             .pb(12.0)
             .child(widgets::section_header("Animate by", t))
             .child(super::pairs(scopes));
@@ -393,7 +393,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 }),
         );
     }
-    let mut content = widgets::section("text-content", t)
+    let mut content = widgets::panel_section("text-content", t)
         .pb(12.0)
         .gap(8.0)
         .child(header);
@@ -572,7 +572,7 @@ fn position(m: &Inspector, t: &Theme) -> El {
             }),
         );
     }
-    let mut page = widgets::section("text-position", t)
+    let mut page = widgets::panel_section("text-position", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Position", t).h(32.0))
@@ -656,7 +656,7 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
         let phase = m.text.phase;
         let heading =
             ["Enter Animations", "Emphasis Animations", "Exit Animations"][phase as usize];
-        let mut motion = widgets::section("text-movement", t)
+        let mut motion = widgets::panel_section("text-movement", t)
             .pb(12.0)
             .gap(8.0)
             .child(widgets::section_header(heading, t).h(32.0));
@@ -722,7 +722,7 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                     false,
                 ));
         }
-        let mut effects = widgets::section("text-effects", t)
+        let mut effects = widgets::panel_section("text-effects", t)
             .pb(12.0)
             .gap(8.0)
             .child(widgets::section_header("Effects", t).h(32.0));

@@ -249,7 +249,7 @@ fn graph(timing: Timing, t: &Theme) -> El {
         })
 }
 
-fn field(name: &str, value: El, t: &Theme) -> El {
+fn timing_field(name: &str, value: El, t: &Theme) -> El {
     widgets::property_row(name, value, t)
 }
 
@@ -302,11 +302,11 @@ fn presets(m: &Inspector, timing: Timing, t: &Theme) -> El {
         .child(widgets::label(name, 12.0, 500.0, t.text))
         .child(icons::icon(Icon::ChevronDown, 13.0, t.text_secondary))
         .on_press(|s: &mut State, _: &mut Tx| s.motion.easing.open = !s.motion.easing.open);
-    let mut block =
-        col()
-            .w_full()
-            .gap(4.0)
-            .child(field(if spring { "Spring" } else { "Ease" }, button, t));
+    let mut block = col().w_full().gap(4.0).child(timing_field(
+        if spring { "Spring" } else { "Ease" },
+        button,
+        t,
+    ));
     if m.easing.open {
         let mut list = col()
             .w_full()
@@ -363,7 +363,7 @@ fn preview(m: &Inspector, timing: Timing, t: &Theme) -> El {
         .fill(t.text_secondary)
         .inert(),
     );
-    field(
+    timing_field(
         "Preview",
         well(t).key("timing-preview").child(lane).on_hover_change(
             move |s: &mut State, over, tx: &mut Tx| s.hover_effect(Sample::Timing, over, light, tx),
@@ -376,7 +376,7 @@ pub(super) fn panel(m: &Inspector, clip: &MotionSegment, t: &Theme) -> El {
     let timing = clip.timing;
     let current = mode(timing);
     let seconds = timing.transition_duration;
-    let mut panel = widgets::section("timing-panel", t)
+    let mut panel = widgets::panel_section("timing-panel", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Interpolation", t).h(32.0))
@@ -403,7 +403,7 @@ pub(super) fn panel(m: &Inspector, clip: &MotionSegment, t: &Theme) -> El {
                 .on_edit(|s: &mut State| &mut s.motion.easing.bezier)
                 .on_submit(|s: &mut State, _: &mut Tx| s.motion.submit_bezier()),
         );
-        panel.child(field("Bezier", input, t))
+        panel.child(timing_field("Bezier", input, t))
     } else {
         let bounce = timing.spring_bounce;
         panel.child(widgets::field_slider(

@@ -464,12 +464,7 @@ fn controls(m: &Inspector, t: &Theme) -> El {
         .px(10.0)
         .gap(4.0)
         .items_center()
-        .child(step(
-            "timeline-back",
-            "Back 1s",
-            Icon::SkipBack,
-            -1.0,
-        ))
+        .child(step("timeline-back", "Back 1s", Icon::SkipBack, -1.0))
         .child(
             button("timeline-play", name, t)
                 .child(icons::icon(path, 17.0, t.text))

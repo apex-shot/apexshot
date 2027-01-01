@@ -339,7 +339,7 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
         )
     };
 
-    let controls = widgets::section("transform-section", t)
+    let controls = widgets::panel_section("transform-section", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Transform", t).h(32.0).child(reset))
@@ -524,7 +524,7 @@ fn layouts(s: &RuneImageEditorState, t: &Theme) -> El {
         }
         grid = grid.child(line);
     }
-    widgets::section("transform-layouts", t)
+    widgets::panel_section("transform-layouts", t)
         .pb(12.0)
         .child(widgets::section_header("Layouts", t))
         .child(grid)

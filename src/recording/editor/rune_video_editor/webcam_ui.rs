@@ -511,7 +511,7 @@ fn problem(c: &Clip, t: &Theme) -> Option<El> {
 
 /// The Webcam tab.
 pub(super) fn panel(c: &Clip, t: &Theme) -> El {
-    let mut section = w::section("webcam", t)
+    let mut section = w::panel_section("webcam", t)
         .gap(6.)
         .child(w::section_header("Webcam", t))
         .children(problem(c, t));
@@ -610,7 +610,7 @@ fn clip_card(c: &Clip, t: &Theme) -> El {
         .map_or_else(String::new, |s| {
             crate::recording::editor::window::tool_sidebar::format_clip_length(s)
         });
-    w::section("webcam-clip", t)
+    w::panel_section("webcam-clip", t)
         .gap(6.)
         .child(w::section_header("Camera clip", t))
         .child(
@@ -640,7 +640,7 @@ fn change_controls(c: &Clip, index: usize, t: &Theme) -> El {
     let layouts = c.camera.model.layouts();
     let at =
         crate::recording::editor::window::tool_sidebar::format_clip_length(layouts.cues[index].at);
-    w::section("webcam-change", t)
+    w::panel_section("webcam-change", t)
         .gap(6.)
         .child(w::section_header(
             &format!("Change {} of {}  ·  {at}", index + 1, layouts.cues.len()),
@@ -731,7 +731,7 @@ fn overlay_controls(c: &Clip, settings: LayerSettings, t: &Theme) -> El {
             }),
         );
     }
-    w::section("webcam-bubble", t)
+    w::panel_section("webcam-bubble", t)
         .gap(6.)
         .child(w::section_header("Bubble", t))
         .child(anchors(c, settings, t))
@@ -766,7 +766,7 @@ fn overlay_controls(c: &Clip, settings: LayerSettings, t: &Theme) -> El {
 }
 
 fn split_controls(layouts: &LayoutSettings, t: &Theme) -> El {
-    let mut section = w::section("webcam-split", t)
+    let mut section = w::panel_section("webcam-split", t)
         .gap(6.)
         .child(w::section_header("Split", t))
         .child(toggle(
@@ -804,7 +804,7 @@ fn split_controls(layouts: &LayoutSettings, t: &Theme) -> El {
 }
 
 fn cutout_controls(layouts: &LayoutSettings, t: &Theme) -> El {
-    w::section("webcam-cutout", t)
+    w::panel_section("webcam-cutout", t)
         .gap(6.)
         .child(w::section_header("Cutout", t))
         .child(percent_slider(
@@ -843,7 +843,7 @@ fn cutout_controls(layouts: &LayoutSettings, t: &Theme) -> El {
 }
 
 fn camera_controls(settings: LayerSettings, t: &Theme) -> El {
-    let mut section = w::section("webcam-camera", t)
+    let mut section = w::panel_section("webcam-camera", t)
         .gap(6.)
         .child(w::section_header("Camera", t))
         .child(toggle(

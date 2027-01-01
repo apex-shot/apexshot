@@ -482,7 +482,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
             },
         )
     };
-    let transitions = widgets::section("motion-transitions", t)
+    let transitions = widgets::panel_section("motion-transitions", t)
         .pb(12.0)
         .child(widgets::section_header("Transitions", t).h(36.0))
         .child(
@@ -532,7 +532,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
             t.text_muted,
         ))
         .on_press(|s: &mut State, _: &mut Tx| s.motion.collapsed = !s.motion.collapsed);
-    let mut motions = widgets::section("motion-clips", t)
+    let mut motions = widgets::panel_section("motion-clips", t)
         .pb(12.0)
         .gap(6.0)
         .child(row().w_full().h(36.0).items_center().child(title));
@@ -573,7 +573,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
     );
 
     let shutter = model.motion_blur_settings.shutter_angle;
-    let composition = widgets::section("motion-composition", t)
+    let composition = widgets::panel_section("motion-composition", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Composition", t).h(32.0))
@@ -670,7 +670,7 @@ fn detail(m: &Inspector, t: &Theme) -> El {
         ))
         .child(el().grow(1.0))
         .child(delete);
-    let mut top = widgets::section("motion-clip-header", t)
+    let mut top = widgets::panel_section("motion-clip-header", t)
         .pb(10.0)
         .gap(8.0)
         .child(header);
@@ -801,7 +801,7 @@ fn edges(m: &Inspector, backdrop: &rune::Pixels, t: &Theme) -> El {
         m.model.enter_animation
     };
     let ms = m.model.edge_seconds(exit) * 1000.0;
-    let duration = widgets::section("edge-timing", t)
+    let duration = widgets::panel_section("edge-timing", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Animation", t).h(32.0))
@@ -824,17 +824,20 @@ fn edges(m: &Inspector, backdrop: &rune::Pixels, t: &Theme) -> El {
             effect != Edge::None,
             false,
         ));
-    let mut tiles = widgets::section("edge-effects", t).pb(12.0).gap(8.0).child(
-        widgets::section_header(
-            if exit {
-                "Exit Animations"
-            } else {
-                "Enter Animations"
-            },
-            t,
-        )
-        .h(32.0),
-    );
+    let mut tiles = widgets::panel_section("edge-effects", t)
+        .pb(12.0)
+        .gap(8.0)
+        .child(
+            widgets::section_header(
+                if exit {
+                    "Exit Animations"
+                } else {
+                    "Enter Animations"
+                },
+                t,
+            )
+            .h(32.0),
+        );
     for value in EFFECTS {
         tiles = tiles.child(
             effect_tile(

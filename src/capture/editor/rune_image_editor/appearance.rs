@@ -144,7 +144,7 @@ fn background_tab(s: &RuneImageEditorState, t: &Theme) -> El {
 fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
     let (padding, blur, _, noise) = s.background_values();
     let none = s.background_is_none();
-    widgets::section("background-section", t)
+    widgets::panel_section("background-section", t)
         .pb(12.0)
         .gap(8.0)
         .child(widgets::section_header("Background", t).h(32.0))
@@ -461,7 +461,7 @@ pub(crate) fn wallpaper_grid<S: 'static>(
         }
         grid = grid.child(line);
     }
-    widgets::section("wallpaper-section", t)
+    widgets::panel_section("wallpaper-section", t)
         .pb(12.0)
         .child(header)
         .child(grid)
@@ -476,7 +476,7 @@ fn tool_row(
 ) -> El {
     let open = s.section_open(kind);
     let key = section_key(kind);
-    widgets::section(format!("appearance-section-{key}"), t)
+    widgets::panel_section(format!("appearance-section-{key}"), t)
         .child(
             widgets::section_header(title, t)
                 .key(format!("appearance-toggle-{key}"))
