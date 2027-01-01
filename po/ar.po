@@ -7062,3 +7062,6 @@ msgstr "تعذّر فتح المحرر الكلاسيكي: {message}"
 
 msgid "This preset needs the classic editor"
 msgstr "يحتاج هذا الإعداد المسبق إلى المحرر الكلاسيكي"
+
+msgid "Scroll the timeline"
+msgstr "تمرير المخطط الزمني"

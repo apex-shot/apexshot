@@ -7035,3 +7035,6 @@ msgstr "従来のエディターを開けませんでした: {message}"
 
 msgid "This preset needs the classic editor"
 msgstr "このプリセットには従来のエディターが必要です"
+
+msgid "Scroll the timeline"
+msgstr "タイムラインをスクロール"

@@ -27,6 +27,7 @@ fn edits(m: &VideoEditState) -> VideoProjectFile {
     file.playhead_seconds = 0.;
     file.selected_zoom = None;
     file.timeline_scroll_seconds = 0.;
+    file.timeline_scale = 0.;
     file
 }
 
@@ -318,6 +319,7 @@ pub(super) mod tests {
         let before = edits(&m);
         m.playhead_seconds = 2.;
         m.timeline_scroll_seconds = 1.;
+        m.timeline_scale = 40.;
         assert_eq!(edits(&m), before);
         m.background_padding += 1.;
         assert_ne!(edits(&m), before);

@@ -40,7 +40,8 @@ impl Editor {
         }
         let width = self.width;
         let Some(c) = &mut self.clip else { return };
-        let Some(target) = c.menu_target(x, y, width) else {
+        let view = c.timeline_view(width);
+        let Some(target) = c.menu_target(x + view.offset, y, view.content) else {
             return;
         };
         self.menus.open = None;

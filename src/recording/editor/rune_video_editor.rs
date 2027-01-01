@@ -192,6 +192,8 @@ struct Clip {
     waveform: Option<rune::Pixels>,
     measuring: Option<mpsc::Receiver<Option<sound_peaks::Peaks>>>,
     drag: Option<timeline::Drag>,
+    /// The timeline's scroll when the drag began.
+    pan: f32,
     /// Where the pointer is over the camera lane while a zoom waits to paste.
     paste_hover: Option<f32>,
     /// Where the pointer is over the picture while the Add zoom tool is armed,
@@ -377,6 +379,7 @@ impl Clip {
             peaks: None,
             waveform: None,
             drag: None,
+            pan: 0.0,
             paste_hover: None,
             aim_hover: None,
             playing: None,
@@ -480,8 +483,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             c.peaks = peaks;
             c.waveform = None;
         }
+        // A zoomed waveform is drawn finer, up to a texture's worth.
+        let lanes = (s.width * c.timeline_factor()).round().min(4096.0) as u32;
         if let Some(peaks) = &c.peaks {
-            let width = s.width.round() as u32;
+            let width = lanes;
             if width > 0 && c.waveform.as_ref().map(|p| p.size().0) != Some(width) {
                 c.waveform = Some(timeline::draw_peaks(
                     peaks,
@@ -534,7 +539,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         }
         if let Some(music) = &mut c.music {
             let length = c.model.composition_duration();
-            let key = (s.width.round() as u32, length.to_bits());
+            let key = (lanes, length.to_bits());
             if let (Some(peaks), true) = (&music.peaks, key.0 > 0) {
                 if music.waveform.as_ref().map(|w| w.0) != Some(key) {
                     music.waveform = Some((key, timeline::draw_music(peaks, length, key.0)));
@@ -1103,6 +1108,61 @@ mod tests {
         right_click(&mut rt, 1.0, 0.0);
         rt.click("menu-delete");
         assert_eq!(model(&rt).segments_kept, [true, false]);
+    }
+
+    #[test]
+    fn a_zoomed_timeline_scrolls_and_still_hits_what_is_drawn() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(3.0);
+        c.split();
+        c.seek_edit(0.0);
+        // Twice as close: 3 s of the 6 s recording on screen.
+        c.model.timeline_scale = 100.0 / 7.0;
+        let view = |rt: &Runtime<Editor>| {
+            let width = rt.state.width;
+            rt.state.clip.as_ref().unwrap().timeline_view(width)
+        };
+        let (x, y) = lane(&mut rt, 0.0, 0.0);
+        let width = rt.state.width;
+        assert!((view(&rt).content - 2.0 * width).abs() < 1.0);
+        assert_eq!(view(&rt).offset, 0.0);
+
+        // A wheel notch scrolls toward later footage.
+        rt.wheel_xy(x + width / 2.0, y, 0.0, -width / 2.0);
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!((view(&rt).offset - width / 2.0).abs() < 1.0);
+        // 1.5 s is at the left edge now, so three quarters across the screen is
+        // 3.75 s, inside the second clip. Fitted, that spot would be 4.5 s.
+        rt.state.clip.as_mut().unwrap().model.selected_segment = None;
+        right_click(&mut rt, 4.5, 0.0);
+        assert_eq!(model(&rt).selected_segment, Some(1));
+        press(&mut rt, "menu-mute");
+
+        // Dragging the scrollbar to its end shows the last 3 s.
+        let (bar_x, bar_y) = rt.find("timeline-scrollbar").expect("scrollbar");
+        rt.pointer_down(bar_x, bar_y);
+        rt.pointer_move(bar_x + width, bar_y);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.pointer_up(bar_x + width, bar_y);
+        rt.invalidate();
+        rt.frame(0.3);
+        assert!((view(&rt).offset - width).abs() < 1.0);
+        // The bar took the drag; the lane under it picked nothing.
+        assert!(rt.state.clip.as_ref().unwrap().audio.is_none());
+
+        // Seeking out of view brings the playhead back on screen.
+        rt.state.clip.as_mut().unwrap().seek_edit(0.5);
+        assert!(model(&rt).timeline_scroll_seconds < 0.5);
+
+        // Fitted again, there is nothing to scroll.
+        rt.state.clip.as_mut().unwrap().model.timeline_scale = 0.0;
+        rt.invalidate();
+        rt.frame(0.4);
+        assert!(rt.find("timeline-scrollbar").is_none());
+        assert_eq!(view(&rt).offset, 0.0);
     }
 
     #[test]

@@ -7143,3 +7143,6 @@ msgstr "Der klassische Editor konnte nicht geöffnet werden: {message}"
 
 msgid "This preset needs the classic editor"
 msgstr "Diese Vorlage benötigt den klassischen Editor"
+
+msgid "Scroll the timeline"
+msgstr "Zeitleiste scrollen"

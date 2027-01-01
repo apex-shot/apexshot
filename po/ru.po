@@ -7123,3 +7123,6 @@ msgstr "Не удалось открыть классический редакт
 
 msgid "This preset needs the classic editor"
 msgstr "Для этого пресета нужен классический редактор"
+
+msgid "Scroll the timeline"
+msgstr "Прокрутка монтажной шкалы"

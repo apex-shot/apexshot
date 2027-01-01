@@ -7027,3 +7027,6 @@ msgstr "无法打开经典编辑器：{message}"
 
 msgid "This preset needs the classic editor"
 msgstr "此预设需要经典编辑器"
+
+msgid "Scroll the timeline"
+msgstr "滚动时间线"

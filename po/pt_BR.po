@@ -7134,3 +7134,6 @@ msgstr "Não foi possível abrir o editor clássico: {message}"
 
 msgid "This preset needs the classic editor"
 msgstr "Esta predefinição precisa do editor clássico"
+
+msgid "Scroll the timeline"
+msgstr "Rolar a linha do tempo"
