@@ -399,7 +399,8 @@ fn close_process_windows(_pid: u32) {}
 fn close_process_windows(pid: u32) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+        EnumWindows, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+        GWL_EXSTYLE, WM_CLOSE, WS_EX_TOOLWINDOW,
     };
 
     struct Search {
@@ -411,7 +412,10 @@ fn close_process_windows(pid: u32) {
         let search = &mut *(lparam as *mut Search);
         let mut owner = 0u32;
         GetWindowThreadProcessId(hwnd, &mut owner);
-        if owner == search.pid && IsWindowVisible(hwnd) != 0 {
+        // Tool windows are helpers, such as the hidden one a Rune window is
+        // woken through: closing it would leave that window without updates.
+        let helper = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
+        if owner == search.pid && IsWindowVisible(hwnd) != 0 && !helper {
             search.windows.push(hwnd);
         }
         TRUE
