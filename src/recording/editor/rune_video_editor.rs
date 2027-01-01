@@ -117,6 +117,8 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     image_editor::run_fitted((1560.0, 900.0), move |size| {
         App::new(spec(size))
             .with_state(state)
+            // Without it the desktop cannot tell whose window this is.
+            .app_id(crate::app_identity::app_id())
             .on_close_request(dialogs::close_requested)
             .color_scheme(scheme)
             .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))

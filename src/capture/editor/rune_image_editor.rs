@@ -2372,7 +2372,10 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::register_image_editor(state.path.as_deref());
     run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
-        let app = saving_on_close(App::new(spec(size)).with_state(state)).color_scheme(scheme);
+        let app = saving_on_close(App::new(spec(size)).with_state(state))
+            // Without it the desktop cannot tell whose window this is.
+            .app_id(crate::app_identity::app_id())
+            .color_scheme(scheme);
         #[cfg(target_os = "windows")]
         let app = app.window_options(rune::WindowOptions::default().always_on_top(pinned));
         app.titlebar(
