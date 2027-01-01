@@ -184,6 +184,8 @@ impl Editor {
     /// and so does dropping an edit that cannot be written.
     fn may_close(&mut self) -> bool {
         if self.export.is_some() {
+            // A logoff may not wait for the answer, so write the edit first.
+            let _ = self.flush();
             self.ask_to_abandon_export();
             return false;
         }
