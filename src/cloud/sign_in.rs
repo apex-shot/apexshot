@@ -196,19 +196,31 @@ fn rune_card(purpose: Purpose) -> Option<std::process::Child> {
     if !crate::rune_cards::selected() {
         return None;
     }
-    std::env::current_exe()
-        .and_then(|exe| {
-            // The editors and History ask too; only this binary draws the card.
-            #[cfg(target_os = "windows")]
-            let exe = exe.with_file_name("apexshot-settings.exe");
-            std::process::Command::new(exe)
-                .args(["sign-in-card", purpose.arg()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-        })
+    spawn_card(purpose)
         .inspect_err(|error| eprintln!("[cloud] Could not start the sign-in card: {error}"))
         .ok()
+}
+
+#[cfg(feature = "rune-cards")]
+fn spawn_card(purpose: Purpose) -> std::io::Result<std::process::Child> {
+    std::env::current_exe().and_then(|exe| {
+        // The editors and History ask too; only this binary draws the card.
+        #[cfg(target_os = "windows")]
+        let exe = exe.with_file_name("apexshot-settings.exe");
+        std::process::Command::new(exe)
+            .args(["sign-in-card", purpose.arg()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+    })
+}
+
+/// Show the sign-in card for an upload and wait until it closes. True when the
+/// account connected, so the caller uploads only then.
+#[cfg(feature = "rune-cards")]
+pub(crate) fn ask_to_upload() -> std::io::Result<bool> {
+    let answer = spawn_card(Purpose::Upload)?.wait_with_output()?;
+    Ok(answer.status.code() == Some(EXIT_CONNECTED))
 }
 
 /// What a card in its own process has to say.
