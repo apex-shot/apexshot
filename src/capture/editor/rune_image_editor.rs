@@ -179,6 +179,9 @@ pub(super) struct RuneImageEditorState {
     look_changed_at: f64,
     pub pixels: Pixels,
     pub preview_size: (f32, f32),
+    /// The pose the picture on screen was drawn at. A new pose shows a moment
+    /// after it is set, and what lies over the card has to wait with it.
+    shown_pose: StaticImageTransform,
     pub title: String,
     pub empty: bool,
     pub path: Option<PathBuf>,
@@ -269,6 +272,7 @@ impl RuneImageEditorState {
                 look_changed_at: f64::NEG_INFINITY,
                 pixels: Pixels::new(),
                 preview_size: (0.0, 0.0),
+                shown_pose: Default::default(),
                 title: i18n::t("ApexShot Editor"),
                 empty: true,
                 path: None,
@@ -344,6 +348,7 @@ impl RuneImageEditorState {
             seen_look: Some(Look::of(&editor)),
             look_changed_at: f64::NEG_INFINITY,
             session: Some(session::Session::new(&editor, motion.clone())),
+            shown_pose: editor.static_image_transform,
             editor: Some(editor),
             pixels,
             preview_size,
@@ -520,6 +525,7 @@ impl RuneImageEditorState {
                 if let Some(motion) = motion {
                     self.motion.restore(motion);
                 }
+                self.shown_pose = editor.static_image_transform;
                 self.editor = Some(editor);
                 self.pixels = pixels;
                 self.preview_size = preview_size;
@@ -627,7 +633,9 @@ impl RuneImageEditorState {
                     image,
                     size,
                     layering,
+                    pose,
                 } => {
+                    self.shown_pose = pose;
                     self.apply_layering(layering);
                     let (width, height) = image.dimensions();
                     self.pixels.set(width, height, image.into_raw());
@@ -719,6 +727,7 @@ impl RuneImageEditorState {
             baked,
         );
         if let Some((image, layering)) = frame {
+            self.shown_pose = document.static_image_transform;
             let (width, height) = image.dimensions();
             self.apply_layering(layering);
             self.pixels.set(width, height, image.into_raw());
@@ -2559,6 +2568,7 @@ mod tests {
             session: None,
             pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
             preview_size: (width as f32, height as f32),
+            shown_pose: Default::default(),
             title: "test.png — ApexShot Editor".to_string(),
             empty: false,
             path: None,
@@ -3368,6 +3378,7 @@ mod tests {
             .unwrap()
             .set_static_image_transform(pose));
         assert!(state.pose_active());
+        state.render_preview(None);
         // Posing opens the Background panel; picking a tool comes after.
         state.select_tool(Tool::Box);
         let t = state
@@ -3524,6 +3535,30 @@ mod tests {
         assert_eq!(editor.background_style, fill, "the wallpaper stays");
         state.pick_frame_style(FrameStyle::LiquidMetal);
         assert_eq!(state.frame_tint(), blue);
+    }
+
+    #[test]
+    fn annotations_wait_for_the_tilted_picture_before_they_move() {
+        use crate::capture::editor::image_transform::StaticImageTransform;
+        use crate::capture::editor::types::Point;
+        let mut state = canvas_state(Tool::Box);
+        drag(&mut state, (0.2, 0.2), (0.6, 0.6));
+        let corner = Point { x: 80.0, y: 60.0 };
+        let level = state.view_transform().unwrap().image_to_view(corner);
+        assert!(state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_static_image_transform(StaticImageTransform {
+                yaw: 30.0,
+                ..StaticImageTransform::default()
+            }));
+        // The tilted picture is still on its way.
+        let waiting = state.view_transform().unwrap().image_to_view(corner);
+        assert_eq!((waiting.x, waiting.y), (level.x, level.y));
+        state.render_preview(None);
+        let tilted = state.view_transform().unwrap().image_to_view(corner);
+        assert!((tilted.x - level.x).hypot(tilted.y - level.y) > 5.0);
     }
 
     #[test]

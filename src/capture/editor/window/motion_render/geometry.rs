@@ -229,7 +229,7 @@ pub(crate) fn fit_tilted_static_layout(
 ) -> CompositionLayout {
     // The margin grows with the tilt from nothing, so a camera move that eases
     // out of or back to flat never snaps the card to another size.
-    const FULL_MARGIN_TILT: f64 = 24.0;
+    const FULL_MARGIN_TILT: f64 = 16.0;
     let tilt =
         transform.rotation_x.abs() + transform.rotation_y.abs() + transform.rotation_z.abs();
     if tilt <= 0.0 {
@@ -244,14 +244,17 @@ pub(crate) fn fit_tilted_static_layout(
         pos_y: 0.0,
         ..transform
     };
-    let card = CardLayout::new(
-        composition,
-        MotionStage::rect_at(0.0, 0.0, w, h),
-        base_tilt,
-        (0.5, 0.5),
-    );
-    let (_, _, width, height) = card.view_bounds();
-    let margin = (w.min(h) * 0.08).max(reach + w.min(h) * 0.02) * ramp;
+    let bounds = |composition: CompositionLayout| {
+        CardLayout::new(
+            composition,
+            MotionStage::rect_at(0.0, 0.0, w, h),
+            base_tilt,
+            (0.5, 0.5),
+        )
+        .view_bounds()
+    };
+    let (_, _, width, height) = bounds(composition);
+    let margin = (w.min(h) * 0.12).max(reach + w.min(h) * 0.02) * ramp;
     let fit = ((w - 2.0 * margin) / width.max(1e-6))
         .min((h - 2.0 * margin) / height.max(1e-6))
         .clamp(0.01, 1.0);
@@ -262,6 +265,11 @@ pub(crate) fn fit_tilted_static_layout(
     rect.x = cx - rect.width / 2.0;
     rect.y = cy - rect.height / 2.0;
     composition.draw_scale *= fit;
+    // Perspective carries the near side further out than the far one, so what
+    // is seen is centred, not the card's middle.
+    let (x, y, width, height) = bounds(composition);
+    composition.image_rect.x -= x + width / 2.0 - cx;
+    composition.image_rect.y -= y + height / 2.0 - cy;
     composition
 }
 

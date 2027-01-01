@@ -51,11 +51,20 @@ impl RuneImageEditorState {
             .is_some_and(|editor| !editor.static_image_transform.is_identity())
     }
 
+    /// The pose of the picture on screen. Motion's camera is not drawn over.
+    fn seen_pose(&self) -> crate::capture::editor::image_transform::StaticImageTransform {
+        if self.motion.active() {
+            self.transform()
+        } else {
+            self.shown_pose
+        }
+    }
+
     /// Maps screenshot pixels to canvas points, as the GTK canvas does.
     pub(super) fn view_transform(&self) -> Option<ViewTransform> {
         let (x, y, width, _) = self.image_rect()?;
         let editor = self.editor.as_ref()?;
-        let pose = self.transform();
+        let pose = self.seen_pose();
         // Motion's camera moves on its own; only a still's pose is drawn on.
         if !pose.is_identity() && self.motion.active() {
             return None;
@@ -116,7 +125,7 @@ impl RuneImageEditorState {
             return None;
         }
         let titles = self.motion.titles();
-        let posed = !self.transform().is_identity();
+        let posed = !self.seen_pose().is_identity();
         let filled = editor.background_style != BackgroundStyle::None;
         let width = self.canvas_size[0].round().max(1.0) as i32;
         let height = self.canvas_size[1].round().max(1.0) as i32;

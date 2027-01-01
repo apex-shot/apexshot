@@ -9,6 +9,7 @@ use image::RgbaImage;
 
 use super::motion::export;
 use super::transform::{ViewBuilder, ViewUpdate};
+use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::capture::editor::state::export::PoseScene;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{AnnotationAction, BackgroundStyle};
@@ -172,6 +173,8 @@ pub(super) fn compose(
 pub(super) enum Output {
     Canvas {
         layering: Layering,
+        /// The camera pose the picture was drawn at.
+        pose: StaticImageTransform,
         image: RgbaImage,
         /// The size the image stands for on the canvas.
         size: (f32, f32),
@@ -328,6 +331,7 @@ impl Worker {
             }
             let (image, width, height) = self.player.frame(editor, scale, edge, motion)?;
             return Some(Output::Canvas {
+                pose,
                 layering: Layering::Single,
                 image,
                 size: size(width, height),
@@ -385,6 +389,7 @@ impl Worker {
                 Layering::Single
             };
             return Some(Output::Canvas {
+                pose,
                 layering,
                 image,
                 size: size(width, height),
@@ -400,6 +405,7 @@ impl Worker {
         // A layered frame is laid out like the whole one, so its size holds.
         let size = size(f64::from(image.width()), f64::from(image.height()));
         Some(Output::Canvas {
+            pose,
             layering,
             image,
             size,

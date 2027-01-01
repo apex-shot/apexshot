@@ -318,6 +318,11 @@ mod tests {
             card.view_bounds()
         };
         let (x, y, width, height) = projected(tilt);
+        // What is seen sits in the middle, clear of the frame on every side.
+        assert!((x + width / 2.0 - composition.canvas_width / 2.0).abs() < 1e-6);
+        assert!((y + height / 2.0 - composition.canvas_height / 2.0).abs() < 1e-6);
+        let margin = composition.canvas_width.min(composition.canvas_height) * 0.119;
+        assert!(x >= margin && y >= margin, "{x} {y} under {margin}");
         let (pan_x, pan_y, pan_width, pan_height) = projected(panned);
         let (_, _, zoom_width, zoom_height) = projected(zoomed);
         assert!((x - pan_x - panned.pos_x * stage.bounds_w * 0.5).abs() < 1e-6);
