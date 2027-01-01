@@ -464,11 +464,11 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.exporting_at = now;
         tx.wake_after(Duration::from_millis(100));
     }
-    if let Some(limits) = s.finished.as_mut().and_then(export::Finished::poll) {
+    if let Some((news, limits)) = s.finished.as_mut().map(export::Finished::poll) {
+        changed |= news;
         for (limit, almost) in limits {
             s.open_modal(image_editor::cloud_cards::limit(limit, almost));
         }
-        changed = true;
     }
     changed |= image_editor::cloud_cards::poll(s, tx);
     if let Some(found) = s.probing.as_ref().and_then(|rx| rx.try_recv().ok()) {

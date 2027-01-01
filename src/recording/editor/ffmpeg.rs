@@ -1141,7 +1141,7 @@ fn ensure_studio_export_allowed(state: &VideoEditState) -> anyhow::Result<()> {
     .map_err(|error| anyhow!(error.to_string()))
 }
 
-fn ensure_export_destination_is_distinct(
+pub(crate) fn ensure_export_destination_is_distinct(
     state: &VideoEditState,
     output_path: &Path,
 ) -> anyhow::Result<()> {
@@ -1155,6 +1155,8 @@ fn ensure_export_destination_is_distinct(
         .chain(std::iter::once(footage.as_path()))
         .chain(state.project_media.iter().map(|media| media.path.as_path()))
         .chain(background_input)
+        .chain(state.webcam_clip.as_deref())
+        .chain(state.sound.background_file.as_deref())
     {
         if crate::utils::paths_alias(input, output_path) {
             anyhow::bail!(

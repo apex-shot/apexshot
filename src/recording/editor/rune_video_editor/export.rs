@@ -1,7 +1,8 @@
 //! The export sheet and the progress card, over the full editor's settings.
 use super::{theme::Theme, widgets as w, Clip, Editor, VideoEditState};
 use crate::capture::editor::rune_image_editor::{cloud_cards, icons::Icon, modal::ModalHost};
-use crate::cloud::upload::{CloudLimit, UploadError};
+use crate::cloud::upload::{CloudLimit, UploadError, UploadOutcome};
+use crate::i18n::{t as tr, tfmt};
 use crate::recording::editor::{
     export_rate,
     export_settings::{Codec, ExportPhase, ExportProgress, ExportSettings, HardwarePreference},
@@ -20,7 +21,7 @@ use rune::{col, el, row, Color, El, FileDialogOptions, Tx, Waker};
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread,
@@ -158,7 +159,7 @@ impl Job {
                     title: "Export complete",
                     notes,
                     path: Some(path),
-                    upload: None,
+                    upload: Upload::Idle,
                 }
             }
             Err(e) => Finished {
@@ -173,17 +174,90 @@ impl Job {
                     e.to_string()
                 }],
                 path: None,
-                upload: None,
+                upload: Upload::Idle,
             },
         }
     }
 }
 
-/// What an upload left behind: a line for the card, and any limit to raise.
-/// The flag marks a limit that is close rather than reached.
+/// What an upload came to.
 pub(super) struct Uploaded {
-    note: String,
+    /// The share link, or why there is none.
+    link: Result<String, String>,
+    copied: bool,
+    /// Lines about the account's Cloud usage.
+    usage: Vec<String>,
+    /// Limits to raise; the flag marks one that is close rather than reached.
     limits: Vec<(CloudLimit, bool)>,
+}
+
+impl Uploaded {
+    fn new(outcome: UploadOutcome) -> Self {
+        let mut usage = Vec::new();
+        let mut limits = Vec::new();
+        if let Some(heads_up) = outcome.heads_up {
+            usage = heads_up.lines;
+            limits.extend(heads_up.cards.into_iter().map(|limit| (limit, true)));
+        }
+        let link = match outcome.result {
+            Ok(result) => Ok(result.share_url),
+            Err(error) => {
+                let reason = error.to_string();
+                if let UploadError::UpgradeRequired(limit) = error {
+                    limits.push((limit, false));
+                }
+                Err(reason)
+            }
+        };
+        let copied = link
+            .as_ref()
+            .is_ok_and(|url| crate::utils::clipboard::copy_text_to_clipboard(url).is_ok());
+        Self {
+            link,
+            copied,
+            usage,
+            limits,
+        }
+    }
+
+    /// Nobody is left looking at the card, so the desktop says it instead.
+    fn notify(&self) {
+        let (title, body) = match &self.link {
+            Ok(url) => (tr("Upload complete"), url),
+            Err(reason) => (tr("Upload failed"), reason),
+        };
+        crate::utils::notify::desktop_notification(&title, body);
+    }
+}
+
+#[derive(Default)]
+struct Sent {
+    bytes: AtomicU64,
+    total: AtomicU64,
+}
+
+impl Sent {
+    /// Held below 100 until the upload says it is done.
+    fn percent(&self) -> u32 {
+        let total = self.total.load(Ordering::Relaxed).max(1);
+        (self.bytes.load(Ordering::Relaxed) * 100 / total).min(99) as u32
+    }
+}
+
+enum Upload {
+    Idle,
+    Running {
+        sent: Arc<Sent>,
+        /// The percentage the card was last drawn at.
+        shown: u32,
+        result: mpsc::Receiver<Uploaded>,
+    },
+    Done {
+        url: String,
+        copied: bool,
+        usage: Vec<String>,
+    },
+    Failed(String),
 }
 
 /// The card left behind once an export ends.
@@ -191,16 +265,82 @@ pub(super) struct Finished {
     title: &'static str,
     notes: Vec<String>,
     path: Option<PathBuf>,
-    upload: Option<mpsc::Receiver<Uploaded>>,
+    upload: Upload,
 }
 
 impl Finished {
-    pub fn poll(&mut self) -> Option<Vec<(CloudLimit, bool)>> {
-        let uploaded = self.upload.as_ref()?.try_recv().ok()?;
-        self.upload = None;
-        self.notes.push(uploaded.note);
-        Some(uploaded.limits)
+    /// Take in upload news. Returns whether the card changed, and any limits to
+    /// raise.
+    pub fn poll(&mut self) -> (bool, Vec<(CloudLimit, bool)>) {
+        let Upload::Running {
+            sent,
+            shown,
+            result,
+        } = &mut self.upload
+        else {
+            return (false, Vec::new());
+        };
+        let done = match result.try_recv() {
+            Ok(done) => done,
+            Err(mpsc::TryRecvError::Empty) => {
+                let percent = sent.percent();
+                let moved = std::mem::replace(shown, percent) != percent;
+                return (moved, Vec::new());
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.upload = Upload::Failed(tr("ApexShot lost contact with the upload worker."));
+                return (true, Vec::new());
+            }
+        };
+        self.upload = match done.link {
+            Ok(url) => Upload::Done {
+                url,
+                copied: done.copied,
+                usage: done.usage,
+            },
+            Err(reason) => Upload::Failed(reason),
+        };
+        (true, done.limits)
     }
+}
+
+/// Export to `path`. A file already there is replaced only once the new one is
+/// complete, so a failed or stopped export leaves it as it was.
+fn export_replacing(
+    model: &VideoEditState,
+    path: PathBuf,
+    cancel: &AtomicBool,
+) -> anyhow::Result<PathBuf> {
+    let export = |to| ffmpeg::export_edited_to_cancellable(model, to, Some(cancel));
+    if path.symlink_metadata().is_err() {
+        return export(path);
+    }
+    ffmpeg::ensure_export_destination_is_distinct(model, &path)?;
+    // Write through a link, as writing in place would.
+    let target = if path.is_symlink() {
+        std::fs::canonicalize(&path)?
+    } else {
+        path.clone()
+    };
+    let partial = target.with_extension(format!("partial-{}.mp4", std::process::id()));
+    // A folder shared through a portal may allow no file beside the chosen one.
+    if std::fs::File::create_new(&partial).is_err() {
+        return export(path);
+    }
+    if let Err(error) = export(partial.clone()) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
+    std::fs::rename(&partial, &target)
+        .or_else(|_| std::fs::copy(&partial, &target).and_then(|_| std::fs::remove_file(&partial)))
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "Could not replace {}: {error}. The export is at {}",
+                target.display(),
+                partial.display()
+            )
+        })?;
+    Ok(path)
 }
 
 impl Editor {
@@ -250,13 +390,14 @@ impl Editor {
         if c.custom_image.is_some() {
             return;
         }
+        // The save dialog asked about replacing the name it returned, not one
+        // given the extension here.
         if !super::supported(&path) {
             path.set_extension("mp4");
-        }
-        // A clipboard export arrives with its own freshly reserved file.
-        if !copy && path.symlink_metadata().is_ok() {
-            self.export_error("Choose a new file name to avoid replacing an existing file.");
-            return;
+            if path.symlink_metadata().is_ok() {
+                self.export_error("Choose a new file name to avoid replacing an existing file.");
+                return;
+            }
         }
         let mut model = c.model.clone();
         model.export_settings = c.output.settings();
@@ -280,11 +421,15 @@ impl Editor {
             copy,
             was_trial,
             worker: Some(thread::spawn(move || {
-                let reserved = copy.then(|| path.clone());
-                let result = ffmpeg::export_edited_to_cancellable(&model, path, Some(&flag));
-                if let (Err(_), Some(reserved)) = (&result, reserved) {
-                    let _ = std::fs::remove_file(reserved);
-                }
+                // A clipboard export arrives with its own freshly reserved file.
+                let result = if copy {
+                    ffmpeg::export_edited_to_cancellable(&model, path.clone(), Some(&flag))
+                        .inspect_err(|_| {
+                            let _ = std::fs::remove_file(&path);
+                        })
+                } else {
+                    export_replacing(&model, path, &flag)
+                };
                 wake();
                 result
             })),
@@ -295,7 +440,10 @@ impl Editor {
         let (Some(done), Some(wake)) = (&mut self.finished, self.wake.clone()) else {
             return;
         };
-        let (Some(path), None) = (done.path.clone(), &done.upload) else {
+        let (Some(path), false) = (
+            done.path.clone(),
+            matches!(done.upload, Upload::Running { .. }),
+        ) else {
             return;
         };
         let config = crate::config::load_config();
@@ -306,38 +454,54 @@ impl Editor {
             return;
         }
         if !crate::cloud::upload::is_configured(&config) {
-            done.notes
-                .push(crate::cloud::upload::not_configured_notification(&config).1);
+            done.upload =
+                Upload::Failed(crate::cloud::upload::not_configured_notification(&config).1);
             return;
         }
-        done.upload = Some(super::background(wake, move || {
-            let outcome = crate::cloud::upload::upload_file_with_notifications_without_clipboard(
-                &config, &path,
-            );
-            let mut limits = Vec::new();
-            let note = match outcome.result {
-                Ok(result) => {
-                    limits.extend(
-                        outcome
-                            .heads_up
-                            .into_iter()
-                            .flat_map(|heads_up| heads_up.cards)
-                            .map(|limit| (limit, true)),
-                    );
-                    if crate::utils::clipboard::copy_text_to_clipboard(&result.share_url).is_ok() {
-                        format!("Link copied: {}", result.share_url)
-                    } else {
-                        result.share_url
+        let sent = Arc::new(Sent::default());
+        sent.total.store(
+            std::fs::metadata(&path).map_or(0, |m| m.len()),
+            Ordering::Relaxed,
+        );
+        let (send, result) = mpsc::channel();
+        let report = sent.clone();
+        thread::spawn(move || {
+            let shown = AtomicU32::new(0);
+            let outcome = crate::cloud::upload::upload_file_with_progress_and_heads_up(
+                &config,
+                &path,
+                &|bytes, total| {
+                    report.bytes.store(bytes, Ordering::Relaxed);
+                    report.total.store(total, Ordering::Relaxed);
+                    let percent = report.percent();
+                    if shown.swap(percent, Ordering::Relaxed) != percent {
+                        wake();
                     }
-                }
-                Err(UploadError::UpgradeRequired(limit)) => {
-                    limits.push((limit, false));
-                    "Upload failed".into()
-                }
-                Err(_) => "Upload failed".into(),
-            };
-            Uploaded { note, limits }
-        }));
+                },
+            );
+            match send.send(Uploaded::new(outcome)) {
+                Ok(()) => wake(),
+                Err(mpsc::SendError(dismissed)) => dismissed.notify(),
+            }
+        });
+        done.upload = Upload::Running {
+            sent,
+            shown: 0,
+            result,
+        };
+    }
+
+    fn with_link(&mut self, action: fn(&str) -> Result<(), String>) {
+        let Some(done) = &mut self.finished else {
+            return;
+        };
+        let Upload::Done { url, copied, .. } = &mut done.upload else {
+            return;
+        };
+        match action(url) {
+            Ok(()) => *copied = true,
+            Err(e) => done.notes.push(e),
+        }
     }
 
     fn with_export(&mut self, action: fn(&std::path::Path) -> Result<(), String>) {
@@ -577,6 +741,12 @@ fn press(s: &mut Editor, id: &str, tx: &mut Tx) {
         "open-export" => s.with_export(crate::utils::open::open_path),
         "copy-export" => s.with_export(crate::utils::clipboard::copy_uri_to_clipboard),
         "upload-export" => s.upload_export(tx),
+        "copy-link" => s.with_link(|url| {
+            crate::utils::clipboard::copy_text_to_clipboard(url).map_err(|e| e.to_string())
+        }),
+        "open-link" => {
+            s.with_link(|url| crate::utils::open::open_url(url).map_err(|e| e.to_string()))
+        }
         // Back to the editor, and the close button.
         _ => s.finished = None,
     }
@@ -620,18 +790,32 @@ fn running(job: &Job, camera: bool, t: &Theme) -> Card {
 
 /// What the export came to, and what to do with the file.
 fn finished(done: &Finished, t: &Theme) -> Card {
-    let (feature, mark) = match done.title {
-        "Export complete" => (Feature::Success, Mark::Connected),
-        "Export failed" => (Feature::Failure, Mark::Failed),
-        _ => (Feature::App, Mark::Export),
+    let (feature, mark, title) = match &done.upload {
+        Upload::Running { .. } => (Feature::App, Mark::Export, tr("Uploading video")),
+        Upload::Done { .. } => (Feature::Success, Mark::Connected, tr("Upload complete")),
+        Upload::Failed(_) => (Feature::Failure, Mark::Failed, tr("Upload failed")),
+        Upload::Idle => match done.title {
+            "Export complete" => (Feature::Success, Mark::Connected, done.title.into()),
+            "Export failed" => (Feature::Failure, Mark::Failed, done.title.into()),
+            _ => (Feature::App, Mark::Export, done.title.into()),
+        },
     };
-    let mut lines = done.notes.iter().cloned();
-    let mut card = Card::new(
-        feature,
-        mark,
-        done.title.into(),
-        lines.next().unwrap_or_default(),
-    );
+    // The link or the reason leads; what the export made follows.
+    let mut lines = match &done.upload {
+        Upload::Done { url, copied, usage } => {
+            let mut lines = vec![url.clone()];
+            if *copied {
+                lines.push(tr("Link copied to clipboard"));
+            }
+            lines.extend(usage.iter().cloned());
+            lines
+        }
+        Upload::Failed(reason) => vec![reason.clone()],
+        Upload::Idle | Upload::Running { .. } => Vec::new(),
+    };
+    lines.extend(done.notes.iter().cloned());
+    let mut lines = lines.into_iter();
+    let mut card = Card::new(feature, mark, title, lines.next().unwrap_or_default());
     card.compact = true;
     card.notes = lines.collect();
     let back = Action::new("export-close", "Back to editor".into());
@@ -639,7 +823,6 @@ fn finished(done: &Finished, t: &Theme) -> Card {
         card.main = Some(back);
         return card;
     }
-    let uploading = done.upload.is_some();
     let beside = |id: &'static str, label: &str, enabled: bool| {
         let file = button(id, label, false, enabled, t)
             .h(34.0)
@@ -651,18 +834,42 @@ fn finished(done: &Finished, t: &Theme) -> Card {
             file
         }
     };
-    card.extra = Some(
+    let mut actions =
         row()
             .w_full()
             .pt(8.0)
             .gap(8.0)
-            .child(beside("open-export", "Open video", true))
-            .child(beside(
-                "upload-export",
-                if uploading { "Uploading…" } else { "Upload" },
-                !uploading,
-            )),
-    );
+            .child(beside("open-export", "Open video", true));
+    actions = match &done.upload {
+        Upload::Idle => actions.child(beside("upload-export", &tr("Upload"), true)),
+        Upload::Running { .. } => actions.child(beside("upload-export", &tr("Uploading…"), false)),
+        Upload::Failed(_) => actions.child(beside("upload-export", &tr("Try again"), true)),
+        Upload::Done { .. } => actions
+            .child(beside("copy-link", &tr("Copy link"), true))
+            .child(beside("open-link", &tr("Open link"), true)),
+    };
+    let mut extra = col().w_full();
+    if let Upload::Running { sent, .. } = &done.upload {
+        let (bytes, total) = (
+            sent.bytes.load(Ordering::Relaxed),
+            sent.total.load(Ordering::Relaxed),
+        );
+        let percent = sent.percent();
+        extra = extra.child(cards::progress(
+            t,
+            Feature::App,
+            percent as f32 / 100.0,
+            tfmt(
+                "{sent} of {total}",
+                &[
+                    ("sent", &format_size(bytes)),
+                    ("total", &format_size(total)),
+                ],
+            ),
+            format!("{percent}%"),
+        ));
+    }
+    card.extra = Some(extra.child(actions));
     card.main = Some(Action::new("show-files", "Show in Files".into()));
     card.others = vec![
         Action::new("copy-export", "Copy exported file".into()),
@@ -688,4 +895,142 @@ pub(super) fn card(s: &Editor, t: &Theme) -> Option<El> {
             .on_press(|_: &mut Editor, _: &mut Tx| {})
             .child(cards::over(t, "export-card", content, wired)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::upload::{CloudLimitKind, UploadResult};
+    use crate::recording::editor::VideoMetadata;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn a_confirmed_file_is_replaced_only_by_a_finished_export() {
+        let folder = std::env::temp_dir().join(format!("apexshot-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("source.mp4");
+        let made = ffmpeg::ffmpeg_command()
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=320x240:rate=30:duration=1")
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&source)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            assert!(std::env::var_os("APEXSHOT_REQUIRE_MEDIA_TESTS").is_none());
+            return;
+        }
+        let model = VideoEditState::new(ffmpeg::probe_metadata(&source).unwrap());
+        let out = folder.join("out.mp4");
+        std::fs::write(&out, b"the last export").unwrap();
+        let running = AtomicBool::new(false);
+        let left_behind = || std::fs::read_dir(&folder).unwrap().count() > 2;
+
+        // A stopped export leaves the old file.
+        let stopped = AtomicBool::new(true);
+        assert!(export_replacing(&model, out.clone(), &stopped).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"the last export");
+
+        // So does a failing one.
+        let broken = folder.join("broken.mp4");
+        std::fs::write(&broken, b"not a video").unwrap();
+        let unreadable = VideoEditState::new(VideoMetadata {
+            path: broken.clone(),
+            ..model.metadata.clone()
+        });
+        assert!(export_replacing(&unreadable, out.clone(), &running).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"the last export");
+        std::fs::remove_file(broken).unwrap();
+        assert!(!left_behind());
+
+        assert_eq!(
+            export_replacing(&model, out.clone(), &running).unwrap(),
+            out
+        );
+        assert!(ffmpeg::probe_metadata(&out).is_ok());
+        assert!(!left_behind());
+
+        // The recording itself is never a destination.
+        let before = std::fs::read(&source).unwrap();
+        assert!(export_replacing(&model, source.clone(), &running).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn outcome(result: Result<UploadResult, UploadError>) -> UploadOutcome {
+        UploadOutcome {
+            result,
+            heads_up: None,
+            copied: false,
+        }
+    }
+
+    #[test]
+    fn a_failed_upload_says_why_and_offers_another_try_then_the_link() {
+        let (send, result) = mpsc::channel();
+        let sent = Arc::new(Sent::default());
+        let state = Editor {
+            finished: Some(Finished {
+                title: "Export complete",
+                notes: vec!["1 MB".into()],
+                path: Some("out.mp4".into()),
+                upload: Upload::Running {
+                    sent: sent.clone(),
+                    shown: 0,
+                    result,
+                },
+            }),
+            ..Default::default()
+        };
+        fn view(s: &Editor, cx: &mut rune::Cx<Editor>) -> El {
+            cx.reduced_motion(true);
+            let t = crate::capture::editor::rune_image_editor::theme::theme(true);
+            el().size(600.0, 600.0).children(card(s, &t))
+        }
+        let mut rt = Runtime::new(state, view, (600.0, 600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("upload-export").is_some());
+        assert!(rt.find("progress").is_some());
+
+        sent.total.store(200, Ordering::Relaxed);
+        sent.bytes.store(100, Ordering::Relaxed);
+        let done = rt.state.finished.as_mut().unwrap();
+        assert!(done.poll().0, "progress redraws the card");
+        assert!(!done.poll().0);
+
+        let limit = CloudLimit {
+            kind: CloudLimitKind::Storage,
+            message: "Cloud storage is full".into(),
+            used: None,
+            max: None,
+            resets_at: None,
+        };
+        send.send(Uploaded::new(outcome(Err(UploadError::UpgradeRequired(
+            limit.clone(),
+        )))))
+        .unwrap();
+        let (news, limits) = done.poll();
+        assert!(news);
+        assert_eq!(limits, [(limit, false)]);
+        assert!(matches!(
+            &done.upload,
+            Upload::Failed(reason) if reason.contains("Cloud storage is full")
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("progress").is_none());
+        assert!(rt.find("upload-export").is_some(), "retry");
+        assert!(rt.find("copy-link").is_none());
+
+        rt.state.finished.as_mut().unwrap().upload = Upload::Done {
+            url: "https://example.test/v/1".into(),
+            copied: true,
+            usage: Vec::new(),
+        };
+        rt.invalidate();
+        rt.frame(0.032);
+        assert!(rt.find("upload-export").is_none());
+        for key in ["open-export", "copy-link", "open-link"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+    }
 }
