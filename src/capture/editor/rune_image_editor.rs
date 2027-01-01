@@ -3415,7 +3415,7 @@ mod tests {
         let mut state = test_state_sized(800, 500);
         state.editor.as_mut().unwrap().background_style =
             BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
-        for style in [FrameStyle::LiquidGlass, FrameStyle::DarkInset] {
+        for style in [FrameStyle::LightInset, FrameStyle::DarkInset] {
             state.set_frame_style(style);
             let editor = state.editor.as_ref().unwrap();
             let image = editor.render_final_image().unwrap();
@@ -3433,6 +3433,39 @@ mod tests {
             );
             assert_eq!(posed.get_pixel(400, 250).0, [255, 0, 0, 255]);
         }
+    }
+
+    #[test]
+    fn glass_and_metal_go_round_the_picture_not_over_it() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(800, 500);
+        state.editor.as_mut().unwrap().background_style =
+            BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.5, 0.0, 1.0));
+        let render = |state: &RuneImageEditorState| {
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let card = editor
+                .background_layout_for(&editor.working_image)
+                .image_rect;
+            let unit = editor.frame_style.spec().border_thickness * 2.0;
+            let y = (card.y + card.height / 2.0) as u32;
+            (
+                image.get_pixel(card.x as u32 + 2, y).0,
+                image.get_pixel((card.x - unit / 2.0) as u32, y).0,
+            )
+        };
+        for style in [FrameStyle::LiquidGlass, FrameStyle::LiquidMetal] {
+            state.set_frame_style(style);
+            let (inside, outside) = render(&state);
+            assert_eq!(inside, [255, 0, 0, 255], "{style:?} covers the picture");
+            assert_ne!(outside, [0, 127, 0, 255], "{style:?} is missing");
+        }
+        state.set_frame_tint(DrawColor::new(0.1, 0.2, 1.0, 1.0));
+        let (_, blue) = render(&state);
+        assert!(
+            blue[2] > blue[0],
+            "the tint did not reach the band: {blue:?}"
+        );
     }
 
     #[test]

@@ -302,7 +302,9 @@ fn stroke_frame_border(
     if spec.liquid {
         // Glass presets blend a band over the composited canvas instead of
         // stroking a flat border; see `LiquidFrame::paint`.
-        if let Some(glass) = LiquidFrame::resolve(style, border_thickness, unit) {
+        if let Some(glass) = LiquidFrame::resolve(style, border_thickness, unit)
+            .map(|glass| glass.tinted(border_color))
+        {
             let path = |path_context: &cairo::Context, expand: f64| {
                 draw_rounded_rect_path(
                     path_context,
@@ -1082,7 +1084,6 @@ impl EditorState {
             self.frame_style,
             radius,
             self.border_thickness * unit,
-            self.border_color,
         );
     }
 

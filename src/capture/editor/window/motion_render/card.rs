@@ -163,6 +163,8 @@ fn draw_transformed_card(
             appearance.border_thickness * ref_scale * fit,
             1.0,
         ) {
+            let [r, g, b, a] = appearance.border_fill_color;
+            let liquid = liquid.tinted(crate::capture::editor::types::DrawColor::new(r, g, b, a));
             let path = |path_context: &Context, expand: f64| {
                 if flat {
                     crate::capture::editor::render::rounded_rect_path(

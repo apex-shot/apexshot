@@ -135,9 +135,9 @@ pub enum FrameStyle {
     Card,
     Stack,
     Stack2,
-    /// A thick rim that bends the picture.
+    /// A clear glass rim around the picture.
     LiquidGlass,
-    /// A polished metal tube in the chosen tint.
+    /// A thin polished metal band in the chosen tint.
     LiquidMetal,
     /// A band in a pale shade of the picture's own edge.
     LightInset,
@@ -224,10 +224,7 @@ impl FrameStyle {
 
     /// Bands that are painted into the card's own pixels.
     pub fn is_band(self) -> bool {
-        matches!(
-            self,
-            Self::LiquidGlass | Self::LiquidMetal | Self::LightInset | Self::DarkInset
-        )
+        matches!(self, Self::LightInset | Self::DarkInset)
     }
 
     pub fn label(self) -> &'static str {
@@ -253,25 +250,31 @@ impl FrameStyle {
 
     pub fn spec(self) -> FrameSpec {
         match self {
-            Self::LiquidGlass | Self::LiquidMetal | Self::LightInset | Self::DarkInset => {
-                FrameSpec {
-                    border_thickness: match self {
-                        Self::LiquidGlass => 6.5,
-                        Self::LiquidMetal => 5.5,
-                        _ => 4.5,
-                    },
-                    // Inside the card, so it needs no extra canvas.
-                    inset_border: true,
-                    liquid: false,
-                    frost: false,
-                    // The metal's tint; chrome until another is chosen.
-                    border_color: DrawColor::new(0.914, 0.925, 0.941, 1.0),
-                    outer1: None,
-                    outer2: None,
-                    backing1: None,
-                    backing2: None,
-                }
-            }
+            Self::LiquidGlass | Self::LiquidMetal => FrameSpec {
+                border_thickness: if self == Self::LiquidGlass { 3.6 } else { 2.8 },
+                // Around the picture, painted by `render::LiquidFrame`.
+                inset_border: false,
+                liquid: true,
+                frost: false,
+                // The metal's tint; chrome until another is chosen.
+                border_color: DrawColor::new(0.914, 0.925, 0.941, 1.0),
+                outer1: None,
+                outer2: None,
+                backing1: None,
+                backing2: None,
+            },
+            Self::LightInset | Self::DarkInset => FrameSpec {
+                border_thickness: 4.5,
+                // Inside the card, so it needs no extra canvas.
+                inset_border: true,
+                liquid: false,
+                frost: false,
+                border_color: DrawColor::new(1.0, 1.0, 1.0, 1.0),
+                outer1: None,
+                outer2: None,
+                backing1: None,
+                backing2: None,
+            },
             Self::Default => FrameSpec {
                 border_thickness: 0.0,
                 inset_border: false,

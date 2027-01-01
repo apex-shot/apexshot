@@ -1321,6 +1321,8 @@ pub struct LiquidFrame {
     gap: f64,
     /// Device pixels per preset unit, for the lip's inset.
     unit: f64,
+    /// The metal's colour.
+    tint: DrawColor,
 }
 
 impl LiquidFrame {
@@ -1343,7 +1345,17 @@ impl LiquidFrame {
             spec.border_thickness
         };
         let gap = (band + spec.outer1.map_or(0.0, |outer| outer.thickness)) * unit;
-        (gap > 0.5).then_some(Self { style, gap, unit })
+        (gap > 0.5).then_some(Self {
+            style,
+            gap,
+            unit,
+            tint: spec.border_color,
+        })
+    }
+
+    pub fn tinted(mut self, tint: DrawColor) -> Self {
+        self.tint = tint;
+        self
     }
 
     /// Paint the glass. `top`/`bottom` are the card's vertical extent in the
@@ -1374,6 +1386,20 @@ impl LiquidFrame {
             path(context, -0.6);
         };
         let _ = context.save();
+
+        match self.style {
+            FrameStyle::LiquidGlass => {
+                self.paint_clear_glass(context, &path);
+                let _ = context.restore();
+                return;
+            }
+            FrameStyle::LiquidMetal => {
+                self.paint_metal(context, &path);
+                let _ = context.restore();
+                return;
+            }
+            _ => {}
+        }
 
         // Body.
         match self.style {
@@ -1428,6 +1454,170 @@ impl LiquidFrame {
         let _ = context.stroke();
 
         let _ = context.restore();
+    }
+}
+
+/// Angles round the card, in degrees clockwise from its right side, and the
+/// part of the metal's ramp seen there. Close pairs make the sharp glints.
+const METAL_STOPS: [(f64, usize); 21] = [
+    (-180.0, 3),
+    (-152.0, 2),
+    (-136.0, 0),
+    (-114.0, 0),
+    (-112.0, 4),
+    (-105.0, 5),
+    (-101.0, 6),
+    (-97.0, 0),
+    (-58.0, 0),
+    (-36.0, 1),
+    (-22.0, 0),
+    (-5.0, 0),
+    (1.0, 6),
+    (9.0, 3),
+    (28.0, 4),
+    (42.0, 0),
+    (52.0, 1),
+    (72.0, 2),
+    (100.0, 3),
+    (140.0, 2),
+    (180.0, 3),
+];
+
+/// White, pale, mid, dark, black, and the two colours of a glint. Chrome
+/// reflects a warm room; any other tint is shaded from itself.
+fn metal_ramp(tint: DrawColor) -> [[f64; 3]; 7] {
+    let t = [tint.r, tint.g, tint.b];
+    let (high, low) = (
+        t.iter().copied().fold(0.0, f64::max),
+        t.iter().copied().fold(1.0, f64::min),
+    );
+    if high - low < 0.08 && low > 0.8 {
+        return [
+            [0.93, 0.92, 0.95],
+            [0.85, 0.81, 0.60],
+            [0.66, 0.52, 0.09],
+            [0.36, 0.13, 0.07],
+            [0.09, 0.03, 0.02],
+            [0.74, 0.10, 0.03],
+            [1.00, 0.85, 0.08],
+        ];
+    }
+    let shade = |k: f64| t.map(|v| v * k);
+    let wash = |k: f64| t.map(|v| v + (1.0 - v) * k);
+    [
+        wash(0.72),
+        wash(0.38),
+        shade(0.82),
+        shade(0.42),
+        shade(0.16),
+        shade(0.62),
+        wash(0.55),
+    ]
+}
+
+impl LiquidFrame {
+    /// The area between the card and the outer edge of the frame.
+    fn ring<F: Fn(&cairo::Context, f64)>(&self, context: &cairo::Context, path: &F) {
+        context.new_path();
+        context.set_fill_rule(cairo::FillRule::EvenOdd);
+        path(context, self.gap);
+        // A touch under the card, so nothing shows between them.
+        path(context, -0.9);
+    }
+
+    fn line<F: Fn(&cairo::Context, f64)>(
+        context: &cairo::Context,
+        path: &F,
+        expand: f64,
+        width: f64,
+    ) {
+        context.new_path();
+        path(context, expand);
+        context.set_line_width(width);
+        let _ = context.stroke();
+    }
+
+    /// Clear liquid glass: the backdrop shows through a pale rim that catches
+    /// the light on its outer edge.
+    fn paint_clear_glass<F: Fn(&cairo::Context, f64)>(&self, context: &cairo::Context, path: &F) {
+        let gap = self.gap;
+        let hair = (gap * 0.14).max(0.8);
+        context.new_path();
+        path(context, gap);
+        let Ok((x1, y1, x2, y2)) = context.path_extents() else {
+            return;
+        };
+        // Lit from the top left, with an answer at the bottom right.
+        let lit = |ends: f64, middle: f64| {
+            let gradient = cairo::LinearGradient::new(x1, y1, x2, y2);
+            gradient.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, ends);
+            gradient.add_color_stop_rgba(0.35, 1.0, 1.0, 1.0, middle);
+            gradient.add_color_stop_rgba(0.72, 1.0, 1.0, 1.0, middle);
+            gradient.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, ends * 0.85);
+            gradient
+        };
+        self.ring(context, path);
+        let _ = context.set_source(lit(0.62, 0.38));
+        let _ = context.fill();
+        let _ = context.set_source(lit(0.95, 0.45));
+        Self::line(context, path, gap - hair, hair);
+        let _ = context.set_source(lit(0.55, 0.20));
+        Self::line(context, path, hair, hair);
+        context.set_source_rgba(0.0, 0.0, 0.0, 0.10);
+        Self::line(context, path, gap - 0.5, 1.0);
+    }
+
+    /// A thin metal band whose reflections turn with the card's edge.
+    fn paint_metal<F: Fn(&cairo::Context, f64)>(&self, context: &cairo::Context, path: &F) {
+        let gap = self.gap;
+        context.new_path();
+        path(context, gap);
+        let Ok((x1, y1, x2, y2)) = context.path_extents() else {
+            return;
+        };
+        let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+        let (rx, ry) = (x2 - x1, y2 - y1);
+        let ramp = metal_ramp(self.tint);
+        // A sweep of wedges from the centre stands in for a conic gradient.
+        let mesh = cairo::Mesh::new();
+        for pair in METAL_STOPS.windows(2) {
+            let [(a, from), (b, to)] = [pair[0], pair[1]];
+            let steps = ((b - a) / 15.0).ceil().max(1.0) as usize;
+            let colour =
+                |t: f64| [0, 1, 2].map(|i| ramp[from][i] + (ramp[to][i] - ramp[from][i]) * t);
+            for step in 0..steps {
+                let (t0, t1) = (step as f64 / steps as f64, (step + 1) as f64 / steps as f64);
+                let at = |t: f64| {
+                    let (sin, cos) = (a + (b - a) * t).to_radians().sin_cos();
+                    (cx + cos * rx, cy + sin * ry)
+                };
+                let (p0, p1) = (at(t0), at(t1));
+                mesh.begin_patch();
+                mesh.move_to(cx, cy);
+                mesh.line_to(p0.0, p0.1);
+                mesh.line_to(p1.0, p1.1);
+                mesh.line_to(cx, cy);
+                let (c0, c1) = (colour(t0), colour(t1));
+                for (corner, c) in [c0, c0, c1, c1].into_iter().enumerate() {
+                    mesh.set_corner_color_rgb(
+                        cairo::MeshCorner::try_from(corner as u32)
+                            .unwrap_or(cairo::MeshCorner::MeshCorner0),
+                        c[0],
+                        c[1],
+                        c[2],
+                    );
+                }
+                mesh.end_patch();
+            }
+        }
+        self.ring(context, path);
+        let _ = context.set_source(&mesh);
+        let _ = context.fill();
+        // The tube's shine and its two edges.
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.28);
+        Self::line(context, path, gap * 0.58, gap * 0.22);
+        context.set_source_rgba(0.0, 0.0, 0.0, 0.14);
+        Self::line(context, path, gap - 0.5, 1.0);
     }
 }
 
