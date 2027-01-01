@@ -7129,3 +7129,6 @@ msgstr "Alejar"
 
 msgid "or open a file to start editing"
 msgstr "o abre un archivo para empezar a editar"
+
+msgid "Close without saving?"
+msgstr "¿Cerrar sin guardar?"

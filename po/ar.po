@@ -7050,3 +7050,6 @@ msgstr "تصغير"
 
 msgid "or open a file to start editing"
 msgstr "أو افتح ملفًا لبدء التعديل"
+
+msgid "Close without saving?"
+msgstr "الإغلاق دون حفظ؟"

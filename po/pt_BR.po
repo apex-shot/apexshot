@@ -7122,3 +7122,6 @@ msgstr "Diminuir o zoom"
 
 msgid "or open a file to start editing"
 msgstr "ou abra um arquivo para começar a editar"
+
+msgid "Close without saving?"
+msgstr "Fechar sem salvar?"

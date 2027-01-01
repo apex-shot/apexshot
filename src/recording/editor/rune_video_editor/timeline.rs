@@ -136,6 +136,9 @@ impl Clip {
     /// Move one end of a clip: the recording's trim at the outer ends, the
     /// shared cut between two clips inside.
     fn resize(&mut self, index: usize, left: bool, source: f64) {
+        // Past the end of the recording the model would hold the last frame,
+        // which only the full editor can show and save.
+        let source = source.min(self.model.metadata.duration_seconds);
         let last = self.model.cuts.len();
         match (left, index) {
             (true, 0) => self.model.set_trim_start(source),
@@ -1278,6 +1281,10 @@ mod tests {
         assert_eq!(c.model.trim_end_seconds, 8.0);
         assert_eq!(c.model.cuts, vec![5.0]);
         assert!(!c.model.has_segment_gaps());
+        c.resize(1, false, 14.0);
+        assert_eq!(c.model.trim_end_seconds, 10.0);
+        assert_eq!(c.model.freeze_tail_seconds(), 0.0);
+        assert!(super::super::session::supported(&c.model.to_project()));
     }
 
     #[test]

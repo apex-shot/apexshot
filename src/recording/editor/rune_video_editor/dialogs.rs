@@ -7,7 +7,7 @@ use super::{
     },
     Editor,
 };
-use crate::i18n::t;
+use crate::i18n::{t, tfmt};
 use crate::recording::editor::redaction::{RedactionNotice, ScanTargets};
 use rune::{CloseResponse, Tx, Waker};
 
@@ -174,14 +174,69 @@ impl Editor {
         ));
     }
 
-    /// Closing while an export runs asks first; otherwise the edit is saved
-    /// and the window goes.
     pub(super) fn request_close(&mut self, tx: &mut Tx) {
-        if self.export.is_some() {
-            self.ask_to_abandon_export();
-        } else if self.flush() {
+        if self.may_close() {
             tx.close_window();
         }
+    }
+
+    /// Whether the window may go now. Closing while an export runs asks first,
+    /// and so does dropping an edit that cannot be written.
+    fn may_close(&mut self) -> bool {
+        if self.export.is_some() {
+            self.ask_to_abandon_export();
+            return false;
+        }
+        self.save_or_ask()
+    }
+
+    fn save_or_ask(&mut self) -> bool {
+        match self.flush() {
+            Ok(()) => true,
+            Err(e) => {
+                self.ask_to_discard(e.to_string());
+                false
+            }
+        }
+    }
+
+    /// A package upgrade or a logout asked this process to close.
+    pub(super) fn terminate(&mut self, tx: &mut Tx) {
+        // A running export finishes first, as in the full editor. The edit is
+        // written meanwhile, in case the process is killed.
+        if self.export.is_some() {
+            let _ = self.flush();
+        } else if self.save_or_ask() {
+            tx.close_window();
+        }
+    }
+
+    fn ask_to_discard(&mut self, error: String) {
+        if matches!(self.modals.current(), Some(Modal::Confirm(c)) if c.kind == ConfirmKind::Warning)
+        {
+            return;
+        }
+        // Any other question is moot next to losing the edit.
+        self.modals = Default::default();
+        self.open_modal(
+            Modal::confirm(
+                ConfirmKind::Warning,
+                t("Close without saving?"),
+                tfmt("Could not save edits: {error}", &[("error", &error)]),
+                t("Discard"),
+                None,
+                |s: &mut Editor, _, tx: &mut Tx| {
+                    if let Some(c) = &mut s.clip {
+                        c.autosave.abandon(&c.model);
+                    }
+                    if let Some(job) = &s.export {
+                        job.cancel();
+                    }
+                    tx.close_window();
+                },
+            )
+            .declined_by(t("Keep editing")),
+        );
     }
 
     fn ask_to_abandon_export(&mut self) {
@@ -203,7 +258,7 @@ impl Editor {
                     if let Some(c) = &mut s.clip {
                         c.cancel_scan();
                     }
-                    if s.flush() {
+                    if s.save_or_ask() {
                         tx.close_window();
                     }
                 },
@@ -215,10 +270,9 @@ impl Editor {
 
 /// The compositor's close button and shortcuts bypass the titlebar's.
 pub(super) fn close_requested(s: &mut Editor, _: &mut Tx) -> CloseResponse {
-    if s.export.is_some() {
-        s.ask_to_abandon_export();
-        CloseResponse::Defer
-    } else {
+    if s.may_close() {
         CloseResponse::Close
+    } else {
+        CloseResponse::Defer
     }
 }

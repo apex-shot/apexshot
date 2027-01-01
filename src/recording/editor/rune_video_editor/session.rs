@@ -63,6 +63,11 @@ impl Autosave {
         Ok(())
     }
 
+    /// Give up on the pending edit, so closing no longer tries to write it.
+    pub(super) fn abandon(&mut self, m: &VideoEditState) {
+        self.saved = edits(m);
+    }
+
     pub(super) fn persist(&mut self, m: &mut VideoEditState, force: bool) -> anyhow::Result<()> {
         let current = edits(m);
         self.deadline = None;
@@ -83,13 +88,16 @@ impl Autosave {
 }
 
 impl super::Editor {
-    pub(super) fn flush(&mut self) -> bool {
-        let Some(c) = &mut self.clip else { return true };
-        if let Err(e) = c.autosave.persist(&mut c.model, false) {
+    /// Write any pending edit. On failure the status line says why.
+    pub(super) fn flush(&mut self) -> anyhow::Result<()> {
+        let Some(c) = &mut self.clip else {
+            return Ok(());
+        };
+        let written = c.autosave.persist(&mut c.model, false);
+        if let Err(e) = &written {
             self.status = format!("Not saved: {e}");
-            return false;
         }
-        true
+        written
     }
 }
 
@@ -143,7 +151,7 @@ pub(super) fn supported(file: &VideoProjectFile) -> bool {
         || file
             .zoom_clips
             .iter()
-            .any(|z| z.hidden || z.rotation_x != 0.0 || z.rotation_y != 0.0 || z.rotation_z != 0.0)
+            .any(|z| z.rotation_x != 0.0 || z.rotation_y != 0.0 || z.rotation_z != 0.0)
     {
         return false;
     }
@@ -253,13 +261,17 @@ pub(super) fn restore(m: &mut VideoEditState) -> anyhow::Result<()> {
 
 pub(super) fn save(m: &mut VideoEditState) -> anyhow::Result<()> {
     let path = &m.metadata.path;
+    // Compared with the file itself: whether this editor can reopen it must
+    // never decide whether an edit is written.
+    let on_disk = project::load_project(path);
     anyhow::ensure!(
-        read(path)?.as_ref() == m.project_sync.baseline(),
+        on_disk.as_ref() == m.project_sync.baseline()
+            && (on_disk.is_some() || !project::project_path_for_video(path).try_exists()?),
         "Project changed in another window. Reopen it before saving."
     );
     let file = m.to_project();
     anyhow::ensure!(
-        supported(&file) && file.source_is_current(),
+        file.source_is_current(),
         "Cannot save this edit without its original recording"
     );
     project::save_project(path, &file)?;
@@ -270,13 +282,17 @@ pub(super) fn save(m: &mut VideoEditState) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::recording::editor::VideoMetadata;
 
     fn example() -> VideoEditState {
+        at(Path::new("rune-project-test.mp4"))
+    }
+
+    fn at(path: &Path) -> VideoEditState {
         VideoEditState::new(VideoMetadata {
-            path: "rune-project-test.mp4".into(),
+            path: path.to_path_buf(),
             width: 1280,
             height: 720,
             duration_seconds: 8.0,
@@ -446,9 +462,7 @@ mod tests {
     }"#;
 
     fn released_project(video: &Path) -> serde_json::Value {
-        let mut m = example();
-        m.metadata.path = video.to_path_buf();
-        let source = m.to_project();
+        let source = at(video).to_project();
         let mut file: serde_json::Value = serde_json::from_str(RELEASED_PROJECT).unwrap();
         file["source_path"] = serde_json::json!(source.source_path);
         file["source_size"] = source.source_size.into();
@@ -456,12 +470,11 @@ mod tests {
         file
     }
 
-    /// A scratch recording with `file` as its saved project; dropping it
-    /// removes both.
-    struct Recording(std::path::PathBuf);
+    /// A scratch recording; dropping it removes it and its saved project.
+    pub(in super::super) struct Recording(pub(in super::super) std::path::PathBuf);
 
     impl Recording {
-        fn new(name: &str) -> Self {
+        pub(in super::super) fn new(name: &str) -> Self {
             let folder =
                 std::env::temp_dir().join(format!("apexshot-rune-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
@@ -476,9 +489,8 @@ mod tests {
             std::fs::write(path, file.to_string()).unwrap();
         }
 
-        fn open(&self) -> anyhow::Result<VideoEditState> {
-            let mut m = example();
-            m.metadata.path = self.0.clone();
+        pub(in super::super) fn open(&self) -> anyhow::Result<VideoEditState> {
+            let mut m = at(&self.0);
             restore(&mut m)?;
             Ok(m)
         }
@@ -505,6 +517,46 @@ mod tests {
         m.background_padding = 80.0;
         save(&mut m).unwrap();
         assert_eq!(recording.open().unwrap().background_padding, 80.0);
+    }
+
+    #[test]
+    fn a_hidden_zoom_saves_and_reopens_here() {
+        let recording = Recording::new("hidden-zoom");
+        let mut m = recording.open().unwrap();
+        m.place_manual_zoom_at_playhead((640.0, 360.0)).unwrap();
+        m.set_zoom_hidden(0, true);
+        save(&mut m).unwrap();
+        assert!(recording.open().unwrap().zoom_clips[0].hidden);
+    }
+
+    #[test]
+    fn an_edit_this_editor_cannot_reopen_is_still_written() {
+        let recording = Recording::new("unsupported");
+        let mut m = recording.open().unwrap();
+        m.add_cut(2.0);
+        // A gap between clips belongs to the full editor.
+        m.set_segment_start(1, 3.0);
+        save(&mut m).unwrap();
+        assert!(recording.open().is_err());
+        assert_eq!(
+            project::load_project(&recording.0).unwrap().segment_starts,
+            [0.0, 3.0]
+        );
+        // The next change still saves over this window's own write.
+        m.background_padding = 12.0;
+        save(&mut m).unwrap();
+    }
+
+    #[test]
+    fn another_windows_save_is_not_overwritten() {
+        let recording = Recording::new("conflict");
+        let mut first = recording.open().unwrap();
+        let mut second = recording.open().unwrap();
+        first.background_padding = 12.0;
+        save(&mut first).unwrap();
+        second.background_padding = 34.0;
+        assert!(save(&mut second).is_err());
+        assert_eq!(recording.open().unwrap().background_padding, 12.0);
     }
 
     #[test]

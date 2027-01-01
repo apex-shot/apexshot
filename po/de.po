@@ -7131,3 +7131,6 @@ msgstr "Verkleinern"
 
 msgid "or open a file to start editing"
 msgstr "oder öffne eine Datei, um mit der Bearbeitung zu beginnen"
+
+msgid "Close without saving?"
+msgstr "Ohne Speichern schließen?"

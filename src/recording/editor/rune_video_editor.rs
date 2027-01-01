@@ -14,6 +14,7 @@ mod redact;
 mod scanlane;
 mod sequence;
 mod session;
+mod terminate;
 mod timeline;
 mod view;
 mod webcam_ui;
@@ -70,6 +71,7 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
         on_key: Some(on_key),
         poll: Some(poll),
         setup: Some(|s: &mut Editor, wake| {
+            terminate::watch(wake.clone());
             s.wake = Some(wake);
             if let Some(path) = s.initial.take() {
                 s.load(path);
@@ -196,7 +198,7 @@ impl Editor {
             || self.fill.is_some()
             || self.menus.open.is_some()
             || self.menus.choice.is_some()
-            || !self.flush()
+            || self.flush().is_err()
         {
             return;
         }
@@ -349,10 +351,17 @@ impl Clip {
 
 fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = std::mem::take(&mut s.resized);
+    if terminate::requested() {
+        changed = true;
+        s.terminate(tx);
+    }
     if let Some(result) = s.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
         changed = true;
         s.loading = None;
         match result {
+            // The recording on screen stayed editable while this one loaded,
+            // and stays until its edit is written.
+            Ok(_) if s.flush().is_err() => s.opened_by_user = false,
             Ok((model, media_start)) => {
                 #[cfg(target_os = "windows")]
                 if !cfg!(test) {
@@ -718,6 +727,72 @@ mod tests {
         let mut rt = Runtime::new(state, view::workspace, (1320.0, 806.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt
+    }
+
+    /// An editor on a recording that has an edit it can no longer write.
+    fn unsaveable(recording: &session::tests::Recording) -> Runtime<Editor> {
+        let clip = Clip::new(recording.open().unwrap(), Arc::new(|| {}));
+        let state = Editor {
+            clip: Some(clip),
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(state, view::workspace, (1320.0, 806.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.state.clip.as_mut().unwrap().model.background_padding = 12.0;
+        // Another window saves the same recording first.
+        let mut other = recording.open().unwrap();
+        other.background_padding = 34.0;
+        session::save(&mut other).unwrap();
+        rt
+    }
+
+    fn close(rt: &mut Runtime<Editor>) -> bool {
+        let response = dialogs::close_requested(&mut rt.state, &mut Tx::default());
+        rt.invalidate();
+        rt.frame(0.016);
+        matches!(response, rune::CloseResponse::Close)
+    }
+
+    #[test]
+    fn closing_never_drops_an_unwritten_edit_without_asking() {
+        let recording = session::tests::Recording::new("close");
+        let mut rt = unsaveable(&recording);
+        assert!(!close(&mut rt));
+        assert!(rt.find("confirm-modal").is_some());
+        // Asking again does not stack a second card.
+        assert!(!close(&mut rt));
+        rt.click("confirm-cancel");
+        rt.frame(0.032);
+        assert!(rt.find("confirm-modal").is_none());
+        assert_eq!(
+            rt.state.clip.as_ref().unwrap().model.background_padding,
+            12.0
+        );
+
+        assert!(!close(&mut rt));
+        rt.click("confirm-primary");
+        rt.frame(0.048);
+        assert!(
+            close(&mut rt),
+            "a discarded edit no longer holds the window"
+        );
+        drop(rt);
+        assert_eq!(recording.open().unwrap().background_padding, 34.0);
+    }
+
+    #[test]
+    fn a_recording_that_loads_late_does_not_replace_an_unwritten_edit() {
+        let recording = session::tests::Recording::new("late-load");
+        let mut rt = unsaveable(&recording);
+        let (send, receive) = mpsc::channel();
+        send.send(Ok((recording.open().unwrap(), 0.0))).unwrap();
+        rt.state.loading = Some(receive);
+        poll(&mut rt.state, 0.0, &mut Tx::default());
+        assert_eq!(
+            rt.state.clip.as_ref().unwrap().model.background_padding,
+            12.0
+        );
+        assert!(rt.state.status.starts_with("Not saved:"));
     }
 
     #[test]

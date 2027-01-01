@@ -7142,3 +7142,6 @@ msgstr "Zoom arrière"
 
 msgid "or open a file to start editing"
 msgstr "ou ouvrez un fichier pour commencer le montage"
+
+msgid "Close without saving?"
+msgstr "Fermer sans enregistrer ?"

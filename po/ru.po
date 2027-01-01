@@ -7111,3 +7111,6 @@ msgstr "Уменьшить"
 
 msgid "or open a file to start editing"
 msgstr "или откройте файл, чтобы начать редактирование"
+
+msgid "Close without saving?"
+msgstr "Закрыть без сохранения?"

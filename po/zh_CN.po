@@ -7015,3 +7015,6 @@ msgstr "缩小"
 
 msgid "or open a file to start editing"
 msgstr "或打开文件开始编辑"
+
+msgid "Close without saving?"
+msgstr "不保存就关闭？"

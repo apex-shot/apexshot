@@ -7023,3 +7023,6 @@ msgstr "ズームアウト"
 
 msgid "or open a file to start editing"
 msgstr "またはファイルを開いて編集を始めます"
+
+msgid "Close without saving?"
+msgstr "保存せずに閉じますか？"
