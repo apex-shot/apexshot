@@ -6807,3 +6807,9 @@ msgstr "استخدم اختصارات Windows الافتراضية"
 
 msgid "Use shortcuts while ApexShot is running in the background."
 msgstr "استخدم الاختصارات أثناء تشغيل ApexShot في الخلفية."
+
+msgid "Already used by {name}"
+msgstr "مستخدم بالفعل بواسطة {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "سطح المكتب يستخدم هذا من أجل {name}"

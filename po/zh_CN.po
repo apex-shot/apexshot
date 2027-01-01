@@ -6772,3 +6772,9 @@ msgstr "使用 Windows 默认设置"
 
 msgid "Use shortcuts while ApexShot is running in the background."
 msgstr "ApexShot 在后台运行时即可使用快捷键。"
+
+msgid "Already used by {name}"
+msgstr "已被 {name} 使用"
+
+msgid "Your desktop uses this for {name}"
+msgstr "桌面环境已将其用于 {name}"

@@ -37,7 +37,8 @@ mod view;
 use std::sync::mpsc;
 
 use rune::{
-    App, AppSpec, CloseResponse, FileDialogOptions, Key, KeyEvent, TextEdit, Titlebar, Tx, Waker,
+    App, AppSpec, CloseResponse, FileDialogOptions, Key, KeyEvent, Mods, TextEdit, Titlebar, Tx,
+    Waker,
 };
 
 pub(super) use self::pages::Desktop;
@@ -50,6 +51,7 @@ use crate::app_links::{classify_link, AppLink};
 use crate::capture::SaveConfig;
 use crate::cloud::usage::{UsageError, UsageSnapshot};
 use crate::config::{is_cloud_logged_in, AppConfig};
+use crate::hotkeys::conflicts::Combo;
 use crate::i18n::{t, tfmt};
 use crate::rune_ui::{Glyph, Update};
 
@@ -288,6 +290,8 @@ struct Services {
     cameras: fn() -> Vec<String>,
     /// A newer release to offer. Slow, so asked off the window thread.
     update: fn() -> Option<Update>,
+    /// The combinations the desktop already uses.
+    desktop_bindings: fn() -> Vec<(Combo, String)>,
     cloud: cloud_page::Services,
     /// Ask the Cloud for the account's usage.
     usage: fn(&mut AppConfig) -> Result<UsageSnapshot, UsageError>,
@@ -318,6 +322,7 @@ impl Services {
             shortcut_health: platform::shortcut_health,
             cameras: platform::cameras,
             update: platform::update,
+            desktop_bindings: crate::hotkeys::conflicts::desktop_bindings,
             cloud: cloud_page::Services::system(),
             usage: crate::cloud::usage::fetch,
             studio: studio_page::Services::system(),
@@ -356,6 +361,7 @@ enum Message {
     Cloud(cloud_page::Message),
     Cameras(Vec<String>),
     Update(Option<Update>),
+    DesktopBindings(Vec<(Combo, String)>),
 }
 
 /// The usage page's answers, kept while the window is open.
@@ -412,6 +418,9 @@ struct State {
     health_due: f64,
     /// A newer release, until it is answered.
     update: Option<Update>,
+    desktop_bindings: Vec<(Combo, String)>,
+    /// The desktop's shortcuts are being held off for a recording.
+    inhibiting: bool,
     /// The copy button that says it worked, until the time.
     copied: Option<(&'static str, f64)>,
     /// The Cloud connect link asked for a sign-in before the window was up.
@@ -450,6 +459,8 @@ impl State {
             health: ShortcutHealth::default(),
             health_due: 0.0,
             update: None,
+            desktop_bindings: Vec::new(),
+            inhibiting: false,
             copied: None,
             connect_requested: false,
             capture_due: None,
@@ -871,6 +882,7 @@ impl State {
                     changed |= update.is_some();
                     self.update = update;
                 }
+                Message::DesktopBindings(bindings) => self.desktop_bindings = bindings,
             }
         }
         if self.page == Page::Shortcuts {
@@ -889,6 +901,7 @@ impl State {
             self.run_capture();
         }
         changed |= self.run_sign_in_timers(now, tx);
+        changed |= self.run_capture_timers(now, tx);
         changed |= self.expire_copied(now, tx);
         if self.toast.as_ref().is_some_and(|toast| now >= toast.until) {
             self.toast = None;
@@ -938,7 +951,12 @@ impl State {
 /// Keys go to the shortcut card while it is open, ahead of everything else.
 fn capture_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let base = tx.key_base();
-    s.captured_key(event, base)
+    s.captured_key(event, base, tx)
+}
+
+/// The shortcut popover draws the modifiers as they are held.
+fn modifiers_changed(s: &mut State, mods: Mods, _: &mut Tx) {
+    s.modifiers_changed(mods);
 }
 
 /// A later launch's link.
@@ -1019,6 +1037,7 @@ pub(super) fn run(page: InitialPage) {
                 .controls(false),
         )
         .on_key_capture(capture_key)
+        .on_modifiers(modifiers_changed)
         .on_open_url(open_link)
         .on_close_request(close_request)
         .on_ready(|_| platform::ready())

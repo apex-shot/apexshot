@@ -24,10 +24,6 @@ pub(crate) fn clock(seconds: f64) -> String {
     )
 }
 
-pub(crate) fn filled(path: &'static str, size: f32, color: Color) -> El {
-    rune::canvas(Shape::new().fill_svg(path, color).view_box(24.0, 24.0)).size(size, size)
-}
-
 pub(crate) fn button(key: impl Into<String>, name: &'static str, t: &Theme) -> El {
     el().key(key.into())
         .role("button")

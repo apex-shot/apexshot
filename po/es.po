@@ -6886,3 +6886,9 @@ msgstr "Usar los valores de Windows"
 
 msgid "Use shortcuts while ApexShot is running in the background."
 msgstr "Usa los atajos mientras ApexShot se ejecuta en segundo plano."
+
+msgid "Already used by {name}"
+msgstr "Ya lo usa {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "Tu escritorio usa esto para {name}"

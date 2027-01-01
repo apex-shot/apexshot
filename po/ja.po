@@ -6780,3 +6780,9 @@ msgstr "Windows の初期設定を使う"
 
 msgid "Use shortcuts while ApexShot is running in the background."
 msgstr "ApexShot がバックグラウンドで動作している間、ショートカットを使用できます。"
+
+msgid "Already used by {name}"
+msgstr "{name} ですでに使われています"
+
+msgid "Your desktop uses this for {name}"
+msgstr "デスクトップが {name} に使用しています"

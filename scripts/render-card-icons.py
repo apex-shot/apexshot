@@ -98,6 +98,24 @@ GLYPHS = {
         line("M128 52v104M86 118l42 42l42 -42", 26) + line("M54 178v12q0 16 16 16h116q16 0 16 -16v-12", 22),
         "",
     ),
+    "trash": cut(
+        white(box(100, 42, 56, 26, 8)) + white(box(46, 64, 164, 24, 10))
+        + white("M66 102H190L180 206Q178 216 168 216H88Q78 216 76 206Z"),
+        line("M108 126v60M148 126v60", 14, "#000"),
+    ),
+    "search": cut(
+        '<circle cx="112" cy="112" r="62" fill="none" stroke="#fff" stroke-width="28"/>'
+        + line("M160 160l48 48", 32),
+        "",
+    ),
+    "upscale": cut(
+        line("M144 56h56v56M200 56l-60 60", 26) + line("M112 200H56v-56M56 200l60 -60", 26),
+        "",
+    ),
+    "export": cut(
+        line("M128 158V54M86 92l42 -42l42 42", 26) + line("M54 162v28q0 16 16 16h116q16 0 16 -16v-28", 22),
+        "",
+    ),
     "failed": cut(
         white("M128 46L218 196H38Z"),
         line("M128 106v40", 19, "#000") + '<circle cx="128" cy="173" r="11" fill="#000"/>',

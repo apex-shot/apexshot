@@ -14,6 +14,8 @@ use crate::recording::editor::{
         footer::reserve_copy_export_path,
     },
 };
+use crate::rune_ui::card::{self as cards, Action, Card, Feature};
+use crate::rune_ui::{button, Icon as Mark};
 use rune::{col, el, row, Color, El, FileDialogOptions, Tx, Waker};
 use std::{
     path::PathBuf,
@@ -426,7 +428,7 @@ pub(super) fn dialog(s: &Editor, c: &Clip, t: &Theme) -> El {
         .gap(14.)
         .radius(14.)
         .fill(t.panel)
-        .border(1., t.border)
+        .border(1., t.border_strong)
         .on_press(|_: &mut Editor, _: &mut Tx| {})
         .child(
             row()
@@ -533,22 +535,24 @@ pub(super) fn dialog(s: &Editor, c: &Clip, t: &Theme) -> El {
             t.danger,
         ));
     }
+    // One full-width action over a quiet one, as the cards have them.
     let body = body.child(
-        row()
+        col()
             .w_full()
-            .gap(8.)
-            .justify_between()
+            .gap(4.)
             .child(
-                w::text_button("export-copy", "Copy to clipboard", t, false)
-                    .h(34.)
-                    .disabled(blocked)
-                    .on_press(Editor::export_to_clipboard),
+                button("export-file", "Export to file…", true, !blocked, t)
+                    .w_full()
+                    .h(38.)
+                    .radius(10.)
+                    .on_press(Editor::export_to_file),
             )
             .child(
-                w::text_button("export-file", "Export to file…", t, true)
-                    .h(34.)
-                    .disabled(blocked)
-                    .on_press(Editor::export_to_file),
+                button("export-copy", "Copy to clipboard", false, !blocked, t)
+                    .w_full()
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(t.hover)
+                    .on_press(Editor::export_to_clipboard),
             ),
     );
     el().key("export-dialog-scrim")
@@ -559,126 +563,129 @@ pub(super) fn dialog(s: &Editor, c: &Clip, t: &Theme) -> El {
         .child(body)
 }
 
+/// What a press on the progress or result card does.
+fn press(s: &mut Editor, id: &str, tx: &mut Tx) {
+    match id {
+        "export-stop" => {
+            if let Some(job) = &s.export {
+                job.cancel();
+            }
+        }
+        "show-files" => {
+            s.with_export(|path| crate::utils::open::open_path(path.parent().unwrap_or(path)))
+        }
+        "open-export" => s.with_export(crate::utils::open::open_path),
+        "copy-export" => s.with_export(crate::utils::clipboard::copy_uri_to_clipboard),
+        "upload-export" => s.upload_export(tx),
+        // Back to the editor, and the close button.
+        _ => s.finished = None,
+    }
+}
+
+fn wired(id: &'static str, button: El) -> El {
+    button.on_press(move |s: &mut Editor, tx: &mut Tx| press(s, id, tx))
+}
+
+/// The export as it runs.
+fn running(job: &Job, camera: bool, t: &Theme) -> Card {
+    let (percent, phase, left) = job.snapshot();
+    let title = match phase {
+        _ if job.cancel.load(Ordering::Acquire) => "Stopping export…",
+        ExportPhase::Preparing => "Preparing export…",
+        ExportPhase::Encoding => "Exporting video",
+        ExportPhase::RetryingSoftware => "Retrying on the software encoder…",
+        ExportPhase::Finishing | ExportPhase::Finished if camera => "Adding the camera…",
+        ExportPhase::Finishing | ExportPhase::Finished => "Finishing…",
+    };
+    let timing = if job.finishing(phase) {
+        "Still working…".to_owned()
+    } else if left > 0 {
+        format!("About {} left", export_rate::format_duration(left as f64))
+    } else {
+        "Estimating…".to_owned()
+    };
+    let mut card = Card::new(Feature::App, Mark::Export, title.into(), String::new());
+    card.compact = true;
+    card.closable = false;
+    card.extra = Some(cards::progress(
+        t,
+        Feature::App,
+        percent.min(100) as f32 / 100.0,
+        timing,
+        format!("{percent}%"),
+    ));
+    card.others = vec![Action::new("export-stop", "Stop export".into())];
+    card
+}
+
+/// What the export came to, and what to do with the file.
+fn finished(done: &Finished, t: &Theme) -> Card {
+    let (feature, mark) = match done.title {
+        "Export complete" => (Feature::Success, Mark::Connected),
+        "Export failed" => (Feature::Failure, Mark::Failed),
+        _ => (Feature::App, Mark::Export),
+    };
+    let mut lines = done.notes.iter().cloned();
+    let mut card = Card::new(
+        feature,
+        mark,
+        done.title.into(),
+        lines.next().unwrap_or_default(),
+    );
+    card.compact = true;
+    card.notes = lines.collect();
+    let back = Action::new("export-close", "Back to editor".into());
+    if done.path.is_none() {
+        card.main = Some(back);
+        return card;
+    }
+    let uploading = done.upload.is_some();
+    let beside = |id: &'static str, label: &str, enabled: bool| {
+        let file = button(id, label, false, enabled, t)
+            .h(34.0)
+            .grow(1.0)
+            .w(0.0);
+        if enabled {
+            wired(id, file)
+        } else {
+            file
+        }
+    };
+    card.extra = Some(
+        row()
+            .w_full()
+            .pt(8.0)
+            .gap(8.0)
+            .child(beside("open-export", "Open video", true))
+            .child(beside(
+                "upload-export",
+                if uploading { "Uploading…" } else { "Upload" },
+                !uploading,
+            )),
+    );
+    card.main = Some(Action::new("show-files", "Show in Files".into()));
+    card.others = vec![
+        Action::new("copy-export", "Copy exported file".into()),
+        back,
+    ];
+    card
+}
+
 /// The modal progress and result card.
 pub(super) fn card(s: &Editor, t: &Theme) -> Option<El> {
-    let body = col()
-        .key("export-card")
-        .w(380.)
-        .padding(18.)
-        .gap(12.)
-        .radius(12.)
-        .fill(t.panel)
-        .border(1., t.border)
-        .on_press(|_: &mut Editor, _: &mut Tx| {});
-    let body = if let Some(job) = &s.export {
-        let (percent, phase, left) = job.snapshot();
-        let title = match phase {
-            _ if job.cancel.load(Ordering::Acquire) => "Stopping export…".to_owned(),
-            ExportPhase::Preparing => "Preparing export…".to_owned(),
-            ExportPhase::Encoding => format!("Exporting video  ·  {percent}%"),
-            ExportPhase::RetryingSoftware => "Retrying on the software encoder…".to_owned(),
-            ExportPhase::Finishing | ExportPhase::Finished => {
-                if s.clip.as_ref().is_some_and(|c| c.camera.model.has_track()) {
-                    "Adding the camera…".to_owned()
-                } else {
-                    "Finishing…".to_owned()
-                }
-            }
-        };
-        let timing = if job.finishing(phase) {
-            "Still working…".to_owned()
-        } else if left > 0 {
-            format!("About {} left", export_rate::format_duration(left as f64))
-        } else {
-            "Estimating…".to_owned()
-        };
-        body.child(w::label(&title, 15., 600., t.text))
-            .child(
-                el().w_full().h(6.).radius(3.).fill(t.hover).child(
-                    el().absolute(0., 0.)
-                        .w_frac(percent.min(100) as f32 / 100.)
-                        .h_full()
-                        .radius(3.)
-                        .fill(t.accent),
-                ),
-            )
-            .child(w::label(&timing, 12., 400., t.text_muted))
-            .child(
-                w::text_button("export-stop", "Stop export", t, false).on_press(
-                    |s: &mut Editor, _: &mut Tx| {
-                        if let Some(job) = &s.export {
-                            job.cancel();
-                        }
-                    },
-                ),
-            )
-    } else {
-        let done = s.finished.as_ref()?;
-        let mut body = body.child(w::label(done.title, 15., 600., t.text));
-        for line in &done.notes {
-            body = body.child(w::label(line, 12., 400., t.text_secondary).w_full().wrap());
+    let content = match &s.export {
+        Some(job) => {
+            let camera = s.clip.as_ref().is_some_and(|c| c.camera.model.has_track());
+            running(job, camera, t)
         }
-        if done.path.is_some() {
-            body = body
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.)
-                        .child(
-                            w::text_button("show-files", "Show in Files", t, true)
-                                .grow(1.)
-                                .on_press(|s: &mut Editor, _: &mut Tx| {
-                                    s.with_export(|path| {
-                                        crate::utils::open::open_path(path.parent().unwrap_or(path))
-                                    })
-                                }),
-                        )
-                        .child(
-                            w::text_button("open-export", "Open video", t, false)
-                                .grow(1.)
-                                .on_press(|s: &mut Editor, _: &mut Tx| {
-                                    s.with_export(crate::utils::open::open_path)
-                                }),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.)
-                        .child(
-                            w::text_button("copy-export", "Copy exported file", t, false)
-                                .grow(1.)
-                                .on_press(|s: &mut Editor, _: &mut Tx| {
-                                    s.with_export(crate::utils::clipboard::copy_uri_to_clipboard)
-                                }),
-                        )
-                        .child(
-                            w::text_button(
-                                "upload-export",
-                                if done.upload.is_some() {
-                                    "Uploading…"
-                                } else {
-                                    "Upload"
-                                },
-                                t,
-                                false,
-                            )
-                            .grow(1.)
-                            .on_press(Editor::upload_export),
-                        ),
-                );
-        }
-        body.child(
-            w::text_button("export-close", "Back to editor", t, false)
-                .on_press(|s: &mut Editor, _: &mut Tx| s.finished = None),
-        )
+        None => finished(s.finished.as_ref()?, t),
     };
     Some(
         el().key("export-scrim")
             .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .fill(Color::srgb(0).alpha(0.5))
+            .fill(Color::srgb(0).alpha(0.55))
             .center()
             .on_press(|_: &mut Editor, _: &mut Tx| {})
-            .child(body),
+            .child(cards::over(t, "export-card", content, wired)),
     )
 }

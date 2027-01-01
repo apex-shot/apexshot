@@ -42,7 +42,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content(s, th))
         .children(dropdown(s, th))
         .children(palette(s, th))
-        .children(shortcuts_page::card(s, th))
+        .children(shortcuts_page::popover(s, th, cx))
         .children(cloud_page::sign_in_card(s, th))
         .children(corner(s, th));
     // The language on screen, not one still waiting to be saved.
@@ -498,8 +498,27 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
             let shown = if value.is_empty() {
                 styled(empty_shortcut_label(), 12.0, 500.0, theme.text_muted)
             } else {
-                shortcuts_page::keys(&value, false, theme)
+                shortcuts_page::keys(&value, theme)
             };
+            // While it records, the row's keys fade and it says how to leave.
+            let recording = shortcuts_page::recording_line(s, id, theme);
+            let shown = if recording.is_some() {
+                shown.opacity(0.4)
+            } else {
+                shown
+            };
+            let edge = if recording.is_some() {
+                theme.accent
+            } else {
+                rune::Color::TRANSPARENT
+            };
+            if let Some((line, color)) = recording {
+                words = words.child(
+                    styled(line, 12.0, 500.0, color)
+                        .wrap()
+                        .key("shortcut-status"),
+                );
+            }
             let record = el()
                 .key(id)
                 .role("button")
@@ -507,6 +526,7 @@ fn setting(s: &State, item: Row, theme: &Theme) -> El {
                 .focusable(true)
                 .radius(RADIUS)
                 .fill(field_fill(theme))
+                .border(1.0, edge)
                 .child(
                     row()
                         .min_w(168.0)
