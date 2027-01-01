@@ -84,6 +84,49 @@ pub fn is_dev() -> bool {
         .is_some_and(path_looks_like_dev)
 }
 
+/// What a launcher waits on before it stops its busy pointer.
+#[cfg(target_os = "linux")]
+const STARTUP_TOKENS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+
+/// GTK takes the launch token out of the environment as its library loads,
+/// before `main`, so a window drawn without GTK never hands it back and the
+/// pointer stays busy until the desktop gives up. Puts it back from the
+/// environment the process was started with. Call first in `main`, while there
+/// is one thread.
+#[cfg(target_os = "linux")]
+pub fn restore_startup_tokens() {
+    let Ok(started_with) = std::fs::read("/proc/self/environ") else {
+        return;
+    };
+    for name in STARTUP_TOKENS {
+        if std::env::var_os(name).is_none() {
+            if let Some(value) = value_in(&started_with, name) {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+}
+
+/// `name`'s value in a NUL separated environment block.
+#[cfg(target_os = "linux")]
+fn value_in<'a>(block: &'a [u8], name: &str) -> Option<&'a std::ffi::OsStr> {
+    use std::os::unix::ffi::OsStrExt;
+    block
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(name.as_bytes())?.strip_prefix(b"="))
+        .filter(|value| !value.is_empty())
+        .map(std::ffi::OsStr::from_bytes)
+}
+
+/// A background process has no launcher waiting on it, and must not hand a
+/// spent token to every window it later starts.
+#[cfg(target_os = "linux")]
+pub fn without_startup_tokens(command: &mut std::process::Command) {
+    for name in STARTUP_TOKENS {
+        command.env_remove(name);
+    }
+}
+
 pub fn app_id() -> &'static str {
     if is_dev() {
         DEV_APP_ID
@@ -157,6 +200,19 @@ pub fn desktop_file_for_portal() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_launch_token_is_read_from_the_starting_environment() {
+        let block =
+            b"HOME=/home/a\0XDG_ACTIVATION_TOKEN_X=no\0XDG_ACTIVATION_TOKEN=abc_TIME7\0EMPTY=\0";
+        assert_eq!(
+            value_in(block, "XDG_ACTIVATION_TOKEN"),
+            Some(std::ffi::OsStr::new("abc_TIME7"))
+        );
+        assert_eq!(value_in(block, "DESKTOP_STARTUP_ID"), None);
+        assert_eq!(value_in(block, "EMPTY"), None);
+    }
 
     #[test]
     fn portal_only_matches_flatpak_feature() {

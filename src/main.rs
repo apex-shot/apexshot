@@ -41,6 +41,14 @@ use apexshot::{
 use std::path::PathBuf;
 
 fn main() {
+    // The daemon opens no window for whoever started it.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|command| command != "daemon")
+    {
+        apexshot::app_identity::restore_startup_tokens();
+    }
     apexshot::capture_launch_context();
     let args: Vec<String> = std::env::args().collect();
 
