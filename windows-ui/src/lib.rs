@@ -54,6 +54,8 @@ pub mod gnome_integration;
 #[rustfmt::skip]
 pub mod graceful_close;
 pub mod history;
+#[cfg(feature = "rune-settings")]
+mod hotkeys;
 pub mod i18n;
 pub mod icons;
 pub mod image_editor;

@@ -1444,7 +1444,6 @@ fn every_windows_shortcut_writes_its_own_field() {
             window.click(id);
             let (key, mods) = keys('u');
             window.press(key, mods);
-            window.click("shortcut-set");
         });
         assert_eq!(now, "Ctrl+Alt+U", "{id}");
     }
