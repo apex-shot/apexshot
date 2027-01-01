@@ -7137,3 +7137,21 @@ msgstr "Esta predefinição precisa do editor clássico"
 
 msgid "Scroll the timeline"
 msgstr "Rolar a linha do tempo"
+
+msgid "Saved edits not restored"
+msgstr "Edições salvas não restauradas"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "A imagem foi aberta como está no disco, sem as edições salvas."
+
+msgid "Saved background not restored"
+msgstr "Plano de fundo salvo não restaurado"
+
+msgid "The background image is missing, so it was left out."
+msgstr "A imagem de fundo não foi encontrada e foi omitida."
+
+msgid "Image not opened"
+msgstr "Imagem não aberta"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "Não é possível restaurar as edições salvas, e mostrar a imagem sem elas poderia revelar o que elas escondem."

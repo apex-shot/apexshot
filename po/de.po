@@ -7146,3 +7146,21 @@ msgstr "Diese Vorlage benötigt den klassischen Editor"
 
 msgid "Scroll the timeline"
 msgstr "Zeitleiste scrollen"
+
+msgid "Saved edits not restored"
+msgstr "Gespeicherte Bearbeitungen nicht wiederhergestellt"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "Das Bild wurde so geöffnet, wie es auf dem Datenträger liegt, ohne die gespeicherten Bearbeitungen."
+
+msgid "Saved background not restored"
+msgstr "Gespeicherter Hintergrund nicht wiederhergestellt"
+
+msgid "The background image is missing, so it was left out."
+msgstr "Das Hintergrundbild fehlt und wurde deshalb weggelassen."
+
+msgid "Image not opened"
+msgstr "Bild nicht geöffnet"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "Die gespeicherten Bearbeitungen können nicht wiederhergestellt werden. Ohne sie könnte das Bild preisgeben, was sie verbergen."

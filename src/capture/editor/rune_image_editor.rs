@@ -36,6 +36,8 @@ mod picker;
 mod previews;
 #[path = "rune_image_editor/render.rs"]
 mod render;
+#[path = "rune_image_editor/session.rs"]
+mod session;
 #[path = "rune_image_editor/sidebar.rs"]
 mod sidebar;
 #[path = "rune_image_editor/theme.rs"]
@@ -281,7 +283,20 @@ impl RuneImageEditorState {
                 watermark_text: TextEdit::default(),
             });
         };
-        let (editor, pixels, preview_size) = load_editor_state(&path)?;
+        let Loaded {
+            editor,
+            pixels,
+            preview_size,
+            warning,
+        } = match load_editor_state(&path) {
+            Ok(loaded) => loaded,
+            Err(session::OpenError::Failed(error)) => return Err(error),
+            Err(session::OpenError::Withheld) => {
+                let mut state = Self::load(None)?;
+                state.warn_withheld();
+                return Ok(state);
+            }
+        };
         let title = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -348,7 +363,39 @@ impl RuneImageEditorState {
             .map(|e| e.watermark.text.clone())
             .unwrap_or_default();
         state.sync_transform_views();
+        if let Some(warning) = warning {
+            state.warn(warning);
+        }
         Ok(state)
+    }
+
+    fn raise_open_notice(&mut self, title: &str, body: &str) {
+        self.open_modal(modal::Modal::notice(
+            icons::Icon::Warning,
+            crate::i18n::t(title),
+            crate::i18n::t(body),
+            crate::i18n::t("Got it"),
+        ));
+    }
+
+    fn warn(&mut self, warning: session::Warning) {
+        match warning {
+            session::Warning::Edits => self.raise_open_notice(
+                "Saved edits not restored",
+                "The image was opened as it is on disk, without its saved edits.",
+            ),
+            session::Warning::Background => self.raise_open_notice(
+                "Saved background not restored",
+                "The background image is missing, so it was left out.",
+            ),
+        }
+    }
+
+    fn warn_withheld(&mut self) {
+        self.raise_open_notice(
+            "Image not opened",
+            "Its saved edits cannot be restored, and showing it without them could reveal what they hide.",
+        );
     }
 
     fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
@@ -359,7 +406,12 @@ impl RuneImageEditorState {
 
     fn load_path(&mut self, path: PathBuf) {
         match load_editor_state(&path) {
-            Ok((editor, pixels, preview_size)) => {
+            Ok(Loaded {
+                editor,
+                pixels,
+                preview_size,
+                warning,
+            }) => {
                 let mut watermark_text = TextEdit::default();
                 watermark_text.text = editor.watermark.text.clone();
                 self.watermark_text = watermark_text;
@@ -385,8 +437,14 @@ impl RuneImageEditorState {
                     crate::update::open_windows::register_image_editor(self.path.as_deref());
                     crate::update::open_windows::set_busy(self.busy_exporting());
                 }
+                if let Some(warning) = warning {
+                    self.warn(warning);
+                }
             }
-            Err(error) => eprintln!("Failed to load image for editing: {error}"),
+            Err(session::OpenError::Withheld) => self.warn_withheld(),
+            Err(session::OpenError::Failed(error)) => {
+                eprintln!("Failed to load image for editing: {error}")
+            }
         }
     }
 
@@ -1694,14 +1752,24 @@ pub(crate) fn is_supported_image(path: &std::path::Path) -> bool {
     )
 }
 
-fn load_editor_state(
-    path: &std::path::Path,
-) -> Result<(EditorState, Pixels, (f32, f32)), EditorError> {
-    let image = super::window::load_editor_image(path).map_err(EditorError::ImageLoad)?;
-    let mut editor = EditorState::new(image);
+/// A document read from disk, with the first picture of it.
+struct Loaded {
+    editor: EditorState,
+    pixels: Pixels,
+    preview_size: (f32, f32),
+    warning: Option<session::Warning>,
+}
+
+fn load_editor_state(path: &std::path::Path) -> Result<Loaded, session::OpenError> {
+    let opened = session::open(path)?;
+    let mut editor = EditorState::new(opened.image);
     // Tests must not depend on this machine's saved preferences.
     if !cfg!(test) {
         super::preferences::load_editor_prefs().apply_to_state(&mut editor);
+    }
+    // After the preferences: an image's own record wins over them.
+    if let Some(edits) = &opened.edits {
+        session::apply(&mut editor, edits);
     }
     let mark = &mut editor.watermark;
     if !mark.canvas && mark.image_file_name.is_none() && mark.text.is_empty() {
@@ -1717,14 +1785,16 @@ fn load_editor_state(
     let rendered = {
         let mut base = editor.export_snapshot()();
         render::strip_overlay_annotations(&mut base);
-        base.render_final_image()?
+        base.render_final_image()
+            .map_err(session::OpenError::Failed)?
     };
     let (width, height) = rendered.dimensions();
-    Ok((
+    Ok(Loaded {
         editor,
-        Pixels::from_rgba(width, height, rendered.into_raw()),
-        (width as f32, height as f32),
-    ))
+        pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
+        preview_size: (width as f32, height as f32),
+        warning: opened.warning,
+    })
 }
 
 fn make_checker(a: [u8; 3], b: [u8; 3]) -> Pixels {

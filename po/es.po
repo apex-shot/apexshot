@@ -7144,3 +7144,21 @@ msgstr "Este ajuste necesita el editor clásico"
 
 msgid "Scroll the timeline"
 msgstr "Desplazar la línea de tiempo"
+
+msgid "Saved edits not restored"
+msgstr "No se restauraron las ediciones guardadas"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "La imagen se abrió tal como está en el disco, sin sus ediciones guardadas."
+
+msgid "Saved background not restored"
+msgstr "No se restauró el fondo guardado"
+
+msgid "The background image is missing, so it was left out."
+msgstr "Falta la imagen de fondo, así que se omitió."
+
+msgid "Image not opened"
+msgstr "No se abrió la imagen"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "No se pueden restaurar sus ediciones guardadas y mostrarla sin ellas podría revelar lo que ocultan."

@@ -7126,3 +7126,21 @@ msgstr "Для этого пресета нужен классический р�
 
 msgid "Scroll the timeline"
 msgstr "Прокрутка монтажной шкалы"
+
+msgid "Saved edits not restored"
+msgstr "Сохранённые правки не восстановлены"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "Изображение открыто в том виде, в каком оно лежит на диске, без сохранённых правок."
+
+msgid "Saved background not restored"
+msgstr "Сохранённый фон не восстановлен"
+
+msgid "The background image is missing, so it was left out."
+msgstr "Фоновое изображение не найдено, поэтому оно пропущено."
+
+msgid "Image not opened"
+msgstr "Изображение не открыто"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "Сохранённые правки нельзя восстановить, а без них изображение может раскрыть то, что они скрывают."

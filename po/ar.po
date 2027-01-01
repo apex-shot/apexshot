@@ -7065,3 +7065,21 @@ msgstr "يحتاج هذا الإعداد المسبق إلى المحرر الك
 
 msgid "Scroll the timeline"
 msgstr "تمرير المخطط الزمني"
+
+msgid "Saved edits not restored"
+msgstr "لم تُستعد التعديلات المحفوظة"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "فُتحت الصورة كما هي على القرص، دون تعديلاتها المحفوظة."
+
+msgid "Saved background not restored"
+msgstr "لم تُستعد الخلفية المحفوظة"
+
+msgid "The background image is missing, so it was left out."
+msgstr "صورة الخلفية مفقودة، لذا لم تُضف."
+
+msgid "Image not opened"
+msgstr "لم تُفتح الصورة"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "يتعذّر استعادة تعديلاتها المحفوظة، وعرضها من دونها قد يكشف ما تخفيه."

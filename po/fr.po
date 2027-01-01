@@ -7157,3 +7157,21 @@ msgstr "Ce préréglage nécessite l’éditeur classique"
 
 msgid "Scroll the timeline"
 msgstr "Faire défiler la chronologie"
+
+msgid "Saved edits not restored"
+msgstr "Modifications enregistrées non restaurées"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "L’image a été ouverte telle qu’elle est sur le disque, sans ses modifications enregistrées."
+
+msgid "Saved background not restored"
+msgstr "Arrière-plan enregistré non restauré"
+
+msgid "The background image is missing, so it was left out."
+msgstr "L’image d’arrière-plan est introuvable, elle a donc été omise."
+
+msgid "Image not opened"
+msgstr "Image non ouverte"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "Impossible de restaurer ses modifications enregistrées, et l’afficher sans elles pourrait révéler ce qu’elles masquent."
