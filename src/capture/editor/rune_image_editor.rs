@@ -2326,6 +2326,10 @@ fn capture_key(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool
 /// A key for the open text block, with whatever it copied.
 fn typed(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let taken = s.text_key(&ev.key, ev.mods);
+    // A posed card carries the letters, so it is drawn again.
+    if taken && s.pose_active() {
+        s.request_preview();
+    }
     if let Some(text) = s.clipboard_out.take() {
         tx.copy(text);
     }
@@ -2434,7 +2438,13 @@ fn wired(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
         .on_key_capture(capture_key)
         // Vietnamese, Chinese, Japanese and Korean typing, dead keys and the
         // emoji picker all compose through the input method.
-        .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| s.composed_input(ime))
+        .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| {
+            let taken = s.composed_input(ime);
+            if taken && s.pose_active() {
+                s.request_preview();
+            }
+            taken
+        })
 }
 
 /// Saves the document however the window goes, and keeps it open while an
@@ -3310,6 +3320,79 @@ mod tests {
         ));
         state.pointer_up(x, y, false);
         assert_eq!(actions(&state).len(), 1);
+    }
+
+    #[test]
+    fn a_posed_still_is_drawn_on_where_the_pointer_is() {
+        use crate::capture::editor::image_transform::StaticImageTransform;
+        use crate::capture::editor::types::Point;
+        let mut state = canvas_state(Tool::Box);
+        let pose = StaticImageTransform {
+            zoom: 1.3,
+            roll: 8.0,
+            ..StaticImageTransform::default()
+        };
+        assert!(state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_static_image_transform(pose));
+        assert!(state.pose_active());
+        // Posing opens the Background panel; picking a tool comes after.
+        state.select_tool(Tool::Box);
+        let t = state
+            .view_transform()
+            .expect("a posed still takes the pointer");
+        let (from, to) = (Point { x: 100.0, y: 80.0 }, Point { x: 260.0, y: 200.0 });
+        let (a, b) = (t.image_to_view(from), t.image_to_view(to));
+        state.pointer_down(a.x as f32, a.y as f32, 1, false);
+        state.pointer_move(b.x as f32, b.y as f32, false);
+        state.pointer_up(b.x as f32, b.y as f32, false);
+        match actions(&state) {
+            [AnnotationAction::Box { rect, .. }] => {
+                assert!(
+                    (rect.x - 100).abs() <= 2 && (rect.y - 80).abs() <= 2,
+                    "{rect:?}"
+                );
+                assert!((rect.width - 160).abs() <= 3 && (rect.height - 120).abs() <= 3);
+            }
+            other => panic!("expected one box, got {other:?}"),
+        }
+        // Text goes on the posed card too.
+        state.select_tool(Tool::Text);
+        let at = t.image_to_view(Point { x: 200.0, y: 250.0 });
+        state.pointer_down(at.x as f32, at.y as f32, 1, false);
+        state.pointer_up(at.x as f32, at.y as f32, false);
+        assert!(state.text_edit_active());
+        assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
+        state.commit_text_edit();
+        assert_eq!(actions(&state).len(), 2);
+    }
+
+    #[test]
+    fn the_offset_sheet_shows_past_its_border() {
+        use crate::capture::editor::types::FrameStyle;
+        for (width, height) in [(400, 300), (1920, 1080), (3000, 1800)] {
+            let mut state = test_state_sized(width, height);
+            state.editor.as_mut().unwrap().background_style =
+                BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+            state.set_frame_style(FrameStyle::Retro);
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let layout = editor.background_layout_for(&editor.working_image);
+            let unit = layout.scale_factor * layout.draw_scale;
+            let card = layout.image_rect;
+            // Past the border's own edge, on the sheet's side only.
+            let past = card.x + card.width + 5.5 * unit;
+            let middle = (card.y + card.height / 2.0) as u32;
+            let sheet = image.get_pixel(past as u32, middle);
+            let other_side = image.get_pixel((card.x - 5.5 * unit) as u32, middle);
+            assert!(sheet[0] < 60, "{width}: no sheet {sheet:?}");
+            assert!(
+                other_side[0] > 200,
+                "{width}: sheet on both sides {other_side:?}"
+            );
+        }
     }
 
     #[test]

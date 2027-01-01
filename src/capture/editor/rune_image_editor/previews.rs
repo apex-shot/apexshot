@@ -73,6 +73,11 @@ fn wash() -> BackgroundStyle {
 
 /// The card's lower left corner, cropped from a render of `editor`.
 fn corner(editor: &EditorState) -> Pixels {
+    corner_at(editor, false)
+}
+
+/// The lower left corner, or the lower right one where a sheet drops.
+fn corner_at(editor: &EditorState, right: bool) -> Pixels {
     let (width, height) = (ART_WIDTH as u32 * DENSITY, ART_HEIGHT as u32 * DENSITY);
     let Ok(image) = editor.render_final_image() else {
         return Pixels::new();
@@ -80,9 +85,14 @@ fn corner(editor: &EditorState) -> Pixels {
     let card = editor
         .background_layout_for(&editor.working_image)
         .image_rect;
-    let crop_w = f64::from(SAMPLE_WIDTH) * CLOSE_UP;
+    // The offset sheet needs room to read as its own shape.
+    let crop_w = f64::from(SAMPLE_WIDTH) * if right { CLOSE_UP * 1.7 } else { CLOSE_UP };
     let crop_h = crop_w * f64::from(ART_HEIGHT) / f64::from(ART_WIDTH);
-    let left = (card.x - crop_w * 0.34).max(0.0) as u32;
+    let left = if right {
+        (card.x + card.width - crop_w * 0.66).max(0.0) as u32
+    } else {
+        (card.x - crop_w * 0.34).max(0.0) as u32
+    };
     let top = (card.y + card.height - crop_h * 0.64).max(0.0) as u32;
     let crop = imageops::crop_imm(&image, left, top, crop_w as u32, crop_h as u32).to_image();
     let scaled = imageops::resize(&crop, width, height, imageops::FilterType::CatmullRom);
@@ -95,7 +105,15 @@ fn frame(style: FrameStyle) -> Pixels {
     editor.frame_style = style;
     editor.border_thickness = spec.border_thickness;
     editor.border_color = spec.border_color;
-    corner(&editor)
+    // A light fill, so a dark sheet reads against it.
+    let drops_right = spec
+        .backing1
+        .is_some_and(|sheet| sheet.rotation_deg == 0.0 && sheet.offset_x > 0.0);
+    if drops_right {
+        editor.background_style =
+            BackgroundStyle::PlainColor(DrawColor::new(0.80, 0.78, 0.88, 1.0));
+    }
+    corner_at(&editor, drops_right)
 }
 
 fn shadow(preset: MotionSceneShadowPreset) -> Pixels {

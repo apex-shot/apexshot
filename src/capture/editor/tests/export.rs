@@ -1191,25 +1191,20 @@ fn stack2_preset_draws_two_backing_sheets_like_stacked_prints() {
     state.border_color = spec.border_color;
 
     let final_image = state.render_final_image().expect("final image");
-    // Padding 80 at scale 0.5 => 40px base; the framed stack is centered,
-    // so the card sits at (48, 54) with fanned sheets behind it. Sample the
-    // far sheet left of the near sheet's left edge.
-    let far = *final_image.get_pixel(37, 60);
-    assert!(
-        far[0] > 115
-            && far[0] < 175
-            && (far[0] as i32 - far[1] as i32).abs() < 12
-            && (far[0] as i32 - far[2] as i32).abs() < 12,
-        "expected far gray backing sheet, got pixel {:?}",
-        far
-    );
-    // Near sheet peeks between far sheet and card.
-    let near = *final_image.get_pixel(44, 50);
-    assert!(
-        near[0] > 175 && near[0] < 225 && (near[0] as i32 - near[1] as i32).abs() < 12,
-        "expected near gray backing sheet, got pixel {:?}",
-        near
-    );
+    let card = state.background_layout_for(&state.working_image).image_rect;
+    // Both sheets peek out above and left of the card: the far one a mid
+    // gray, the near one lighter, neither tinted by the red fill.
+    let peeking = |low: u8, high: u8| {
+        final_image.enumerate_pixels().any(|(x, y, p)| {
+            (f64::from(x) < card.x || f64::from(y) < card.y)
+                && p[0] > low
+                && p[0] < high
+                && (p[0] as i32 - p[1] as i32).abs() < 12
+                && (p[0] as i32 - p[2] as i32).abs() < 12
+        })
+    };
+    assert!(peeking(115, 175), "expected the far gray backing sheet");
+    assert!(peeking(175, 225), "expected the near gray backing sheet");
     // Card itself stays intact and borderless.
     assert_eq!(
         *final_image.get_pixel(140, 100),

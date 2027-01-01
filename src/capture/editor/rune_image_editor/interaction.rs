@@ -554,6 +554,9 @@ impl RuneImageEditorState {
             }
             Gesture::Text => {
                 self.drag_text(t, view);
+                if posed {
+                    self.request_preview();
+                }
                 return;
             }
             Gesture::Number { press, .. } => {
@@ -569,6 +572,12 @@ impl RuneImageEditorState {
             Gesture::Draw { .. } => {
                 editor.drag_shift_active = shift;
                 editor.update_drag(t.view_to_image(view));
+                // The stroke being drawn is part of the posed card.
+                if posed {
+                    let draft = editor.draft_action();
+                    self.render_preview(draft);
+                    return;
+                }
             }
         }
         if recompose {
@@ -690,6 +699,9 @@ impl RuneImageEditorState {
             return;
         };
         editor.insert_text(text);
+        if self.pose_active() {
+            self.request_preview();
+        }
     }
 
     /// What an input method composes or commits, for the open block.

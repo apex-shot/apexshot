@@ -601,7 +601,8 @@ impl EditorState {
             &layout.image_rect,
             radius,
             self.frame_style,
-            self.export_scale,
+            // Sheets move in the same units as the border beside them.
+            layout.scale_factor * layout.draw_scale,
             false,
             self.frame_underlay(&layout),
         )?;
@@ -1488,7 +1489,8 @@ impl EditorState {
                 &layout.image_rect,
                 radius,
                 self.frame_style,
-                self.export_scale,
+                // Sheets move in the same units as the border beside them.
+                layout.scale_factor * layout.draw_scale,
                 self.background_style != BackgroundStyle::None,
                 self.frame_underlay(&layout),
             )?;

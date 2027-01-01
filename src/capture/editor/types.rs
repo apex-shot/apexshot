@@ -331,8 +331,8 @@ impl FrameStyle {
                 outer1: None,
                 outer2: None,
                 backing1: Some(FrameBacking {
-                    offset_x: 4.0,
-                    offset_y: 4.0,
+                    offset_x: 9.0,
+                    offset_y: 9.0,
                     rotation_deg: 0.0,
                     center_pivot: false,
                     color: DrawColor::new(0.0, 0.0, 0.0, 1.0),

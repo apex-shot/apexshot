@@ -43,8 +43,8 @@ impl RuneImageEditorState {
             .is_some_and(|editor| editor.background_style == BackgroundStyle::None)
     }
 
-    /// A tilted or zoomed still bakes its annotations into the card, and the
-    /// canvas cannot be drawn on.
+    /// A tilted or zoomed still bakes its annotations into the card, so the
+    /// canvas shows them only once the worker has drawn them.
     pub(super) fn pose_active(&self) -> bool {
         self.editor
             .as_ref()
@@ -55,7 +55,9 @@ impl RuneImageEditorState {
     pub(super) fn view_transform(&self) -> Option<ViewTransform> {
         let (x, y, width, _) = self.image_rect()?;
         let editor = self.editor.as_ref()?;
-        if !self.transform().is_identity() {
+        let pose = self.transform();
+        // Motion's camera moves on its own; only a still's pose is drawn on.
+        if !pose.is_identity() && self.motion.active() {
             return None;
         }
         let layout = editor.background_layout_for(&editor.working_image);
@@ -76,6 +78,22 @@ impl RuneImageEditorState {
         t.canvas_width = layout.canvas_width;
         t.canvas_height = layout.canvas_height;
         t.has_background = true;
+        if !pose.is_identity() {
+            t.scale *= pose.zoom.max(0.01);
+            t.static_preview = Some(crate::capture::editor::types::StaticPreviewView {
+                transform: pose.motion_transform(),
+                canvas_width: layout.canvas_width,
+                canvas_height: layout.canvas_height,
+                image_rect_x: layout.image_rect.x,
+                image_rect_y: layout.image_rect.y,
+                image_rect_width: layout.image_rect.width,
+                image_rect_height: layout.image_rect.height,
+                draw_scale: layout.draw_scale,
+                canvas_offset_x: f64::from(x),
+                canvas_offset_y: f64::from(y),
+                canvas_scale,
+            });
+        }
         Some(t)
     }
 
@@ -89,9 +107,7 @@ impl RuneImageEditorState {
         let titles = self.motion.titles();
         let posed = !self.transform().is_identity();
         let filled = editor.background_style != BackgroundStyle::None;
-        if posed && titles.is_none() && !self.motion.active() && filled {
-            return None;
-        }
+        // A posed still's chrome is drawn over the card below.
         let width = self.canvas_size[0].round().max(1.0) as i32;
         let height = self.canvas_size[1].round().max(1.0) as i32;
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
@@ -100,6 +116,11 @@ impl RuneImageEditorState {
             // Motion keeps the frame's outline while the card is posed.
             if !posed || self.motion.active() || !filled {
                 self.draw_frame_edge(&context, editor);
+            }
+            if posed && !self.motion.active() {
+                if let Some(t) = self.view_transform() {
+                    draw_posed_chrome(&context, editor, t);
+                }
             }
             if !posed {
                 if let Some(mut t) = self.view_transform() {
@@ -208,6 +229,80 @@ impl RuneImageEditorState {
         let _ = context.stroke();
         let _ = context.restore();
     }
+}
+
+/// The selection and the text caret of a posed still, each corner carried
+/// through the pose so they sit on the tilted card.
+fn draw_posed_chrome(context: &cairo::Context, editor: &EditorState, t: ViewTransform) {
+    use crate::capture::editor::types::Point;
+    let outline = |corners: [Point; 4]| {
+        context.new_path();
+        for (i, corner) in corners.iter().enumerate() {
+            let at = t.image_to_view(*corner);
+            if i == 0 {
+                context.move_to(at.x, at.y);
+            } else {
+                context.line_to(at.x, at.y);
+            }
+        }
+        context.close_path();
+    };
+    let box_of = |x: f64, y: f64, w: f64, h: f64| {
+        [
+            Point { x, y },
+            Point { x: x + w, y },
+            Point { x: x + w, y: y + h },
+            Point { x, y: y + h },
+        ]
+    };
+    let _ = context.save();
+    let open = editor.text_session().map(|session| session.index());
+    let bounds = match (open, editor.selected_action()) {
+        (Some(index), _) => editor.text_block(index).map(|block| {
+            let frame = block.frame();
+            box_of(frame.x, frame.y, frame.w, frame.h)
+        }),
+        (None, Some(action)) => action_bounds_with_padding(action, 2.0).map(|rect| {
+            box_of(
+                f64::from(rect.x),
+                f64::from(rect.y),
+                f64::from(rect.width),
+                f64::from(rect.height),
+            )
+        }),
+        _ => None,
+    };
+    if let Some(corners) = bounds {
+        outline(corners);
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.7);
+        context.set_line_width(3.0);
+        let _ = context.stroke_preserve();
+        context.set_source_rgba(0.24, 0.51, 0.96, 1.0);
+        context.set_line_width(1.5);
+        let _ = context.stroke();
+    }
+    if let (Some(session), Some(index)) = (editor.text_session(), open) {
+        let composing = editor.composing_text();
+        let block = match &composing {
+            Some(composing) => TextBlock::of(&composing.action),
+            None => editor.text_block(index),
+        };
+        let caret = composing.map_or(session.caret(), |composing| composing.caret);
+        if let (Some(block), true) = (block, session.caret_visible) {
+            let (x, top, height) = block.caret(caret);
+            let (a, b) = (
+                t.image_to_view(Point { x, y: top }),
+                t.image_to_view(Point { x, y: top + height }),
+            );
+            context.new_path();
+            context.move_to(a.x, a.y);
+            context.line_to(b.x, b.y);
+            context.set_source_rgba(0.24, 0.51, 0.96, 1.0);
+            context.set_line_width(2.0);
+            let _ = context.stroke();
+        }
+    }
+    let _ = context.restore();
 }
 
 fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransform, motion: bool) {
