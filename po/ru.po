@@ -4527,6 +4527,9 @@ msgstr "Аппаратное ускорение"
 msgid "Use the GPU encoder when one is available. Falls back to the CPU automatically."
 msgstr "Использовать кодировщик GPU, если он доступен. При необходимости автоматически переключается на CPU."
 
+msgid "Smaller than the original, so fine text will look softer."
+msgstr "Меньше оригинала, поэтому мелкий текст будет выглядеть менее чётким."
+
 msgid "Always use the default cursor"
 msgstr "Всегда использовать курсор по умолчанию"
 

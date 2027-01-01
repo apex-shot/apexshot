@@ -4470,6 +4470,9 @@ msgstr "تسريع العتاد"
 msgid "Use the GPU encoder when one is available. Falls back to the CPU automatically."
 msgstr "استخدام مُرمِّز وحدة معالجة الرسومات عند توفره. يعود إلى المعالج المركزي تلقائيًا."
 
+msgid "Smaller than the original, so fine text will look softer."
+msgstr "أصغر من الأصل، لذا سيبدو النص الدقيق أقل وضوحًا."
+
 msgid "Always use the default cursor"
 msgstr "استخدم المؤشر الافتراضي دائمًا"
 
