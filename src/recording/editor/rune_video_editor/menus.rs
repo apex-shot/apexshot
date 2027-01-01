@@ -196,7 +196,7 @@ impl Editor {
             model.zoom_camera = camera.clamped();
         }
         if !session::supported(&model.to_project()) {
-            self.menus.error = "This preset needs the default editor".into();
+            self.menus.error = tr("This preset needs the classic editor");
             return;
         }
         c.custom_image = None;

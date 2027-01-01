@@ -362,11 +362,15 @@ pub fn stop_daemon_via_dbus() -> bool {
 
 pub fn start_daemon_subprocess() -> anyhow::Result<()> {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("apexshot"));
-    std::process::Command::new(&exe)
+    let mut command = std::process::Command::new(&exe);
+    command
         .arg("daemon")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "linux")]
+    crate::app_identity::without_startup_tokens(&mut command);
+    command
         .spawn()
         .with_context(|| format!("Failed to spawn daemon subprocess via {}", exe.display()))?;
     Ok(())

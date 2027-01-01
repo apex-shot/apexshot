@@ -1,5 +1,6 @@
 //! Background and Motion text fills share the compact colour picker and canvas sampler.
 
+use crate::i18n;
 use rune::{
     col, el, row, text_input, Align, Color, Cursor, El, Pixels, Side, SurfaceFit, TextStyle, Tx,
 };
@@ -30,6 +31,8 @@ pub(crate) enum FillKind {
     Text,
     Color,
     Image,
+    /// The tint of the metal frame.
+    Frame,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,6 +119,7 @@ pub(crate) trait FillHost: Sized + 'static {
     fn choose_fill_image(&mut self, tx: &mut Tx);
     fn drop_fill_image(&mut self, paths: &[std::path::PathBuf]);
     fn write_text_color(&mut self, _color: DrawColor) {}
+    fn write_frame_color(&mut self, _color: DrawColor) {}
     fn close_fill(&mut self) {
         *self.fill_mut() = None;
     }
@@ -134,6 +138,9 @@ impl FillHost for RuneImageEditorState {
     }
     fn write_text_color(&mut self, c: DrawColor) {
         self.motion.apply_text_color([c.r, c.g, c.b]);
+    }
+    fn write_frame_color(&mut self, color: DrawColor) {
+        self.tint_frame(color);
     }
     fn choose_fill_image(&mut self, tx: &mut Tx) {
         self.close_menu();
@@ -166,8 +173,12 @@ impl RuneImageEditorState {
         if open {
             return;
         }
-        if kind == FillKind::Text {
-            let Some(color) = self.motion.text_color() else {
+        if matches!(kind, FillKind::Text | FillKind::Frame) {
+            let color = match kind {
+                FillKind::Frame => Some(self.frame_tint()),
+                _ => self.motion.text_color(),
+            };
+            let Some(color) = color else {
                 return;
             };
             self.fill = Some(Fill {
@@ -182,6 +193,39 @@ impl RuneImageEditorState {
             return;
         }
         open_background(self, kind);
+    }
+
+    /// Opens the metal's colour, leaving it open if it already is.
+    pub(super) fn open_frame_fill(&mut self) {
+        if !self
+            .fill
+            .as_ref()
+            .is_some_and(|fill| fill.kind == FillKind::Frame)
+        {
+            self.toggle_fill(FillKind::Frame);
+        }
+    }
+
+    /// Shows a tint chosen elsewhere in the open colour popover.
+    pub(super) fn sync_frame_fill(&mut self) {
+        let tint = self.frame_tint();
+        if let Some(fill) = self
+            .fill
+            .as_mut()
+            .filter(|fill| fill.kind == FillKind::Frame)
+        {
+            fill.picker = Picker::new(tint);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_fill_kind(&self) -> Option<FillKind> {
+        self.fill.as_ref().map(|fill| fill.kind)
+    }
+
+    #[cfg(test)]
+    pub(super) fn choose_fill_color(&mut self, color: DrawColor) {
+        self.set_fill_color(bytes(color));
     }
 }
 
@@ -262,6 +306,8 @@ trait FillActions: FillHost {
         if fill.kind == FillKind::Text {
             let c = draw_color(color);
             self.write_text_color(c);
+        } else if fill.kind == FillKind::Frame {
+            self.write_frame_color(draw_color(color));
         } else if fill.tab == Tab::Gradient {
             let index = fill.point;
             self.edit_gradient(|gradient| {
@@ -420,17 +466,11 @@ fn sheet<S: FillHost>(t: &Theme) -> El {
         .on_press(|_: &mut S, _: &mut Tx| {})
 }
 
-fn tab_button<S: FillHost>(
-    key: &'static str,
-    name: &'static str,
-    tab: Tab,
-    current: Tab,
-    t: &Theme,
-) -> El {
+fn tab_button<S: FillHost>(key: &'static str, name: &str, tab: Tab, current: Tab, t: &Theme) -> El {
     let active = tab == current;
     el().key(key)
         .role("button")
-        .label(name)
+        .label(name.to_string())
         .checked(active)
         .focusable(true)
         .grow(1.0)
@@ -469,7 +509,7 @@ fn hex_row<S: FillHost>(fill: &Fill, t: &Theme) -> El {
                 .child(
                     text_input(&fill.picker.hex, TextStyle::new(13.0, 400.0))
                         .key("fill-hex")
-                        .label("Hex colour")
+                        .label(i18n::t("Hex colour"))
                         .grow(1.0)
                         .min_w(0.0)
                         .px(0.0)
@@ -493,7 +533,7 @@ fn hex_row<S: FillHost>(fill: &Fill, t: &Theme) -> El {
         widgets::icon_button(
             "fill-eyedropper",
             Icon::Eyedropper,
-            "Pick from the picture",
+            &i18n::t("Pick from the picture"),
             fill.sampling,
             t,
         )
@@ -510,7 +550,7 @@ fn color_page<S: FillHost>(fill: &Fill) -> [El; 2] {
     let field = el()
         .key("fill-square")
         .role("slider")
-        .label("Saturation and brightness")
+        .label(i18n::t("Saturation and brightness"))
         .range_value(f64::from(picker.saturation), 0.0, 1.0)
         .focusable(true)
         .size(FIELD, SQUARE)
@@ -540,7 +580,7 @@ fn color_page<S: FillHost>(fill: &Fill) -> [El; 2] {
     let spectrum = el()
         .key("fill-hue")
         .role("slider")
-        .label("Hue")
+        .label(i18n::t("Hue"))
         .range_value(f64::from(picker.hue), 0.0, 1.0)
         .focusable(true)
         .size(FIELD, 16.0)
@@ -566,7 +606,7 @@ fn color_page<S: FillHost>(fill: &Fill) -> [El; 2] {
     [field, spectrum]
 }
 
-fn control(key: &'static str, kind: Icon, name: &'static str, on: bool, t: &Theme) -> El {
+fn control(key: &'static str, kind: Icon, name: &str, on: bool, t: &Theme) -> El {
     widgets::plain_icon_button(key, kind, name, t)
         .disabled(!on)
         .opacity(if on { 1.0 } else { 0.32 })
@@ -578,7 +618,7 @@ fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
     let mut plane = el()
         .key("gradient-plane")
         .role("slider")
-        .label("Gradient points")
+        .label(i18n::t("Gradient points"))
         .range_value(fill.point as f64, 0.0, count as f64)
         .focusable(true)
         .size(FIELD, SQUARE)
@@ -648,7 +688,7 @@ fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
             control(
                 "gradient-remove",
                 Icon::Minus,
-                "Remove point",
+                &i18n::t("Remove point"),
                 count > MIN_GRADIENT_STOPS,
                 t,
             )
@@ -668,7 +708,7 @@ fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
             control(
                 "gradient-add",
                 Icon::Plus,
-                "Add point",
+                &i18n::t("Add point"),
                 count < MAX_GRADIENT_POINTS,
                 t,
             )
@@ -693,7 +733,7 @@ fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
             }),
         )
         .child(
-            control("gradient-shuffle", Icon::Redo, "Shuffle", true, t).on_press(
+            control("gradient-shuffle", Icon::Redo, &i18n::t("Shuffle"), true, t).on_press(
                 move |s: &mut S, _: &mut Tx| {
                     let fresh = shuffled_points(count);
                     s.edit_gradient(|gradient| gradient.stops = fresh);
@@ -715,7 +755,7 @@ fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
     let tint = el()
         .key("gradient-tint")
         .role("slider")
-        .label("Tint")
+        .label(i18n::t("Tint"))
         .range_value(amount, 0.0, 1.0)
         .focusable(true)
         .size(FIELD, 16.0)
@@ -743,12 +783,17 @@ fn gradient_page<S: FillHost>(s: &S, fill: &Fill, t: &Theme) -> [El; 2] {
 
 fn image_card<S: FillHost>(t: &Theme) -> El {
     sheet::<S>(t)
-        .child(widgets::label("Custom Image", 13.0, 600.0, t.text))
+        .child(widgets::label(
+            &i18n::t("Custom Image"),
+            13.0,
+            600.0,
+            t.text,
+        ))
         .child(
             col()
                 .key("fill-choose-image")
                 .role("button")
-                .label("Choose image")
+                .label(i18n::t("Choose image"))
                 .focusable(true)
                 .w_full()
                 .h(150.0)
@@ -770,8 +815,18 @@ fn image_card<S: FillHost>(t: &Theme) -> El {
                         .center()
                         .child(icons::icon(Icon::Plus, 14.0, t.panel)),
                 )
-                .child(widgets::label("Choose image", 14.0, 700.0, t.text))
-                .child(widgets::label("Or drop it here", 12.0, 400.0, t.text_muted)),
+                .child(widgets::label(
+                    &i18n::t("Choose image"),
+                    14.0,
+                    700.0,
+                    t.text,
+                ))
+                .child(widgets::label(
+                    &i18n::t("Or drop it here"),
+                    12.0,
+                    400.0,
+                    t.text_muted,
+                )),
         )
 }
 
@@ -869,7 +924,7 @@ pub(super) fn loupe(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
             .child(
                 col()
                     .gap(2.0)
-                    .child(widgets::label(name, 13.0, 600.0, t.text))
+                    .child(widgets::label(&i18n::t(name), 13.0, 600.0, t.text))
                     .child(widgets::label(
                         &format!("#{r:02X}{g:02X}{b:02X}"),
                         12.0,
@@ -902,6 +957,12 @@ pub(crate) fn popover<S: FillHost>(s: &S, t: &Theme) -> Option<El> {
             );
         }
         FillKind::Image => (image_card::<S>(t), "background-image-field", GAP),
+        FillKind::Frame => {
+            let content = sheet::<S>(t)
+                .children(color_page::<S>(fill))
+                .child(hex_row::<S>(fill, t));
+            (content, "metal-row", GAP)
+        }
         FillKind::Color => {
             let tabs = row()
                 .key("fill-tabs")
@@ -912,14 +973,14 @@ pub(crate) fn popover<S: FillHost>(s: &S, t: &Theme) -> Option<El> {
                 .fill(t.hover)
                 .child(tab_button::<S>(
                     "fill-tab-color",
-                    "Color",
+                    &i18n::t("Color"),
                     Tab::Color,
                     fill.tab,
                     t,
                 ))
                 .child(tab_button::<S>(
                     "fill-tab-gradient",
-                    "Gradient",
+                    &i18n::t("Gradient"),
                     Tab::Gradient,
                     fill.tab,
                     t,

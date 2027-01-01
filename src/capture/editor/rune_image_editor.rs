@@ -1,8 +1,7 @@
-//! Experimental Rune shell for the image editor.
+//! The Rune shell for the image editor.
 //!
-//! This module is gated behind the `rune-image-editor` feature and selected with
-//! `APEXSHOT_IMAGE_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
-//! Rune implementation is brought to parity.
+//! This module is gated behind the `rune-image-editor` feature, which is on by
+//! default; `APEXSHOT_IMAGE_EDITOR_BACKEND=gtk` opens the GTK editor instead.
 
 #[path = "rune_image_editor/appearance.rs"]
 pub(crate) mod appearance;
@@ -24,6 +23,7 @@ mod interaction;
 pub(crate) mod modal;
 #[path = "rune_image_editor/motion.rs"]
 mod motion;
+use crate::i18n;
 use motion::Sample;
 #[path = "rune_image_editor/options.rs"]
 pub(crate) mod options;
@@ -33,10 +33,14 @@ mod output;
 mod overlay;
 #[path = "rune_image_editor/picker.rs"]
 mod picker;
+#[path = "rune_image_editor/preview_mark.rs"]
+mod preview_mark;
 #[path = "rune_image_editor/previews.rs"]
 mod previews;
 #[path = "rune_image_editor/render.rs"]
 mod render;
+#[path = "rune_image_editor/session.rs"]
+mod session;
 #[path = "rune_image_editor/sidebar.rs"]
 mod sidebar;
 #[path = "rune_image_editor/theme.rs"]
@@ -66,20 +70,32 @@ use super::numbering_style::{NumberSize, NumberingStyle};
 #[cfg(feature = "rune-video-editor")]
 pub(crate) use super::state::CropDrag;
 use super::state::EditorState;
+use super::state::Look;
 use super::types::{
-    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,
-    Point, Rect, Tool, ViewTransform,
+    frame_needs_canvas, AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle,
+    ObfuscateMethod, Point, Rect, Tool, ViewTransform,
 };
 use super::upscale::SourceUpscale;
 use super::window::background_panel;
+use super::window::events::output::{
+    collision_free_suggestion, edited_image_suggestion, is_jpeg, notify_closed_export,
+    static_export_needs_chooser,
+};
 use super::EditorError;
-use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
+use crate::recording::editor::model::{
+    MotionSceneShadowPreset, MotionState, WatermarkMode, WatermarkStyle,
+};
 
 /// Wallpapers shown before the grid is expanded.
 const SCREEN_WALLPAPERS: usize = 15;
 /// Seconds without a change before the sidebar thumbnails are redrawn.
 const THUMBNAIL_REST: f64 = 0.2;
 const DEFAULT_WIDTH: f32 = 1560.0;
+const AUTOSAVE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
+/// Look changes closer together than this share one undo step.
+const LOOK_BURST_SECONDS: f64 = 0.35;
+/// While the Studio mark is up, look again for a licence activated elsewhere.
+const LICENSE_WAKE: rune::WakeKey = rune::WakeKey::new(2);
 const DEFAULT_HEIGHT: f32 = 900.0;
 const MIN_WIDTH: f32 = 980.0;
 const MIN_HEIGHT: f32 = 560.0;
@@ -103,9 +119,18 @@ pub(crate) struct Wallpaper {
     pub path: PathBuf,
 }
 
+/// A finished export, and whether the window closes after it.
+struct Exported {
+    path: PathBuf,
+    remaining: Option<u32>,
+    close: bool,
+    video: bool,
+}
+
 /// What a background output job tells the window.
 enum Report {
     Card(modal::OutputModal),
+    Exported(Exported),
     Limit(crate::cloud::upload::CloudLimit, bool),
     /// A worker ended with nothing to show; the view still needs a redraw.
     Done,
@@ -146,8 +171,17 @@ impl ModalHost for RuneImageEditorState {
 
 pub(super) struct RuneImageEditorState {
     editor: Option<EditorState>,
+    /// What is saved for the open document; None without one.
+    session: Option<session::Session>,
+    preview_mark: preview_mark::PreviewMark,
+    /// The look as last seen, and when it last changed, for undo.
+    seen_look: Option<Look>,
+    look_changed_at: f64,
     pub pixels: Pixels,
     pub preview_size: (f32, f32),
+    /// The pose the picture on screen was drawn at. A new pose shows a moment
+    /// after it is set, and what lies over the card has to wait with it.
+    shown_pose: StaticImageTransform,
     pub title: String,
     pub empty: bool,
     pub path: Option<PathBuf>,
@@ -174,6 +208,10 @@ pub(super) struct RuneImageEditorState {
     /// The annotation layer, redrawn on every view.
     overlay: Pixels,
     gesture: interaction::Gesture,
+    /// The text gesture under way.
+    text_drag: Option<interaction::TextDrag>,
+    /// Text a key copied, waiting to go on the clipboard.
+    clipboard_out: Option<String>,
     /// Where the pointer last was over the canvas, and its shape there.
     pointer: [f32; 2],
     cursor: Cursor,
@@ -228,9 +266,14 @@ impl RuneImageEditorState {
         let Some(path) = path else {
             return Ok(Self {
                 editor: None,
+                session: None,
+                preview_mark: Default::default(),
+                seen_look: None,
+                look_changed_at: f64::NEG_INFINITY,
                 pixels: Pixels::new(),
                 preview_size: (0.0, 0.0),
-                title: "ApexShot Editor".to_string(),
+                shown_pose: Default::default(),
+                title: i18n::t("ApexShot Editor"),
                 empty: true,
                 path: None,
                 zoom: 1.0,
@@ -252,6 +295,8 @@ impl RuneImageEditorState {
                 renderer: None,
                 overlay: Pixels::new(),
                 gesture: Default::default(),
+                text_drag: None,
+                clipboard_out: None,
                 pointer: [-1.0, -1.0],
                 cursor: Cursor::Default,
                 display_scale: 1.0,
@@ -282,13 +327,28 @@ impl RuneImageEditorState {
                 watermark_text: TextEdit::default(),
             });
         };
-        let (editor, pixels, preview_size) = load_editor_state(&path)?;
-        let title = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| format!("{name} — ApexShot Editor"))
-            .unwrap_or_else(|| "ApexShot Editor".to_string());
+        let Loaded {
+            editor,
+            pixels,
+            preview_size,
+            motion,
+            warning,
+        } = match load_editor_state(&path) {
+            Ok(loaded) => loaded,
+            Err(session::OpenError::Failed(error)) => return Err(error),
+            Err(session::OpenError::Withheld) => {
+                let mut state = Self::load(None)?;
+                state.warn_withheld();
+                return Ok(state);
+            }
+        };
+        let title = window_title(&path);
         let mut state = Self {
+            preview_mark: Default::default(),
+            seen_look: Some(Look::of(&editor)),
+            look_changed_at: f64::NEG_INFINITY,
+            session: Some(session::Session::new(&editor, motion.clone())),
+            shown_pose: editor.static_image_transform,
             editor: Some(editor),
             pixels,
             preview_size,
@@ -314,6 +374,8 @@ impl RuneImageEditorState {
             renderer: None,
             overlay: Pixels::new(),
             gesture: Default::default(),
+            text_drag: None,
+            clipboard_out: None,
             pointer: [-1.0, -1.0],
             cursor: Cursor::Default,
             display_scale: 1.0,
@@ -348,34 +410,128 @@ impl RuneImageEditorState {
             .as_ref()
             .map(|e| e.watermark.text.clone())
             .unwrap_or_default();
+        if let Some(motion) = motion {
+            state.motion.restore(motion);
+        }
         state.sync_transform_views();
+        if let Some(warning) = warning {
+            state.warn(warning);
+        }
         Ok(state)
     }
 
-    fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
-        if let Some(path) = paths.iter().find(|path| is_supported_image(path)) {
-            self.load_path(path.clone());
+    fn raise_open_notice(&mut self, title: &str, body: &str) {
+        self.open_modal(modal::Modal::notice(
+            icons::Icon::Warning,
+            crate::i18n::t(title),
+            crate::i18n::t(body),
+            crate::i18n::t("Got it"),
+        ));
+    }
+
+    fn warn(&mut self, warning: session::Warning) {
+        match warning {
+            session::Warning::Edits => self.raise_open_notice(
+                "Saved edits not restored",
+                "The image was opened as it is on disk, without its saved edits.",
+            ),
+            session::Warning::Background => self.raise_open_notice(
+                "Saved background not restored",
+                "The background image is missing, so it was left out.",
+            ),
         }
     }
 
+    fn warn_withheld(&mut self) {
+        self.raise_open_notice(
+            "Image not opened",
+            "Its saved edits cannot be restored, and showing it without them could reveal what they hide.",
+        );
+    }
+
+    /// Writes what has not been saved yet. Called before the window closes or
+    /// another image takes the document's place.
+    pub(super) fn save_document(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            interaction::commit_text(editor);
+            save_preferences(editor);
+        }
+        if let (Some(session), Some(editor), Some(path)) =
+            (&mut self.session, &self.editor, &self.path)
+        {
+            session.save(path, editor);
+            session.save_motion(path, editor, self.motion.model());
+        }
+    }
+
+    fn document_edited(&self) -> bool {
+        let (Some(session), Some(editor)) = (&self.session, &self.editor) else {
+            return false;
+        };
+        let typing = editor.editing_text().is_some_and(|text| !text.is_empty());
+        typing || session.edited(editor, self.motion.model())
+    }
+
+    fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
+        let Some(path) = paths.iter().find(|path| is_supported_image(path)) else {
+            return;
+        };
+        if self.busy_exporting() || self.modals.is_open() || self.upscale.is_some() {
+            return;
+        }
+        if !self.document_edited() {
+            self.load_path(path.clone());
+            return;
+        }
+        let path = path.clone();
+        let name = self
+            .path
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Warning,
+            crate::i18n::t("Open another image?"),
+            crate::i18n::tfmt(
+                "Your edits to {name} are saved and come back when you open it again.",
+                &[("name", &name)],
+            ),
+            crate::i18n::t("Open"),
+            None,
+            move |s: &mut Self, _, _| s.load_path(path.clone()),
+        ));
+    }
+
     fn load_path(&mut self, path: PathBuf) {
+        // Saved first, so reopening the same file reads the newest record.
+        self.save_document();
         match load_editor_state(&path) {
-            Ok((editor, pixels, preview_size)) => {
+            Ok(Loaded {
+                editor,
+                pixels,
+                preview_size,
+                motion,
+                warning,
+            }) => {
                 let mut watermark_text = TextEdit::default();
                 watermark_text.text = editor.watermark.text.clone();
                 self.watermark_text = watermark_text;
                 self.motion = Default::default();
                 self.close_menu();
+                self.seen_look = Some(Look::of(&editor));
+                self.look_changed_at = f64::NEG_INFINITY;
+                self.session = Some(session::Session::new(&editor, motion.clone()));
+                if let Some(motion) = motion {
+                    self.motion.restore(motion);
+                }
+                self.shown_pose = editor.static_image_transform;
                 self.editor = Some(editor);
                 self.pixels = pixels;
                 self.preview_size = preview_size;
                 self.path = Some(path.clone());
                 self.empty = false;
-                self.title = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| format!("{name} — ApexShot Editor"))
-                    .unwrap_or_else(|| "ApexShot Editor".to_string());
+                self.title = window_title(&path);
                 self.zoom = 1.0;
                 self.pan = [0.0, 0.0];
                 self.pan_start = [0.0, 0.0];
@@ -386,8 +542,14 @@ impl RuneImageEditorState {
                     crate::update::open_windows::register_image_editor(self.path.as_deref());
                     crate::update::open_windows::set_busy(self.busy_exporting());
                 }
+                if let Some(warning) = warning {
+                    self.warn(warning);
+                }
             }
-            Err(error) => eprintln!("Failed to load image for editing: {error}"),
+            Err(session::OpenError::Withheld) => self.warn_withheld(),
+            Err(session::OpenError::Failed(error)) => {
+                eprintln!("Failed to load image for editing: {error}")
+            }
         }
     }
 
@@ -471,7 +633,9 @@ impl RuneImageEditorState {
                     image,
                     size,
                     layering,
+                    pose,
                 } => {
+                    self.shown_pose = pose;
                     self.apply_layering(layering);
                     let (width, height) = image.dimensions();
                     self.pixels.set(width, height, image.into_raw());
@@ -554,8 +718,16 @@ impl RuneImageEditorState {
             document.rebuild_effect_layer();
         }
         let resend = std::mem::take(&mut self.backdrop_overridden);
-        let frame = render::compose(&document, draft.as_ref(), &mut self.last_backdrop, resend);
+        let baked = self.motion.active() && !document.static_image_transform.is_identity();
+        let frame = render::compose(
+            &document,
+            draft.as_ref(),
+            &mut self.last_backdrop,
+            resend,
+            baked,
+        );
         if let Some((image, layering)) = frame {
+            self.shown_pose = document.static_image_transform;
             let (width, height) = image.dimensions();
             self.apply_layering(layering);
             self.pixels.set(width, height, image.into_raw());
@@ -876,9 +1048,6 @@ impl RuneImageEditorState {
             editor.background_style = BackgroundStyle::PlainColor(color);
         } else {
             editor.selected_color = color;
-            if let Some(input) = editor.active_text_input.as_mut() {
-                input.color = color;
-            }
             let _ = editor.set_selected_action_color(color);
         }
         self.request_preview();
@@ -928,8 +1097,41 @@ impl RuneImageEditorState {
         editor.frame_style = style;
         editor.border_thickness = spec.border_thickness;
         editor.border_color = spec.border_color;
-        if spec.liquid && editor.background_corner_radius < 12.0 {
+        if (spec.liquid || style.is_band()) && editor.background_corner_radius < 12.0 {
             editor.background_corner_radius = 20.0;
+        }
+        self.request_preview();
+    }
+
+    /// A tile press. Metal also opens its colour popover, and pressing it again
+    /// keeps the colour already chosen.
+    pub(super) fn pick_frame_style(&mut self, style: FrameStyle) {
+        self.close_menu();
+        if self.frame_style() != style {
+            self.set_frame_style(style);
+        }
+        if style == FrameStyle::LiquidMetal {
+            self.open_frame_fill();
+        }
+    }
+
+    pub(super) fn frame_tint(&self) -> DrawColor {
+        self.editor
+            .as_ref()
+            .map_or(DrawColor::new(1.0, 1.0, 1.0, 1.0), |editor| {
+                editor.border_color
+            })
+    }
+
+    /// A ready metal's swatch.
+    pub(super) fn set_frame_tint(&mut self, color: DrawColor) {
+        self.tint_frame(color);
+        self.sync_frame_fill();
+    }
+
+    pub(super) fn tint_frame(&mut self, color: DrawColor) {
+        if let Some(editor) = &mut self.editor {
+            editor.border_color = color;
         }
         self.request_preview();
     }
@@ -1113,10 +1315,10 @@ impl RuneImageEditorState {
 
     pub(super) fn choose_watermark_image(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Choose Watermark Image".to_string(),
+            title: i18n::t("Choose Watermark Image"),
             ..FileDialogOptions::default()
         }
-        .filter("Images", &["png", "jpg", "jpeg", "webp"]);
+        .filter(i18n::t("Images"), &["png", "jpg", "jpeg", "webp"]);
         tx.open_file(
             options,
             |s: &mut RuneImageEditorState, result, _: &mut Tx| {
@@ -1212,10 +1414,10 @@ impl RuneImageEditorState {
 
     pub(super) fn choose_background_image(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Choose background image".to_string(),
+            title: i18n::t("Choose background image"),
             ..FileDialogOptions::default()
         }
-        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        .filter(i18n::t("Images"), &["png", "jpg", "jpeg", "webp", "bmp"]);
         tx.open_file(
             options,
             |s: &mut RuneImageEditorState, result, _: &mut Tx| match result {
@@ -1394,18 +1596,55 @@ impl RuneImageEditorState {
 
     pub(super) fn undo(&mut self) {
         if let Some(editor) = &mut self.editor {
+            // An open block steps back through its typing first.
+            if editor.undo_typing(false) {
+                return;
+            }
+            editor.finish_text_session();
             if editor.undo() {
-                self.refresh_preview();
+                self.show_restored();
             }
         }
     }
 
     pub(super) fn redo(&mut self) {
         if let Some(editor) = &mut self.editor {
+            if editor.text_session().is_some() {
+                editor.undo_typing(true);
+                return;
+            }
             if editor.redo() {
-                self.refresh_preview();
+                self.show_restored();
             }
         }
+    }
+
+    /// Puts the controls and canvas back in step with an undone or redone edit.
+    fn show_restored(&mut self) {
+        if let Some(editor) = &self.editor {
+            self.seen_look = Some(Look::of(editor));
+            self.watermark_text.text = editor.watermark.text.clone();
+        }
+        self.look_changed_at = f64::NEG_INFINITY;
+        self.refresh_image_thumbs();
+        self.refresh_preview();
+    }
+
+    /// Called after every event, so no background or frame control has to
+    /// record its own undo step. Motion keeps a history of its own.
+    fn record_look(&mut self, now: f64) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let look = Look::of(editor);
+        if !self.motion.active() {
+            if let Some(seen) = self.seen_look.take().filter(|seen| *seen != look) {
+                let merge = now - self.look_changed_at <= LOOK_BURST_SECONDS;
+                editor.commit_look_change(seen, look.clone(), merge);
+                self.look_changed_at = now;
+            }
+        }
+        self.seen_look = Some(look);
     }
 
     pub(super) fn clear_selection(&mut self) {
@@ -1425,6 +1664,9 @@ impl RuneImageEditorState {
                 self.cancel_crop();
                 return true;
             }
+        }
+        if key == &Key::Enter && !mods.cmd && self.edit_selected_text() {
+            return true;
         }
         if key == &Key::Escape {
             if self.stop_sampling() {
@@ -1490,7 +1732,7 @@ impl RuneImageEditorState {
 
     pub(super) fn delete_selected(&mut self) {
         if let Some(editor) = &mut self.editor {
-            if editor.remove_selected_action() {
+            if editor.discard_text_session() || editor.remove_selected_action() {
                 self.refresh_preview();
             }
         }
@@ -1498,10 +1740,10 @@ impl RuneImageEditorState {
 
     pub(super) fn choose_image(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Open image".to_string(),
+            title: i18n::t("Open image"),
             ..FileDialogOptions::default()
         }
-        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        .filter(i18n::t("Images"), &["png", "jpg", "jpeg", "webp", "bmp"]);
         tx.open_file(
             options,
             |s: &mut RuneImageEditorState, result, _: &mut Tx| {
@@ -1531,6 +1773,7 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
+        self.finish_typing();
         let Some(capabilities) = self.export_capabilities() else {
             return;
         };
@@ -1573,26 +1816,42 @@ impl RuneImageEditorState {
             self.choose_video(scale, access, tx);
             return;
         }
-        let file_name = self
-            .path
-            .as_ref()
-            .and_then(|path| path.file_stem())
-            .and_then(|stem| stem.to_str())
-            .map(|stem| format!("{stem}-edited.png"))
-            .unwrap_or_else(|| "apexshot-export.png".to_string());
+        let (Some(editor), Some(source)) = (&self.editor, self.path.clone()) else {
+            return;
+        };
+        let config = crate::config::load_config().sanitized();
+        let close = config.annotate_close_after_export;
+        let destination = export_destination(editor, &source, &config);
+        if !destination.ask {
+            self.save_export(destination.path, scale, access, close, tx);
+            return;
+        }
         let options = FileDialogOptions {
-            title: "Export image".to_string(),
-            file_name: Some(file_name),
-            confirm_label: Some("Export".to_string()),
+            title: crate::i18n::t("Export"),
+            directory: destination.path.parent().map(std::path::Path::to_path_buf),
+            file_name: destination
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            confirm_label: Some(crate::i18n::t("Export")),
             ..FileDialogOptions::default()
         }
-        .filter("PNG image", &["png"]);
+        .filter(
+            crate::i18n::t("Image files"),
+            &["png", "jpg", "jpeg", "webp"],
+        );
+        let overwrite = destination.overwrite;
         tx.save_file(
             options,
-            move |s: &mut RuneImageEditorState, result, _: &mut Tx| {
-                if let Ok(Some(path)) = result {
-                    s.save_export(path, scale, access);
+            move |s: &mut RuneImageEditorState, result, tx: &mut Tx| {
+                let Ok(Some(path)) = result else { return };
+                if !overwrite && crate::utils::paths_alias(&source, &path) {
+                    export_failed(&crate::i18n::t(
+                        "Choose a different destination to keep the original image unchanged.",
+                    ));
+                    return;
                 }
+                s.save_export(path, scale, access, close, tx);
             },
         );
     }
@@ -1604,13 +1863,40 @@ impl RuneImageEditorState {
         path: PathBuf,
         scale: SourceUpscale,
         access: crate::studio_entitlement::StudioAccess,
+        close: bool,
+        tx: &mut Tx,
     ) {
         let Some(editor) = &self.editor else { return };
+        let source = self.path.clone().unwrap_or_else(|| path.clone());
+        let record = self
+            .session
+            .as_mut()
+            .map(|session| session.export_record(editor, self.motion.model()))
+            .unwrap_or_default();
         if scale == SourceUpscale::Off {
             match write_export(editor, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
-                    self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+                    let mut close = close;
+                    match session::persist_export(&record, &source, &path, editor) {
+                        Ok(()) => {
+                            if let Some(session) = &mut self.session {
+                                session.wrote(editor);
+                            }
+                        }
+                        // Stay open: closing would try, and lose, the same record.
+                        Err(error) => {
+                            close = false;
+                            session_not_saved(&error.to_string());
+                        }
+                    }
+                    let exported = Exported {
+                        path,
+                        remaining,
+                        close,
+                        video: false,
+                    };
+                    self.finish_export(exported, tx);
                 }
                 Err(error) => export_failed(&error),
             }
@@ -1626,7 +1912,17 @@ impl RuneImageEditorState {
             let report = match write_export(&edited, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
-                    Report::Card(exported_card(path, remaining))
+                    let mut close = close;
+                    if let Err(error) = session::persist_export(&record, &source, &path, &edited) {
+                        close = false;
+                        session_not_saved(&error.to_string());
+                    }
+                    Report::Exported(Exported {
+                        path,
+                        remaining,
+                        close,
+                        video: false,
+                    })
                 }
                 Err(error) => {
                     export_failed(&error);
@@ -1641,6 +1937,81 @@ impl RuneImageEditorState {
             }
         });
     }
+
+    /// What follows a written file, as in the GTK editor: the clipboard for a
+    /// still, then either the result card or a closed window.
+    fn finish_export(&mut self, exported: Exported, tx: &mut Tx) {
+        let Exported {
+            path,
+            remaining,
+            close,
+            video,
+        } = exported;
+        let config = crate::config::load_config().sanitized();
+        // Tests must not reach this machine's clipboard or notifications.
+        if !video && !cfg!(test) {
+            crate::daemon::copy_screenshot_to_clipboard(&path, &config);
+        }
+        if !close {
+            self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+            return;
+        }
+        if !cfg!(test) {
+            notify_closed_export(&path, remaining);
+            if !video
+                && config.after_capture_show_quick_access
+                && !crate::daemon::show_preview_via_daemon(&path)
+            {
+                let executable =
+                    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot"));
+                if let Err(error) = std::process::Command::new(executable)
+                    .arg("preview")
+                    .arg(&path)
+                    .spawn()
+                {
+                    eprintln!("[editor] Failed to open preview: {error}");
+                }
+            }
+        }
+        tx.close_window();
+    }
+}
+
+/// Where a still export goes, decided as the GTK editor decides it.
+struct Destination {
+    path: PathBuf,
+    /// Whether to raise the Save dialog, suggesting `path`.
+    ask: bool,
+    /// Whether the dialog may name the source itself.
+    overwrite: bool,
+}
+
+fn export_destination(
+    editor: &EditorState,
+    source: &std::path::Path,
+    config: &crate::config::AppConfig,
+) -> Destination {
+    // A JPEG source must not silently turn a transparent frame opaque.
+    let transparent = editor.background_style == BackgroundStyle::None
+        && (frame_needs_canvas(editor.frame_style, editor.border_thickness)
+            || !editor.static_image_transform.is_identity());
+    let overwrite = config.annotate_overwrite_original_image && !(transparent && is_jpeg(source));
+    if !static_export_needs_chooser(source, overwrite) {
+        return Destination {
+            path: source.to_path_buf(),
+            ask: false,
+            overwrite,
+        };
+    }
+    let mut path = edited_image_suggestion(source, config);
+    if transparent && is_jpeg(&path) {
+        path = collision_free_suggestion(path.with_extension("png"));
+    }
+    Destination {
+        path,
+        ask: true,
+        overwrite,
+    }
 }
 
 /// Locks or frees the editor around a background export. On Windows an update
@@ -1651,10 +2022,10 @@ fn set_exporting(exporting: &std::sync::atomic::AtomicBool, on: bool) {
     crate::update::open_windows::set_busy(on);
 }
 
+/// Written beside the destination and renamed over it, so a failure leaves
+/// any existing file as it was.
 fn write_export(editor: &EditorState, path: &std::path::Path) -> Result<(), String> {
-    let image = editor.to_final_image().map_err(|error| error.to_string())?;
-    image
-        .save(path)
+    super::io_ops::save_edited_image(path, editor)
         .map_err(|error| format!("Failed to export image to {}: {error}", path.display()))
 }
 
@@ -1670,6 +2041,18 @@ fn exported_card(path: PathBuf, remaining: Option<u32>) -> modal::OutputModal {
 
 fn export_failed(error: &str) {
     crate::utils::notify::desktop_notification_important(&crate::i18n::t("Export failed"), error);
+}
+
+/// The file was written; only the record for re-editing it was not.
+fn session_not_saved(error: &str) {
+    eprintln!("Image exported, but the editing session could not be saved: {error}");
+    crate::utils::notify::desktop_notification_important(
+        &crate::i18n::t("Export complete"),
+        &crate::i18n::tfmt(
+            "Export completed, but the editing session could not be saved: {error}",
+            &[("error", error)],
+        ),
+    );
 }
 
 /// Fills `slot` with a small copy of `path`, unless it already holds one.
@@ -1695,15 +2078,59 @@ pub(crate) fn is_supported_image(path: &std::path::Path) -> bool {
     )
 }
 
-fn load_editor_state(
-    path: &std::path::Path,
-) -> Result<(EditorState, Pixels, (f32, f32)), EditorError> {
-    let image = super::window::load_editor_image(path).map_err(EditorError::ImageLoad)?;
-    let mut editor = EditorState::new(image);
+fn window_title(path: &std::path::Path) -> String {
+    let editor = i18n::t("ApexShot Editor");
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| format!("{name} — {editor}"))
+        .unwrap_or(editor)
+}
+
+/// A document read from disk, with the first picture of it.
+struct Loaded {
+    editor: EditorState,
+    pixels: Pixels,
+    preview_size: (f32, f32),
+    /// The Motion project saved for the image.
+    motion: Option<MotionState>,
+    warning: Option<session::Warning>,
+}
+
+/// Settings → Annotate, as the GTK editor applies them.
+fn apply_drawing_settings(editor: &mut EditorState, config: &crate::config::AppConfig) {
+    editor.inverse_arrow_direction = config.annotate_inverse_arrow;
+    editor.smooth_drawing_enabled = config.annotate_smooth_drawing;
+    editor.draw_object_shadow = config.annotate_draw_shadow;
+    editor.auto_expand_canvas = config.annotate_auto_expand;
+}
+
+/// Keeps the tool, colour and sizes for the next image.
+fn save_preferences(editor: &EditorState) {
+    // Tests must not write this machine's preferences.
+    if !cfg!(test) {
+        let preferences = super::preferences::EditorPreferences::from_state(editor);
+        super::preferences::save_editor_prefs(&preferences);
+    }
+}
+
+fn load_editor_state(path: &std::path::Path) -> Result<Loaded, session::OpenError> {
+    let opened = session::open(path)?;
+    let mut editor = EditorState::new(opened.image);
     // Tests must not depend on this machine's saved preferences.
     if !cfg!(test) {
+        apply_drawing_settings(&mut editor, &crate::config::load_config().sanitized());
         super::preferences::load_editor_prefs().apply_to_state(&mut editor);
     }
+    // After the preferences: an image's own record wins over them.
+    if let Some(edits) = &opened.edits {
+        session::apply(&mut editor, edits);
+    }
+    // A file opened without its edits already shows its look.
+    let motion = session::restore_motion(
+        &mut editor,
+        path,
+        opened.warning != Some(session::Warning::Edits),
+    );
     let mark = &mut editor.watermark;
     if !mark.canvas && mark.image_file_name.is_none() && mark.text.is_empty() {
         mark.mode = WatermarkMode::ImageText;
@@ -1718,14 +2145,17 @@ fn load_editor_state(
     let rendered = {
         let mut base = editor.export_snapshot()();
         render::strip_overlay_annotations(&mut base);
-        base.render_final_image()?
+        base.render_final_image()
+            .map_err(session::OpenError::Failed)?
     };
     let (width, height) = rendered.dimensions();
-    Ok((
+    Ok(Loaded {
         editor,
-        Pixels::from_rgba(width, height, rendered.into_raw()),
-        (width as f32, height as f32),
-    ))
+        pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
+        preview_size: (width as f32, height as f32),
+        motion,
+        warning: opened.warning,
+    })
 }
 
 fn make_checker(a: [u8; 3], b: [u8; 3]) -> Pixels {
@@ -1766,7 +2196,7 @@ pub(crate) fn load_wallpapers() -> Vec<Wallpaper> {
 }
 
 fn close_button(t: &theme::Theme) -> El {
-    widgets::plain_icon_button("window-close", icons::Icon::Close, "Close", t)
+    widgets::plain_icon_button("window-close", icons::Icon::Close, &i18n::t("Close"), t)
         .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window())
 }
 
@@ -1840,6 +2270,8 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
             s.load_dropped_paths(paths)
         })
+        // The canvas draws its own text box, so the window takes its pastes.
+        .on_paste(|s: &mut RuneImageEditorState, text, _: &mut Tx| s.paste_text(text))
         .children(workspace(s, &t, dark))
         .children(options::intensity(s, &t))
         .children(picker::panel(s, &t))
@@ -1879,6 +2311,7 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
     for report in reports {
         match report {
             Report::Card(output) => s.open_modal(modal::Modal::Output(output)),
+            Report::Exported(exported) => s.finish_export(exported, tx),
             Report::Limit(limit, almost) => s.open_modal(cloud_cards::limit(limit, almost)),
             Report::Done => {}
         }
@@ -1890,7 +2323,25 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
     if typing && now - s.last_blink > 0.5 {
         s.last_blink = now;
         if let Some(editor) = &mut s.editor {
-            editor.tick_cursor_blink();
+            editor.blink_text_caret();
+        }
+        changed = true;
+    }
+    s.record_look(now);
+    s.record_motion_history(now);
+    if let (Some(session), Some(editor), Some(path)) = (&mut s.session, &s.editor, &s.path) {
+        if let Some(wait) = session.autosave(path, editor, now) {
+            tx.wake_after_key(AUTOSAVE_WAKE, std::time::Duration::from_secs_f64(wait));
+        }
+    }
+    let marked = s.studio_mark_due();
+    if marked {
+        tx.wake_after_key(LICENSE_WAKE, std::time::Duration::from_secs(1));
+    }
+    if marked != s.preview_mark.was_due {
+        s.preview_mark.was_due = marked;
+        if marked && !cfg!(test) {
+            crate::usage_telemetry::record_studio_tool_opened();
         }
         changed = true;
     }
@@ -1903,6 +2354,31 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         tx.request_poll();
     }
     changed
+}
+
+/// An open text block takes its keys before a focused button does, which
+/// would otherwise press itself on Space and Enter.
+fn capture_key(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The colour panels have fields of their own to type in.
+    if s.modals.is_open()
+        || s.busy_exporting()
+        || s.upscale.is_some()
+        || s.motion.active()
+        || s.picker.is_some()
+        || s.fill.is_some()
+    {
+        return false;
+    }
+    typed(s, ev, tx)
+}
+
+/// A key for the open text block, with whatever it copied.
+fn typed(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let taken = s.text_key(&ev.key, ev.mods);
+    if let Some(text) = s.clipboard_out.take() {
+        tx.copy(text);
+    }
+    taken
 }
 
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
@@ -1928,13 +2404,16 @@ fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             return true;
         }
         match &ev.key {
+            Key::Command('z') if ev.mods.shift => s.redo_motion(),
+            Key::Command('z') => s.undo_motion(),
+            Key::Command('y') => s.redo_motion(),
             Key::Text(text) if text == " " => s.toggle_playback(_tx),
             Key::Delete | Key::Backspace => s.delete_clip(_tx),
             _ => return false,
         }
         return true;
     }
-    if s.text_key(&ev.key, ev.mods) {
+    if typed(s, ev, _tx) {
         return true;
     }
     if matches!(&ev.key, Key::Text(text) if text == " ") {
@@ -1973,7 +2452,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
                 renderer.set_waker(waker);
             }
         }),
-        ..AppSpec::without_init("ApexShot Editor", size, view)
+        ..AppSpec::without_init(i18n::t("ApexShot Editor"), size, view)
     };
     let scheme = color_scheme(state.forced_dark);
     // Settings → Annotate → Always on top.
@@ -1982,7 +2461,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::register_image_editor(state.path.as_deref());
     run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
-        let app = App::new(spec(size)).with_state(state).color_scheme(scheme);
+        let app = wired(App::new(spec(size)).with_state(state)).color_scheme(scheme);
         #[cfg(target_os = "windows")]
         let app = app.window_options(rune::WindowOptions::default().always_on_top(pinned));
         app.titlebar(
@@ -1994,6 +2473,31 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::unregister();
     Ok(())
+}
+
+/// What the window does beyond its spec.
+fn wired(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
+    // Without it the desktop cannot tell whose window this is.
+    saving_on_close(app)
+        .app_id(crate::app_identity::app_id())
+        .on_key_capture(capture_key)
+        // Vietnamese, Chinese, Japanese and Korean typing, dead keys and the
+        // emoji picker all compose through the input method.
+        .on_ime(|s: &mut RuneImageEditorState, ime, _: &mut Tx| s.composed_input(ime))
+}
+
+/// Saves the document however the window goes, and keeps it open while an
+/// export is still being written.
+fn saving_on_close(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
+    app.on_close_request(|s: &mut RuneImageEditorState, _: &mut Tx| {
+        if s.busy_exporting() {
+            rune::CloseResponse::Defer
+        } else {
+            rune::CloseResponse::Close
+        }
+    })
+    .on_close(|s: &mut RuneImageEditorState, _: &mut Tx| s.save_document())
+    .on_quit(|s: &mut RuneImageEditorState, _: &mut Tx| s.save_document())
 }
 
 /// The window's own chrome follows the same theme as its contents.
@@ -2057,9 +2561,14 @@ mod tests {
         let rendered = editor.render_final_image().unwrap();
         let (width, height) = rendered.dimensions();
         RuneImageEditorState {
+            preview_mark: Default::default(),
+            seen_look: Some(Look::of(&editor)),
+            look_changed_at: f64::NEG_INFINITY,
             editor: Some(editor),
+            session: None,
             pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
             preview_size: (width as f32, height as f32),
+            shown_pose: Default::default(),
             title: "test.png — ApexShot Editor".to_string(),
             empty: false,
             path: None,
@@ -2082,6 +2591,8 @@ mod tests {
             renderer: None,
             overlay: Pixels::new(),
             gesture: Default::default(),
+            text_drag: None,
+            clipboard_out: None,
             pointer: [-1.0, -1.0],
             cursor: Cursor::Default,
             display_scale: 1.0,
@@ -2752,7 +3263,7 @@ mod tests {
             state.editor.as_mut().unwrap().selected_color = DrawColor::new(0.0, 1.0, 0.0, 1.0);
             let (x, y, width, height) = state.image_rect().unwrap();
             // Both ends sit in the empty band above the picture.
-            state.pointer_down(x + width * 0.2, y + height * 0.03, 1);
+            state.pointer_down(x + width * 0.2, y + height * 0.03, 1, false);
             state.pointer_move(x + width * 0.8, y + height * 0.08, false);
             state.pointer_up(x + width * 0.8, y + height * 0.08, false);
             let editor = state.editor.as_ref().unwrap();
@@ -2826,7 +3337,7 @@ mod tests {
 
     fn drag(state: &mut RuneImageEditorState, from: (f32, f32), to: (f32, f32)) {
         let (x, y) = at(state, from.0, from.1);
-        state.pointer_down(x, y, 1);
+        state.pointer_down(x, y, 1, false);
         let (x, y) = at(state, to.0, to.1);
         state.pointer_move(x, y, false);
         state.pointer_up(x, y, false);
@@ -2840,7 +3351,7 @@ mod tests {
     fn dragging_draws_the_armed_tool_and_shows_it_while_drawing() {
         let mut state = canvas_state(Tool::Obfuscate);
         let (x, y) = at(&state, 0.2, 0.2);
-        state.pointer_down(x, y, 1);
+        state.pointer_down(x, y, 1, false);
         let (x, y) = at(&state, 0.6, 0.5);
         state.pointer_move(x, y, false);
         assert!(matches!(
@@ -2852,6 +3363,297 @@ mod tests {
     }
 
     #[test]
+    fn a_posed_still_is_drawn_on_where_the_pointer_is() {
+        use crate::capture::editor::image_transform::StaticImageTransform;
+        use crate::capture::editor::types::Point;
+        let mut state = canvas_state(Tool::Box);
+        let pose = StaticImageTransform {
+            zoom: 1.3,
+            roll: 8.0,
+            ..StaticImageTransform::default()
+        };
+        assert!(state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_static_image_transform(pose));
+        assert!(state.pose_active());
+        state.render_preview(None);
+        // Posing opens the Background panel; picking a tool comes after.
+        state.select_tool(Tool::Box);
+        let t = state
+            .view_transform()
+            .expect("a posed still takes the pointer");
+        let (from, to) = (Point { x: 100.0, y: 80.0 }, Point { x: 260.0, y: 200.0 });
+        let (a, b) = (t.image_to_view(from), t.image_to_view(to));
+        state.pointer_down(a.x as f32, a.y as f32, 1, false);
+        state.pointer_move(b.x as f32, b.y as f32, false);
+        state.pointer_up(b.x as f32, b.y as f32, false);
+        match actions(&state) {
+            [AnnotationAction::Box { rect, .. }] => {
+                assert!(
+                    (rect.x - 100).abs() <= 2 && (rect.y - 80).abs() <= 2,
+                    "{rect:?}"
+                );
+                assert!((rect.width - 160).abs() <= 3 && (rect.height - 120).abs() <= 3);
+            }
+            other => panic!("expected one box, got {other:?}"),
+        }
+        // Text goes on the posed card too.
+        state.select_tool(Tool::Text);
+        let at = t.image_to_view(Point { x: 200.0, y: 250.0 });
+        state.pointer_down(at.x as f32, at.y as f32, 1, false);
+        state.pointer_up(at.x as f32, at.y as f32, false);
+        assert!(state.text_edit_active());
+        assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
+        state.commit_text_edit();
+        assert_eq!(actions(&state).len(), 2);
+    }
+
+    #[test]
+    fn a_tilted_still_maps_the_pointer_onto_the_exported_card_and_draws_live() {
+        use crate::capture::editor::image_transform::StaticImageTransform;
+        use crate::capture::editor::types::{BackgroundStyle, DrawColor, Point};
+        let mut state = canvas_state(Tool::Box);
+        let editor = state.editor.as_mut().unwrap();
+        editor.background_style = BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.0, 1.0, 1.0));
+        editor.background_padding = 40.0;
+        editor.shadow_opacity = 0.0;
+        assert!(editor.set_static_image_transform(StaticImageTransform {
+            pitch: 18.0,
+            yaw: -22.0,
+            roll: 6.0,
+            ..StaticImageTransform::default()
+        }));
+        state.render_preview(None);
+        let picture = state.editor.as_ref().unwrap().render_final_image().unwrap();
+        let t = state.view_transform().unwrap();
+        let (x, y, width, _) = state.image_rect().unwrap();
+        let scale = f64::from(picture.width()) / f64::from(width);
+        // Just inside each corner of the card is picture, just outside is fill.
+        for (at, inside) in [
+            ((4.0, 150.0), true),
+            ((396.0, 150.0), true),
+            ((200.0, 4.0), true),
+            ((200.0, 296.0), true),
+            ((-5.0, 150.0), false),
+            ((405.0, 150.0), false),
+            ((200.0, -5.0), false),
+            ((200.0, 305.0), false),
+        ] {
+            let view = t.image_to_view(Point { x: at.0, y: at.1 });
+            let pixel = picture.get_pixel(
+                ((view.x - f64::from(x)) * scale) as u32,
+                ((view.y - f64::from(y)) * scale) as u32,
+            );
+            assert_eq!(pixel[0] > 128, inside, "{at:?} {pixel:?}");
+        }
+        // The stroke shows on the overlay while the button is still down.
+        state.select_tool(Tool::Box);
+        let (from, to) = (Point { x: 100.0, y: 80.0 }, Point { x: 260.0, y: 200.0 });
+        let (a, b) = (t.image_to_view(from), t.image_to_view(to));
+        state.pointer_down(a.x as f32, a.y as f32, 1, false);
+        state.pointer_move(b.x as f32, b.y as f32, false);
+        let edge = t.image_to_view(Point { x: 180.0, y: 80.0 });
+        let overlay = state.overlay_image().expect("an overlay");
+        let drawn = (-4..=4)
+            .any(|dy| overlay.get_pixel(edge.x as u32, (edge.y + f64::from(dy)) as u32)[3] > 128);
+        assert!(drawn, "nothing under the pointer while dragging");
+    }
+
+    #[test]
+    fn a_band_style_reaches_the_export_and_the_posed_card() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(800, 500);
+        state.editor.as_mut().unwrap().background_style =
+            BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+        for style in [FrameStyle::LightInset, FrameStyle::DarkInset] {
+            state.set_frame_style(style);
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let card = editor
+                .background_layout_for(&editor.working_image)
+                .image_rect;
+            let y = (card.y + card.height / 2.0) as u32;
+            let edge = image.get_pixel(card.x as u32 + 6, y).0;
+            assert_ne!(edge, [255, 0, 0, 255], "{style:?} missing from the export");
+            let posed = editor.to_motion_card_image().unwrap();
+            assert_ne!(
+                posed.get_pixel(6, 250).0,
+                [255, 0, 0, 255],
+                "{style:?} posed"
+            );
+            assert_eq!(posed.get_pixel(400, 250).0, [255, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn glass_and_metal_go_round_the_picture_not_over_it() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(800, 500);
+        state.editor.as_mut().unwrap().background_style =
+            BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.5, 0.0, 1.0));
+        let render = |state: &RuneImageEditorState| {
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let card = editor
+                .background_layout_for(&editor.working_image)
+                .image_rect;
+            let unit = editor.frame_style.spec().border_thickness * 2.0;
+            let y = (card.y + card.height / 2.0) as u32;
+            (
+                image.get_pixel(card.x as u32 + 2, y).0,
+                image.get_pixel((card.x - unit / 2.0) as u32, y).0,
+            )
+        };
+        for style in [FrameStyle::LiquidGlass, FrameStyle::LiquidMetal] {
+            state.set_frame_style(style);
+            let (inside, outside) = render(&state);
+            assert_eq!(inside, [255, 0, 0, 255], "{style:?} covers the picture");
+            assert_ne!(outside, [0, 127, 0, 255], "{style:?} is missing");
+        }
+        state.set_frame_tint(DrawColor::new(0.1, 0.2, 1.0, 1.0));
+        let (_, blue) = render(&state);
+        assert!(
+            blue[2] > blue[0],
+            "the tint did not reach the band: {blue:?}"
+        );
+    }
+
+    #[test]
+    fn liquid_metal_opens_its_colour_panel_and_keeps_the_chosen_tint() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(400, 300);
+        state.select_tool(Tool::Background);
+        state.pick_frame_style(FrameStyle::LiquidMetal);
+        assert!(state.open_fill_kind() == Some(fill::FillKind::Frame));
+        let blue = DrawColor::new(0.2, 0.4, 1.0, 1.0);
+        let fill = state.editor.as_ref().unwrap().background_style.clone();
+        state.choose_fill_color(blue);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.border_color, blue);
+        assert_eq!(editor.background_style, fill, "the wallpaper stays");
+        state.pick_frame_style(FrameStyle::LiquidMetal);
+        assert_eq!(state.frame_tint(), blue);
+    }
+
+    #[test]
+    fn annotations_wait_for_the_tilted_picture_before_they_move() {
+        use crate::capture::editor::image_transform::StaticImageTransform;
+        use crate::capture::editor::types::Point;
+        let mut state = canvas_state(Tool::Box);
+        drag(&mut state, (0.2, 0.2), (0.6, 0.6));
+        let corner = Point { x: 80.0, y: 60.0 };
+        let level = state.view_transform().unwrap().image_to_view(corner);
+        assert!(state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_static_image_transform(StaticImageTransform {
+                yaw: 30.0,
+                ..StaticImageTransform::default()
+            }));
+        // The tilted picture is still on its way.
+        let waiting = state.view_transform().unwrap().image_to_view(corner);
+        assert_eq!((waiting.x, waiting.y), (level.x, level.y));
+        state.render_preview(None);
+        let tilted = state.view_transform().unwrap().image_to_view(corner);
+        assert!((tilted.x - level.x).hypot(tilted.y - level.y) > 5.0);
+    }
+
+    #[test]
+    fn chrome_takes_on_the_colour_of_what_is_around_it() {
+        use crate::capture::editor::types::{BackgroundStyle, DrawColor, FrameStyle};
+        // The band's colour halfway down the left side, over a fill.
+        let band = |fill: DrawColor| {
+            let mut state = test_state_sized(400, 300);
+            state.editor.as_mut().unwrap().background_style = BackgroundStyle::PlainColor(fill);
+            state.set_frame_style(FrameStyle::LiquidMetal);
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let card = editor
+                .background_layout_for(&editor.working_image)
+                .image_rect;
+            image
+                .get_pixel((card.x - 1.5) as u32, (card.y + card.height / 2.0) as u32)
+                .0
+        };
+        let red = band(DrawColor::new(1.0, 0.1, 0.1, 1.0));
+        let blue = band(DrawColor::new(0.1, 0.1, 1.0, 1.0));
+        assert!(
+            i32::from(red[0]) - i32::from(red[2]) > i32::from(blue[0]) - i32::from(blue[2]) + 20,
+            "{red:?} {blue:?}"
+        );
+    }
+
+    #[test]
+    fn every_offered_frame_is_the_same_width() {
+        use crate::capture::editor::types::{FrameStyle, FRAME_WIDTH};
+        for style in FrameStyle::OFFERED {
+            if style == FrameStyle::Default {
+                continue;
+            }
+            let spec = style.spec();
+            let rim = spec.outer1.map_or(0.0, |outer| outer.thickness);
+            assert_eq!(spec.border_thickness + rim, FRAME_WIDTH, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn the_metal_colour_popover_opens_beside_its_swatches() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(400, 300);
+        state.select_tool(Tool::Background);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("appearance-toggle-style");
+        rt.frame(0.05);
+        rt.click("frame-style-liquid metal");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let (row_x, row_y) = rt.find("metal-row").expect("the ready metals");
+        let (x, y) = rt.find("fill-popover").expect("the colour popover");
+        assert!(x > row_x + 100.0, "{x} beside {row_x}");
+        assert!((y - row_y).abs() < 260.0, "{y} level with {row_y}");
+        assert!(rt.find("fill-tabs").is_none(), "a metal has no gradient");
+        rt.click("Gold");
+        rt.frame(0.3);
+        assert!(rt.find("fill-popover").is_some());
+        assert!(rt.state.frame_tint().r > 0.9 && rt.state.frame_tint().b < 0.5);
+    }
+
+    #[test]
+    fn the_offset_sheet_shows_past_its_border() {
+        use crate::capture::editor::types::FrameStyle;
+        for (width, height) in [(400, 300), (1920, 1080), (3000, 1800)] {
+            let mut state = test_state_sized(width, height);
+            state.editor.as_mut().unwrap().background_style =
+                BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+            state.set_frame_style(FrameStyle::Retro);
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let layout = editor.background_layout_for(&editor.working_image);
+            let unit = layout.scale_factor * layout.draw_scale;
+            let card = layout.image_rect;
+            // Past the border's own edge, on the sheet's side only.
+            let past = card.x + card.width + 5.5 * unit;
+            let middle = (card.y + card.height / 2.0) as u32;
+            let sheet = image.get_pixel(past as u32, middle);
+            let other_side = image.get_pixel((card.x - 5.5 * unit) as u32, middle);
+            assert!(sheet[0] < 60, "{width}: no sheet {sheet:?}");
+            assert!(
+                other_side[0] > 200,
+                "{width}: sheet on both sides {other_side:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_curved_arrow_bends_by_its_middle_handle() {
         let mut state = canvas_state(Tool::Arrow);
         state.editor.as_mut().unwrap().arrow_style =
@@ -2860,7 +3662,7 @@ mod tests {
         assert_eq!(actions(&state).len(), 1);
         // Pressing the arrow selects it, then the middle handle pulls it.
         let (x, y) = at(&state, 0.35, 0.5);
-        state.pointer_down(x, y, 1);
+        state.pointer_down(x, y, 1, false);
         state.pointer_up(x, y, false);
         drag(&mut state, (0.5, 0.5), (0.5, 0.2));
         match &actions(&state)[0] {
@@ -2872,23 +3674,490 @@ mod tests {
         }
     }
 
-    #[test]
-    fn typed_text_is_committed_and_escape_discards_it() {
-        let mut state = canvas_state(Tool::Text);
-        let (x, y) = at(&state, 0.2, 0.3);
-        state.pointer_down(x, y, 1);
+    fn click(state: &mut RuneImageEditorState, fx: f32, fy: f32, clicks: u32) {
+        let (x, y) = at(state, fx, fy);
+        state.pointer_down(x, y, clicks, false);
         state.pointer_up(x, y, false);
-        assert!(state.text_edit_active());
-        assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
-        state.commit_text_edit();
-        assert!(matches!(&actions(&state)[0], AnnotationAction::Text { text, .. } if text == "Hi"));
+    }
 
-        let (x, y) = at(&state, 0.2, 0.8);
-        state.pointer_down(x, y, 1);
-        state.text_key(&Key::Text("no".into()), Mods::default());
-        state.text_key(&Key::Escape, Mods::default());
+    fn press(state: &mut RuneImageEditorState, key: Key, mods: Mods) {
+        assert!(state.text_key(&key, mods), "{key:?}");
+    }
+
+    fn type_text(state: &mut RuneImageEditorState, text: &str) {
+        press(state, Key::Text(text.into()), Mods::default());
+    }
+
+    const CTRL: Mods = Mods {
+        shift: false,
+        cmd: true,
+        alt: false,
+        ctrl: true,
+        logo: false,
+    };
+
+    fn written(state: &RuneImageEditorState, index: usize) -> &str {
+        match &actions(state)[index] {
+            AnnotationAction::Text { text, .. } => text,
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    fn block(
+        state: &RuneImageEditorState,
+        index: usize,
+    ) -> crate::capture::editor::render::TextBlock {
+        state.editor.as_ref().unwrap().text_block(index).unwrap()
+    }
+
+    /// Where a point of the picture is on screen.
+    fn on_screen(state: &RuneImageEditorState, x: f64, y: f64) -> (f32, f32) {
+        let at = state
+            .view_transform()
+            .unwrap()
+            .image_to_view(crate::capture::editor::types::Point { x, y });
+        (at.x as f32, at.y as f32)
+    }
+
+    fn drag_points(state: &mut RuneImageEditorState, from: (f32, f32), to: (f32, f32)) {
+        state.pointer_down(from.0, from.1, 1, false);
+        state.pointer_move(to.0, to.1, false);
+        state.pointer_up(to.0, to.1, false);
+    }
+
+    #[test]
+    fn escape_keeps_typed_text_and_one_undo_takes_the_block_back() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.3, 1);
+        assert!(state.text_edit_active());
+        type_text(&mut state, "godwin");
+        press(&mut state, Key::Enter, Mods::default());
+        type_text(&mut state, "mayodi");
+        press(&mut state, Key::Escape, Mods::default());
+        assert!(!state.text_edit_active());
+        assert_eq!(written(&state, 0), "godwin\nmayodi");
+        state.undo();
+        assert!(actions(&state).is_empty());
+        state.redo();
+        assert_eq!(written(&state, 0), "godwin\nmayodi");
+
+        // A block nothing was typed into leaves no trace and no undo step.
+        click(&mut state, 0.2, 0.8, 1);
+        click(&mut state, 0.7, 0.8, 1);
         assert!(!state.text_edit_active());
         assert_eq!(actions(&state).len(), 1);
+        state.undo();
+        assert!(actions(&state).is_empty());
+    }
+
+    #[test]
+    fn the_selection_box_follows_the_letters_as_they_are_typed() {
+        let mut state = canvas_state(Tool::Text);
+        state.editor.as_mut().unwrap().text_font_family = "Monospace".into();
+        click(&mut state, 0.1, 0.3, 1);
+        let narrow = block(&state, 0).frame();
+        type_text(&mut state, "godwin mayodi");
+        let wide = block(&state, 0).frame();
+        assert!(wide.w > narrow.w * 3.0, "{narrow:?} {wide:?}");
+        assert_eq!(wide.h, narrow.h, "one line stays one line");
+        state.commit_text_edit();
+        // Closing the block moves nothing.
+        assert_eq!(block(&state, 0).frame(), wide);
+    }
+
+    #[test]
+    fn an_auto_block_wraps_at_the_right_edge_of_the_picture() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.6, 0.2, 1);
+        type_text(
+            &mut state,
+            "a sentence far too long for what is left of the row",
+        );
+        let frame = block(&state, 0).frame();
+        assert!(frame.right() <= 400.5, "{frame:?}");
+        assert!(frame.h > 40.0, "{frame:?}");
+    }
+
+    #[test]
+    fn clicking_a_block_edits_it_where_the_pointer_is() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.1, 0.3, 1);
+        type_text(&mut state, "AB");
+        press(&mut state, Key::Escape, Mods::default());
+        // Between the two letters.
+        let (x, top, height) = block(&state, 0).caret(1);
+        let (x, y) = on_screen(&state, x, top + height / 2.0);
+        state.pointer_down(x, y, 1, false);
+        state.pointer_up(x, y, false);
+        assert!(state.text_edit_active());
+        type_text(&mut state, "-");
+        state.commit_text_edit();
+        assert_eq!(written(&state, 0), "A-B");
+        assert_eq!(actions(&state).len(), 1);
+        state.undo();
+        assert_eq!(written(&state, 0), "AB");
+    }
+
+    #[test]
+    fn words_are_selected_copied_cut_and_restored() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.1, 0.3, 1);
+        type_text(&mut state, "hello");
+        type_text(&mut state, " ");
+        type_text(&mut state, "world");
+        press(&mut state, Key::Command('a'), CTRL);
+        press(&mut state, Key::Command('c'), CTRL);
+        assert_eq!(state.clipboard_out.take().as_deref(), Some("hello world"));
+        press(&mut state, Key::End, Mods::default());
+        press(
+            &mut state,
+            Key::Left,
+            Mods {
+                shift: true,
+                ..CTRL
+            },
+        );
+        press(&mut state, Key::Command('x'), CTRL);
+        assert_eq!(state.clipboard_out.take().as_deref(), Some("world"));
+        assert_eq!(written(&state, 0), "hello ");
+        press(&mut state, Key::Command('z'), CTRL);
+        assert_eq!(written(&state, 0), "hello world");
+        press(
+            &mut state,
+            Key::Command('z'),
+            Mods {
+                shift: true,
+                ..CTRL
+            },
+        );
+        assert_eq!(written(&state, 0), "hello ");
+        press(&mut state, Key::Backspace, CTRL);
+        assert_eq!(written(&state, 0), "");
+    }
+
+    #[test]
+    fn a_dragged_box_fixes_the_width_and_its_handles_resize_and_scale() {
+        use crate::capture::editor::types::TextShapeKind;
+        let mut state = canvas_state(Tool::Text);
+        // A callout's drag leads its pointer instead, so this one is a label.
+        state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_text_shape(TextShapeKind::Label);
+        drag(&mut state, (0.1, 0.2), (0.4, 0.2));
+        type_text(&mut state, "one two three four five");
+        let narrow = block(&state, 0).frame();
+        assert!(narrow.w < 160.0 && narrow.h > 60.0, "{narrow:?}");
+        state.commit_text_edit();
+
+        // The right handle widens it and the lines reflow.
+        let from = on_screen(&state, narrow.right(), narrow.y + narrow.h / 2.0);
+        drag_points(&mut state, from, (from.0 + 400.0, from.1));
+        let wide = block(&state, 0).frame();
+        assert!(wide.w > narrow.w + 100.0 && wide.h < narrow.h, "{wide:?}");
+        assert!((wide.x - narrow.x).abs() < 0.5);
+
+        // The corner scales the letters from the top left.
+        let size = |state: &RuneImageEditorState| match &actions(state)[0] {
+            AnnotationAction::Text { font, .. } => font.size,
+            _ => unreachable!(),
+        };
+        let before = size(&state);
+        let from = on_screen(&state, wide.right(), wide.bottom());
+        drag_points(&mut state, from, (from.0 + 80.0, from.1 + 30.0));
+        let scaled = block(&state, 0).frame();
+        assert!(size(&state) > before * 1.1);
+        assert!((scaled.x - wide.x).abs() < 1.0 && (scaled.y - wide.y).abs() < 1.0);
+        assert!((f64::from(state.text_size()) - size(&state)).abs() < 0.5);
+
+        // Each drag is one undo step.
+        state.undo();
+        assert_eq!(size(&state), before);
+        state.undo();
+        assert_eq!(block(&state, 0).frame(), narrow);
+    }
+
+    #[test]
+    fn dragging_a_block_moves_it_without_opening_it() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.3, 1);
+        type_text(&mut state, "move me");
+        state.commit_text_edit();
+        let was = block(&state, 0).frame();
+        let from = on_screen(&state, was.x + was.w / 2.0, was.y + was.h / 2.0);
+        drag_points(&mut state, from, (from.0 + 100.0, from.1 + 60.0));
+        let now = block(&state, 0).frame();
+        assert!(!state.text_edit_active());
+        assert!(now.x > was.x + 20.0 && now.y > was.y + 10.0, "{now:?}");
+        state.undo();
+        assert_eq!(block(&state, 0).frame(), was);
+    }
+
+    #[test]
+    fn a_callout_is_dragged_from_what_it_points_at_and_its_tip_follows() {
+        use crate::capture::editor::types::{TextShape, TextShapeKind};
+        let mut state = canvas_state(Tool::Text);
+        state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_text_shape(TextShapeKind::Callout);
+        // Green on the picture's solid red, to find it in the export.
+        state.apply_color(DrawColor::new(0.0, 1.0, 0.0, 1.0));
+        drag(&mut state, (0.8, 0.8), (0.2, 0.3));
+        type_text(&mut state, "Pointy note");
+        state.commit_text_edit();
+        let tip = |state: &RuneImageEditorState| match &actions(state)[0] {
+            AnnotationAction::Text {
+                shape: TextShape::Callout { tail },
+                ..
+            } => *tail,
+            other => panic!("expected a callout, got {other:?}"),
+        };
+        assert!((tip(&state).x - 320.0).abs() < 2.0, "{:?}", tip(&state));
+        assert!((tip(&state).y - 240.0).abs() < 2.0);
+
+        let from = on_screen(&state, tip(&state).x, tip(&state).y);
+        let to = on_screen(&state, 200.0, 280.0);
+        drag_points(&mut state, from, to);
+        assert!((tip(&state).x - 200.0).abs() < 2.0 && (tip(&state).y - 280.0).abs() < 2.0);
+
+        // The pointer is painted into the export, below the block.
+        let image = state.editor.as_ref().unwrap().render_final_image().unwrap();
+        let below = block(&state, 0).frame().bottom() as u32 + 4;
+        let painted = image
+            .enumerate_pixels()
+            .filter(|(_, y, p)| *y > below && p[0] < 100 && p[1] > 150)
+            .count();
+        assert!(painted > 100, "{painted}");
+    }
+
+    #[test]
+    fn a_new_label_points_under_itself_until_its_tip_is_dragged() {
+        use crate::capture::editor::types::TextShape;
+        let mut state = canvas_state(Tool::Text);
+        let tip = |state: &RuneImageEditorState| match &actions(state)[0] {
+            AnnotationAction::Text {
+                shape: TextShape::Callout { tail },
+                ..
+            } => *tail,
+            other => panic!("expected a callout, got {other:?}"),
+        };
+        click(&mut state, 0.2, 0.3, 1);
+        type_text(&mut state, "Hello");
+        let below = tip(&state).y - block(&state, 0).frame().bottom();
+        press(&mut state, Key::Enter, Mods::default());
+        type_text(&mut state, "Guys");
+        // The tip stays the same way under the taller block.
+        assert!((tip(&state).y - block(&state, 0).frame().bottom() - below).abs() < 0.5);
+        state.commit_text_edit();
+
+        let from = on_screen(&state, tip(&state).x, tip(&state).y);
+        let to = on_screen(&state, 300.0, 250.0);
+        drag_points(&mut state, from, to);
+        assert!((tip(&state).x - 300.0).abs() < 2.0 && (tip(&state).y - 250.0).abs() < 2.0);
+        // Once dragged it points at that spot, whatever is typed.
+        let target = tip(&state);
+        click(&mut state, 0.9, 0.9, 1);
+        let (x, top, height) = block(&state, 0).caret(0);
+        let (x, y) = on_screen(&state, x + 1.0, top + height / 2.0);
+        state.pointer_down(x, y, 1, false);
+        state.pointer_up(x, y, false);
+        type_text(&mut state, "Oh ");
+        assert_eq!(tip(&state), target);
+    }
+
+    #[test]
+    fn markers_carry_a_pointer_that_a_drag_aims() {
+        let tail = |state: &RuneImageEditorState, index: usize| match &actions(state)[index] {
+            AnnotationAction::Number { tail, position, .. } => (*position, *tail),
+            other => panic!("expected a marker, got {other:?}"),
+        };
+        let mut state = canvas_state(Tool::Number);
+        click(&mut state, 0.2, 0.3, 1);
+        let (centre, tip) = tail(&state, 0);
+        let tip = tip.expect("a new marker points");
+        assert!(tip.x > centre.x && tip.y > centre.y);
+
+        // Dragged from what it points at to where it sits.
+        drag(&mut state, (0.7, 0.7), (0.5, 0.4));
+        let (centre, tip) = tail(&state, 1);
+        assert!((centre.x - 200.0).abs() < 2.0 && (centre.y - 120.0).abs() < 2.0);
+        let tip = tip.unwrap();
+        assert!((tip.x - 280.0).abs() < 2.0 && (tip.y - 210.0).abs() < 2.0);
+
+        // The selected marker's tip drags, as one undo step.
+        let from = on_screen(&state, tip.x, tip.y);
+        let to = on_screen(&state, 100.0, 250.0);
+        drag_points(&mut state, from, to);
+        assert!((tail(&state, 1).1.unwrap().x - 100.0).abs() < 2.0);
+        state.undo();
+        assert!((tail(&state, 1).1.unwrap().x - 280.0).abs() < 2.0);
+
+        // The toggle takes it off the selected marker and the ones after.
+        click(&mut state, 0.5, 0.4, 1);
+        assert!(state.editor.as_mut().unwrap().set_number_pointer(false));
+        assert_eq!(tail(&state, 1).1, None);
+        click(&mut state, 0.85, 0.2, 1);
+        assert_eq!(tail(&state, 2).1, None);
+
+        // The pointer is painted into the export.
+        let image = state.editor.as_ref().unwrap().render_final_image().unwrap();
+        let (centre, tip) = tail(&state, 0);
+        let tip = tip.unwrap();
+        let inside = image.get_pixel(
+            ((centre.x + tip.x * 3.0) / 4.0) as u32,
+            ((centre.y + tip.y * 3.0) / 4.0) as u32,
+        );
+        // The picture is solid red and the marker is not.
+        assert!(inside[0] < 60, "{inside:?}");
+    }
+
+    #[test]
+    fn styling_while_typing_belongs_to_the_same_undo_step() {
+        use crate::capture::editor::types::{FontStyle, TextShape, TextShapeKind};
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.4, 1);
+        type_text(&mut state, "note");
+        state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_text_shape(TextShapeKind::Label);
+        press(&mut state, Key::Command('b'), CTRL);
+        state.set_text_size(32.0);
+        state.apply_color(DrawColor::new(0.0, 0.0, 1.0, 1.0));
+        type_text(&mut state, "!");
+        state.commit_text_edit();
+        match &actions(&state)[0] {
+            AnnotationAction::Text {
+                shape,
+                font,
+                color,
+                text,
+                ..
+            } => {
+                assert_eq!(*shape, TextShape::Label);
+                assert_eq!(font.style, FontStyle::Bold);
+                assert_eq!((color.b, color.r), (1.0, 0.0));
+                assert_eq!(text, "note!");
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+        state.undo();
+        assert!(actions(&state).is_empty());
+    }
+
+    #[test]
+    fn a_selected_block_opens_with_enter_and_leaves_with_delete() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.3, 1);
+        type_text(&mut state, "hi");
+        press(&mut state, Key::Escape, Mods::default());
+        assert!(state.handle_key(&Key::Enter, Mods::default()));
+        assert!(state.text_edit_active());
+        press(&mut state, Key::Escape, Mods::default());
+        assert!(state.handle_key(&Key::Delete, Mods::default()));
+        assert!(actions(&state).is_empty());
+        state.undo();
+        assert_eq!(written(&state, 0), "hi");
+    }
+
+    #[test]
+    fn ctrl_v_pastes_into_the_open_text_box() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = App::new(spec)
+            .with_state(canvas_state(Tool::Text))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        let clipboard = rune::clipboard::memory();
+        clipboard.set_text("two\r\nlines");
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            let (x, y) = at(s, 0.2, 0.3);
+            s.pointer_down(x, y, 1, false);
+            s.pointer_up(x, y, false);
+        });
+        rt.key(KeyEvent {
+            key: Key::Command('v'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        let editor = rt.state.editor.as_ref().unwrap();
+        assert_eq!(editor.editing_text(), Some("two\nlines"));
+    }
+
+    #[test]
+    fn an_input_method_composes_into_the_open_block() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = wired(App::new(spec).with_state(canvas_state(Tool::Text)))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            let (x, y) = at(s, 0.3, 0.5);
+            s.pointer_down(x, y, 1, false);
+            s.pointer_up(x, y, false);
+        });
+        rt.frame(0.1);
+        rt.ime(rune::Ime::Preedit("tie".into(), Some((3, 3)), Vec::new()));
+        rt.frame(0.2);
+        rt.ime(rune::Ime::Preedit("tiế".into(), Some((5, 5)), Vec::new()));
+        rt.frame(0.3);
+        rt.ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
+        rt.ime(rune::Ime::Commit("tiếng".into()));
+        rt.frame(0.4);
+        let editor = rt.state.editor.as_ref().unwrap();
+        assert_eq!(editor.editing_text(), Some("tiếng"));
+
+        // What is still composing when the block closes is kept.
+        rt.ime(rune::Ime::Preedit(" Việt".into(), None, Vec::new()));
+        rt.frame(0.5);
+        rt.update(|s, _| s.commit_text_edit());
+        assert!(matches!(
+            &actions(&rt.state)[0],
+            AnnotationAction::Text { text, .. } if text == "tiếng Việt"
+        ));
+    }
+
+    #[test]
+    fn keys_keep_typing_after_a_toolbar_button_is_used() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = wired(App::new(spec).with_state(canvas_state(Tool::Text)))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            let (x, y) = at(s, 0.3, 0.5);
+            s.pointer_down(x, y, 1, false);
+            s.pointer_up(x, y, false);
+            assert!(s.text_key(&Key::Text("a".into()), Mods::default()));
+        });
+        rt.frame(0.1);
+        rt.click("option-text-bold");
+        rt.frame(0.2);
+        for key in [Key::Text(" ".into()), Key::Enter, Key::Text("b".into())] {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.3);
+        }
+        let editor = rt.state.editor.as_ref().unwrap();
+        assert_eq!(editor.editing_text(), Some("a \nb"));
     }
 
     #[test]
@@ -2896,7 +4165,7 @@ mod tests {
         let mut state = canvas_state(Tool::Number);
         for (fx, fy) in [(0.25, 0.3), (0.75, 0.7), (0.25, 0.3)] {
             let (x, y) = at(&state, fx, fy);
-            state.pointer_down(x, y, 1);
+            state.pointer_down(x, y, 1, false);
             state.pointer_up(x, y, false);
         }
         assert_eq!(actions(&state).len(), 2);
@@ -3126,13 +4395,74 @@ mod tests {
     }
 
     #[test]
+    fn drawing_settings_shape_what_is_drawn() {
+        let config = crate::config::AppConfig {
+            annotate_inverse_arrow: true,
+            annotate_smooth_drawing: false,
+            annotate_draw_shadow: true,
+            annotate_auto_expand: true,
+            ..Default::default()
+        };
+        let mut state = canvas_state(Tool::Arrow);
+        apply_drawing_settings(state.editor.as_mut().unwrap(), &config);
+        drag(&mut state, (0.2, 0.5), (0.8, 0.5));
+        let editor = state.editor.as_ref().unwrap();
+        assert!(editor.auto_expand_canvas && !editor.smooth_drawing_enabled);
+        assert!(matches!(
+            &editor.actions[0],
+            AnnotationAction::Arrow {
+                shadow: true,
+                reversed: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_studio_look_wears_the_preview_mark_until_licensed() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.state.preview_mark.assume_license(false);
+        rt.frame(0.0);
+        assert!(rt.find("studio-mark").is_none());
+        rt.state.set_frame_style(FrameStyle::Retro);
+        rt.invalidate();
+        rt.frame(0.1);
+        let (x, y) = rt.find("studio-mark").expect("the mark over a Studio look");
+        let (left, top, width, height) = rt.state.image_rect().unwrap();
+        assert!((x - theme::SIDEBAR_WIDTH - left - width / 2.0).abs() < 40.0);
+        assert!((y - top - height / 2.0).abs() < 40.0);
+        let mark = rt.state.studio_mark().unwrap();
+        let (_, _, pixels) = mark.pixels.to_rgba().unwrap();
+        assert!(
+            pixels.chunks(4).any(|pixel| pixel[3] > 200),
+            "it is painted"
+        );
+        // Cropping hides it, and so does a licence.
+        rt.state.select_tool(Tool::Crop);
+        assert!(rt.state.studio_mark().is_none());
+        rt.state.select_tool(Tool::Pen);
+        rt.state.preview_mark.assume_license(true);
+        assert!(rt.state.studio_mark().is_none());
+        // Motion is Studio content whatever the still's look.
+        rt.state.set_frame_style(FrameStyle::Default);
+        rt.state.preview_mark.assume_license(false);
+        rt.click("switch-motion");
+        assert!(rt.state.studio_mark().is_some());
+    }
+
+    #[test]
     fn keyboard_shortcuts_select_tools_and_undo() {
         let mut state = test_state_sized(400, 300);
         state.canvas_size = [1000.0, 700.0];
         assert!(state.handle_key(&Key::Text("p".to_string()), Mods::default()));
         assert_eq!(state.active_tool(), Tool::Pen);
         let (x, y, width, height) = state.image_rect().unwrap();
-        state.pointer_down(x + width * 0.2, y + height * 0.2, 1);
+        state.pointer_down(x + width * 0.2, y + height * 0.2, 1, false);
         state.pointer_move(x + width * 0.5, y + height * 0.5, false);
         state.pointer_up(x + width * 0.5, y + height * 0.5, false);
         assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);

@@ -7142,3 +7142,483 @@ msgstr "Zoom arrière"
 
 msgid "or open a file to start editing"
 msgstr "ou ouvrez un fichier pour commencer le montage"
+
+msgid "Close without saving?"
+msgstr "Fermer sans enregistrer ?"
+
+msgid "Opened {name} in the classic editor"
+msgstr "{name} ouvert dans l’éditeur classique"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "Impossible d’ouvrir l’éditeur classique : {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "Ce préréglage nécessite l’éditeur classique"
+
+msgid "Scroll the timeline"
+msgstr "Faire défiler la chronologie"
+
+msgid "Saved edits not restored"
+msgstr "Modifications enregistrées non restaurées"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "L’image a été ouverte telle qu’elle est sur le disque, sans ses modifications enregistrées."
+
+msgid "Saved background not restored"
+msgstr "Arrière-plan enregistré non restauré"
+
+msgid "The background image is missing, so it was left out."
+msgstr "L’image d’arrière-plan est introuvable, elle a donc été omise."
+
+msgid "Image not opened"
+msgstr "Image non ouverte"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "Impossible de restaurer ses modifications enregistrées, et l’afficher sans elles pourrait révéler ce qu’elles masquent."
+
+msgid "Open another image?"
+msgstr "Ouvrir une autre image ?"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "Vos modifications de {name} sont enregistrées et reviendront à sa réouverture."
+
+msgid "Drag the knob or click anywhere"
+msgstr "Faites glisser le bouton ou cliquez n’importe où"
+
+msgid "Drag to move the view"
+msgstr "Faites glisser pour déplacer la vue"
+
+msgid "Highlighter mode"
+msgstr "Mode du surligneur"
+
+msgid "Numbering"
+msgstr "Numérotation"
+
+msgid "Lower start"
+msgstr "Diminuer le numéro de départ"
+
+msgid "Raise start"
+msgstr "Augmenter le numéro de départ"
+
+msgid "Number size"
+msgstr "Taille du numéro"
+
+msgid "Crop ratio"
+msgstr "Format de recadrage"
+
+msgid "Canvas ratio"
+msgstr "Format de la toile"
+
+msgid "Switch to {name}"
+msgstr "Passer à {name}"
+
+msgid "Color {number}"
+msgstr "Couleur {number}"
+
+msgid "Export 4×"
+msgstr "Exporter en 4×"
+
+msgid "Choose color"
+msgstr "Choisir une couleur"
+
+msgid "Wallpaper {number}"
+msgstr "Fond d’écran {number}"
+
+msgid "Use this wallpaper"
+msgstr "Utiliser ce fond d’écran"
+
+msgid "Motion {number}"
+msgstr "Mouvement {number}"
+
+msgid "Clear effects"
+msgstr "Effacer les effets"
+
+msgid "Exit Animations"
+msgstr "Animations de sortie"
+
+msgid "Back 1s"
+msgstr "Reculer de 1 s"
+
+msgid "Forward 1s"
+msgstr "Avancer de 1 s"
+
+msgid "Zoom {amount}×"
+msgstr "Zoom {amount}×"
+
+msgid "Pan"
+msgstr "Panoramique"
+
+msgid "Hold"
+msgstr "Maintien"
+
+msgid "{effect} out"
+msgstr "{effect} (sortie)"
+
+msgid "{effect} in"
+msgstr "{effect} (entrée)"
+
+msgid "+ Exit"
+msgstr "+ Sortie"
+
+msgid "+ Enter"
+msgstr "+ Entrée"
+
+msgid "Go"
+msgstr "C’est"
+
+msgid "live"
+msgstr "parti"
+
+msgid "now"
+msgstr "maintenant"
+
+msgid "First line"
+msgstr "Première ligne"
+
+msgid "then next"
+msgstr "puis la suivante"
+
+msgid "All lines"
+msgstr "Toutes les lignes"
+
+msgid "together"
+msgstr "ensemble"
+
+msgid "Line {number}"
+msgstr "Ligne {number}"
+
+msgid "Type your text"
+msgstr "Saisissez le texte"
+
+msgid "Emphasis Animations"
+msgstr "Animations d’accentuation"
+
+msgid "Search fonts"
+msgstr "Rechercher des polices"
+
+msgid "Choose background image"
+msgstr "Choisir une image d’arrière-plan"
+
+msgid "Charcoal"
+msgstr "Anthracite"
+
+msgid "Dark gray"
+msgstr "Gris foncé"
+
+msgid "Gray"
+msgstr "Gris"
+
+msgid "Silver"
+msgstr "Argent"
+
+msgid "Light gray"
+msgstr "Gris clair"
+
+msgid "Maroon"
+msgstr "Bordeaux"
+
+msgid "Crimson"
+msgstr "Cramoisi"
+
+msgid "Red"
+msgstr "Rouge"
+
+msgid "Coral"
+msgstr "Corail"
+
+msgid "Salmon"
+msgstr "Saumon"
+
+msgid "Rose"
+msgstr "Vieux rose"
+
+msgid "Pink"
+msgstr "Rose"
+
+msgid "Light pink"
+msgstr "Rose clair"
+
+msgid "Brown"
+msgstr "Marron"
+
+msgid "Tan"
+msgstr "Fauve"
+
+msgid "Beige"
+msgstr "Beige"
+
+msgid "Orange"
+msgstr "Orange"
+
+msgid "Peach"
+msgstr "Pêche"
+
+msgid "Gold"
+msgstr "Or"
+
+msgid "Yellow"
+msgstr "Jaune"
+
+msgid "Cream"
+msgstr "Crème"
+
+msgid "Olive"
+msgstr "Olive"
+
+msgid "Lime"
+msgstr "Citron vert"
+
+msgid "Green"
+msgstr "Vert"
+
+msgid "Dark green"
+msgstr "Vert foncé"
+
+msgid "Mint"
+msgstr "Menthe"
+
+msgid "Teal"
+msgstr "Bleu canard"
+
+msgid "Turquoise"
+msgstr "Turquoise"
+
+msgid "Cyan"
+msgstr "Cyan"
+
+msgid "Sky blue"
+msgstr "Bleu ciel"
+
+msgid "Blue"
+msgstr "Bleu"
+
+msgid "Royal blue"
+msgstr "Bleu roi"
+
+msgid "Navy"
+msgstr "Bleu marine"
+
+msgid "Indigo"
+msgstr "Indigo"
+
+msgid "Purple"
+msgstr "Violet pourpre"
+
+msgid "Violet"
+msgstr "Violet"
+
+msgid "Lavender"
+msgstr "Lavande"
+
+msgid "Plum"
+msgstr "Prune"
+
+msgid "Clean"
+msgstr "Net"
+
+msgid "Smoke"
+msgstr "Fumé"
+
+msgid "Prism"
+msgstr "Prisme"
+
+msgid "Pearl"
+msgstr "Perle"
+
+msgid "Slate"
+msgstr "Ardoise"
+
+msgid "Halo"
+msgstr "Halo"
+
+msgid "Ink"
+msgstr "Encre"
+
+msgid "Offset"
+msgstr "Décalage"
+
+msgid "Bevel"
+msgstr "Biseau"
+
+msgid "Cascade"
+msgstr "Cascade"
+
+msgid "Slide Right"
+msgstr "Glisser vers la droite"
+
+msgid "Slide Left"
+msgstr "Glisser vers la gauche"
+
+msgid "Drop"
+msgstr "Chute"
+
+msgid "Rise"
+msgstr "Montée"
+
+msgid "Scatter In"
+msgstr "Rassemblement"
+
+msgid "Reveal"
+msgstr "Révélation"
+
+msgid "Fade Up"
+msgstr "Fondu vers le haut"
+
+msgid "Fade Down"
+msgstr "Fondu vers le bas"
+
+msgid "Letters Rise"
+msgstr "Lettres montantes"
+
+msgid "Wave"
+msgstr "Vague"
+
+msgid "Shimmer"
+msgstr "Miroitement"
+
+msgid "Twinkle"
+msgstr "Scintillement"
+
+msgid "Pulse"
+msgstr "Pulsation"
+
+msgid "Grow"
+msgstr "Agrandir"
+
+msgid "Typewriter Out"
+msgstr "Machine à écrire (sortie)"
+
+msgid "Pop Out"
+msgstr "Éclatement"
+
+msgid "Cascade Out"
+msgstr "Cascade de sortie"
+
+msgid "Scatter"
+msgstr "Dispersion"
+
+msgid "Sink"
+msgstr "Enfoncement"
+
+msgid "Lift"
+msgstr "Élévation"
+
+msgid "Shrink"
+msgstr "Rétrécir"
+
+msgid "Expand"
+msgstr "Étendre"
+
+msgid "Letters Sink"
+msgstr "Lettres descendantes"
+
+msgid "Letter"
+msgstr "Lettre"
+
+msgid "Block"
+msgstr "Bloc"
+
+msgid "Top"
+msgstr "Haut"
+
+msgid "Bottom"
+msgstr "Bas"
+
+msgid "Emerge"
+msgstr "Émergence"
+
+msgid "Lean left"
+msgstr "Pencher à gauche"
+
+msgid "Lean right"
+msgstr "Pencher à droite"
+
+msgid "Tilt back left"
+msgstr "Basculer en arrière à gauche"
+
+msgid "Tilt back"
+msgstr "Basculer en arrière"
+
+msgid "Turn left"
+msgstr "Tourner à gauche"
+
+msgid "Tilt forward"
+msgstr "Basculer en avant"
+
+msgid "Turn right"
+msgstr "Tourner à droite"
+
+msgid "Diagonal"
+msgstr "Diagonale"
+
+msgid "Ease In"
+msgstr "Accélération"
+
+msgid "Ease Out"
+msgstr "Décélération"
+
+msgid "Ease In & Out"
+msgstr "Accélération et décélération"
+
+msgid "Emphasis"
+msgstr "Accentuation"
+
+msgid "Regular"
+msgstr "Normal"
+
+msgid "Sharp"
+msgstr "Vives"
+
+msgid "Round"
+msgstr "Arrondis"
+
+msgid "Both"
+msgstr "Les deux"
+
+msgid "Plain"
+msgstr "Simple"
+
+msgid "Glass"
+msgstr "Verre"
+
+msgid "Badge"
+msgstr "Badge"
+
+msgid "Fit"
+msgstr "Ajuster"
+
+msgid "+ Camera move"
+msgstr "+ Mouvement de caméra"
+
+msgid "+ Title"
+msgstr "+ Titre"
+
+msgid "Callout"
+msgstr "Bulle"
+
+msgid "Label"
+msgstr "Étiquette"
+
+msgid "Liquid Glass"
+msgstr "Verre liquide"
+
+msgid "Liquid Metal"
+msgstr "Métal liquide"
+
+msgid "Light Inset"
+msgstr "Liseré clair"
+
+msgid "Dark Inset"
+msgstr "Liseré sombre"
+
+msgid "Chrome"
+msgstr "Chrome"
+
+msgid "Rose gold"
+msgstr "Or rose"
+
+msgid "Gunmetal"
+msgstr "Gris canon de fusil"
+
+msgid "Custom colour"
+msgstr "Couleur personnalisée"

@@ -1,8 +1,8 @@
 use super::*;
 use crate::capture::editor::render::{
-    cairo_argb_to_rgba_image, frame_has_attached_border, rounded_rect_path,
-    squircle_rounded_rect_contains,
+    cairo_argb_to_rgba_image, frame_has_attached_border, grown_rounded_rect_path, rounded_rect_path,
 };
+use crate::capture::editor::types::FRAME_WIDTH;
 
 #[test]
 fn static_watermark_is_flattened_and_survives_worker_snapshots() {
@@ -792,6 +792,24 @@ fn inset_border_paints_inside_the_card_edge() {
     }
 }
 
+/// The rounded rect `[x, y, width, height]` grown by `grow`, filled.
+fn outline_mask(width: u32, height: u32, rect: [f64; 4], radius: f64, grow: f64) -> RgbaImage {
+    let mut mask = cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32)
+        .expect("mask");
+    {
+        let context = cairo::Context::new(&mask).expect("mask context");
+        let [x, y, w, h] = rect;
+        grown_rounded_rect_path(&context, x, y, w, h, radius, grow);
+        context.set_source_rgb(1.0, 1.0, 1.0);
+        context.fill().expect("mask fill");
+    }
+    mask.flush();
+    let stride = mask.stride() as usize;
+    let data = mask.data().expect("mask bytes");
+    let image = cairo_argb_to_rgba_image(width, height, stride, &data);
+    image
+}
+
 #[test]
 fn attached_outside_borders_have_no_background_seam_at_rounded_corners() {
     for style in [FrameStyle::Border, FrameStyle::Retro] {
@@ -815,6 +833,18 @@ fn attached_outside_borders_have_no_background_seam_at_rounded_corners() {
         let card_x = layout.image_rect.x;
         let card_y = layout.image_rect.y;
         let radius = state.background_corner_radius * unit;
+        let inside = outline_mask(
+            output.width(),
+            output.height(),
+            [
+                card_x,
+                card_y,
+                layout.image_rect.width,
+                layout.image_rect.height,
+            ],
+            radius,
+            safe_expand,
+        );
         let start_x = (card_x - 10.0).max(0.0) as u32;
         let start_y = (card_y - 10.0).max(0.0) as u32;
         let end_x = (card_x + 45.0) as u32;
@@ -822,13 +852,7 @@ fn attached_outside_borders_have_no_background_seam_at_rounded_corners() {
         let mut checked = 0;
         for y in start_y..end_y {
             for x in start_x..end_x {
-                if !squircle_rounded_rect_contains(
-                    f64::from(x) + 0.5 - card_x + safe_expand,
-                    f64::from(y) + 0.5 - card_y + safe_expand,
-                    layout.image_rect.width + safe_expand * 2.0,
-                    layout.image_rect.height + safe_expand * 2.0,
-                    radius + safe_expand,
-                ) {
+                if inside.get_pixel(x, y)[3] < 250 {
                     continue;
                 }
                 checked += 1;
@@ -877,18 +901,11 @@ fn attached_inset_borders_cover_the_images_rounded_corner_edge() {
             color.g * 255.0 * color.a,
             color.b * 255.0 * color.a,
         ];
+        let clear = outline_mask(800, 800, [0.0, 0.0, 800.0, 800.0], 40.0, -inset);
         let mut checked = 0;
         for y in 0..45 {
             for x in 0..45 {
-                if mask.get_pixel(x, y)[3] < 250
-                    || squircle_rounded_rect_contains(
-                        f64::from(x) + 0.5 - inset,
-                        f64::from(y) + 0.5 - inset,
-                        800.0 - inset * 2.0,
-                        800.0 - inset * 2.0,
-                        40.0 - inset,
-                    )
-                {
+                if mask.get_pixel(x, y)[3] < 250 || clear.get_pixel(x, y)[3] > 0 {
                     continue;
                 }
                 checked += 1;
@@ -916,8 +933,9 @@ fn attached_border_fill_preserves_transparency_and_unaffected_presets() {
     let output = state
         .render_final_image()
         .expect("transparent bordered image");
+    let card = state.background_layout_for(&state.working_image).image_rect;
     assert_eq!(
-        output.get_pixel(output.width() / 2, output.height() / 2)[3],
+        output.get_pixel(card.x.round() as u32 + 200, card.y.round() as u32 + 200)[3],
         0
     );
     for style in [
@@ -942,8 +960,8 @@ fn frame_style_presets_resolve_to_distinct_outside_borders() {
     assert_eq!(FrameStyle::Default.spec().border_thickness, 0.0);
     for style in [FrameStyle::Border, FrameStyle::Retro] {
         assert!(
-            (style.spec().border_thickness - 3.0).abs() < f64::EPSILON,
-            "{:?} should share the thin 3px frame",
+            (style.spec().border_thickness - FRAME_WIDTH).abs() < f64::EPSILON,
+            "{:?} should share the common frame width",
             style
         );
     }
@@ -966,7 +984,7 @@ fn frame_style_presets_resolve_to_distinct_outside_borders() {
     let retro = FrameStyle::Retro.spec();
     assert!(retro.outer1.is_none());
     assert!(retro.outer2.is_none());
-    assert!((retro.border_thickness - 3.0).abs() < f64::EPSILON);
+    assert!((retro.border_thickness - FRAME_WIDTH).abs() < f64::EPSILON);
     let retro_back = retro.backing1.expect("retro hard shadow behind card");
     assert!(retro_backing_is_solid_down_right(&retro_back));
     assert!(retro.backing2.is_none());
@@ -1191,25 +1209,20 @@ fn stack2_preset_draws_two_backing_sheets_like_stacked_prints() {
     state.border_color = spec.border_color;
 
     let final_image = state.render_final_image().expect("final image");
-    // Padding 80 at scale 0.5 => 40px base; the framed stack is centered,
-    // so the card sits at (48, 54) with fanned sheets behind it. Sample the
-    // far sheet left of the near sheet's left edge.
-    let far = *final_image.get_pixel(37, 60);
-    assert!(
-        far[0] > 115
-            && far[0] < 175
-            && (far[0] as i32 - far[1] as i32).abs() < 12
-            && (far[0] as i32 - far[2] as i32).abs() < 12,
-        "expected far gray backing sheet, got pixel {:?}",
-        far
-    );
-    // Near sheet peeks between far sheet and card.
-    let near = *final_image.get_pixel(44, 50);
-    assert!(
-        near[0] > 175 && near[0] < 225 && (near[0] as i32 - near[1] as i32).abs() < 12,
-        "expected near gray backing sheet, got pixel {:?}",
-        near
-    );
+    let card = state.background_layout_for(&state.working_image).image_rect;
+    // Both sheets peek out above and left of the card: the far one a mid
+    // gray, the near one lighter, neither tinted by the red fill.
+    let peeking = |low: u8, high: u8| {
+        final_image.enumerate_pixels().any(|(x, y, p)| {
+            (f64::from(x) < card.x || f64::from(y) < card.y)
+                && p[0] > low
+                && p[0] < high
+                && (p[0] as i32 - p[1] as i32).abs() < 12
+                && (p[0] as i32 - p[2] as i32).abs() < 12
+        })
+    };
+    assert!(peeking(115, 175), "expected the far gray backing sheet");
+    assert!(peeking(175, 225), "expected the near gray backing sheet");
     // Card itself stays intact and borderless.
     assert_eq!(
         *final_image.get_pixel(140, 100),

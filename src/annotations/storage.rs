@@ -13,6 +13,7 @@ use crate::capture::editor::types::{
     AnnotationAction, ArrowStyle as EditorArrowStyle,
     BackgroundAlignment as EditorBackgroundAlignment, BackgroundStyle as EditorBackgroundStyle,
     CropAspectRatio as EditorCropAspectRatio, DrawColor, FontSettings as EditorFontSettings,
+    TextShape,
 };
 use image::RgbaImage;
 use sha2::{Digest, Sha256};
@@ -449,6 +450,9 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             shadow: *shadow,
         }),
 
+        // A block still being typed into may be empty; there is nothing to keep.
+        AnnotationAction::Text { text, .. } if text.trim().is_empty() => None,
+
         AnnotationAction::Text {
             position,
             text,
@@ -457,6 +461,7 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             max_width,
             shadow,
             background_color,
+            shape,
         } => Some(SerializableAnnotation::Text {
             position: Point::from_editor(*position),
             text: text.clone(),
@@ -465,6 +470,7 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             max_width: *max_width,
             shadow: *shadow,
             background_color: background_color.map(color_to_serializable),
+            shape: text_shape_to_serializable(*shape),
         }),
 
         AnnotationAction::Number {
@@ -475,6 +481,7 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             size,
             marker_scale,
             shadow,
+            tail,
         } => Some(SerializableAnnotation::Number {
             position: Point::from_editor(*position),
             number: *number,
@@ -483,6 +490,7 @@ fn action_to_serializable(action: &AnnotationAction) -> Option<SerializableAnnot
             size: number_size_to_serializable(*size),
             marker_scale: *marker_scale,
             shadow: *shadow,
+            tail: tail.map(Point::from_editor),
         }),
 
         AnnotationAction::Obfuscate {
@@ -593,6 +601,7 @@ pub fn serializable_to_action(ann: &SerializableAnnotation) -> AnnotationAction 
             max_width,
             shadow,
             background_color,
+            shape,
         } => AnnotationAction::Text {
             position: position.to_editor(),
             text: text.clone(),
@@ -601,6 +610,7 @@ pub fn serializable_to_action(ann: &SerializableAnnotation) -> AnnotationAction 
             max_width: *max_width,
             shadow: *shadow,
             background_color: background_color.map(color_from_serializable),
+            shape: serializable_to_text_shape(*shape),
         },
 
         SerializableAnnotation::Number {
@@ -611,6 +621,7 @@ pub fn serializable_to_action(ann: &SerializableAnnotation) -> AnnotationAction 
             size,
             marker_scale,
             shadow,
+            tail,
         } => AnnotationAction::Number {
             position: position.to_editor(),
             number: *number,
@@ -619,6 +630,7 @@ pub fn serializable_to_action(ann: &SerializableAnnotation) -> AnnotationAction 
             size: serializable_to_number_size(*size),
             marker_scale: marker_scale.max(1.0),
             shadow: *shadow,
+            tail: tail.as_ref().map(Point::to_editor),
         },
 
         SerializableAnnotation::Obfuscate {
@@ -753,6 +765,28 @@ fn serializable_to_obfuscate_method(
     }
 }
 
+fn text_shape_to_serializable(shape: TextShape) -> super::schema::TextShape {
+    match shape {
+        TextShape::Plain => super::schema::TextShape::Plain,
+        TextShape::Outline => super::schema::TextShape::Outline,
+        TextShape::Label => super::schema::TextShape::Label,
+        TextShape::Callout { tail } => super::schema::TextShape::Callout {
+            tail: Point::from_editor(tail),
+        },
+    }
+}
+
+fn serializable_to_text_shape(shape: super::schema::TextShape) -> TextShape {
+    match shape {
+        super::schema::TextShape::Plain => TextShape::Plain,
+        super::schema::TextShape::Outline => TextShape::Outline,
+        super::schema::TextShape::Label => TextShape::Label,
+        super::schema::TextShape::Callout { tail } => TextShape::Callout {
+            tail: tail.to_editor(),
+        },
+    }
+}
+
 fn font_settings_to_serializable(f: &EditorFontSettings) -> super::schema::FontSettings {
     use crate::capture::editor::types::{
         FontStyle as EFontStyle, TextAlignment as ETextAlignment, TextDecoration as ETextDecoration,
@@ -873,6 +907,7 @@ mod tests {
             size: crate::capture::editor::numbering_style::NumberSize::Large,
             marker_scale: 2.5,
             shadow: false,
+            tail: None,
         };
         let mut json = serde_json::to_value(action_to_serializable(&action).unwrap()).unwrap();
         for expected in [2.5, 1.0] {
@@ -1079,6 +1114,7 @@ mod tests {
             max_width: Some(8.0),
             shadow: false,
             background_color: None,
+            shape: Default::default(),
         }];
 
         save_session(&path, &cropped, &actions);

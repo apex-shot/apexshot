@@ -9,6 +9,7 @@ use image::RgbaImage;
 
 use super::motion::export;
 use super::transform::{ViewBuilder, ViewUpdate};
+use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::capture::editor::state::export::PoseScene;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{AnnotationAction, BackgroundStyle};
@@ -133,15 +134,19 @@ pub(super) fn backdrop(editor: &EditorState) -> Option<Backdrop> {
     }
 }
 
-/// An unposed canvas frame, layered over its fill where that looks the same.
+/// A canvas frame, layered over its fill where that looks the same. `baked`
+/// keeps the annotations in the picture, for when no layer can draw them.
 pub(super) fn compose(
     editor: &EditorState,
     draft: Option<&AnnotationAction>,
     last: &mut Option<String>,
     resend: bool,
+    baked: bool,
 ) -> Option<(RgbaImage, Layering)> {
     let mut base = editor.export_snapshot()();
-    strip_overlay_annotations(&mut base);
+    if !baked {
+        strip_overlay_annotations(&mut base);
+    }
     let image =
         if draft.is_none() && base.static_image_transform.is_identity() && editor.layerable() {
             let key = backdrop_key(editor);
@@ -168,6 +173,8 @@ pub(super) fn compose(
 pub(super) enum Output {
     Canvas {
         layering: Layering,
+        /// The camera pose the picture was drawn at.
+        pose: StaticImageTransform,
         image: RgbaImage,
         /// The size the image stands for on the canvas.
         size: (f32, f32),
@@ -306,7 +313,8 @@ struct Worker {
     proxies: Proxies,
     /// Layers of a posed canvas for each size in use, so a tilt or zoom only
     /// redraws the card, including when the sharp frame follows a rough one.
-    posed: Vec<(u32, PoseScene)>,
+    /// The flag says whether the annotations are in the card.
+    posed: Vec<(u32, bool, PoseScene)>,
     /// The backdrop last sent.
     backdrop: Option<String>,
     player: export::Player,
@@ -323,6 +331,7 @@ impl Worker {
             }
             let (image, width, height) = self.player.frame(editor, scale, edge, motion)?;
             return Some(Output::Canvas {
+                pose,
                 layering: Layering::Single,
                 image,
                 size: size(width, height),
@@ -331,17 +340,28 @@ impl Worker {
         self.player.invalidate();
         // An entrance or exit takes this path even when the camera is level.
         let posed = !pose.is_identity() || job.frame.is_some();
+        // Motion's camera and a shown entrance have no layer over them.
+        let baked = job.frame.is_some() || (job.motion && !pose.is_identity());
         if job.draft.is_none() && posed && editor.source_upscale.factor() == 1 {
-            if !self.posed.iter().any(|(built, _)| *built == edge) {
-                match editor.pose_scene(edge, !editor.layerable()) {
-                    Ok(scene) => self.posed.push((edge, scene)),
+            let built = |(size, kept, _): &(u32, bool, PoseScene)| *size == edge && *kept == baked;
+            if !self.posed.iter().any(built) {
+                let backdrop = !editor.layerable();
+                let scene = if baked {
+                    editor.pose_scene(edge, backdrop)
+                } else {
+                    let mut bare = editor.export_snapshot()();
+                    strip_overlay_annotations(&mut bare);
+                    bare.pose_scene(edge, backdrop)
+                };
+                match scene {
+                    Ok(scene) => self.posed.push((edge, baked, scene)),
                     Err(error) => {
                         eprintln!("Failed to render editor preview: {error}");
                         return None;
                     }
                 }
             }
-            let (_, scene) = self.posed.iter().find(|(built, _)| *built == edge)?;
+            let (_, _, scene) = self.posed.iter().find(|layers| built(layers))?;
             let frame = job.frame.as_ref();
             let (width, height) = scene.canvas_size();
             let fit = (f64::from(edge) / width.max(height)).min(1.0);
@@ -369,6 +389,7 @@ impl Worker {
                 Layering::Single
             };
             return Some(Output::Canvas {
+                pose,
                 layering,
                 image,
                 size: size(width, height),
@@ -379,10 +400,12 @@ impl Worker {
             job.draft.as_ref(),
             &mut self.backdrop,
             job.resend_backdrop,
+            baked,
         )?;
         // A layered frame is laid out like the whole one, so its size holds.
         let size = size(f64::from(image.width()), f64::from(image.height()));
         Some(Output::Canvas {
+            pose,
             layering,
             image,
             size,
@@ -391,16 +414,14 @@ impl Worker {
 }
 
 /// The canvas draws vector annotations on its own layer, so the composed
-/// picture keeps only the effects baked into it. A posed still has no layer.
+/// picture keeps only the effects baked into it.
 pub(super) fn strip_overlay_annotations(editor: &mut EditorState) {
-    if editor.static_image_transform.is_identity() {
-        editor.actions.retain(|action| {
-            matches!(
-                action,
-                AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
-            )
-        });
-    }
+    editor.actions.retain(|action| {
+        matches!(
+            action,
+            AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
+        )
+    });
 }
 
 /// The document to draw, with its effects redone if a gesture changed them.

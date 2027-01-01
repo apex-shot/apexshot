@@ -769,13 +769,16 @@ pub(super) fn wire_output_lifecycle(
     });
 }
 
-fn is_jpeg(path: &Path) -> bool {
+pub(in crate::capture::editor) fn is_jpeg(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
 }
 
-fn static_export_needs_chooser(path: &Path, overwrite_original: bool) -> bool {
+pub(in crate::capture::editor) fn static_export_needs_chooser(
+    path: &Path,
+    overwrite_original: bool,
+) -> bool {
     !overwrite_original || is_unsaved_capture(path)
 }
 
@@ -783,7 +786,10 @@ fn is_unsaved_capture(path: &Path) -> bool {
     crate::capture::unsaved::UnsavedCaptureStore::app_owned().owns(path)
 }
 
-fn edited_image_suggestion(source: &Path, config: &crate::config::AppConfig) -> PathBuf {
+pub(in crate::capture::editor) fn edited_image_suggestion(
+    source: &Path,
+    config: &crate::config::AppConfig,
+) -> PathBuf {
     let suggestion = if is_unsaved_capture(source) {
         let store = crate::capture::unsaved::UnsavedCaptureStore::app_owned();
         let output_dir = crate::capture::save_dialog::save_dialog_folder(config)
@@ -820,7 +826,7 @@ fn edited_image_suggestion(source: &Path, config: &crate::config::AppConfig) -> 
     collision_free_suggestion(suggestion)
 }
 
-fn collision_free_suggestion(suggestion: PathBuf) -> PathBuf {
+pub(in crate::capture::editor) fn collision_free_suggestion(suggestion: PathBuf) -> PathBuf {
     if !suggestion.exists() {
         return suggestion;
     }
@@ -1160,7 +1166,7 @@ fn start_static_export(
 }
 
 /// Auto-close leaves no editor to host the result sheet.
-fn notify_closed_export(path: &Path, remaining: Option<u32>) {
+pub(in crate::capture::editor) fn notify_closed_export(path: &Path, remaining: Option<u32>) {
     let mut body = path.display().to_string();
     if let Some(count) = remaining {
         body.push_str("\n\n");

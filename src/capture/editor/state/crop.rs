@@ -235,6 +235,7 @@ impl EditorState {
         }
 
         self.finish_history_interaction();
+        self.finish_text_session();
         self.cancel_text_input();
         self.cancel_text_edit();
         self.history_interaction_before = None;
@@ -671,6 +672,7 @@ mod tests {
             max_width: Some(20.0),
             shadow: false,
             background_color: None,
+            shape: Default::default(),
         });
         state.crop_rect = Some(Rect {
             x: 3,
@@ -763,6 +765,7 @@ mod tests {
                 max_width: Some(12.0),
                 shadow: false,
                 background_color: None,
+                shape: Default::default(),
             },
             AnnotationAction::Number {
                 position: Point { x: 16.0, y: 14.0 },
@@ -772,6 +775,7 @@ mod tests {
                 size: NumberSize::default(),
                 marker_scale: 1.0,
                 shadow: false,
+                tail: None,
             },
             AnnotationAction::Obfuscate {
                 rect: Rect {

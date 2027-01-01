@@ -9,6 +9,8 @@ use rayon::prelude::*;
 mod arrows;
 mod background_blur;
 mod effects;
+mod frame_band;
+mod liquid_glass;
 mod noise;
 pub(crate) mod scene_shadow;
 mod text;
@@ -26,12 +28,15 @@ pub use effects::{
     apply_blackout_rect, apply_blur_rect, apply_censor_rect, apply_focus_rect, apply_hybrid_blur,
     hybrid_blur_radius_passes,
 };
+pub use frame_band::bake_frame_band;
 pub use noise::{apply_background_noise, paint_background_noise};
 #[allow(unused_imports)]
 pub use text::{
-    cursor_position_for_text_point, draw_active_text_input, draw_text, draw_text_edit_border,
+    cursor_position_for_text_point, draw_active_text_input, draw_pointer_handle,
+    draw_preedit_underline, draw_text, draw_text_caret, draw_text_chrome, draw_text_edit_border,
     draw_text_edit_handles, draw_wrapped_text, layout_wrapped_text, measure_text_width,
-    text_action_bounds, TextLayout, TextLayoutLine,
+    text_action_bounds, text_handles, text_ink, text_padding, BoxF, TextBlock, TextHandle,
+    TextLayout, TextLayoutLine,
 };
 
 pub fn draw_rgba_to_context(context: &cairo::Context, image: &RgbaImage) {
@@ -167,39 +172,14 @@ pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationActio
             shadow,
         } => draw_box_with_shadow(context, *rect, *color, *stroke_size, *shadow),
         AnnotationAction::Text {
-            position,
-            text,
             color,
-            font,
-            max_width,
             shadow,
             background_color,
             ..
         } => {
-            let available_width = max_width
-                .unwrap_or_else(|| {
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY)
-                })
-                .min(
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY),
-                )
-                .max(font.size * 1.8);
-            text::draw_text_with_shadow(
-                context,
-                *position,
-                text,
-                *color,
-                font,
-                Some(available_width),
-                *shadow,
-                *background_color,
-            );
+            if let Some(block) = TextBlock::of(action) {
+                block.draw(context, *color, *shadow, *background_color);
+            }
         }
         AnnotationAction::Number {
             position,
@@ -209,6 +189,7 @@ pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationActio
             size,
             marker_scale,
             shadow,
+            tail,
         } => draw_number_with_shadow(
             context,
             *position,
@@ -218,6 +199,7 @@ pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationActio
             *size,
             *marker_scale,
             *shadow,
+            *tail,
         ),
         AnnotationAction::Obfuscate { .. } => {}
         AnnotationAction::Focus { .. } => {}
@@ -288,39 +270,14 @@ pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
             draw_box_with_shadow(context, *rect, *color, *stroke_size, *shadow);
         }
         AnnotationAction::Text {
-            position,
-            text,
             color,
-            font,
-            max_width,
             shadow,
             background_color,
             ..
         } => {
-            let available_width = max_width
-                .unwrap_or_else(|| {
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY)
-                })
-                .min(
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY),
-                )
-                .max(font.size * 1.8);
-            text::draw_text_with_shadow(
-                context,
-                *position,
-                text,
-                color.with_alpha(0.9),
-                font,
-                Some(available_width),
-                *shadow,
-                *background_color,
-            );
+            if let Some(block) = TextBlock::of(action) {
+                block.draw(context, *color, *shadow, *background_color);
+            }
         }
         AnnotationAction::Number {
             position,
@@ -330,6 +287,7 @@ pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
             size,
             marker_scale,
             shadow,
+            tail,
         } => {
             draw_number_with_shadow(
                 context,
@@ -340,6 +298,7 @@ pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
                 *size,
                 *marker_scale,
                 *shadow,
+                *tail,
             );
         }
         AnnotationAction::Obfuscate { rect, .. } | AnnotationAction::Focus { rect, .. } => {
@@ -831,20 +790,67 @@ pub fn draw_number(
     style: NumberingStyle,
     size: NumberSize,
 ) {
+    draw_marker(context, position, number, color, style, size, None);
+}
+
+/// The marker's outline: a circle, drawn out to `tip` when it has one.
+fn marker_path(context: &cairo::Context, centre: Point, radius: f64, tip: Option<Point>) {
+    context.new_path();
+    let reach = tip.map_or(0.0, |tip| (tip.x - centre.x).hypot(tip.y - centre.y));
+    let Some(tip) = tip.filter(|_| reach > radius * 1.12) else {
+        context.arc(centre.x, centre.y, radius, 0.0, std::f64::consts::TAU);
+        return;
+    };
+    let angle = (tip.y - centre.y).atan2(tip.x - centre.x);
+    // A short pointer makes a drop; a long one narrows to a wedge.
+    let spread = (45.0 * 1.5 * radius / reach).clamp(36.0, 48.0).to_radians();
+    context.arc(
+        centre.x,
+        centre.y,
+        radius,
+        angle + spread,
+        angle - spread + std::f64::consts::TAU,
+    );
+    let side = |at: f64| Point {
+        x: centre.x + radius * at.cos(),
+        y: centre.y + radius * at.sin(),
+    };
+    let near = |from: Point| {
+        let (dx, dy) = (from.x - tip.x, from.y - tip.y);
+        let t = (radius * 0.18 / dx.hypot(dy).max(0.001)).min(0.5);
+        Point {
+            x: tip.x + dx * t,
+            y: tip.y + dy * t,
+        }
+    };
+    let (before, after) = (near(side(angle - spread)), near(side(angle + spread)));
+    context.line_to(before.x, before.y);
+    context.curve_to(tip.x, tip.y, tip.x, tip.y, after.x, after.y);
+    context.close_path();
+}
+
+fn draw_marker(
+    context: &cairo::Context,
+    position: Point,
+    number: u32,
+    color: DrawColor,
+    style: NumberingStyle,
+    size: NumberSize,
+    tip: Option<Point>,
+) {
     // Clear any existing path to prevent connecting lines between numbers
     context.new_path();
 
     let radius = size.radius();
     let font_size = size.font_size();
 
-    // Draw filled circle
-    context.arc(position.x, position.y, radius, 0.0, std::f64::consts::TAU);
+    // Draw the filled marker
+    marker_path(context, position, radius, tip);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     let _ = context.fill();
 
     // Draw border as a new path
-    context.new_path();
-    context.arc(position.x, position.y, radius, 0.0, std::f64::consts::TAU);
+    marker_path(context, position, radius, tip);
     context.set_source_rgba(0.02, 0.03, 0.05, 0.42);
     context.set_line_width(1.5);
     let _ = context.stroke();
@@ -887,18 +893,25 @@ fn draw_number_with_shadow(
     size: NumberSize,
     marker_scale: f64,
     shadow: bool,
+    tail: Option<Point>,
 ) {
     let _ = context.save();
     context.translate(position.x, position.y);
     context.scale(marker_scale, marker_scale);
+    // The marker is drawn about the origin in its own units.
+    let tip = tail.map(|tail| Point {
+        x: (tail.x - position.x) / marker_scale.max(0.001),
+        y: (tail.y - position.y) / marker_scale.max(0.001),
+    });
     draw_shadow_layer(context, shadow, color, |ctx, draw_color| {
-        draw_number(
+        draw_marker(
             ctx,
             Point { x: 0.0, y: 0.0 },
             number,
             draw_color,
             style,
             size,
+            tip,
         );
     });
     let _ = context.restore();
@@ -1081,21 +1094,76 @@ pub fn rounded_rect_path(
     height: f64,
     radius: f64,
 ) {
-    if width <= 0.01 || height <= 0.01 {
+    grown_rounded_rect_path(context, x, y, width, height, radius, 0.0);
+}
+
+/// The outline of the rounded rect grown by `grow`, or shrunk when negative.
+pub fn grown_rounded_rect_path(
+    context: &cairo::Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    grow: f64,
+) {
+    if width + grow * 2.0 <= 0.01 || height + grow * 2.0 <= 0.01 {
         return;
     }
-    let radius = radius.clamp(0.0, width.min(height) / 2.0);
     if radius <= 0.0 {
-        context.rectangle(x, y, width, height);
+        context.rectangle(x - grow, y - grow, width + grow * 2.0, height + grow * 2.0);
         return;
     }
-    // Quarter-superellipse per corner: `|cos|^(2/n)` shaping via sqrt, which
-    // for the shared exponent (n = 4) is exact and cheaper than powf. Curvature
-    // is zero where the corner leaves the straight edge and maximal at 45
-    // degrees: no tangent break, no "curve then straight line" step.
+    context.new_sub_path();
+    for (index, (px, py)) in rounded_rect_outline(x, y, width, height, radius, grow)
+        .into_iter()
+        .enumerate()
+    {
+        if index == 0 {
+            context.move_to(px, py);
+        } else {
+            context.line_to(px, py);
+        }
+    }
+    context.close_path();
+}
+
+/// Points round a rounded rect grown by `grow`.
+///
+/// Each corner is a quarter superellipse. Adding the growth to its radius
+/// would not give a parallel curve, and a band built that way leaves slivers
+/// of backdrop at the corners, so every point instead moves `grow` along the
+/// corner's own normal.
+pub fn rounded_rect_outline(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    grow: f64,
+) -> Vec<(f64, f64)> {
+    let radius = radius.clamp(0.0, (width.min(height) / 2.0).max(0.0));
+    if radius <= 0.001 {
+        let (left, top) = (x - grow, y - grow);
+        let (right, bottom) = (x + width + grow, y + height + grow);
+        return vec![(right, top), (right, bottom), (left, bottom), (left, top)];
+    }
+    // Past its tightest curve an inward offset folds over itself.
+    if -grow > radius * 0.39 {
+        return rounded_rect_outline(
+            x - grow,
+            y - grow,
+            (width + grow * 2.0).max(0.0),
+            (height + grow * 2.0).max(0.0),
+            radius + grow,
+            0.0,
+        );
+    }
+    // `|cos|^(2/n)` shaping via sqrt, exact for the shared exponent (n = 4).
+    // Curvature is zero where the corner leaves the straight edge and maximal
+    // at 45 degrees: no tangent break, no "curve then straight line" step.
     const SEGMENTS_PER_CORNER: usize = 16;
-    let right = x + width;
-    let bottom = y + height;
+    let (right, bottom) = (x + width, y + height);
     // (center_x, center_y, start_angle) in path order: TR, BR, BL, TL.
     let corners = [
         (right - radius, y + radius, -std::f64::consts::FRAC_PI_2),
@@ -1103,24 +1171,23 @@ pub fn rounded_rect_path(
         (x + radius, bottom - radius, std::f64::consts::FRAC_PI_2),
         (x + radius, y + radius, std::f64::consts::PI),
     ];
-    context.new_sub_path();
-    let mut first = true;
+    let mut points = Vec::with_capacity(4 * (SEGMENTS_PER_CORNER + 1));
     for (center_x, center_y, start) in corners {
         for step in 0..=SEGMENTS_PER_CORNER {
             let angle =
                 start + (step as f64) / (SEGMENTS_PER_CORNER as f64) * std::f64::consts::FRAC_PI_2;
             let (sine, cosine) = angle.sin_cos();
-            let point_x = center_x + radius * cosine.signum() * cosine.abs().sqrt();
-            let point_y = center_y + radius * sine.signum() * sine.abs().sqrt();
-            if first {
-                context.move_to(point_x, point_y);
-                first = false;
-            } else {
-                context.line_to(point_x, point_y);
-            }
+            let shape = |v: f64| v.signum() * v.abs().sqrt();
+            let (ux, uy) = (shape(cosine), shape(sine));
+            let (nx, ny) = (ux.powi(3), uy.powi(3));
+            let length = nx.hypot(ny).max(1e-9);
+            points.push((
+                center_x + radius * ux + grow * nx / length,
+                center_y + radius * uy + grow * ny / length,
+            ));
         }
     }
-    context.close_path();
+    points
 }
 
 /// Styles whose main border joins the image rather than leaving a gap.
@@ -1153,22 +1220,9 @@ pub fn paint_attached_frame_border(
     let _ = context.save();
     context.new_path();
     context.set_fill_rule(cairo::FillRule::EvenOdd);
-    rounded_rect_path(
-        context,
-        image_rect.x - outer,
-        image_rect.y - outer,
-        image_rect.width + outer * 2.0,
-        image_rect.height + outer * 2.0,
-        if radius <= 0.0 { 0.0 } else { radius + outer },
-    );
-    rounded_rect_path(
-        context,
-        image_rect.x + inner,
-        image_rect.y + inner,
-        image_rect.width - inner * 2.0,
-        image_rect.height - inner * 2.0,
-        (radius - inner).max(0.0),
-    );
+    let r = image_rect;
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, outer);
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, -inner);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     let _ = context.fill();
     let _ = context.restore();
@@ -1268,26 +1322,9 @@ pub fn paint_frame_underlay(
     let _ = context.save();
     context.new_path();
     context.set_fill_rule(cairo::FillRule::EvenOdd);
-    rounded_rect_path(
-        context,
-        rect.x - thickness,
-        rect.y - thickness,
-        rect.width + thickness * 2.0,
-        rect.height + thickness * 2.0,
-        if radius <= 0.0 {
-            0.0
-        } else {
-            radius + thickness
-        },
-    );
-    rounded_rect_path(
-        context,
-        rect.x + 1.0,
-        rect.y + 1.0,
-        rect.width - 2.0,
-        rect.height - 2.0,
-        (radius - 1.0).max(0.0),
-    );
+    let r = rect;
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, thickness);
+    grown_rounded_rect_path(context, r.x, r.y, r.width, r.height, radius, -1.0);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     let _ = context.fill();
     let _ = context.restore();
@@ -1309,6 +1346,8 @@ pub struct LiquidFrame {
     gap: f64,
     /// Device pixels per preset unit, for the lip's inset.
     unit: f64,
+    /// The metal's colour.
+    tint: DrawColor,
 }
 
 impl LiquidFrame {
@@ -1331,7 +1370,17 @@ impl LiquidFrame {
             spec.border_thickness
         };
         let gap = (band + spec.outer1.map_or(0.0, |outer| outer.thickness)) * unit;
-        (gap > 0.5).then_some(Self { style, gap, unit })
+        (gap > 0.5).then_some(Self {
+            style,
+            gap,
+            unit,
+            tint: spec.border_color,
+        })
+    }
+
+    pub fn tinted(mut self, tint: DrawColor) -> Self {
+        self.tint = tint;
+        self
     }
 
     /// Paint the glass. `top`/`bottom` are the card's vertical extent in the
@@ -1363,6 +1412,20 @@ impl LiquidFrame {
         };
         let _ = context.save();
 
+        match self.style {
+            FrameStyle::LiquidGlass => {
+                let _ = liquid_glass::paint(context, gap, &path);
+                let _ = context.restore();
+                return;
+            }
+            FrameStyle::LiquidMetal => {
+                self.paint_metal(context, &path);
+                let _ = context.restore();
+                return;
+            }
+            _ => {}
+        }
+
         // Body.
         match self.style {
             FrameStyle::GlassDark => {
@@ -1373,10 +1436,10 @@ impl LiquidFrame {
                 context.set_source_rgb(0.40, 0.40, 0.40);
                 let _ = context.fill();
                 context.new_path();
-                path(context, gap * 0.2);
-                context.set_line_width(gap * 0.4);
+                path(context, gap * 0.4);
+                path(context, -0.6);
                 context.set_source_rgb(0.90, 0.90, 0.90);
-                let _ = context.stroke();
+                let _ = context.fill();
                 context.set_operator(Operator::Over);
             }
             FrameStyle::Liquid => {
@@ -1416,6 +1479,168 @@ impl LiquidFrame {
         let _ = context.stroke();
 
         let _ = context.restore();
+    }
+}
+
+fn is_chrome(tint: DrawColor) -> bool {
+    let t = [tint.r, tint.g, tint.b];
+    let (high, low) = (
+        t.iter().copied().fold(0.0, f64::max),
+        t.iter().copied().fold(1.0, f64::min),
+    );
+    high - low < 0.08 && low > 0.8
+}
+
+/// Angles round the card, in degrees clockwise from its right side, and the
+/// part of the metal's ramp seen there. Close pairs make the sharp glints.
+const METAL_STOPS: [(f64, usize); 21] = [
+    (-180.0, 3),
+    (-152.0, 2),
+    (-136.0, 0),
+    (-114.0, 0),
+    (-112.0, 4),
+    (-105.0, 5),
+    (-101.0, 6),
+    (-97.0, 0),
+    (-58.0, 0),
+    (-36.0, 1),
+    (-22.0, 0),
+    (-5.0, 0),
+    (1.0, 6),
+    (9.0, 3),
+    (28.0, 4),
+    (42.0, 0),
+    (52.0, 1),
+    (72.0, 2),
+    (100.0, 3),
+    (140.0, 2),
+    (180.0, 3),
+];
+
+/// White, pale, mid, dark, black, and the two colours of a glint. Chrome is a
+/// cool silver that takes its hues from around it; any other tint is shaded
+/// from itself.
+fn metal_ramp(tint: DrawColor) -> [[f64; 3]; 7] {
+    let t = [tint.r, tint.g, tint.b];
+    if is_chrome(tint) {
+        return [
+            [0.93, 0.95, 0.98],
+            [0.82, 0.85, 0.92],
+            [0.70, 0.74, 0.84],
+            [0.30, 0.33, 0.50],
+            [0.17, 0.19, 0.34],
+            [0.76, 0.79, 0.88],
+            [1.00, 1.00, 1.00],
+        ];
+    }
+    let shade = |k: f64| t.map(|v| v * k);
+    let wash = |k: f64| t.map(|v| v + (1.0 - v) * k);
+    [
+        wash(0.72),
+        wash(0.38),
+        shade(0.82),
+        shade(0.42),
+        shade(0.16),
+        shade(0.62),
+        wash(0.55),
+    ]
+}
+
+impl LiquidFrame {
+    /// The area between the card and the outer edge of the frame.
+    fn ring<F: Fn(&cairo::Context, f64)>(&self, context: &cairo::Context, path: &F) {
+        context.new_path();
+        context.set_fill_rule(cairo::FillRule::EvenOdd);
+        path(context, self.gap);
+        // A touch under the card, so nothing shows between them.
+        path(context, -0.9);
+    }
+
+    fn line<F: Fn(&cairo::Context, f64)>(
+        context: &cairo::Context,
+        path: &F,
+        expand: f64,
+        width: f64,
+    ) {
+        context.new_path();
+        path(context, expand);
+        context.set_line_width(width);
+        let _ = context.stroke();
+    }
+
+    /// A thin metal band whose reflections turn with the card's edge.
+    fn paint_metal<F: Fn(&cairo::Context, f64)>(&self, context: &cairo::Context, path: &F) {
+        let gap = self.gap;
+        context.new_path();
+        path(context, gap);
+        let Ok((x1, y1, x2, y2)) = context.path_extents() else {
+            return;
+        };
+        let (cx, cy) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+        let (rx, ry) = (x2 - x1, y2 - y1);
+        let ramp = metal_ramp(self.tint);
+        // A sweep of wedges from the centre stands in for a conic gradient.
+        let mesh = cairo::Mesh::new();
+        for pair in METAL_STOPS.windows(2) {
+            let [(a, from), (b, to)] = [pair[0], pair[1]];
+            let steps = ((b - a) / 15.0).ceil().max(1.0) as usize;
+            let colour =
+                |t: f64| [0, 1, 2].map(|i| ramp[from][i] + (ramp[to][i] - ramp[from][i]) * t);
+            for step in 0..steps {
+                let (t0, t1) = (step as f64 / steps as f64, (step + 1) as f64 / steps as f64);
+                let at = |t: f64| {
+                    let (sin, cos) = (a + (b - a) * t).to_radians().sin_cos();
+                    (cx + cos * rx, cy + sin * ry)
+                };
+                let (p0, p1) = (at(t0), at(t1));
+                mesh.begin_patch();
+                mesh.move_to(cx, cy);
+                mesh.line_to(p0.0, p0.1);
+                mesh.line_to(p1.0, p1.1);
+                mesh.line_to(cx, cy);
+                let (c0, c1) = (colour(t0), colour(t1));
+                for (corner, c) in [c0, c0, c1, c1].into_iter().enumerate() {
+                    mesh.set_corner_color_rgb(
+                        cairo::MeshCorner::try_from(corner as u32)
+                            .unwrap_or(cairo::MeshCorner::MeshCorner0),
+                        c[0],
+                        c[1],
+                        c[2],
+                    );
+                }
+                mesh.end_patch();
+            }
+        }
+        // Read what surrounds the band before it is covered.
+        let around = liquid_glass::surroundings(context, gap, path);
+        self.ring(context, path);
+        let _ = context.set_source(&mesh);
+        let _ = context.fill();
+        if let Some((around, left, top, cell)) = around {
+            // A coloured metal keeps more of its own hue than chrome does.
+            let strength = if is_chrome(self.tint) { 1.0 } else { 0.4 };
+            let _ = context.save();
+            self.ring(context, path);
+            context.clip();
+            context.identity_matrix();
+            context.translate(left, top);
+            context.scale(cell, cell);
+            if context.set_source_surface(&around, 0.0, 0.0).is_ok() {
+                context.source().set_extend(cairo::Extend::Pad);
+                context.source().set_filter(cairo::Filter::Bilinear);
+                // Its colour first, then some of its light and shade.
+                context.set_operator(cairo::Operator::HslColor);
+                let _ = context.paint_with_alpha(0.4 * strength);
+                context.set_operator(cairo::Operator::Over);
+                let _ = context.paint_with_alpha(0.12 * strength);
+            }
+            let _ = context.restore();
+        }
+        // The tube's shine and its two edges.
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.28);
+        Self::line(context, path, gap * 0.58, gap * 0.22);
+        context.set_source_rgba(0.0, 0.0, 0.0, 0.14);
+        Self::line(context, path, gap - 0.5, 1.0);
     }
 }
 
@@ -1698,6 +1923,7 @@ mod tests {
                     size,
                     marker_scale: 4.0,
                     shadow: false,
+                    tail: None,
                 },
             );
             drop(context);

@@ -262,6 +262,13 @@ jobs:
         if: github.event_name != 'pull_request'
         run: cargo build --release --verbose
 
+      # The Rune windows draw in Rust, so an unoptimized app crate makes their
+      # tests many times slower. Only this crate, and only here in CI.
+      - name: Optimize the app crate for the tests
+        run: |
+          mkdir -p "$HOME/.cargo"
+          printf '[profile.dev.package.apexshot]\nopt-level = 1\n' >> "$HOME/.cargo/config.toml"
+
       - name: Build tests
         run: cargo test --no-run
 
@@ -580,12 +587,12 @@ jobs:
           cargo --version
           rpmbuild --version
 
-      # Fedora 43's rustc links the system LLVM 21, whose vpdpbusd intrinsic
-      # signature no longer matches the stdarch in Rust 1.99, so the OCR
-      # dependency tree fails to compile there. The upstream toolchain ships a
-      # matching LLVM.
+      # Fedora 42's rustc is older than the Rune windows need. Fedora 43's
+      # links the system LLVM 21, whose vpdpbusd intrinsic signature no longer
+      # matches the stdarch in Rust 1.99, so the OCR dependency tree fails to
+      # compile there. The upstream toolchain ships a matching LLVM.
       - name: Install the upstream Rust toolchain
-        if: matrix.fedora == 43
+        if: matrix.fedora != 44
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
           sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
@@ -925,7 +932,7 @@ jobs:
           if ($editor.ExitCode -ne 0) { throw "video editor self-check failed ($($editor.ExitCode))" }
 
       - name: Upload the Windows installer
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer

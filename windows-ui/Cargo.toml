@@ -36,7 +36,7 @@ path = "src/bin/apexshot-organize.rs"
 
 [dependencies]
 gtk4 = { version = "0.10", features = ["v4_10"] }
-# Experimental Rune window backends; pinned to the same revision and features
+# The Rune window backends; pinned to the same revision and features
 # as the Linux crate, whose sources this crate compiles.
 rune = { git = "https://github.com/anomalyco/rune", rev = "daaccd1eabb4b63e551785b6e8fa4eec2abb89dc", optional = true, features = ["native-file-dialog"] }
 relm4-icons = "0.10.1"
@@ -96,10 +96,11 @@ embed-resource = "3.0.12"
 pretty_assertions = "1.4"
 
 [features]
+default = ["rune"]
 flatpak = []
 # The Rune windows, under the same feature names as the Linux crate so its
-# `cfg(feature = ...)` lines mean the same here. Each window is then picked at
-# run time with its APEXSHOT_*_BACKEND=rune variable; GTK stays the default.
+# `cfg(feature = ...)` lines mean the same here. The app opens them in place of
+# the GTK ones; a window's APEXSHOT_*_BACKEND=gtk brings the GTK one back.
 rune = [
     "rune-image-editor",
     "rune-video-editor",
@@ -110,7 +111,7 @@ rune = [
 rune-image-editor = ["dep:rune"]
 rune-video-editor = ["rune-image-editor"]
 rune-settings = ["rune-image-editor"]
-rune-history = ["rune-image-editor"]
+rune-history = ["rune-image-editor", "rune-cards"]
 rune-cards = ["rune-image-editor"]
 
 # The editor composites frames itself on export (crop, scale, ripple warp,

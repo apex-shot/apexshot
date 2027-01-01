@@ -1,6 +1,7 @@
 //! The right sidebar's Transform panel: Zoom/Tilt tabs, the draggable preview
 //! card, the sliders and the layout tiles.
 
+use crate::i18n;
 use rune::{col, el, row, Color, Cursor, El, Phase, Pixels, SurfaceFit, Tx};
 
 use super::icons::{self, Icon};
@@ -296,7 +297,7 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
     let tabs = widgets::segment_tray("transform-tabs", t)
         .child(mode_tab(
             "tab-zoom",
-            "Zoom",
+            &i18n::t("Zoom"),
             Icon::Zoom,
             TransformTab::Zoom,
             tab,
@@ -304,23 +305,29 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
         ))
         .child(mode_tab(
             "tab-tilt",
-            "Tilt",
+            &i18n::t("Tilt"),
             Icon::Tilt,
             TransformTab::Tilt,
             tab,
             t,
         ));
     let identity = pose.is_identity();
-    let reset = widgets::icon_button("reset-transform", Icon::Reset, "Reset transforms", false, t)
-        .size(22.0, 22.0)
-        .disabled(identity)
-        .opacity(if identity { 0.35 } else { 1.0 })
-        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.reset_transform());
+    let reset = widgets::icon_button(
+        "reset-transform",
+        Icon::Reset,
+        &i18n::t("Reset transforms"),
+        false,
+        t,
+    )
+    .size(22.0, 22.0)
+    .disabled(identity)
+    .opacity(if identity { 0.35 } else { 1.0 })
+    .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.reset_transform());
 
     let (key, title, value, min, max, text, apply): (_, _, _, _, _, _, fn(&mut _, f32)) = if tilt {
         (
             "rotation-slider",
-            "Rotation",
+            &i18n::t("Rotation"),
             pose.roll,
             -StaticImageTransform::MAX_ROLL,
             StaticImageTransform::MAX_ROLL,
@@ -330,7 +337,7 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
     } else {
         (
             "zoom-slider",
-            "Zoom",
+            &i18n::t("Zoom"),
             pose.zoom,
             MIN_MOTION_ZOOM,
             MAX_MOTION_ZOOM,
@@ -342,7 +349,11 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
     let controls = widgets::panel_section("transform-section", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Transform", t).h(32.0).child(reset))
+        .child(
+            widgets::section_header(&i18n::t("Transform"), t)
+                .h(32.0)
+                .child(reset),
+        )
         .child(tabs)
         .child(preview_well(s, t))
         .child(widgets::field_slider(
@@ -359,7 +370,7 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "perspective-slider",
-            "Perspective",
+            &i18n::t("Perspective"),
             pose.perspective as f32,
             0.0,
             1.0,
@@ -380,7 +391,7 @@ pub(super) fn transform_panel(s: &RuneImageEditorState, t: &Theme) -> El {
 
 fn mode_tab(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     kind: Icon,
     tab: TransformTab,
     current: TransformTab,
@@ -408,9 +419,9 @@ fn preview_well(s: &RuneImageEditorState, t: &Theme) -> El {
         .key("transform-preview")
         .role("slider")
         .label(if tilting {
-            "Drag the knob or click anywhere to tilt"
+            i18n::t("Drag the knob or click anywhere to tilt")
         } else {
-            "Drag to move the zoom viewport"
+            i18n::t("Drag to move the zoom viewport")
         })
         .focusable(true)
         .w_full()
@@ -446,10 +457,10 @@ fn preview_well(s: &RuneImageEditorState, t: &Theme) -> El {
         .items_center()
         .child(well)
         .child(widgets::label(
-            if tilting {
-                "Drag the knob or click anywhere"
+            &if tilting {
+                i18n::t("Drag the knob or click anywhere")
             } else {
-                "Drag to move the view"
+                i18n::t("Drag to move the view")
             },
             10.0,
             400.0,
@@ -466,13 +477,13 @@ fn layouts(s: &RuneImageEditorState, t: &Theme) -> El {
         let mut line = row().w_full().gap(6.0);
         for (column, &(layout, pixels)) in pair.iter().enumerate() {
             let index = line_index * 2 + column;
-            let name = layout.label;
+            let name = i18n::t(layout.label);
             let target = layout.pose();
             let active = target == pose;
             let mut tile = el()
                 .key(format!("layout-{index}"))
                 .role("button")
-                .label(name)
+                .label(name.clone())
                 .help(name)
                 .checked(active)
                 .focusable(true)
@@ -526,6 +537,6 @@ fn layouts(s: &RuneImageEditorState, t: &Theme) -> El {
     }
     widgets::panel_section("transform-layouts", t)
         .pb(12.0)
-        .child(widgets::section_header("Layouts", t))
+        .child(widgets::section_header(&i18n::t("Layouts"), t))
         .child(grid)
 }

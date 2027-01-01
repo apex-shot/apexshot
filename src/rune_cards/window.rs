@@ -8,9 +8,9 @@ use crate::config::load_config;
 
 const BACKEND_ENV: &str = "APEXSHOT_CARDS_BACKEND";
 
-/// Whether this process was asked to draw the small windows with Rune.
+/// Rune draws the small windows unless this process was asked for GTK ones.
 pub(crate) fn selected() -> bool {
-    std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("rune"))
+    !std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("gtk"))
 }
 
 /// Light or dark, as the settings say or else the desktop.

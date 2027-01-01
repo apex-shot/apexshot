@@ -47,6 +47,10 @@ Requires:       wget
 Requires:       wl-clipboard
 Requires:       xdg-desktop-portal
 Requires:       xdg-utils
+# Loaded at run time by the editors and Settings.
+Requires:       vulkan-loader
+Requires:       libxkbcommon-x11
+Recommends:     mesa-vulkan-drivers
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     xdg-desktop-portal-kde
 Recommends:     xdg-desktop-portal-gtk

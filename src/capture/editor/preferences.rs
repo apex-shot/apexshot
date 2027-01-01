@@ -9,7 +9,8 @@ use super::numbering_style::{NumberSize, NumberingStyle};
 use super::pen_weight::{HighlighterMode, PenWeight};
 use super::state::EditorState;
 use super::types::{
-    ArrowStyle, BackgroundAlignment, CropAspectRatio, DrawColor, ObfuscateMethod, Tool,
+    ArrowStyle, BackgroundAlignment, CropAspectRatio, DrawColor, FontStyle, ObfuscateMethod,
+    TextAlignment, TextShapeKind, Tool,
 };
 
 const PREFS_FILE: &str = "editor_prefs.yml";
@@ -30,6 +31,9 @@ pub struct EditorPreferences {
     stroke_size: f64,
     text_size: f64,
     text_font_family: String,
+    text_shape: TextShapeKind,
+    text_style: FontStyle,
+    text_alignment: TextAlignment,
     obfuscate_method: ObfuscateMethod,
     obfuscate_pixelate_amount: f64,
     obfuscate_blur_amount: f64,
@@ -49,6 +53,7 @@ pub struct EditorPreferences {
     numbering_style: NumberingStyle,
     numbering_start: u32,
     number_size: NumberSize,
+    number_pointer: bool,
 }
 
 impl Default for EditorPreferences {
@@ -61,6 +66,9 @@ impl Default for EditorPreferences {
             stroke_size: STROKE_WIDTH,
             text_size: TEXT_SIZE,
             text_font_family: String::from("Sans"),
+            text_shape: TextShapeKind::default(),
+            text_style: FontStyle::Normal,
+            text_alignment: TextAlignment::Left,
             obfuscate_method: ObfuscateMethod::Pixelate,
             obfuscate_pixelate_amount: DEFAULT_OBFUSCATE_AMOUNT,
             obfuscate_blur_amount: DEFAULT_OBFUSCATE_AMOUNT,
@@ -77,6 +85,7 @@ impl Default for EditorPreferences {
             numbering_style: NumberingStyle::default(),
             numbering_start: 1,
             number_size: NumberSize::default(),
+            number_pointer: true,
         }
     }
 }
@@ -90,6 +99,9 @@ impl EditorPreferences {
             stroke_size: state.stroke_size,
             text_size: state.text_size,
             text_font_family: state.text_font_family.clone(),
+            text_shape: state.text_shape,
+            text_style: state.text_style,
+            text_alignment: state.text_alignment,
             obfuscate_method: state.obfuscate_method,
             obfuscate_pixelate_amount: state.obfuscate_pixelate_amount,
             obfuscate_blur_amount: state.obfuscate_blur_amount,
@@ -106,6 +118,7 @@ impl EditorPreferences {
             numbering_style: state.numbering_style,
             numbering_start: state.numbering_start,
             number_size: state.number_size,
+            number_pointer: state.number_pointer,
         }
     }
 
@@ -120,6 +133,9 @@ impl EditorPreferences {
         state.stroke_size = self.stroke_size;
         state.text_size = self.text_size;
         state.text_font_family = self.text_font_family.clone();
+        state.text_shape = self.text_shape;
+        state.text_style = self.text_style;
+        state.text_alignment = self.text_alignment;
         state.obfuscate_method = self.obfuscate_method;
         state.obfuscate_pixelate_amount = self.obfuscate_pixelate_amount;
         state.obfuscate_blur_amount = self.obfuscate_blur_amount;
@@ -147,6 +163,7 @@ impl EditorPreferences {
         state.numbering_style = self.numbering_style;
         state.numbering_start = self.numbering_start;
         state.number_size = self.number_size;
+        state.number_pointer = self.number_pointer;
     }
 }
 

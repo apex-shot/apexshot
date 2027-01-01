@@ -76,6 +76,7 @@ fn draw_transformed_card(
                     hw,
                     hh,
                     radius,
+                    0.0,
                     transform,
                     card_depth(hw, hh, transform.perspective),
                     cx,
@@ -139,194 +140,83 @@ fn draw_transformed_card(
     let hw = img_w * fit * transform.scale / 2.0;
     let hh = img_h * fit * transform.scale / 2.0;
     paint_perspective_card(
-        context, surface, hw, hh, transform, cx, cy, alpha, mesh_div, filter,
+        context, surface, hw, hh, (0.0, 0.0), transform, cx, cy, alpha, mesh_div, filter,
     );
     if alpha >= 0.99 {
         let spec = appearance.frame_style.spec();
         let mut expand = 0.0;
-        // Same flat rule as backings above: perspective without rotation is
-        // still a 1:1 projection, so borders must use the rounded-rect path
-        // to match the Static canvas instead of the projected quad.
-        let flat =
-            transform.rotation_x.abs() + transform.rotation_y.abs() + transform.rotation_z.abs()
-                < 0.05;
-        let hw_flat = img_w * fit * transform.scale / 2.0;
-        let hh_flat = img_h * fit * transform.scale / 2.0;
+        // Canvas pixels per preset unit: frames grow with the card.
+        let unit = ref_scale * fit * transform.scale;
         // Projection depth for the frame outlines below, from the unexpanded
         // card so the rim tracks the same surface as the image mesh.
-        let quad_depth = card_depth(hw_flat, hh_flat, transform.perspective);
-        // Liquid Glass paints gradients along the card outline instead of the
-        // flat strokes below; the outline is a rounded rect when the card is
-        // square to the camera and the projected quad when it is tilted.
+        let quad_depth = card_depth(hw, hh, transform.perspective);
+        // The card's outline grown by `expand`, through the pose. A level card
+        // projects onto itself.
+        let path = |path_context: &Context, expand: f64| {
+            let outline = projected_rounded_rect_points(
+                hw, hh, card_radius, expand, transform, quad_depth, cx, cy,
+            );
+            path_through_points(path_context, &outline);
+        };
+        // Glass paints along the card outline instead of the flat strokes below.
         if let Some(liquid) = crate::capture::editor::render::LiquidFrame::resolve(
             appearance.frame_style,
-            appearance.border_thickness * ref_scale * fit,
-            1.0,
+            appearance.border_thickness,
+            unit,
         ) {
-            let path = |path_context: &Context, expand: f64| {
-                if flat {
-                    crate::capture::editor::render::rounded_rect_path(
-                        path_context,
-                        cx - hw_flat - expand,
-                        cy - hh_flat - expand,
-                        hw_flat * 2.0 + expand * 2.0,
-                        hh_flat * 2.0 + expand * 2.0,
-                        if card_radius <= 0.0 {
-                            0.0
-                        } else {
-                            card_radius + expand
-                        },
-                    );
-                } else {
-                    // Tilted: the rim follows the rounded card edge through
-                    // the projection. Tracing the sharp quad here drops the
-                    // radius for the whole clip (the image keeps it via
-                    // texture alpha) and snaps back when playback stops.
-                    let outline = projected_rounded_rect_points(
-                        hw_flat + expand,
-                        hh_flat + expand,
-                        if card_radius <= 0.0 {
-                            0.0
-                        } else {
-                            card_radius + expand
-                        },
-                        transform,
-                        quad_depth,
-                        cx,
-                        cy,
-                    );
-                    path_through_points(path_context, &outline);
-                }
-            };
-            let (top, bottom) = if flat {
-                (cy - hh_flat, cy + hh_flat)
-            } else {
-                let mut top = f64::INFINITY;
-                let mut bottom = f64::NEG_INFINITY;
-                for corner in &corners {
-                    top = top.min(corner.1);
-                    bottom = bottom.max(corner.1);
-                }
-                (top, bottom)
-            };
+            let [r, g, b, a] = appearance.border_fill_color;
+            let liquid = liquid.tinted(crate::capture::editor::types::DrawColor::new(r, g, b, a));
+            let (mut top, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY);
+            for corner in &corners {
+                top = top.min(corner.1);
+                bottom = bottom.max(corner.1);
+            }
             liquid.paint(context, top, bottom, path);
         }
         let stroke_outside = |context: &Context, thickness: f64, extra: f64| {
-            let e = extra + thickness / 2.0;
             context.set_line_width(thickness.max(0.0));
-            if flat {
-                // A zero radius stays a sharp mitered frame: the expanded
-                // path must not inherit half the line width as rounding.
-                let path_radius = if card_radius <= 0.0 {
-                    0.0
-                } else {
-                    card_radius + e
-                };
-                rounded_rectangle(
-                    context,
-                    cx - hw_flat - e,
-                    cy - hh_flat - e,
-                    hw_flat * 2.0 + e * 2.0,
-                    hh_flat * 2.0 + e * 2.0,
-                    path_radius,
-                );
-                context.stroke().ok();
-            } else {
-                // Tilted: same rounded projection as the Liquid rim so the
-                // border never goes sharp mid-clip.
-                let outline = projected_rounded_rect_points(
-                    hw_flat + e,
-                    hh_flat + e,
-                    if card_radius <= 0.0 {
-                        0.0
-                    } else {
-                        card_radius + e
-                    },
-                    transform,
-                    quad_depth,
-                    cx,
-                    cy,
-                );
-                path_through_points(context, &outline);
-                context.stroke().ok();
-            }
+            path(context, extra + thickness / 2.0);
+            context.stroke().ok();
             extra + thickness
         };
         if !spec.liquid && appearance.border_thickness > 0.0 && !spec.inset_border {
             let [r, g, b, a] = appearance.border_fill_color;
             context.set_source_rgba(r, g, b, a);
-            expand = stroke_outside(
-                context,
-                (appearance.border_thickness * ref_scale * fit).max(0.0),
-                expand,
-            );
+            // A filled ring reaching just under the card, so that no seam of
+            // backdrop shows between picture and border.
+            expand = (appearance.border_thickness * unit).max(0.0);
+            let _ = context.save();
+            context.new_path();
+            context.set_fill_rule(cairo::FillRule::EvenOdd);
+            path(context, expand);
+            path(context, -0.8);
+            context.fill().ok();
+            let _ = context.restore();
         }
-        if !spec.liquid && spec.inset_border && appearance.border_thickness > 0.0 {
+        if !spec.liquid
+            && !appearance.frame_style.is_band()
+            && spec.inset_border
+            && appearance.border_thickness > 0.0
+        {
             // Inside placement: band sits fully within the card edge.
-            let thickness = (appearance.border_thickness * ref_scale * fit).max(0.0);
+            let thickness = (appearance.border_thickness * unit).max(0.0);
             let [r, g, b, a] = appearance.border_fill_color;
             context.set_source_rgba(r, g, b, a);
             context.set_line_width(thickness);
-            let e = thickness / 2.0;
-            if flat {
-                rounded_rectangle(
-                    context,
-                    cx - hw_flat + e,
-                    cy - hh_flat + e,
-                    (hw_flat * 2.0 - e * 2.0).max(1.0),
-                    (hh_flat * 2.0 - e * 2.0).max(1.0),
-                    (card_radius - e).max(0.0),
-                );
-                context.stroke().ok();
-            } else {
-                // Tilted: shrink in card space, then project — a uniform
-                // band that matches the flat path under weak perspective.
-                let outline = projected_rounded_rect_points(
-                    (hw_flat * 2.0 - e * 2.0).max(1.0) / 2.0,
-                    (hh_flat * 2.0 - e * 2.0).max(1.0) / 2.0,
-                    (card_radius - e).max(0.0),
-                    transform,
-                    quad_depth,
-                    cx,
-                    cy,
-                );
-                path_through_points(context, &outline);
-                context.stroke().ok();
-            }
+            path(context, -thickness / 2.0);
+            context.stroke().ok();
             // Pearl's hairline along the band's inner edge, so the white band
             // still reads on a light screenshot.
             if appearance.frame_style == crate::capture::editor::types::FrameStyle::InsetLight {
-                let line =
-                    crate::capture::editor::render::pearl_inner_line_width(ref_scale * fit);
+                let line = crate::capture::editor::render::pearl_inner_line_width(unit);
                 let c = crate::capture::editor::render::PEARL_INNER_LINE;
                 context.set_source_rgba(c.r, c.g, c.b, c.a);
                 context.set_line_width(line);
-                let e = thickness + line / 2.0;
-                if flat {
-                    rounded_rectangle(
-                        context,
-                        cx - hw_flat + e,
-                        cy - hh_flat + e,
-                        (hw_flat * 2.0 - e * 2.0).max(1.0),
-                        (hh_flat * 2.0 - e * 2.0).max(1.0),
-                        (card_radius - e).max(0.0),
-                    );
-                } else {
-                    let outline = projected_rounded_rect_points(
-                        (hw_flat * 2.0 - e * 2.0).max(1.0) / 2.0,
-                        (hh_flat * 2.0 - e * 2.0).max(1.0) / 2.0,
-                        (card_radius - e).max(0.0),
-                        transform,
-                        quad_depth,
-                        cx,
-                        cy,
-                    );
-                    path_through_points(context, &outline);
-                }
+                path(context, -(thickness + line / 2.0));
                 context.stroke().ok();
             }
         }
-        // Liquid Glass already painted its specular rim from the preset.
+        // Glass already painted its specular rim from the preset.
         for outer in [spec.outer1, spec.outer2]
             .into_iter()
             .flatten()
@@ -337,13 +227,9 @@ fn draw_transformed_card(
             if main_matches {
                 continue;
             }
-            expand += outer.gap.max(0.0) * ref_scale * fit;
+            expand += outer.gap.max(0.0) * unit;
             context.set_source_rgba(outer.color.r, outer.color.g, outer.color.b, outer.color.a);
-            expand = stroke_outside(
-                context,
-                (outer.thickness * ref_scale * fit).max(0.0),
-                expand,
-            );
+            expand = stroke_outside(context, (outer.thickness * unit).max(0.0), expand);
         }
     }
 }
@@ -527,11 +413,39 @@ pub(crate) fn paint_card_shadow(
     );
 }
 
+/// Carries `layer`, drawn flat over a card `half` wide and high from its
+/// centre plus `pad` all round, through the card's pose.
+pub(crate) fn paint_posed_layer(
+    context: &Context,
+    layer: &ImageSurface,
+    half: (f64, f64),
+    pad: (f64, f64),
+    transform: MotionTransform,
+    center: (f64, f64),
+) {
+    paint_perspective_card(
+        context,
+        layer,
+        half.0,
+        half.1,
+        pad,
+        transform,
+        center.0,
+        center.1,
+        1.0,
+        CARD_MESH_DIVISIONS,
+        Filter::Bilinear,
+    );
+}
+
+/// The surface covers the card and `pad` around it; `hw` and `hh` are the
+/// card's own half size, which alone sets the perspective.
 pub(super) fn paint_perspective_card(
     context: &Context,
     surface: &ImageSurface,
     hw: f64,
     hh: f64,
+    pad: (f64, f64),
     transform: MotionTransform,
     cx: f64,
     cy: f64,
@@ -551,13 +465,14 @@ pub(super) fn paint_perspective_card(
         // blit is several times cheaper than two clipped textured triangles —
         // Cairo takes a general masked-composite path for triangle clips — so
         // zero rotation avoids that cost entirely.
-        let left = cx - hw;
-        let top = cy - hh;
+        let (ex, ey) = (hw + pad.0, hh + pad.1);
+        let left = cx - ex;
+        let top = cy - ey;
         let _ = context.save();
-        context.rectangle(left, top, hw * 2.0, hh * 2.0);
+        context.rectangle(left, top, ex * 2.0, ey * 2.0);
         context.clip();
         context.translate(left, top);
-        context.scale((hw * 2.0) / img_w, (hh * 2.0) / img_h);
+        context.scale((ex * 2.0) / img_w, (ey * 2.0) / img_h);
         context.set_source_surface(surface, 0.0, 0.0).ok();
         context.source().set_filter(filter);
         if alpha < 0.999 {
@@ -579,8 +494,12 @@ pub(super) fn paint_perspective_card(
         for i in 0..=div {
             let u = i as f64 / div as f64;
             let v = j as f64 / div as f64;
-            let (px, py) =
-                project_point((u * 2.0 - 1.0) * hw, (v * 2.0 - 1.0) * hh, transform, depth);
+            let (px, py) = project_point(
+                (u * 2.0 - 1.0) * (hw + pad.0),
+                (v * 2.0 - 1.0) * (hh + pad.1),
+                transform,
+                depth,
+            );
             grid[j * cols + i] = (cx + px, cy + py);
         }
     }

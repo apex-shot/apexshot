@@ -610,6 +610,10 @@ impl EditorState {
             input.color = color;
             return true;
         }
+        // Part of the typing session's undo step, not one of its own.
+        if self.text_session().is_some() {
+            return self.restyle_text(|_, _, current| *current = color);
+        }
         let Some(index) = self.selected_action_index else {
             return false;
         };

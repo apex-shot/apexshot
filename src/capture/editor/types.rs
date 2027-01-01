@@ -135,7 +135,20 @@ pub enum FrameStyle {
     Card,
     Stack,
     Stack2,
+    /// A clear glass rim around the picture.
+    LiquidGlass,
+    /// A thin polished metal band in the chosen tint.
+    LiquidMetal,
+    /// A band in a pale shade of the picture's own edge.
+    LightInset,
+    /// The same in a deep shade.
+    DarkInset,
 }
+
+/// How wide every offered frame is, in slider px, so that changing style never
+/// changes the weight of the frame. Frost, Smoke and Prism make it up from a
+/// band and a rim.
+pub const FRAME_WIDTH: f64 = 3.5;
 
 /// One outer accent stroke: thickness in slider px, color, and gap in slider
 /// px between the previous stroke's outer edge and this stroke's inner edge.
@@ -199,8 +212,32 @@ impl FrameStyle {
         Self::Stack2,
     ];
 
+    /// What the style picker offers, in its order. The rest still draw for
+    /// files that use them.
+    pub const OFFERED: [Self; 10] = [
+        Self::Default,
+        Self::GlassLight,
+        Self::GlassDark,
+        Self::Liquid,
+        Self::LiquidGlass,
+        Self::LiquidMetal,
+        Self::LightInset,
+        Self::DarkInset,
+        Self::Border,
+        Self::Retro,
+    ];
+
+    /// Bands that are painted into the card's own pixels.
+    pub fn is_band(self) -> bool {
+        matches!(self, Self::LightInset | Self::DarkInset)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
+            Self::LiquidGlass => "Liquid Glass",
+            Self::LiquidMetal => "Liquid Metal",
+            Self::LightInset => "Light Inset",
+            Self::DarkInset => "Dark Inset",
             Self::Default => "Clean",
             Self::GlassLight => "Frost",
             Self::GlassDark => "Smoke",
@@ -218,6 +255,31 @@ impl FrameStyle {
 
     pub fn spec(self) -> FrameSpec {
         match self {
+            Self::LiquidGlass | Self::LiquidMetal => FrameSpec {
+                border_thickness: FRAME_WIDTH,
+                // Around the picture, painted by `render::LiquidFrame`.
+                inset_border: false,
+                liquid: true,
+                frost: false,
+                // The metal's tint; chrome until another is chosen.
+                border_color: DrawColor::new(0.914, 0.925, 0.941, 1.0),
+                outer1: None,
+                outer2: None,
+                backing1: None,
+                backing2: None,
+            },
+            Self::LightInset | Self::DarkInset => FrameSpec {
+                border_thickness: FRAME_WIDTH,
+                // Inside the card, so it needs no extra canvas.
+                inset_border: true,
+                liquid: false,
+                frost: false,
+                border_color: DrawColor::new(1.0, 1.0, 1.0, 1.0),
+                outer1: None,
+                outer2: None,
+                backing1: None,
+                backing2: None,
+            },
             Self::Default => FrameSpec {
                 border_thickness: 0.0,
                 inset_border: false,
@@ -312,7 +374,7 @@ impl FrameStyle {
                 backing2: None,
             },
             Self::Border => FrameSpec {
-                border_thickness: 3.0,
+                border_thickness: FRAME_WIDTH,
                 inset_border: false,
                 liquid: false,
                 frost: false,
@@ -323,7 +385,7 @@ impl FrameStyle {
                 backing2: None,
             },
             Self::Retro => FrameSpec {
-                border_thickness: 3.0,
+                border_thickness: FRAME_WIDTH,
                 inset_border: false,
                 liquid: false,
                 frost: false,
@@ -331,8 +393,8 @@ impl FrameStyle {
                 outer1: None,
                 outer2: None,
                 backing1: Some(FrameBacking {
-                    offset_x: 4.0,
-                    offset_y: 4.0,
+                    offset_x: 9.0,
+                    offset_y: 9.0,
                     rotation_deg: 0.0,
                     center_pivot: false,
                     color: DrawColor::new(0.0, 0.0, 0.0, 1.0),
@@ -488,6 +550,46 @@ impl Default for FontSettings {
             alignment: TextAlignment::Left,
         }
     }
+}
+
+/// How a text block is drawn. Every shape uses the block's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum TextShape {
+    /// Coloured letters on the picture.
+    #[default]
+    Plain,
+    /// Coloured letters with a contrasting halo, for busy pictures.
+    Outline,
+    /// Contrasting letters on a rounded block of the colour.
+    Label,
+    /// A label with a pointer reaching `tail`, in image pixels.
+    Callout { tail: Point },
+}
+
+impl TextShape {
+    pub fn kind(self) -> TextShapeKind {
+        match self {
+            Self::Plain => TextShapeKind::Plain,
+            Self::Outline => TextShapeKind::Outline,
+            Self::Label => TextShapeKind::Label,
+            Self::Callout { .. } => TextShapeKind::Callout,
+        }
+    }
+}
+
+/// [`TextShape`] without the pointer, for the toolbar and preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextShapeKind {
+    Plain,
+    Outline,
+    Label,
+    /// What the text tool starts with.
+    #[default]
+    Callout,
+}
+
+impl TextShapeKind {
+    pub const ALL: [Self; 4] = [Self::Plain, Self::Outline, Self::Label, Self::Callout];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1063,6 +1165,7 @@ pub enum AnnotationAction {
         max_width: Option<f64>,
         shadow: bool,
         background_color: Option<DrawColor>,
+        shape: TextShape,
     },
     Number {
         position: Point,
@@ -1072,6 +1175,8 @@ pub enum AnnotationAction {
         size: NumberSize,
         marker_scale: f64,
         shadow: bool,
+        /// Where the marker's pointer reaches, in image pixels.
+        tail: Option<Point>,
     },
     Obfuscate {
         rect: Rect,

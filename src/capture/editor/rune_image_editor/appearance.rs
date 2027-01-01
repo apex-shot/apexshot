@@ -1,12 +1,13 @@
 //! Left Appearance sidebar, laid out as an inspector: divided sections, a muted
 //! label column, and compact filled fields.
 
+use crate::i18n;
 use rune::{
     canvas, col, el, row, text_input, Color, Cursor, El, LineCap, Phase, Pixels, Shape, SurfaceFit,
     TextStyle, Tx,
 };
 
-use crate::capture::editor::types::{BackgroundStyle, FrameStyle};
+use crate::capture::editor::types::{BackgroundStyle, DrawColor, FrameStyle};
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode};
 
@@ -47,7 +48,11 @@ pub(super) fn appearance_sidebar(s: &RuneImageEditorState, t: &Theme) -> El {
 /// `busy` while the upload runs; a video is encoded first, which takes a while.
 fn share_row(busy: bool, t: &Theme) -> El {
     let blue = Color::srgb(0x0A84FF);
-    let label = if busy { "Sharing…" } else { "Share" };
+    let label = if busy {
+        i18n::t("Sharing…")
+    } else {
+        i18n::t("Share")
+    };
     row()
         .key("share-row")
         .w_full()
@@ -61,7 +66,7 @@ fn share_row(busy: bool, t: &Theme) -> El {
             row()
                 .key("share-button")
                 .role("button")
-                .label(label)
+                .label(label.clone())
                 .focusable(true)
                 .min_w(92.0)
                 .px(10.0)
@@ -77,14 +82,14 @@ fn share_row(busy: bool, t: &Theme) -> El {
                 .press(t.press)
                 .cursor(Cursor::Pointer)
                 .child(icons::icon(Icon::ShareNodes, 16.0, Color::WHITE))
-                .child(widgets::label(label, 13.0, 500.0, Color::WHITE))
+                .child(widgets::label(&label, 13.0, 500.0, Color::WHITE))
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.share_image()),
         )
         .child(
             el().key("copy-button")
                 .role("button")
-                .label("Copy")
-                .help("Copy")
+                .label(i18n::t("Copy"))
+                .help(i18n::t("Copy"))
                 .focusable(true)
                 .size(30.0, 30.0)
                 .radius(8.0)
@@ -114,28 +119,28 @@ fn background_tab(s: &RuneImageEditorState, t: &Theme) -> El {
                     s,
                     t,
                     AppearanceSection::Border,
-                    "Border",
+                    &i18n::t("Border"),
                     border_body(t, radius),
                 ))
                 .child(tool_row(
                     s,
                     t,
                     AppearanceSection::Style,
-                    "Style",
+                    &i18n::t("Style"),
                     style_body(s, t),
                 ))
                 .child(tool_row(
                     s,
                     t,
                     AppearanceSection::Shadow,
-                    "Shadow",
+                    &i18n::t("Shadow"),
                     shadow_body(s, t),
                 ))
                 .child(tool_row(
                     s,
                     t,
                     AppearanceSection::Watermark,
-                    "Watermark",
+                    &i18n::t("Watermark"),
                     watermark_body(s, t),
                 )),
         )
@@ -147,12 +152,12 @@ fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
     widgets::panel_section("background-section", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Background", t).h(32.0))
+        .child(widgets::section_header(&i18n::t("Background"), t).h(32.0))
         .child(color_row(s, t))
         .child(image_row(s, t))
         .child(widgets::field_slider(
             "padding-slider",
-            "Padding",
+            &i18n::t("Padding"),
             padding,
             0.0,
             200.0,
@@ -164,7 +169,7 @@ fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "blur-slider",
-            "Blur",
+            &i18n::t("Blur"),
             blur,
             0.0,
             1.0,
@@ -176,7 +181,7 @@ fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "noise-slider",
-            "Noise",
+            &i18n::t("Noise"),
             noise,
             0.0,
             1.0,
@@ -188,7 +193,7 @@ fn background_section(s: &RuneImageEditorState, t: &Theme) -> El {
         ))
         .children(
             s.background_blur_hint()
-                .map(|hint| widgets::label(hint, 11.0, 400.0, t.text_muted).wrap()),
+                .map(|hint| widgets::label(&i18n::t(hint), 11.0, 400.0, t.text_muted).wrap()),
         )
 }
 
@@ -213,16 +218,16 @@ fn color_row(s: &RuneImageEditorState, t: &Theme) -> El {
             let pixels = Pixels::from_rgba(bitmap.width, bitmap.height, rgba);
             Some((
                 swatch().pixels_fit(&pixels, SurfaceFit::Fill),
-                "Gradient".to_string(),
+                i18n::t("Gradient"),
             ))
         }
         _ => None,
     };
     source_row(
         "background-color",
-        "Color",
+        &i18n::t("Color"),
         chosen,
-        "Choose color",
+        &i18n::t("Choose color"),
         t,
         super::fill::FillKind::Color,
     )
@@ -242,7 +247,7 @@ fn image_row(s: &RuneImageEditorState, t: &Theme) -> El {
                     .map(|(_, pixels)| pixels),
             };
             let name = match bundled {
-                Some(index) => format!("Wallpaper {}", index + 1),
+                Some(index) => wallpaper_name(index),
                 None => short_name(path),
             };
             let thumb = match pixels {
@@ -251,16 +256,23 @@ fn image_row(s: &RuneImageEditorState, t: &Theme) -> El {
             };
             Some((thumb, name))
         }
-        Some(BackgroundStyle::Blurred(_)) => Some((swatch().fill(t.hover), "Blurred".to_string())),
+        Some(BackgroundStyle::Blurred(_)) => Some((swatch().fill(t.hover), i18n::t("Blurred"))),
         _ => None,
     };
     source_row(
         "background-image",
-        "Image",
+        &i18n::t("Image"),
         chosen,
-        "Choose image",
+        &i18n::t("Choose image"),
         t,
         super::fill::FillKind::Image,
+    )
+}
+
+fn wallpaper_name(index: usize) -> String {
+    i18n::tfmt(
+        "Wallpaper {number}",
+        &[("number", &(index + 1).to_string())],
     )
 }
 
@@ -284,9 +296,9 @@ pub(crate) fn short_name(path: &std::path::Path) -> String {
 /// A background source: it opens its popover, and × removes the background.
 fn source_row(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     chosen: Option<(El, String)>,
-    empty: &'static str,
+    empty: &str,
     t: &Theme,
     kind: super::fill::FillKind,
 ) -> El {
@@ -306,9 +318,9 @@ fn source_row(
 /// A field showing what is picked, with × to clear it.
 pub(crate) fn picker_field<S: 'static>(
     key: &'static str,
-    title: &'static str,
+    title: &str,
     chosen: Option<(El, String)>,
-    empty: &'static str,
+    empty: &str,
     clear_key: &'static str,
     t: &Theme,
     open: impl Fn(&mut S, &mut Tx) + 'static,
@@ -342,7 +354,7 @@ pub(crate) fn picker_field<S: 'static>(
             row()
                 .key(key)
                 .role("button")
-                .label(title)
+                .label(title.to_string())
                 .checked(active)
                 .focusable(true)
                 .grow(1.0)
@@ -363,8 +375,8 @@ pub(crate) fn picker_field<S: 'static>(
         field = field.child(
             el().key(clear_key)
                 .role("button")
-                .label("Remove")
-                .help("Remove")
+                .label(i18n::t("Remove"))
+                .help(i18n::t("Remove"))
                 .focusable(true)
                 .size(FIELD_HEIGHT, FIELD_HEIGHT)
                 .radius(FIELD_RADIUS)
@@ -412,9 +424,13 @@ pub(crate) fn wallpaper_grid<S: 'static>(
     } else {
         len.min(super::SCREEN_WALLPAPERS)
     };
-    let mut header = widgets::section_header("Wallpapers", t);
+    let mut header = widgets::section_header(&i18n::t("Wallpapers"), t);
     if len > super::SCREEN_WALLPAPERS {
-        let title = if expanded { "Show less" } else { "Show more" };
+        let title = if expanded {
+            i18n::t("Show less")
+        } else {
+            i18n::t("Show more")
+        };
         header = header.child(
             header_glyph(
                 if expanded {
@@ -426,7 +442,7 @@ pub(crate) fn wallpaper_grid<S: 'static>(
             )
             .key("wallpaper-more")
             .role("button")
-            .label(title)
+            .label(title.clone())
             .help(title)
             .checked(expanded)
             .focusable(true)
@@ -445,8 +461,8 @@ pub(crate) fn wallpaper_grid<S: 'static>(
             line = line.child(
                 el().key(format!("wallpaper-{index}"))
                     .role("button")
-                    .label(format!("Wallpaper {}", index + 1))
-                    .help("Use this wallpaper")
+                    .label(wallpaper_name(index))
+                    .help(i18n::t("Use this wallpaper"))
                     .focusable(true)
                     .w(WALLPAPER_WIDTH)
                     .h(WALLPAPER_HEIGHT)
@@ -471,7 +487,7 @@ fn tool_row(
     s: &RuneImageEditorState,
     t: &Theme,
     kind: AppearanceSection,
-    title: &'static str,
+    title: &str,
     body: El,
 ) -> El {
     let open = s.section_open(kind);
@@ -481,7 +497,7 @@ fn tool_row(
             widgets::section_header(title, t)
                 .key(format!("appearance-toggle-{key}"))
                 .role("button")
-                .label(title)
+                .label(title.to_string())
                 .checked(open)
                 .focusable(true)
                 .hover(Color::TRANSPARENT)
@@ -520,31 +536,36 @@ pub(crate) fn corner_controls<S: 'static>(t: &Theme, radius: f32, set: fn(&mut S
         let active = (radius - value).abs() < 0.5;
         let color = if active { t.text } else { t.text_muted };
         corners = corners.child(
-            widgets::segment(format!("corner-{}", label.to_lowercase()), label, active, t)
-                .help(label)
-                .grow(1.0)
-                .w_full()
-                .on_press(move |s: &mut S, _: &mut Tx| set(s, value))
-                .child(
-                    canvas(
-                        Shape::new()
-                            .stroke_svg(path, 2.0, LineCap::Round, color)
-                            .view_box(24.0, 24.0),
-                    )
-                    .size(14.0, 14.0),
-                ),
+            widgets::segment(
+                format!("corner-{}", label.to_lowercase()),
+                &i18n::t(label),
+                active,
+                t,
+            )
+            .help(i18n::t(label))
+            .grow(1.0)
+            .w_full()
+            .on_press(move |s: &mut S, _: &mut Tx| set(s, value))
+            .child(
+                canvas(
+                    Shape::new()
+                        .stroke_svg(path, 2.0, LineCap::Round, color)
+                        .view_box(24.0, 24.0),
+                )
+                .size(14.0, 14.0),
+            ),
         );
     }
     col()
         .key("border-body")
         .w_full()
         .gap(8.0)
-        .child(widgets::property_row("Corners", corners, t))
+        .child(widgets::property_row(&i18n::t("Corners"), corners, t))
         .child(widgets::property_row(
-            "Radius",
+            &i18n::t("Radius"),
             widgets::value_field(
                 "radius-slider",
-                "Radius",
+                &i18n::t("Radius"),
                 radius,
                 0.0,
                 40.0,
@@ -564,7 +585,7 @@ const TILE_WIDTH: f32 = (CONTENT_WIDTH - 18.0) / TILE_COLUMNS as f32;
 /// A preview with its name underneath, ringed when picked.
 fn preview_tile(
     key: String,
-    title: &'static str,
+    title: &str,
     active: bool,
     pixels: Option<&Pixels>,
     t: &Theme,
@@ -573,7 +594,7 @@ fn preview_tile(
     let mut art = el()
         .key(key)
         .role("button")
-        .label(title)
+        .label(title.to_string())
         .checked(active)
         .focusable(true)
         .size(
@@ -601,30 +622,76 @@ fn preview_tile(
             title,
             10.0,
             if active { 600.0 } else { 400.0 },
-            if active { t.text } else { t.text_muted },
+            if active { t.accent } else { t.text_muted },
         ))
 }
 
 fn style_body(s: &RuneImageEditorState, t: &Theme) -> El {
     let current = s.frame_style();
     let mut grid = col().key("frame-style-grid").w_full().gap(8.0);
-    let styles = FrameStyle::ALL;
+    let styles = FrameStyle::OFFERED;
     for start in (0..styles.len()).step_by(TILE_COLUMNS) {
         let mut line = row().w_full().gap(6.0);
         for index in start..(start + TILE_COLUMNS).min(styles.len()) {
             let style = styles[index];
             line = line.child(preview_tile(
                 format!("frame-style-{}", style.label().to_lowercase()),
-                style.label(),
+                &i18n::t(style.label()),
                 style == current,
                 s.previews.frames.get(index),
                 t,
-                move |s| s.set_frame_style(style),
+                move |s| s.pick_frame_style(style),
             ));
         }
         grid = grid.child(line);
     }
+    if current == FrameStyle::LiquidMetal {
+        grid = grid.child(metal_row(s, t));
+    }
     grid
+}
+
+const METALS: [(&str, u32); 4] = [
+    ("Chrome", 0xe9ecf0),
+    ("Gold", 0xf3c56b),
+    ("Rose gold", 0xf2b7a2),
+    ("Gunmetal", 0x8d949e),
+];
+
+/// The ready metals, and a swatch that opens the colour popover.
+fn metal_row(s: &RuneImageEditorState, t: &Theme) -> El {
+    let tint = s.frame_tint();
+    let swatch = |key: &'static str, name: String, chosen: bool| {
+        el().key(key)
+            .role("button")
+            .label(name.clone())
+            .help(name)
+            .checked(chosen)
+            .focusable(true)
+            .size(26.0, 26.0)
+            .radius(13.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .border(2.0, if chosen { t.accent } else { Color::TRANSPARENT })
+    };
+    let mut line = row().key("metal-row").w_full().gap(8.0).items_center();
+    for (name, rgb) in METALS {
+        let channel = |shift: u32| f64::from((rgb >> shift) & 0xff) / 255.0;
+        let color = DrawColor::new(channel(16), channel(8), channel(0), 1.0);
+        let chosen =
+            (tint.r - color.r).abs() + (tint.g - color.g).abs() + (tint.b - color.b).abs() < 0.01;
+        line = line.child(
+            swatch(name, i18n::t(name), chosen)
+                .fill(widgets::draw_color(color))
+                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_frame_tint(color)),
+        );
+    }
+    line.child(
+        swatch("metal-custom", i18n::t("Custom colour"), false)
+            .fill(t.selected)
+            .child(icons::icon(Icon::Plus, 12.0, t.text))
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.open_frame_fill()),
+    )
 }
 
 fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {
@@ -636,7 +703,7 @@ fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {
         let preset = *preset;
         presets = presets.child(preview_tile(
             format!("shadow-preset-{}", preset.label().to_lowercase()),
-            preset.label(),
+            &i18n::t(preset.label()),
             preset == current,
             s.previews.shadows.get(index),
             t,
@@ -650,7 +717,7 @@ fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {
         .child(presets)
         .child(widgets::field_slider(
             "shadow-opacity-slider",
-            "Opacity",
+            &i18n::t("Opacity"),
             opacity,
             0.0,
             1.0,
@@ -663,7 +730,7 @@ fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {
         .child(
             row()
                 .w_full()
-                .child(widgets::property_label("Light", t))
+                .child(widgets::property_label(&i18n::t("Light"), t))
                 .child(light_pad(lx, ly, t)),
         )
 }
@@ -676,7 +743,7 @@ fn light_pad(lx: f32, ly: f32, t: &Theme) -> El {
     let guide = widgets::ink_color(t).alpha(0.10);
     el().key("shadow-light-pad")
         .role("slider")
-        .label("Adjust light")
+        .label(i18n::t("Adjust light"))
         .range_value(0.0, 0.0, 1.0)
         .focusable(true)
         .size(PAD_SIZE, PAD_SIZE)
@@ -729,7 +796,7 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
         modes = modes.child(
             widgets::segment_button(
                 format!("watermark-mode-{}", label.to_lowercase()),
-                label,
+                &i18n::t(label),
                 mode == mode_value,
                 t,
             )
@@ -757,7 +824,7 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
                 .min_w(0.0)
                 .px(0.0)
                 .color(t.text)
-                .placeholder("Watermark", t.text_muted)
+                .placeholder(i18n::t("Watermark"), t.text_muted)
                 .on_edit(|s: &mut RuneImageEditorState| &mut s.watermark_text)
                 .on_input_change(|s: &mut RuneImageEditorState, _: &mut Tx| {
                     s.sync_watermark_text()
@@ -772,9 +839,9 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
     });
     let image_field = picker_field(
         "watermark-image",
-        "Choose Watermark Image",
+        &i18n::t("Choose Watermark Image"),
         chosen,
-        "Choose image",
+        &i18n::t("Choose image"),
         "watermark-clear-image",
         t,
         |s: &mut RuneImageEditorState, tx| s.choose_watermark_image(tx),
@@ -785,7 +852,7 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
     for (index, &(value, label)) in WATERMARK_STYLES.iter().enumerate() {
         finishes = finishes.child(preview_tile(
             format!("watermark-style-{}", label.to_lowercase()),
-            label,
+            &i18n::t(label),
             style == value,
             s.previews.marks[usize::from(dark)].get(index),
             t,
@@ -795,13 +862,13 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
 
     let tone = widgets::segment_tray("watermark-tone", t)
         .child(
-            widgets::segment_button("watermark-tone-light", "Light", !dark, t)
+            widgets::segment_button("watermark-tone-light", &i18n::t("Light"), !dark, t)
                 .grow(1.0)
                 .w_full()
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.set_watermark_dark(false)),
         )
         .child(
-            widgets::segment_button("watermark-tone-dark", "Dark", dark, t)
+            widgets::segment_button("watermark-tone-dark", &i18n::t("Dark"), dark, t)
                 .grow(1.0)
                 .w_full()
                 .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.set_watermark_dark(true)),
@@ -811,20 +878,20 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
         .key("watermark-body")
         .w_full()
         .gap(8.0)
-        .child(widgets::property_row("Show", modes, t))
-        .child(widgets::property_row("Text", text_field, t))
-        .child(widgets::property_row("Image", image_field, t))
+        .child(widgets::property_row(&i18n::t("Show"), modes, t))
+        .child(widgets::property_row(&i18n::t("Text"), text_field, t))
+        .child(widgets::property_row(&i18n::t("Image"), image_field, t))
         .child(finishes)
-        .child(widgets::property_row("Tone", tone, t))
+        .child(widgets::property_row(&i18n::t("Tone"), tone, t))
         .child(
             row()
                 .w_full()
-                .child(widgets::property_label("Position", t))
+                .child(widgets::property_label(&i18n::t("Position"), t))
                 .child(watermark_pad(s, t)),
         )
         .child(widgets::field_slider(
             "watermark-size",
-            "Size",
+            &i18n::t("Size"),
             size,
             0.02,
             0.8,
@@ -836,7 +903,7 @@ fn watermark_body(s: &RuneImageEditorState, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "watermark-inset",
-            "Inset",
+            &i18n::t("Inset"),
             inset,
             0.0,
             0.45,
@@ -858,7 +925,7 @@ fn watermark_pad(s: &RuneImageEditorState, t: &Theme) -> El {
     let guide = widgets::ink_color(t).alpha(0.10);
     el().key("watermark-pad")
         .role("slider")
-        .label("Watermark position")
+        .label(i18n::t("Watermark position"))
         .range_value(0.0, 0.0, 1.0)
         .focusable(true)
         .size(width, height)

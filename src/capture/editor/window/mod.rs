@@ -357,9 +357,8 @@ pub mod icon_names {
 
 #[cfg(feature = "rune-image-editor")]
 fn rune_image_editor_requested() -> bool {
-    std::env::var("APEXSHOT_IMAGE_EDITOR_BACKEND")
-        .map(|value| value.eq_ignore_ascii_case("rune"))
-        .unwrap_or(false)
+    !std::env::var("APEXSHOT_IMAGE_EDITOR_BACKEND")
+        .is_ok_and(|value| value.eq_ignore_ascii_case("gtk"))
 }
 
 pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {

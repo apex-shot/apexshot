@@ -43,6 +43,7 @@ fn copy(state: &EditorState) -> Result<(), String> {
 
 impl RuneImageEditorState {
     pub(super) fn copy_image(&mut self) {
+        self.finish_typing();
         let Some((capabilities, snapshot)) = self
             .editor
             .as_ref()
@@ -66,6 +67,7 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn share_image(&mut self) {
+        self.finish_typing();
         let Some((capabilities, snapshot)) = self
             .export_capabilities()
             .zip(self.editor.as_ref().map(|editor| editor.export_snapshot()))

@@ -3,10 +3,11 @@
 
 use rune::{Cursor, CursorImage};
 
+use super::interaction::{number_tail_at, text_at, text_handle_at};
 use super::RuneImageEditorState;
-use crate::capture::editor::render::cairo_argb_to_rgba_image;
+use crate::capture::editor::render::{cairo_argb_to_rgba_image, TextHandle};
 use crate::capture::editor::state::EditorState;
-use crate::capture::editor::types::{AnnotationAction, Point, Tool, ViewTransform};
+use crate::capture::editor::types::{Point, Tool, ViewTransform};
 use crate::capture::editor::window::cursor::{
     create_highlighter_cursor_surface, create_pen_cursor_surface, cursor_name_for_view_point,
     highlighter_cursor_height_for_view, DEFAULT_HIGHLIGHTER_CURSOR_SIZE,
@@ -75,6 +76,41 @@ fn highlighter(editor: &EditorState, at: Point, t: ViewTransform) -> Option<Curs
     image(surface, hot_x)
 }
 
+/// Over a block: its handles, its letters, or the rim that drags it.
+fn text_cursor(
+    editor: &EditorState,
+    t: ViewTransform,
+    view: Point,
+    at: Option<Point>,
+) -> Option<Cursor> {
+    if let Some((_, handle)) = text_handle_at(editor, t, view) {
+        return Some(match handle {
+            TextHandle::Left | TextHandle::Right => Cursor::ResizeEw,
+            TextHandle::Scale => Cursor::ResizeNwse,
+            TextHandle::Tail => Cursor::Crosshair,
+        });
+    }
+    let at = at?;
+    if let Some(block) = editor
+        .text_session()
+        .and_then(|session| editor.text_block(session.index()))
+    {
+        if block.content().contains(at) {
+            return Some(Cursor::Text);
+        }
+        if block.contains(at, 6.0 / t.scale.max(0.01)) {
+            return Some(Cursor::Move);
+        }
+    }
+    text_at(editor, at)?;
+    // The text tool types into a block on a click; Select only moves it.
+    Some(if editor.selected_tool == Tool::Text {
+        Cursor::Text
+    } else {
+        Cursor::Move
+    })
+}
+
 impl RuneImageEditorState {
     fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         if self.space_held {
@@ -99,18 +135,16 @@ impl RuneImageEditorState {
                 Tool::Highlighter => {
                     return highlighter(editor, at, t).unwrap_or(Cursor::Crosshair)
                 }
-                Tool::Text => {
-                    let over_text = editor.actions.iter().any(|action| {
-                        matches!(action, AnnotationAction::Text { .. })
-                            && crate::capture::editor::selection::action_contains_point_with_padding(
-                                action, at, 0.0,
-                            )
-                    });
-                    if over_text && editor.active_text_input.is_none() {
-                        return Cursor::Grab;
-                    }
-                }
                 _ => {}
+            }
+        }
+        if matches!(tool, Tool::Number | Tool::Select) && number_tail_at(editor, t, view).is_some()
+        {
+            return Cursor::Crosshair;
+        }
+        if matches!(tool, Tool::Text | Tool::Select) {
+            if let Some(cursor) = text_cursor(editor, t, view, inside.then_some(at)) {
+                return cursor;
             }
         }
         named(cursor_name_for_view_point(editor, t, view))

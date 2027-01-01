@@ -278,6 +278,7 @@ mod tests {
             size: crate::capture::editor::numbering_style::NumberSize::Medium,
             marker_scale: 1.0,
             shadow: false,
+            tail: None,
         });
         st.selected_action_index = Some(0);
     }

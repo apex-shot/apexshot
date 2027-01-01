@@ -1,8 +1,7 @@
-//! Experimental Rune port of Settings.
+//! The Rune Settings window.
 //!
-//! Built with the `rune-settings` feature and selected with
-//! `APEXSHOT_SETTINGS_BACKEND=rune`; the GTK window stays the default while
-//! this one is tried out.
+//! Built with the `rune-settings` feature, which is on by default;
+//! `APEXSHOT_SETTINGS_BACKEND=gtk` opens the GTK window instead.
 //!
 //! Saving keeps the GTK window's rules: a change is written after a short
 //! pause, on top of the file as it is then, and hotkeys, login startup and the
@@ -77,9 +76,9 @@ const HEALTH_SECONDS: f64 = 1.0;
 /// Time for the window to minimise before the capture menu reads the screen.
 const CAPTURE_DELAY: f64 = 0.15;
 
-/// Whether this process was asked to draw Settings with Rune.
+/// Rune draws Settings unless this process was asked for the GTK window.
 pub(super) fn selected() -> bool {
-    std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("rune"))
+    !std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("gtk"))
 }
 
 /// The pages, in the sidebar's order.
@@ -968,6 +967,9 @@ fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if crate::rune_terminate::requested() && close_request(s, tx) == CloseResponse::Close {
+        tx.close_window();
+    }
     s.tick(now, tx)
 }
 
@@ -990,6 +992,7 @@ fn spec() -> AppSpec<State> {
         poll: Some(poll),
         on_key: Some(on_key),
         setup: Some(|s: &mut State, waker| {
+            crate::rune_terminate::watch(waker.clone());
             s.waker = Some(waker);
             s.look_around();
             if std::mem::take(&mut s.connect_requested) {

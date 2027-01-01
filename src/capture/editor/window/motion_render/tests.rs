@@ -318,6 +318,11 @@ mod tests {
             card.view_bounds()
         };
         let (x, y, width, height) = projected(tilt);
+        // What is seen sits in the middle, clear of the frame on every side.
+        assert!((x + width / 2.0 - composition.canvas_width / 2.0).abs() < 1e-6);
+        assert!((y + height / 2.0 - composition.canvas_height / 2.0).abs() < 1e-6);
+        let margin = composition.canvas_width.min(composition.canvas_height) * 0.119;
+        assert!(x >= margin && y >= margin, "{x} {y} under {margin}");
         let (pan_x, pan_y, pan_width, pan_height) = projected(panned);
         let (_, _, zoom_width, zoom_height) = projected(zoomed);
         assert!((x - pan_x - panned.pos_x * stage.bounds_w * 0.5).abs() < 1e-6);
@@ -1964,8 +1969,8 @@ mod tests {
         };
         let depth = crate::recording::editor::model::card_depth(100.0, 60.0, transform.perspective);
         let outline =
-            super::projected_rounded_rect_points(100.0, 60.0, 20.0, transform, depth, 500.0, 300.0);
-        assert_eq!(outline.len(), 44);
+            super::projected_rounded_rect_points(100.0, 60.0, 20.0, 0.0, transform, depth, 500.0, 300.0);
+        assert_eq!(outline.len(), 68);
         assert!(
             outline.iter().all(|(x, y)| x.is_finite() && y.is_finite()),
             "tilted outline has non-finite points: {outline:?}"
@@ -2199,9 +2204,10 @@ mod tests {
                 "background sliver of {worst}px between image and frame band at {angle_deg:.0}°"
             );
         }
-        // Sanity: the zoomed corner is still cut, so the band did not simply
-        // swallow the quad corner.
-        let corner_alpha = alpha_at(cx + hw, cy - hh);
+        // Sanity: the band's own corner is still cut. It grows with the zoom,
+        // as the card does, so the card's quad corner lies under it.
+        let band = THICKNESS * 100.0 / 400.0 * fit * SCALE;
+        let corner_alpha = alpha_at(cx + hw + band - 1.0, cy - hh - band + 1.0);
         assert!(
             corner_alpha < 32,
             "zoomed quad corner should stay cut, got alpha {corner_alpha}"
@@ -2215,8 +2221,8 @@ mod tests {
         let transform = MotionTransform::default();
         let depth = crate::recording::editor::model::card_depth(100.0, 60.0, transform.perspective);
         let outline =
-            super::projected_rounded_rect_points(100.0, 60.0, 20.0, transform, depth, 500.0, 300.0);
-        assert_eq!(outline.len(), 44);
+            super::projected_rounded_rect_points(100.0, 60.0, 20.0, 0.0, transform, depth, 500.0, 300.0);
+        assert_eq!(outline.len(), 68);
         // First point is the top edge where the TR corner leaves it.
         let (x, y) = outline[0];
         assert!(
@@ -2225,7 +2231,7 @@ mod tests {
         );
         // Zero radius collapses to the sharp quad.
         let sharp =
-            super::projected_rounded_rect_points(100.0, 60.0, 0.0, transform, depth, 500.0, 300.0);
+            super::projected_rounded_rect_points(100.0, 60.0, 0.0, 0.0, transform, depth, 500.0, 300.0);
         assert_eq!(sharp.len(), 4);
         let quad = project_card_corners(200.0, 120.0, 1.0, transform, 500.0, 300.0);
         for (x, y) in &sharp {

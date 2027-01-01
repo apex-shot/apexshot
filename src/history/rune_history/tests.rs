@@ -17,6 +17,7 @@ thread_local! {
     static FAIL_ACTIONS: Cell<bool> = const { Cell::new(false) };
     static NEEDS_SIGN_IN: Cell<bool> = const { Cell::new(false) };
     static CONNECTS: Cell<u32> = const { Cell::new(0) };
+    static CARD_CONNECTS: Cell<bool> = const { Cell::new(false) };
     static THUMBNAILS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static PAGES: Cell<u32> = const { Cell::new(0) };
     static OFFLINE: Cell<bool> = const { Cell::new(false) };
@@ -131,6 +132,10 @@ fn fakes() -> Services {
         connect: || {
             CONNECTS.set(CONNECTS.get() + 1);
             Ok(())
+        },
+        ask_to_upload: || {
+            CONNECTS.set(CONNECTS.get() + 1);
+            Ok(CARD_CONNECTS.get())
         },
         update: || {
             NEWER_RELEASE.get().then(|| Update {
@@ -584,17 +589,23 @@ fn a_newer_release_is_offered_until_it_is_taken_or_put_off() {
 }
 
 #[test]
-fn an_upload_waits_for_the_sign_in_it_asked_for() {
+fn an_upload_follows_only_a_sign_in_card_that_connected() {
     NEEDS_SIGN_IN.set(true);
     let mut window = Window::open();
     window.click(&key_of("alpha.png"));
+
+    // Dismissed: nothing is uploaded, not even after a later sign-in.
     window.click("do-upload");
     assert_eq!(CONNECTS.get(), 1);
-    assert!(window.performed().is_empty());
-
     NEEDS_SIGN_IN.set(false);
     DISK.set(signed_in());
     window.advance(RELOAD_SECONDS + 0.2);
+    assert!(window.performed().is_empty());
+
+    NEEDS_SIGN_IN.set(true);
+    CARD_CONNECTS.set(true);
+    window.click("do-upload");
+    window.advance(0.1);
     assert_eq!(window.performed(), [(Action::Upload, "alpha.png".into())]);
 }
 

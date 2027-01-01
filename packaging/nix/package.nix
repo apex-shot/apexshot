@@ -87,7 +87,12 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = "${src}/Cargo.lock";
 
-  buildFeatures = [ "nix" ];
+  # The pinned Rust is older than the Rune windows need.
+  buildNoDefaultFeatures = true;
+  buildFeatures = [
+    "nix"
+    "tesseract-ocr"
+  ];
   cargoBuildFlags = [
     "--bin"
     "apexshot"

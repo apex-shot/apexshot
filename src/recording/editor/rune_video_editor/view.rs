@@ -137,11 +137,10 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                 .child(super::frame::bar(s, c, t)),
         )
         .child(preview(s, c, t))
-        .child(
-            row()
-                .w_full()
-                .h(40.0)
-                .px(12.0)
+        .child({
+            let line = row()
+                .grow(1.0)
+                .min_w(0.0)
                 .center()
                 .clip_rounded(0.0)
                 .child({
@@ -166,8 +165,16 @@ pub(super) fn workspace(s: &Editor, cx: &mut Cx<Editor>) -> El {
                         &s.status
                     };
                     w::label(message, 12.0, 500.0, t.text_secondary)
-                }),
-        );
+                });
+            row()
+                .w_full()
+                .h(40.0)
+                .px(12.0)
+                .gap(8.0)
+                .items_center()
+                .child(line)
+                .child(timeline::zoom_control(c, t))
+        });
     root = root.child(
         row()
             .w_full()
@@ -264,7 +271,8 @@ fn preview(s: &Editor, c: &Clip, t: &Theme) -> El {
         .key("footage")
         .size(w, h)
         .clip_rounded(m.background_corner_radius_px() as f32 * scale)
-        .child(super::cursor::ripple(c, super::redact::conceal(c, footage)));
+        .child(super::cursor::ripple(c, super::redact::conceal(c, footage)))
+        .children(super::redact::covers(c, (x, y, cw, ch), w, h));
     viewport = viewport.children(super::cursor::overlay(c, (x, y, cw, ch), w, h));
     viewport = viewport.children(super::redact::outlines(c, (x, y, cw, ch), w, h));
     if !m.add_zoom_tool && (c.tool == Tool::Redact || m.redact.selected.is_some()) {

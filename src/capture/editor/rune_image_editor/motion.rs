@@ -1,12 +1,14 @@
 //! Motion inspector navigation. The camera and text galleries follow the
 //! selected layer, not just the active tool in the left column.
 
+use crate::i18n;
 use rune::{col, el, row, Color, Cursor, El, Tx};
 
 use super::icons::{self, Icon};
 use super::modal::{ConfirmKind, Modal, ModalHost};
 use super::theme::Theme;
 use super::{transform, widgets, EditorState, RuneImageEditorState as State, StaticImageTransform};
+use crate::capture::editor::state::Look;
 use crate::capture::editor::window::font_previews::{effect_glyph, effect_label, EFFECTS};
 use crate::config::{load_config, save_config, AppConfig};
 use crate::i18n::t as tr;
@@ -22,6 +24,8 @@ pub(super) mod drag;
 mod easing;
 #[path = "motion/export.rs"]
 pub(super) mod export;
+#[path = "motion/history.rs"]
+mod history;
 #[path = "motion/preview.rs"]
 mod preview;
 pub(super) use preview::Sample;
@@ -64,9 +68,20 @@ pub(super) struct Inspector {
     style: style::Controls,
     hover: Option<preview::Hover>,
     text_cache: preview::TextCache,
+    history: history::History,
 }
 
 impl Inspector {
+    pub(super) fn model(&self) -> &MotionState {
+        &self.model
+    }
+
+    /// Takes up the timeline saved for the image.
+    pub(super) fn restore(&mut self, model: MotionState) {
+        self.model = model;
+        self.history.clear();
+    }
+
     pub(super) fn active(&self) -> bool {
         self.tool.is_some()
     }
@@ -208,6 +223,10 @@ impl Inspector {
     }
 }
 
+fn clip_name(number: usize) -> String {
+    i18n::tfmt("Motion {number}", &[("number", &number.to_string())])
+}
+
 /// Remember a "Don't show this again" tick.
 fn skip_from_now_on(set: fn(&mut AppConfig)) {
     let mut config = load_config();
@@ -271,6 +290,8 @@ impl State {
             self.commit_text_edit();
         }
         self.motion.stop_playback();
+        // Either way round, Motion starts a history of its own.
+        self.motion.history.clear();
         if self.motion.active() {
             // Leaving Motion discards its clips and titles.
             let model = &mut self.motion.model;
@@ -339,6 +360,56 @@ impl State {
         ));
     }
 
+    fn motion_step(&self) -> Option<history::Step> {
+        Some(history::Step {
+            model: self.motion.model.clone(),
+            look: Look::of(self.editor.as_ref()?),
+        })
+    }
+
+    /// Called after every event, so no control has to record its own edit.
+    pub(super) fn record_motion_history(&mut self, now: f64) {
+        // Playback only moves the playhead.
+        if !self.motion.active() || self.motion.playing() {
+            return;
+        }
+        if let Some(step) = self.motion_step() {
+            self.motion.history.observe(step, now);
+        }
+    }
+
+    pub(super) fn undo_motion(&mut self) {
+        let Some(current) = self.motion_step() else {
+            return;
+        };
+        if let Some(step) = self.motion.history.undo(current) {
+            self.apply_motion_step(step);
+        }
+    }
+
+    pub(super) fn redo_motion(&mut self) {
+        let Some(current) = self.motion_step() else {
+            return;
+        };
+        if let Some(step) = self.motion.history.redo(current) {
+            self.apply_motion_step(step);
+        }
+    }
+
+    fn apply_motion_step(&mut self, step: history::Step) {
+        self.motion.stop_playback();
+        self.motion.hover = None;
+        self.motion.clip_menu = None;
+        self.motion.transition = None;
+        self.close_menu();
+        if let Some(editor) = &mut self.editor {
+            step.look.restore(editor);
+            self.watermark_text.text = editor.watermark.text.clone();
+        }
+        self.motion.model = step.model;
+        self.request_preview();
+    }
+
     fn reset_inspectors(&mut self, tx: &mut Tx) {
         self.motion.stop_playback();
         self.motion.hover = None;
@@ -359,8 +430,10 @@ pub(super) fn navigation(s: &State, t: &Theme) -> El {
     ] {
         let active = s.motion.tool == Some(tool);
         tabs = tabs.child(
-            widgets::navigation_tab(key, name, active, t, |ink| icons::icon(icon, 18., ink))
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_tool(tool, tx)),
+            widgets::navigation_tab(key, &i18n::t(name), active, t, |ink| {
+                icons::icon(icon, 18., ink)
+            })
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_tool(tool, tx)),
         );
     }
     tabs
@@ -396,7 +469,7 @@ pub(super) fn right_page(s: &State, t: &Theme) -> El {
     transform::transform_panel(s, t)
 }
 
-fn action(key: &'static str, name: &'static str, t: &Theme) -> El {
+fn action(key: &'static str, name: &str, t: &Theme) -> El {
     widgets::text_button(key, name, t, true)
         .h(32.0)
         .radius(8.0)
@@ -471,20 +544,26 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
                 t.text_muted,
             )
         };
-        card(key, name, icon, effect_label(effect), m.stage == stage, t).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                s.motion.stage = stage;
-                s.motion.model.selected = None;
-                s.motion.model.selected_text = None;
-                s.reset_inspectors(tx);
-                s.motion.preview_transition(stage == Stage::Exit);
-                tx.request_poll();
-            },
+        card(
+            key,
+            &i18n::t(name),
+            icon,
+            &i18n::t(effect_label(effect)),
+            m.stage == stage,
+            t,
         )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.motion.stage = stage;
+            s.motion.model.selected = None;
+            s.motion.model.selected_text = None;
+            s.reset_inspectors(tx);
+            s.motion.preview_transition(stage == Stage::Exit);
+            tx.request_poll();
+        })
     };
     let transitions = widgets::panel_section("motion-transitions", t)
         .pb(12.0)
-        .child(widgets::section_header("Transitions", t).h(36.0))
+        .child(widgets::section_header(&i18n::t("Transitions"), t).h(36.0))
         .child(
             row()
                 .w_full()
@@ -507,7 +586,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
     let title = row()
         .key("motion-group")
         .role("button")
-        .label("Motions")
+        .label(i18n::t("Motions"))
         .expanded(!m.collapsed)
         .focusable(true)
         .grow(1.0)
@@ -515,7 +594,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
         .gap(6.0)
         .items_center()
         .cursor(Cursor::Pointer)
-        .child(widgets::label("Motions", 12.0, 600.0, t.text))
+        .child(widgets::label(&i18n::t("Motions"), 12.0, 600.0, t.text))
         .child(widgets::label(
             &count.to_string(),
             11.0,
@@ -542,7 +621,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
                 layer(
                     &format!("motion-clip-{i}"),
                     icons::icon(Icon::Tilt, 13.0, t.text_muted),
-                    &format!("Motion {}", i + 1),
+                    &clip_name(i + 1),
                     &format!("{:.1}s", clip.duration()),
                     model.selected == Some(i),
                     t,
@@ -559,7 +638,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
         .chain(model.segments.iter().map(|c| c.end))
         .find(|&at| model.motion_add_span(at).is_some());
     motions = motions.child(
-        action("motion-add", "+ Add Motion", t)
+        action("motion-add", &i18n::t("+ Add Motion"), t)
             .w_full()
             .disabled(start.is_none())
             .opacity(if start.is_some() { 1.0 } else { 0.4 })
@@ -576,10 +655,10 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
     let composition = widgets::panel_section("motion-composition", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Composition", t).h(32.0))
+        .child(widgets::section_header(&i18n::t("Composition"), t).h(32.0))
         .child(widgets::field_slider(
             "motion-duration",
-            "Duration",
+            &i18n::t("Duration"),
             model.duration as f32,
             MIN_MOTION_DURATION_SECONDS as f32,
             MAX_MOTION_DURATION_SECONDS as f32,
@@ -594,7 +673,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "motion-blur",
-            "Blur",
+            &i18n::t("Blur"),
             model.motion_blur as f32,
             0.0,
             1.0,
@@ -606,7 +685,7 @@ fn hierarchy(m: &Inspector, t: &Theme) -> El {
         ))
         .child(widgets::field_slider(
             "motion-shutter",
-            "Shutter",
+            &i18n::t("Shutter"),
             shutter as f32,
             0.0,
             360.0,
@@ -645,29 +724,34 @@ fn pairs(tiles: Vec<El>) -> El {
 fn detail(m: &Inspector, t: &Theme) -> El {
     let clip = m.model.selected_segment().unwrap();
     let number = m.model.selected.map_or(1, |index| index + 1);
-    let back = widgets::plain_icon_button("motion-back", Icon::ChevronLeft, "Back to motions", t)
-        .size(22.0, 22.0)
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            s.motion.detail = false;
-            s.motion.start_pose = false;
-            s.motion.model.selected = None;
-            s.reset_inspectors(tx);
-        });
-    let delete = widgets::plain_icon_button("motion-delete", Icon::Trash, "Delete motion clip", t)
-        .size(22.0, 22.0)
-        .on_press(|s: &mut State, _: &mut Tx| s.confirm_delete_motion());
+    let back = widgets::plain_icon_button(
+        "motion-back",
+        Icon::ChevronLeft,
+        &i18n::t("Back to motions"),
+        t,
+    )
+    .size(22.0, 22.0)
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.motion.detail = false;
+        s.motion.start_pose = false;
+        s.motion.model.selected = None;
+        s.reset_inspectors(tx);
+    });
+    let delete = widgets::plain_icon_button(
+        "motion-delete",
+        Icon::Trash,
+        &i18n::t("Delete motion clip"),
+        t,
+    )
+    .size(22.0, 22.0)
+    .on_press(|s: &mut State, _: &mut Tx| s.confirm_delete_motion());
     let header = row()
         .w_full()
         .h(32.0)
         .gap(6.0)
         .items_center()
         .child(back)
-        .child(widgets::label(
-            &format!("Motion {number}"),
-            12.0,
-            600.0,
-            t.text,
-        ))
+        .child(widgets::label(&clip_name(number), 12.0, 600.0, t.text))
         .child(el().grow(1.0))
         .child(delete);
     let mut top = widgets::panel_section("motion-clip-header", t)
@@ -679,16 +763,21 @@ fn detail(m: &Inspector, t: &Theme) -> El {
         let mut poses = widgets::segment_tray("camera-pose", t);
         for (start, name) in [(true, "Start"), (false, "End")] {
             poses = poses.child(
-                widgets::segment_button(format!("camera-{name}"), name, m.start_pose == start, t)
-                    .grow(1.0)
-                    .w_full()
-                    .on_press(move |s: &mut State, _: &mut Tx| {
-                        s.motion.start_pose = start;
-                        s.preview_dirty = true;
-                    }),
+                widgets::segment_button(
+                    format!("camera-{name}"),
+                    &i18n::t(name),
+                    m.start_pose == start,
+                    t,
+                )
+                .grow(1.0)
+                .w_full()
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    s.motion.start_pose = start;
+                    s.preview_dirty = true;
+                }),
             );
         }
-        top = top.child(widgets::property_row("Camera", poses, t));
+        top = top.child(widgets::property_row(&i18n::t("Camera"), poses, t));
         if m.start_pose {
             return page.child(top);
         }
@@ -804,10 +893,10 @@ fn edges(m: &Inspector, backdrop: &rune::Pixels, t: &Theme) -> El {
     let duration = widgets::panel_section("edge-timing", t)
         .pb(12.0)
         .gap(8.0)
-        .child(widgets::section_header("Animation", t).h(32.0))
+        .child(widgets::section_header(&i18n::t("Animation"), t).h(32.0))
         .child(widgets::field_slider(
             "edge-duration",
-            "Duration",
+            &i18n::t("Duration"),
             ms as f32,
             100.0,
             4000.0,
@@ -829,10 +918,10 @@ fn edges(m: &Inspector, backdrop: &rune::Pixels, t: &Theme) -> El {
         .gap(8.0)
         .child(
             widgets::section_header(
-                if exit {
-                    "Exit Animations"
+                &if exit {
+                    i18n::t("Exit Animations")
                 } else {
-                    "Enter Animations"
+                    i18n::t("Enter Animations")
                 },
                 t,
             )
@@ -842,7 +931,7 @@ fn edges(m: &Inspector, backdrop: &rune::Pixels, t: &Theme) -> El {
         tiles = tiles.child(
             effect_tile(
                 format!("edge-{value:?}"),
-                effect_label(value),
+                &i18n::t(effect_label(value)),
                 effect_glyph(value),
                 effect == value,
                 backdrop,

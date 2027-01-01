@@ -1,6 +1,7 @@
 //! The bar under the tool rail with the active tool's options, the bottom frame
 //! chip, and the dropdowns both of them open.
 
+use crate::i18n;
 use rune::{
     col, el, row, text_input, Align, Color, Cursor, El, LineCap, Phase, Shape, Side, TextEdit,
     TextStyle, Tx,
@@ -18,7 +19,8 @@ use crate::capture::editor::numbering_style::{NumberSize, NumberingStyle};
 use crate::capture::editor::pen_weight::{HighlighterMode, PenWeight};
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{
-    AnnotationAction, ArrowStyle, CropAspectRatio, DrawColor, ObfuscateMethod, Point, Tool,
+    AnnotationAction, ArrowStyle, CropAspectRatio, DrawColor, ObfuscateMethod, Point,
+    TextAlignment, TextShapeKind, Tool,
 };
 
 pub(super) const BAR_TOP: f32 = theme::TOOLBAR_TOP + 46.0 + 10.0;
@@ -56,6 +58,7 @@ pub(super) enum Menu {
     Stroke,
     HighlighterMode,
     ArrowStyle,
+    TextShape,
     Font,
     TextSize,
     Numbering,
@@ -81,6 +84,7 @@ impl Menu {
             Self::Stroke => "option-stroke",
             Self::HighlighterMode => "option-highlighter-mode",
             Self::ArrowStyle => "option-arrow-style",
+            Self::TextShape => "option-text-shape",
             Self::Font => "option-font",
             Self::TextSize => "option-text-size",
             Self::Numbering => "option-numbering",
@@ -230,6 +234,77 @@ pub(crate) fn dropdown(key: &'static str, name: &str, face: El, open: bool, t: &
         .child(icons::icon(Icon::ChevronDown, 14.0, t.text))
 }
 
+fn text_shape_name(kind: TextShapeKind) -> String {
+    match kind {
+        TextShapeKind::Plain => i18n::t("Plain"),
+        TextShapeKind::Outline => i18n::t("Outline"),
+        TextShapeKind::Label => i18n::t("Label"),
+        TextShapeKind::Callout => i18n::t("Callout"),
+    }
+}
+
+/// Bold, italic and the alignment of lines, which one button cycles.
+fn text_toggles(s: &RuneImageEditorState, editor: &EditorState, t: &Theme) -> [El; 3] {
+    let toggle = |key: &'static str, name: String, on: bool, face: El| {
+        el().key(key)
+            .role("button")
+            .label(name.clone())
+            .help(name)
+            .checked(on)
+            .focusable(true)
+            .size(28.0, 28.0)
+            .radius(6.0)
+            .center()
+            .fill(if on { t.selected } else { Color::TRANSPARENT })
+            .hover(t.hover)
+            .press(t.press)
+            .cursor(Cursor::Pointer)
+            .child(face)
+    };
+    let (bold, italic) = (s.text_style_is(true), s.text_style_is(false));
+    let ink = t.text.alpha(0.86);
+    let align = match editor.text_alignment {
+        TextAlignment::Left => Icon::AlignLeft,
+        TextAlignment::Center => Icon::AlignCenter,
+        TextAlignment::Right => Icon::AlignRight,
+    };
+    [
+        toggle(
+            "option-text-bold",
+            i18n::t("Bold"),
+            bold,
+            widgets::label("B", 13.0, 800.0, ink),
+        )
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| {
+                editor.toggle_text_bold();
+            })
+        }),
+        toggle(
+            "option-text-italic",
+            i18n::t("Italic"),
+            italic,
+            icons::icon(Icon::Italic, 14.0, ink),
+        )
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| {
+                editor.toggle_text_italic();
+            })
+        }),
+        toggle(
+            "option-text-align",
+            i18n::t("Alignment"),
+            false,
+            icons::icon(align, 14.0, ink),
+        )
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| {
+                editor.cycle_text_alignment();
+            })
+        }),
+    ]
+}
+
 fn caption(text: &str, t: &Theme) -> El {
     widgets::label(text, 12.0, 500.0, t.text.alpha(0.86))
 }
@@ -240,7 +315,7 @@ fn color_chip(s: &RuneImageEditorState, t: &Theme) -> El {
         .radius(9.0)
         .fill(widgets::draw_color(s.active_color()))
         .border(1.0, t.swatch_ring);
-    chip(s, t, Menu::Color, "Color", dot).fill(t.hover)
+    chip(s, t, Menu::Color, &i18n::t("Color"), dot).fill(t.hover)
 }
 
 fn stroke_glyph(width: f32, color: Color, wavy: bool) -> El {
@@ -314,13 +389,13 @@ pub(super) fn intensity(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
     let tool = subject(editor);
     let (name, fraction) = if tool == Tool::Focus {
         (
-            "Focus background intensity",
+            i18n::t("Focus background intensity"),
             (editor.current_focus_intensity() - MIN_FOCUS_INTENSITY)
                 / (MAX_FOCUS_INTENSITY - MIN_FOCUS_INTENSITY),
         )
     } else if tool == Tool::Obfuscate && editor.obfuscate_method != ObfuscateMethod::Blackout {
         (
-            "Obfuscate intensity",
+            i18n::t("Obfuscate intensity"),
             (editor.current_obfuscate_amount() - MIN_OBFUSCATE_AMOUNT)
                 / (MAX_OBFUSCATE_AMOUNT - MIN_OBFUSCATE_AMOUNT),
         )
@@ -352,7 +427,7 @@ pub(super) fn intensity(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
             .radius(10.0)
             .fill(t.panel)
             .child(
-                track("option-intensity", name, fraction as f32, WIDTH - 32.0, t).on_drag(
+                track("option-intensity", &name, fraction as f32, WIDTH - 32.0, t).on_drag(
                     |s: &mut RuneImageEditorState, d, _: &mut Tx| {
                         if d.w > 0.0 {
                             s.set_tool_intensity((d.x / d.w).clamp(0.0, 1.0));
@@ -377,8 +452,8 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
             .gap(6.0)
             .items_center()
             .child(stroke_glyph(2.6, ink, wavy))
-            .child(caption("Stroke", t));
-        chip(s, t, Menu::Stroke, "Stroke", face)
+            .child(caption(&i18n::t("Stroke"), t));
+        chip(s, t, Menu::Stroke, &i18n::t("Stroke"), face)
     };
     let bar = pill(t).key("tool-options");
     let bar = match tool {
@@ -387,16 +462,16 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
         }
         Tool::Highlighter => {
             let mode = match editor.highlighter_mode {
-                HighlighterMode::TextAware => "Detect text",
-                HighlighterMode::Freehand => "Freehand",
+                HighlighterMode::TextAware => i18n::t("Detect text"),
+                HighlighterMode::Freehand => i18n::t("Freehand"),
             };
             bar.child(color_chip(s, t))
                 .child(chip(
                     s,
                     t,
                     Menu::HighlighterMode,
-                    "Highlighter mode",
-                    caption(mode, t),
+                    &i18n::t("Highlighter mode"),
+                    caption(&mode, t),
                 ))
                 .child(weight())
         }
@@ -405,12 +480,12 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 .gap(6.0)
                 .items_center()
                 .child(arrow_glyph(editor.arrow_style, ink))
-                .child(caption("Arrow", t));
+                .child(caption(&i18n::t("Arrow"), t));
             let reversed = editor.inverse_arrow_direction;
             bar.child(color_chip(s, t))
-                .child(chip(s, t, Menu::ArrowStyle, "Arrow style", face))
+                .child(chip(s, t, Menu::ArrowStyle, &i18n::t("Arrow style"), face))
                 .child(
-                    widgets::text_button("option-arrow-reverse", "Reverse", t, false)
+                    widgets::text_button("option-arrow-reverse", i18n::t("Reverse"), t, false)
                         .checked(reversed)
                         .fill(if reversed {
                             t.selected
@@ -433,17 +508,25 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
             .child(chip(
                 s,
                 t,
+                Menu::TextShape,
+                &i18n::t("Style"),
+                caption(&text_shape_name(editor.text_shape), t),
+            ))
+            .child(chip(
+                s,
+                t,
                 Menu::Font,
-                "Font",
+                &i18n::t("Font"),
                 caption(&editor.text_font_family, t),
             ))
             .child(chip(
                 s,
                 t,
                 Menu::TextSize,
-                "Text size",
+                &i18n::t("Text size"),
                 caption(&format!("{:.0}pt", editor.text_size), t),
-            )),
+            ))
+            .children(text_toggles(s, editor, t)),
         Tool::Number => {
             let style = editor.active_numbering_style();
             let sample = format!(
@@ -452,17 +535,32 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 style.format(2),
                 style.format(3)
             );
-            let step = |key: &'static str, kind: Icon, name: &'static str, delta: i32| {
+            let step = |key: &'static str, kind: Icon, name: &str, delta: i32| {
                 widgets::plain_icon_button(key, kind, name, t).on_press(
                     move |s: &mut RuneImageEditorState, _: &mut Tx| s.step_number_start(delta),
                 )
             };
+            let pointer = editor.active_number_pointer();
             bar.child(color_chip(s, t))
+                .child(
+                    widgets::text_button("option-number-pointer", i18n::t("Pointer"), t, false)
+                        .checked(pointer)
+                        .fill(if pointer {
+                            t.selected
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.choose(|editor| {
+                                editor.set_number_pointer(!editor.active_number_pointer());
+                            })
+                        }),
+                )
                 .child(chip(
                     s,
                     t,
                     Menu::Numbering,
-                    "Numbering",
+                    &i18n::t("Numbering"),
                     caption(&sample, t),
                 ))
                 .child(
@@ -473,45 +571,61 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                         .items_center()
                         .justify_between()
                         .fill(t.hover)
-                        .child(step("number-start-minus", Icon::Minus, "Lower start", -1))
+                        .child(step(
+                            "number-start-minus",
+                            Icon::Minus,
+                            &i18n::t("Lower start"),
+                            -1,
+                        ))
                         // Shown in the chosen numbering, as the marker will read.
                         .child(caption(&style.format(editor.active_number_start()), t))
-                        .child(step("number-start-plus", Icon::Plus, "Raise start", 1)),
+                        .child(step(
+                            "number-start-plus",
+                            Icon::Plus,
+                            &i18n::t("Raise start"),
+                            1,
+                        )),
                 )
                 .child(chip(
                     s,
                     t,
                     Menu::NumberSize,
-                    "Number size",
+                    &i18n::t("Number size"),
                     row()
                         .gap(6.0)
                         .items_center()
                         .child(icons::icon(Icon::Number, 16.0, ink))
-                        .child(caption("Size", t)),
+                        .child(caption(&i18n::t("Size"), t)),
                 ))
         }
         Tool::Obfuscate => {
-            let face = caption(editor.obfuscate_method.display_name(), t);
-            bar.child(chip(s, t, Menu::Obfuscate, "Obfuscate method", face))
+            let face = caption(&i18n::t(editor.obfuscate_method.display_name()), t);
+            bar.child(chip(
+                s,
+                t,
+                Menu::Obfuscate,
+                &i18n::t("Obfuscate method"),
+                face,
+            ))
         }
-        Tool::Focus => bar.child(row().px(6.0).child(caption("Focus", t))),
+        Tool::Focus => bar.child(row().px(6.0).child(caption(&i18n::t("Focus"), t))),
         Tool::Crop => {
             let can_apply = s.can_apply_crop();
             bar.child(chip(
                 s,
                 t,
                 Menu::CropRatio,
-                "Crop ratio",
-                caption(s.crop_ratio().label(), t),
+                &i18n::t("Crop ratio"),
+                caption(&i18n::t(s.crop_ratio().label()), t),
             ))
             .child(caption(&s.crop_dimensions_label(), t))
             .child(
-                widgets::text_button("crop-cancel", "Cancel", t, false)
+                widgets::text_button("crop-cancel", i18n::t("Cancel"), t, false)
                     .fill(Color::TRANSPARENT)
                     .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.cancel_crop()),
             )
             .child(
-                widgets::text_button("crop-apply", "Apply", t, true)
+                widgets::text_button("crop-apply", i18n::t("Apply"), t, true)
                     .disabled(!can_apply)
                     .opacity(if can_apply { 1.0 } else { 0.45 })
                     .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.apply_crop()),
@@ -541,19 +655,20 @@ pub(super) fn frame_bar(s: &RuneImageEditorState, t: &Theme) -> El {
         .editor
         .as_ref()
         .map_or("4:3", |editor| editor.background_aspect_ratio.label());
-    let face = frame_face(ratio, t);
-    let frame = chip(s, t, Menu::Frame, "Canvas ratio", face).h(34.0);
+    let face = frame_face(&i18n::t(ratio), t);
+    let frame = chip(s, t, Menu::Frame, &i18n::t("Canvas ratio"), face).h(34.0);
     let motion = s.motion.active();
     let (key, name) = if motion {
         ("switch-static", "Static")
     } else {
         ("switch-motion", "Motion")
     };
+    let name = i18n::t(name);
     let switch = row()
         .key(key)
         .role("button")
-        .label(name)
-        .help(format!("Switch to {name}"))
+        .label(name.clone())
+        .help(i18n::tfmt("Switch to {name}", &[("name", &name)]))
         .focusable(true)
         .h(34.0)
         .px(10.0)
@@ -562,7 +677,7 @@ pub(super) fn frame_bar(s: &RuneImageEditorState, t: &Theme) -> El {
         .hover(t.hover)
         .press(t.press)
         .cursor(Cursor::Pointer)
-        .child(widgets::label(name, 13.0, 500.0, t.text))
+        .child(widgets::label(&name, 13.0, 500.0, t.text))
         .on_press(|s: &mut RuneImageEditorState, tx: &mut Tx| s.switch_mode(tx));
     let bar = pill(t).key("frame-bar").gap(0.0);
     if motion {
@@ -643,7 +758,10 @@ fn palette(s: &RuneImageEditorState, t: &Theme) -> El {
         let selected = color == current;
         el().key(format!("palette-{index}"))
             .role("button")
-            .label(format!("Color {}", index + 1))
+            .label(i18n::tfmt(
+                "Color {number}",
+                &[("number", &(index + 1).to_string())],
+            ))
             .checked(selected)
             .focusable(true)
             .size(26.0, 26.0)
@@ -671,8 +789,8 @@ fn palette(s: &RuneImageEditorState, t: &Theme) -> El {
             line = line.child(
                 el().key("palette-custom")
                     .role("button")
-                    .label("Custom color")
-                    .help("Custom color")
+                    .label(i18n::t("Custom color"))
+                    .help(i18n::t("Custom color"))
                     .focusable(true)
                     .size(26.0, 26.0)
                     .radius(13.0)
@@ -885,7 +1003,7 @@ fn frame_grid(s: &RuneImageEditorState, t: &Theme) -> El {
             line = line.child(frame_tile(
                 format!("frame-{}", row_index * 3 + column),
                 ratio,
-                ratio.label(),
+                &i18n::t(ratio.label()),
                 None,
                 current == Some(ratio),
                 t,
@@ -899,8 +1017,8 @@ fn frame_grid(s: &RuneImageEditorState, t: &Theme) -> El {
             line = line.child(frame_tile(
                 format!("frame-{platform}-{name}"),
                 *ratio,
-                name,
-                Some(ratio.label()),
+                &i18n::t(name),
+                Some(&i18n::t(ratio.label())),
                 false,
                 t,
             ));
@@ -960,7 +1078,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 line = line.child(
                     glyph_option(
                         format!("stroke-{index}"),
-                        weight.label(),
+                        &i18n::t(weight.label()),
                         selected,
                         t,
                         glyph,
@@ -992,7 +1110,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 line = line.child(
                     glyph_option(
                         format!("arrow-style-{index}"),
-                        style.display_name(),
+                        &i18n::t(style.display_name()),
                         selected,
                         t,
                         arrow_glyph(style, color),
@@ -1012,8 +1130,8 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
         Menu::HighlighterMode => {
             let mut list = sheet(t);
             for (index, (mode, name)) in [
-                (HighlighterMode::TextAware, "Detect text"),
-                (HighlighterMode::Freehand, "Freehand"),
+                (HighlighterMode::TextAware, i18n::t("Detect text")),
+                (HighlighterMode::Freehand, i18n::t("Freehand")),
             ]
             .into_iter()
             .enumerate()
@@ -1021,7 +1139,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 list = list.child(
                     list_row(
                         format!("highlighter-mode-{index}"),
-                        name,
+                        &name,
                         editor.highlighter_mode == mode,
                         t,
                     )
@@ -1029,6 +1147,27 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                         move |s: &mut RuneImageEditorState, _: &mut Tx| {
                             s.choose(|editor| {
                                 editor.set_highlighter_mode_and_check(mode);
+                            })
+                        },
+                    ),
+                );
+            }
+            list
+        }
+        Menu::TextShape => {
+            let mut list = sheet(t);
+            for (index, kind) in TextShapeKind::ALL.into_iter().enumerate() {
+                list = list.child(
+                    list_row(
+                        format!("text-shape-{index}"),
+                        &text_shape_name(kind),
+                        editor.text_shape == kind,
+                        t,
+                    )
+                    .on_press(
+                        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.choose(|editor| {
+                                editor.set_text_shape(kind);
                             })
                         },
                     ),
@@ -1090,7 +1229,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 line = line.child(
                     glyph_option(
                         format!("numbering-{index}"),
-                        style.label(),
+                        &i18n::t(style.label()),
                         selected,
                         t,
                         widgets::label(&sample, 11.0, 600.0, color),
@@ -1112,7 +1251,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 list = list.child(
                     list_row(
                         format!("number-size-{index}"),
-                        size.label(),
+                        &i18n::t(size.label()),
                         editor.active_number_size() == size,
                         t,
                     )
@@ -1139,7 +1278,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 list = list.child(
                     list_row(
                         format!("obfuscate-{index}"),
-                        method.display_name(),
+                        &i18n::t(method.display_name()),
                         editor.obfuscate_method == method,
                         t,
                     )
@@ -1158,7 +1297,7 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 list = list.child(
                     list_row(
                         format!("crop-ratio-{index}"),
-                        ratio.label(),
+                        &i18n::t(ratio.label()),
                         s.crop_ratio() == ratio,
                         t,
                     )

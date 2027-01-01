@@ -24,11 +24,11 @@ pub(crate) fn clock(seconds: f64) -> String {
     )
 }
 
-pub(crate) fn button(key: impl Into<String>, name: &'static str, t: &Theme) -> El {
+pub(crate) fn button(key: impl Into<String>, name: &str, t: &Theme) -> El {
     el().key(key.into())
         .role("button")
-        .label(name)
-        .help(name)
+        .label(name.to_string())
+        .help(name.to_string())
         .focusable(true)
         .size(32.0, 32.0)
         .radius(7.0)

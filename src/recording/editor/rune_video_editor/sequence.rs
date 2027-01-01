@@ -85,6 +85,7 @@ impl Clip {
         self.model.playhead_seconds = composition_time(&self.model, self.source_time);
         self.sync_audio();
         self.reseek();
+        self.reveal_playhead();
     }
 
     /// Put the player on the frame at `source_time`.
@@ -106,6 +107,7 @@ impl Clip {
         {
             self.seek(source);
             self.model.playhead_seconds = time;
+            self.reveal_playhead();
         }
     }
 
@@ -191,6 +193,7 @@ impl Clip {
         if !ended && at < end {
             self.source_time = at.max(start);
             self.model.playhead_seconds = composition_time(&self.model, self.source_time);
+            self.reveal_playhead();
             return;
         }
         let next = self

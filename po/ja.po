@@ -7023,3 +7023,483 @@ msgstr "ズームアウト"
 
 msgid "or open a file to start editing"
 msgstr "またはファイルを開いて編集を始めます"
+
+msgid "Close without saving?"
+msgstr "保存せずに閉じますか？"
+
+msgid "Opened {name} in the classic editor"
+msgstr "{name} を従来のエディターで開きました"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "従来のエディターを開けませんでした: {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "このプリセットには従来のエディターが必要です"
+
+msgid "Scroll the timeline"
+msgstr "タイムラインをスクロール"
+
+msgid "Saved edits not restored"
+msgstr "保存した編集は復元されませんでした"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "保存した編集を適用せず、ディスク上の画像をそのまま開きました。"
+
+msgid "Saved background not restored"
+msgstr "保存した背景は復元されませんでした"
+
+msgid "The background image is missing, so it was left out."
+msgstr "背景画像が見つからないため、省略しました。"
+
+msgid "Image not opened"
+msgstr "画像を開きませんでした"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "保存した編集を復元できません。編集なしで表示すると、隠した内容が見えるおそれがあります。"
+
+msgid "Open another image?"
+msgstr "別の画像を開きますか？"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "{name} の編集は保存されており、もう一度開くと復元されます。"
+
+msgid "Drag the knob or click anywhere"
+msgstr "つまみをドラッグするか、任意の場所をクリック"
+
+msgid "Drag to move the view"
+msgstr "ドラッグして表示位置を移動"
+
+msgid "Highlighter mode"
+msgstr "蛍光ペンのモード"
+
+msgid "Numbering"
+msgstr "番号の形式"
+
+msgid "Lower start"
+msgstr "開始番号を下げる"
+
+msgid "Raise start"
+msgstr "開始番号を上げる"
+
+msgid "Number size"
+msgstr "番号のサイズ"
+
+msgid "Crop ratio"
+msgstr "トリミング比率"
+
+msgid "Canvas ratio"
+msgstr "キャンバス比率"
+
+msgid "Switch to {name}"
+msgstr "{name} に切り替え"
+
+msgid "Color {number}"
+msgstr "色 {number}"
+
+msgid "Export 4×"
+msgstr "4× で書き出す"
+
+msgid "Choose color"
+msgstr "色を選択"
+
+msgid "Wallpaper {number}"
+msgstr "壁紙 {number}"
+
+msgid "Use this wallpaper"
+msgstr "この壁紙を使う"
+
+msgid "Motion {number}"
+msgstr "モーション {number}"
+
+msgid "Clear effects"
+msgstr "エフェクトを消去"
+
+msgid "Exit Animations"
+msgstr "退場アニメーション"
+
+msgid "Back 1s"
+msgstr "1秒戻る"
+
+msgid "Forward 1s"
+msgstr "1秒進む"
+
+msgid "Zoom {amount}×"
+msgstr "ズーム {amount}×"
+
+msgid "Pan"
+msgstr "パン"
+
+msgid "Hold"
+msgstr "固定"
+
+msgid "{effect} out"
+msgstr "退場: {effect}"
+
+msgid "{effect} in"
+msgstr "登場: {effect}"
+
+msgid "+ Exit"
+msgstr "+ 退場"
+
+msgid "+ Enter"
+msgstr "+ 登場"
+
+msgid "Go"
+msgstr "さあ"
+
+msgid "live"
+msgstr "ライブ"
+
+msgid "now"
+msgstr "開始"
+
+msgid "First line"
+msgstr "1行目"
+
+msgid "then next"
+msgstr "次の行"
+
+msgid "All lines"
+msgstr "すべての行"
+
+msgid "together"
+msgstr "同時に"
+
+msgid "Line {number}"
+msgstr "{number}行目"
+
+msgid "Type your text"
+msgstr "テキストを入力"
+
+msgid "Emphasis Animations"
+msgstr "強調アニメーション"
+
+msgid "Search fonts"
+msgstr "フォントを検索"
+
+msgid "Choose background image"
+msgstr "背景画像を選択"
+
+msgid "Charcoal"
+msgstr "チャコール"
+
+msgid "Dark gray"
+msgstr "ダークグレー"
+
+msgid "Gray"
+msgstr "グレー"
+
+msgid "Silver"
+msgstr "シルバー"
+
+msgid "Light gray"
+msgstr "ライトグレー"
+
+msgid "Maroon"
+msgstr "えび茶"
+
+msgid "Crimson"
+msgstr "深紅"
+
+msgid "Red"
+msgstr "赤"
+
+msgid "Coral"
+msgstr "コーラル"
+
+msgid "Salmon"
+msgstr "サーモン"
+
+msgid "Rose"
+msgstr "ローズ"
+
+msgid "Pink"
+msgstr "ピンク"
+
+msgid "Light pink"
+msgstr "ライトピンク"
+
+msgid "Brown"
+msgstr "茶色"
+
+msgid "Tan"
+msgstr "タン"
+
+msgid "Beige"
+msgstr "ベージュ"
+
+msgid "Orange"
+msgstr "オレンジ"
+
+msgid "Peach"
+msgstr "ピーチ"
+
+msgid "Gold"
+msgstr "ゴールド"
+
+msgid "Yellow"
+msgstr "黄色"
+
+msgid "Cream"
+msgstr "クリーム"
+
+msgid "Olive"
+msgstr "オリーブ"
+
+msgid "Lime"
+msgstr "ライム"
+
+msgid "Green"
+msgstr "緑"
+
+msgid "Dark green"
+msgstr "ダークグリーン"
+
+msgid "Mint"
+msgstr "ミント"
+
+msgid "Teal"
+msgstr "ティール"
+
+msgid "Turquoise"
+msgstr "ターコイズ"
+
+msgid "Cyan"
+msgstr "シアン"
+
+msgid "Sky blue"
+msgstr "スカイブルー"
+
+msgid "Blue"
+msgstr "青"
+
+msgid "Royal blue"
+msgstr "ロイヤルブルー"
+
+msgid "Navy"
+msgstr "ネイビー"
+
+msgid "Indigo"
+msgstr "藍色"
+
+msgid "Purple"
+msgstr "パープル"
+
+msgid "Violet"
+msgstr "バイオレット"
+
+msgid "Lavender"
+msgstr "ラベンダー"
+
+msgid "Plum"
+msgstr "プラム"
+
+msgid "Clean"
+msgstr "クリーン"
+
+msgid "Smoke"
+msgstr "スモーク"
+
+msgid "Prism"
+msgstr "プリズム"
+
+msgid "Pearl"
+msgstr "パール"
+
+msgid "Slate"
+msgstr "スレート"
+
+msgid "Halo"
+msgstr "ヘイロー"
+
+msgid "Ink"
+msgstr "インク"
+
+msgid "Offset"
+msgstr "オフセット"
+
+msgid "Bevel"
+msgstr "ベベル"
+
+msgid "Cascade"
+msgstr "カスケード"
+
+msgid "Slide Right"
+msgstr "右へスライド"
+
+msgid "Slide Left"
+msgstr "左へスライド"
+
+msgid "Drop"
+msgstr "ドロップ"
+
+msgid "Rise"
+msgstr "ライズ"
+
+msgid "Scatter In"
+msgstr "集合"
+
+msgid "Reveal"
+msgstr "リビール"
+
+msgid "Fade Up"
+msgstr "上へフェード"
+
+msgid "Fade Down"
+msgstr "下へフェード"
+
+msgid "Letters Rise"
+msgstr "文字が上昇"
+
+msgid "Wave"
+msgstr "ウェーブ"
+
+msgid "Shimmer"
+msgstr "シマー"
+
+msgid "Twinkle"
+msgstr "きらめき"
+
+msgid "Pulse"
+msgstr "パルス"
+
+msgid "Grow"
+msgstr "拡大"
+
+msgid "Typewriter Out"
+msgstr "タイプライター消去"
+
+msgid "Pop Out"
+msgstr "ポップアウト"
+
+msgid "Cascade Out"
+msgstr "カスケード退場"
+
+msgid "Scatter"
+msgstr "散開"
+
+msgid "Sink"
+msgstr "沈む"
+
+msgid "Lift"
+msgstr "リフト"
+
+msgid "Shrink"
+msgstr "縮小"
+
+msgid "Expand"
+msgstr "展開"
+
+msgid "Letters Sink"
+msgstr "文字が沈む"
+
+msgid "Letter"
+msgstr "文字"
+
+msgid "Block"
+msgstr "ブロック"
+
+msgid "Top"
+msgstr "上"
+
+msgid "Bottom"
+msgstr "下"
+
+msgid "Emerge"
+msgstr "浮き出る"
+
+msgid "Lean left"
+msgstr "左に傾ける"
+
+msgid "Lean right"
+msgstr "右に傾ける"
+
+msgid "Tilt back left"
+msgstr "左奥へ傾ける"
+
+msgid "Tilt back"
+msgstr "奥へ傾ける"
+
+msgid "Turn left"
+msgstr "左に回す"
+
+msgid "Tilt forward"
+msgstr "手前へ傾ける"
+
+msgid "Turn right"
+msgstr "右に回す"
+
+msgid "Diagonal"
+msgstr "斜め"
+
+msgid "Ease In"
+msgstr "イーズイン"
+
+msgid "Ease Out"
+msgstr "イーズアウト"
+
+msgid "Ease In & Out"
+msgstr "イーズインアウト"
+
+msgid "Emphasis"
+msgstr "強調"
+
+msgid "Regular"
+msgstr "標準"
+
+msgid "Sharp"
+msgstr "シャープ"
+
+msgid "Round"
+msgstr "丸"
+
+msgid "Both"
+msgstr "両方"
+
+msgid "Plain"
+msgstr "プレーン"
+
+msgid "Glass"
+msgstr "ガラス"
+
+msgid "Badge"
+msgstr "バッジ"
+
+msgid "Fit"
+msgstr "全体表示"
+
+msgid "+ Camera move"
+msgstr "+ カメラの動き"
+
+msgid "+ Title"
+msgstr "+ タイトル"
+
+msgid "Callout"
+msgstr "吹き出し"
+
+msgid "Label"
+msgstr "ラベル"
+
+msgid "Liquid Glass"
+msgstr "リキッドグラス"
+
+msgid "Liquid Metal"
+msgstr "リキッドメタル"
+
+msgid "Light Inset"
+msgstr "明るいインセット"
+
+msgid "Dark Inset"
+msgstr "暗いインセット"
+
+msgid "Chrome"
+msgstr "クローム"
+
+msgid "Rose gold"
+msgstr "ローズゴールド"
+
+msgid "Gunmetal"
+msgstr "ガンメタル"
+
+msgid "Custom colour"
+msgstr "カスタムカラー"

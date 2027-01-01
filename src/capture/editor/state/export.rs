@@ -2,8 +2,8 @@ use super::super::composition::{BackgroundComposition, CompositionLayout, FloatR
 use super::super::pen_weight::{HighlighterMode, PenWeight};
 use super::super::render::{
     apply_background_blur, apply_background_noise, apply_blur_rect, cairo_argb_to_rgba_image,
-    frame_has_attached_border, paint_attached_frame_border, rgba_image_to_surface, LiquidFrame,
-    BACKGROUND_BLUR_MAX_RADIUS,
+    frame_has_attached_border, grown_rounded_rect_path, paint_attached_frame_border,
+    rgba_image_to_surface, LiquidFrame, BACKGROUND_BLUR_MAX_RADIUS,
 };
 use super::super::types::{
     AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, EditorError, FrameStyle, Rect,
@@ -295,22 +295,25 @@ fn stroke_frame_border(
     style: FrameStyle,
 ) {
     let spec = style.spec();
+    if style.is_band() {
+        // Already part of the card's pixels.
+        return;
+    }
     if spec.liquid {
         // Glass presets blend a band over the composited canvas instead of
         // stroking a flat border; see `LiquidFrame::paint`.
-        if let Some(glass) = LiquidFrame::resolve(style, border_thickness, unit) {
+        if let Some(glass) = LiquidFrame::resolve(style, border_thickness, unit)
+            .map(|glass| glass.tinted(border_color))
+        {
             let path = |path_context: &cairo::Context, expand: f64| {
-                draw_rounded_rect_path(
+                grown_rounded_rect_path(
                     path_context,
-                    image_rect.x - expand,
-                    image_rect.y - expand,
-                    image_rect.width + expand * 2.0,
-                    image_rect.height + expand * 2.0,
-                    if base_radius <= 0.0 {
-                        0.0
-                    } else {
-                        base_radius + expand
-                    },
+                    image_rect.x,
+                    image_rect.y,
+                    image_rect.width,
+                    image_rect.height,
+                    base_radius,
+                    expand,
                 );
             };
             glass.paint(
@@ -353,20 +356,14 @@ fn stroke_frame_border(
             let e = extra + lw / 2.0;
             context.set_source_rgba(r, g, b, a);
             context.set_line_width(lw);
-            // A zero radius stays a sharp mitered frame: the expanded path must
-            // not inherit half the line width as corner rounding.
-            let path_radius = if base_radius <= 0.0 {
-                0.0
-            } else {
-                base_radius + e
-            };
-            draw_rounded_rect_path(
+            grown_rounded_rect_path(
                 context,
-                image_rect.x - e,
-                image_rect.y - e,
-                image_rect.width + e * 2.0,
-                image_rect.height + e * 2.0,
-                path_radius,
+                image_rect.x,
+                image_rect.y,
+                image_rect.width,
+                image_rect.height,
+                base_radius,
+                e,
             );
             let _ = context.stroke();
             extra + lw
@@ -601,7 +598,8 @@ impl EditorState {
             &layout.image_rect,
             radius,
             self.frame_style,
-            self.export_scale,
+            // Sheets move in the same units as the border beside them.
+            layout.scale_factor * layout.draw_scale,
             false,
             self.frame_underlay(&layout),
         )?;
@@ -620,6 +618,11 @@ impl EditorState {
         if self.background_corner_radius > 0.0 {
             apply_corner_radius(&mut final_shot, radius);
         }
+        self.bake_band(
+            &mut final_shot,
+            radius,
+            layout.scale_factor * layout.draw_scale,
+        );
         canvas = self.paint_attached_border_underlay(canvas, &layout)?;
         image::imageops::overlay(
             &mut canvas,
@@ -949,28 +952,7 @@ impl EditorState {
         }
         let card = rgba_image_to_surface(&card)
             .ok_or_else(|| EditorError::ImageSave("could not create card surface".into()))?;
-        let mut appearance = static_card_appearance(
-            self.background_corner_radius,
-            self.frame_style,
-            self.border_thickness,
-            [
-                self.border_color.r,
-                self.border_color.g,
-                self.border_color.b,
-                self.border_color.a,
-            ],
-            self.shadow_opacity,
-            self.shadow_blur * self.export_scale,
-            (
-                self.shadow_offset_x * self.export_scale,
-                self.shadow_offset_y * self.export_scale,
-            ),
-        );
-        let has_background = self.background_style != BackgroundStyle::None;
-        if has_background {
-            appearance.background_fill_type =
-                crate::recording::editor::model::MotionBackgroundFillType::Color;
-        }
+        let appearance = self.still_appearance();
         Ok(PoseScene {
             edge: Default::default(),
             playing: Default::default(),
@@ -990,8 +972,8 @@ impl EditorState {
         })
     }
 
-    fn to_static_transformed_image(&self) -> Result<RgbaImage, EditorError> {
-        let screenshot = self.working_image.as_ref();
+    /// The Appearance controls as a posed card takes them.
+    fn still_appearance(&self) -> crate::recording::editor::model::MotionAppearance {
         let mut appearance = static_card_appearance(
             self.background_corner_radius,
             self.frame_style,
@@ -1013,16 +995,25 @@ impl EditorState {
             appearance.background_fill_type =
                 crate::recording::editor::model::MotionBackgroundFillType::Color;
         }
+        appearance
+    }
+
+    /// Where a still's card sits in its canvas once posed: a tilt shrinks it
+    /// to stay inside. The export and the pointer share it.
+    pub(crate) fn posed_layout(
+        &self,
+        screenshot: &RgbaImage,
+        pose: crate::recording::editor::model::MotionTransform,
+    ) -> CompositionLayout {
         let flat = self.background_layout_for(screenshot);
-        let layout = super::super::window::motion_render::fit_tilted_static_layout(
-            flat,
-            self.static_image_transform.motion_transform(),
-            super::super::window::motion_render::static_card_reach(
-                &flat,
-                &appearance,
-                screenshot.width(),
-            ),
-        );
+        let reach = static_card_reach(&flat, &self.still_appearance(), screenshot.width());
+        super::super::window::motion_render::fit_tilted_static_layout(flat, pose, reach)
+    }
+
+    fn to_static_transformed_image(&self) -> Result<RgbaImage, EditorError> {
+        let screenshot = self.working_image.as_ref();
+        let appearance = self.still_appearance();
+        let layout = self.posed_layout(screenshot, self.static_image_transform.motion_transform());
         let mut background = self.render_background_base(screenshot, &layout)?;
         let canvas_width = background.width();
         let canvas_height = background.height();
@@ -1065,6 +1056,16 @@ impl EditorState {
     /// itself from the shared `MotionAppearance`, so baking any of it here
     /// would stack a second background behind the one already there and warp
     /// it with the camera.
+    /// Paints a band style into `card`; `unit` is its pixels per preset unit.
+    fn bake_band(&self, card: &mut RgbaImage, radius: f64, unit: f64) {
+        super::super::render::bake_frame_band(
+            card,
+            self.frame_style,
+            radius,
+            self.border_thickness * unit,
+        );
+    }
+
     pub fn to_motion_card_image(&self) -> Result<RgbaImage, EditorError> {
         let (width, height) = self.working_image.dimensions();
         if width == 0 || height == 0 {
@@ -1075,7 +1076,16 @@ impl EditorState {
         let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
-        let data = super::super::render::rgba_to_cairo_argb_bytes(&self.working_image);
+        // The band lies under the annotations, as it does in a flat export.
+        let banded = self.frame_style.is_band().then(|| {
+            let mut card = (*self.working_image).clone();
+            let unit = f64::from(width.max(height)) / 400.0;
+            self.bake_band(&mut card, self.background_corner_radius * unit, unit);
+            card
+        });
+        let data = super::super::render::rgba_to_cairo_argb_bytes(
+            banded.as_ref().unwrap_or(&self.working_image),
+        );
         let mut surface = cairo::ImageSurface::create_for_data(
             data,
             cairo::Format::ARgb32,
@@ -1488,7 +1498,8 @@ impl EditorState {
                 &layout.image_rect,
                 radius,
                 self.frame_style,
-                self.export_scale,
+                // Sheets move in the same units as the border beside them.
+                layout.scale_factor * layout.draw_scale,
                 self.background_style != BackgroundStyle::None,
                 self.frame_underlay(&layout),
             )?;
@@ -1509,6 +1520,11 @@ impl EditorState {
             let radius = self.background_corner_radius * layout.scale_factor * layout.draw_scale;
             apply_corner_radius(&mut final_screenshot, radius);
         }
+        self.bake_band(
+            &mut final_screenshot,
+            self.background_corner_radius * layout.scale_factor * layout.draw_scale,
+            layout.scale_factor * layout.draw_scale,
+        );
 
         if let Some(shadow) = layout.shadow {
             paint_still_shadow(

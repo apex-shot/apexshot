@@ -2,8 +2,8 @@ use super::{
     context::Target,
     sequence,
     theme::Theme,
-    transport::*,
-    widgets::{label, text_button},
+    transport::{button, clock, playhead, selection, tone, wash, CLIP, FOOT, GUTTER, ROW, RULER},
+    widgets::{label, text_button, value_field},
     AudioMode, Clip, Editor, VideoEditState,
 };
 const EDIT: f32 = RULER;
@@ -48,7 +48,7 @@ use crate::recording::editor::{
     model::ZoomMode,
     redaction::{redaction_group_kind_phrase, MaskEdge},
 };
-use rune::{col, el, row, Color, El, Phase, SurfaceFit, Tx};
+use rune::{col, el, row, Color, Cursor, El, Phase, SurfaceFit, Tx, WheelEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Drag {
@@ -109,7 +109,101 @@ fn seconds(x: f32, width: f32, duration: f64) -> f64 {
     (x / width.max(1.0)).clamp(0.0, 1.0) as f64 * duration
 }
 
+/// The timeline's zoom for a project's `timeline_scale`: fitted at 0, eight
+/// times closer at 100, as in the full editor.
+fn factor(scale: f64) -> f64 {
+    1.0 + scale.clamp(0.0, 100.0) / 100.0 * 7.0
+}
+
+/// The part of the timeline on screen, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct View {
+    /// How wide the whole timeline is drawn.
+    pub content: f32,
+    /// How far it is scrolled.
+    pub offset: f32,
+}
+
 impl Clip {
+    pub(super) fn timeline_factor(&self) -> f32 {
+        factor(self.model.timeline_scale) as f32
+    }
+
+    /// The seconds the whole timeline spans.
+    fn timeline_duration(&self) -> f64 {
+        if self.trimming {
+            self.model.source_duration()
+        } else {
+            self.model.composition_duration()
+        }
+        .max(0.001)
+    }
+
+    /// The seconds on screen and the first of them.
+    fn timeline_span(&self) -> (f64, f64) {
+        let duration = self.timeline_duration();
+        let visible = duration / factor(self.model.timeline_scale);
+        let start = self
+            .model
+            .timeline_scroll_seconds
+            .clamp(0.0, duration - visible);
+        (start, visible)
+    }
+
+    pub(super) fn timeline_view(&self, width: f32) -> View {
+        let content = width * self.timeline_factor();
+        let (start, _) = self.timeline_span();
+        View {
+            content,
+            offset: (start / self.timeline_duration()) as f32 * content,
+        }
+    }
+
+    /// Scroll so that `offset` points of the timeline are left of the screen.
+    fn scroll_timeline(&mut self, offset: f32, width: f32) {
+        let content = width * self.timeline_factor();
+        let offset = offset.clamp(0.0, (content - width).max(0.0));
+        self.model.timeline_scroll_seconds =
+            f64::from(offset / content.max(1.0)) * self.timeline_duration();
+    }
+
+    /// Zoom around the playhead, or around the middle when it is off screen.
+    fn zoom_timeline(&mut self, scale: f64) {
+        let (start, visible) = self.timeline_span();
+        let playhead = if self.trimming {
+            self.source_time
+        } else {
+            self.model.playhead_seconds
+        };
+        let anchor = if (start..=start + visible).contains(&playhead) {
+            playhead
+        } else {
+            start + visible / 2.0
+        };
+        let along = (anchor - start) / visible.max(1e-6);
+        self.model.timeline_scale = scale.clamp(0.0, 100.0);
+        let next = self.timeline_duration() / factor(self.model.timeline_scale);
+        self.model.timeline_scroll_seconds =
+            (anchor - along * next).clamp(0.0, self.timeline_duration() - next);
+    }
+
+    /// Scroll a zoomed timeline to the playhead once it leaves the screen.
+    pub(super) fn reveal_playhead(&mut self) {
+        if self.model.timeline_scale <= 0.0 {
+            return;
+        }
+        let (start, visible) = self.timeline_span();
+        let playhead = if self.trimming {
+            self.source_time
+        } else {
+            self.model.playhead_seconds
+        };
+        if playhead < start || playhead > start + visible {
+            self.model.timeline_scroll_seconds =
+                (playhead - visible * 0.1).clamp(0.0, self.timeline_duration() - visible);
+        }
+    }
+
     pub(super) fn toggle_trim(&mut self) {
         self.pause();
         self.model.set_add_zoom_tool(false);
@@ -136,6 +230,9 @@ impl Clip {
     /// Move one end of a clip: the recording's trim at the outer ends, the
     /// shared cut between two clips inside.
     fn resize(&mut self, index: usize, left: bool, source: f64) {
+        // Past the end of the recording the model would hold the last frame,
+        // which only the full editor can show and save.
+        let source = source.min(self.model.metadata.duration_seconds);
         let last = self.model.cuts.len();
         match (left, index) {
             (true, 0) => self.model.set_trim_start(source),
@@ -801,6 +898,98 @@ fn zoom_block(left: f32, width: f32, title: &str, selected: bool, hidden: bool, 
     clip
 }
 
+/// Tick spacing follows what is on screen, and only that part is drawn.
+fn ruler(duration: f64, view: View, width: f32, t: &Theme) -> El {
+    let duration = duration.max(0.001);
+    let content = view.content;
+    if content <= width {
+        return super::transport::ruler(duration, width, t);
+    }
+    let visible = duration * f64::from(width / content);
+    let major = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0]
+        .into_iter()
+        .find(|step| visible / step <= 14.0)
+        .unwrap_or_else(|| (visible / 600.0).ceil() * 60.0);
+    let mut ruler = el().key("timeline-ruler").w_full().h(RULER);
+    let minor = major / 5.0;
+    let from = duration * f64::from(view.offset / content);
+    // One labelled step early, for a label that starts off screen.
+    let first = ((from / major).floor() as usize).saturating_sub(1) * 5;
+    let last = (((from + visible).min(duration)) / minor + 1e-6) as usize;
+    for step in first..=last {
+        let at = step as f64 * minor;
+        let x = ((at / duration) as f32 * content).min(content - 1.0);
+        let strong = step % 5 == 0;
+        let height = if strong { 11.0 } else { 5.0 };
+        ruler = ruler.child(
+            el().absolute(x, RULER - height)
+                .size(1.0, height)
+                .fill(t.text.alpha(if strong { 0.22 } else { 0.12 })),
+        );
+        if strong && x + 48.0 < content {
+            let seconds = at.round() as u64;
+            ruler = ruler.child(row().absolute(x + 6.0, 13.0).child(label(
+                &format!("{:02}:{:02}", seconds / 60, seconds % 60),
+                12.0,
+                500.0,
+                t.text_secondary,
+            )));
+        }
+    }
+    ruler
+}
+
+fn scrollbar(view: View, width: f32, top: f32, t: &Theme) -> El {
+    let thumb = (width / view.content * width).max(24.0);
+    let room = (width - thumb).max(1.0);
+    let at = view.offset / (view.content - width).max(1.0) * room;
+    el().key("timeline-scrollbar")
+        .label(crate::i18n::t("Scroll the timeline"))
+        .absolute(0.0, top)
+        .size(width, FOOT)
+        .cursor(Cursor::Pointer)
+        .on_drag(move |s: &mut Editor, d, _: &mut Tx| {
+            let width = s.width;
+            if let Some(c) = &mut s.clip {
+                let content = width * c.timeline_factor();
+                let along = ((d.x - thumb / 2.0) / room).clamp(0.0, 1.0);
+                c.scroll_timeline(along * (content - width), width);
+            }
+        })
+        .child(
+            el().absolute(at, (FOOT - 6.0) / 2.0)
+                .size(thumb, 6.0)
+                .radius(3.0)
+                .fill(t.text.alpha(0.28))
+                .inert(),
+        )
+}
+
+/// The zoom slider over the timeline.
+pub(super) fn zoom_control(c: &Clip, t: &Theme) -> El {
+    let scale = c.model.timeline_scale.clamp(0.0, 100.0);
+    row()
+        .w(110.0)
+        .gap(6.0)
+        .items_center()
+        .child(icons::icon(Icon::Zoom, 14.0, t.text_muted))
+        .child(row().grow(1.0).min_w(0.0).child(value_field(
+            "timeline-zoom",
+            "Timeline zoom",
+            scale as f32,
+            0.0,
+            100.0,
+            format!("{:.1}×", factor(scale)),
+            t,
+            true,
+            |s: &mut Editor, v, _| {
+                if let Some(c) = &mut s.clip {
+                    c.zoom_timeline(f64::from(v));
+                }
+            },
+        )))
+}
+
 fn composition(mut tracks: El, c: &Clip, width: f32, t: &Theme) -> El {
     let m = &c.model;
     let scale = width / m.composition_duration() as f32;
@@ -1073,7 +1262,11 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
     if !c.trimming && below.music.is_some() {
         names = names.child(name("Music"));
     }
-    let width = s.width;
+    let visible = s.width;
+    // Everything on the tracks is laid out across the whole timeline, then
+    // scrolled.
+    let view = c.timeline_view(visible);
+    let width = view.content;
     let x = |time: f64| (time / duration) as f32 * width;
     let start = x(c.model.trim_start_seconds);
     let end = x(c.model.trim_end_seconds);
@@ -1093,8 +1286,26 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
         })
         .on_drag(|s: &mut Editor, d, _: &mut Tx| {
             if let Some(c) = &mut s.clip {
-                c.drag_at(d.phase, d.x, d.y, d.w);
+                // Held for the whole drag, so the pointer keeps its place even
+                // as the edit's length changes under it.
+                if d.phase == Phase::Down {
+                    c.pan = c.timeline_view(d.w).offset;
+                }
+                c.drag_at(d.phase, d.x + c.pan, d.y, d.w * c.timeline_factor());
             }
+        })
+        .on_wheel(|s: &mut Editor, ev: WheelEvent, _: &mut Tx| {
+            let width = s.width;
+            let Some(c) = s.clip.as_mut().filter(|c| c.model.timeline_scale > 0.0) else {
+                return false;
+            };
+            let delta = if ev.dx.abs() > ev.dy.abs() {
+                ev.dx
+            } else {
+                ev.dy
+            };
+            c.scroll_timeline(c.timeline_view(width).offset - delta, width);
+            true
         })
         .on_secondary_press_local(|s: &mut Editor, p, _: &mut Tx| {
             s.open_context(p.x, p.y, p.window());
@@ -1105,7 +1316,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 .as_mut()
                 .filter(|c| c.model.is_pasting_clip() && p.y >= CAMERA && p.y < CAMERA + ROW);
             match hover {
-                Some(c) => c.paste_hover = Some(p.x),
+                Some(c) => c.paste_hover = Some(p.x + c.timeline_view(p.w).offset),
                 None => {
                     if s.clip.as_mut().and_then(|c| c.paste_hover.take()).is_none() {
                         tx.live_only();
@@ -1118,33 +1329,41 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 c.paste_hover = None;
             }
         });
-    if width > 0.0 {
+    if visible > 0.0 {
+        let mut timeline = el()
+            .key("timeline-content")
+            .absolute(-view.offset, 0.0)
+            .size(width, height);
         if !c.trimming {
-            tracks = tracks.child(ruler(c.model.composition_duration(), width, t).inert());
-            tracks = composition(tracks, c, width, t);
+            let length = c.model.composition_duration();
+            timeline = timeline.child(ruler(length, view, visible, t).inert());
+            timeline = composition(timeline, c, width, t);
         } else {
-            tracks = tracks.child(ruler(duration, width, t).inert()).child(
-                el().absolute(0., EDIT)
-                    .size(width, CLIP)
-                    .clip_rounded(6.)
-                    .inert()
-                    .child(film(c, width, 0., duration)),
-            );
+            timeline = timeline
+                .child(ruler(duration, view, visible, t).inert())
+                .child(
+                    el().absolute(0., EDIT)
+                        .size(width, CLIP)
+                        .clip_rounded(6.)
+                        .inert()
+                        .child(film(c, width, 0., duration)),
+                );
             if meta.has_audio {
-                tracks = tracks.child(waveform(c, 0., EDIT + ROW, width, 0., duration, false, t));
+                timeline =
+                    timeline.child(waveform(c, 0., EDIT + ROW, width, 0., duration, false, t));
             }
             for (i, (a, b)) in c.model.segment_boundaries().into_iter().enumerate() {
                 let left = x(a);
                 let w = x(b) - left;
                 if !c.model.segments_kept[i] {
-                    tracks = tracks.child(
+                    timeline = timeline.child(
                         el().absolute(left, EDIT)
                             .size(w, trimmed)
                             .fill(t.bg.alpha(0.87))
                             .inert(),
                     );
                 } else if c.model.segment_is_muted(i) && meta.has_audio {
-                    tracks = tracks.child(
+                    timeline = timeline.child(
                         el().absolute(left, EDIT + ROW)
                             .size(w, CLIP)
                             .fill(t.bg.alpha(0.7))
@@ -1152,7 +1371,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                     );
                 }
                 if i > 0 {
-                    tracks = tracks.child(
+                    timeline = timeline.child(
                         el().absolute(left - 1.0, EDIT)
                             .size(2.0, trimmed)
                             .fill(t.bg)
@@ -1160,7 +1379,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                     );
                 }
                 if c.model.selected_segment == Some(i) {
-                    tracks = tracks.child(
+                    timeline = timeline.child(
                         el().absolute(left, EDIT)
                             .size(w, trimmed)
                             .radius(4.0)
@@ -1170,7 +1389,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 }
             }
             for (left, w) in [(0.0, start), (end, width - end)] {
-                tracks = tracks.child(
+                timeline = timeline.child(
                     el().absolute(left, EDIT)
                         .size(w, trimmed)
                         .fill(t.bg.alpha(0.8))
@@ -1178,7 +1397,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                 );
             }
             // The kept range wears the selected look, with grips at both ends.
-            tracks = tracks.child(
+            timeline = timeline.child(
                 el().absolute(start, EDIT)
                     .size((end - start).max(1.0), trimmed)
                     .radius(4.0)
@@ -1186,7 +1405,7 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                     .inert(),
             );
             for edge in [start + 2.0, (end - 6.0).max(start)] {
-                tracks = tracks.child(
+                timeline = timeline.child(
                     el().absolute(edge, EDIT + 8.0)
                         .size(4.0, trimmed - 16.0)
                         .radius(2.0)
@@ -1198,12 +1417,16 @@ pub(super) fn dock(s: &Editor, c: &Clip, t: &Theme) -> El {
                         .inert(),
                 );
             }
-            tracks = tracks.child(
+            timeline = timeline.child(
                 el().absolute(x(c.source_time).min(width - 2.0), EDIT)
                     .size(2.0, trimmed)
                     .fill(t.text_secondary)
                     .inert(),
             );
+        }
+        tracks = tracks.child(timeline);
+        if width > visible {
+            tracks = tracks.child(scrollbar(view, visible, height - FOOT, t));
         }
     }
     row()
@@ -1278,6 +1501,10 @@ mod tests {
         assert_eq!(c.model.trim_end_seconds, 8.0);
         assert_eq!(c.model.cuts, vec![5.0]);
         assert!(!c.model.has_segment_gaps());
+        c.resize(1, false, 14.0);
+        assert_eq!(c.model.trim_end_seconds, 10.0);
+        assert_eq!(c.model.freeze_tail_seconds(), 0.0);
+        assert!(super::super::session::supported(&c.model.to_project()));
     }
 
     #[test]

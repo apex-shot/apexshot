@@ -34,7 +34,7 @@ cairo-rs = "0.21.5"
 unicode-segmentation = "1"
 gdk4x11 = { package = "gdk4-x11", version = "0.10" }
 gtk4-layer-shell = "0.7.1"
-# Experimental Rune window backends; pinned to a dev revision.
+# The Rune window backends; pinned to a dev revision.
 rune = { git = "https://github.com/anomalyco/rune", rev = "daaccd1eabb4b63e551785b6e8fa4eec2abb89dc", optional = true, features = ["native-file-dialog"] }
 
 # error handling
@@ -97,7 +97,17 @@ mockall = "0.13.1"          # mocking framework
 qrcode = "0.14.1"           # QR fixture generation for decoder tests
 
 [features]
-default = ["tesseract-ocr"]
+default = ["tesseract-ocr", "rune"]
+# The Rune windows, which the app opens in place of the GTK ones. Setting a
+# window's APEXSHOT_*_BACKEND=gtk at run time brings the GTK one back.
+rune = [
+    "rune-image-editor",
+    "rune-video-editor",
+    "rune-settings",
+    "rune-history",
+    "rune-cards",
+    "rune-onboarding",
+]
 # Tesseract is bundled in Flatpak and linked from the system in native packages.
 tesseract-ocr = ["dep:tesseract"]
 # Sandboxed build with portal capture and bundled desktop tools.
@@ -107,16 +117,13 @@ nix = []
 rune-image-editor = ["dep:rune"]
 # The video editor shares the image editor’s Rune controls.
 rune-video-editor = ["rune-image-editor"]
-# The Rune port of Settings, selected at run time with
-# APEXSHOT_SETTINGS_BACKEND=rune. It shares the editors' Rune theme.
+# The Rune port of Settings. It shares the editors' Rune theme.
 rune-settings = ["rune-image-editor"]
-# Experimental Rune port of History, selected with
-# APEXSHOT_HISTORY_BACKEND=rune. It shares the Rune Settings window's controls.
-rune-history = ["rune-image-editor"]
+# The Rune port of History. It shares the Rune Settings window's controls.
+rune-history = ["rune-image-editor", "rune-cards"]
 # Small windows drawn with Rune: offers, sign-in, updates, the display picker.
 rune-cards = ["rune-image-editor"]
-# The Rune port of first-run onboarding, selected at run time with
-# APEXSHOT_ONBOARDING_BACKEND=rune. The GTK window stays the default.
+# The Rune port of first-run onboarding.
 rune-onboarding = ["dep:rune"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
@@ -207,7 +214,7 @@ license-file = ["LICENSE", "4"]
 #                                                binary; listed explicitly
 #                                                because dpkg-shlibdeps stops
 #                                                at the privately bundled SONAME.
-depends = "$auto, libgtk-4-1, wl-clipboard | xclip, pipewire-pulse | pulseaudio-utils, xdg-utils, libnotify-bin, ffmpeg, wget, curl, unzip, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-pipewire, fonts-inter, tesseract-ocr, tesseract-ocr-eng, libqt5widgets5, libqt5dbus5, libqt5network5, libqt5x11extras5, libxtst6"
+depends = "$auto, libgtk-4-1, libvulkan1, libxkbcommon-x11-0, wl-clipboard | xclip, pipewire-pulse | pulseaudio-utils, xdg-utils, libnotify-bin, ffmpeg, wget, curl, unzip, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-pipewire, fonts-inter, tesseract-ocr, tesseract-ocr-eng, libqt5widgets5, libqt5dbus5, libqt5network5, libqt5x11extras5, libxtst6"
 # Recommended (not required) — optional capture paths, GNOME polish, and
 # stack-specific helpers that we don't want to *force* onto users who
 # don't need them:
@@ -217,7 +224,7 @@ depends = "$auto, libgtk-4-1, wl-clipboard | xclip, pipewire-pulse | pulseaudio-
 #   gstreamer1.0-pulseaudio                    → only needed when recording via the legacy
 #                                                PulseAudio sink; PipeWire users don't need it
 #                                                and forcing it can pull in conflicting pulse stacks.
-recommends = "xdg-desktop-portal-gnome | xdg-desktop-portal-gtk, grim, pipewire, gstreamer1.0-pulseaudio"
+recommends = "xdg-desktop-portal-gnome | xdg-desktop-portal-gtk, grim, pipewire, gstreamer1.0-pulseaudio, mesa-vulkan-drivers | vulkan-icd"
 section = "graphics"
 priority = "optional"
 assets = [

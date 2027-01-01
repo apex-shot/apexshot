@@ -53,13 +53,39 @@ pub(in crate::capture::editor::rune_image_editor) fn write(
     let card = editor
         .to_motion_export_card()
         .map_err(|error| error.to_string())?;
-    export_motion_card_mp4(
-        &card,
-        f64::from(scale.factor()),
-        &motion,
-        prefers_dark,
-        destination,
-    )
+    replacing(destination, |partial| {
+        export_motion_card_mp4(
+            &card,
+            f64::from(scale.factor()),
+            &motion,
+            prefers_dark,
+            partial,
+        )
+        .map(drop)
+    })?;
+    Ok(destination.to_path_buf())
+}
+
+/// Lets `write` fill a file beside `destination` and moves it into place, so a
+/// failed encode leaves any existing video as it was.
+fn replacing(
+    destination: &Path,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let partial = destination.with_file_name(format!(
+        ".apexshot-export-{}-{stamp}.mp4",
+        std::process::id()
+    ));
+    let written = write(&partial)
+        .and_then(|()| std::fs::rename(&partial, destination).map_err(|error| error.to_string()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
 }
 
 impl State {
@@ -104,7 +130,24 @@ impl State {
         let (Some(editor), Some(motion)) = (&self.editor, self.video_project()) else {
             return;
         };
+        let close = crate::config::load_config()
+            .sanitized()
+            .annotate_close_after_export;
         let snapshot = editor.export_snapshot();
+        // Taken now, so the record matches what the video was made from.
+        let record = editor.export_snapshot();
+        let source = self.path.clone();
+        // The video leaves the still as it is, so only its annotations are
+        // written; the Motion project is saved when the window closes.
+        let writes = self
+            .session
+            .as_ref()
+            .map(super::super::session::Session::writes)
+            .unwrap_or_default();
+        let session_record = super::super::session::Record {
+            writes,
+            motion: None,
+        };
         let prefers_dark = self.forced_dark.unwrap_or(true);
         let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
         let exporting = self.exporting.clone();
@@ -117,7 +160,24 @@ impl State {
                     if config.remember_video_export_dir(&path) {
                         let _ = crate::config::save_config(&config);
                     }
-                    super::super::Report::Card(super::super::exported_card(path, remaining))
+                    let mut close = close;
+                    if let Some(source) = &source {
+                        if let Err(error) = super::super::session::persist_export(
+                            &session_record,
+                            source,
+                            source,
+                            &record(),
+                        ) {
+                            close = false;
+                            super::super::session_not_saved(&error.to_string());
+                        }
+                    }
+                    super::super::Report::Exported(super::super::Exported {
+                        path,
+                        remaining,
+                        close,
+                        video: true,
+                    })
                 }
                 Err(error) => {
                     super::super::export_failed(&error);

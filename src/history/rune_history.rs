@@ -1,10 +1,9 @@
-//! Experimental Rune port of History, redesigned: a sidebar of libraries with
+//! The Rune History window, redesigned: a sidebar of libraries with
 //! their counts, a grid grouped by date, and a panel that previews the chosen
 //! item and holds its actions, so nothing is hidden behind a right-click.
 //!
-//! Built with the `rune-history` feature and selected with
-//! `APEXSHOT_HISTORY_BACKEND=rune`; the GTK window stays the default while
-//! this one is tried out. Listing, thumbnails and every action are the GTK
+//! Built with the `rune-history` feature, which is on by default;
+//! `APEXSHOT_HISTORY_BACKEND=gtk` opens the GTK window instead. Listing, thumbnails and every action are the GTK
 //! window's own.
 //!
 //! The Windows build compiles this file too; what differs between the two is
@@ -50,9 +49,9 @@ const RELOAD_SECONDS: f64 = 2.0;
 const PREVIEW_WIDTH: u32 = 560;
 const PREVIEW_HEIGHT: u32 = 380;
 
-/// Whether this process was asked to draw History with Rune.
+/// Rune draws History unless this process was asked for the GTK window.
 pub(super) fn selected() -> bool {
-    std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("rune"))
+    !std::env::var(BACKEND_ENV).is_ok_and(|backend| backend.eq_ignore_ascii_case("gtk"))
 }
 
 /// Pixels on their way from a worker thread.
@@ -112,6 +111,8 @@ struct Services {
     needs_sign_in: fn(&AppConfig) -> bool,
     /// Open Settings on the Cloud page with sign-in under way.
     connect: fn() -> std::io::Result<()>,
+    /// Show the sign-in card and wait; true when the account connected.
+    ask_to_upload: fn() -> std::io::Result<bool>,
     update: fn() -> Option<Update>,
     open_url: fn(&str),
     spawn: fn(Box<dyn FnOnce() + Send>),
@@ -237,6 +238,7 @@ impl Services {
             config: load_config,
             needs_sign_in: crate::cloud::sign_in::needs_apexshot_sign_in,
             connect: platform::connect,
+            ask_to_upload: crate::cloud::sign_in::ask_to_upload,
             update: platform::update,
             open_url: |url| {
                 if let Err(error) = crate::utils::open::open_url(url) {
@@ -257,6 +259,11 @@ enum Message {
     Thumbnail(u64, Option<Picture>),
     Preview(String, PreviewData),
     Update(Option<Update>),
+    /// The sign-in card an upload asked for has closed.
+    SignedIn {
+        item: Box<Item>,
+        connected: std::io::Result<bool>,
+    },
     Done {
         action: Action,
         key: String,
@@ -319,8 +326,6 @@ struct State {
     thumb_replies: mpsc::Sender<ThumbnailReady>,
     thumb_inbox: Option<mpsc::Receiver<ThumbnailReady>>,
     cloud: Cloud,
-    /// A capture to upload once the sign-in it asked for lands.
-    upload_after_sign_in: Option<String>,
     toast: Option<Toast>,
     /// A newer release, offered in the corner.
     update: Option<Update>,
@@ -364,7 +369,6 @@ impl State {
             thumb_replies,
             thumb_inbox: Some(thumb_inbox),
             cloud: Cloud::default(),
-            upload_after_sign_in: None,
             toast: None,
             update: None,
             width: WIDTH,
@@ -670,12 +674,14 @@ impl State {
             Action::Delete => {
                 self.confirm = Some(item.key);
             }
+            // Upload only if the card says the account connected, so a card
+            // that was dismissed never uploads on a later sign-in.
             Action::Upload if (self.services.needs_sign_in)(&(self.services.config)()) => {
-                self.upload_after_sign_in = Some(item.key);
-                match (self.services.connect)() {
-                    Ok(()) => self.show_toast(t("Waiting for sign-in…"), false, tx),
-                    Err(error) => self.show_toast(error.to_string(), true, tx),
-                }
+                let ask = self.services.ask_to_upload;
+                self.job(move || Message::SignedIn {
+                    connected: ask(),
+                    item: Box::new(item),
+                });
             }
             _ => self.run(action, item),
         }
@@ -918,6 +924,19 @@ impl State {
                 });
             }
             Message::Update(update) => self.update = update,
+            Message::SignedIn { item, connected } => match connected {
+                Ok(true) => {
+                    self.reload();
+                    self.show_toast(
+                        tfmt("Uploading {name}…", &[("name", &item.name)]),
+                        false,
+                        tx,
+                    );
+                    self.run(Action::Upload, *item);
+                }
+                Ok(false) => {}
+                Err(error) => self.show_toast(error.to_string(), true, tx),
+            },
             Message::Done {
                 action,
                 key,
@@ -969,29 +988,9 @@ impl State {
         if now >= self.reload_due {
             self.reload_due = now + RELOAD_SECONDS;
             changed |= self.reload();
-            if let Some(key) = self.upload_after_sign_in.clone() {
-                if !(self.services.needs_sign_in)(&self.config) {
-                    self.upload_after_sign_in = None;
-                    self.show_toast(
-                        tfmt("Uploading {name}…", &[("name", &self.name_of(&key))]),
-                        false,
-                        tx,
-                    );
-                    if let Some(item) = self.item(&key).cloned() {
-                        self.run(Action::Upload, item);
-                    }
-                    changed = true;
-                }
-            }
         }
         tx.wake_at(self.reload_due);
         changed
-    }
-
-    fn name_of(&self, key: &str) -> String {
-        self.item(key)
-            .map(|item| item.name.clone())
-            .unwrap_or_default()
     }
 }
 

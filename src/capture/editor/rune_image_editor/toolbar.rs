@@ -1,6 +1,7 @@
 //! The floating annotation toolbar.
 
 use crate::capture::editor::types::Tool;
+use crate::i18n;
 use rune::{el, row, Color, Cursor, El, Tx};
 
 use super::icons::{self, Icon};
@@ -9,12 +10,12 @@ use super::RuneImageEditorState;
 
 pub(super) fn toolbar(s: &RuneImageEditorState, t: &Theme) -> El {
     let active = s.active_tool();
-    let tool = |key: &'static str, kind: Icon, label: &'static str, tool: Tool| {
+    let tool = |key: &'static str, kind: Icon, label: &str, tool: Tool| {
         let on = active == tool;
         el().key(key)
             .role("button")
-            .label(label)
-            .help(label)
+            .label(label.to_string())
+            .help(label.to_string())
             .checked(on)
             .focusable(true)
             .size(34.0, 34.0)
@@ -40,30 +41,55 @@ pub(super) fn toolbar(s: &RuneImageEditorState, t: &Theme) -> El {
         .items_center()
         .radius(9.0)
         .fill(t.panel)
-        .child(tool("tool-select", Icon::Select, "Select", Tool::Select))
-        .child(tool("tool-crop", Icon::Crop, "Crop", Tool::Crop))
+        .child(tool(
+            "tool-select",
+            Icon::Select,
+            &i18n::t("Select"),
+            Tool::Select,
+        ))
+        .child(tool("tool-crop", Icon::Crop, &i18n::t("Crop"), Tool::Crop))
         .child(divider())
-        .child(tool("tool-pen", Icon::Pencil, "Pen", Tool::Pen))
+        .child(tool("tool-pen", Icon::Pencil, &i18n::t("Pen"), Tool::Pen))
         .child(tool(
             "tool-highlighter",
             Icon::Marker,
-            "Highlighter",
+            &i18n::t("Highlighter"),
             Tool::Highlighter,
         ))
         .child(divider())
-        .child(tool("tool-arrow", Icon::Arrow, "Arrow", Tool::Arrow))
-        .child(tool("tool-line", Icon::Line, "Line", Tool::Line))
-        .child(tool("tool-box", Icon::Box, "Box", Tool::Box))
-        .child(tool("tool-circle", Icon::Circle, "Circle", Tool::Circle))
+        .child(tool(
+            "tool-arrow",
+            Icon::Arrow,
+            &i18n::t("Arrow"),
+            Tool::Arrow,
+        ))
+        .child(tool("tool-line", Icon::Line, &i18n::t("Line"), Tool::Line))
+        .child(tool("tool-box", Icon::Box, &i18n::t("Box"), Tool::Box))
+        .child(tool(
+            "tool-circle",
+            Icon::Circle,
+            &i18n::t("Circle"),
+            Tool::Circle,
+        ))
         .child(divider())
-        .child(tool("tool-text", Icon::Text, "Text", Tool::Text))
-        .child(tool("tool-number", Icon::Number, "Number", Tool::Number))
+        .child(tool("tool-text", Icon::Text, &i18n::t("Text"), Tool::Text))
+        .child(tool(
+            "tool-number",
+            Icon::Number,
+            &i18n::t("Number"),
+            Tool::Number,
+        ))
         .child(divider())
         .child(tool(
             "tool-obfuscate",
             Icon::Obfuscate,
-            "Obfuscate",
+            &i18n::t("Obfuscate"),
             Tool::Obfuscate,
         ))
-        .child(tool("tool-focus", Icon::Focus, "Focus", Tool::Focus))
+        .child(tool(
+            "tool-focus",
+            Icon::Focus,
+            &i18n::t("Focus"),
+            Tool::Focus,
+        ))
 }

@@ -1,5 +1,5 @@
-//! Opt-in Rune frontend for single-source MP4 edits.
-//! Build with rune-video-editor and select APEXSHOT_VIDEO_EDITOR_BACKEND=rune.
+//! Rune frontend for single-source MP4 edits, built by default with
+//! rune-video-editor. APEXSHOT_VIDEO_EDITOR_BACKEND=gtk opens the GTK editor.
 //! Keep the project and export formats owned by the recording editor.
 mod audio;
 mod context;
@@ -26,6 +26,7 @@ use crate::capture::editor::render::cairo_argb_to_rgba_image;
 use crate::capture::editor::rune_image_editor::{
     self as image_editor, modal::ModalHost, theme, transport, widgets,
 };
+use crate::i18n::tfmt;
 use gtk4::cairo::{Context, Format, ImageSurface};
 use rune::{
     App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState, Titlebar, Tx,
@@ -49,8 +50,32 @@ fn raster(width: u32, height: u32, paint: impl FnOnce(&Context)) -> Option<Pixel
     Some(Pixels::from_rgba(width, height, image.into_raw()))
 }
 
+const BACKEND: &str = "APEXSHOT_VIDEO_EDITOR_BACKEND";
+
 pub(super) fn selected() -> bool {
-    std::env::var("APEXSHOT_VIDEO_EDITOR_BACKEND").is_ok_and(|s| s.eq_ignore_ascii_case("rune"))
+    !std::env::var(BACKEND).is_ok_and(|s| s.eq_ignore_ascii_case("gtk"))
+}
+
+/// Start the full editor on `path` in its own process: its GTK loop cannot run
+/// inside this window's.
+fn spawn_full_editor(path: &Path) -> std::io::Result<()> {
+    let start = |program: &Path| {
+        let mut command = std::process::Command::new(program);
+        // The Windows video editor is its own executable.
+        #[cfg(not(target_os = "windows"))]
+        command.arg("video-editor");
+        command.arg(path).env(BACKEND, "gtk").spawn()
+    };
+    let mut child = start(&std::env::current_exe()?).or_else(|error| {
+        // A package upgrade can remove the running executable.
+        if cfg!(target_os = "windows") {
+            Err(error)
+        } else {
+            start(Path::new("apexshot"))
+        }
+    })?;
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
 fn supported(path: &Path) -> bool {
@@ -61,7 +86,9 @@ fn supported(path: &Path) -> bool {
 pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     // Never show or export raw footage in place of a saved edit (especially redactions).
     if let Some(path) = path.as_ref() {
-        if session::read(path).is_err() {
+        // `spawn_full_editor` asks for the full editor, however this one was chosen.
+        let full = std::env::var(BACKEND).is_ok_and(|s| s.eq_ignore_ascii_case("gtk"));
+        if full || session::read(path).is_err() {
             return super::window::open_with_path(path.clone());
         }
     }
@@ -70,6 +97,7 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
         on_key: Some(on_key),
         poll: Some(poll),
         setup: Some(|s: &mut Editor, wake| {
+            crate::rune_terminate::watch(wake.clone());
             s.wake = Some(wake);
             if let Some(path) = s.initial.take() {
                 s.load(path);
@@ -89,6 +117,8 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     image_editor::run_fitted((1560.0, 900.0), move |size| {
         App::new(spec(size))
             .with_state(state)
+            // Without it the desktop cannot tell whose window this is.
+            .app_id(crate::app_identity::app_id())
             .on_close_request(dialogs::close_requested)
             .color_scheme(scheme)
             .titlebar(Titlebar::new(56.0).own_frame(true).controls(false))
@@ -108,6 +138,8 @@ struct Editor {
     modals: image_editor::modal::Modals<Editor>,
     /// The next recording was picked by the user, not given at launch.
     opened_by_user: bool,
+    /// Replaces `spawn_full_editor` in tests.
+    full_editor: Option<fn(&Path) -> std::io::Result<()>>,
     export: Option<export::Job>,
     finished: Option<export::Finished>,
     /// Percent, seconds left, and whether the encode is over.
@@ -161,6 +193,8 @@ struct Clip {
     waveform: Option<rune::Pixels>,
     measuring: Option<mpsc::Receiver<Option<sound_peaks::Peaks>>>,
     drag: Option<timeline::Drag>,
+    /// The timeline's scroll when the drag began.
+    pan: f32,
     /// Where the pointer is over the camera lane while a zoom waits to paste.
     paste_hover: Option<f32>,
     /// Where the pointer is over the picture while the Add zoom tool is armed,
@@ -196,7 +230,7 @@ impl Editor {
             || self.fill.is_some()
             || self.menus.open.is_some()
             || self.menus.choice.is_some()
-            || !self.flush()
+            || self.flush().is_err()
         {
             return;
         }
@@ -264,6 +298,30 @@ impl Editor {
         }
     }
 
+    /// Timelines this editor cannot show open in the full editor instead.
+    fn open_in_full_editor(&mut self, path: &Path, tx: &mut Tx) {
+        let start = self.full_editor.unwrap_or(spawn_full_editor);
+        if let Err(e) = start(path) {
+            self.status = tfmt(
+                "Could not open the classic editor: {message}",
+                &[("message", &e.to_string())],
+            );
+            return;
+        }
+        // Nothing else is on screen, or this recording is: one editor of it is
+        // enough.
+        if self
+            .clip
+            .as_ref()
+            .is_none_or(|c| c.model.metadata.path == path)
+        {
+            self.request_close(tx);
+        } else {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.status = tfmt("Opened {name} in the classic editor", &[("name", &name)]);
+        }
+    }
+
     fn choose(&mut self, tx: &mut Tx) {
         tx.open_file(
             FileDialogOptions::default().filter("MP4 video", &["mp4"]),
@@ -322,6 +380,7 @@ impl Clip {
             peaks: None,
             waveform: None,
             drag: None,
+            pan: 0.0,
             paste_hover: None,
             aim_hover: None,
             playing: None,
@@ -349,10 +408,17 @@ impl Clip {
 
 fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = std::mem::take(&mut s.resized);
+    if crate::rune_terminate::requested() {
+        changed = true;
+        s.terminate(tx);
+    }
     if let Some(result) = s.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
         changed = true;
         s.loading = None;
         match result {
+            // The recording on screen stayed editable while this one loaded,
+            // and stays until its edit is written.
+            Ok(_) if s.flush().is_err() => s.opened_by_user = false,
             Ok((model, media_start)) => {
                 #[cfg(target_os = "windows")]
                 if !cfg!(test) {
@@ -380,7 +446,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             }
             Err(e) => {
                 s.opened_by_user = false;
-                s.status = e.to_string();
+                match e.downcast_ref::<session::NeedsFullEditor>() {
+                    Some(session::NeedsFullEditor(path)) => s.open_in_full_editor(path, tx),
+                    None => s.status = e.to_string(),
+                }
             }
         }
     }
@@ -396,11 +465,11 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         s.exporting_at = now;
         tx.wake_after(Duration::from_millis(100));
     }
-    if let Some(limits) = s.finished.as_mut().and_then(export::Finished::poll) {
+    if let Some((news, limits)) = s.finished.as_mut().map(export::Finished::poll) {
+        changed |= news;
         for (limit, almost) in limits {
             s.open_modal(image_editor::cloud_cards::limit(limit, almost));
         }
-        changed = true;
     }
     changed |= image_editor::cloud_cards::poll(s, tx);
     if let Some(found) = s.probing.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -415,8 +484,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             c.peaks = peaks;
             c.waveform = None;
         }
+        // A zoomed waveform is drawn finer, up to a texture's worth.
+        let lanes = (s.width * c.timeline_factor()).round().min(4096.0) as u32;
         if let Some(peaks) = &c.peaks {
-            let width = s.width.round() as u32;
+            let width = lanes;
             if width > 0 && c.waveform.as_ref().map(|p| p.size().0) != Some(width) {
                 c.waveform = Some(timeline::draw_peaks(
                     peaks,
@@ -469,7 +540,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         }
         if let Some(music) = &mut c.music {
             let length = c.model.composition_duration();
-            let key = (s.width.round() as u32, length.to_bits());
+            let key = (lanes, length.to_bits());
             if let (Some(peaks), true) = (&music.peaks, key.0 > 0) {
                 if music.waveform.as_ref().map(|w| w.0) != Some(key) {
                     music.waveform = Some((key, timeline::draw_music(peaks, length, key.0)));
@@ -720,6 +791,121 @@ mod tests {
         rt
     }
 
+    /// An editor on a recording that has an edit it can no longer write.
+    fn unsaveable(recording: &session::tests::Recording) -> Runtime<Editor> {
+        let clip = Clip::new(recording.open().unwrap(), Arc::new(|| {}));
+        let state = Editor {
+            clip: Some(clip),
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(state, view::workspace, (1320.0, 806.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.state.clip.as_mut().unwrap().model.background_padding = 12.0;
+        // Another window saves the same recording first.
+        let mut other = recording.open().unwrap();
+        other.background_padding = 34.0;
+        session::save(&mut other).unwrap();
+        rt
+    }
+
+    fn close(rt: &mut Runtime<Editor>) -> bool {
+        let response = dialogs::close_requested(&mut rt.state, &mut Tx::default());
+        rt.invalidate();
+        rt.frame(0.016);
+        matches!(response, rune::CloseResponse::Close)
+    }
+
+    #[test]
+    fn closing_never_drops_an_unwritten_edit_without_asking() {
+        let recording = session::tests::Recording::new("close");
+        let mut rt = unsaveable(&recording);
+        assert!(!close(&mut rt));
+        assert!(rt.find("confirm-modal").is_some());
+        // Asking again does not stack a second card.
+        assert!(!close(&mut rt));
+        rt.click("confirm-cancel");
+        rt.frame(0.032);
+        assert!(rt.find("confirm-modal").is_none());
+        assert_eq!(
+            rt.state.clip.as_ref().unwrap().model.background_padding,
+            12.0
+        );
+
+        assert!(!close(&mut rt));
+        rt.click("confirm-primary");
+        rt.frame(0.048);
+        assert!(
+            close(&mut rt),
+            "a discarded edit no longer holds the window"
+        );
+        drop(rt);
+        assert_eq!(recording.open().unwrap().background_padding, 34.0);
+    }
+
+    #[test]
+    fn a_recording_that_loads_late_does_not_replace_an_unwritten_edit() {
+        let recording = session::tests::Recording::new("late-load");
+        let mut rt = unsaveable(&recording);
+        let (send, receive) = mpsc::channel();
+        send.send(Ok((recording.open().unwrap(), 0.0))).unwrap();
+        rt.state.loading = Some(receive);
+        poll(&mut rt.state, 0.0, &mut Tx::default());
+        assert_eq!(
+            rt.state.clip.as_ref().unwrap().model.background_padding,
+            12.0
+        );
+        assert!(rt.state.status.starts_with("Not saved:"));
+    }
+
+    thread_local! {
+        static HANDED_OVER: std::cell::RefCell<Vec<PathBuf>> = Default::default();
+    }
+
+    fn record_hand_over(path: &Path) -> std::io::Result<()> {
+        HANDED_OVER.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
+        Ok(())
+    }
+
+    /// What the editor does when a recording it opened turns out to hold `file`.
+    fn load_result(state: &mut Editor, result: anyhow::Result<(VideoEditState, f64)>) {
+        let (send, receive) = mpsc::channel();
+        send.send(result).unwrap();
+        state.loading = Some(receive);
+        poll(state, 0.0, &mut Tx::default());
+    }
+
+    #[test]
+    fn a_project_this_editor_cannot_show_opens_in_the_full_one() {
+        let recording = session::tests::Recording::new("hand-over");
+        let mut gap = recording.open().unwrap();
+        gap.add_cut(2.0);
+        gap.set_segment_start(1, 3.0);
+        session::save(&mut gap).unwrap();
+        let mut state = Editor {
+            full_editor: Some(record_hand_over),
+            ..Default::default()
+        };
+
+        load_result(&mut state, recording.open().map(|m| (m, 0.0)));
+        assert_eq!(
+            HANDED_OVER.with(|p| p.take()),
+            std::slice::from_ref(&recording.0)
+        );
+
+        // With another recording on screen, that one stays.
+        let other = session::tests::Recording::new("stays");
+        state.clip = Some(Clip::new(other.open().unwrap(), Arc::new(|| {})));
+        load_result(&mut state, recording.open().map(|m| (m, 0.0)));
+        assert_eq!(HANDED_OVER.with(|p| p.take()).len(), 1);
+        assert_eq!(state.clip.as_ref().unwrap().model.metadata.path, other.0);
+        assert!(state.status.contains("recording.mp4"), "{}", state.status);
+
+        state.full_editor = Some(|_| Err(std::io::ErrorKind::NotFound.into()));
+        state.status.clear();
+        load_result(&mut state, recording.open().map(|m| (m, 0.0)));
+        assert!(!state.status.is_empty());
+    }
+
     #[test]
     fn deleting_a_clip_asks_first() {
         let mut rt = runtime();
@@ -923,6 +1109,61 @@ mod tests {
         right_click(&mut rt, 1.0, 0.0);
         rt.click("menu-delete");
         assert_eq!(model(&rt).segments_kept, [true, false]);
+    }
+
+    #[test]
+    fn a_zoomed_timeline_scrolls_and_still_hits_what_is_drawn() {
+        let mut rt = runtime();
+        let c = rt.state.clip.as_mut().unwrap();
+        c.seek_edit(3.0);
+        c.split();
+        c.seek_edit(0.0);
+        // Twice as close: 3 s of the 6 s recording on screen.
+        c.model.timeline_scale = 100.0 / 7.0;
+        let view = |rt: &Runtime<Editor>| {
+            let width = rt.state.width;
+            rt.state.clip.as_ref().unwrap().timeline_view(width)
+        };
+        let (x, y) = lane(&mut rt, 0.0, 0.0);
+        let width = rt.state.width;
+        assert!((view(&rt).content - 2.0 * width).abs() < 1.0);
+        assert_eq!(view(&rt).offset, 0.0);
+
+        // A wheel notch scrolls toward later footage.
+        rt.wheel_xy(x + width / 2.0, y, 0.0, -width / 2.0);
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!((view(&rt).offset - width / 2.0).abs() < 1.0);
+        // 1.5 s is at the left edge now, so three quarters across the screen is
+        // 3.75 s, inside the second clip. Fitted, that spot would be 4.5 s.
+        rt.state.clip.as_mut().unwrap().model.selected_segment = None;
+        right_click(&mut rt, 4.5, 0.0);
+        assert_eq!(model(&rt).selected_segment, Some(1));
+        press(&mut rt, "menu-mute");
+
+        // Dragging the scrollbar to its end shows the last 3 s.
+        let (bar_x, bar_y) = rt.find("timeline-scrollbar").expect("scrollbar");
+        rt.pointer_down(bar_x, bar_y);
+        rt.pointer_move(bar_x + width, bar_y);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.pointer_up(bar_x + width, bar_y);
+        rt.invalidate();
+        rt.frame(0.3);
+        assert!((view(&rt).offset - width).abs() < 1.0);
+        // The bar took the drag; the lane under it picked nothing.
+        assert!(rt.state.clip.as_ref().unwrap().audio.is_none());
+
+        // Seeking out of view brings the playhead back on screen.
+        rt.state.clip.as_mut().unwrap().seek_edit(0.5);
+        assert!(model(&rt).timeline_scroll_seconds < 0.5);
+
+        // Fitted again, there is nothing to scroll.
+        rt.state.clip.as_mut().unwrap().model.timeline_scale = 0.0;
+        rt.invalidate();
+        rt.frame(0.4);
+        assert!(rt.find("timeline-scrollbar").is_none());
+        assert_eq!(view(&rt).offset, 0.0);
     }
 
     #[test]

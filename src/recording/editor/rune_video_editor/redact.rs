@@ -387,6 +387,10 @@ const SHADER: &str = r#"
 @fragment
 fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let style = rune_param(0u);
+    // The covers `covers` lays over the masks vanish wherever this runs.
+    if (style > 2.5) {
+        return vec4<f32>(0.0);
+    }
     let block = vec2<f32>(rune_param(1u), rune_param(2u));
     let count = u32(rune_param(3u));
     for (var i = 0u; i < count; i = i + 1u) {
@@ -444,44 +448,92 @@ fn grown(r: RedactionRect, block: (f64, f64)) -> RedactionRect {
     }
 }
 
+/// The mosaic cell as fractions of the source frame.
+fn mosaic(c: &Clip) -> (f64, f64) {
+    let width = f64::from(c.model.metadata.width.max(1));
+    let height = f64::from(c.model.metadata.height.max(1));
+    let cell = (c.model.redaction_look.block_fraction() * width)
+        .round()
+        .max(1.0);
+    (cell / width, cell / height)
+}
+
+/// The areas the shader conceals on the frame being shown. Solid covers exactly
+/// the mask; the other looks grow to whole cells.
+fn shaded(c: &Clip) -> Vec<RedactionRect> {
+    let grid = mosaic(c);
+    let exact = c.model.redaction_look.style == RedactionStyle::Solid;
+    c.masks_now()
+        .into_iter()
+        .take(SHADED)
+        .map(|(_, r)| if exact { r } else { grown(r, grid) })
+        .collect()
+}
+
 /// Conceal the masked parts of the footage element, whose own coordinates are
-/// the source frame's.
+/// the source frame's. Lay [`covers`] over it as well.
 pub(super) fn conceal(c: &Clip, footage: El) -> El {
-    let masks = c.masks_now();
-    if masks.is_empty() {
+    let areas = shaded(c);
+    if areas.is_empty() {
         return footage;
     }
     let look = c.model.redaction_look;
-    let width = f64::from(c.model.metadata.width.max(1));
-    let height = f64::from(c.model.metadata.height.max(1));
-    let cell = (look.block_fraction() * width).round().max(1.0);
-    let grid = (cell / width, cell / height);
     let (style, block) = match look.style {
-        RedactionStyle::Pixelate => (0.0, grid),
+        RedactionStyle::Pixelate => (0.0, mosaic(c)),
         RedactionStyle::Blur => {
+            let width = f64::from(c.model.metadata.width.max(1));
+            let height = f64::from(c.model.metadata.height.max(1));
             let radius = look.blur_amount() * 2.0;
             (1.0, (radius / width, radius / height))
         }
-        RedactionStyle::Solid => (2.0, grid),
+        RedactionStyle::Solid => (2.0, mosaic(c)),
     };
-    let count = masks.len().min(SHADED);
     let mut shader = ElementShader::new(&ShaderSpec::new(SHADER)).uniform_vec4([
         style,
         block.0 as f32,
         block.1 as f32,
-        count as f32,
+        areas.len() as f32,
     ]);
-    for &(_, r) in &masks[..count] {
-        // Solid covers exactly the mask; the others grow to whole cells.
-        let r = if look.style == RedactionStyle::Solid {
-            r
-        } else {
-            grown(r, grid)
-        };
+    for r in areas {
         shader =
             shader.uniform_vec4([r.left as f32, r.top as f32, r.right as f32, r.bottom as f32]);
     }
     footage.shader(shader)
+}
+
+/// Black boxes over the masks, placed like [`outlines`]. Rune's CPU renderer
+/// (no Vulkan, or only software DirectX) skips custom shaders and would show the
+/// footage raw. These run the footage's own shader, which makes them vanish, so
+/// they only show where it did not run.
+pub(super) fn covers(c: &Clip, view: (f64, f64, f64, f64), width: f32, height: f32) -> Vec<El> {
+    let (x, y, cw, ch) = view;
+    let sw = f64::from(c.model.metadata.width.max(1));
+    let sh = f64::from(c.model.metadata.height.max(1));
+    let (sx, sy) = (
+        f64::from(width) / cw.max(1.0),
+        f64::from(height) / ch.max(1.0),
+    );
+    shaded(c)
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            // A point of margin keeps an antialiased edge from showing through.
+            el().key(format!("mask-cover-{i}"))
+                .absolute(
+                    ((r.left * sw - x) * sx) as f32 - 1.0,
+                    ((r.top * sh - y) * sy) as f32 - 1.0,
+                )
+                .size(
+                    ((r.right - r.left) * sw * sx) as f32 + 2.0,
+                    ((r.bottom - r.top) * sh * sy) as f32 + 2.0,
+                )
+                .fill(Color::srgb(0))
+                .inert()
+                .shader(
+                    ElementShader::new(ShaderSpec::new(SHADER)).uniform_vec4([3.0, 0.0, 0.0, 0.0]),
+                )
+        })
+        .collect()
 }
 
 /// Mask outlines, the selected mask's grips and the rectangle being drawn,
@@ -1048,6 +1100,7 @@ pub(super) fn inspector(c: &Clip, t: &Theme) -> Option<El> {
 mod tests {
     use super::*;
     use crate::recording::editor::VideoMetadata;
+    use std::sync::Arc;
 
     fn rect() -> RedactionRect {
         RedactionRect {
@@ -1065,6 +1118,96 @@ mod tests {
         let grown = Grip::Corner(true, true).apply(rect(), 0.1, 0.2).unwrap();
         assert!((grown.right - 0.5).abs() < 1e-9 && (grown.bottom - 0.6).abs() < 1e-9);
         assert_eq!(grown.left, 0.2);
+    }
+
+    /// A machine without a GPU paints with Rune's CPU renderer, which leaves
+    /// custom shaders out.
+    #[test]
+    fn masked_areas_stay_hidden_without_a_gpu() {
+        use rune::render::cpu_boot::{CpuPainter, NeedsGpu, Scene, Target};
+        use rune::{Cx, Env, Runtime};
+
+        const SIZE: (u32, u32) = (200, 100);
+
+        /// White footage standing in for the video, as the preview lays it out.
+        fn footage(c: &Clip) -> El {
+            let plate = el().absolute(0.0, 0.0).size(200.0, 100.0);
+            conceal(c, plate.fill(Color::WHITE))
+        }
+        fn shader_only(s: &Editor, _: &mut Cx<Editor>) -> El {
+            let c = s.clip.as_ref().unwrap();
+            el().size(200.0, 100.0).child(footage(c))
+        }
+        fn picture(s: &Editor, _: &mut Cx<Editor>) -> El {
+            let c = s.clip.as_ref().unwrap();
+            let view = (0.0, 0.0, 1280.0, 720.0);
+            el().size(200.0, 100.0)
+                .child(footage(c))
+                .children(covers(c, view, 200.0, 100.0))
+        }
+
+        /// The pixels, as grey levels, that the CPU renderer shows.
+        fn paint(
+            model: &VideoEditState,
+            view: fn(&Editor, &mut Cx<Editor>) -> El,
+        ) -> impl Fn(u32, u32) -> u8 {
+            let state = Editor {
+                clip: Some(Clip::new(model.clone(), Arc::new(|| {}))),
+                ..Default::default()
+            };
+            let size = (SIZE.0 as f32, SIZE.1 as f32);
+            let mut rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+            rt.frame(0.0);
+            let mut buffer = vec![0u8; (SIZE.0 * SIZE.1 * 4) as usize];
+            let scene = Scene::new(
+                &rt.instances,
+                &rt.text.atlas,
+                &rt.images,
+                SIZE,
+                rt.clear_color(),
+            );
+            assert_eq!(scene.needs_gpu(), Some(NeedsGpu::ElementShader));
+            CpuPainter::new(1)
+                .paint(
+                    &scene.degraded(true),
+                    &mut Target::new(&mut buffer, SIZE.0, SIZE.1),
+                )
+                .unwrap();
+            move |x, y| buffer[((y * SIZE.0 + x) * 4) as usize]
+        }
+
+        let mut m = VideoEditState::new(VideoMetadata {
+            path: "rune-cover-test.mp4".into(),
+            width: 1280,
+            height: 720,
+            duration_seconds: 10.0,
+            frame_rate: 30.0,
+            file_size_bytes: 0,
+            has_audio: false,
+        });
+        m.redactions.push(RedactionMask {
+            kind: RedactionKind::Manual,
+            spans: vec![RedactionSpan {
+                start: 0.0,
+                end: 10.0,
+                rect: rect(),
+            }],
+        });
+        // The shader alone leaves the footage raw.
+        assert_eq!(paint(&m, shader_only)(60, 30), 255);
+        for style in [
+            RedactionStyle::Pixelate,
+            RedactionStyle::Blur,
+            RedactionStyle::Solid,
+        ] {
+            m.redaction_look.style = style;
+            let pixel = paint(&m, picture);
+            // The mask spans x 40..80 and y 20..40 of the picture.
+            for (x, y) in [(40, 20), (60, 30), (79, 39)] {
+                assert_eq!(pixel(x, y), 0, "{style:?} at {x},{y}");
+            }
+            assert_eq!(pixel(150, 70), 255, "{style:?} outside the mask");
+        }
     }
 
     #[test]

@@ -7111,3 +7111,483 @@ msgstr "Уменьшить"
 
 msgid "or open a file to start editing"
 msgstr "или откройте файл, чтобы начать редактирование"
+
+msgid "Close without saving?"
+msgstr "Закрыть без сохранения?"
+
+msgid "Opened {name} in the classic editor"
+msgstr "{name}: открыто в классическом редакторе"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "Не удалось открыть классический редактор: {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "Для этого пресета нужен классический редактор"
+
+msgid "Scroll the timeline"
+msgstr "Прокрутка монтажной шкалы"
+
+msgid "Saved edits not restored"
+msgstr "Сохранённые правки не восстановлены"
+
+msgid "The image was opened as it is on disk, without its saved edits."
+msgstr "Изображение открыто в том виде, в каком оно лежит на диске, без сохранённых правок."
+
+msgid "Saved background not restored"
+msgstr "Сохранённый фон не восстановлен"
+
+msgid "The background image is missing, so it was left out."
+msgstr "Фоновое изображение не найдено, поэтому оно пропущено."
+
+msgid "Image not opened"
+msgstr "Изображение не открыто"
+
+msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
+msgstr "Сохранённые правки нельзя восстановить, а без них изображение может раскрыть то, что они скрывают."
+
+msgid "Open another image?"
+msgstr "Открыть другое изображение?"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "Правки в {name} сохранены и вернутся, когда вы снова откроете файл."
+
+msgid "Drag the knob or click anywhere"
+msgstr "Перетащите ручку или щёлкните в любом месте"
+
+msgid "Drag to move the view"
+msgstr "Перетащите, чтобы переместить вид"
+
+msgid "Highlighter mode"
+msgstr "Режим маркера"
+
+msgid "Numbering"
+msgstr "Нумерация"
+
+msgid "Lower start"
+msgstr "Уменьшить начальный номер"
+
+msgid "Raise start"
+msgstr "Увеличить начальный номер"
+
+msgid "Number size"
+msgstr "Размер номера"
+
+msgid "Crop ratio"
+msgstr "Пропорции обрезки"
+
+msgid "Canvas ratio"
+msgstr "Пропорции холста"
+
+msgid "Switch to {name}"
+msgstr "Переключить на {name}"
+
+msgid "Color {number}"
+msgstr "Цвет {number}"
+
+msgid "Export 4×"
+msgstr "Экспорт 4×"
+
+msgid "Choose color"
+msgstr "Выбрать цвет"
+
+msgid "Wallpaper {number}"
+msgstr "Обои {number}"
+
+msgid "Use this wallpaper"
+msgstr "Использовать эти обои"
+
+msgid "Motion {number}"
+msgstr "Движение {number}"
+
+msgid "Clear effects"
+msgstr "Очистить эффекты"
+
+msgid "Exit Animations"
+msgstr "Анимации исчезновения"
+
+msgid "Back 1s"
+msgstr "Назад на 1 с"
+
+msgid "Forward 1s"
+msgstr "Вперёд на 1 с"
+
+msgid "Zoom {amount}×"
+msgstr "Масштаб {amount}×"
+
+msgid "Pan"
+msgstr "Панорама"
+
+msgid "Hold"
+msgstr "Удержание"
+
+msgid "{effect} out"
+msgstr "{effect} (исчезновение)"
+
+msgid "{effect} in"
+msgstr "{effect} (появление)"
+
+msgid "+ Exit"
+msgstr "+ Исчезновение"
+
+msgid "+ Enter"
+msgstr "+ Появление"
+
+msgid "Go"
+msgstr "Давай"
+
+msgid "live"
+msgstr "в"
+
+msgid "now"
+msgstr "эфир"
+
+msgid "First line"
+msgstr "Первая строка"
+
+msgid "then next"
+msgstr "затем следующая"
+
+msgid "All lines"
+msgstr "Все строки"
+
+msgid "together"
+msgstr "вместе"
+
+msgid "Line {number}"
+msgstr "Строка {number}"
+
+msgid "Type your text"
+msgstr "Введите текст"
+
+msgid "Emphasis Animations"
+msgstr "Анимации акцента"
+
+msgid "Search fonts"
+msgstr "Поиск шрифтов"
+
+msgid "Choose background image"
+msgstr "Выбрать фоновое изображение"
+
+msgid "Charcoal"
+msgstr "Угольный"
+
+msgid "Dark gray"
+msgstr "Тёмно-серый"
+
+msgid "Gray"
+msgstr "Серый"
+
+msgid "Silver"
+msgstr "Серебристый"
+
+msgid "Light gray"
+msgstr "Светло-серый"
+
+msgid "Maroon"
+msgstr "Бордовый"
+
+msgid "Crimson"
+msgstr "Малиновый"
+
+msgid "Red"
+msgstr "Красный"
+
+msgid "Coral"
+msgstr "Коралловый"
+
+msgid "Salmon"
+msgstr "Лососевый"
+
+msgid "Rose"
+msgstr "Пыльная роза"
+
+msgid "Pink"
+msgstr "Розовый"
+
+msgid "Light pink"
+msgstr "Светло-розовый"
+
+msgid "Brown"
+msgstr "Коричневый"
+
+msgid "Tan"
+msgstr "Светло-коричневый"
+
+msgid "Beige"
+msgstr "Бежевый"
+
+msgid "Orange"
+msgstr "Оранжевый"
+
+msgid "Peach"
+msgstr "Персиковый"
+
+msgid "Gold"
+msgstr "Золотой"
+
+msgid "Yellow"
+msgstr "Жёлтый"
+
+msgid "Cream"
+msgstr "Кремовый"
+
+msgid "Olive"
+msgstr "Оливковый"
+
+msgid "Lime"
+msgstr "Лаймовый"
+
+msgid "Green"
+msgstr "Зелёный"
+
+msgid "Dark green"
+msgstr "Тёмно-зелёный"
+
+msgid "Mint"
+msgstr "Мятный"
+
+msgid "Teal"
+msgstr "Сине-зелёный"
+
+msgid "Turquoise"
+msgstr "Бирюзовый"
+
+msgid "Cyan"
+msgstr "Голубой"
+
+msgid "Sky blue"
+msgstr "Небесно-голубой"
+
+msgid "Blue"
+msgstr "Синий"
+
+msgid "Royal blue"
+msgstr "Королевский синий"
+
+msgid "Navy"
+msgstr "Тёмно-синий"
+
+msgid "Indigo"
+msgstr "Индиго"
+
+msgid "Purple"
+msgstr "Пурпурный"
+
+msgid "Violet"
+msgstr "Фиолетовый"
+
+msgid "Lavender"
+msgstr "Лавандовый"
+
+msgid "Plum"
+msgstr "Сливовый"
+
+msgid "Clean"
+msgstr "Чистый"
+
+msgid "Smoke"
+msgstr "Дымчатый"
+
+msgid "Prism"
+msgstr "Призма"
+
+msgid "Pearl"
+msgstr "Жемчуг"
+
+msgid "Slate"
+msgstr "Графит"
+
+msgid "Halo"
+msgstr "Ореол"
+
+msgid "Ink"
+msgstr "Чернила"
+
+msgid "Offset"
+msgstr "Смещение"
+
+msgid "Bevel"
+msgstr "Фаска"
+
+msgid "Cascade"
+msgstr "Каскад"
+
+msgid "Slide Right"
+msgstr "Сдвиг вправо"
+
+msgid "Slide Left"
+msgstr "Сдвиг влево"
+
+msgid "Drop"
+msgstr "Падение"
+
+msgid "Rise"
+msgstr "Подъём"
+
+msgid "Scatter In"
+msgstr "Сбор"
+
+msgid "Reveal"
+msgstr "Раскрытие"
+
+msgid "Fade Up"
+msgstr "Появление снизу вверх"
+
+msgid "Fade Down"
+msgstr "Появление сверху вниз"
+
+msgid "Letters Rise"
+msgstr "Буквы поднимаются"
+
+msgid "Wave"
+msgstr "Волна"
+
+msgid "Shimmer"
+msgstr "Мерцание"
+
+msgid "Twinkle"
+msgstr "Искры"
+
+msgid "Pulse"
+msgstr "Пульсация"
+
+msgid "Grow"
+msgstr "Рост"
+
+msgid "Typewriter Out"
+msgstr "Печатная машинка (стирание)"
+
+msgid "Pop Out"
+msgstr "Хлопок"
+
+msgid "Cascade Out"
+msgstr "Каскадный выход"
+
+msgid "Scatter"
+msgstr "Разлёт"
+
+msgid "Sink"
+msgstr "Погружение"
+
+msgid "Lift"
+msgstr "Взлёт"
+
+msgid "Shrink"
+msgstr "Сжатие"
+
+msgid "Expand"
+msgstr "Расширение"
+
+msgid "Letters Sink"
+msgstr "Буквы опускаются"
+
+msgid "Letter"
+msgstr "Буква"
+
+msgid "Block"
+msgstr "Блок"
+
+msgid "Top"
+msgstr "Сверху"
+
+msgid "Bottom"
+msgstr "Снизу"
+
+msgid "Emerge"
+msgstr "Всплытие"
+
+msgid "Lean left"
+msgstr "Наклон влево"
+
+msgid "Lean right"
+msgstr "Наклон вправо"
+
+msgid "Tilt back left"
+msgstr "Назад и влево"
+
+msgid "Tilt back"
+msgstr "Назад"
+
+msgid "Turn left"
+msgstr "Поворот влево"
+
+msgid "Tilt forward"
+msgstr "Вперёд"
+
+msgid "Turn right"
+msgstr "Поворот вправо"
+
+msgid "Diagonal"
+msgstr "По диагонали"
+
+msgid "Ease In"
+msgstr "Плавное начало"
+
+msgid "Ease Out"
+msgstr "Плавное окончание"
+
+msgid "Ease In & Out"
+msgstr "Плавные начало и конец"
+
+msgid "Emphasis"
+msgstr "Акцент"
+
+msgid "Regular"
+msgstr "Обычный"
+
+msgid "Sharp"
+msgstr "Острые"
+
+msgid "Round"
+msgstr "Круглые"
+
+msgid "Both"
+msgstr "Оба"
+
+msgid "Plain"
+msgstr "Простой"
+
+msgid "Glass"
+msgstr "Стекло"
+
+msgid "Badge"
+msgstr "Значок"
+
+msgid "Fit"
+msgstr "Вписать"
+
+msgid "+ Camera move"
+msgstr "+ Движение камеры"
+
+msgid "+ Title"
+msgstr "+ Заголовок"
+
+msgid "Callout"
+msgstr "Выноска"
+
+msgid "Label"
+msgstr "Плашка"
+
+msgid "Liquid Glass"
+msgstr "Жидкое стекло"
+
+msgid "Liquid Metal"
+msgstr "Жидкий металл"
+
+msgid "Light Inset"
+msgstr "Светлая кайма"
+
+msgid "Dark Inset"
+msgstr "Тёмная кайма"
+
+msgid "Chrome"
+msgstr "Хром"
+
+msgid "Rose gold"
+msgstr "Розовое золото"
+
+msgid "Gunmetal"
+msgstr "Оружейная сталь"
+
+msgid "Custom colour"
+msgstr "Свой цвет"

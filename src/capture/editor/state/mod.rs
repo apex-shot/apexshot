@@ -11,12 +11,18 @@ mod drag_draw;
 mod effects;
 pub(crate) mod export;
 mod history;
+mod look;
 mod selection;
 mod text_input;
+mod text_session;
 mod tool_style;
 
 pub(super) use crop::{crop_handle_at, point_in_rect};
 pub(crate) use history::MotionCropHistoryChange;
+#[cfg(feature = "rune-image-editor")]
+pub(crate) use look::Look;
+#[cfg_attr(not(feature = "rune-image-editor"), allow(unused_imports))]
+pub(crate) use text_session::{CaretMove, TextSession};
 
 use super::color::{
     DEFAULT_COLOR_INDEX, DEFAULT_FOCUS_INTENSITY, DEFAULT_OBFUSCATE_AMOUNT, DRAW_COLORS,
@@ -30,7 +36,8 @@ use super::text_detect::{BackgroundTextDetection, TextDetector};
 use super::types::SizeControlMode;
 use super::types::{
     AnnotationAction, ArrowStyle, BackgroundAlignment, BackgroundStyle, CropAspectRatio, DrawColor,
-    FrameStyle, MoveHandle, ObfuscateMethod, Point, Rect, TextEditBounds, Tool,
+    FontStyle, FrameStyle, MoveHandle, ObfuscateMethod, Point, Rect, TextAlignment, TextEditBounds,
+    TextShapeKind, Tool,
 };
 use crate::recording::editor::model::{MotionSceneShadow, MotionWatermark};
 use image::RgbaImage;
@@ -69,6 +76,10 @@ pub struct EditorState {
     pub text_size: f64,
     pub text_font_family: String,
     pub text_background_color: Option<DrawColor>,
+    pub text_shape: TextShapeKind,
+    pub text_style: FontStyle,
+    pub text_alignment: TextAlignment,
+    text_session: Option<TextSession>,
     pub obfuscate_method: ObfuscateMethod,
     pub obfuscate_pixelate_amount: f64,
     pub obfuscate_blur_amount: f64,
@@ -137,6 +148,8 @@ pub struct EditorState {
     pub numbering_style: NumberingStyle,
     pub numbering_start: u32,
     pub number_size: NumberSize,
+    /// New markers get a pointer.
+    pub number_pointer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -263,6 +276,10 @@ impl EditorState {
             text_size: TEXT_SIZE,
             text_font_family: String::from("Sans"),
             text_background_color: None,
+            text_shape: TextShapeKind::default(),
+            text_style: FontStyle::Normal,
+            text_alignment: TextAlignment::Left,
+            text_session: None,
             obfuscate_method: ObfuscateMethod::Pixelate,
             obfuscate_pixelate_amount: DEFAULT_OBFUSCATE_AMOUNT,
             obfuscate_blur_amount: DEFAULT_OBFUSCATE_AMOUNT,
@@ -327,6 +344,7 @@ impl EditorState {
             numbering_style: NumberingStyle::default(),
             numbering_start: 1,
             number_size: NumberSize::default(),
+            number_pointer: true,
         }
     }
 
@@ -358,6 +376,9 @@ impl EditorState {
 
     pub fn set_tool_without_rebuild(&mut self, tool: Tool) -> bool {
         self.finish_history_interaction();
+        if tool != Tool::Text {
+            self.finish_text_session();
+        }
         if self.selected_tool == Tool::Crop && tool != Tool::Crop {
             self.cancel_crop();
         }
@@ -527,8 +548,34 @@ impl EditorState {
     }
 
     pub fn add_number_marker(&mut self, position: Point) {
+        self.push_number_marker(position, None);
+    }
+
+    /// A marker pointing at `tip`, or as the toolbar's pointer toggle says.
+    pub fn place_number_marker(&mut self, position: Point, tip: Option<Point>) {
+        let marker = self.number_marker(position, tip);
+        self.push_action(marker);
+    }
+
+    /// The marker [`Self::place_number_marker`] would add, for its preview too.
+    pub fn number_marker(&self, position: Point, tip: Option<Point>) -> AnnotationAction {
+        let tip = tip.or_else(|| {
+            let (centre, scale) = self.number_geometry(position, self.number_size);
+            self.number_pointer
+                .then(|| default_number_tip(centre, self.number_size, scale))
+        });
+        self.marker_at(position, tip)
+    }
+
+    fn push_number_marker(&mut self, position: Point, tip: Option<Point>) {
+        let marker = self.marker_at(position, tip);
+        self.push_action(marker);
+    }
+
+    fn marker_at(&self, position: Point, tip: Option<Point>) -> AnnotationAction {
         let (position, marker_scale) = self.number_geometry(position, self.number_size);
-        self.push_action(AnnotationAction::Number {
+        let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
+        AnnotationAction::Number {
             position,
             number: self.next_number,
             color: self.selected_color,
@@ -536,7 +583,86 @@ impl EditorState {
             size: self.number_size,
             marker_scale,
             shadow: self.draw_object_shadow,
-        });
+            tail: tip.map(|tip| Point {
+                x: tip.x.clamp(min_x, max_x),
+                y: tip.y.clamp(min_y, max_y),
+            }),
+        }
+    }
+
+    /// Whether the selected marker, else the next one, has a pointer.
+    pub fn active_number_pointer(&self) -> bool {
+        match self.selected_action() {
+            Some(AnnotationAction::Number { tail, .. }) => tail.is_some(),
+            _ => self.number_pointer,
+        }
+    }
+
+    /// Where the selected marker's pointer is dragged from: its tip, or where
+    /// one would start.
+    pub fn number_tail_handle(&self) -> Option<(usize, Point)> {
+        let index = self.selected_action_index?;
+        let AnnotationAction::Number {
+            position,
+            size,
+            marker_scale,
+            tail,
+            ..
+        } = self.actions.get(index)?
+        else {
+            return None;
+        };
+        Some((
+            index,
+            tail.unwrap_or_else(|| default_number_tip(*position, *size, *marker_scale)),
+        ))
+    }
+
+    /// Turns the selected marker's pointer, and the next marker's, on or off.
+    pub fn set_number_pointer(&mut self, on: bool) -> bool {
+        self.number_pointer = on;
+        let Some(index) = self.selected_action_index else {
+            return false;
+        };
+        let before = self.document_snapshot();
+        let Some(AnnotationAction::Number {
+            position,
+            size,
+            marker_scale,
+            tail,
+            ..
+        }) = self.actions.get_mut(index)
+        else {
+            return false;
+        };
+        if tail.is_some() == on {
+            return false;
+        }
+        *tail = on.then(|| default_number_tip(*position, *size, *marker_scale));
+        self.clear_redo_history();
+        self.commit_property_edit(before);
+        true
+    }
+
+    /// Drags a marker's pointer to `tip`.
+    pub fn point_number_tail(&mut self, index: usize, tip: Point) {
+        let (min_x, min_y, max_x, max_y) = self.annotation_canvas_bounds();
+        if let Some(AnnotationAction::Number { tail, .. }) = self.actions.get_mut(index) {
+            *tail = Some(Point {
+                x: tip.x.clamp(min_x, max_x),
+                y: tip.y.clamp(min_y, max_y),
+            });
+            self.clear_redo_history();
+        }
+    }
+}
+
+/// A short drop down and to the right of the marker.
+pub fn default_number_tip(centre: Point, size: NumberSize, marker_scale: f64) -> Point {
+    let radius = size.radius() * marker_scale;
+    Point {
+        x: centre.x + radius * 1.08,
+        y: centre.y + radius,
     }
 }
 
