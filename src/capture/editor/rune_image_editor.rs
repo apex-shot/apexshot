@@ -416,6 +416,7 @@ impl RuneImageEditorState {
     pub(super) fn save_document(&mut self) {
         if let Some(editor) = &mut self.editor {
             interaction::commit_text(editor);
+            save_preferences(editor);
         }
         if let (Some(session), Some(editor), Some(path)) =
             (&mut self.session, &self.editor, &self.path)
@@ -1861,11 +1862,29 @@ struct Loaded {
     warning: Option<session::Warning>,
 }
 
+/// Settings → Annotate, as the GTK editor applies them.
+fn apply_drawing_settings(editor: &mut EditorState, config: &crate::config::AppConfig) {
+    editor.inverse_arrow_direction = config.annotate_inverse_arrow;
+    editor.smooth_drawing_enabled = config.annotate_smooth_drawing;
+    editor.draw_object_shadow = config.annotate_draw_shadow;
+    editor.auto_expand_canvas = config.annotate_auto_expand;
+}
+
+/// Keeps the tool, colour and sizes for the next image.
+fn save_preferences(editor: &EditorState) {
+    // Tests must not write this machine's preferences.
+    if !cfg!(test) {
+        let preferences = super::preferences::EditorPreferences::from_state(editor);
+        super::preferences::save_editor_prefs(&preferences);
+    }
+}
+
 fn load_editor_state(path: &std::path::Path) -> Result<Loaded, session::OpenError> {
     let opened = session::open(path)?;
     let mut editor = EditorState::new(opened.image);
     // Tests must not depend on this machine's saved preferences.
     if !cfg!(test) {
+        apply_drawing_settings(&mut editor, &crate::config::load_config().sanitized());
         super::preferences::load_editor_prefs().apply_to_state(&mut editor);
     }
     // After the preferences: an image's own record wins over them.
@@ -3324,6 +3343,30 @@ mod tests {
         rt.frame(0.016);
         rt.click("watermark-style-glass");
         assert_eq!(rt.state.watermark_style(), WatermarkStyle::Glass);
+    }
+
+    #[test]
+    fn drawing_settings_shape_what_is_drawn() {
+        let config = crate::config::AppConfig {
+            annotate_inverse_arrow: true,
+            annotate_smooth_drawing: false,
+            annotate_draw_shadow: true,
+            annotate_auto_expand: true,
+            ..Default::default()
+        };
+        let mut state = canvas_state(Tool::Arrow);
+        apply_drawing_settings(state.editor.as_mut().unwrap(), &config);
+        drag(&mut state, (0.2, 0.5), (0.8, 0.5));
+        let editor = state.editor.as_ref().unwrap();
+        assert!(editor.auto_expand_canvas && !editor.smooth_drawing_enabled);
+        assert!(matches!(
+            &editor.actions[0],
+            AnnotationAction::Arrow {
+                shadow: true,
+                reversed: true,
+                ..
+            }
+        ));
     }
 
     #[test]
