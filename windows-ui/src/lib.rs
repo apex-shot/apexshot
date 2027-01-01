@@ -54,6 +54,8 @@ pub mod gnome_integration;
 #[rustfmt::skip]
 pub mod graceful_close;
 pub mod history;
+#[cfg(feature = "rune-settings")]
+mod hotkeys;
 pub mod i18n;
 pub mod icons;
 pub mod image_editor;
@@ -62,6 +64,14 @@ pub mod platform;
 #[path = "../../src/promo_slot.rs"]
 pub mod promo_slot;
 pub mod recording;
+// Windows never reaches some of what the shared cards can show.
+#[cfg(feature = "rune-cards")]
+#[allow(dead_code)]
+#[path = "../../src/rune_cards.rs"]
+mod rune_cards;
+#[cfg(feature = "rune-image-editor")]
+#[path = "../../src/rune_ui.rs"]
+mod rune_ui;
 pub mod settings;
 pub mod studio_entitlement;
 #[path = "../../src/studio_nudges.rs"]

@@ -5,6 +5,8 @@
 
 mod arrow;
 mod crop;
+#[cfg(feature = "rune-video-editor")]
+pub(crate) use crop::CropDrag;
 mod drag_draw;
 mod effects;
 pub(crate) mod export;
@@ -31,7 +33,6 @@ use super::types::{
     FrameStyle, MoveHandle, ObfuscateMethod, Point, Rect, TextEditBounds, Tool,
 };
 use crate::recording::editor::model::{MotionSceneShadow, MotionWatermark};
-use gtk4;
 use image::RgbaImage;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -43,6 +44,8 @@ pub(crate) fn normalize_pasted_line_endings(text: &str) -> String {
 pub struct EditorState {
     pub source_upscale: super::upscale::SourceUpscale,
     export_scale: f64,
+    /// This copy only feeds the screen, so it may use smaller backgrounds.
+    screen_only: bool,
     pub base_image: Arc<RgbaImage>,
     pub working_image: Arc<RgbaImage>,
     pub working_image_revision: u64,
@@ -80,7 +83,6 @@ pub struct EditorState {
     pub select_effect_rebuild_dirty: bool,
     pub select_drag_effect_dirty: bool,
     pub active_text_edit: Option<()>,
-    pub active_text_entry: Option<gtk4::Entry>,
     pub active_text_bounds: Option<TextEditBounds>,
     pub active_text_is_dragging: bool,
     pub active_text_drag_handle: Option<MoveHandle>,
@@ -237,6 +239,7 @@ impl EditorState {
         Self {
             source_upscale: Default::default(),
             export_scale: 1.0,
+            screen_only: false,
             working_image: Arc::clone(&base_image),
             base_image,
             working_image_revision: 1,
@@ -274,7 +277,6 @@ impl EditorState {
             select_effect_rebuild_dirty: false,
             select_drag_effect_dirty: false,
             active_text_edit: None,
-            active_text_entry: None,
             active_text_bounds: None,
             active_text_is_dragging: false,
             active_text_drag_handle: None,

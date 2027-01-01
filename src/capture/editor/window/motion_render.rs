@@ -1,10 +1,9 @@
 //! Shared Motion preview/export drawing.
 
-use gtk4::cairo::{Context, Filter, Format, ImageSurface, Matrix, Operator};
+use cairo::{Context, Filter, Format, ImageSurface, Matrix, Operator};
 use image::RgbaImage;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::capture::editor::composition::{motion_background_composition, CompositionLayout};
 use crate::recording::editor::model::{

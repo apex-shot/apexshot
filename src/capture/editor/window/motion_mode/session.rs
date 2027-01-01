@@ -34,7 +34,7 @@ pub(in crate::capture::editor::window) struct MotionBackdropCache {
     /// invalidates the cache without keying on foreground-only card styling.
     pub(in crate::capture::editor::window) scene_rect: (f64, f64, f64, f64),
     pub(in crate::capture::editor::window) appearance: MotionAppearance,
-    pub(in crate::capture::editor::window) surface: gtk4::cairo::ImageSurface,
+    pub(in crate::capture::editor::window) surface: cairo::ImageSurface,
 }
 
 /// Empty effect lane names, used to paint the row's add affordance.
@@ -85,7 +85,7 @@ pub(in crate::capture::editor::window) struct PreviewFrame {
     pub(in crate::capture::editor::window) time: f64,
     pub(in crate::capture::editor::window) live_preview: bool,
     pub(in crate::capture::editor::window) content_gen: u64,
-    pub(in crate::capture::editor::window) surface: gtk4::cairo::ImageSurface,
+    pub(in crate::capture::editor::window) surface: cairo::ImageSurface,
 }
 
 /// Raw surface pixels. Cairo surfaces are not `Send`, so this is what
@@ -117,16 +117,16 @@ pub(in crate::capture::editor::window) struct InlineTextEdit {
 
 pub(in crate::capture::editor::window) struct MotionRuntime {
     pub(in crate::capture::editor::window) snapshot: Option<RgbaImage>,
-    pub(in crate::capture::editor::window) card: Option<gtk4::cairo::ImageSurface>,
+    pub(in crate::capture::editor::window) card: Option<cairo::ImageSurface>,
     pub(in crate::capture::editor::window) card_revision: u64,
     pub(in crate::capture::editor::window) background_revision: u64,
     /// Downscaled card texture built once per snapshot for the live preview.
     /// Scrubbing samples the card on every pointer event; sampling the
     /// full-resolution still dominated scrub frame time. Export keeps `card`.
-    pub(in crate::capture::editor::window) card_preview: Option<gtk4::cairo::ImageSurface>,
+    pub(in crate::capture::editor::window) card_preview: Option<cairo::ImageSurface>,
     /// Pixel scale from `card` to `card_preview` (1.0 when no preview texture).
     pub(in crate::capture::editor::window) card_scale: f64,
-    pub(in crate::capture::editor::window) background_surface: Option<gtk4::cairo::ImageSurface>,
+    pub(in crate::capture::editor::window) background_surface: Option<cairo::ImageSurface>,
     /// Path whose pixels `background_surface` holds, so the static canvas can
     /// reuse the inspector's decode instead of decoding the same file again on
     /// the UI thread.
@@ -135,7 +135,7 @@ pub(in crate::capture::editor::window) struct MotionRuntime {
     /// until the full-size decode lands. The static canvas keeps its previous
     /// surface while this is set instead of stretching a 256px thumb.
     pub(in crate::capture::editor::window) background_surface_is_preview: bool,
-    pub(in crate::capture::editor::window) watermark_surface: Option<gtk4::cairo::ImageSurface>,
+    pub(in crate::capture::editor::window) watermark_surface: Option<cairo::ImageSurface>,
     pub(in crate::capture::editor::window) backdrop_cache: Option<MotionBackdropCache>,
     /// Live fill drag in the Custom popover's gradient editor. Transient: the
     /// model only changes when the drag ends, so the previews stand down until
@@ -305,7 +305,7 @@ impl MotionRuntime {
     pub(in crate::capture::editor::window) fn set_background_surface(
         &mut self,
         path: Option<String>,
-        surface: Option<gtk4::cairo::ImageSurface>,
+        surface: Option<cairo::ImageSurface>,
         is_preview: bool,
     ) {
         // Retire any queued composite of the thumbnail or previous selection.

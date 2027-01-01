@@ -141,7 +141,7 @@ pub fn arrow_geometry(
     })
 }
 
-fn append_arrow_path(context: &gtk4::cairo::Context, geometry: &ArrowGeometry, with_heads: bool) {
+fn append_arrow_path(context: &cairo::Context, geometry: &ArrowGeometry, with_heads: bool) {
     context.new_path();
     let Some(first) = geometry.body.first() else {
         return;
@@ -171,7 +171,7 @@ fn append_arrow_path(context: &gtk4::cairo::Context, geometry: &ArrowGeometry, w
 }
 
 pub fn draw_arrow_selection_outline(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     start: Point,
     end: Point,
     stroke_size: f64,
@@ -186,8 +186,8 @@ pub fn draw_arrow_selection_outline(
     let _ = context.save();
     append_arrow_path(context, &geometry, false);
     context.set_line_width(selection_outline_stroke_width(scale).min(geometry.line_width * 0.4));
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
     context.set_dash(&[], 0.0);
     context.set_source_rgba(
         TEXT_EDIT_BORDER_COLOR.0,
@@ -201,7 +201,7 @@ pub fn draw_arrow_selection_outline(
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_arrow(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     start: Point,
     end: Point,
     color: DrawColor,
@@ -224,7 +224,7 @@ pub fn draw_arrow(
 }
 
 fn draw_arrow_internal(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     start: Point,
     end: Point,
     color: DrawColor,
@@ -236,20 +236,20 @@ fn draw_arrow_internal(
         return;
     };
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::Best);
+    context.set_antialias(cairo::Antialias::Best);
     append_arrow_path(context, &geometry, true);
     // One stroke covers the shaft and the heads, so a translucent colour does
     // not darken where they overlap.
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     context.set_line_width(geometry.line_width);
-    context.set_line_join(gtk4::cairo::LineJoin::Round);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
+    context.set_line_join(cairo::LineJoin::Round);
+    context.set_line_cap(cairo::LineCap::Round);
     context.set_dash(&[], 0.0);
     let _ = context.stroke();
     let _ = context.restore();
 }
 
-fn append_rounded_square(context: &gtk4::cairo::Context, center: Point, side: f64, radius: f64) {
+fn append_rounded_square(context: &cairo::Context, center: Point, side: f64, radius: f64) {
     let half = side / 2.0;
     let (left, top, right, bottom) = (
         center.x - half,
@@ -300,7 +300,7 @@ pub(crate) fn arrow_handle_centres(handles: &[Point]) -> Vec<Point> {
 }
 
 pub fn draw_arrow_control_handles(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     handles: Vec<Point>,
     _color: DrawColor,
     view_scale: f64,

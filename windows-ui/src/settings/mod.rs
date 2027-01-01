@@ -23,6 +23,10 @@ struct CloudConnectTarget {
 
 #[path = "../../../src/settings/about.rs"]
 mod about;
+#[cfg(feature = "rune-settings")]
+#[path = "../../../src/settings/account.rs"]
+#[allow(dead_code)] // Only the account chip's wording is used here.
+mod account;
 pub(crate) mod actions;
 #[path = "../../../src/settings/advanced.rs"]
 mod advanced;
@@ -40,6 +44,11 @@ mod general;
 mod quick_access;
 #[path = "../../../src/settings/recording.rs"]
 mod recording;
+#[cfg(feature = "rune-settings")]
+mod rune_platform;
+#[cfg(feature = "rune-settings")]
+#[path = "../../../src/settings/rune_settings.rs"]
+mod rune_settings;
 #[path = "../../../src/settings/screenshots.rs"]
 mod screenshots;
 #[path = "../../../src/settings/select.rs"]
@@ -55,6 +64,9 @@ mod theme_picker;
 #[path = "../../../src/settings/ui_support.rs"]
 pub(crate) mod ui_support;
 mod usage;
+#[cfg(feature = "rune-settings")]
+#[path = "../../../src/settings/usage_model.rs"]
+mod usage_model;
 mod webcam;
 pub(crate) mod windowing;
 
@@ -97,6 +109,11 @@ fn page_title<'a>(titles: &'a [String], name: &str) -> Option<&'a str> {
         .ok()
         .and_then(|index| titles.get(index))
         .map(String::as_str)
+}
+
+#[cfg(feature = "rune-settings")]
+fn capture_exit_is_failure(code: Option<i32>) -> bool {
+    code != Some(0)
 }
 
 /// Short, user-facing summary of a save failure (full chain goes to stderr).
@@ -181,6 +198,12 @@ pub fn show_settings_window_for_studio() -> anyhow::Result<()> {
 }
 
 fn show_settings_window_with(initial_page: InitialPage) -> anyhow::Result<()> {
+    #[cfg(feature = "rune-settings")]
+    if rune_settings::selected() {
+        rune_settings::run(initial_page);
+        return Ok(());
+    }
+
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .build();

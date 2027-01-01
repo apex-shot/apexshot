@@ -325,7 +325,7 @@ fn motion_nav_button(kind: MotionNavIcon, caption: &str, full_name: &str) -> But
     button
 }
 
-fn draw_motion_nav_icon(context: &gtk4::cairo::Context, kind: MotionNavIcon) {
+fn draw_motion_nav_icon(context: &cairo::Context, kind: MotionNavIcon) {
     use std::f64::consts::{FRAC_PI_2, PI, TAU};
     match kind {
         MotionNavIcon::Motion => {

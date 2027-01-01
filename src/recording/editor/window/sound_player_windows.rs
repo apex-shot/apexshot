@@ -21,14 +21,19 @@ type Go = Arc<(Mutex<Option<(Instant, f64)>>, Condvar)>;
 
 static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Whether ffmpeg runs. Read once: the preview can ask on every frame, and
+/// each probe starts a process.
 pub(super) fn available() -> bool {
-    crate::recording::editor::ffmpeg::ffmpeg_command()
-        .arg("-version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        crate::recording::editor::ffmpeg::ffmpeg_command()
+            .arg("-version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
 }
 
 pub(super) struct SoundPlayer {

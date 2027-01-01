@@ -6601,5 +6601,417 @@ msgstr "水印位置"
 msgid "or click to browse"
 msgstr "或点击浏览"
 
+
+msgid "After capture"
+msgstr "捕获之后"
+
+msgid "Capture"
+msgstr "捕获"
+
+msgid "Personal"
+msgstr "个人"
+
+msgid "Choose how ApexShot looks."
+msgstr "选择 ApexShot 的外观。"
+
+msgid "Choose what happens when you sign in."
+msgstr "选择登录时执行的操作。"
+
+msgid "Choose where recordings go and what they are called."
+msgstr "选择录制文件的保存位置和名称。"
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "选择截图的保存位置和复制方式。"
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "控制 ApexShot 捕获时发出的声音。"
+
+msgid "Start captures from the icon in your panel."
+msgstr "从面板图标开始捕获。"
+
+msgid "The card that appears after a capture."
+msgstr "捕获后显示的卡片。"
+
+msgid "Decide whether the card leaves on its own."
+msgstr "决定卡片是否自动关闭。"
+
+msgid "What happens while you record."
+msgstr "录制期间的行为。"
+
+msgid "How the annotation tools draw."
+msgstr "标注工具的绘制方式。"
+
+msgid "The language ApexShot reads text in."
+msgstr "ApexShot 识别文字所用的语言。"
+
+msgid "Show recording controls"
+msgstr "显示录制控件"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "显示用于停止和管理当前录制的控件。"
+
+msgid "Record at display scale resolution"
+msgstr "以显示缩放分辨率录制"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "在可用时使用显示器的 HiDPI 分辨率。"
+
+msgid "Do Not Disturb while recording"
+msgstr "录制时开启勿扰"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "录制结束前屏蔽桌面通知。"
+
+msgid "Show countdown"
+msgstr "显示倒计时"
+
+msgid "Show a short countdown before recording starts."
+msgstr "录制开始前显示短暂倒计时。"
+
+msgid "Search settings…"
+msgstr "搜索设置…"
+
+msgid "No matching settings"
+msgstr "没有匹配的设置"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "将录制的音频声道合并为单声道。"
+
+msgid "On"
+msgstr "开"
+
+msgid "Open the screenshot and recording menu"
+msgstr "打开截图与录制菜单"
+
+msgid "Drag to select an area of the screen"
+msgstr "拖动以选择屏幕区域"
+
+msgid "Connected — token is valid."
+msgstr "已连接，令牌有效。"
+
+msgid "View uploads"
+msgstr "查看上传内容"
+
+msgid "January"
+msgstr "1月"
+
+msgid "February"
+msgstr "2月"
+
+msgid "March"
+msgstr "3月"
+
+msgid "April"
+msgstr "4月"
+
+msgid "May"
+msgstr "5月"
+
+msgid "June"
+msgstr "6月"
+
+msgid "July"
+msgstr "7月"
+
+msgid "August"
+msgstr "8月"
+
+msgid "September"
+msgstr "9月"
+
+msgid "October"
+msgstr "10月"
+
+msgid "November"
+msgstr "11月"
+
+msgid "December"
+msgstr "12月"
+
+msgid "{month} {year}"
+msgstr "{month}（{year}年）"
+
+msgid "Today"
+msgstr "今天"
+
+msgid "Earlier this week"
+msgstr "本周早些时候"
+
+msgid "Edits"
+msgstr "编辑"
+
+msgid "No matching captures"
+msgstr "没有匹配的截图"
+
+msgid "Nothing here matches “{search}”."
+msgstr "没有与“{search}”匹配的内容。"
+
+msgid "Select a capture to see its details"
+msgstr "选择一个截图查看详情"
+
+msgid "Uploading {name}…"
+msgstr "正在上传 {name}…"
+
+msgid "Choose a display"
+msgstr "选择显示器"
+
+msgid "Pick the screen to capture."
+msgstr "选择要截取的屏幕。"
+
+msgid "Alternate Quick Capture:"
+msgstr "备用快速截取："
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "按键记录会与录屏一起保存，以便编辑器显示键盘快捷键。默认关闭。"
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "像常见预览那样以镜像方式显示摄像头画面。"
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "摄像头画面与视频分开录制，编辑器会将其作为图层添加，可保留或删除。"
+
+msgid "Use Windows defaults"
+msgstr "使用 Windows 默认设置"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "ApexShot 在后台运行时即可使用快捷键。"
+
+msgid "Already used by {name}"
+msgstr "已被 {name} 使用"
+
+msgid "Your desktop uses this for {name}"
+msgstr "桌面环境已将其用于 {name}"
+
 msgid "No previous capture area is available."
 msgstr "没有可用的上一次截图区域。"
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "添加在别处录制的摄像头视频。它会与录制内容同步播放。"
+
+msgid "Add at playhead"
+msgstr "在播放头处添加"
+
+msgid "Add point"
+msgstr "添加控制点"
+
+msgid "Adjust light"
+msgstr "调整光线"
+
+msgid "Align"
+msgstr "对齐"
+
+msgid "Animate by"
+msgstr "动画单位"
+
+msgid "Background, cursor and camera motion"
+msgstr "背景、光标和镜头运动"
+
+msgid "Bezier"
+msgstr "贝塞尔"
+
+msgid "Bezier points"
+msgstr "贝塞尔控制点"
+
+msgid "Camera clip"
+msgstr "摄像头片段"
+
+msgid "Click effect"
+msgstr "点击效果"
+
+msgid "Click sound"
+msgstr "点击声"
+
+msgid "Clip audio"
+msgstr "片段音频"
+
+msgid "Crop recording"
+msgstr "裁剪录制画面"
+
+msgid "Curve preset"
+msgstr "曲线预设"
+
+msgid "Delay"
+msgstr "延迟"
+
+msgid "Delete layout change?"
+msgstr "删除布局切换？"
+
+msgid "Delete preset"
+msgstr "删除预设"
+
+msgid "Direction"
+msgstr "方向"
+
+msgid "Drag on video"
+msgstr "在视频上拖动"
+
+msgid "Draw mask"
+msgstr "绘制蒙版"
+
+msgid "Emails, numbers"
+msgstr "邮箱、号码"
+
+msgid "Export to file…"
+msgstr "导出到文件…"
+
+msgid "Faces and text"
+msgstr "人脸和文字"
+
+msgid "Family"
+msgstr "字体系列"
+
+msgid "Fit to screen"
+msgstr "适应屏幕"
+
+msgid "Gradient points"
+msgstr "渐变控制点"
+
+msgid "Hex colour"
+msgstr "十六进制颜色"
+
+msgid "Hue"
+msgstr "色相"
+
+msgid "Idle"
+msgstr "空闲时"
+
+msgid "Interpolation"
+msgstr "插值"
+
+msgid "Length"
+msgstr "时长"
+
+msgid "Loop"
+msgstr "循环"
+
+msgid "Loop before"
+msgstr "循环提前量"
+
+msgid "Masks"
+msgstr "蒙版"
+
+msgid "Mirror"
+msgstr "镜像"
+
+msgid "Mixer"
+msgstr "混音器"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "将此蒙版的端点移到播放头处"
+
+msgid "Mute this clip"
+msgstr "将此片段静音"
+
+msgid "New text"
+msgstr "新文字"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "录制内容没有音频  ·  点击添加音乐"
+
+msgid "Noise"
+msgstr "噪点"
+
+msgid "Pick from the picture"
+msgstr "从画面中取色"
+
+msgid "Pointer"
+msgstr "指针"
+
+msgid "Recording audio"
+msgstr "录制音频"
+
+msgid "Redaction"
+msgstr "遮挡"
+
+msgid "Redo camera edit"
+msgstr "重做摄像头编辑"
+
+msgid "Remove point"
+msgstr "删除控制点"
+
+msgid "Restore full recording"
+msgstr "恢复完整录制"
+
+msgid "Saturation and brightness"
+msgstr "饱和度和亮度"
+
+msgid "Save current style"
+msgstr "保存当前样式"
+
+msgid "Saved presets"
+msgstr "已保存的预设"
+
+msgid "Select a clip to edit"
+msgstr "选择要编辑的片段"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "选择一个文字片段，或在播放头处添加。"
+
+msgid "Selected zoom"
+msgstr "所选缩放"
+
+msgid "Shake"
+msgstr "抖动"
+
+msgid "Show pointer"
+msgstr "显示指针"
+
+msgid "Shuffle"
+msgstr "随机排列"
+
+msgid "Shutter"
+msgstr "快门"
+
+msgid "Spacing"
+msgstr "间距"
+
+msgid "Stack"
+msgstr "堆叠"
+
+msgid "Stop at end"
+msgstr "结尾处停止"
+
+msgid "The camera jumps to its target."
+msgstr "镜头直接跳到目标位置。"
+
+msgid "The layout before it continues from this point."
+msgstr "从此处起沿用之前的布局。"
+
+msgid "This codec cannot encode on this machine"
+msgstr "此编码格式无法在这台电脑上编码"
+
+msgid "Tint"
+msgstr "色调"
+
+msgid "Titles"
+msgstr "标题"
+
+msgid "Track and hide"
+msgstr "跟踪并遮挡"
+
+msgid "Undo camera edit"
+msgstr "撤销摄像头编辑"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "每条边请使用 16–7680 像素。"
+
+msgid "While zoomed"
+msgstr "缩放时"
+
+msgid "Zoom in"
+msgstr "放大"
+
+msgid "Zoom out"
+msgstr "缩小"
+
+msgid "or open a file to start editing"
+msgstr "或打开文件开始编辑"

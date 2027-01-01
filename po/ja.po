@@ -6609,5 +6609,417 @@ msgstr "透かしの位置"
 msgid "or click to browse"
 msgstr "またはクリックして参照"
 
+
+msgid "After capture"
+msgstr "キャプチャ後"
+
+msgid "Capture"
+msgstr "キャプチャ"
+
+msgid "Personal"
+msgstr "個人"
+
+msgid "Choose how ApexShot looks."
+msgstr "ApexShot の外観を選びます。"
+
+msgid "Choose what happens when you sign in."
+msgstr "サインイン時の動作を選びます。"
+
+msgid "Choose where recordings go and what they are called."
+msgstr "録画の保存先と名前を選びます。"
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "スクリーンショットの保存先とコピー方法を選びます。"
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "キャプチャ時の ApexShot の音を設定します。"
+
+msgid "Start captures from the icon in your panel."
+msgstr "パネルのアイコンからキャプチャを開始します。"
+
+msgid "The card that appears after a capture."
+msgstr "キャプチャ後に表示されるカードです。"
+
+msgid "Decide whether the card leaves on its own."
+msgstr "カードを自動で閉じるかを選びます。"
+
+msgid "What happens while you record."
+msgstr "録画中の動作です。"
+
+msgid "How the annotation tools draw."
+msgstr "注釈ツールの描き方です。"
+
+msgid "The language ApexShot reads text in."
+msgstr "ApexShot が文字を読み取る言語です。"
+
+msgid "Show recording controls"
+msgstr "録画コントロールを表示"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "録画の停止と管理を行うコントロールを表示します。"
+
+msgid "Record at display scale resolution"
+msgstr "表示スケールの解像度で録画"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "利用できる場合はディスプレイの HiDPI 解像度を使います。"
+
+msgid "Do Not Disturb while recording"
+msgstr "録画中はおやすみモード"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "録画が終わるまでデスクトップ通知を抑止します。"
+
+msgid "Show countdown"
+msgstr "カウントダウンを表示"
+
+msgid "Show a short countdown before recording starts."
+msgstr "録画開始前に短いカウントダウンを表示します。"
+
+msgid "Search settings…"
+msgstr "設定を検索…"
+
+msgid "No matching settings"
+msgstr "一致する設定はありません"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "録音した音声チャンネルを1つにまとめます。"
+
+msgid "On"
+msgstr "オン"
+
+msgid "Open the screenshot and recording menu"
+msgstr "スクリーンショットと録画のメニューを開きます"
+
+msgid "Drag to select an area of the screen"
+msgstr "ドラッグして画面の範囲を選択します"
+
+msgid "Connected — token is valid."
+msgstr "接続しました。トークンは有効です。"
+
+msgid "View uploads"
+msgstr "アップロードを表示"
+
+msgid "January"
+msgstr "1月"
+
+msgid "February"
+msgstr "2月"
+
+msgid "March"
+msgstr "3月"
+
+msgid "April"
+msgstr "4月"
+
+msgid "May"
+msgstr "5月"
+
+msgid "June"
+msgstr "6月"
+
+msgid "July"
+msgstr "7月"
+
+msgid "August"
+msgstr "8月"
+
+msgid "September"
+msgstr "9月"
+
+msgid "October"
+msgstr "10月"
+
+msgid "November"
+msgstr "11月"
+
+msgid "December"
+msgstr "12月"
+
+msgid "{month} {year}"
+msgstr "{month}（{year}年）"
+
+msgid "Today"
+msgstr "今日"
+
+msgid "Earlier this week"
+msgstr "今週"
+
+msgid "Edits"
+msgstr "編集"
+
+msgid "No matching captures"
+msgstr "一致するキャプチャがありません"
+
+msgid "Nothing here matches “{search}”."
+msgstr "「{search}」に一致するものはありません。"
+
+msgid "Select a capture to see its details"
+msgstr "キャプチャを選択すると詳細が表示されます"
+
+msgid "Uploading {name}…"
+msgstr "{name}をアップロード中…"
+
+msgid "Choose a display"
+msgstr "ディスプレイを選択"
+
+msgid "Pick the screen to capture."
+msgstr "キャプチャする画面を選んでください。"
+
+msgid "Alternate Quick Capture:"
+msgstr "クイックキャプチャ（代替）:"
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "エディターでキーボードショートカットを表示できるように、キー入力を録画と一緒に保存します。初期設定はオフです。"
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "一般的なプレビューのように、カメラ映像を左右反転して表示します。"
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "カメラは動画とは別に録画され、エディターがレイヤーとして追加します。残すことも削除することもできます。"
+
+msgid "Use Windows defaults"
+msgstr "Windows の初期設定を使う"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "ApexShot がバックグラウンドで動作している間、ショートカットを使用できます。"
+
+msgid "Already used by {name}"
+msgstr "{name} ですでに使われています"
+
+msgid "Your desktop uses this for {name}"
+msgstr "デスクトップが {name} に使用しています"
+
 msgid "No previous capture area is available."
 msgstr "前回のキャプチャ領域はありません。"
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "別の場所で録画したカメラ映像を追加します。録画と一緒に再生されます。"
+
+msgid "Add at playhead"
+msgstr "再生位置に追加"
+
+msgid "Add point"
+msgstr "ポイントを追加"
+
+msgid "Adjust light"
+msgstr "ライトを調整"
+
+msgid "Align"
+msgstr "揃え"
+
+msgid "Animate by"
+msgstr "アニメーションの単位"
+
+msgid "Background, cursor and camera motion"
+msgstr "背景、カーソル、カメラの動き"
+
+msgid "Bezier"
+msgstr "ベジェ"
+
+msgid "Bezier points"
+msgstr "ベジェの制御点"
+
+msgid "Camera clip"
+msgstr "カメラクリップ"
+
+msgid "Click effect"
+msgstr "クリック効果"
+
+msgid "Click sound"
+msgstr "クリック音"
+
+msgid "Clip audio"
+msgstr "クリップの音声"
+
+msgid "Crop recording"
+msgstr "録画を切り抜く"
+
+msgid "Curve preset"
+msgstr "カーブのプリセット"
+
+msgid "Delay"
+msgstr "遅延"
+
+msgid "Delete layout change?"
+msgstr "レイアウトの切り替えを削除しますか？"
+
+msgid "Delete preset"
+msgstr "プリセットを削除"
+
+msgid "Direction"
+msgstr "方向"
+
+msgid "Drag on video"
+msgstr "映像上をドラッグ"
+
+msgid "Draw mask"
+msgstr "マスクを描く"
+
+msgid "Emails, numbers"
+msgstr "メール、番号"
+
+msgid "Export to file…"
+msgstr "ファイルに書き出す…"
+
+msgid "Faces and text"
+msgstr "顔とテキスト"
+
+msgid "Family"
+msgstr "ファミリー"
+
+msgid "Fit to screen"
+msgstr "画面に合わせる"
+
+msgid "Gradient points"
+msgstr "グラデーションのポイント"
+
+msgid "Hex colour"
+msgstr "16進カラー"
+
+msgid "Hue"
+msgstr "色相"
+
+msgid "Idle"
+msgstr "アイドル時"
+
+msgid "Interpolation"
+msgstr "補間"
+
+msgid "Length"
+msgstr "長さ"
+
+msgid "Loop"
+msgstr "ループ"
+
+msgid "Loop before"
+msgstr "ループ開始"
+
+msgid "Masks"
+msgstr "マスク"
+
+msgid "Mirror"
+msgstr "反転"
+
+msgid "Mixer"
+msgstr "ミキサー"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "このマスクの端を再生位置に移動"
+
+msgid "Mute this clip"
+msgstr "このクリップをミュート"
+
+msgid "New text"
+msgstr "新しいテキスト"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "録画の音声なし  ·  クリックして音楽を追加"
+
+msgid "Noise"
+msgstr "ノイズ"
+
+msgid "Pick from the picture"
+msgstr "画像から色を取得"
+
+msgid "Pointer"
+msgstr "ポインター"
+
+msgid "Recording audio"
+msgstr "録画の音声"
+
+msgid "Redaction"
+msgstr "秘匿"
+
+msgid "Redo camera edit"
+msgstr "カメラの編集をやり直す"
+
+msgid "Remove point"
+msgstr "ポイントを削除"
+
+msgid "Restore full recording"
+msgstr "録画全体を復元"
+
+msgid "Saturation and brightness"
+msgstr "彩度と明るさ"
+
+msgid "Save current style"
+msgstr "現在のスタイルを保存"
+
+msgid "Saved presets"
+msgstr "保存したプリセット"
+
+msgid "Select a clip to edit"
+msgstr "編集するクリップを選択"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "テキストクリップを選択するか、再生位置に追加してください。"
+
+msgid "Selected zoom"
+msgstr "選択中のズーム"
+
+msgid "Shake"
+msgstr "揺れ"
+
+msgid "Show pointer"
+msgstr "ポインターを表示"
+
+msgid "Shuffle"
+msgstr "シャッフル"
+
+msgid "Shutter"
+msgstr "シャッター"
+
+msgid "Spacing"
+msgstr "間隔"
+
+msgid "Stack"
+msgstr "積み方"
+
+msgid "Stop at end"
+msgstr "終了前に停止"
+
+msgid "The camera jumps to its target."
+msgstr "カメラは目標位置に瞬時に移動します。"
+
+msgid "The layout before it continues from this point."
+msgstr "この位置からは直前のレイアウトが続きます。"
+
+msgid "This codec cannot encode on this machine"
+msgstr "このコーデックはこのマシンではエンコードできません"
+
+msgid "Tint"
+msgstr "色合い"
+
+msgid "Titles"
+msgstr "タイトル"
+
+msgid "Track and hide"
+msgstr "追跡して隠す"
+
+msgid "Undo camera edit"
+msgstr "カメラの編集を元に戻す"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "各辺は16～7680ピクセルで指定してください。"
+
+msgid "While zoomed"
+msgstr "ズーム中"
+
+msgid "Zoom in"
+msgstr "ズームイン"
+
+msgid "Zoom out"
+msgstr "ズームアウト"
+
+msgid "or open a file to start editing"
+msgstr "またはファイルを開いて編集を始めます"

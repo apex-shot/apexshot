@@ -9,10 +9,10 @@ mod export_card;
 #[allow(dead_code)]
 mod export_flow;
 #[allow(dead_code)]
-mod export_options;
+pub(in crate::recording::editor) mod export_options;
 #[allow(dead_code)]
-mod footer;
-mod frame_picker;
+pub(in crate::recording::editor) mod footer;
+pub(super) mod frame_picker;
 mod frame_stream;
 #[allow(dead_code)]
 mod inspector;
@@ -26,7 +26,7 @@ mod rail;
 mod redaction_layer;
 mod redaction_modes;
 mod redaction_panel;
-mod sound_player;
+pub(in crate::recording::editor) mod sound_player;
 mod squircle_clip;
 mod timeline_card;
 mod tool_section;
@@ -331,7 +331,7 @@ fn build_window(application: &Application, initial_video: InitialVideo) {
         )
     };
     if let Some(clip) = clip {
-        webcam.load_clip(Some(&footage), &clip, duration);
+        webcam.load_clip(Some(&footage), &clip);
         if settings.is_none() {
             settings = webcam.settings();
         }
@@ -911,7 +911,7 @@ fn load_preview_video(
         let footage = guard.footage_path();
         let duration = guard.metadata.duration_seconds;
         if let Some(clip) = guard.webcam_clip.clone() {
-            webcam.load_clip(Some(&footage), &clip, duration);
+            webcam.load_clip(Some(&footage), &clip);
             if guard.webcam_settings.is_none() {
                 guard.webcam_settings = webcam.settings();
             }

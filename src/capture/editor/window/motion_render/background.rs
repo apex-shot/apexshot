@@ -195,8 +195,8 @@ pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_d
             }
             context.set_source_surface(&surface, 0.0, 0.0).ok();
             if reduced {
-                context.source().set_filter(gtk4::cairo::Filter::Bilinear);
-                context.source().set_extend(gtk4::cairo::Extend::Pad);
+                context.source().set_filter(cairo::Filter::Bilinear);
+                context.source().set_extend(cairo::Extend::Pad);
             }
             context.paint().ok();
             let _ = context.restore();
@@ -242,7 +242,7 @@ pub(in crate::capture::editor::window) fn paint_scene_background_with_gradient_d
     context.restore().ok();
 }
 
-pub(super) fn load_motion_background_surface(path: &str) -> Option<ImageSurface> {
+pub(in crate::capture::editor) fn load_motion_background_surface(path: &str) -> Option<ImageSurface> {
     let image = image::open(path).ok()?.into_rgba8();
     crate::capture::editor::render::rgba_image_to_surface(&image)
 }

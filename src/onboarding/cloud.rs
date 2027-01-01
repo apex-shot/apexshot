@@ -169,7 +169,7 @@ fn connected(view: &View, config: &AppConfig) {
 
 /// Describe where captures actually go, so the connected view never promises a
 /// share link that the current destination or auto-upload setting will not make.
-fn connected_note(config: &AppConfig) -> String {
+pub(super) fn connected_note(config: &AppConfig) -> String {
     if Destination::from_config(config) == Destination::XBackbone {
         return t(
             "Captures upload to your XBackBone server. Change the destination in Settings → Cloud.",
@@ -460,7 +460,7 @@ impl ConnectUi {
     }
 }
 
-fn error_message(error: &LoginError) -> String {
+pub(super) fn error_message(error: &LoginError) -> String {
     match error {
         LoginError::Expired => t("This code expired. Try again to get a new one."),
         LoginError::Denied => t("Authorization was denied in the browser."),
@@ -473,7 +473,7 @@ fn error_message(error: &LoginError) -> String {
 
 /// A completed hosted sign-in makes ApexShot Cloud the upload destination, since
 /// that is the service the user just chose. The generic CLI login leaves it alone.
-fn select_hosted_destination() {
+pub(super) fn select_hosted_destination() {
     let mut config = load_config();
     if config.cloud_destination == "apexshot" {
         return;
@@ -484,7 +484,7 @@ fn select_hosted_destination() {
     }
 }
 
-fn capitalize(value: &str) -> String {
+pub(super) fn capitalize(value: &str) -> String {
     let mut chars = value.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),

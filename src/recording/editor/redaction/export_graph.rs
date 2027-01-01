@@ -25,7 +25,9 @@ pub(crate) fn redaction_cover_graph(
 ) -> String {
     let effect = redaction_effect_filter(look, source_width, source_height);
     let mut graph = String::from("split=3[rdorig][rdfx][rdmask0];");
-    graph.push_str("[rdmask0]drawbox=x=0:y=0:w=iw:h=ih:c=black:t=fill,sendcmd=f=");
+    // `lut` blanks the canvas far faster than a full-frame `drawbox` fill,
+    // which spends its time handing slices to threads.
+    graph.push_str("[rdmask0]format=yuv420p,lut=y=16:u=128:v=128,sendcmd=f=");
     graph.push_str(cmd_file);
     graph.push(',');
     graph.push_str(boxes);

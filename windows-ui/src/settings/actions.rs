@@ -363,39 +363,55 @@ pub fn save_settings(inputs: &SaveInputs) -> anyhow::Result<SaveOutcome> {
     config.xbackbone_api_token = inputs.xbackbone_api_token.text().to_string();
 
     let config = config.sanitized();
-    let language_changed = previous_config.ui_language != config.ui_language;
-    let theme_changed = previous_config.ui_theme != config.ui_theme;
-    let quick_access_layout_changed = quick_access_layout_changed(&previous_config, &config);
+    let outcome = apply_config(
+        &previous_config,
+        &config,
+        inputs.start_at_login.is_sensitive(),
+        inputs.webcam.pending_edits(),
+    )?;
+    inputs.webcam.clear_pending_edits();
+    Ok(outcome)
+}
+
+/// Persist a sanitized `config` and apply what changed from `previous`: login
+/// startup, the remembered webcam choices, and the shell's mirror. Both
+/// Settings windows save through here. `manage_startup` is false when Windows
+/// would not say whether ApexShot starts at login.
+fn apply_config(
+    previous: &AppConfig,
+    config: &AppConfig,
+    manage_startup: bool,
+    webcam_edits: u8,
+) -> anyhow::Result<SaveOutcome> {
+    let language_changed = previous.ui_language != config.ui_language;
+    let theme_changed = previous.ui_theme != config.ui_theme;
+    let quick_access_layout_changed = quick_access_layout_changed(previous, config);
     if language_changed {
         crate::i18n::init(&config.ui_language);
     }
 
-    let startup_before = if inputs.start_at_login.is_sensitive() {
+    let startup_before = if manage_startup {
         Some(autostart_entry_exists()?)
     } else {
         None
     };
     let startup_changed = startup_before.is_some_and(|enabled| enabled != config.start_at_login);
     if startup_changed {
-        if config.start_at_login {
-            install_autostart_entry_smart()?;
+        let done = if config.start_at_login {
+            install_autostart_entry_smart().map(|_| ())
         } else {
-            uninstall_autostart_entry()?;
-        }
+            uninstall_autostart_entry()
+        };
+        done.map_err(StartupRefused)?;
     }
 
     let save_result = (|| {
         if let Some(path) = shell_settings_path() {
             if let Some(directory) = path.parent() {
-                sync_webcam_overrides(
-                    directory,
-                    &previous_config,
-                    &config,
-                    inputs.webcam.pending_edits(),
-                )?;
+                sync_webcam_overrides(directory, previous, config, webcam_edits)?;
             }
         }
-        save_config(&config)
+        save_config(config)
     })();
     if let Err(error) = save_result {
         if startup_changed {
@@ -410,14 +426,68 @@ pub fn save_settings(inputs: &SaveInputs) -> anyhow::Result<SaveOutcome> {
         }
         return Err(error);
     }
-    write_shell_settings(&config)?;
-    inputs.webcam.clear_pending_edits();
+    write_shell_settings(config)?;
 
     Ok(SaveOutcome {
         language_changed,
         theme_changed,
         quick_access_layout_changed,
     })
+}
+
+/// Windows would not change login startup; nothing was written.
+#[derive(Debug)]
+pub(crate) struct StartupRefused(anyhow::Error);
+
+impl std::fmt::Display for StartupRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for StartupRefused {}
+
+/// What the Rune window has applied so far.
+#[cfg(feature = "rune-settings")]
+pub(crate) struct SaveState {
+    pub applied: AppConfig,
+}
+
+#[cfg(feature = "rune-settings")]
+impl SaveState {
+    pub(crate) fn new(config: AppConfig) -> Self {
+        Self { applied: config }
+    }
+
+    /// Everything a Windows save does is done when it returns.
+    pub(crate) fn finish_runtime_updates(&mut self) {}
+}
+
+/// Fields older builds wrote that the current settings replaced.
+#[cfg(feature = "rune-settings")]
+pub(super) fn drop_legacy_fields(config: &mut AppConfig) {
+    config.export_location.clear();
+    config.shortcut_open_recording_ui.clear();
+}
+
+/// The Rune window's save, under the same rules as [`save_settings`].
+#[cfg(feature = "rune-settings")]
+pub(super) fn apply_edited(
+    config: &AppConfig,
+    state: &mut SaveState,
+    webcam_edits: u8,
+) -> anyhow::Result<()> {
+    let outcome = apply_config(
+        &load_config().sanitized(),
+        config,
+        autostart_entry_exists().is_ok(),
+        webcam_edits,
+    )?;
+    state.applied = config.clone();
+    if outcome.quick_access_layout_changed {
+        super::windowing::preview_quick_access_card();
+    }
+    Ok(())
 }
 
 /// Path of the JSON mirror the C++ capture shell reads.

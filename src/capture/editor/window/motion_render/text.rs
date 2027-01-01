@@ -341,6 +341,7 @@ fn motion_text_layout(
     font_size: f64,
     wrap_width: f64,
 ) -> pango::Layout {
+    crate::capture::editor::ui_support::use_bundled_fonts();
     let layout = pangocairo::functions::create_layout(context);
     let mut description = pango::FontDescription::new();
     description.set_family(&format.font_family);
@@ -760,8 +761,8 @@ impl MotionTextPlacement {
         context.new_path();
         context.transform(self.to_stage);
         self.reveal.clip(context);
-        context.set_line_join(gtk4::cairo::LineJoin::Round);
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        context.set_line_join(cairo::LineJoin::Round);
+        context.set_line_cap(cairo::LineCap::Round);
         let outline = self.format.outline_width * self.font_size;
         context.set_line_width(outline.max(0.0));
         let has_word_paint = self
@@ -1632,14 +1633,14 @@ pub(in crate::capture::editor::window) fn draw_text_caret(
     cr.line_to(x1, y1);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
     cr.set_line_width(3.6);
-    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
     let _ = cr.stroke();
     cr.new_path();
     cr.move_to(x0, y0);
     cr.line_to(x1, y1);
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
     cr.set_line_width(1.9);
-    cr.set_line_cap(gtk4::cairo::LineCap::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
     let _ = cr.stroke();
     let _ = cr.restore();
 }
@@ -1740,6 +1741,175 @@ fn paint_animated_title(
     paint_text_effect_layered(context, layout, frame, scale, font, || {
         placement.paint(context)
     });
+}
+
+/// Paint the active titles over the Rune editor's already composed still.
+/// Use the same line positions, word runs and shadows as the motion compositor.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn paint_title_overlay(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    motion: &MotionState,
+) {
+    let time = motion.playhead;
+    let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+    if let Some(group) = outside_text_layout_at(context, stage, motion, time, composition) {
+        paint_outside_motion_text(context, card, stage, motion, time, &group);
+    }
+    for segment in &motion.text_segments {
+        if segment.format.free_position {
+            paint_free_motion_text(context, card, segment, time);
+        }
+    }
+}
+
+/// How far the card stands from its own place to clear the titles. A still in
+/// the Rune editor draws its card layer moved by this much.
+#[cfg(feature = "rune-image-editor")]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(in crate::capture::editor) struct CardShift {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[cfg(feature = "rune-image-editor")]
+impl CardShift {
+    pub fn lerp(self, to: Self, mix: f64) -> Self {
+        Self {
+            x: self.x + (to.x - self.x) * mix,
+            y: self.y + (to.y - self.y) * mix,
+        }
+    }
+}
+
+/// Where the video's renderer moves the card at the playhead.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn title_card_shift(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    motion: &MotionState,
+) -> CardShift {
+    let time = motion.playhead;
+    let group = outside_text_layout_at(context, stage, motion, time, composition);
+    let card = outside_card_stage(context, stage, motion, time, composition, group.as_ref());
+    CardShift {
+        x: card.center_x - stage.center_x,
+        y: card.center_y - stage.center_y,
+    }
+}
+
+/// A still's card with titles, placed as the video places it.
+#[cfg(feature = "rune-image-editor")]
+#[allow(clippy::too_many_arguments)]
+pub(in crate::capture::editor) fn draw_titled_card(
+    context: &Context,
+    surface: &ImageSurface,
+    composition: CompositionLayout,
+    stage: MotionStage,
+    transform: MotionTransform,
+    appearance: &crate::recording::editor::model::MotionAppearance,
+    motion: &MotionState,
+    playing: bool,
+) {
+    let shift = title_card_shift(context, stage, composition, motion);
+    let radius = appearance.border_radius * f64::from(surface.width().max(surface.height())) / 400.0;
+    let rounded = rounded_preview_texture(surface, radius);
+    let _ = context.save();
+    context.rectangle(
+        stage.center_x - stage.bounds_w / 2.0,
+        stage.center_y - stage.bounds_h / 2.0,
+        stage.bounds_w,
+        stage.bounds_h,
+    );
+    context.clip();
+    context.translate(shift.x, shift.y);
+    draw_transformed_card(
+        context,
+        rounded.as_ref().unwrap_or(surface),
+        CardLayout::new(composition, stage, transform, (0.5, 0.5)),
+        appearance,
+        1.0,
+        CARD_MESH_DIVISIONS,
+        if playing {
+            Filter::Bilinear
+        } else {
+            Filter::Good
+        },
+    );
+    let _ = context.restore();
+}
+
+/// The title under the pointer, with the bounds of its outline.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn title_at(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    motion: &MotionState,
+    pointer: (f64, f64),
+) -> Option<(usize, [f64; 4])> {
+    let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+    hovered_text(context, card, motion, motion.playhead, pointer)
+}
+
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn paint_title_hover(context: &Context, bounds: [f64; 4]) {
+    draw_text_hover(context, bounds);
+    draw_text_drag_bar(context, bounds);
+}
+
+/// One pointer drag of a title between the stops around the card.
+#[cfg(feature = "rune-image-editor")]
+#[derive(Clone, Copy)]
+pub(in crate::capture::editor) struct TitleDrag(TextDrag);
+
+#[cfg(feature = "rune-image-editor")]
+impl TitleDrag {
+    pub fn begin(
+        context: &Context,
+        stage: MotionStage,
+        composition: CompositionLayout,
+        motion: &MotionState,
+        origin: (f64, f64),
+    ) -> Option<Self> {
+        let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+        TextDrag::begin(context, card, motion, motion.playhead, origin).map(Self)
+    }
+
+    pub fn update(
+        &mut self,
+        context: &Context,
+        stage: MotionStage,
+        composition: CompositionLayout,
+        motion: &MotionState,
+        dx: f64,
+        dy: f64,
+    ) {
+        let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+        self.0.update(context, card, motion, motion.playhead, dx, dy);
+    }
+
+    pub fn index(&self) -> usize {
+        self.0.index
+    }
+
+    pub fn target(&self) -> (u8, u8) {
+        self.0.target
+    }
+
+    /// The grabbed title at its stop, with the stops and the drop outline.
+    pub fn paint(
+        &self,
+        context: &Context,
+        stage: MotionStage,
+        composition: CompositionLayout,
+        motion: &MotionState,
+    ) {
+        let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+        self.0.draw(context, card, motion, motion.playhead);
+    }
 }
 
 fn paint_outside_motion_text(

@@ -33,7 +33,7 @@ use crate::recording::editor::model::{VideoBackground, VideoEditState};
 use crate::settings::ui_support::align_popover_to_trigger;
 
 #[path = "custom_wallpaper_popover/point_gradient.rs"]
-mod point_gradient;
+pub(crate) mod point_gradient;
 #[path = "custom_wallpaper_popover/preview_picker.rs"]
 pub(crate) mod preview_picker;
 

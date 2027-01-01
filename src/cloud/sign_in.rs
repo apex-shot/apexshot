@@ -23,6 +23,8 @@ use crate::cloud::upload::is_configured;
 use crate::config::AppConfig;
 use crate::i18n::{t, tfmt};
 use crate::onboarding::ui::copy_with_feedback;
+#[cfg(feature = "rune-cards")]
+use crate::rune_cards::sign_in::{Purpose, CONNECTED_LINE, EXIT_CONNECTED, EXIT_DISMISSED};
 use crate::studio_upsell::{
     centered_label, close_button, install_css, link_button, primary_button, px, theme_is_dark,
     LIGHT_CLASS,
@@ -50,15 +52,15 @@ std::thread_local! {
 /// The card's introduction step: the same one-time-code flow, framed by the
 /// caller that asked for it.
 #[derive(Clone)]
-struct Intro {
-    headline: String,
-    lede: String,
-    primary: String,
+pub(crate) struct Intro {
+    pub(crate) headline: String,
+    pub(crate) lede: String,
+    pub(crate) primary: String,
 }
 
 impl Intro {
     /// The introduction an upload needs when the device has no account yet.
-    fn sign_in() -> Self {
+    pub(crate) fn sign_in() -> Self {
         Self {
             headline: t("Sign in to get a share link"),
             lede: t(
@@ -70,7 +72,7 @@ impl Intro {
 
     /// The introduction after a capture was copied: the person already has
     /// the image and only needs the link.
-    fn cloud_nudge() -> Self {
+    pub(crate) fn cloud_nudge() -> Self {
         Self {
             headline: t("Copied. Want a link instead?"),
             lede: t(
@@ -91,6 +93,11 @@ pub fn needs_apexshot_sign_in(config: &AppConfig) -> bool {
 /// connects. The card starts with the short introduction.
 pub fn prompt_for_upload(parent: Option<&Window>, retry: impl Fn() + 'static) {
     crate::usage_telemetry::record_upload_click_signed_out();
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Upload) {
+        follow_card(card, retry, || {}, None);
+        return;
+    }
     build_card(
         parent,
         None,
@@ -112,6 +119,11 @@ pub fn show_connect(parent: Option<&Window>, on_connected: impl Fn() + 'static) 
         CONNECT_CARD.with(|card| card.borrow().as_ref().and_then(|weak| weak.upgrade()))
     {
         window.present();
+        return;
+    }
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Connect) {
+        follow_card(card, on_connected, || {}, None);
         return;
     }
 
@@ -149,7 +161,109 @@ pub fn prompt_cloud_nudge(
     on_dismiss: impl Fn() + 'static,
     slot: crate::promo_slot::PromoSlotGuard,
 ) {
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Nudge) {
+        follow_card(
+            card,
+            move || upload_after_sign_in(path),
+            move || {
+                crate::usage_telemetry::record_cloud_nudge_dismissed();
+                on_dismiss();
+            },
+            Some(slot),
+        );
+        return;
+    }
     build_nudge_card(None, path, Rc::new(on_dismiss), Some(slot));
+}
+
+/// Run the Rune sign-in card as this process: `sign-in-card <purpose>`.
+#[cfg(feature = "rune-cards")]
+pub fn run_card(purpose: Option<&str>) -> i32 {
+    match purpose.and_then(Purpose::from_arg) {
+        Some(purpose) => crate::rune_cards::sign_in::run(purpose),
+        None => {
+            eprintln!("Usage: sign-in-card upload|nudge|connect");
+            64
+        }
+    }
+}
+
+/// The Rune card in a process of its own, when that was asked for and it could
+/// be started.
+#[cfg(feature = "rune-cards")]
+fn rune_card(purpose: Purpose) -> Option<std::process::Child> {
+    if !crate::rune_cards::selected() {
+        return None;
+    }
+    std::env::current_exe()
+        .and_then(|exe| {
+            // The editors and History ask too; only this binary draws the card.
+            #[cfg(target_os = "windows")]
+            let exe = exe.with_file_name("apexshot-settings.exe");
+            std::process::Command::new(exe)
+                .args(["sign-in-card", purpose.arg()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+        })
+        .inspect_err(|error| eprintln!("[cloud] Could not start the sign-in card: {error}"))
+        .ok()
+}
+
+/// What a card in its own process has to say.
+#[cfg(feature = "rune-cards")]
+enum Answer {
+    Connected,
+    Closed(Option<i32>),
+}
+
+/// Follow a card in its own process: `connected` as soon as it says the account
+/// is in, `dismissed` if it closes without one. `slot` is held until it closes.
+#[cfg(feature = "rune-cards")]
+fn follow_card(
+    mut card: std::process::Child,
+    connected: impl FnOnce() + 'static,
+    dismissed: impl FnOnce() + 'static,
+    slot: Option<crate::promo_slot::PromoSlotGuard>,
+) {
+    use std::io::BufRead;
+
+    // The card outlives the window that asked for it, so hold the application
+    // open until it has answered.
+    let hold = gtk4::gio::Application::default().map(|app| app.hold());
+    let (sender, receiver) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        if let Some(said) = card.stdout.take() {
+            for line in std::io::BufReader::new(said).lines().map_while(Result::ok) {
+                if line == CONNECTED_LINE {
+                    let _ = sender.send_blocking(Answer::Connected);
+                }
+            }
+        }
+        let code = card.wait().ok().and_then(|status| status.code());
+        let _ = sender.send_blocking(Answer::Closed(code));
+    });
+    glib::spawn_future_local(async move {
+        let _held = (hold, slot);
+        let mut connected = Some(connected);
+        let mut dismissed = Some(dismissed);
+        while let Ok(answer) = receiver.recv().await {
+            match answer {
+                Answer::Connected => {
+                    if let Some(connected) = connected.take() {
+                        connected();
+                    }
+                }
+                Answer::Closed(Some(EXIT_DISMISSED)) => {
+                    if let Some(dismissed) = dismissed.take() {
+                        dismissed();
+                    }
+                }
+                Answer::Closed(_) => {}
+            }
+        }
+    });
 }
 
 /// Run the nudge card as this process's own GTK application.
@@ -162,6 +276,24 @@ pub fn run_standalone_cloud_nudge(path: PathBuf, on_dismiss: impl Fn() + 'static
         eprintln!("[cloud] Another promotion window is open; not showing the invitation.");
         return 0;
     };
+
+    // No GTK loop runs beside the Rune card, so the upload is waited for here.
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Nudge) {
+        match card.wait_with_output().map(|answer| answer.status.code()) {
+            Ok(Some(EXIT_CONNECTED)) => {
+                let config = crate::config::load_config();
+                let _ = crate::cloud::upload::upload_file_with_notifications(&config, &path);
+            }
+            Ok(Some(EXIT_DISMISSED)) => {
+                crate::usage_telemetry::record_cloud_nudge_dismissed();
+                on_dismiss();
+            }
+            _ => {}
+        }
+        drop(slot);
+        return 0;
+    }
 
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
@@ -244,6 +376,13 @@ pub fn upload_after_sign_in(path: PathBuf) {
 /// out, so this process owns the whole flow. Returns true when the account
 /// connected before the window closed.
 pub fn run_standalone_for_upload() -> bool {
+    // A process of its own keeps the card's line off this one's progress report.
+    #[cfg(feature = "rune-cards")]
+    if let Some(card) = rune_card(Purpose::Upload) {
+        return card
+            .wait_with_output()
+            .is_ok_and(|answer| answer.status.code() == Some(EXIT_CONNECTED));
+    }
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
@@ -891,7 +1030,7 @@ fn set_code_cells(row: &GtkBox, code: &str) {
 }
 
 /// Time left on the code as `m:ss`.
-fn format_countdown(secs: u64) -> String {
+pub(crate) fn format_countdown(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
@@ -909,7 +1048,7 @@ fn set_expiry(label: &Label, secs: u64) {
 }
 
 /// The one-line reason a device-authorization sign-in failed.
-fn login_error_message(error: &LoginError) -> String {
+pub(crate) fn login_error_message(error: &LoginError) -> String {
     match error {
         LoginError::Expired => t("This code expired. Try again to get a new one."),
         LoginError::Denied => t("Authorization was denied in the browser."),

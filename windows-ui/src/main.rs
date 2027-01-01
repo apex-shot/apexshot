@@ -45,6 +45,14 @@ fn main() {
         });
     }
 
+    // The Rune sign-in card is a process of its own, started by whoever needs
+    // the account.
+    #[cfg(feature = "rune-cards")]
+    if std::env::args().nth(1).as_deref() == Some("sign-in-card") {
+        let purpose = std::env::args().nth(2);
+        std::process::exit(app::cloud::sign_in::run_card(purpose.as_deref()));
+    }
+
     // The website opens `apexshot://` links: the Studio page hands a purchased
     // or recovered licence back, and the Cloud page asks the app to connect.
     // A link this build does not know is a normal launch, never a command.

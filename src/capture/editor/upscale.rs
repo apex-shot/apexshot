@@ -34,6 +34,19 @@ impl SourceUpscale {
     }
 }
 
+impl SourceUpscale {
+    /// The networks clip inside their layers, which dimmed saturated colours
+    /// (pure green came out 46 levels darker at 2x). Inputs are squeezed this
+    /// far in from both ends of the range to leave room, and outputs are
+    /// stretched back.
+    fn headroom(self) -> f32 {
+        match self {
+            Self::Neural4x => 0.1,
+            _ => 0.2,
+        }
+    }
+}
+
 /// Returned when `enhance_with_progress`'s callback asks to stop.
 pub(crate) const ENHANCE_CANCELLED: &str = "Neural upscaling was cancelled.";
 
@@ -61,6 +74,8 @@ pub(crate) fn enhance_with_progress(
     validate_input(image, mode)?;
     let (width, height) = image.dimensions();
     let scale = mode.factor() as usize;
+    let room = mode.headroom();
+    let span = 1.0 - 2.0 * room;
     let (cache, bytes) = if mode == SourceUpscale::Neural2x {
         (&MODEL_2X, MODEL_2X_BYTES)
     } else {
@@ -102,8 +117,9 @@ pub(crate) fn enhance_with_progress(
                         .min(width as usize - 1);
                     let pixel = image.get_pixel(source_x as u32, source_y as u32);
                     for channel in 0..3 {
-                        input[[0, channel, y, x]] =
+                        let value =
                             f32::from(pixel[channel]) * f32::from(pixel[3]) / (255.0 * 255.0);
+                        input[[0, channel, y, x]] = room + span * value;
                     }
                 }
             }
@@ -134,7 +150,7 @@ pub(crate) fn enhance_with_progress(
                                 "The neural upscaling model returned invalid pixels.".into()
                             );
                         }
-                        pixel[channel] = (value * 255.0 / f32::from(pixel[3]))
+                        pixel[channel] = ((value - room) / span * 255.0 / f32::from(pixel[3]))
                             .clamp(0.0, 1.0)
                             .mul_add(255.0, 0.5) as u8;
                     }
@@ -173,6 +189,37 @@ pub(crate) fn validate_input_dimensions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_colours_keep_their_value() {
+        for colour in [
+            [0, 255, 0],
+            [255, 0, 255],
+            [0, 0, 255],
+            [255, 0, 0],
+            [0, 255, 255],
+            [255, 255, 0],
+            [10, 245, 10],
+            [59, 130, 246],
+            [0, 0, 0],
+            [255, 255, 255],
+        ] {
+            let [r, g, b] = colour;
+            let image = RgbaImage::from_pixel(48, 48, image::Rgba([r, g, b, 255]));
+            for mode in [SourceUpscale::Neural2x, SourceUpscale::Neural4x] {
+                let out = enhance(&image, mode).unwrap();
+                let pixel = out.get_pixel(out.width() / 2, out.height() / 2);
+                for channel in 0..3 {
+                    assert!(
+                        pixel[channel].abs_diff(colour[channel]) <= 2,
+                        "{colour:?} at {}x became {:?}",
+                        mode.factor(),
+                        pixel
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn tiles_cover_partial_edges() {

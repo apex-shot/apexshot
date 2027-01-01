@@ -500,7 +500,9 @@ fn wire_upload_button(
     });
 }
 
-fn reserve_copy_export_path(state: &VideoEditState) -> Option<PathBuf> {
+pub(in crate::recording::editor) fn reserve_copy_export_path(
+    state: &VideoEditState,
+) -> Option<PathBuf> {
     let suggested = state.export_path();
     let dir = crate::config::load_config()
         .video_editor_export_dir(suggested.parent().unwrap_or_else(|| Path::new("")));

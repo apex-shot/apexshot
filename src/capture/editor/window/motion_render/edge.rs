@@ -189,8 +189,8 @@ fn edge_animation_at(motion: &MotionState, time: f64) -> Option<(MotionEdgeAnima
 /// backdrop, titles, and watermark outside it. The context is saved and
 /// restored around the effect, and an identity frame paints directly so a
 /// fully settled card is pixel-identical to an unanimated one.
-pub(in crate::capture::editor::window) fn paint_edge_animation(
-    cr: &gtk4::cairo::Context,
+pub(in crate::capture::editor) fn paint_edge_animation(
+    cr: &cairo::Context,
     stage: MotionStage,
     effect: MotionEdgeAnimation,
     exit: bool,

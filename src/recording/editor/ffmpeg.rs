@@ -99,6 +99,22 @@ pub fn probe_duration(source: &Path) -> Result<f64, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Where the container's clock starts. Decoding and export count from the
+/// first frame, while a media player reports these raw timestamps. Zero when
+/// the file does not say.
+#[cfg(feature = "rune-video-editor")]
+pub(super) fn probe_start_time(source: &Path) -> f64 {
+    ffprobe_command()
+        .args(["-v", "error", "-show_entries", "format=start_time"])
+        .args(["-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(source)
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok())
+        .filter(|start: &f64| start.is_finite())
+        .unwrap_or(0.0)
+}
+
 /// The recording's frame rate, from the container's video stream.
 pub fn probe_frame_rate(source: &Path) -> Option<f64> {
     probe_metadata(source)

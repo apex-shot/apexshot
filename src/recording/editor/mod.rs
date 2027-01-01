@@ -26,6 +26,8 @@ pub mod recording_id;
 pub mod redaction;
 pub(crate) mod redaction_state;
 pub(crate) mod ripple_preview;
+#[cfg(feature = "rune-video-editor")]
+mod rune_video_editor;
 pub mod sidecar;
 pub mod silence;
 pub mod sound;
@@ -42,6 +44,10 @@ use std::path::PathBuf;
 pub use model::{AudioMode, DimensionPreset, VideoEditState, VideoMetadata};
 
 pub fn open_empty_recording_editor() -> anyhow::Result<()> {
+    #[cfg(feature = "rune-video-editor")]
+    if rune_video_editor::selected() {
+        return rune_video_editor::open(None);
+    }
     window::open_empty()
 }
 
@@ -56,6 +62,11 @@ pub fn open_recording_editor(path: PathBuf) -> anyhow::Result<()> {
         .unwrap_or(true)
     {
         anyhow::bail!("recording editor only supports MP4 files in this version");
+    }
+
+    #[cfg(feature = "rune-video-editor")]
+    if rune_video_editor::selected() {
+        return rune_video_editor::open(Some(path));
     }
 
     // Open the editor window immediately and load the recording

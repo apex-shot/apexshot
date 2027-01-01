@@ -125,7 +125,7 @@ impl WebcamBindings {
         let previous_settings = self.webcam.settings();
         let previous_layouts = self.webcam.layouts();
         let previous_cue = self.state.lock().unwrap().webcam_selected_cue;
-        let (footage, seconds) = {
+        let footage = {
             let mut guard = self.state.lock().unwrap();
             guard.webcam_clip = Some(path.clone());
             if !replacing {
@@ -133,9 +133,9 @@ impl WebcamBindings {
                 guard.webcam_layouts = None;
                 guard.webcam_selected_cue = None;
             }
-            (guard.footage_path(), guard.metadata.duration_seconds)
+            guard.footage_path()
         };
-        self.webcam.load_clip(Some(&footage), &path, seconds);
+        self.webcam.load_clip(Some(&footage), &path);
         if replacing && self.webcam.has_track() {
             if let Some(settings) = previous_settings {
                 self.webcam.set_settings(settings);

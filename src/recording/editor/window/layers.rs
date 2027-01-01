@@ -622,6 +622,8 @@ fn build_layers(
             && !editing
             && webcam_selection == Some(WEBCAM_CAMERA_SELECTION)
             && webcam.has_track();
+        // A recorded camera is part of the recording, so it offers no removal.
+        let recorded_camera = webcam_camera && s.webcam_clip.is_none();
         let webcam_cue = timeline
             && !zooming
             && !editing
@@ -692,6 +694,7 @@ fn build_layers(
         empty.set_visible(!loaded);
         list.set_visible(snapshot.is_some());
         header.set_visible(settings.is_some());
+        delete.set_visible(!recorded_camera);
         video.set_visible(editing);
         zoom.set_visible(zooming);
         sound.set_visible(listening || music);

@@ -16,7 +16,7 @@ pub fn export_motion_mp4(
     )
 }
 
-pub(super) fn export_motion_card_mp4(
+pub(in crate::capture::editor) fn export_motion_card_mp4(
     snapshot: &RgbaImage,
     card_scale: f64,
     motion: &MotionState,
@@ -90,7 +90,7 @@ pub(super) fn export_motion_card_mp4(
     backdrop.flush();
     let mut surface =
         ImageSurface::create(Format::ARgb32, out_w, out_h).map_err(|error| error.to_string())?;
-    let mut command = Command::new("ffmpeg");
+    let mut command = crate::recording::editor::ffmpeg::ffmpeg_command();
     command.args([
         "-y",
         "-hide_banner",
@@ -189,7 +189,7 @@ pub(super) fn export_motion_card_mp4(
 }
 
 /// Output canvas shared by the Motion Frame controls and MP4 encoder.
-pub(super) fn motion_frame_output_size(
+pub(in crate::capture::editor) fn motion_frame_output_size(
     source_w: f64,
     source_h: f64,
     motion: &MotionState,

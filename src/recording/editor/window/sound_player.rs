@@ -23,7 +23,7 @@ fn needs_restart(running: bool, same_key: bool, started: Option<(f64, f64)>, tim
 
 /// Keeps one player running while the preview plays, restarting it on a seek or
 /// on an edit that changes the sound.
-pub(super) struct SoundSync {
+pub(in crate::recording::editor) struct SoundSync {
     player: RefCell<Option<SoundPlayer>>,
     key: RefCell<Option<String>>,
     started: Cell<Option<(Instant, f64)>>,

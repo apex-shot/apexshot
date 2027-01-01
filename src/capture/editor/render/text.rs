@@ -7,11 +7,7 @@ use super::{
     TEXT_EDIT_BORDER_RADIUS, TEXT_EDIT_BORDER_WIDTH,
 };
 
-pub fn draw_text_edit_border(
-    context: &gtk4::cairo::Context,
-    bounds: &TextEditBounds,
-    view_scale: f64,
-) {
+pub fn draw_text_edit_border(context: &cairo::Context, bounds: &TextEditBounds, view_scale: f64) {
     let scale = view_scale.max(0.01);
     let _ = context.save();
 
@@ -71,7 +67,7 @@ pub fn draw_text_edit_border(
     let _ = context.restore();
 }
 pub fn text_action_bounds(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     text: &str,
     font: &FontSettings,
@@ -95,7 +91,7 @@ pub fn text_action_bounds(
     TextEditBounds::new(top_left, width, height)
 }
 pub fn draw_text_edit_handles(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     bounds: &TextEditBounds,
     active_handle: Option<MoveHandle>,
     view_scale: f64,
@@ -172,20 +168,20 @@ pub fn draw_text_edit_handles(
 
     let _ = context.restore();
 }
-fn apply_font_settings(context: &gtk4::cairo::Context, font: &FontSettings) {
+fn apply_font_settings(context: &cairo::Context, font: &FontSettings) {
     let slant = match font.style {
-        FontStyle::Normal | FontStyle::Bold => gtk4::cairo::FontSlant::Normal,
-        FontStyle::Italic | FontStyle::BoldItalic => gtk4::cairo::FontSlant::Italic,
+        FontStyle::Normal | FontStyle::Bold => cairo::FontSlant::Normal,
+        FontStyle::Italic | FontStyle::BoldItalic => cairo::FontSlant::Italic,
     };
     let weight = match font.style {
-        FontStyle::Normal | FontStyle::Italic => gtk4::cairo::FontWeight::Normal,
-        FontStyle::Bold | FontStyle::BoldItalic => gtk4::cairo::FontWeight::Bold,
+        FontStyle::Normal | FontStyle::Italic => cairo::FontWeight::Normal,
+        FontStyle::Bold | FontStyle::BoldItalic => cairo::FontWeight::Bold,
     };
 
     context.select_font_face(&font.family, slant, weight);
     context.set_font_size(font.size.max(1.0));
 }
-pub fn measure_text_width(context: &gtk4::cairo::Context, text: &str, font: &FontSettings) -> f64 {
+pub fn measure_text_width(context: &cairo::Context, text: &str, font: &FontSettings) -> f64 {
     let _ = context.save();
     apply_font_settings(context, font);
     let width = context
@@ -210,7 +206,7 @@ pub struct TextLayout {
 }
 
 pub fn layout_wrapped_text(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     text: &str,
     font: &FontSettings,
     max_width: f64,
@@ -372,7 +368,7 @@ fn push_wrapped_line(
     });
 }
 pub fn draw_text(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     text: &str,
     color: DrawColor,
@@ -424,7 +420,7 @@ pub fn draw_text(
     }
 }
 fn draw_text_background(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     text: &str,
     font: &FontSettings,
@@ -483,7 +479,7 @@ fn draw_text_background(
     let _ = context.restore();
 }
 pub fn draw_wrapped_text(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     text: &str,
     color: DrawColor,
@@ -512,7 +508,7 @@ pub fn draw_wrapped_text(
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_text_with_shadow(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     position: Point,
     text: &str,
     color: DrawColor,
@@ -529,7 +525,7 @@ pub(super) fn draw_text_with_shadow(
     });
 }
 pub fn cursor_position_for_text_point(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     bounds: &TextEditBounds,
     text: &str,
     font: &FontSettings,
@@ -568,7 +564,7 @@ pub fn cursor_position_for_text_point(
     best_position.min(text.chars().count())
 }
 pub fn draw_active_text_input(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     bounds: &TextEditBounds,
     text: &str,
     cursor_position: usize,
@@ -653,10 +649,9 @@ pub fn draw_active_text_input(
 mod tests {
     use super::*;
 
-    fn context() -> gtk4::cairo::Context {
-        let surface =
-            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).expect("surface");
-        gtk4::cairo::Context::new(&surface).expect("context")
+    fn context() -> cairo::Context {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).expect("surface");
+        cairo::Context::new(&surface).expect("context")
     }
 
     fn font() -> FontSettings {

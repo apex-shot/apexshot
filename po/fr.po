@@ -6728,5 +6728,417 @@ msgstr "Position du filigrane"
 msgid "or click to browse"
 msgstr "ou cliquez pour parcourir"
 
+
+msgid "After capture"
+msgstr "Après la capture"
+
+msgid "Capture"
+msgstr "Capture"
+
+msgid "Personal"
+msgstr "Personnel"
+
+msgid "Choose how ApexShot looks."
+msgstr "Choisissez l’apparence d’ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "Choisissez ce qui se passe à l’ouverture de session."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "Choisissez où vont les enregistrements et comment ils sont nommés."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "Choisissez où vont les captures et comment elles sont copiées."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "Réglez le son émis par ApexShot lors d’une capture."
+
+msgid "Start captures from the icon in your panel."
+msgstr "Lancez des captures depuis l’icône du panneau."
+
+msgid "The card that appears after a capture."
+msgstr "La carte qui apparaît après une capture."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "Décidez si la carte se ferme d’elle-même."
+
+msgid "What happens while you record."
+msgstr "Ce qui se passe pendant l’enregistrement."
+
+msgid "How the annotation tools draw."
+msgstr "La façon dont les outils d’annotation dessinent."
+
+msgid "The language ApexShot reads text in."
+msgstr "La langue dans laquelle ApexShot lit le texte."
+
+msgid "Show recording controls"
+msgstr "Afficher les commandes d’enregistrement"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "Affiche des commandes pour arrêter et gérer l’enregistrement en cours."
+
+msgid "Record at display scale resolution"
+msgstr "Enregistrer à la résolution de l’échelle d’affichage"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "Utilise la résolution HiDPI de l’écran lorsqu’elle est disponible."
+
+msgid "Do Not Disturb while recording"
+msgstr "Ne pas déranger pendant l’enregistrement"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "Masque les notifications du bureau jusqu’à la fin de l’enregistrement."
+
+msgid "Show countdown"
+msgstr "Afficher le compte à rebours"
+
+msgid "Show a short countdown before recording starts."
+msgstr "Affiche un court compte à rebours avant le début de l’enregistrement."
+
+msgid "Search settings…"
+msgstr "Rechercher dans les réglages…"
+
+msgid "No matching settings"
+msgstr "Aucun réglage correspondant"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "Réunit les canaux audio enregistrés en un seul."
+
+msgid "On"
+msgstr "Activé"
+
+msgid "Open the screenshot and recording menu"
+msgstr "Ouvrir le menu de capture et d’enregistrement"
+
+msgid "Drag to select an area of the screen"
+msgstr "Faites glisser pour sélectionner une zone de l’écran"
+
+msgid "Connected — token is valid."
+msgstr "Connecté : le jeton est valide."
+
+msgid "View uploads"
+msgstr "Voir les envois"
+
+msgid "January"
+msgstr "Janvier"
+
+msgid "February"
+msgstr "Février"
+
+msgid "March"
+msgstr "Mars"
+
+msgid "April"
+msgstr "Avril"
+
+msgid "May"
+msgstr "Mai"
+
+msgid "June"
+msgstr "Juin"
+
+msgid "July"
+msgstr "Juillet"
+
+msgid "August"
+msgstr "Août"
+
+msgid "September"
+msgstr "Septembre"
+
+msgid "October"
+msgstr "Octobre"
+
+msgid "November"
+msgstr "Novembre"
+
+msgid "December"
+msgstr "Décembre"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "Aujourd’hui"
+
+msgid "Earlier this week"
+msgstr "Plus tôt cette semaine"
+
+msgid "Edits"
+msgstr "Modifications"
+
+msgid "No matching captures"
+msgstr "Aucune capture correspondante"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Rien ici ne correspond à « {search} »."
+
+msgid "Select a capture to see its details"
+msgstr "Sélectionnez une capture pour voir ses détails"
+
+msgid "Uploading {name}…"
+msgstr "Envoi de {name}…"
+
+msgid "Choose a display"
+msgstr "Choisissez un écran"
+
+msgid "Pick the screen to capture."
+msgstr "Choisissez l'écran à capturer."
+
+msgid "Alternate Quick Capture:"
+msgstr "Capture rapide alternative :"
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "Les frappes sont enregistrées à côté de la vidéo pour que l’éditeur affiche les raccourcis clavier. Désactivé par défaut."
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "Afficher la caméra en miroir, comme le fait généralement un aperçu."
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "La caméra est enregistrée à côté de la vidéo et l’éditeur l’ajoute comme un calque que vous pouvez garder ou supprimer."
+
+msgid "Use Windows defaults"
+msgstr "Utiliser les valeurs Windows"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "Utilisez les raccourcis pendant qu’ApexShot fonctionne en arrière-plan."
+
+msgid "Already used by {name}"
+msgstr "Déjà utilisé par {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "Votre bureau l'utilise pour {name}"
+
 msgid "No previous capture area is available."
 msgstr "Aucune zone de capture précédente n’est disponible."
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "Ajoutez une vidéo de caméra enregistrée ailleurs. Elle est lue en même temps que l’enregistrement."
+
+msgid "Add at playhead"
+msgstr "Ajouter à la tête de lecture"
+
+msgid "Add point"
+msgstr "Ajouter un point"
+
+msgid "Adjust light"
+msgstr "Régler la lumière"
+
+msgid "Align"
+msgstr "Alignement"
+
+msgid "Animate by"
+msgstr "Animer par"
+
+msgid "Background, cursor and camera motion"
+msgstr "Arrière-plan, curseur et mouvement de caméra"
+
+msgid "Bezier"
+msgstr "Bézier"
+
+msgid "Bezier points"
+msgstr "Points de Bézier"
+
+msgid "Camera clip"
+msgstr "Clip de caméra"
+
+msgid "Click effect"
+msgstr "Effet de clic"
+
+msgid "Click sound"
+msgstr "Son du clic"
+
+msgid "Clip audio"
+msgstr "Audio du clip"
+
+msgid "Crop recording"
+msgstr "Rogner l’enregistrement"
+
+msgid "Curve preset"
+msgstr "Préréglage de courbe"
+
+msgid "Delay"
+msgstr "Décalage"
+
+msgid "Delete layout change?"
+msgstr "Supprimer le changement de disposition ?"
+
+msgid "Delete preset"
+msgstr "Supprimer le préréglage"
+
+msgid "Direction"
+msgstr "Direction"
+
+msgid "Drag on video"
+msgstr "Glisser sur la vidéo"
+
+msgid "Draw mask"
+msgstr "Dessiner un masque"
+
+msgid "Emails, numbers"
+msgstr "E-mails, numéros"
+
+msgid "Export to file…"
+msgstr "Exporter dans un fichier…"
+
+msgid "Faces and text"
+msgstr "Visages et texte"
+
+msgid "Family"
+msgstr "Famille"
+
+msgid "Fit to screen"
+msgstr "Ajuster à l’écran"
+
+msgid "Gradient points"
+msgstr "Points du dégradé"
+
+msgid "Hex colour"
+msgstr "Couleur hexadécimale"
+
+msgid "Hue"
+msgstr "Teinte"
+
+msgid "Idle"
+msgstr "Inactivité"
+
+msgid "Interpolation"
+msgstr "Interpolation"
+
+msgid "Length"
+msgstr "Durée"
+
+msgid "Loop"
+msgstr "Boucle"
+
+msgid "Loop before"
+msgstr "Boucle avant"
+
+msgid "Masks"
+msgstr "Masques"
+
+msgid "Mirror"
+msgstr "Miroir"
+
+msgid "Mixer"
+msgstr "Mixeur"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "Déplacer les extrémités de ce masque à la tête de lecture"
+
+msgid "Mute this clip"
+msgstr "Couper le son de ce clip"
+
+msgid "New text"
+msgstr "Nouveau texte"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "Aucun son enregistré  ·  cliquez pour ajouter de la musique"
+
+msgid "Noise"
+msgstr "Bruit"
+
+msgid "Pick from the picture"
+msgstr "Prélever dans l’image"
+
+msgid "Pointer"
+msgstr "Pointeur"
+
+msgid "Recording audio"
+msgstr "Son de l’enregistrement"
+
+msgid "Redaction"
+msgstr "Censure"
+
+msgid "Redo camera edit"
+msgstr "Rétablir la modification de la caméra"
+
+msgid "Remove point"
+msgstr "Supprimer le point"
+
+msgid "Restore full recording"
+msgstr "Restaurer l’enregistrement complet"
+
+msgid "Saturation and brightness"
+msgstr "Saturation et luminosité"
+
+msgid "Save current style"
+msgstr "Enregistrer le style actuel"
+
+msgid "Saved presets"
+msgstr "Préréglages enregistrés"
+
+msgid "Select a clip to edit"
+msgstr "Sélectionnez un clip à modifier"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "Sélectionnez un clip de texte ou ajoutez-en un à la tête de lecture."
+
+msgid "Selected zoom"
+msgstr "Zoom sélectionné"
+
+msgid "Shake"
+msgstr "Tremblements"
+
+msgid "Show pointer"
+msgstr "Afficher le pointeur"
+
+msgid "Shuffle"
+msgstr "Mélanger"
+
+msgid "Shutter"
+msgstr "Obturateur"
+
+msgid "Spacing"
+msgstr "Espacement"
+
+msgid "Stack"
+msgstr "Empilement"
+
+msgid "Stop at end"
+msgstr "Arrêt à la fin"
+
+msgid "The camera jumps to its target."
+msgstr "La caméra saute directement à sa cible."
+
+msgid "The layout before it continues from this point."
+msgstr "La disposition précédente se poursuit à partir de ce point."
+
+msgid "This codec cannot encode on this machine"
+msgstr "Ce codec ne peut pas encoder sur cette machine"
+
+msgid "Tint"
+msgstr "Nuance"
+
+msgid "Titles"
+msgstr "Titres"
+
+msgid "Track and hide"
+msgstr "Suivre et masquer"
+
+msgid "Undo camera edit"
+msgstr "Annuler la modification de la caméra"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "Utilisez de 16 à 7680 pixels pour chaque côté."
+
+msgid "While zoomed"
+msgstr "Pendant le zoom"
+
+msgid "Zoom in"
+msgstr "Zoom avant"
+
+msgid "Zoom out"
+msgstr "Zoom arrière"
+
+msgid "or open a file to start editing"
+msgstr "ou ouvrez un fichier pour commencer le montage"

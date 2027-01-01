@@ -11,10 +11,120 @@ use image::RgbaImage;
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CropDrag {
+pub(crate) struct CropDrag {
     handle: CropHandle,
     start: Point,
     initial_rect: Option<Rect>,
+}
+
+// Crop geometry is independent of the document and of its pixel storage.
+impl CropDrag {
+    pub(crate) fn begin(
+        initial_rect: Option<Rect>,
+        view: Point,
+        t: ViewTransform,
+        image_w: f64,
+        image_h: f64,
+    ) -> Self {
+        let point = t.view_to_image(view);
+        let start = clamp_point(point, image_w, image_h);
+
+        let handle = initial_rect
+            .and_then(|rect| crop_handle_at(rect, view, t))
+            .unwrap_or_else(|| {
+                if initial_rect.is_some_and(|rect| {
+                    point_in_rect(start, rect)
+                        && (rect.x != 0
+                            || rect.y != 0
+                            || rect.width != image_w as i32
+                            || rect.height != image_h as i32)
+                }) {
+                    CropHandle::Move
+                } else {
+                    CropHandle::Create
+                }
+            });
+        Self {
+            handle,
+            start,
+            initial_rect,
+        }
+    }
+
+    pub(crate) fn update(
+        self,
+        point: Point,
+        ratio: CropAspectRatio,
+        shift_pressed: bool,
+        image_w: f64,
+        image_h: f64,
+    ) -> Option<Rect> {
+        let current = clamp_point(point, image_w, image_h);
+        let rect = match self.handle {
+            CropHandle::Create => {
+                let aspect = ratio.aspect_ratio(image_w as i32, image_h as i32);
+                rect_from_drag(
+                    self.start,
+                    current,
+                    if shift_pressed { Some(1.0) } else { aspect },
+                    image_w,
+                    image_h,
+                )
+            }
+            CropHandle::Move => self.initial_rect.map(|rect| {
+                let dx = current.x - self.start.x;
+                let dy = current.y - self.start.y;
+                let x = (rect.x as f64 + dx).clamp(0.0, image_w - rect.width as f64);
+                let y = (rect.y as f64 + dy).clamp(0.0, image_h - rect.height as f64);
+                Rect {
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                    ..rect
+                }
+            }),
+            handle => self.initial_rect.and_then(|rect| {
+                resize_crop_rect(
+                    rect,
+                    handle,
+                    current,
+                    if shift_pressed {
+                        Some(rect.width as f64 / rect.height.max(1) as f64)
+                    } else {
+                        ratio.aspect_ratio(image_w as i32, image_h as i32)
+                    },
+                    image_w,
+                    image_h,
+                )
+            }),
+        };
+        rect.filter(|rect| rect.width >= 2 && rect.height >= 2)
+    }
+
+    pub(crate) fn fit(
+        rect: Rect,
+        ratio: CropAspectRatio,
+        image_w: f64,
+        image_h: f64,
+    ) -> Option<Rect> {
+        let aspect = ratio.aspect_ratio(image_w as i32, image_h as i32)?;
+        let cx = rect.x as f64 + rect.width as f64 / 2.0;
+        let cy = rect.y as f64 + rect.height as f64 / 2.0;
+        let (width, height) = fit_aspect(
+            rect.width as f64,
+            rect.height as f64,
+            aspect,
+            image_w,
+            image_h,
+        )?;
+        rounded_crop_rect(
+            cx - width / 2.0,
+            cy - height / 2.0,
+            width,
+            height,
+            image_w,
+            image_h,
+        )
+    }
 }
 
 impl EditorState {
@@ -60,34 +170,12 @@ impl EditorState {
 
     /// Hit handles in view pixels before mapping the drag into source pixels.
     pub fn begin_crop_drag_in_view(&mut self, view: Point, t: ViewTransform) {
-        let point = t.view_to_image(view);
         let image_w = self.base_image.width() as f64;
         let image_h = self.base_image.height() as f64;
         if image_w < 2.0 || image_h < 2.0 {
             return;
         }
-        let start = clamp_point(point, image_w, image_h);
-        let initial_rect = self.crop_rect;
-        let handle = initial_rect
-            .and_then(|rect| crop_handle_at(rect, view, t))
-            .unwrap_or_else(|| {
-                if initial_rect.is_some_and(|rect| {
-                    point_in_rect(start, rect)
-                        && (rect.x != 0
-                            || rect.y != 0
-                            || rect.width != image_w as i32
-                            || rect.height != image_h as i32)
-                }) {
-                    CropHandle::Move
-                } else {
-                    CropHandle::Create
-                }
-            });
-        self.crop_drag = Some(CropDrag {
-            handle,
-            start,
-            initial_rect,
-        });
+        self.crop_drag = Some(CropDrag::begin(self.crop_rect, view, t, image_w, image_h));
     }
 
     /// Update the pending crop using bounded screenshot-pixel coordinates.
@@ -97,51 +185,7 @@ impl EditorState {
         };
         let image_w = self.base_image.width() as f64;
         let image_h = self.base_image.height() as f64;
-        let current = clamp_point(point, image_w, image_h);
-        let rect = match drag.handle {
-            CropHandle::Create => {
-                let aspect = self.crop_ratio.aspect_ratio(
-                    self.base_image.width() as i32,
-                    self.base_image.height() as i32,
-                );
-                rect_from_drag(
-                    drag.start,
-                    current,
-                    if shift_pressed { Some(1.0) } else { aspect },
-                    image_w,
-                    image_h,
-                )
-            }
-            CropHandle::Move => drag.initial_rect.map(|rect| {
-                let dx = current.x - drag.start.x;
-                let dy = current.y - drag.start.y;
-                let x = (rect.x as f64 + dx).clamp(0.0, image_w - rect.width as f64);
-                let y = (rect.y as f64 + dy).clamp(0.0, image_h - rect.height as f64);
-                Rect {
-                    x: x.round() as i32,
-                    y: y.round() as i32,
-                    ..rect
-                }
-            }),
-            handle => drag.initial_rect.and_then(|rect| {
-                resize_crop_rect(
-                    rect,
-                    handle,
-                    current,
-                    if shift_pressed {
-                        Some(rect.width as f64 / rect.height.max(1) as f64)
-                    } else {
-                        self.crop_ratio.aspect_ratio(
-                            self.base_image.width() as i32,
-                            self.base_image.height() as i32,
-                        )
-                    },
-                    image_w,
-                    image_h,
-                )
-            }),
-        };
-        if let Some(rect) = rect.filter(|rect| rect.width >= 2 && rect.height >= 2) {
+        if let Some(rect) = drag.update(point, self.crop_ratio, shift_pressed, image_w, image_h) {
             self.crop_rect = Some(rect);
         }
     }
@@ -157,33 +201,14 @@ impl EditorState {
         let Some(rect) = self.crop_rect else {
             return;
         };
-        let Some(aspect) = ratio.aspect_ratio(
-            self.base_image.width() as i32,
-            self.base_image.height() as i32,
-        ) else {
-            return;
-        };
-        let image_w = self.base_image.width() as f64;
-        let image_h = self.base_image.height() as f64;
-        let cx = rect.x as f64 + rect.width as f64 / 2.0;
-        let cy = rect.y as f64 + rect.height as f64 / 2.0;
-        let Some((width, height)) = fit_aspect(
-            rect.width as f64,
-            rect.height as f64,
-            aspect,
-            image_w,
-            image_h,
-        ) else {
-            return;
-        };
-        self.crop_rect = rounded_crop_rect(
-            cx - width / 2.0,
-            cy - height / 2.0,
-            width,
-            height,
-            image_w,
-            image_h,
-        );
+        if let Some(fitted) = CropDrag::fit(
+            rect,
+            ratio,
+            self.base_image.width() as f64,
+            self.base_image.height() as f64,
+        ) {
+            self.crop_rect = Some(fitted);
+        }
     }
 
     /// Discard the pending crop selection without changing image history.

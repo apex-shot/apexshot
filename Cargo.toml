@@ -30,9 +30,12 @@ gtk4 = { version = "0.10", features = ["v4_10"] }
 # hit-test measures. Same major as gtk4's own pango.
 pango = "0.21"
 pangocairo = "0.21"
+cairo-rs = "0.21.5"
 unicode-segmentation = "1"
 gdk4x11 = { package = "gdk4-x11", version = "0.10" }
 gtk4-layer-shell = "0.7.1"
+# Experimental Rune window backends; pinned to a dev revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "daaccd1eabb4b63e551785b6e8fa4eec2abb89dc", optional = true, features = ["native-file-dialog"] }
 
 # error handling
 thiserror = "2.0.16"
@@ -101,6 +104,20 @@ tesseract-ocr = ["dep:tesseract"]
 # Build with: cargo build --features flatpak
 flatpak = []
 nix = []
+rune-image-editor = ["dep:rune"]
+# The video editor shares the image editor’s Rune controls.
+rune-video-editor = ["rune-image-editor"]
+# The Rune port of Settings, selected at run time with
+# APEXSHOT_SETTINGS_BACKEND=rune. It shares the editors' Rune theme.
+rune-settings = ["rune-image-editor"]
+# Experimental Rune port of History, selected with
+# APEXSHOT_HISTORY_BACKEND=rune. It shares the Rune Settings window's controls.
+rune-history = ["rune-image-editor"]
+# Small windows drawn with Rune: offers, sign-in, updates, the display picker.
+rune-cards = ["rune-image-editor"]
+# The Rune port of first-run onboarding, selected at run time with
+# APEXSHOT_ONBOARDING_BACKEND=rune. The GTK window stays the default.
+rune-onboarding = ["dep:rune"]
 
 # Per-frame inference needs optimized tensor kernels even when the editor
 # itself is built for debugging.

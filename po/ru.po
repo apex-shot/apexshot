@@ -6697,5 +6697,417 @@ msgstr "Положение водяного знака"
 msgid "or click to browse"
 msgstr "или нажмите, чтобы выбрать файл"
 
+
+msgid "After capture"
+msgstr "После снимка"
+
+msgid "Capture"
+msgstr "Съёмка"
+
+msgid "Personal"
+msgstr "Личное"
+
+msgid "Choose how ApexShot looks."
+msgstr "Выберите внешний вид ApexShot."
+
+msgid "Choose what happens when you sign in."
+msgstr "Выберите, что происходит при входе в систему."
+
+msgid "Choose where recordings go and what they are called."
+msgstr "Выберите, куда сохранять записи и как их называть."
+
+msgid "Choose where screenshots go and how they are copied."
+msgstr "Выберите, куда сохранять снимки и как их копировать."
+
+msgid "Control the sound ApexShot makes when it captures."
+msgstr "Настройте звук, который ApexShot издаёт при съёмке."
+
+msgid "Start captures from the icon in your panel."
+msgstr "Запускайте съёмку из значка на панели."
+
+msgid "The card that appears after a capture."
+msgstr "Карточка, которая появляется после снимка."
+
+msgid "Decide whether the card leaves on its own."
+msgstr "Выберите, должна ли карточка закрываться сама."
+
+msgid "What happens while you record."
+msgstr "Что происходит во время записи."
+
+msgid "How the annotation tools draw."
+msgstr "Как рисуют инструменты аннотации."
+
+msgid "The language ApexShot reads text in."
+msgstr "Язык, на котором ApexShot распознаёт текст."
+
+msgid "Show recording controls"
+msgstr "Показывать элементы управления записью"
+
+msgid "Display controls for stopping and managing an active recording."
+msgstr "Показывает кнопки для остановки и управления текущей записью."
+
+msgid "Record at display scale resolution"
+msgstr "Записывать в разрешении масштаба экрана"
+
+msgid "Use the display's HiDPI resolution when available."
+msgstr "Использует разрешение HiDPI экрана, если оно доступно."
+
+msgid "Do Not Disturb while recording"
+msgstr "Не беспокоить во время записи"
+
+msgid "Suppress desktop notifications until recording ends."
+msgstr "Скрывает уведомления рабочего стола до конца записи."
+
+msgid "Show countdown"
+msgstr "Показывать обратный отсчёт"
+
+msgid "Show a short countdown before recording starts."
+msgstr "Показывает короткий обратный отсчёт перед началом записи."
+
+msgid "Search settings…"
+msgstr "Поиск настроек…"
+
+msgid "No matching settings"
+msgstr "Ничего не найдено"
+
+msgid "Combine recorded audio channels into a single channel."
+msgstr "Объединяет записанные звуковые каналы в один."
+
+msgid "On"
+msgstr "Вкл."
+
+msgid "Open the screenshot and recording menu"
+msgstr "Открыть меню снимков и записи"
+
+msgid "Drag to select an area of the screen"
+msgstr "Перетащите, чтобы выбрать область экрана"
+
+msgid "Connected — token is valid."
+msgstr "Подключено — токен действителен."
+
+msgid "View uploads"
+msgstr "Показать загрузки"
+
+msgid "January"
+msgstr "Январь"
+
+msgid "February"
+msgstr "Февраль"
+
+msgid "March"
+msgstr "Март"
+
+msgid "April"
+msgstr "Апрель"
+
+msgid "May"
+msgstr "Май"
+
+msgid "June"
+msgstr "Июнь"
+
+msgid "July"
+msgstr "Июль"
+
+msgid "August"
+msgstr "Август"
+
+msgid "September"
+msgstr "Сентябрь"
+
+msgid "October"
+msgstr "Октябрь"
+
+msgid "November"
+msgstr "Ноябрь"
+
+msgid "December"
+msgstr "Декабрь"
+
+msgid "{month} {year}"
+msgstr "{month} {year}"
+
+msgid "Today"
+msgstr "Сегодня"
+
+msgid "Earlier this week"
+msgstr "Ранее на этой неделе"
+
+msgid "Edits"
+msgstr "Правки"
+
+msgid "No matching captures"
+msgstr "Подходящих снимков нет"
+
+msgid "Nothing here matches “{search}”."
+msgstr "Здесь нет совпадений с «{search}»."
+
+msgid "Select a capture to see its details"
+msgstr "Выберите снимок, чтобы увидеть сведения"
+
+msgid "Uploading {name}…"
+msgstr "Загрузка {name}…"
+
+msgid "Choose a display"
+msgstr "Выберите экран"
+
+msgid "Pick the screen to capture."
+msgstr "Выберите экран для захвата."
+
+msgid "Alternate Quick Capture:"
+msgstr "Дополнительный быстрый захват:"
+
+msgid "Key presses are saved beside the recording so the editor can show keyboard shortcuts. Off by default."
+msgstr "Нажатия клавиш сохраняются рядом с записью, чтобы редактор мог показывать сочетания клавиш. По умолчанию выключено."
+
+msgid "Show the camera as a mirror image, the way a preview usually does."
+msgstr "Показывать изображение с камеры зеркально, как обычно делает предпросмотр."
+
+msgid "The camera is recorded beside the video and added by the editor as a layer you can keep or drop."
+msgstr "Камера записывается отдельно от видео, а редактор добавляет её слоем, который можно оставить или убрать."
+
+msgid "Use Windows defaults"
+msgstr "Использовать значения Windows"
+
+msgid "Use shortcuts while ApexShot is running in the background."
+msgstr "Используйте сочетания клавиш, пока ApexShot работает в фоне."
+
+msgid "Already used by {name}"
+msgstr "Уже используется: {name}"
+
+msgid "Your desktop uses this for {name}"
+msgstr "Рабочий стол использует это для: {name}"
+
 msgid "No previous capture area is available."
 msgstr "Предыдущая область захвата недоступна."
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "Добавьте видео с камеры, записанное в другом месте. Оно воспроизводится вместе с записью."
+
+msgid "Add at playhead"
+msgstr "Добавить в точке воспроизведения"
+
+msgid "Add point"
+msgstr "Добавить точку"
+
+msgid "Adjust light"
+msgstr "Настроить свет"
+
+msgid "Align"
+msgstr "Выравнивание"
+
+msgid "Animate by"
+msgstr "Анимировать по"
+
+msgid "Background, cursor and camera motion"
+msgstr "Фон, курсор и движение камеры"
+
+msgid "Bezier"
+msgstr "Безье"
+
+msgid "Bezier points"
+msgstr "Точки Безье"
+
+msgid "Camera clip"
+msgstr "Клип камеры"
+
+msgid "Click effect"
+msgstr "Эффект щелчка"
+
+msgid "Click sound"
+msgstr "Звук щелчка"
+
+msgid "Clip audio"
+msgstr "Звук клипа"
+
+msgid "Crop recording"
+msgstr "Обрезать запись"
+
+msgid "Curve preset"
+msgstr "Предустановка кривой"
+
+msgid "Delay"
+msgstr "Задержка"
+
+msgid "Delete layout change?"
+msgstr "Удалить смену макета?"
+
+msgid "Delete preset"
+msgstr "Удалить предустановку"
+
+msgid "Direction"
+msgstr "Направление"
+
+msgid "Drag on video"
+msgstr "Провести по видео"
+
+msgid "Draw mask"
+msgstr "Нарисовать маску"
+
+msgid "Emails, numbers"
+msgstr "Адреса почты, номера"
+
+msgid "Export to file…"
+msgstr "Экспортировать в файл…"
+
+msgid "Faces and text"
+msgstr "Лица и текст"
+
+msgid "Family"
+msgstr "Семейство"
+
+msgid "Fit to screen"
+msgstr "По размеру экрана"
+
+msgid "Gradient points"
+msgstr "Точки градиента"
+
+msgid "Hex colour"
+msgstr "Цвет в формате HEX"
+
+msgid "Hue"
+msgstr "Оттенок"
+
+msgid "Idle"
+msgstr "Бездействие"
+
+msgid "Interpolation"
+msgstr "Интерполяция"
+
+msgid "Length"
+msgstr "Длительность"
+
+msgid "Loop"
+msgstr "Повтор"
+
+msgid "Loop before"
+msgstr "Повтор за"
+
+msgid "Masks"
+msgstr "Маски"
+
+msgid "Mirror"
+msgstr "Отразить"
+
+msgid "Mixer"
+msgstr "Микшер"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "Перенести края этой маски в точку воспроизведения"
+
+msgid "Mute this clip"
+msgstr "Выключить звук клипа"
+
+msgid "New text"
+msgstr "Новый текст"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "В записи нет звука  ·  нажмите, чтобы добавить музыку"
+
+msgid "Noise"
+msgstr "Шум"
+
+msgid "Pick from the picture"
+msgstr "Взять с изображения"
+
+msgid "Pointer"
+msgstr "Указатель"
+
+msgid "Recording audio"
+msgstr "Звук записи"
+
+msgid "Redaction"
+msgstr "Скрытие"
+
+msgid "Redo camera edit"
+msgstr "Повторить правку камеры"
+
+msgid "Remove point"
+msgstr "Удалить точку"
+
+msgid "Restore full recording"
+msgstr "Восстановить всю запись"
+
+msgid "Saturation and brightness"
+msgstr "Насыщенность и яркость"
+
+msgid "Save current style"
+msgstr "Сохранить текущий стиль"
+
+msgid "Saved presets"
+msgstr "Сохранённые предустановки"
+
+msgid "Select a clip to edit"
+msgstr "Выберите клип для редактирования"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "Выберите текстовый клип или добавьте его в точке воспроизведения."
+
+msgid "Selected zoom"
+msgstr "Выбранное масштабирование"
+
+msgid "Shake"
+msgstr "Дрожание"
+
+msgid "Show pointer"
+msgstr "Показывать указатель"
+
+msgid "Shuffle"
+msgstr "Перемешать"
+
+msgid "Shutter"
+msgstr "Затвор"
+
+msgid "Spacing"
+msgstr "Интервал"
+
+msgid "Stack"
+msgstr "Расположение"
+
+msgid "Stop at end"
+msgstr "Остановка в конце"
+
+msgid "The camera jumps to its target."
+msgstr "Камера мгновенно переходит к цели."
+
+msgid "The layout before it continues from this point."
+msgstr "С этого места продолжится предыдущий макет."
+
+msgid "This codec cannot encode on this machine"
+msgstr "Этот кодек не может кодировать на этом компьютере"
+
+msgid "Tint"
+msgstr "Тонировка"
+
+msgid "Titles"
+msgstr "Заголовки"
+
+msgid "Track and hide"
+msgstr "Отслеживать и скрывать"
+
+msgid "Undo camera edit"
+msgstr "Отменить правку камеры"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "Укажите от 16 до 7680 пикселей для каждой стороны."
+
+msgid "While zoomed"
+msgstr "При масштабировании"
+
+msgid "Zoom in"
+msgstr "Увеличить"
+
+msgid "Zoom out"
+msgstr "Уменьшить"
+
+msgid "or open a file to start editing"
+msgstr "или откройте файл, чтобы начать редактирование"

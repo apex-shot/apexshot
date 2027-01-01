@@ -43,6 +43,12 @@ const MARCH_MIN_STEP: f64 = 3.0;
 /// fills the gap between two samples.
 const CONTENT_STEPS: usize = 6;
 const CONTENT_GAP_BLUR: f64 = 1.5;
+/// A silhouette changes with every camera frame, so its soft shadow is worked
+/// out on texels this many stage units wide.
+const CONTENT_TEXEL_UNITS: f64 = 3.0;
+/// Deeper than this under an opaque camera, in stage units, no shadow can
+/// show, even through the edge blur of a fading camera.
+const HIDDEN_DEPTH_UNITS: f64 = 24.0;
 
 /// The studied offset length in stage units.
 fn offset_length() -> f64 {
@@ -286,7 +292,11 @@ pub(super) fn camera_shadow_keyed(
     };
 
     let unit = stage.height / STAGE_HEIGHT_UNITS;
-    let texel = unit.max(1.0);
+    let texel = if cutout > 0.001 {
+        (unit * CONTENT_TEXEL_UNITS).max(1.0)
+    } else {
+        unit.max(1.0)
+    };
     let falloff = falloff_units() * unit;
     let light_radius = light_radius_units() * unit;
 
@@ -387,6 +397,11 @@ pub(super) fn camera_shadow_keyed(
     if cutout < 0.999 {
         for j in 0..height {
             for i in 0..width {
+                if cutout <= 0.001
+                    && shape_distance(texel_center(i, j), half, radius) < -HIDDEN_DEPTH_UNITS * unit
+                {
+                    continue;
+                }
                 rect[j * width + i] = rect_shadow(
                     texel_center(i, j),
                     half,
@@ -499,12 +514,16 @@ pub(super) fn darken_rgba(
     let width = size.0 as usize;
     for y in top..bottom {
         for x in left..right {
+            // Most of the grid is under the camera, where nothing shows.
+            let open = 1.0 - covered(x, y).clamp(0.0, 1.0);
+            if open <= 0.0 {
+                continue;
+            }
             let m = mask.cast_at(x as f64 + 0.5 - camera.x, y as f64 + 0.5 - camera.y) as f64;
             if m <= 0.0 {
                 continue;
             }
-            let a =
-                (alpha.clamp(0.0, 1.0) * m * (1.0 - covered(x, y).clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            let a = (alpha.clamp(0.0, 1.0) * m * open).clamp(0.0, 1.0);
             if a <= 0.0 {
                 continue;
             }

@@ -15,7 +15,7 @@ use crate::recording::editor::redaction::{
     match_scan_boxes, MaskHover, RedactionKind, RedactionMask, RedactionRect, RedactionSpan,
     ScanFrame, ScanTargets, SCAN_DONE_FADE_SECONDS, SCAN_DONE_HOLD_SECONDS,
 };
-use crate::recording::editor::ripple_preview::{PreviewRipple, PreviewRippleClick};
+use crate::recording::editor::ripple_preview::{preview_ripple_frame, PreviewRipple};
 use crate::recording::editor::sidecar::CursorMotion;
 use crate::recording::editor::webcam::{zoom_shrink_at, Rect as WebcamRect, WebcamModel};
 use crate::settings::ui_support::align_popover_to_trigger;
@@ -1811,53 +1811,6 @@ fn refresh_redaction_frame(
     };
     layer.set_frame(frame);
     layer.queue_draw();
-}
-
-fn preview_ripple_frame(
-    state: &VideoEditState,
-    view: (f64, f64, f64, f64),
-    source_t: f64,
-) -> Option<PreviewRipple> {
-    if state.cursor.click_effect != ClickEffect::Ripple
-        || state.video_hidden
-        || !source_t.is_finite()
-    {
-        return None;
-    }
-    let sidecar = state
-        .sidecar
-        .as_ref()
-        .filter(|sidecar| sidecar.can_render_cursor_overlay())?;
-    let width = state.metadata.width as f64;
-    let height = state.metadata.height as f64;
-    let mut clicks: Vec<_> = sidecar
-        .clicks
-        .iter()
-        .filter_map(|click| {
-            let age_ms = (source_t - click.t) * 1000.0;
-            if !(0.0..crate::recording::editor::click_effect::RIPPLE_VISIBLE_DURATION_MS)
-                .contains(&age_ms)
-            {
-                return None;
-            }
-            let (x, y) = sidecar.map_to_video(click.x, click.y, width, height);
-            Some(PreviewRippleClick { x, y, age_ms })
-        })
-        .collect();
-    clicks.sort_by(|a, b| a.age_ms.total_cmp(&b.age_ms));
-    clicks.truncate(3);
-    clicks.reverse();
-    clicks
-        .iter()
-        .any(|click| {
-            crate::recording::editor::click_effect::ripple_bounce_at_ms(click.age_ms).abs() > 1e-9
-        })
-        .then_some(PreviewRipple {
-            view,
-            source_width: width,
-            source_height: height,
-            clicks,
-        })
 }
 
 /// What the preview's image layer is showing. Wallpapers load from disk;

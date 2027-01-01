@@ -1,6 +1,6 @@
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
-use gtk4::cairo::ImageSurface;
+use cairo::ImageSurface;
 use gtk4::{gdk, prelude::*, DrawingArea, GestureClick, GestureDrag, Widget};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -146,7 +146,7 @@ impl MotionAnchorPad {
         }
     }
 
-    fn draw(&self, widget: &DrawingArea, context: &gtk4::cairo::Context, width: i32, height: i32) {
+    fn draw(&self, widget: &DrawingArea, context: &cairo::Context, width: i32, height: i32) {
         let width = f64::from(width.max(1));
         let height = f64::from(height.max(1));
         let light = widget_is_light(widget);
@@ -249,14 +249,7 @@ fn widget_is_light(widget: &impl gtk4::glib::object::IsA<Widget>) -> bool {
     false
 }
 
-fn rounded_rect(
-    context: &gtk4::cairo::Context,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    radius: f64,
-) {
+fn rounded_rect(context: &cairo::Context, x: f64, y: f64, width: f64, height: f64, radius: f64) {
     crate::capture::editor::render::rounded_rect_path(context, x, y, width, height, radius);
 }
 

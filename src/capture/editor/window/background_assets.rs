@@ -16,16 +16,14 @@ use super::super::render::rgba_image_to_surface;
 use super::background_panel;
 
 pub(super) struct BackgroundAssetCaches {
-    pub wallpaper_cache: Rc<RefCell<HashMap<PathBuf, gtk4::cairo::ImageSurface>>>,
+    pub wallpaper_cache: Rc<RefCell<HashMap<PathBuf, cairo::ImageSurface>>>,
 }
 
 /// Start background preload of gradients/system wallpaper and return cache handles.
 pub(super) fn install_background_asset_loading(
     drawing_area: &DrawingArea,
 ) -> BackgroundAssetCaches {
-    let wallpaper_cache = Rc::new(RefCell::new(
-        HashMap::<PathBuf, gtk4::cairo::ImageSurface>::new(),
-    ));
+    let wallpaper_cache = Rc::new(RefCell::new(HashMap::<PathBuf, cairo::ImageSurface>::new()));
 
     let (wallpaper_loader_sender, receiver) = mpsc::channel::<(PathBuf, RgbaImage)>();
 

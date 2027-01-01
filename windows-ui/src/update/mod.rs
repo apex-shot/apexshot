@@ -4,7 +4,8 @@
 //! The window is a small, borderless surface built from the onboarding
 //! stylesheet, so it reads as part of the same first-run flow: the brand mark
 //! above a centred headline, a quiet fact card, and one primary action. It has
-//! no entrance or page-transition animation.
+//! no entrance or page-transition animation. `APEXSHOT_CARDS_BACKEND=rune`
+//! draws the Rune card instead, with the same steps.
 //!
 //! `--check` runs discovery in `check`, which mirrors the Linux app: one
 //! stable-release lookup per day, cached locally, and a per-version 24-hour
@@ -13,8 +14,11 @@
 //! the installer it was given.
 
 mod check;
-mod download;
+pub(crate) mod download;
+mod install;
 pub mod open_windows;
+#[cfg(feature = "rune-cards")]
+pub(crate) mod rune_platform;
 mod telemetry;
 pub(crate) mod window;
 
@@ -199,6 +203,12 @@ pub fn show(release: Release) -> anyhow::Result<()> {
     // Showing the prompt starts the snooze, so a check that runs again while
     // the window is still on screen cannot stack a second one.
     check::snooze(&release.version);
+
+    #[cfg(feature = "rune-cards")]
+    if crate::rune_cards::selected() {
+        crate::rune_cards::update::run(release);
+        return Ok(());
+    }
 
     let app = gtk4::Application::builder()
         .application_id(format!("{}.update", crate::app_identity::app_id()))

@@ -82,14 +82,8 @@ fn draw_transformed_card(
                     cy,
                 )
             };
-            // Offset's sheet is a black drop over a fill, a light card
-            // over a transparent frame.
-            let over_fill = !matches!(
-                appearance.background_fill_type,
-                crate::recording::editor::model::MotionBackgroundFillType::None
-            );
             for backing in backings {
-                let c = appearance.frame_style.backing_color(&backing, over_fill);
+                let c = backing.color;
                 let a = (c.a * alpha).clamp(0.0, 1.0);
                 context.set_source_rgba(c.r, c.g, c.b, a);
                 if flat {
@@ -386,6 +380,26 @@ pub(crate) fn draw_frozen_card(
     draw_frozen_card_filtered(context, surface, composition, stage, transform, appearance, Filter::Good);
 }
 
+/// `draw_frozen_card` at the quality of a playing preview.
+pub(crate) fn draw_frozen_card_live(
+    context: &Context,
+    surface: &ImageSurface,
+    composition: CompositionLayout,
+    stage: MotionStage,
+    transform: MotionTransform,
+    appearance: &MotionAppearance,
+) {
+    draw_frozen_card_filtered(
+        context,
+        surface,
+        composition,
+        stage,
+        transform,
+        appearance,
+        Filter::Bilinear,
+    );
+}
+
 pub(super) fn draw_frozen_card_filtered(
     context: &Context,
     surface: &ImageSurface,
@@ -396,7 +410,8 @@ pub(super) fn draw_frozen_card_filtered(
     filter: Filter,
 ) {
     let surface_long = f64::from(surface.width().max(surface.height()).max(1));
-    let rounded = rounded_motion_surface(
+    // The rounded texture is kept with the card, so a frame does not redo it.
+    let rounded = rounded_preview_texture(
         surface,
         appearance.border_radius * surface_long / 400.0,
     );
@@ -435,8 +450,8 @@ fn card_corner_radius(appearance: &MotionAppearance, ref_scale: f64, fit: f64, s
 // Preview cards are immutable snapshots. Keep one mask result on the source
 // itself so replacing the card releases its full-resolution texture too.
 fn rounded_preview_texture(surface: &ImageSurface, radius: f64) -> Option<ImageSurface> {
-    static ROUNDED: gtk4::cairo::UserDataKey<(f64, ImageSurface)> =
-        gtk4::cairo::UserDataKey::new();
+    static ROUNDED: cairo::UserDataKey<(f64, ImageSurface)> =
+        cairo::UserDataKey::new();
     if radius < 0.5 {
         return None;
     }
@@ -582,7 +597,7 @@ pub(super) fn paint_perspective_card(
     context.set_operator(Operator::Source);
     // The source is identical across the mesh. Cairo locks each triangle's
     // transform when setting the source, not when creating the pattern.
-    let texture = gtk4::cairo::SurfacePattern::create(surface);
+    let texture = cairo::SurfacePattern::create(surface);
     texture.set_filter(filter);
     for j in 0..div {
         for i in 0..div {
@@ -631,7 +646,7 @@ pub(super) fn paint_perspective_card(
 
 fn paint_textured_triangle(
     context: &Context,
-    texture: &gtk4::cairo::SurfacePattern,
+    texture: &cairo::SurfacePattern,
     src: [(f64, f64); 3],
     dest: [(f64, f64); 3],
 ) {
@@ -640,7 +655,7 @@ fn paint_textured_triangle(
     };
     let clip = expand_triangle(dest, 0.6);
     let _ = context.save();
-    context.set_antialias(gtk4::cairo::Antialias::None);
+    context.set_antialias(cairo::Antialias::None);
     context.move_to(clip[0].0, clip[0].1);
     context.line_to(clip[1].0, clip[1].1);
     context.line_to(clip[2].0, clip[2].1);

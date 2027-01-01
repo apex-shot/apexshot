@@ -29,6 +29,7 @@ use super::ui::{
     action_row, body, card, fact_line, file_label, file_size, header, header_parts, install_css,
     page, page_body, primary_button, quiet_button, row, window_controls, InstallUi,
 };
+use super::CLOSE_WAIT_TIMEOUT;
 
 /// The window box.
 const BASE_WIDTH: i32 = 560;
@@ -36,10 +37,6 @@ const BASE_HEIGHT: i32 = 540;
 
 /// The centred column that holds every page.
 const PANE_WIDTH: i32 = 480;
-
-/// How long the closed windows get to finish saving and exit before the
-/// install is called off.
-const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// What the window remembers between states.
 #[derive(Default)]

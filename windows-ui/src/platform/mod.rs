@@ -188,13 +188,49 @@ pub fn sharpen_text() {
     }
 }
 
+/// The faces the package ships.
+#[cfg(target_os = "windows")]
+const BUNDLED_FONTS: [&str; 7] = [
+    "Inter-Regular.ttf",
+    "Inter-Medium.ttf",
+    "Inter-SemiBold.ttf",
+    "Inter-Bold.ttf",
+    // The video editor's timeline still draws its labels through cairo.
+    "DMSans-Regular.ttf",
+    "DMSans-Medium.ttf",
+    "DMSans-SemiBold.ttf",
+];
+
+/// Add the bundled faces to this thread's Pango font map. Pango keeps one
+/// default map per thread, so a worker that lays out text (a preview renderer
+/// or an export) does not see what the main thread added.
+#[cfg(target_os = "windows")]
+pub fn register_thread_fonts() {
+    use pango::prelude::FontMapExt;
+
+    thread_local! {
+        static REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if REGISTERED.replace(true) {
+        return;
+    }
+    let Some(directory) = font_directory() else {
+        return;
+    };
+    let fonts = pangocairo::FontMap::default();
+    for file in BUNDLED_FONTS {
+        if let Err(error) = fonts.add_font_file(directory.join(file)) {
+            eprintln!("[settings] GTK could not load {file}: {error}");
+        }
+    }
+}
+
 /// Make the bundled faces available to both text stacks: GDI for the text
 /// cairo draws on canvases, and Pango for every GTK label. Pango's
 /// DirectWrite font map never sees fonts added privately through GDI, so
 /// without its own registration GTK falls back to a system font.
 #[cfg(target_os = "windows")]
 fn register_bundled_fonts() {
-    use pango::prelude::FontMapExt;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::AddFontResourceExW;
@@ -207,21 +243,9 @@ fn register_bundled_fonts() {
         return;
     };
 
-    let fonts = pangocairo::FontMap::default();
-    for file in [
-        "Inter-Regular.ttf",
-        "Inter-Medium.ttf",
-        "Inter-SemiBold.ttf",
-        "Inter-Bold.ttf",
-        // The video editor's timeline still draws its labels through cairo.
-        "DMSans-Regular.ttf",
-        "DMSans-Medium.ttf",
-        "DMSans-SemiBold.ttf",
-    ] {
+    register_thread_fonts();
+    for file in BUNDLED_FONTS {
         let path = directory.join(file);
-        if let Err(error) = fonts.add_font_file(&path) {
-            eprintln!("[settings] GTK could not load {file}: {error}");
-        }
         let wide: Vec<u16> = OsStr::new(&path)
             .encode_wide()
             .chain(std::iter::once(0))
@@ -343,6 +367,27 @@ mod tests {
         assert!(
             families.iter().any(|name| name == "Inter"),
             "Pango must see the bundled Inter family, got: {families:?}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_worker_thread_gets_the_bundled_faces_it_registers() {
+        use pango::prelude::{FontFamilyExt, FontMapExt};
+        super::register_bundled_fonts();
+        let families = std::thread::spawn(|| {
+            super::register_thread_fonts();
+            pangocairo::FontMap::default()
+                .list_families()
+                .into_iter()
+                .map(|family| family.name().to_string())
+                .collect::<Vec<_>>()
+        })
+        .join()
+        .unwrap();
+        assert!(
+            families.iter().any(|name| name == "DM Sans"),
+            "a worker's font map must hold the bundled faces, got: {families:?}"
         );
     }
 

@@ -18,10 +18,41 @@ type FontChanged = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
 type ColorChanged = Rc<RefCell<Option<Rc<dyn Fn((u8, u8, u8))>>>>;
 
 #[derive(Clone)]
-struct FontEntry {
-    name: String,
-    category: &'static str,
-    summary: String,
+pub(in crate::capture::editor) struct FontEntry {
+    pub name: String,
+    pub category: &'static str,
+    pub summary: String,
+}
+
+pub(in crate::capture::editor) fn font_entries() -> Vec<FontEntry> {
+    use pango::prelude::FontMapExt;
+    let mut entries = Vec::new();
+    for family in pangocairo::FontMap::default().list_families() {
+        let name = family.name().to_string();
+        if !is_listed_font(&name) {
+            continue;
+        }
+        let category = if family.is_monospace() {
+            "Monospace"
+        } else if is_serif_font(&name) {
+            "Serif"
+        } else {
+            "Sans Serif"
+        };
+        let summary = font_family_style_summary(&family);
+        entries.push(FontEntry {
+            name,
+            category,
+            summary,
+        });
+    }
+    entries.sort_by(|left, right| {
+        font_category_order(left.category)
+            .cmp(&font_category_order(right.category))
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+
+    entries
 }
 
 #[derive(Clone)]
@@ -57,33 +88,7 @@ impl MotionFontPicker {
     }
 
     pub(super) fn new() -> Self {
-        use pango::prelude::FontMapExt;
-        let mut entries = Vec::new();
-        for family in pangocairo::FontMap::default().list_families() {
-            let name = family.name().to_string();
-            if !is_listed_font(&name) {
-                continue;
-            }
-            let category = if family.is_monospace() {
-                "Monospace"
-            } else if is_serif_font(&name) {
-                "Serif"
-            } else {
-                "Sans Serif"
-            };
-            let summary = font_family_style_summary(&family);
-            entries.push(FontEntry {
-                name,
-                category,
-                summary,
-            });
-        }
-        entries.sort_by(|left, right| {
-            font_category_order(left.category)
-                .cmp(&font_category_order(right.category))
-                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-        });
-        let entries = Rc::new(entries);
+        let entries = Rc::new(font_entries());
         let button = Button::new();
         button.set_has_frame(false);
         button.set_hexpand(true);
@@ -389,8 +394,8 @@ fn font_family_style_summary(family: &pango::FontFamily) -> String {
     }
 }
 
-#[cfg(test)]
-fn font_matches_query(family: &str, query: &str) -> bool {
+#[cfg(any(test, feature = "rune-image-editor"))]
+pub(in crate::capture::editor) fn font_matches_query(family: &str, query: &str) -> bool {
     let family = family.to_lowercase();
     query
         .to_lowercase()
@@ -439,7 +444,7 @@ impl MotionTextColorPicker {
                     h / f64::from(spectrum.height()),
                 );
                 if context.set_source_surface(&spectrum, 0.0, 0.0).is_ok() {
-                    context.source().set_extend(gtk4::cairo::Extend::Pad);
+                    context.source().set_extend(cairo::Extend::Pad);
                     context.paint().ok();
                 }
                 context.restore().ok();
@@ -551,9 +556,9 @@ impl MotionTextColorPicker {
     }
 }
 
-fn color_spectrum_tile() -> Option<gtk4::cairo::ImageSurface> {
+fn color_spectrum_tile() -> Option<cairo::ImageSurface> {
     use crate::capture::editor::types::hsv_to_rgb;
-    use gtk4::cairo::{Format, ImageSurface};
+    use cairo::{Format, ImageSurface};
     const SIZE: i32 = 65;
     let normalized = |p: i32| 2.0 * f64::from(p) / f64::from(SIZE - 1) - 1.0;
     let pixels: Vec<u8> = (0..SIZE)

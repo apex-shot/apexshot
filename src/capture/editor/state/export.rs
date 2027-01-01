@@ -9,12 +9,202 @@ use super::super::types::{
     AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, EditorError, FrameStyle, Rect,
 };
 use super::super::window::motion_render::{
-    draw_frozen_card, paint_canvas_watermark, static_card_appearance, MotionStage,
+    draw_frozen_card, fit_tilted_static_layout, paint_canvas_watermark, static_card_appearance,
+    static_card_reach, CardLayout, MotionStage,
 };
 use super::EditorState;
 use crate::recording::editor::model::background_render::render_gradient;
 use image::RgbaImage;
 use std::path::Path;
+
+pub(crate) struct PoseScene {
+    /// The card's entrance or exit in a played Motion frame.
+    pub(crate) edge: std::cell::Cell<
+        Option<(
+            crate::recording::editor::model::MotionEdgeAnimation,
+            bool,
+            f64,
+        )>,
+    >,
+    /// Drawing for playback: cheaper filtering and shadow.
+    pub(crate) playing: std::cell::Cell<bool>,
+    /// Motion poses a card as its video does; only a still shrinks a tilted
+    /// card to keep it inside the frame.
+    pub(crate) motion: std::cell::Cell<bool>,
+    layout: CompositionLayout,
+    background: RgbaImage,
+    card: cairo::ImageSurface,
+    appearance: crate::recording::editor::model::MotionAppearance,
+    /// The backdrop at recently drawn sizes; resizing it costs more than a pose.
+    resized: std::cell::RefCell<Vec<RgbaImage>>,
+    watermark: crate::recording::editor::model::MotionWatermark,
+    watermark_image: Option<cairo::ImageSurface>,
+}
+
+impl PoseScene {
+    /// Height over width of the untilted composition.
+    pub(crate) fn aspect(&self) -> f64 {
+        self.layout.canvas_height / self.layout.canvas_width.max(1.0)
+    }
+
+    /// The untilted composition, in source pixels.
+    pub(crate) fn canvas_size(&self) -> (f64, f64) {
+        (self.layout.canvas_width, self.layout.canvas_height)
+    }
+
+    fn backdrop(&self, width: u32, height: u32) -> RgbaImage {
+        let mut resized = self.resized.borrow_mut();
+        if let Some(image) = resized
+            .iter()
+            .find(|image| image.dimensions() == (width, height))
+        {
+            return image.clone();
+        }
+        let image = image::imageops::resize(
+            &self.background,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        );
+        if resized.len() >= 3 {
+            resized.remove(0);
+        }
+        resized.push(image.clone());
+        image
+    }
+
+    /// The composition at `pose`, `width` x `height` pixels. A gallery tile
+    /// shrinks the card so its tilted corners stay inside the backdrop.
+    pub(crate) fn render(
+        &self,
+        pose: crate::capture::editor::image_transform::StaticImageTransform,
+        width: u32,
+        height: u32,
+        gallery: bool,
+    ) -> Option<RgbaImage> {
+        self.render_titled(pose, width, height, gallery, None)
+    }
+
+    /// As `render`, with a Motion project's titles and the room they take.
+    pub(crate) fn render_titled(
+        &self,
+        pose: crate::capture::editor::image_transform::StaticImageTransform,
+        width: u32,
+        height: u32,
+        gallery: bool,
+        titles: Option<&crate::recording::editor::model::MotionState>,
+    ) -> Option<RgbaImage> {
+        // The canvas never shrinks a titled card, so neither does its tile.
+        let gallery = gallery && titles.is_none();
+        // Without a backdrop of its own the frame starts transparent.
+        let mut surface = if self.background.dimensions() == (1, 1) {
+            cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32).ok()?
+        } else {
+            rgba_image_to_surface(&self.backdrop(width.max(1), height.max(1)))?
+        };
+        let mut transform = pose.motion_transform();
+        let mut layout = self.layout;
+        if !gallery && !self.motion.get() {
+            let reach = static_card_reach(&layout, &self.appearance, self.card.width() as u32);
+            layout = fit_tilted_static_layout(layout, transform, reach);
+        }
+        let stage = MotionStage::frame(layout.canvas_width, layout.canvas_height);
+        if gallery {
+            let mut base = transform;
+            base.scale = 1.0;
+            let (_, _, card_w, card_h) =
+                CardLayout::new(layout, stage, base, (0.5, 0.5)).view_bounds();
+            transform.scale *= (layout.canvas_width * 0.84 / card_w.max(1.0))
+                .min(layout.canvas_height * 0.84 / card_h.max(1.0))
+                .min(1.0);
+        }
+        {
+            let context = cairo::Context::new(&surface).ok()?;
+            context.scale(
+                f64::from(width) / layout.canvas_width.max(1.0),
+                f64::from(height) / layout.canvas_height.max(1.0),
+            );
+            #[cfg(feature = "rune-image-editor")]
+            let drawn = titles.is_some_and(|motion| {
+                use crate::capture::editor::window::motion_render;
+                let fitted = || {
+                    motion_render::draw_titled_card(
+                        &context,
+                        &self.card,
+                        layout,
+                        stage,
+                        transform,
+                        &self.appearance,
+                        motion,
+                        self.playing.get(),
+                    );
+                };
+                match self.edge.get() {
+                    Some((effect, exit, progress)) => motion_render::paint_edge_animation(
+                        &context, stage, effect, exit, progress, fitted,
+                    ),
+                    None => fitted(),
+                }
+                true
+            });
+            #[cfg(not(feature = "rune-image-editor"))]
+            let drawn = false;
+            let paint_card = || {
+                if self.playing.get() {
+                    crate::capture::editor::window::motion_render::draw_frozen_card_live(
+                        &context,
+                        &self.card,
+                        layout,
+                        stage,
+                        transform,
+                        &self.appearance,
+                    );
+                } else {
+                    draw_frozen_card(
+                        &context,
+                        &self.card,
+                        layout,
+                        stage,
+                        transform,
+                        &self.appearance,
+                    );
+                }
+            };
+            if !drawn {
+                match self.edge.get() {
+                    #[cfg(feature = "rune-image-editor")]
+                    Some((effect, exit, progress)) => {
+                        crate::capture::editor::window::motion_render::paint_edge_animation(
+                            &context, stage, effect, exit, progress, paint_card,
+                        );
+                    }
+                    _ => paint_card(),
+                }
+            }
+            paint_canvas_watermark(
+                &context,
+                stage,
+                &self.watermark,
+                self.watermark_image.as_ref(),
+            );
+            #[cfg(feature = "rune-image-editor")]
+            if let Some(motion) = titles {
+                crate::capture::editor::window::motion_render::paint_title_overlay(
+                    &context, stage, layout, motion,
+                );
+            }
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let data = surface.data().ok()?;
+        Some(cairo_argb_to_rgba_image(
+            width,
+            height,
+            stride,
+            data.as_ref(),
+        ))
+    }
+}
 
 /// Backing sheets (Stack looks, Retro window) painted behind the card, then
 /// the outside border's underlay (see `render::paint_frame_underlay`).
@@ -34,7 +224,7 @@ fn paint_frame_backings(
     if backings.iter().any(|b| b.is_some()) || underlay.is_some() {
         if let Some(mut surface) = rgba_image_to_surface(&canvas) {
             {
-                let context = gtk4::cairo::Context::new(&surface)
+                let context = cairo::Context::new(&surface)
                     .map_err(|e| EditorError::ImageSave(e.to_string()))?;
                 for backing in backings.into_iter().flatten() {
                     let _ = context.save();
@@ -63,7 +253,7 @@ fn paint_frame_backings(
                         image_rect.height,
                         radius.max(0.0),
                     );
-                    let color = style.backing_color(&backing, over_fill);
+                    let color = backing.color;
                     context.set_source_rgba(color.r, color.g, color.b, color.a);
                     let _ = context.fill();
                     let _ = context.restore();
@@ -75,7 +265,7 @@ fn paint_frame_backings(
                 }
             }
             surface.flush();
-            let stride = gtk4::cairo::Format::ARgb32
+            let stride = cairo::Format::ARgb32
                 .stride_for_width(canvas.width())
                 .map_err(|e| EditorError::ImageSave(e.to_string()))?;
             let surface_data = surface
@@ -96,7 +286,7 @@ fn paint_frame_backings(
 /// centered on an expanded path so the inner edge aligns with the image
 /// edge and the outer edge carries the radius outward.
 fn stroke_frame_border(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     image_rect: &FloatRect,
     unit: f64,
     base_radius: f64,
@@ -109,7 +299,7 @@ fn stroke_frame_border(
         // Glass presets blend a band over the composited canvas instead of
         // stroking a flat border; see `LiquidFrame::paint`.
         if let Some(glass) = LiquidFrame::resolve(style, border_thickness, unit) {
-            let path = |path_context: &gtk4::cairo::Context, expand: f64| {
+            let path = |path_context: &cairo::Context, expand: f64| {
                 draw_rounded_rect_path(
                     path_context,
                     image_rect.x - expand,
@@ -154,38 +344,33 @@ fn stroke_frame_border(
         return;
     }
     let mut expand = 0.0;
-    let stroke_outside = |context: &gtk4::cairo::Context,
-                          thickness: f64,
-                          r: f64,
-                          g: f64,
-                          b: f64,
-                          a: f64,
-                          extra: f64| {
-        let lw = (thickness * unit).max(0.0);
-        if lw <= 0.01 {
-            return extra;
-        }
-        let e = extra + lw / 2.0;
-        context.set_source_rgba(r, g, b, a);
-        context.set_line_width(lw);
-        // A zero radius stays a sharp mitered frame: the expanded path must
-        // not inherit half the line width as corner rounding.
-        let path_radius = if base_radius <= 0.0 {
-            0.0
-        } else {
-            base_radius + e
+    let stroke_outside =
+        |context: &cairo::Context, thickness: f64, r: f64, g: f64, b: f64, a: f64, extra: f64| {
+            let lw = (thickness * unit).max(0.0);
+            if lw <= 0.01 {
+                return extra;
+            }
+            let e = extra + lw / 2.0;
+            context.set_source_rgba(r, g, b, a);
+            context.set_line_width(lw);
+            // A zero radius stays a sharp mitered frame: the expanded path must
+            // not inherit half the line width as corner rounding.
+            let path_radius = if base_radius <= 0.0 {
+                0.0
+            } else {
+                base_radius + e
+            };
+            draw_rounded_rect_path(
+                context,
+                image_rect.x - e,
+                image_rect.y - e,
+                image_rect.width + e * 2.0,
+                image_rect.height + e * 2.0,
+                path_radius,
+            );
+            let _ = context.stroke();
+            extra + lw
         };
-        draw_rounded_rect_path(
-            context,
-            image_rect.x - e,
-            image_rect.y - e,
-            image_rect.width + e * 2.0,
-            image_rect.height + e * 2.0,
-            path_radius,
-        );
-        let _ = context.stroke();
-        extra + lw
-    };
     if border_thickness > 0.0 && !spec.inset_border {
         expand = stroke_outside(
             context,
@@ -292,7 +477,7 @@ impl EditorState {
         };
         let unit = layout.scale_factor * layout.draw_scale;
         {
-            let context = gtk4::cairo::Context::new(&surface)
+            let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
             paint_attached_frame_border(
                 &context,
@@ -330,14 +515,14 @@ impl EditorState {
             return self.to_framed_image_without_background();
         }
 
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
 
         let data = super::super::render::rgba_to_cairo_argb_bytes(&self.working_image);
-        let mut surface = gtk4::cairo::ImageSurface::create_for_data(
+        let mut surface = cairo::ImageSurface::create_for_data(
             data,
-            gtk4::cairo::Format::ARgb32,
+            cairo::Format::ARgb32,
             width as i32,
             height as i32,
             stride,
@@ -345,8 +530,8 @@ impl EditorState {
         .map_err(|e| EditorError::ImageSave(e.to_string()))?;
 
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
 
             if self.border_thickness > 0.0 {
                 let thickness = self.border_thickness.max(0.0) * self.export_scale;
@@ -451,8 +636,8 @@ impl EditorState {
             return Ok(canvas);
         };
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
             let unit = layout.scale_factor * layout.draw_scale;
             stroke_frame_border(
                 &context,
@@ -471,7 +656,7 @@ impl EditorState {
             }
         }
         surface.flush();
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         let surface_data = surface
@@ -628,7 +813,7 @@ impl EditorState {
             .and_then(|path| image::open(path).ok())
             .and_then(|image| rgba_image_to_surface(&image.into_rgba8()));
         {
-            let context = gtk4::cairo::Context::new(&surface)
+            let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
             paint_canvas_watermark(
                 &context,
@@ -697,15 +882,147 @@ impl EditorState {
         }
     }
 
+    /// Whether the screen can show the background and everything above it as
+    /// two stacked layers. Glass borders and watermarks sample what is under
+    /// them, so those stay composed as one picture.
+    pub(crate) fn layerable(&self) -> bool {
+        self.background_style != BackgroundStyle::None
+            && !self.frame_style.spec().liquid
+            && !self.has_custom_watermark()
+            && self.source_upscale.factor() == 1
+    }
+
+    /// The bottom layer: the fill, with its blur and grain.
+    pub(crate) fn render_backdrop(&self) -> Result<RgbaImage, EditorError> {
+        let screenshot = self.working_image.as_ref();
+        let layout = self.background_layout_for(screenshot);
+        self.render_background_base(screenshot, &layout)
+    }
+
+    /// The top layer of an unposed still: the framed card and its shadow, laid
+    /// out for the fill but over nothing.
+    pub(crate) fn into_foreground(mut self) -> Result<RgbaImage, EditorError> {
+        self.background_style = BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.0, 0.0, 0.0));
+        self.background_noise = 0.0;
+        // Includes the frame's own stroke, which is painted with the vectors.
+        self.render_with_background_and_annotations(&self.working_image)
+    }
+
+    /// Marks a copy that is only ever shown, never exported.
+    pub(crate) fn for_screen(mut self) -> Self {
+        self.screen_only = true;
+        self
+    }
+
+    /// This document over a resized copy of its source.
+    pub(crate) fn with_preview_source(
+        mut self,
+        pixels: std::sync::Arc<RgbaImage>,
+        scale: f64,
+    ) -> Self {
+        self.screen_only = true;
+        self.export_scale *= scale;
+        self.working_image = pixels;
+        self.base_image = std::sync::Arc::clone(&self.working_image);
+        self
+    }
+
+    /// The layers of a still, kept so the camera-pose thumbnails can be redrawn
+    /// without recompositing them for every pose.
+    pub(crate) fn pose_scene(
+        &self,
+        card_edge: u32,
+        backdrop: bool,
+    ) -> Result<PoseScene, EditorError> {
+        let screenshot = self.working_image.as_ref();
+        let layout = self.background_layout_for(screenshot);
+        let background = if backdrop {
+            self.render_background_base(screenshot, &layout)?
+        } else {
+            RgbaImage::new(1, 1)
+        };
+        let mut card = self.to_motion_card_image()?;
+        if card.width().max(card.height()) > card_edge {
+            card = image::DynamicImage::ImageRgba8(card)
+                .resize(card_edge, card_edge, image::imageops::FilterType::Triangle)
+                .into_rgba8();
+        }
+        let card = rgba_image_to_surface(&card)
+            .ok_or_else(|| EditorError::ImageSave("could not create card surface".into()))?;
+        let mut appearance = static_card_appearance(
+            self.background_corner_radius,
+            self.frame_style,
+            self.border_thickness,
+            [
+                self.border_color.r,
+                self.border_color.g,
+                self.border_color.b,
+                self.border_color.a,
+            ],
+            self.shadow_opacity,
+            self.shadow_blur * self.export_scale,
+            (
+                self.shadow_offset_x * self.export_scale,
+                self.shadow_offset_y * self.export_scale,
+            ),
+        );
+        let has_background = self.background_style != BackgroundStyle::None;
+        if has_background {
+            appearance.background_fill_type =
+                crate::recording::editor::model::MotionBackgroundFillType::Color;
+        }
+        Ok(PoseScene {
+            edge: Default::default(),
+            playing: Default::default(),
+            motion: Default::default(),
+            layout,
+            background,
+            card,
+            appearance,
+            resized: Default::default(),
+            watermark: self.watermark.clone(),
+            watermark_image: self
+                .watermark
+                .image_file_name
+                .as_deref()
+                .and_then(|path| image::open(path).ok())
+                .and_then(|image| rgba_image_to_surface(&image.into_rgba8())),
+        })
+    }
+
     fn to_static_transformed_image(&self) -> Result<RgbaImage, EditorError> {
         let screenshot = self.working_image.as_ref();
-        let mut layout = self.background_layout_for(screenshot);
+        let mut appearance = static_card_appearance(
+            self.background_corner_radius,
+            self.frame_style,
+            self.border_thickness,
+            [
+                self.border_color.r,
+                self.border_color.g,
+                self.border_color.b,
+                self.border_color.a,
+            ],
+            self.shadow_opacity,
+            self.shadow_blur * self.export_scale,
+            (
+                self.shadow_offset_x * self.export_scale,
+                self.shadow_offset_y * self.export_scale,
+            ),
+        );
         if self.background_style != BackgroundStyle::None {
-            layout = super::super::window::motion_render::fit_tilted_static_layout(
-                layout,
-                self.static_image_transform.motion_transform(),
-            );
+            appearance.background_fill_type =
+                crate::recording::editor::model::MotionBackgroundFillType::Color;
         }
+        let flat = self.background_layout_for(screenshot);
+        let layout = super::super::window::motion_render::fit_tilted_static_layout(
+            flat,
+            self.static_image_transform.motion_transform(),
+            super::super::window::motion_render::static_card_reach(
+                &flat,
+                &appearance,
+                screenshot.width(),
+            ),
+        );
         let mut background = self.render_background_base(screenshot, &layout)?;
         let canvas_width = background.width();
         let canvas_height = background.height();
@@ -715,29 +1032,8 @@ impl EditorState {
         let mut surface = rgba_image_to_surface(&background)
             .ok_or_else(|| EditorError::ImageSave("could not create background surface".into()))?;
         {
-            let context = gtk4::cairo::Context::new(&surface)
+            let context = cairo::Context::new(&surface)
                 .map_err(|error| EditorError::ImageSave(error.to_string()))?;
-            let mut appearance = static_card_appearance(
-                self.background_corner_radius,
-                self.frame_style,
-                self.border_thickness,
-                [
-                    self.border_color.r,
-                    self.border_color.g,
-                    self.border_color.b,
-                    self.border_color.a,
-                ],
-                self.shadow_opacity,
-                self.shadow_blur * self.export_scale,
-                (
-                    self.shadow_offset_x * self.export_scale,
-                    self.shadow_offset_y * self.export_scale,
-                ),
-            );
-            if self.background_style != BackgroundStyle::None {
-                appearance.background_fill_type =
-                    crate::recording::editor::model::MotionBackgroundFillType::Color;
-            }
             draw_frozen_card(
                 &context,
                 &card_surface,
@@ -748,7 +1044,7 @@ impl EditorState {
             );
         }
         surface.flush();
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(canvas_width)
             .map_err(|error| EditorError::ImageSave(error.to_string()))?;
         let surface_data = surface
@@ -776,21 +1072,21 @@ impl EditorState {
                 "image has invalid dimensions".into(),
             ));
         }
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         let data = super::super::render::rgba_to_cairo_argb_bytes(&self.working_image);
-        let mut surface = gtk4::cairo::ImageSurface::create_for_data(
+        let mut surface = cairo::ImageSurface::create_for_data(
             data,
-            gtk4::cairo::Format::ARgb32,
+            cairo::Format::ARgb32,
             width as i32,
             height as i32,
             stride,
         )
         .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
             context.scale(self.export_scale, self.export_scale);
             for action in self.vector_annotation_actions() {
                 super::super::render::draw_annotation_action(&context, action);
@@ -821,6 +1117,7 @@ impl EditorState {
         &self,
         canvas: RgbaImage,
         layout: &CompositionLayout,
+        draft: Option<&AnnotationAction>,
     ) -> Result<RgbaImage, EditorError> {
         let (width, height) = (canvas.width(), canvas.height());
         if width == 0 || height == 0 {
@@ -830,8 +1127,8 @@ impl EditorState {
             return Ok(canvas);
         };
         {
-            let context = gtk4::cairo::Context::new(&surface)
-                .map_err(|e| EditorError::ImageSave(e.to_string()))?;
+            let context =
+                cairo::Context::new(&surface).map_err(|e| EditorError::ImageSave(e.to_string()))?;
             // Frame preset: outside border around the image plus accent strokes.
             {
                 let unit = layout.scale_factor * layout.draw_scale;
@@ -853,9 +1150,12 @@ impl EditorState {
             for action in self.vector_annotation_actions() {
                 super::super::render::draw_annotation_action(&context, action);
             }
+            if let Some(draft) = draft {
+                super::super::render::draw_annotation_action(&context, draft);
+            }
         }
         surface.flush();
-        let stride = gtk4::cairo::Format::ARgb32
+        let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
         let surface_data = surface
@@ -873,10 +1173,36 @@ impl EditorState {
         &self,
         clean_screenshot: &RgbaImage,
     ) -> Result<RgbaImage, EditorError> {
+        self.render_with_background_and_annotations_with_draft(clean_screenshot, None)
+    }
+
+    fn render_with_background_and_annotations_with_draft(
+        &self,
+        clean_screenshot: &RgbaImage,
+        draft: Option<&AnnotationAction>,
+    ) -> Result<RgbaImage, EditorError> {
         let canvas = self.render_with_background(clean_screenshot)?;
         let layout = self.background_layout_for(clean_screenshot);
-        let canvas = self.paint_vector_annotations_on_canvas(canvas, &layout)?;
+        let canvas = self.paint_vector_annotations_on_canvas(canvas, &layout, draft)?;
         Ok(canvas)
+    }
+
+    /// Preview the still with an in-progress annotation drawn on top, without
+    /// committing it to the document. Used by the Rune canvas while dragging.
+    pub(crate) fn render_preview_with_draft(
+        &self,
+        draft: Option<&AnnotationAction>,
+    ) -> Result<RgbaImage, EditorError> {
+        if draft.is_none()
+            || self.source_upscale.factor() > 1
+            || !self.static_image_transform.is_identity()
+            || self.has_custom_watermark()
+        {
+            return self.render_final_image();
+        }
+        self.validate_upscale_export(self.source_upscale)
+            .map_err(EditorError::ImageSave)?;
+        self.render_with_background_and_annotations_with_draft(&self.working_image, draft)
     }
 
     pub(crate) fn background_layout_for(&self, screenshot: &RgbaImage) -> CompositionLayout {
@@ -1211,10 +1537,13 @@ impl EditorState {
         width: u32,
         height: u32,
     ) -> Result<RgbaImage, EditorError> {
-        let img = image::open(path).map_err(|e| EditorError::ImageLoad(e.to_string()))?;
-        let rgba = img.into_rgba8();
+        let rgba = if self.screen_only {
+            screen_background(path)?
+        } else {
+            decoded_background(path)?
+        };
         Ok(image::imageops::resize(
-            &rgba,
+            &*rgba,
             width,
             height,
             image::imageops::FilterType::Triangle,
@@ -1230,6 +1559,85 @@ impl EditorState {
     }
 }
 
+/// Decoding a wallpaper costs more than compositing it, and every slider step
+/// recomposites, so the last one decoded is kept.
+fn decoded_background(path: &Path) -> Result<std::sync::Arc<RgbaImage>, EditorError> {
+    type Entry = (
+        std::path::PathBuf,
+        Option<std::time::SystemTime>,
+        std::sync::Arc<RgbaImage>,
+    );
+    static LAST: std::sync::Mutex<Option<Entry>> = std::sync::Mutex::new(None);
+    let modified = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((cached, stamp, image)) = last.as_ref() {
+        if cached == path && *stamp == modified {
+            return Ok(image.clone());
+        }
+    }
+    let image = image::open(path).map_err(|e| EditorError::ImageLoad(e.to_string()))?;
+    let image = std::sync::Arc::new(image.into_rgba8());
+    *last = Some((path.to_path_buf(), modified, image.clone()));
+    Ok(image)
+}
+
+/// Longest edge of a background kept for the screen.
+const SCREEN_BACKGROUND_EDGE: u32 = 1600;
+/// Enough for the wallpapers in view; each is at most about 10 MB.
+const SCREEN_BACKGROUNDS: usize = 16;
+
+/// The screen copy of a background, if it has already been decoded.
+pub(crate) fn cached_screen_background(path: &Path) -> Option<std::sync::Arc<RgbaImage>> {
+    let recent = SCREEN_RECENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recent
+        .iter()
+        .find(|(cached, _)| cached == path)
+        .map(|(_, image)| image.clone())
+}
+
+type ScreenBackground = (std::path::PathBuf, std::sync::Arc<RgbaImage>);
+static SCREEN_RECENT: std::sync::Mutex<Vec<ScreenBackground>> = std::sync::Mutex::new(Vec::new());
+
+/// A screen-sized copy of a background. Wallpapers are several thousand pixels
+/// wide, and decoding one on every switch is what made switching slow.
+pub(crate) fn screen_background(path: &Path) -> Result<std::sync::Arc<RgbaImage>, EditorError> {
+    let lock = || {
+        SCREEN_RECENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    {
+        let mut recent = lock();
+        if let Some(index) = recent.iter().position(|(cached, _)| cached == path) {
+            let entry = recent.remove(index);
+            let image = entry.1.clone();
+            recent.push(entry);
+            return Ok(image);
+        }
+    }
+    // Decode without the lock, so preloading never stalls a render.
+    let image = image::open(path).map_err(|e| EditorError::ImageLoad(e.to_string()))?;
+    let mut image = image.into_rgba8();
+    let longest = image.width().max(image.height());
+    if longest > SCREEN_BACKGROUND_EDGE {
+        let fit = |side: u32| (side * SCREEN_BACKGROUND_EDGE / longest).max(1);
+        image = image::imageops::thumbnail(&image, fit(image.width()), fit(image.height()));
+    }
+    let image = std::sync::Arc::new(image);
+    let mut recent = lock();
+    if recent.len() >= SCREEN_BACKGROUNDS {
+        recent.remove(0);
+    }
+    recent.push((path.to_path_buf(), image.clone()));
+    Ok(image)
+}
+
 // Use the preview's silhouette and falloff, clipping only at the final canvas.
 // An alpha plane avoids allocating a full RGBA sheet beyond the canvas edges.
 fn paint_still_shadow(
@@ -1239,7 +1647,7 @@ fn paint_still_shadow(
     radius: f64,
 ) -> Result<(), EditorError> {
     use super::super::render::scene_shadow::{paint_shadow, SceneShadowGeometry};
-    use gtk4::cairo::{Context, Format, ImageSurface};
+    use cairo::{Context, Format, ImageSurface};
     use image::Pixel;
 
     let (width, height) = canvas.dimensions();
@@ -1274,7 +1682,7 @@ fn paint_still_shadow(
 }
 
 fn draw_rounded_rect_path(
-    context: &gtk4::cairo::Context,
+    context: &cairo::Context,
     x: f64,
     y: f64,
     width: f64,
@@ -1298,24 +1706,21 @@ fn apply_corner_radius(image: &mut RgbaImage, radius: f64) {
     let Some(source_surface) = rgba_image_to_surface(image) else {
         return;
     };
-    let stride = match gtk4::cairo::Format::ARgb32.stride_for_width(width) {
+    let stride = match cairo::Format::ARgb32.stride_for_width(width) {
         Ok(stride) => stride,
         Err(_) => return,
     };
-    let mut clipped_surface = match gtk4::cairo::ImageSurface::create(
-        gtk4::cairo::Format::ARgb32,
-        width as i32,
-        height as i32,
-    ) {
-        Ok(surface) => surface,
-        Err(_) => return,
-    };
+    let mut clipped_surface =
+        match cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, height as i32) {
+            Ok(surface) => surface,
+            Err(_) => return,
+        };
     {
-        let context = match gtk4::cairo::Context::new(&clipped_surface) {
+        let context = match cairo::Context::new(&clipped_surface) {
             Ok(context) => context,
             Err(_) => return,
         };
-        context.set_antialias(gtk4::cairo::Antialias::Best);
+        context.set_antialias(cairo::Antialias::Best);
         draw_rounded_rect_path(&context, 0.0, 0.0, width as f64, height as f64, radius);
         context.clip();
         if context

@@ -10,8 +10,11 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, sync_channel};
+use std::sync::Mutex;
 
 use anyhow::{anyhow, Result};
+use rayon::prelude::*;
 
 use super::camera_time::TimeMapping;
 use super::model::VideoEditState;
@@ -192,6 +195,108 @@ impl Encoder {
     }
 }
 
+/// Screen pixels composited side by side, at most.
+const BATCH_BYTES: usize = 192 * 1024 * 1024;
+/// Batches between the decoders and the encoder: one each being read,
+/// composited and written.
+const BATCHES_IN_FLIGHT: usize = 3;
+
+/// One output frame on its way from the decoders to the encoder. Jobs are
+/// reused, so their buffers are allocated once.
+#[derive(Default)]
+struct Job {
+    screen: Vec<u8>,
+    camera: Vec<u8>,
+    camera_size: (u32, u32),
+    /// The camera's place on this frame, oldest motion blur sample first;
+    /// empty when the frame shows no camera.
+    layouts: Vec<webcam::LayoutFrame>,
+}
+
+#[derive(Default)]
+struct Batch {
+    jobs: Vec<Job>,
+    len: usize,
+}
+
+/// The camera track read forward in step with the output, so its decoder is
+/// reopened only when the track position jumps.
+#[derive(Default)]
+struct CameraFeed {
+    reader: Option<webcam::TrackReader>,
+    /// Track time of the frame the reader yields next.
+    next: f64,
+    frame: Vec<u8>,
+    size: (u32, u32),
+}
+
+impl CameraFeed {
+    /// Bring `frame` to the track instant `target`.
+    fn advance(&mut self, export: &WebcamExport, target: f64, fps: f64, size: (u32, u32)) {
+        let scale = export.time_scale();
+        let step = 1.0 / (scale * fps);
+        let ahead = (target - self.next) / step;
+        // Behind by a frame is a held first or last frame; up to a second ahead
+        // is quicker to read through than to seek.
+        if self.reader.is_none() || ahead < -1.5 || ahead > fps {
+            let seconds = (export.track_seconds - target).max(0.0) * scale + 1.0;
+            self.reader =
+                webcam::TrackReader::open(&export.path, target, seconds, fps, size, scale, 0.0);
+            self.next = target;
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        while self.next <= target + step * 0.5 {
+            if let Some((pixels, size)) = reader.next_frame() {
+                self.frame.clear();
+                self.frame.extend_from_slice(pixels);
+                self.size = size;
+            }
+            self.next += step;
+        }
+    }
+}
+
+/// Draw one job's camera over its screen.
+fn composite(
+    job: &mut Job,
+    size: (u32, u32),
+    export: &WebcamExport,
+    cutouts: &Mutex<Vec<super::cutout::CutoutProcessor>>,
+) {
+    let Some(now) = job.layouts.last() else {
+        return;
+    };
+    let mask = (now.cutout > 1e-3)
+        .then(|| {
+            let idle = cutouts.lock().ok()?.pop();
+            let mut processor = idle.or_else(|| super::cutout::CutoutProcessor::new().ok())?;
+            let mask = processor.matte(&job.camera, job.camera_size).ok();
+            cutouts.lock().ok()?.push(processor);
+            mask
+        })
+        .flatten()
+        .map(|mut mask| {
+            webcam::refine_matte(
+                &mut mask,
+                job.camera_size,
+                export.layouts.cutout_softness,
+                export.layouts.cutout_inset * f64::from(job.camera_size.0)
+                    / f64::from(export.source_size.0.max(1)),
+            );
+            mask
+        });
+    let _ = webcam::composite_layout_trail_into(
+        &mut job.screen,
+        size,
+        &job.layouts,
+        &job.camera,
+        job.camera_size,
+        mask.as_deref(),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_pass(
     state: &VideoEditState,
@@ -212,7 +317,7 @@ fn render_pass(
     let mut encoder = Encoder::open(
         output, input, width, height, fps, video_args, hw_input, upload,
     )?;
-    let stdout = &mut encoder.stdin.as_mut().expect("encoder stdin");
+    let mut stdin = encoder.stdin.take().expect("encoder stdin");
     let mapping = TimeMapping::from_state(state);
     let screen_aspect =
         f64::from(state.metadata.width.max(1)) / f64::from(state.metadata.height.max(1));
@@ -220,192 +325,143 @@ fn render_pass(
     let camera_aspect = f64::from(webcam_export.source_size.0.max(1))
         / f64::from(webcam_export.source_size.1.max(1));
     let camera_size = webcam::camera_decode_size(webcam_export.source_size, size);
-    let mut cutout: Option<super::cutout::CutoutProcessor> = None;
-    let mut reader: Option<webcam::TrackReader> = None;
-    let mut reader_time = 0.0;
-    let mut previous_camera: Option<(Vec<u8>, (u32, u32))> = None;
-    let mut pixels = vec![0u8; frame_len];
+    let layout_at = |composition: f64, source_time: f64| {
+        let shrink = webcam::zoom_shrink_at(
+            &state.zoom_clips,
+            composition,
+            state.zoom_camera.lead_in_seconds(),
+        );
+        let frame = webcam_export.layouts.frame_at_staged(
+            composition,
+            webcam_export.settings,
+            StageShape {
+                aspect: video_aspect,
+                screen_aspect,
+                split_gap: webcam_export.split_gap,
+                pane_radius: webcam_export.pane_radius,
+                split_rest: 0.0,
+                canvas: webcam::Rect::full(),
+            },
+            camera_aspect,
+            shrink,
+        );
+        webcam::hide_for_silence(
+            frame,
+            webcam::silence_hide_at(
+                &webcam_export.silence,
+                source_time,
+                webcam_export.settings.hide_during_silence,
+            ),
+        )
+    };
 
-    let render_result = (|| -> Result<()> {
-        for index in 0..total_frames {
+    let batch_len = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .min(BATCH_BYTES / frame_len.max(1))
+        .clamp(1, 16);
+    let (decoded_tx, decoded_rx) = sync_channel::<Batch>(1);
+    let (composited_tx, composited_rx) = sync_channel::<Batch>(1);
+    let (spent_tx, spent_rx) = channel::<Batch>();
+    for _ in 0..BATCHES_IN_FLIGHT {
+        let _ = spent_tx.send(Batch::default());
+    }
+
+    // This thread decodes, one composites on every core and one feeds the
+    // encoder, so none of the three waits for the others' pipes.
+    let render_result = std::thread::scope(|scope| -> Result<()> {
+        scope.spawn(move || {
+            let cutouts = Mutex::new(Vec::new());
+            for mut batch in decoded_rx {
+                batch.jobs[..batch.len]
+                    .par_iter_mut()
+                    .for_each(|job| composite(job, size, webcam_export, &cutouts));
+                if composited_tx.send(batch).is_err() {
+                    break;
+                }
+            }
+        });
+        let writer = scope.spawn(move || -> Result<()> {
+            for batch in composited_rx {
+                for job in &batch.jobs[..batch.len] {
+                    stdin.write_all(&job.screen).map_err(|error| {
+                        anyhow!("the camera-layer export encoder closed: {error}")
+                    })?;
+                }
+                let _ = spent_tx.send(batch);
+            }
+            Ok(())
+        });
+
+        let mut feed = CameraFeed::default();
+        let mut index = 0;
+        let read = loop {
+            // Nothing comes back once the encoder has stopped taking frames.
+            let Ok(mut batch) = spent_rx.recv() else {
+                break Ok(());
+            };
+            batch.len = 0;
+            while batch.len < batch_len && index < total_frames {
+                if cancellation_requested(cancellation) {
+                    break;
+                }
+                if batch.jobs.len() == batch.len {
+                    batch.jobs.push(Job::default());
+                }
+                let job = &mut batch.jobs[batch.len];
+                job.screen.resize(frame_len, 0);
+                if decoder.stdout.read_exact(&mut job.screen).is_err() {
+                    index = total_frames;
+                    break;
+                }
+                job.layouts.clear();
+                let composition = index as f64 / fps;
+                let source_time = mapping
+                    .source_at(composition)
+                    .unwrap_or(state.trim_start_seconds + composition);
+                let frame = layout_at(composition, source_time);
+                if frame.camera_alpha > 0.0 {
+                    let target = webcam_export
+                        .track_at(source_time)
+                        .clamp(0.0, webcam_export.last_frame.max(0.0));
+                    feed.advance(webcam_export, target, fps, camera_size);
+                    if !feed.frame.is_empty() {
+                        job.camera.clone_from(&feed.frame);
+                        job.camera_size = feed.size;
+                        let strength = webcam::camera_blur_strength(
+                            state.zoom_camera.motion_blur,
+                            fps,
+                            frame.camera_alpha,
+                        );
+                        let span = strength / fps;
+                        let count = if strength > 0.0 {
+                            let before = layout_at((composition - span).max(0.0), source_time);
+                            webcam::trail_sample_count(frame, before, size)
+                        } else {
+                            1
+                        };
+                        job.layouts.extend((1..count).map(|sample| {
+                            let back = span * (count - sample) as f64 / (count - 1) as f64;
+                            layout_at((composition - back).max(0.0), source_time)
+                        }));
+                        job.layouts.push(frame);
+                    }
+                }
+                batch.len += 1;
+                index += 1;
+            }
             if cancellation_requested(cancellation) {
-                anyhow::bail!("export cancelled");
+                break Err(anyhow!("export cancelled"));
             }
-            if decoder.stdout.read_exact(&mut pixels).is_err() {
-                break;
+            if batch.len == 0 || decoded_tx.send(batch).is_err() {
+                break Ok(());
             }
-            let composition = index as f64 / fps;
-            let source_time = mapping
-                .source_at(composition)
-                .unwrap_or(state.trim_start_seconds + composition);
-            let zoom_shrink = webcam::zoom_shrink_at(
-                &state.zoom_clips,
-                composition,
-                state.zoom_camera.lead_in_seconds(),
-            );
-            let frame = webcam_export.layouts.frame_at_staged(
-                composition,
-                webcam_export.settings,
-                StageShape {
-                    aspect: video_aspect,
-                    screen_aspect,
-                    split_gap: webcam_export.split_gap,
-                    pane_radius: webcam_export.pane_radius,
-                    split_rest: 0.0,
-                    canvas: webcam::Rect::full(),
-                },
-                camera_aspect,
-                zoom_shrink,
-            );
-            let frame = webcam::hide_for_silence(
-                frame,
-                webcam::silence_hide_at(
-                    &webcam_export.silence,
-                    source_time,
-                    webcam_export.settings.hide_during_silence,
-                ),
-            );
-            let mut camera_frame: Option<(Vec<u8>, (u32, u32))> = None;
-            if frame.camera_alpha > 0.0 {
-                let target = webcam_export
-                    .track_at(source_time)
-                    .clamp(0.0, webcam_export.last_frame.max(0.0));
-                let needs_reader = reader.is_none()
-                    || target < reader_time - 0.35 / fps
-                    || (target - reader_time) > 0.35 / fps;
-                if needs_reader {
-                    reader = None;
-                    let remaining = total_frames.saturating_sub(index) as f64 / fps;
-                    reader = webcam::TrackReader::open(
-                        &webcam_export.path,
-                        target,
-                        remaining,
-                        fps,
-                        camera_size,
-                        1.0,
-                        0.0,
-                    );
-                    reader_time = target;
-                }
-                if let Some(active) = reader.as_mut() {
-                    if let Some((pixels, size)) = active.next_frame() {
-                        camera_frame = Some((pixels.to_vec(), size));
-                    }
-                }
-                if camera_frame.is_none() {
-                    camera_frame = previous_camera.clone();
-                }
-                reader_time += 1.0 / fps;
-            }
-            if let Some(decoded) = camera_frame.as_ref() {
-                previous_camera = Some(decoded.clone());
-            }
-            if let Some((camera_pixels, camera_decoded_size)) = camera_frame.as_ref() {
-                let mut mask = if frame.cutout > 1e-3 {
-                    if cutout.is_none() {
-                        cutout = super::cutout::CutoutProcessor::new().ok();
-                    }
-                    cutout
-                        .as_mut()
-                        .and_then(|processor| {
-                            processor.matte(camera_pixels, *camera_decoded_size).ok()
-                        })
-                        .map(|mut mask| {
-                            webcam::refine_matte(
-                                &mut mask,
-                                *camera_decoded_size,
-                                webcam_export.layouts.cutout_softness,
-                                webcam_export.layouts.cutout_inset
-                                    * f64::from(camera_decoded_size.0)
-                                    / f64::from(webcam_export.source_size.0.max(1)),
-                            );
-                            mask
-                        })
-                } else {
-                    None
-                };
-                let strength = webcam::camera_blur_strength(
-                    state.zoom_camera.motion_blur,
-                    fps,
-                    frame.camera_alpha,
-                );
-                if strength > 0.0 {
-                    let span = strength / fps;
-                    let layout_at = |time: f64| {
-                        let shrink = webcam::zoom_shrink_at(
-                            &state.zoom_clips,
-                            time,
-                            state.zoom_camera.lead_in_seconds(),
-                        );
-                        let frame = webcam_export.layouts.frame_at_staged(
-                            time,
-                            webcam_export.settings,
-                            StageShape {
-                                aspect: video_aspect,
-                                screen_aspect,
-                                split_gap: webcam_export.split_gap,
-                                pane_radius: webcam_export.pane_radius,
-                                split_rest: 0.0,
-                                canvas: webcam::Rect::full(),
-                            },
-                            camera_aspect,
-                            shrink,
-                        );
-                        webcam::hide_for_silence(
-                            frame,
-                            webcam::silence_hide_at(
-                                &webcam_export.silence,
-                                source_time,
-                                webcam_export.settings.hide_during_silence,
-                            ),
-                        )
-                    };
-                    let before = layout_at((composition - span).max(0.0));
-                    let count = webcam::trail_sample_count(frame, before, size);
-                    if count > 1 {
-                        let frames: Vec<_> = (0..count)
-                            .map(|sample| {
-                                let back = span * (count - 1 - sample) as f64 / (count - 1) as f64;
-                                layout_at((composition - back).max(0.0))
-                            })
-                            .collect();
-                        let _ = webcam::composite_layout_trail_into(
-                            &mut pixels,
-                            size,
-                            &frames,
-                            camera_pixels,
-                            *camera_decoded_size,
-                            mask.as_deref(),
-                        );
-                    } else {
-                        let _ = webcam::composite_layout_into(
-                            &mut pixels,
-                            size,
-                            frame,
-                            camera_pixels,
-                            *camera_decoded_size,
-                            mask.as_deref(),
-                        );
-                    }
-                } else {
-                    let _ = webcam::composite_layout_into(
-                        &mut pixels,
-                        size,
-                        frame,
-                        camera_pixels,
-                        *camera_decoded_size,
-                        mask.as_deref(),
-                    );
-                }
-                mask = None;
-            }
-            stdout
-                .write_all(&pixels)
-                .map_err(|error| anyhow!("the camera-layer export encoder closed: {error}"))?;
-        }
-        Ok(())
-    })();
-    drop(encoder.stdin.take());
+        };
+        drop(decoded_tx);
+        let written = writer
+            .join()
+            .map_err(|_| anyhow!("the camera-layer export writer stopped"))?;
+        read.and(written)
+    });
     let _ = decoder.child.kill();
     let _ = decoder.child.wait();
     if let Err(error) = render_result {
@@ -510,6 +566,89 @@ mod tests {
             bubble[1] > 100 && bubble[0] < 120,
             "camera lands green: {bubble:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pixel_at(path: &Path, seconds: f64, x: usize, y: usize) -> [u8; 3] {
+        let output = super::super::ffmpeg::ffmpeg_command()
+            .args(["-hide_banner", "-loglevel", "error", "-ss"])
+            .arg(format!("{seconds}"))
+            .arg("-i")
+            .arg(path)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .expect("ffmpeg decodes the frame");
+        assert!(output.status.success());
+        let offset = (y * 320 + x) * 3;
+        [
+            output.stdout[offset],
+            output.stdout[offset + 1],
+            output.stdout[offset + 2],
+        ]
+    }
+
+    #[test]
+    fn an_imported_clip_plays_at_its_own_speed_and_holds_its_last_frame() {
+        if super::super::ffmpeg::ffmpeg_command()
+            .arg("-version")
+            .output()
+            .is_err()
+            || super::super::hardware_encode::software_h264_encoder().is_none()
+        {
+            assert!(std::env::var_os("APEXSHOT_REQUIRE_MEDIA_TESTS").is_none());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "apexshot-webcam-speed-{}-{}",
+            std::process::id(),
+            EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Green, then blue after half a second, then white: longer than the
+        // recording it is laid over.
+        let long = dir.join("long.mp4");
+        let status = super::super::ffmpeg::ffmpeg_command()
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("color=c=green:s=320x180:r=30:d=0.5[a];color=c=blue:s=320x180:r=30:d=0.5[b];color=c=white:s=320x180:r=30:d=2[c];[a][b][c]concat=n=3")
+            .args(["-pix_fmt", "yuv420p", "-c:v", "libx264"])
+            .arg(&long)
+            .status()
+            .expect("ffmpeg starts");
+        assert!(status.success());
+        let short = dir.join("short.mp4");
+        make_video(&short, "green", 0.3);
+
+        for (camera, late) in [(long, [0, 0, 255]), (short, [0, 128, 0])] {
+            let screen = dir.join("screen.mp4");
+            let _ = std::fs::remove_file(&screen);
+            make_video(&screen, "red", 1.0);
+            let mut state = VideoEditState::new(VideoMetadata {
+                path: screen.clone(),
+                duration_seconds: 1.0,
+                width: 320,
+                height: 180,
+                file_size_bytes: std::fs::metadata(&screen).unwrap().len(),
+                has_audio: false,
+                frame_rate: 30.0,
+            });
+            state.trim_end_seconds = 1.0;
+            state.webcam_clip = Some(camera);
+            state.webcam_layouts = Some(webcam::LayoutSettings {
+                default_layout: webcam::CameraLayout::FullscreenCamera,
+                ..webcam::LayoutSettings::default()
+            });
+            assert!(apply(&state, &screen, None).expect("webcam export pass succeeds"));
+            let near = |seconds, want: [u8; 3]| {
+                let got = pixel_at(&screen, seconds, 160, 90);
+                assert!(
+                    got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 40),
+                    "at {seconds}s: {got:?}, wanted {want:?}"
+                );
+            };
+            near(0.2, [0, 128, 0]);
+            near(0.8, late);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

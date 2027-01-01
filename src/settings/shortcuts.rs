@@ -108,13 +108,13 @@ fn unmodified_shortcut_key(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ShortcutKeyOutcome {
+pub(super) enum ShortcutKeyOutcome {
     Ignore,
     Disable,
     Capture { parts: Vec<String>, label: String },
 }
 
-fn handle_shortcut_key(
+pub(super) fn handle_shortcut_key(
     suppression_ready: bool,
     key_name: &str,
     ctrl: bool,
@@ -138,12 +138,12 @@ fn handle_shortcut_key(
 }
 
 #[cfg(target_os = "windows")]
-fn request_hotkey_suppressed(suppressed: bool) -> bool {
+pub(super) fn request_hotkey_suppressed(suppressed: bool) -> bool {
     set_daemon_hotkey_suppressed(suppressed).is_ok()
 }
 
 #[cfg(not(target_os = "windows"))]
-fn request_hotkey_suppressed(suppressed: bool) -> bool {
+pub(super) fn request_hotkey_suppressed(suppressed: bool) -> bool {
     std::thread::spawn(move || {
         let _ = set_daemon_hotkey_suppressed(suppressed);
     });

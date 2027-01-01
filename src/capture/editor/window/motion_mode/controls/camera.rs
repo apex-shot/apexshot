@@ -30,7 +30,7 @@ pub(super) fn edge_label(effect: MotionEdgeAnimation) -> String {
 }
 
 pub(super) fn paint_effect_glyph(
-    cr: &gtk4::cairo::Context,
+    cr: &cairo::Context,
     effect: MotionEdgeAnimation,
     width: f64,
     height: f64,

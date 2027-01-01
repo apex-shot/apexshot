@@ -31,6 +31,12 @@ pub fn run_card(kind: CardKind) -> i32 {
         return 0;
     };
 
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if crate::rune_cards::selected() {
+        crate::rune_cards::ai_names::run(kind, ai_named_count());
+        return 0;
+    }
+
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)

@@ -23,17 +23,17 @@ use std::sync::{Arc, Mutex};
 /// maps to a dimension pair in `FRAME_ASPECT_RATIOS`, which is the model's one
 /// source for the generic frame sizes. 21:9 is kept after the standard grid
 /// so the video editor's ultrawide option remains reachable.
-const PICKER_RATIO_ORDER: [&str; 10] = [
+pub(in crate::recording::editor) const PICKER_RATIO_ORDER: [&str; 10] = [
     "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "21:9",
 ];
 
 #[derive(Debug, Clone, Copy)]
-struct SocialFrame {
-    key: &'static str,
-    name: &'static str,
-    ratio: &'static str,
-    width: u32,
-    height: u32,
+pub(in crate::recording::editor) struct SocialFrame {
+    pub(in crate::recording::editor) key: &'static str,
+    pub(in crate::recording::editor) name: &'static str,
+    pub(in crate::recording::editor) ratio: &'static str,
+    pub(in crate::recording::editor) width: u32,
+    pub(in crate::recording::editor) height: u32,
 }
 
 const INSTAGRAM_FRAMES: [SocialFrame; 3] = [
@@ -125,7 +125,7 @@ const PINTEREST_FRAMES: [SocialFrame; 3] = [
     },
 ];
 
-const SOCIAL_GROUPS: [(&str, &[SocialFrame]); 4] = [
+pub(in crate::recording::editor) const SOCIAL_GROUPS: [(&str, &[SocialFrame]); 4] = [
     ("Instagram", &INSTAGRAM_FRAMES),
     ("Twitter", &TWITTER_FRAMES),
     ("YouTube", &YOUTUBE_FRAMES),
@@ -149,7 +149,7 @@ struct FrameTile {
     button: Button,
 }
 
-fn ratio_size(label: &str) -> Option<(u32, u32)> {
+pub(in crate::recording::editor) fn ratio_size(label: &str) -> Option<(u32, u32)> {
     FRAME_ASPECT_RATIOS
         .iter()
         .find(|(candidate, _, _)| *candidate == label)

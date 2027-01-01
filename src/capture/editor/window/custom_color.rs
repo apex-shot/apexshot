@@ -1,5 +1,5 @@
 use crate::capture::editor::ui_support::ui_px;
-use gtk4::cairo::{Context, LinearGradient};
+use cairo::{Context, LinearGradient};
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, DrawingArea, Label, Orientation, Overlay, Revealer, Scale,
@@ -297,8 +297,7 @@ mod tests {
 
     #[test]
     fn opacity_track_fades_from_checkerboard_to_selected_color() {
-        let mut surface =
-            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 100, 12).unwrap();
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 100, 12).unwrap();
         let context = Context::new(&surface).unwrap();
         draw_opacity_track(&context, 100.0, 12.0, DrawColor::new(1.0, 0.0, 0.0, 1.0));
         drop(context);

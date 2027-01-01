@@ -6,7 +6,7 @@
 //! preserving its average color rather than pulling it toward gray. The
 //! captured card is composited on top afterwards, so the screenshot stays clean.
 
-use gtk4::cairo::{Context, Extend, Filter, Format, ImageSurface, Operator, SurfacePattern};
+use cairo::{Context, Extend, Filter, Format, ImageSurface, Operator, SurfacePattern};
 use image::{Rgba, RgbaImage};
 use std::cell::RefCell;
 

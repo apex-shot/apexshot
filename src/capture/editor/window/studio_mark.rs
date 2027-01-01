@@ -6,7 +6,7 @@
 //! uploads go through the Studio card, which stops them before any pixels are
 //! written.
 
-use gtk4::cairo::{Context, ImageSurface, Operator};
+use cairo::{Context, ImageSurface, Operator};
 use gtk4::{glib, prelude::*, DrawingArea};
 use image::RgbaImage;
 use std::cell::Cell;
@@ -209,7 +209,7 @@ pub(super) fn install_redraw_when(drawing_area: &DrawingArea, due: impl Fn() -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gtk4::cairo::{Context, Format, ImageSurface};
+    use cairo::{Context, Format, ImageSurface};
 
     #[test]
     fn the_mark_is_due_only_for_a_studio_style_without_a_licence() {

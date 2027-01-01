@@ -5,7 +5,7 @@
 //! effect routine the compositor uses, so a hover shows the real motion
 //! without touching the project.
 
-use gtk4::cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
@@ -20,8 +20,7 @@ use crate::capture::editor::window::motion_render::{
 };
 use crate::i18n::t;
 use crate::recording::editor::model::{
-    MotionAppearance, MotionEdgeAnimation, MotionFrame, MotionTextAnimation as Glyph,
-    MotionTransform,
+    MotionAppearance, MotionEdgeAnimation, MotionFrame, MotionTransform,
 };
 
 use super::super::{MotionRuntime, MotionSession, Redraw};
@@ -35,23 +34,8 @@ const HOVER_MS: u64 = 900;
 const HOVER_SECONDS: f64 = HOVER_MS as f64 / 1000.0;
 const TICK_MS: u64 = 33;
 
-/// Every effect in the order the gallery lists them.
-const EFFECTS: [MotionEdgeAnimation; 14] = [
-    MotionEdgeAnimation::None,
-    MotionEdgeAnimation::Fade,
-    MotionEdgeAnimation::Focus,
-    MotionEdgeAnimation::ZoomIn,
-    MotionEdgeAnimation::ZoomOut,
-    MotionEdgeAnimation::Left,
-    MotionEdgeAnimation::Right,
-    MotionEdgeAnimation::Top,
-    MotionEdgeAnimation::Bottom,
-    MotionEdgeAnimation::Rise,
-    MotionEdgeAnimation::Drop,
-    MotionEdgeAnimation::Pop,
-    MotionEdgeAnimation::Emerge,
-    MotionEdgeAnimation::Reveal,
-];
+pub(super) use crate::capture::editor::window::font_previews::effect_label;
+use crate::capture::editor::window::font_previews::{effect_glyph, EFFECTS};
 
 /// The cache key of one snapshot: a new card, appearance, frame or sampled
 /// pose all invalidate it.
@@ -402,25 +386,6 @@ fn install_hover(
     });
 }
 
-pub(super) fn effect_label(effect: MotionEdgeAnimation) -> &'static str {
-    match effect {
-        MotionEdgeAnimation::None => "None",
-        MotionEdgeAnimation::Fade => "Fade",
-        MotionEdgeAnimation::Focus => "Focus",
-        MotionEdgeAnimation::ZoomIn => "Zoom In",
-        MotionEdgeAnimation::ZoomOut => "Zoom Out",
-        MotionEdgeAnimation::Left => "Left",
-        MotionEdgeAnimation::Right => "Right",
-        MotionEdgeAnimation::Top => "Top",
-        MotionEdgeAnimation::Bottom => "Bottom",
-        MotionEdgeAnimation::Rise => "Rise",
-        MotionEdgeAnimation::Drop => "Drop",
-        MotionEdgeAnimation::Pop => "Pop",
-        MotionEdgeAnimation::Emerge => "Emerge",
-        MotionEdgeAnimation::Reveal => "Reveal",
-    }
-}
-
 fn paint_snapshot(cr: &Context, surface: &ImageSurface, width: f64, height: f64, opacity: f64) {
     let _ = cr.save();
     let scale = (width / f64::from(SNAPSHOT_WIDTH)).min(height / f64::from(SNAPSHOT_HEIGHT));
@@ -432,27 +397,6 @@ fn paint_snapshot(cr: &Context, surface: &ImageSurface, width: f64, height: f64,
     let _ = cr.set_source_surface(surface, 0.0, 0.0);
     let _ = cr.paint_with_alpha(opacity);
     let _ = cr.restore();
-}
-
-fn effect_glyph(effect: MotionEdgeAnimation) -> Glyph {
-    // Use the same visual vocabulary in both animation pickers, without
-    // coupling the camera's playback or persisted effects to text.
-    match effect {
-        MotionEdgeAnimation::None => Glyph::None,
-        MotionEdgeAnimation::Fade => Glyph::Fade,
-        MotionEdgeAnimation::Focus => Glyph::Focus,
-        MotionEdgeAnimation::ZoomIn => Glyph::ZoomIn,
-        MotionEdgeAnimation::ZoomOut => Glyph::ZoomOut,
-        MotionEdgeAnimation::Left => Glyph::SlideFromRight,
-        MotionEdgeAnimation::Right => Glyph::SlideFromLeft,
-        MotionEdgeAnimation::Top => Glyph::FadeUp,
-        MotionEdgeAnimation::Bottom => Glyph::FadeDown,
-        MotionEdgeAnimation::Rise => Glyph::Lift,
-        MotionEdgeAnimation::Drop => Glyph::Sink,
-        MotionEdgeAnimation::Pop => Glyph::Pop,
-        MotionEdgeAnimation::Emerge => Glyph::Twinkle,
-        MotionEdgeAnimation::Reveal => Glyph::Reveal,
-    }
 }
 
 fn paint_glyph(

@@ -65,7 +65,7 @@ pub(super) fn build_arrow_thickness_preview(
         } else {
             context.set_source_rgba(241.0 / 255.0, 241.0 / 255.0, 243.0 / 255.0, 0.92);
         }
-        context.set_line_cap(gtk4::cairo::LineCap::Round);
+        context.set_line_cap(cairo::LineCap::Round);
         context.set_line_width(stroke_width);
         let center_y = f64::from(height) / 2.0;
         context.move_to(3.0, center_y);
@@ -210,7 +210,8 @@ use super::ui_support::{
 };
 
 const TEXT_SIZE_OPTIONS: [i32; 12] = [12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72];
-const TEXT_FONT_FAMILIES: [&str; 5] = ["Sans", "Serif", "Monospace", "Fantasy", "Cursive"];
+pub(crate) const TEXT_FONT_FAMILIES: [&str; 5] =
+    ["Sans", "Serif", "Monospace", "Fantasy", "Cursive"];
 const OBFUSCATE_METHOD_OPTIONS: [(super::types::ObfuscateMethod, &str); 3] = [
     (super::types::ObfuscateMethod::Pixelate, "Pixelate"),
     (super::types::ObfuscateMethod::Blur, "Blur"),
@@ -317,20 +318,20 @@ mod color_control;
 pub mod color_picker;
 pub mod colors_panel;
 #[allow(dead_code)]
-mod cursor;
+pub(in crate::capture::editor) mod cursor;
 mod custom_color;
 mod effects;
 mod empty_state;
-mod events;
+pub(in crate::capture::editor) mod events;
 mod floating_bar;
 mod focus_bar;
-mod font_previews;
+pub(super) mod font_previews;
 mod footer;
 mod highlighter_bar;
 mod inspectors;
 mod look_chip;
 mod motion_host;
-pub(in crate::capture::editor::window) mod motion_mode;
+pub(super) mod motion_mode;
 // Cast light painter is shared with the static preview/export paths.
 pub(crate) mod motion_render;
 mod motion_timeline;
@@ -338,7 +339,7 @@ mod number_bar;
 mod obfuscate_bar;
 mod picker_placement;
 mod static_transform_panel;
-mod static_transform_preview;
+pub(in crate::capture::editor) mod static_transform_preview;
 mod stroke_bar;
 mod studio_mark;
 mod text_bar;
@@ -354,9 +355,21 @@ pub mod icon_names {
     include!(concat!(env!("OUT_DIR"), "/icon_names.rs"));
 }
 
+#[cfg(feature = "rune-image-editor")]
+fn rune_image_editor_requested() -> bool {
+    std::env::var("APEXSHOT_IMAGE_EDITOR_BACKEND")
+        .map(|value| value.eq_ignore_ascii_case("rune"))
+        .unwrap_or(false)
+}
+
 pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {
     if !path.exists() {
         return Err(EditorError::MissingFile(path));
+    }
+
+    #[cfg(feature = "rune-image-editor")]
+    if rune_image_editor_requested() {
+        return super::rune_image_editor::open_image_editor(Some(path));
     }
 
     crate::usage_telemetry::record_editor_opened();
@@ -378,6 +391,11 @@ pub fn open_image_editor(path: PathBuf) -> Result<(), EditorError> {
 /// Open the image editor without a pre-selected file.
 /// Shows a drop-zone / file-picker window so the user can bring their own image.
 pub fn open_image_editor_empty() -> Result<(), EditorError> {
+    #[cfg(feature = "rune-image-editor")]
+    if rune_image_editor_requested() {
+        return super::rune_image_editor::open_image_editor(None);
+    }
+
     crate::usage_telemetry::record_editor_opened();
 
     let app = Application::builder()
@@ -676,7 +694,7 @@ fn setup_image_loading_shell(app: &Application, initial_image_path: Option<PathB
     window.present();
 }
 
-fn load_editor_image(path: &std::path::Path) -> Result<image::RgbaImage, String> {
+pub(super) fn load_editor_image(path: &std::path::Path) -> Result<image::RgbaImage, String> {
     if let Ok(Some(original)) = crate::annotations::load_original_image(path) {
         return Ok(original);
     }

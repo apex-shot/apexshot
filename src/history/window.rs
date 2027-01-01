@@ -29,7 +29,9 @@ use crate::settings::windowing::{
 #[cfg(not(target_os = "windows"))]
 use super::cloud_page::build_cloud_page;
 #[cfg(not(target_os = "windows"))]
-use super::edits_page::{build_edits_page, EditsKind};
+use super::edits::EditsKind;
+#[cfg(not(target_os = "windows"))]
+use super::edits_page::build_edits_page;
 use super::local_page::build_local_page;
 use super::scan::MediaKind;
 
@@ -93,7 +95,7 @@ impl HistoryToast {
 }
 
 /// Build the History `ApplicationWindow`, following the Settings shell exactly.
-pub fn build_history_window(app: &Application) {
+pub fn build_history_window(app: &Application, on_cloud: bool) {
     static INIT_ICONS: Once = Once::new();
     INIT_ICONS.call_once(|| {
         relm4_icons::initialize_icons(
@@ -472,11 +474,17 @@ pub fn build_history_window(app: &Application) {
     #[cfg(target_os = "windows")]
     crate::platform::center_on_pointer_screen(&window);
     window.present();
+    let first_page = on_cloud
+        .then(|| labels.iter().position(|(name, _)| *name == t("Cloud")))
+        .flatten();
     if !deferred_pages.is_empty() {
         let stack = stack.clone();
         gtk4::glib::idle_add_local_once(move || {
             for (widget, name, title) in deferred_pages {
                 stack.add_titled(&widget, Some(&name), &title);
+            }
+            if let Some(index) = first_page {
+                stack.set_visible_child_name(&index.to_string());
             }
         });
     }

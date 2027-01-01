@@ -227,9 +227,9 @@ pub(super) fn wire_canvas_click(
             if inside_bounds {
                 let mut st = state_click.lock().unwrap();
                 if let Some(input) = st.active_text_input.as_ref() {
-                    let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1)
+                    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1)
                         .expect("create caret hit-test surface");
-                    let context = gtk4::cairo::Context::new(&surface)
+                    let context = cairo::Context::new(&surface)
                         .expect("create caret hit-test context");
                     let font = FontSettings {
                         family: st.text_font_family.clone(),
@@ -485,11 +485,11 @@ pub(super) fn wire_canvas_click(
                                     position, text, font, max_width, ..
                                 }
                             ) = st.actions.get(index) {
-                                let surface = gtk4::cairo::ImageSurface::create(
-                                    gtk4::cairo::Format::ARgb32, 1, 1,
+                                let surface = cairo::ImageSurface::create(
+                                    cairo::Format::ARgb32, 1, 1,
                                 ).ok();
                                 surface.as_ref()
-                                    .and_then(|s| gtk4::cairo::Context::new(s).ok())
+                                    .and_then(|s| cairo::Context::new(s).ok())
                                     .map(|c| {
                                         let aw = max_width.unwrap_or_else(|| {
                                             (st.base_image.width() as f64 - position.x)

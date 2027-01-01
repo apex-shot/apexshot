@@ -65,8 +65,9 @@ struct LaunchPayload {
     attempt_id: String,
 }
 
-/// Proof that a GTK window emitted `map` in this process. Only this module can
-/// construct it, so a launch event cannot be sent before a real map.
+/// Proof that a window reached the screen in this process: a GTK `map`, or a
+/// Rune window's first frame. Only this module can construct it, so a launch
+/// event cannot be sent before either.
 pub(crate) struct WindowMapped(());
 
 fn pending_launch_attempt() -> &'static Mutex<Option<LaunchAttempt>> {
@@ -138,6 +139,13 @@ pub(crate) fn watch_window_map(window: &gtk4::ApplicationWindow, kind: LaunchWin
         }
         report_launch_window_shown(kind, WindowMapped(()));
     });
+}
+
+/// The Rune backend's counterpart of [`watch_window_map`], for its first-frame
+/// hook. The attempt is taken once, so later calls send nothing.
+#[cfg(any(feature = "rune-settings", feature = "rune-onboarding"))]
+pub(crate) fn report_rune_window_shown(window: LaunchWindow) {
+    report_launch_window_shown(window, WindowMapped(()));
 }
 
 fn should_report_with(config: &AppConfig, attempt: &LaunchAttempt) -> bool {

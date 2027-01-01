@@ -1211,7 +1211,7 @@ fn finish_image_export(
 /// Where the Motion export chooser opens and what it pre-fills: the same folder
 /// the video editor starts in (remembered export folder, else the Recordings
 /// folder, else XDG Videos), named from the still the editor opened.
-fn motion_export_suggestion(source_image: &Path) -> PathBuf {
+pub(in crate::capture::editor) fn motion_export_suggestion(source_image: &Path) -> PathBuf {
     let config = crate::config::load_config().sanitized();
     let fallback = crate::recording::recording_output_dir(&config);
     let dir = config.motion_export_dir(&fallback);
@@ -1225,7 +1225,7 @@ fn motion_export_suggestion(source_image: &Path) -> PathBuf {
 
 /// Motion is always encoded as MP4, so an extension-less or mis-typed choice
 /// from the Save chooser is corrected rather than written as-is.
-fn with_mp4_extension(mut destination: PathBuf) -> PathBuf {
+pub(in crate::capture::editor) fn with_mp4_extension(mut destination: PathBuf) -> PathBuf {
     let is_mp4 = destination
         .extension()
         .and_then(|ext| ext.to_str())

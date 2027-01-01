@@ -3,7 +3,7 @@ use crate::capture::editor::ui_support::ui_px_f;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk4::cairo::{Context, ImageSurface};
+use cairo::{Context, ImageSurface};
 use gtk4::{
     glib, prelude::*, Align, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry,
     EventControllerFocus, EventControllerScroll, EventControllerScrollFlags, FileChooserAction,
@@ -762,11 +762,7 @@ fn text_glyph_icon() -> DrawingArea {
             f64::from(color.blue()),
             0.58,
         );
-        cr.select_font_face(
-            "Sans",
-            gtk4::cairo::FontSlant::Normal,
-            gtk4::cairo::FontWeight::Bold,
-        );
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(f64::from(height) * 0.68);
         cr.move_to(2.0, f64::from(height) * 0.82);
         cr.show_text("A").ok();

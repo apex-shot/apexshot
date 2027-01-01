@@ -2,7 +2,7 @@
 //! the canvas while an unlicensed document uses a Studio style. It is never
 //! part of an export; the export gate blocks unlicensed styled output.
 
-use gtk4::cairo::{Context, Format, ImageSurface, LineJoin};
+use cairo::{Context, Format, ImageSurface, LineJoin};
 use gtk4::pango;
 
 use super::render::rounded_rect_path;
@@ -329,7 +329,7 @@ fn icon(context: &Context, mark: MarkRect) {
     context.curve_to(a.0, a.1, b.0, b.1, c.0, c.1);
     context.set_source_rgb(1.0, 1.0, 1.0);
     context.set_line_width(14.0 * unit);
-    context.set_line_cap(gtk4::cairo::LineCap::Round);
+    context.set_line_cap(cairo::LineCap::Round);
     context.set_line_join(LineJoin::Round);
     let _ = context.stroke();
     let _ = context.restore();
@@ -393,6 +393,7 @@ fn shadow(
 }
 
 fn text_layout(context: &Context, text: &str, size: f64, weight: pango::Weight) -> pango::Layout {
+    super::ui_support::use_bundled_fonts();
     let layout = pangocairo::functions::create_layout(context);
     let mut font = pango::FontDescription::new();
     font.set_family(FAMILY);

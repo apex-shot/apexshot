@@ -796,8 +796,10 @@ pub fn capabilities_for_image_style(
 
 pub fn capabilities_for_video(state: &VideoEditState) -> StudioCapabilities {
     let video_redaction = state.has_active_redactions();
+    let camera_cutout = crate::recording::editor::webcam::exports_cutout(state);
     if state.zoom_hidden {
         return StudioCapabilities {
+            camera_cutout,
             video_redaction,
             ..StudioCapabilities::default()
         };
@@ -835,6 +837,7 @@ pub fn capabilities_for_video(state: &VideoEditState) -> StudioCapabilities {
 
     StudioCapabilities {
         advanced_zoom: visible_zooms.iter().any(|clip| clip.instant) || nondefault_camera,
+        camera_cutout,
         video_redaction,
         ..StudioCapabilities::default()
     }
@@ -3021,6 +3024,60 @@ mod tests {
         assert!(capabilities.video_redaction);
         assert!(!capabilities.advanced_zoom);
         assert!(capabilities.requires_studio());
+    }
+
+    #[test]
+    fn only_a_cutout_the_export_shows_needs_studio() {
+        use crate::recording::editor::webcam::{
+            CameraLayout, LayerSettings, LayoutCue, LayoutSettings,
+        };
+        let cue = |at, layout| LayoutCue {
+            at,
+            layout,
+            position: None,
+            cutout_x: None,
+        };
+        let mut state = video_state();
+        state.webcam_clip = Some("camera.mp4".into());
+        state.webcam_layouts = Some(LayoutSettings::default());
+        assert!(!capabilities_for_video(&state).requires_studio());
+
+        let end = state.content_end_seconds();
+        let mut layouts = LayoutSettings {
+            cues: vec![cue(end + 1.0, CameraLayout::CameraCutout)],
+            ..LayoutSettings::default()
+        };
+        state.webcam_layouts = Some(layouts.clone());
+        assert!(!capabilities_for_video(&state).camera_cutout);
+
+        layouts.cues[0].at = 1.0;
+        state.webcam_layouts = Some(layouts);
+        assert!(capabilities_for_video(&state).camera_cutout);
+        // Hiding the zoom lane says nothing about the camera.
+        state.zoom_hidden = true;
+        assert!(capabilities_for_video(&state).camera_cutout);
+
+        // A default cutout replaced from the first instant never shows.
+        state.webcam_layouts = Some(LayoutSettings {
+            default_layout: CameraLayout::CameraCutout,
+            cues: vec![cue(0.0, CameraLayout::CameraOverlay)],
+            ..LayoutSettings::default()
+        });
+        assert!(!capabilities_for_video(&state).camera_cutout);
+
+        state.webcam_layouts = Some(LayoutSettings {
+            default_layout: CameraLayout::CameraCutout,
+            ..LayoutSettings::default()
+        });
+        assert!(capabilities_for_video(&state).camera_cutout);
+        state.webcam_settings = Some(LayerSettings {
+            enabled: false,
+            ..LayerSettings::default()
+        });
+        assert!(!capabilities_for_video(&state).camera_cutout);
+        state.webcam_settings = None;
+        state.webcam_clip = None;
+        assert!(!capabilities_for_video(&state).camera_cutout);
     }
 
     #[test]

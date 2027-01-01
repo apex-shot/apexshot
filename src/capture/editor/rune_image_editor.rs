@@ -1,0 +1,3560 @@
+//! Experimental Rune shell for the image editor.
+//!
+//! This module is gated behind the `rune-image-editor` feature and selected with
+//! `APEXSHOT_IMAGE_EDITOR_BACKEND=rune`; the GTK editor remains the default while the
+//! Rune implementation is brought to parity.
+
+#[path = "rune_image_editor/appearance.rs"]
+pub(crate) mod appearance;
+#[path = "rune_image_editor/canvas.rs"]
+mod canvas;
+#[path = "rune_image_editor/cloud_cards.rs"]
+pub(crate) mod cloud_cards;
+#[path = "rune_image_editor/context_menu.rs"]
+pub(crate) mod context_menu;
+#[path = "rune_image_editor/cursor.rs"]
+mod cursor;
+#[path = "rune_image_editor/fill.rs"]
+pub(crate) mod fill;
+#[path = "rune_image_editor/icons.rs"]
+pub(crate) mod icons;
+#[path = "rune_image_editor/interaction.rs"]
+mod interaction;
+#[path = "rune_image_editor/modal.rs"]
+pub(crate) mod modal;
+#[path = "rune_image_editor/motion.rs"]
+mod motion;
+use motion::Sample;
+#[path = "rune_image_editor/options.rs"]
+pub(crate) mod options;
+#[path = "rune_image_editor/output.rs"]
+mod output;
+#[path = "rune_image_editor/overlay.rs"]
+mod overlay;
+#[path = "rune_image_editor/picker.rs"]
+mod picker;
+#[path = "rune_image_editor/previews.rs"]
+mod previews;
+#[path = "rune_image_editor/render.rs"]
+mod render;
+#[path = "rune_image_editor/sidebar.rs"]
+mod sidebar;
+#[path = "rune_image_editor/theme.rs"]
+pub(crate) mod theme;
+#[path = "rune_image_editor/toolbar.rs"]
+mod toolbar;
+#[path = "rune_image_editor/transform.rs"]
+mod transform;
+#[path = "rune_image_editor/transport.rs"]
+pub(crate) mod transport;
+#[path = "rune_image_editor/upscale_sheet.rs"]
+mod upscale_sheet;
+#[path = "rune_image_editor/widgets.rs"]
+pub(crate) mod widgets;
+
+use rune::{
+    col, el, row, text, App, AppSpec, Color, ColorScheme, Cursor, Cx, El, FileDialogOptions, Key,
+    KeyEvent, Mods, Pixels, TextEdit, TextStyle, Titlebar, Tx,
+};
+use std::path::PathBuf;
+
+use modal::ModalHost;
+
+use super::color::{load_persisted_custom_slot_colors, save_persisted_custom_slot_colors};
+use super::image_transform::StaticImageTransform;
+use super::numbering_style::{NumberSize, NumberingStyle};
+#[cfg(feature = "rune-video-editor")]
+pub(crate) use super::state::CropDrag;
+use super::state::EditorState;
+use super::types::{
+    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,
+    Point, Rect, Tool, ViewTransform,
+};
+use super::upscale::SourceUpscale;
+use super::window::background_panel;
+use super::EditorError;
+use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
+
+/// Wallpapers shown before the grid is expanded.
+const SCREEN_WALLPAPERS: usize = 15;
+/// Seconds without a change before the sidebar thumbnails are redrawn.
+const THUMBNAIL_REST: f64 = 0.2;
+const DEFAULT_WIDTH: f32 = 1560.0;
+const DEFAULT_HEIGHT: f32 = 900.0;
+const MIN_WIDTH: f32 = 980.0;
+const MIN_HEIGHT: f32 = 560.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum TransformTab {
+    Zoom,
+    Tilt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AppearanceSection {
+    Border,
+    Style,
+    Shadow,
+    Watermark,
+}
+
+pub(crate) struct Wallpaper {
+    pub pixels: Pixels,
+    pub path: PathBuf,
+}
+
+/// What a background output job tells the window.
+enum Report {
+    Card(modal::OutputModal),
+    Limit(crate::cloud::upload::CloudLimit, bool),
+    /// A worker ended with nothing to show; the view still needs a redraw.
+    Done,
+}
+
+struct Reports {
+    send: std::sync::mpsc::Sender<Report>,
+    receive: std::sync::mpsc::Receiver<Report>,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        let (send, receive) = std::sync::mpsc::channel();
+        Self { send, receive }
+    }
+}
+
+impl ModalHost for RuneImageEditorState {
+    fn modals(&self) -> &modal::Modals<Self> {
+        &self.modals
+    }
+
+    fn modals_mut(&mut self) -> &mut modal::Modals<Self> {
+        &mut self.modals
+    }
+
+    fn modal_waker(&self) -> Option<rune::Waker> {
+        self.waker.clone()
+    }
+
+    fn before_modal(&mut self) {
+        self.close_menu();
+        if self.text_edit_active() {
+            self.commit_text_edit();
+        }
+    }
+}
+
+pub(super) struct RuneImageEditorState {
+    editor: Option<EditorState>,
+    pub pixels: Pixels,
+    pub preview_size: (f32, f32),
+    pub title: String,
+    pub empty: bool,
+    pub path: Option<PathBuf>,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub pan_start: [f32; 2],
+    pub canvas_size: [f32; 2],
+    checker_dark: Pixels,
+    checker_light: Pixels,
+    /// Settings → General → Theme; `None` follows the desktop.
+    forced_dark: Option<bool>,
+    pub wallpapers: Vec<Wallpaper>,
+    previews: previews::Previews,
+    motion: motion::Inspector,
+    transform_tab: TransformTab,
+    transform_views: transform::TransformViews,
+    thumbnail_titles: Option<transform::Titles>,
+    copy_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    share_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Space turns a canvas drag into a pan, as in the GTK editor.
+    space_held: bool,
+    /// None renders inline, which keeps tests deterministic.
+    renderer: Option<render::Renderer>,
+    /// The annotation layer, redrawn on every view.
+    overlay: Pixels,
+    gesture: interaction::Gesture,
+    /// Where the pointer last was over the canvas, and its shape there.
+    pointer: [f32; 2],
+    cursor: Cursor,
+    /// The last frame was a rough one.
+    /// Device pixels per point, and the source edge last sent to the canvas.
+    display_scale: f32,
+    canvas_edge: u32,
+    /// The canvas is `backdrop` with `pixels` over it, not `pixels` alone.
+    layered: bool,
+    backdrop: Pixels,
+    /// Wallpapers already handed to the GPU, so switching back is free.
+    wallpaper_layers: std::collections::HashMap<PathBuf, Pixels>,
+    /// Sidebar thumbnail of a background image that is not a bundled one.
+    image_thumb: Option<(PathBuf, Pixels)>,
+    watermark_thumb: Option<(PathBuf, Pixels)>,
+    backdrop_overridden: bool,
+    last_backdrop: Option<String>,
+    /// Effects shown on screen are ahead of the committed picture.
+    effects_live: bool,
+    last_blink: f64,
+    /// The open tool-bar dropdown.
+    menu: Option<options::Menu>,
+    /// The floating custom colour panel.
+    picker: Option<picker::Picker>,
+    /// The Background tile popover that is open.
+    fill: Option<fill::Fill>,
+    /// The modal cards raised over the editor.
+    modals: modal::Modals<RuneImageEditorState>,
+    /// The upscale question or comparison, ahead of the save dialog.
+    upscale: Option<upscale_sheet::Upscale>,
+    /// Background Share and export results.
+    reports: Reports,
+    /// An upscaled export is still being written.
+    exporting: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Wakes the window when a background output finishes.
+    waker: Option<rune::Waker>,
+    frame_width: TextEdit,
+    frame_height: TextEdit,
+    preview_dirty: bool,
+    last_preview_render: f64,
+    wallpaper_expanded: bool,
+    open_section: Option<AppearanceSection>,
+    pub(super) watermark_text: TextEdit,
+}
+
+impl RuneImageEditorState {
+    fn load(path: Option<PathBuf>) -> Result<Self, EditorError> {
+        let checker_dark = make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]);
+        let checker_light = make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]);
+        let wallpapers = load_wallpapers();
+        let previews = previews::load();
+        let Some(path) = path else {
+            return Ok(Self {
+                editor: None,
+                pixels: Pixels::new(),
+                preview_size: (0.0, 0.0),
+                title: "ApexShot Editor".to_string(),
+                empty: true,
+                path: None,
+                zoom: 1.0,
+                pan: [0.0, 0.0],
+                pan_start: [0.0, 0.0],
+                canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
+                checker_dark,
+                checker_light,
+                forced_dark: None,
+                wallpapers,
+                previews,
+                motion: Default::default(),
+                transform_tab: TransformTab::Zoom,
+                transform_views: Default::default(),
+                thumbnail_titles: None,
+                copy_busy: Default::default(),
+                share_busy: Default::default(),
+                space_held: false,
+                renderer: None,
+                overlay: Pixels::new(),
+                gesture: Default::default(),
+                pointer: [-1.0, -1.0],
+                cursor: Cursor::Default,
+                display_scale: 1.0,
+                canvas_edge: render::MAX_PREVIEW_EDGE,
+                layered: false,
+                backdrop: Pixels::new(),
+                wallpaper_layers: Default::default(),
+                image_thumb: None,
+                watermark_thumb: None,
+                backdrop_overridden: false,
+                last_backdrop: None,
+                effects_live: false,
+                last_blink: 0.0,
+                menu: None,
+                picker: None,
+                fill: None,
+                modals: Default::default(),
+                upscale: None,
+                reports: Default::default(),
+                exporting: Default::default(),
+                waker: None,
+                frame_width: TextEdit::default(),
+                frame_height: TextEdit::default(),
+                preview_dirty: false,
+                last_preview_render: 0.0,
+                wallpaper_expanded: false,
+                open_section: None,
+                watermark_text: TextEdit::default(),
+            });
+        };
+        let (editor, pixels, preview_size) = load_editor_state(&path)?;
+        let title = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| format!("{name} — ApexShot Editor"))
+            .unwrap_or_else(|| "ApexShot Editor".to_string());
+        let mut state = Self {
+            editor: Some(editor),
+            pixels,
+            preview_size,
+            title,
+            empty: false,
+            path: Some(path),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            pan_start: [0.0, 0.0],
+            canvas_size: [DEFAULT_WIDTH - 2.0 * theme::SIDEBAR_WIDTH, DEFAULT_HEIGHT],
+            checker_dark,
+            checker_light,
+            forced_dark: None,
+            wallpapers,
+            previews,
+            motion: Default::default(),
+            transform_tab: TransformTab::Zoom,
+            transform_views: Default::default(),
+            thumbnail_titles: None,
+            copy_busy: Default::default(),
+            share_busy: Default::default(),
+            space_held: false,
+            renderer: None,
+            overlay: Pixels::new(),
+            gesture: Default::default(),
+            pointer: [-1.0, -1.0],
+            cursor: Cursor::Default,
+            display_scale: 1.0,
+            canvas_edge: render::MAX_PREVIEW_EDGE,
+            layered: false,
+            backdrop: Pixels::new(),
+            wallpaper_layers: Default::default(),
+            image_thumb: None,
+            watermark_thumb: None,
+            backdrop_overridden: false,
+            last_backdrop: None,
+            effects_live: false,
+            last_blink: 0.0,
+            menu: None,
+            picker: None,
+            fill: None,
+            modals: Default::default(),
+            upscale: None,
+            reports: Default::default(),
+            exporting: Default::default(),
+            waker: None,
+            frame_width: TextEdit::default(),
+            frame_height: TextEdit::default(),
+            preview_dirty: false,
+            last_preview_render: 0.0,
+            wallpaper_expanded: false,
+            open_section: None,
+            watermark_text: TextEdit::default(),
+        };
+        state.watermark_text.text = state
+            .editor
+            .as_ref()
+            .map(|e| e.watermark.text.clone())
+            .unwrap_or_default();
+        state.sync_transform_views();
+        Ok(state)
+    }
+
+    fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
+        if let Some(path) = paths.iter().find(|path| is_supported_image(path)) {
+            self.load_path(path.clone());
+        }
+    }
+
+    fn load_path(&mut self, path: PathBuf) {
+        match load_editor_state(&path) {
+            Ok((editor, pixels, preview_size)) => {
+                let mut watermark_text = TextEdit::default();
+                watermark_text.text = editor.watermark.text.clone();
+                self.watermark_text = watermark_text;
+                self.motion = Default::default();
+                self.close_menu();
+                self.editor = Some(editor);
+                self.pixels = pixels;
+                self.preview_size = preview_size;
+                self.path = Some(path.clone());
+                self.empty = false;
+                self.title = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| format!("{name} — ApexShot Editor"))
+                    .unwrap_or_else(|| "ApexShot Editor".to_string());
+                self.zoom = 1.0;
+                self.pan = [0.0, 0.0];
+                self.pan_start = [0.0, 0.0];
+                self.transform_views.mark_stale();
+                self.sync_transform_views();
+                #[cfg(target_os = "windows")]
+                if !cfg!(test) {
+                    crate::update::open_windows::register_image_editor(self.path.as_deref());
+                    crate::update::open_windows::set_busy(self.busy_exporting());
+                }
+            }
+            Err(error) => eprintln!("Failed to load image for editing: {error}"),
+        }
+    }
+
+    /// Loads the sidebar thumbnails of pictures picked from disk.
+    fn refresh_image_thumbs(&mut self) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        if let BackgroundStyle::Wallpaper(path) = &editor.background_style {
+            if !self.wallpapers.iter().any(|w| &w.path == path) {
+                load_thumb(&mut self.image_thumb, path);
+            }
+        }
+        match &editor.watermark.image_file_name {
+            Some(path) => load_thumb(&mut self.watermark_thumb, std::path::Path::new(path)),
+            None => self.watermark_thumb = None,
+        }
+    }
+
+    fn request_preview(&mut self) {
+        self.refresh_image_thumbs();
+        self.preview_dirty = true;
+        self.transform_views.mark_stale();
+    }
+
+    /// The source edge that puts one rendered pixel on each screen pixel.
+    fn wanted_edge(&self) -> u32 {
+        let (Some(editor), Some((_, _, width, _))) = (&self.editor, self.image_rect()) else {
+            return render::MAX_PREVIEW_EDGE;
+        };
+        let source = editor
+            .working_image
+            .width()
+            .max(editor.working_image.height()) as f32;
+        let on_screen = width * self.display_scale / self.preview_size.0.max(1.0);
+        render::preview_edge(source * on_screen.min(1.0))
+    }
+
+    fn poll_preview(&mut self, now: f64) -> bool {
+        let received = self.receive_renders();
+        // A zoom or resize changes how many pixels the frame covers.
+        if self.renderer.is_some()
+            && self.editor.is_some()
+            && self.wanted_edge() != self.canvas_edge
+        {
+            self.preview_dirty = true;
+        }
+        // The worker skips superseded jobs; inline rendering has to throttle.
+        let throttled = self.renderer.is_none() && now - self.last_preview_render < 1.0 / 30.0;
+        if !self.preview_dirty || throttled {
+            // Thumbnails cost far more than the canvas, so they wait out a drag.
+            if self.renderer.is_some()
+                && !self.preview_dirty
+                && self.transform_views.stale()
+                && !self.motion.playing()
+                && now - self.last_preview_render > THUMBNAIL_REST
+            {
+                self.render_job(None, false);
+            }
+            return received;
+        }
+        self.preview_dirty = false;
+        self.last_preview_render = now;
+        if self.renderer.is_some() {
+            self.canvas_edge = self.wanted_edge();
+            self.render_job(None, true);
+        } else {
+            self.render_preview(None);
+        }
+        true
+    }
+
+    fn receive_renders(&mut self) -> bool {
+        let Some(renderer) = &mut self.renderer else {
+            return false;
+        };
+        let mut changed = false;
+        for output in renderer.take() {
+            match output {
+                render::Output::Canvas {
+                    image,
+                    size,
+                    layering,
+                } => {
+                    self.apply_layering(layering);
+                    let (width, height) = image.dimensions();
+                    self.pixels.set(width, height, image.into_raw());
+                    self.preview_size = size;
+                    changed = true;
+                }
+                render::Output::Views(update) => {
+                    self.transform_views.apply(update);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn render_job(&mut self, draft: Option<AnnotationAction>, canvas: bool) {
+        let video = (canvas && self.motion.plays_video())
+            .then(|| self.video_project())
+            .flatten();
+        let (Some(editor), Some(renderer)) = (&self.editor, &mut self.renderer) else {
+            return;
+        };
+        // Thumbnails wait for playback to end.
+        let playing = self.motion.playing();
+        // The canvas only reads the flag; the thumbnail job clears it.
+        let rebuild_views = !playing
+            && if canvas {
+                self.transform_views.stale()
+            } else {
+                self.transform_views.take_stale()
+            };
+        let frame = self.motion.frame();
+        let edge = self.canvas_edge;
+        let resend_backdrop = canvas && std::mem::take(&mut self.backdrop_overridden);
+        let titles = self.motion.settled_titles();
+        let job = |draft| render::Job {
+            titles: titles.clone(),
+            frame: frame.clone(),
+            video: video.clone(),
+            motion: self.motion.active(),
+            snapshot: Box::new(self.motion.preview_snapshot(editor)),
+            draft,
+            edge,
+            rebuild_views,
+            rebuild_effects: self.effects_live,
+            resend_backdrop,
+        };
+        if !canvas && !playing {
+            renderer.submit_views(job(None));
+        }
+        if canvas {
+            renderer.submit_canvas(job(draft));
+        }
+    }
+
+    /// Redraws whichever thumbnails no longer match, without touching the canvas.
+    pub(super) fn sync_transform_views(&mut self) {
+        if self.renderer.is_some() {
+            self.render_job(None, false);
+        } else {
+            self.build_transform_views();
+        }
+    }
+
+    fn refresh_preview(&mut self) {
+        self.transform_views.mark_stale();
+        self.render_preview(None);
+    }
+
+    fn render_preview(&mut self, draft: Option<AnnotationAction>) {
+        if self.renderer.is_some() {
+            self.render_job(draft, true);
+            return;
+        }
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let mut document = self.motion.preview_snapshot(editor)();
+        if self.effects_live {
+            document.rebuild_effect_layer();
+        }
+        let resend = std::mem::take(&mut self.backdrop_overridden);
+        let frame = render::compose(&document, draft.as_ref(), &mut self.last_backdrop, resend);
+        if let Some((image, layering)) = frame {
+            let (width, height) = image.dimensions();
+            self.apply_layering(layering);
+            self.pixels.set(width, height, image.into_raw());
+            self.preview_size = (width as f32, height as f32);
+        }
+        if draft.is_none() {
+            self.build_transform_views();
+        }
+    }
+
+    fn wallpaper_layer(&mut self, path: &std::path::Path) -> Option<Pixels> {
+        if let Some(layer) = self.wallpaper_layers.get(path) {
+            return Some(layer.clone());
+        }
+        let image = super::state::export::cached_screen_background(path)?;
+        let layer = Pixels::from_rgba(image.width(), image.height(), image.as_raw().clone());
+        self.wallpaper_layers
+            .insert(path.to_path_buf(), layer.clone());
+        Some(layer)
+    }
+
+    fn apply_layering(&mut self, layering: render::Layering) {
+        match layering {
+            render::Layering::Single => self.layered = false,
+            render::Layering::Keep => self.layered = true,
+            render::Layering::Over(backdrop) => {
+                let layer = match backdrop {
+                    render::Backdrop::Wallpaper(path) => self.wallpaper_layer(&path),
+                    render::Backdrop::Raster(image) => {
+                        let (width, height) = image.dimensions();
+                        Some(Pixels::from_rgba(width, height, image.into_raw()))
+                    }
+                };
+                if let Some(layer) = layer {
+                    self.backdrop = layer;
+                    self.layered = true;
+                }
+            }
+        }
+    }
+
+    /// Changes the fill. When it is already a layer of its own, the new one is
+    /// put up at once and the renderer catches up behind it.
+    pub(super) fn set_background_style(&mut self, style: BackgroundStyle) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.background_style = style;
+        let cheap = match &editor.background_style {
+            BackgroundStyle::PlainColor(_) => editor.background_noise <= 0.0,
+            BackgroundStyle::Gradient(_) | BackgroundStyle::Wallpaper(_) => {
+                editor.background_blur <= 0.0 && editor.background_noise <= 0.0
+            }
+            _ => false,
+        };
+        // A wallpaper not yet decoded is left to the renderer.
+        let ready = match &editor.background_style {
+            BackgroundStyle::Wallpaper(path) => {
+                super::state::export::cached_screen_background(path).is_some()
+            }
+            _ => true,
+        };
+        if self.layered && cheap && ready && editor.layerable() {
+            if let Some(backdrop) = render::backdrop(editor) {
+                self.apply_layering(render::Layering::Over(backdrop));
+                self.backdrop_overridden = true;
+            }
+        }
+        self.request_preview();
+    }
+
+    pub(super) fn checker(&self, dark: bool) -> &Pixels {
+        if dark {
+            &self.checker_dark
+        } else {
+            &self.checker_light
+        }
+    }
+
+    pub(super) fn active_tool(&self) -> Tool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.selected_tool)
+            .unwrap_or(Tool::Background)
+    }
+
+    pub(super) fn select_tool(&mut self, tool: Tool) {
+        self.close_menu();
+        if self.text_edit_active() && tool != Tool::Text {
+            self.commit_text_edit();
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.set_tool(tool);
+        }
+        self.refresh_cursor();
+    }
+
+    pub(super) fn stroke_size(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.stroke_size as f32)
+            .unwrap_or(4.0)
+    }
+
+    pub(super) fn set_stroke_size(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_stroke_size(f64::from(value)) {
+                self.request_preview();
+            }
+        }
+    }
+
+    pub(super) fn text_size(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.text_size as f32)
+            .unwrap_or(32.0)
+    }
+
+    pub(super) fn set_text_size(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_text_size(f64::from(value)) {
+                self.request_preview();
+            }
+        }
+    }
+
+    pub(super) fn text_font_family(&self) -> String {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.text_font_family.clone())
+            .unwrap_or_else(|| "Sans".to_string())
+    }
+
+    pub(super) fn set_text_font_family(&mut self, family: &'static str) {
+        if let Some(editor) = &mut self.editor {
+            editor.text_font_family = family.to_string();
+            if editor.set_selected_text_font_family(family.to_string()) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn active_numbering_style(&self) -> NumberingStyle {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.active_numbering_style())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_numbering_style(&mut self, style: NumberingStyle) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_numbering_style(style) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn active_number_size(&self) -> NumberSize {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.active_number_size())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_number_size(&mut self, size: NumberSize) {
+        if let Some(editor) = &mut self.editor {
+            if editor.set_number_size(size) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn active_number_start(&self) -> u32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.active_number_start())
+            .unwrap_or(1)
+    }
+
+    pub(super) fn step_number_start(&mut self, delta: i32) {
+        let next = self
+            .active_number_start()
+            .saturating_add_signed(delta)
+            .max(1);
+        if let Some(editor) = &mut self.editor {
+            if editor.set_active_number_start(next) {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn obfuscate_method(&self) -> ObfuscateMethod {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.obfuscate_method)
+            .unwrap_or(ObfuscateMethod::Pixelate)
+    }
+
+    pub(super) fn set_obfuscate_method(&mut self, method: ObfuscateMethod) {
+        if let Some(editor) = &mut self.editor {
+            editor.set_obfuscate_method(method);
+        }
+    }
+
+    pub(super) fn focus_intensity(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.focus_intensity as f32)
+            .unwrap_or(0.65)
+    }
+
+    pub(super) fn set_focus_intensity(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.focus_intensity = f64::from(value).clamp(0.0, 1.0);
+        }
+    }
+
+    pub(super) fn crop_ratio(&self) -> CropAspectRatio {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.crop_ratio)
+            .unwrap_or(CropAspectRatio::Freeform)
+    }
+
+    pub(super) fn set_crop_ratio(&mut self, ratio: CropAspectRatio) {
+        if let Some(editor) = &mut self.editor {
+            editor.set_crop_ratio(ratio);
+        }
+    }
+
+    pub(super) fn crop_rect(&self) -> Option<Rect> {
+        self.editor.as_ref()?.crop_rect
+    }
+
+    pub(super) fn crop_dimensions_label(&self) -> String {
+        self.crop_rect()
+            .map(|rect| format!("{} × {}", rect.width, rect.height))
+            .unwrap_or_else(|| "—".to_string())
+    }
+
+    pub(super) fn can_apply_crop(&self) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let Some(rect) = editor.crop_rect else {
+            return false;
+        };
+        let (width, height) = editor.base_image.dimensions();
+        rect.x != 0 || rect.y != 0 || rect.width != width as i32 || rect.height != height as i32
+    }
+
+    pub(super) fn apply_crop(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.apply_pending_crop() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn cancel_crop(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.cancel_crop();
+        }
+    }
+
+    pub(super) fn selected_color(&self) -> Color {
+        let color = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.selected_color)
+            .unwrap_or_else(|| DrawColor::new(1.0, 1.0, 1.0, 1.0));
+        Color::srgba_u8(
+            (color.r.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.g.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.b.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.a.clamp(0.0, 1.0) * 255.0) as u8,
+        )
+    }
+
+    pub(super) fn wallpaper_expanded(&self) -> bool {
+        self.wallpaper_expanded
+    }
+
+    pub(super) fn toggle_wallpaper_expanded(&mut self) {
+        self.wallpaper_expanded = !self.wallpaper_expanded;
+    }
+
+    pub(super) fn section_open(&self, section: AppearanceSection) -> bool {
+        self.open_section == Some(section)
+    }
+
+    pub(super) fn toggle_section(&mut self, section: AppearanceSection) {
+        self.open_section = if self.open_section == Some(section) {
+            None
+        } else {
+            Some(section)
+        };
+    }
+
+    pub(super) fn active_color(&self) -> DrawColor {
+        let Some(editor) = &self.editor else {
+            return DrawColor::new(1.0, 1.0, 1.0, 1.0);
+        };
+        if editor.selected_tool == Tool::Background {
+            if let BackgroundStyle::PlainColor(color) = editor.background_style {
+                return color;
+            }
+        }
+        editor.selected_color
+    }
+
+    pub(super) fn apply_color(&mut self, color: DrawColor) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.selected_tool == Tool::Background {
+            editor.background_style = BackgroundStyle::PlainColor(color);
+        } else {
+            editor.selected_color = color;
+            if let Some(input) = editor.active_text_input.as_mut() {
+                input.color = color;
+            }
+            let _ = editor.set_selected_action_color(color);
+        }
+        self.request_preview();
+    }
+
+    pub(super) fn background_is_gradient(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::Gradient(_))
+        )
+    }
+
+    pub(super) fn background_is_blurrable(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(
+                BackgroundStyle::Gradient(_)
+                    | BackgroundStyle::Wallpaper(_)
+                    | BackgroundStyle::Blurred(_)
+            )
+        )
+    }
+
+    pub(super) fn background_blur_hint(&self) -> Option<&'static str> {
+        if self.background_is_none() {
+            return None;
+        }
+        if self.background_is_blurrable() {
+            None
+        } else {
+            Some("Background blur needs a gradient, wallpaper, or image.")
+        }
+    }
+
+    pub(super) fn frame_style(&self) -> FrameStyle {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.frame_style)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_frame_style(&mut self, style: FrameStyle) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let spec = style.spec();
+        editor.frame_style = style;
+        editor.border_thickness = spec.border_thickness;
+        editor.border_color = spec.border_color;
+        if spec.liquid && editor.background_corner_radius < 12.0 {
+            editor.background_corner_radius = 20.0;
+        }
+        self.request_preview();
+    }
+
+    pub(super) fn scene_shadow_preset(&self) -> MotionSceneShadowPreset {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.scene_shadow.preset)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn scene_shadow_opacity(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.scene_shadow.opacity as f32)
+            .unwrap_or(1.0)
+    }
+
+    pub(super) fn scene_shadow_light(&self) -> (f32, f32) {
+        self.editor
+            .as_ref()
+            .map(|editor| {
+                (
+                    editor.scene_shadow.light.0 as f32,
+                    editor.scene_shadow.light.1 as f32,
+                )
+            })
+            .unwrap_or((0.65, 0.65))
+    }
+
+    fn apply_scene_shadow(&mut self) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.scene_shadow = editor.scene_shadow.clamped();
+        let short = f64::from(editor.base_image.width().min(editor.base_image.height())).max(1.0);
+        let (opacity, blur, offset) = editor.scene_shadow.resolved(short);
+        editor.shadow_opacity = opacity;
+        editor.shadow_blur = blur;
+        editor.shadow_offset_x = offset.0;
+        editor.shadow_offset_y = offset.1;
+        self.request_preview();
+    }
+
+    pub(super) fn set_shadow_preset(&mut self, preset: MotionSceneShadowPreset) {
+        if let Some(editor) = &mut self.editor {
+            editor.scene_shadow.select_preset(preset);
+        }
+        self.apply_scene_shadow();
+    }
+
+    pub(super) fn set_shadow_opacity(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.scene_shadow.opacity = f64::from(value).clamp(0.0, 1.0);
+        }
+        self.apply_scene_shadow();
+    }
+
+    pub(super) fn set_shadow_light(&mut self, x: f32, y: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.scene_shadow.light =
+                (f64::from(x).clamp(-1.0, 1.0), f64::from(y).clamp(-1.0, 1.0));
+        }
+        self.apply_scene_shadow();
+    }
+
+    pub(super) fn watermark_mode(&self) -> WatermarkMode {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.mode)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_watermark_mode(&mut self, mode: WatermarkMode) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.mode = mode;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn sync_watermark_text(&mut self) {
+        let text = self.watermark_text.text.clone();
+        if let Some(editor) = &mut self.editor {
+            if editor.watermark.text == text {
+                return;
+            }
+            editor.watermark.text = text.clone();
+            if !text.trim().is_empty() && editor.watermark.mode == WatermarkMode::Image {
+                editor.watermark.mode = WatermarkMode::ImageText;
+            }
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_style(&self) -> WatermarkStyle {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.style)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_watermark_style(&mut self, style: WatermarkStyle) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.style = style;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_dark(&self) -> bool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.dark)
+            .unwrap_or(false)
+    }
+
+    pub(super) fn set_watermark_dark(&mut self, dark: bool) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.dark = dark;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_position(&self) -> (f32, f32) {
+        self.editor
+            .as_ref()
+            .map(|editor| {
+                (
+                    editor.watermark.position.0 as f32,
+                    editor.watermark.position.1 as f32,
+                )
+            })
+            .unwrap_or((0.9, 0.9))
+    }
+
+    pub(super) fn set_watermark_position(&mut self, x: f32, y: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.position =
+                (f64::from(x).clamp(0.0, 1.0), f64::from(y).clamp(0.0, 1.0));
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_size(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.size as f32)
+            .unwrap_or(0.18)
+    }
+
+    pub(super) fn set_watermark_size(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.size = f64::from(value).clamp(0.02, 0.8);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_inset(&self) -> f32 {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.watermark.inset as f32)
+            .unwrap_or(0.04)
+    }
+
+    pub(super) fn set_watermark_inset(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.inset = f64::from(value).clamp(0.0, 0.45);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn watermark_image_name(&self) -> Option<String> {
+        self.editor
+            .as_ref()?
+            .watermark
+            .image_file_name
+            .as_ref()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+    }
+
+    pub(super) fn choose_watermark_image(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Choose Watermark Image".to_string(),
+            ..FileDialogOptions::default()
+        }
+        .filter("Images", &["png", "jpg", "jpeg", "webp"]);
+        tx.open_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    if let Some(editor) = &mut s.editor {
+                        editor.watermark.image_file_name =
+                            Some(path.to_string_lossy().into_owned());
+                        editor.watermark.mode = WatermarkMode::Image;
+                        s.request_preview();
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn clear_watermark_image(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.watermark.image_file_name = None;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn background_is_none(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::None) | None
+        )
+    }
+
+    pub(super) fn background_is_color(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::PlainColor(_) | BackgroundStyle::Gradient(_))
+        )
+    }
+
+    pub(super) fn background_is_image(&self) -> bool {
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::Wallpaper(_) | BackgroundStyle::Blurred(_))
+        )
+    }
+
+    pub(super) fn wallpaper_selected(&self, index: usize) -> bool {
+        let Some(wallpaper) = self.wallpapers.get(index) else {
+            return false;
+        };
+        matches!(
+            self.editor.as_ref().map(|editor| &editor.background_style),
+            Some(BackgroundStyle::Wallpaper(path)) if path == &wallpaper.path
+        )
+    }
+
+    pub(super) fn background_values(&self) -> (f32, f32, f32, f32) {
+        let Some(editor) = &self.editor else {
+            return (0.0, 0.0, 0.0, 0.0);
+        };
+        (
+            editor.background_padding as f32,
+            editor.background_blur as f32,
+            editor.background_corner_radius as f32,
+            editor.background_noise as f32,
+        )
+    }
+
+    pub(super) fn background_none(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_style = BackgroundStyle::None;
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn apply_plain_color(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_style = BackgroundStyle::PlainColor(editor.selected_color);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn apply_wallpaper(&mut self, index: usize) {
+        if let Some(path) = self
+            .wallpapers
+            .get(index)
+            .map(|wallpaper| wallpaper.path.clone())
+        {
+            self.set_background_style(BackgroundStyle::Wallpaper(path));
+        }
+    }
+
+    fn set_wallpaper_path(&mut self, path: PathBuf) {
+        self.set_background_style(BackgroundStyle::Wallpaper(path));
+    }
+
+    pub(super) fn choose_background_image(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Choose background image".to_string(),
+            ..FileDialogOptions::default()
+        }
+        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        tx.open_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| match result {
+                Ok(Some(path)) => s.set_wallpaper_path(path),
+                Ok(None) => {}
+                Err(error) => eprintln!("Failed to open the image picker: {error}"),
+            },
+        );
+    }
+
+    pub(super) fn set_background_padding(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_padding = f64::from(value).clamp(0.0, 200.0);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn set_background_blur(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_blur = f64::from(value).clamp(0.0, 1.0);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn set_background_radius(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_corner_radius = f64::from(value).clamp(0.0, 40.0);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn set_background_noise(&mut self, value: f32) {
+        if let Some(editor) = &mut self.editor {
+            editor.background_noise = f64::from(value).clamp(0.0, 1.0);
+            self.request_preview();
+        }
+    }
+
+    pub(super) fn transform(&self) -> StaticImageTransform {
+        if let Some(pose) = self.motion.pose() {
+            return pose;
+        }
+        self.editor
+            .as_ref()
+            .map(|editor| editor.static_image_transform)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn transform_tab(&self) -> TransformTab {
+        self.transform_tab
+    }
+
+    pub(super) fn set_transform_tab(&mut self, tab: TransformTab) {
+        self.transform_tab = tab;
+        self.sync_transform_views();
+    }
+
+    fn set_transform(&mut self, transform: StaticImageTransform) {
+        if self.motion.active() {
+            self.motion.set_pose(transform);
+            self.preview_dirty = true;
+            return;
+        }
+        if let Some(editor) = &mut self.editor {
+            if editor.set_static_image_transform(transform) {
+                // The pose leaves the thumbnails' layers untouched.
+                self.preview_dirty = true;
+            }
+        }
+    }
+
+    pub(super) fn set_transform_zoom(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.zoom = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_roll(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.roll = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_perspective(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.perspective = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_pos_x(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.pos_x = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn set_transform_pos_y(&mut self, value: f32) {
+        let mut transform = self.transform();
+        transform.pos_y = f64::from(value);
+        self.set_transform(transform);
+    }
+
+    pub(super) fn begin_gesture(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.begin_history_interaction();
+        }
+    }
+
+    pub(super) fn end_gesture(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.finish_history_interaction();
+        }
+    }
+
+    pub(super) fn reset_transform(&mut self) {
+        self.set_transform(StaticImageTransform::default());
+    }
+
+    pub(super) fn image_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (canvas_width, canvas_height) = (self.canvas_size[0], self.canvas_size[1]);
+        let (image_width, image_height) = self.preview_size;
+        if canvas_width < 1.0 || canvas_height < 1.0 || image_width <= 0.0 || image_height <= 0.0 {
+            return None;
+        }
+        let fit = ((canvas_width - 48.0) / image_width)
+            .min((canvas_height - 48.0) / image_height)
+            .max(0.01);
+        let scale = fit * self.zoom;
+        let width = image_width * scale;
+        let height = image_height * scale;
+        let x = (canvas_width - width) / 2.0 + self.pan[0];
+        let y = (canvas_height - height) / 2.0 + self.pan[1];
+        Some((x, y, width, height))
+    }
+
+    pub(super) fn zoom_percent(&self) -> f32 {
+        let fit = if self.canvas_size[0] > 1.0
+            && self.canvas_size[1] > 1.0
+            && self.preview_size.0 > 0.0
+            && self.preview_size.1 > 0.0
+        {
+            ((self.canvas_size[0] - 48.0) / self.preview_size.0)
+                .min((self.canvas_size[1] - 48.0) / self.preview_size.1)
+                .max(0.01)
+        } else {
+            1.0
+        };
+        fit * self.zoom * 100.0
+    }
+
+    pub(super) fn zoom_in(&mut self) {
+        self.zoom = (self.zoom * 1.1).clamp(0.1, 8.0);
+    }
+
+    pub(super) fn zoom_out(&mut self) {
+        self.zoom = (self.zoom / 1.1).clamp(0.1, 8.0);
+    }
+
+    pub(super) fn zoom_fit(&mut self) {
+        self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+
+    pub(super) fn history_availability(&self) -> (bool, bool) {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.history_availability())
+            .unwrap_or((false, false))
+    }
+
+    pub(super) fn can_delete_selected(&self) -> bool {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.can_remove_selected_action())
+            .unwrap_or(false)
+    }
+
+    pub(super) fn undo(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.undo() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn redo(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.redo() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.clear_selection();
+            self.refresh_preview();
+        }
+    }
+
+    fn handle_key(&mut self, key: &Key, mods: Mods) -> bool {
+        if self.active_tool() == Tool::Crop {
+            if key == &Key::Enter {
+                self.apply_crop();
+                return true;
+            }
+            if key == &Key::Escape {
+                self.cancel_crop();
+                return true;
+            }
+        }
+        if key == &Key::Escape {
+            if self.stop_sampling() {
+                return true;
+            }
+            if self.menu.is_some() || self.picker.is_some() || self.fill.is_some() {
+                self.close_menu();
+                return true;
+            }
+            if self.active_tool() == Tool::Select {
+                self.clear_selection();
+                return true;
+            }
+            return false;
+        }
+        if mods.cmd {
+            match key {
+                Key::Command('z') => {
+                    if mods.shift {
+                        self.redo();
+                    } else {
+                        self.undo();
+                    }
+                    return true;
+                }
+                Key::Command('y') => {
+                    self.redo();
+                    return true;
+                }
+                Key::Command('=') | Key::Command('+') => {
+                    self.zoom_in();
+                    return true;
+                }
+                Key::Command('-') => {
+                    self.zoom_out();
+                    return true;
+                }
+                Key::Command('0') => {
+                    self.zoom_fit();
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        if mods.ctrl || mods.alt || mods.logo {
+            return false;
+        }
+        if let Key::Text(text) = key {
+            let mut chars = text.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if let Some((tool, _)) = super::types::tool_shortcut_target(ch) {
+                    self.select_tool(tool);
+                    return true;
+                }
+            }
+        }
+        if matches!(key, Key::Delete | Key::Backspace) && self.can_delete_selected() {
+            self.delete_selected();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn delete_selected(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            if editor.remove_selected_action() {
+                self.refresh_preview();
+            }
+        }
+    }
+
+    pub(super) fn choose_image(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Open image".to_string(),
+            ..FileDialogOptions::default()
+        }
+        .filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"]);
+        tx.open_file(
+            options,
+            |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    s.load_path(path);
+                }
+            },
+        );
+    }
+
+    /// What the current output needs: Motion's video always needs Studio, a
+    /// still only for its Studio looks.
+    pub(super) fn export_capabilities(
+        &self,
+    ) -> Option<crate::studio_entitlement::StudioCapabilities> {
+        let editor = self.editor.as_ref()?;
+        Some(if self.motion.active() {
+            crate::studio_entitlement::capabilities_for_motion_export()
+        } else {
+            editor.studio_capabilities()
+        })
+    }
+
+    /// An export holds the editor until its file is written.
+    fn busy_exporting(&self) -> bool {
+        self.exporting.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
+        let Some(capabilities) = self.export_capabilities() else {
+            return;
+        };
+        if self.exporting.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        // A blocked document goes straight to the Studio card. Otherwise
+        // offer enhancement before the destination chooser opens.
+        if crate::studio_entitlement::ensure_export_allowed(capabilities).is_ok()
+            && self.offer_upscale()
+        {
+            return;
+        }
+        self.export_scaled(SourceUpscale::Off, tx);
+    }
+
+    fn export_scaled(&mut self, scale: SourceUpscale, tx: &mut Tx) {
+        let Some(mut capabilities) = self.export_capabilities() else {
+            return;
+        };
+        let video = self.motion.active();
+        capabilities.image_upscale = scale != SourceUpscale::Off;
+        let choice = std::rc::Rc::new(std::cell::Cell::new(scale));
+        let escape = (!video && scale != SourceUpscale::Off).then(|| {
+            let choice = choice.clone();
+            modal::StudioEscape {
+                label: crate::i18n::t("Export without upscaling"),
+                run: Box::new(move |_: &mut Self| choice.set(SourceUpscale::Off)),
+            }
+        });
+        if !self.studio_gate(
+            capabilities,
+            move |s, tx| s.export_scaled(choice.get(), tx),
+            escape,
+        ) {
+            return;
+        }
+        let access = crate::studio_entitlement::studio_access(capabilities);
+        if video {
+            self.choose_video(scale, access, tx);
+            return;
+        }
+        let file_name = self
+            .path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|stem| stem.to_str())
+            .map(|stem| format!("{stem}-edited.png"))
+            .unwrap_or_else(|| "apexshot-export.png".to_string());
+        let options = FileDialogOptions {
+            title: "Export image".to_string(),
+            file_name: Some(file_name),
+            confirm_label: Some("Export".to_string()),
+            ..FileDialogOptions::default()
+        }
+        .filter("PNG image", &["png"]);
+        tx.save_file(
+            options,
+            move |s: &mut RuneImageEditorState, result, _: &mut Tx| {
+                if let Ok(Some(path)) = result {
+                    s.save_export(path, scale, access);
+                }
+            },
+        );
+    }
+
+    /// Writes the file. Enhancement is slow, so it renders on a thread and
+    /// reports back; a plain export finishes at once.
+    fn save_export(
+        &mut self,
+        path: PathBuf,
+        scale: SourceUpscale,
+        access: crate::studio_entitlement::StudioAccess,
+    ) {
+        let Some(editor) = &self.editor else { return };
+        if scale == SourceUpscale::Off {
+            match write_export(editor, &path) {
+                Ok(()) => {
+                    let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+                }
+                Err(error) => export_failed(&error),
+            }
+            return;
+        }
+        let snapshot = editor.export_snapshot();
+        let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
+        let exporting = self.exporting.clone();
+        set_exporting(&exporting, true);
+        std::thread::spawn(move || {
+            let mut edited = snapshot();
+            edited.source_upscale = scale;
+            let report = match write_export(&edited, &path) {
+                Ok(()) => {
+                    let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    Report::Card(exported_card(path, remaining))
+                }
+                Err(error) => {
+                    export_failed(&error);
+                    Report::Done
+                }
+            };
+            // Free the button before the report that redraws it arrives.
+            set_exporting(&exporting, false);
+            let _ = reports.send(report);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+}
+
+/// Locks or frees the editor around a background export. On Windows an update
+/// install waits for it too.
+fn set_exporting(exporting: &std::sync::atomic::AtomicBool, on: bool) {
+    exporting.store(on, std::sync::atomic::Ordering::Release);
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::set_busy(on);
+}
+
+fn write_export(editor: &EditorState, path: &std::path::Path) -> Result<(), String> {
+    let image = editor.to_final_image().map_err(|error| error.to_string())?;
+    image
+        .save(path)
+        .map_err(|error| format!("Failed to export image to {}: {error}", path.display()))
+}
+
+fn exported_card(path: PathBuf, remaining: Option<u32>) -> modal::OutputModal {
+    modal::OutputModal {
+        title: crate::i18n::t("Export complete"),
+        detail: path.display().to_string(),
+        remaining,
+        action_label: crate::i18n::t("Open folder"),
+        action: modal::OutputAction::OpenFolder(path),
+    }
+}
+
+fn export_failed(error: &str) {
+    crate::utils::notify::desktop_notification_important(&crate::i18n::t("Export failed"), error);
+}
+
+/// Fills `slot` with a small copy of `path`, unless it already holds one.
+fn load_thumb(slot: &mut Option<(PathBuf, Pixels)>, path: &std::path::Path) {
+    if slot.as_ref().is_some_and(|(loaded, _)| loaded == path) {
+        return;
+    }
+    *slot = image::open(path).ok().map(|image| {
+        let thumb = image.thumbnail(64, 64).to_rgba8();
+        let (width, height) = thumb.dimensions();
+        let pixels = Pixels::from_rgba(width, height, thumb.into_raw());
+        (path.to_path_buf(), pixels)
+    });
+}
+
+pub(crate) fn is_supported_image(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "bmp")
+    )
+}
+
+fn load_editor_state(
+    path: &std::path::Path,
+) -> Result<(EditorState, Pixels, (f32, f32)), EditorError> {
+    let image = super::window::load_editor_image(path).map_err(EditorError::ImageLoad)?;
+    let mut editor = EditorState::new(image);
+    // Tests must not depend on this machine's saved preferences.
+    if !cfg!(test) {
+        super::preferences::load_editor_prefs().apply_to_state(&mut editor);
+    }
+    let mark = &mut editor.watermark;
+    if !mark.canvas && mark.image_file_name.is_none() && mark.text.is_empty() {
+        mark.mode = WatermarkMode::ImageText;
+        mark.size = 0.14;
+        mark.inset = 0.05;
+        mark.position = (0.5, 1.0);
+    }
+    mark.canvas = true;
+    if !cfg!(test) {
+        editor.restart_text_detection();
+    }
+    let rendered = {
+        let mut base = editor.export_snapshot()();
+        render::strip_overlay_annotations(&mut base);
+        base.render_final_image()?
+    };
+    let (width, height) = rendered.dimensions();
+    Ok((
+        editor,
+        Pixels::from_rgba(width, height, rendered.into_raw()),
+        (width as f32, height as f32),
+    ))
+}
+
+fn make_checker(a: [u8; 3], b: [u8; 3]) -> Pixels {
+    let mut rgba = Vec::with_capacity(24 * 24 * 4);
+    for y in 0..24 {
+        for x in 0..24 {
+            let color = if ((x / 12) + (y / 12)) % 2 == 0 { a } else { b };
+            rgba.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    Pixels::from_rgba(24, 24, rgba)
+}
+
+#[cfg(feature = "rune-video-editor")]
+pub(crate) fn wallpaper_pixels(path: &std::path::Path) -> Option<Pixels> {
+    let image = super::state::export::screen_background(path).ok()?;
+    Some(Pixels::from_rgba(
+        image.width(),
+        image.height(),
+        image.as_raw().clone(),
+    ))
+}
+
+pub(crate) fn load_wallpapers() -> Vec<Wallpaper> {
+    background_panel::MOTION_WALLPAPER_FILES
+        .iter()
+        .filter_map(|file_name| {
+            let preview = background_panel::motion_wallpaper_preview_asset_path(file_name);
+            let image = image::open(&preview).ok()?.to_rgba8();
+            let thumb =
+                image::imageops::resize(&image, 96, 64, image::imageops::FilterType::Triangle);
+            Some(Wallpaper {
+                pixels: Pixels::from_rgba(96, 64, thumb.into_raw()),
+                path: background_panel::background_gradient_asset_path(file_name),
+            })
+        })
+        .collect()
+}
+
+fn close_button(t: &theme::Theme) -> El {
+    widgets::plain_icon_button("window-close", icons::Icon::Close, "Close", t)
+        .on_press(|_: &mut RuneImageEditorState, tx: &mut Tx| tx.close_window())
+}
+
+/// The sidebars and canvas; in Motion the timeline runs under all three.
+fn workspace(s: &RuneImageEditorState, t: &theme::Theme, dark: bool) -> Vec<El> {
+    let panes = [
+        appearance::appearance_sidebar(s, t),
+        canvas::canvas_area(s, t, dark),
+        sidebar::transform_sidebar(s, t),
+    ];
+    if !s.motion.active() {
+        return panes.into();
+    }
+    vec![col()
+        .grow(1.0)
+        .h_full()
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(row().w_full().grow(1.0).h(0.0).min_h(0.0).children(panes))
+        .child(motion::timeline::dock(s, t))]
+}
+
+fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
+    let dark = s.forced_dark.unwrap_or_else(|| cx.system_dark());
+    let t = theme::theme(dark);
+    // Rune otherwise springs every change of layout, which makes the timeline
+    // and canvas trail the pointer. Fades stay.
+    cx.reduced_motion(true);
+    if s.empty {
+        return el()
+            .key("root")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .accepts_files(is_supported_image)
+            .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
+                s.load_dropped_paths(paths)
+            })
+            .child(canvas::canvas_area(s, &t, dark))
+            .child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                    .h(56.0)
+                    .px(16.0)
+                    .items_center()
+                    .justify_between()
+                    .window_drag()
+                    .child(
+                        text(s.title.as_str())
+                            .font(TextStyle::new(14.0, 500.0))
+                            .color(t.text),
+                    )
+                    .child(close_button(&t)),
+            )
+            .children(modal::view(s, &t, dark));
+    }
+    let window = cx.window_size();
+    row()
+        .key("root")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .on_key_up(|s: &mut RuneImageEditorState, ev: &KeyEvent, _: &mut Tx| {
+            let space = matches!(&ev.key, Key::Text(text) if text == " ");
+            if space {
+                s.space_held = false;
+            }
+            space
+        })
+        .accepts_files(is_supported_image)
+        .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
+            s.load_dropped_paths(paths)
+        })
+        .children(workspace(s, &t, dark))
+        .children(options::intensity(s, &t))
+        .children(picker::panel(s, &t))
+        .children(fill::popover(s, &t))
+        .children(fill::loupe(s, &t))
+        .children(options::menu(s, &t))
+        .children(s.motion.font_popup(&t))
+        .children(s.clip_menu(&t))
+        .children(upscale_sheet::view(s, window, &t, dark))
+        // Like the other editor, nothing is editable while a file is written.
+        .children(s.busy_exporting().then(|| {
+            el().key("export-lock")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .on_press(|_: &mut RuneImageEditorState, _: &mut Tx| {})
+        }))
+        .children(modal::view(s, &t, dark))
+}
+
+fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
+    s.display_scale = tx.scale();
+    let played = s.motion.tick(now);
+    if played {
+        s.preview_dirty = true;
+        tx.request_poll();
+    }
+    let mut changed = s.poll_preview(now) || played;
+    changed |= s.motion.poll_hover(now, tx);
+    changed |= s.motion.poll_title(now, tx);
+    s.motion.sync_easing();
+    // A new title, or a new place for it, redraws the layout thumbnails.
+    let titles = s.motion.settled_titles().map(|m| transform::titles_of(&m));
+    if titles != s.thumbnail_titles {
+        s.thumbnail_titles = titles;
+        s.sync_transform_views();
+    }
+    let reports: Vec<_> = s.reports.receive.try_iter().collect();
+    for report in reports {
+        match report {
+            Report::Card(output) => s.open_modal(modal::Modal::Output(output)),
+            Report::Limit(limit, almost) => s.open_modal(cloud_cards::limit(limit, almost)),
+            Report::Done => {}
+        }
+        changed = true;
+    }
+    changed |= cloud_cards::poll(s, tx);
+    changed |= s.poll_upscale(tx);
+    let typing = s.text_edit_active();
+    if typing && now - s.last_blink > 0.5 {
+        s.last_blink = now;
+        if let Some(editor) = &mut s.editor {
+            editor.tick_cursor_blink();
+        }
+        changed = true;
+    }
+    let rendering = s.renderer.as_ref().is_some_and(|renderer| renderer.busy);
+    if (s.preview_dirty && !changed)
+        || rendering
+        || typing
+        || (s.renderer.is_some() && s.transform_views.stale())
+    {
+        tx.request_poll();
+    }
+    changed
+}
+
+fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if s.modals.is_open() || s.busy_exporting() {
+        return false;
+    }
+    if s.upscale.is_some() {
+        if ev.key == Key::Escape {
+            s.dismiss_upscale();
+            return true;
+        }
+        return false;
+    }
+    // An open clip menu takes the keys, so nothing edits the lane under it.
+    if s.motion.clip_menu_open() {
+        return ev.key == Key::Escape && s.close_clip_menu();
+    }
+    if s.motion.active() {
+        if ev.key == Key::Escape {
+            if !s.stop_sampling() {
+                s.close_menu();
+            }
+            return true;
+        }
+        match &ev.key {
+            Key::Text(text) if text == " " => s.toggle_playback(_tx),
+            Key::Delete | Key::Backspace => s.delete_clip(_tx),
+            _ => return false,
+        }
+        return true;
+    }
+    if s.text_key(&ev.key, ev.mods) {
+        return true;
+    }
+    if matches!(&ev.key, Key::Text(text) if text == " ") {
+        s.space_held = true;
+        return true;
+    }
+    s.handle_key(&ev.key, ev.mods)
+}
+
+pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError> {
+    crate::usage_telemetry::record_editor_opened();
+    let mut state = RuneImageEditorState::load(path)?;
+    state.renderer = Some(render::Renderer::new());
+    state.forced_dark = crate::config::load_config().forced_dark_theme();
+    let visible: Vec<PathBuf> = state
+        .wallpapers
+        .iter()
+        .take(SCREEN_WALLPAPERS)
+        .map(|wallpaper| wallpaper.path.clone())
+        .collect();
+    std::thread::spawn(move || {
+        for path in visible {
+            let _ = super::state::export::screen_background(&path);
+        }
+    });
+    // The worker keeps its own thumbnail layers, so hand it the first document.
+    state.transform_views.mark_stale();
+    state.sync_transform_views();
+    let spec = move |size| AppSpec {
+        min_size: Some((MIN_WIDTH, MIN_HEIGHT)),
+        on_key: Some(on_key),
+        poll: Some(poll),
+        setup: Some(|s: &mut RuneImageEditorState, waker| {
+            s.waker = Some(waker.clone());
+            if let Some(renderer) = &s.renderer {
+                renderer.set_waker(waker);
+            }
+        }),
+        ..AppSpec::without_init("ApexShot Editor", size, view)
+    };
+    let scheme = color_scheme(state.forced_dark);
+    // Settings → Annotate → Always on top.
+    #[cfg(target_os = "windows")]
+    let pinned = crate::config::load_config().annotate_always_on_top;
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::register_image_editor(state.path.as_deref());
+    run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
+        let app = App::new(spec(size)).with_state(state).color_scheme(scheme);
+        #[cfg(target_os = "windows")]
+        let app = app.window_options(rune::WindowOptions::default().always_on_top(pinned));
+        app.titlebar(
+            Titlebar::new(theme::TOP_CHROME_HEIGHT)
+                .own_frame(true)
+                .controls(false),
+        )
+    });
+    #[cfg(target_os = "windows")]
+    crate::update::open_windows::unregister();
+    Ok(())
+}
+
+/// The window's own chrome follows the same theme as its contents.
+pub(crate) fn color_scheme(forced_dark: Option<bool>) -> ColorScheme {
+    match forced_dark {
+        Some(true) => ColorScheme::Dark,
+        Some(false) => ColorScheme::Light,
+        None => ColorScheme::System,
+    }
+}
+
+/// The preferred editor size, held well inside the screen. A window wider than
+/// the screen, or covering most of it, is maximized by the compositor.
+fn fitted_size(preferred: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    (
+        preferred.0.min((screen.0 * 0.86).floor()),
+        preferred.1.min((screen.1 * 0.84).floor()),
+    )
+}
+
+/// Run one editor window, sized for the primary display. The display is only
+/// known once the event loop is up, so the app is built inside it.
+pub(crate) fn run_fitted<S: 'static>(
+    preferred: (f32, f32),
+    build: impl FnOnce((f32, f32)) -> App<S> + 'static,
+) {
+    // Rune would otherwise end the process as the window closes, skipping the
+    // editor's last save, its cleanup and whatever follows the run.
+    rune::orderly_exit();
+    rune::run_windows(move |displays| {
+        let screen = displays
+            .iter()
+            .find(|d| d.primary)
+            .or_else(|| displays.first());
+        let size = screen.map_or(preferred, |d| {
+            let scale = d.scale.max(1.0) as f32;
+            fitted_size(
+                preferred,
+                (d.size.0 as f32 / scale, d.size.1 as f32 / scale),
+            )
+        });
+        [rune::WindowSpec::from_app("editor", build(size))]
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+    use rune::Phase;
+    use rune::{Env, Runtime};
+    use rune::{Key, Mods};
+
+    fn test_state() -> RuneImageEditorState {
+        test_state_sized(2, 2)
+    }
+
+    fn test_state_sized(image_width: u32, image_height: u32) -> RuneImageEditorState {
+        let image = RgbaImage::from_pixel(image_width, image_height, image::Rgba([255, 0, 0, 255]));
+        let editor = EditorState::new(image);
+        let rendered = editor.render_final_image().unwrap();
+        let (width, height) = rendered.dimensions();
+        RuneImageEditorState {
+            editor: Some(editor),
+            pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
+            preview_size: (width as f32, height as f32),
+            title: "test.png — ApexShot Editor".to_string(),
+            empty: false,
+            path: None,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            pan_start: [0.0, 0.0],
+            canvas_size: [1000.0, 700.0],
+            checker_dark: make_checker([0x1b, 0x1b, 0x1b], [0x25, 0x25, 0x25]),
+            checker_light: make_checker([0xee, 0xee, 0xee], [0xf8, 0xf8, 0xf8]),
+            forced_dark: None,
+            wallpapers: Vec::new(),
+            previews: previews::load(),
+            motion: Default::default(),
+            transform_tab: TransformTab::Zoom,
+            transform_views: Default::default(),
+            thumbnail_titles: None,
+            copy_busy: Default::default(),
+            share_busy: Default::default(),
+            space_held: false,
+            renderer: None,
+            overlay: Pixels::new(),
+            gesture: Default::default(),
+            pointer: [-1.0, -1.0],
+            cursor: Cursor::Default,
+            display_scale: 1.0,
+            canvas_edge: render::MAX_PREVIEW_EDGE,
+            layered: false,
+            backdrop: Pixels::new(),
+            wallpaper_layers: Default::default(),
+            image_thumb: None,
+            watermark_thumb: None,
+            backdrop_overridden: false,
+            last_backdrop: None,
+            effects_live: false,
+            last_blink: 0.0,
+            menu: None,
+            picker: None,
+            fill: None,
+            modals: Default::default(),
+            upscale: None,
+            reports: Default::default(),
+            exporting: Default::default(),
+            waker: None,
+            frame_width: TextEdit::default(),
+            frame_height: TextEdit::default(),
+            preview_dirty: false,
+            last_preview_render: 0.0,
+            wallpaper_expanded: false,
+            open_section: None,
+            watermark_text: TextEdit::default(),
+        }
+    }
+
+    fn test_wallpapers(count: usize) -> Vec<Wallpaper> {
+        (0..count)
+            .map(|index| Wallpaper {
+                pixels: Pixels::from_rgba(
+                    2,
+                    2,
+                    vec![
+                        40, 40, 40, 255, 80, 80, 80, 255, 120, 120, 120, 255, 160, 160, 160, 255,
+                    ],
+                ),
+                path: PathBuf::from(format!("wallpaper-{index}.png")),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_scaled_laptop_screen_gets_a_window_that_stays_unmaximized() {
+        let (width, height) = fitted_size((1560.0, 900.0), (1536.0, 960.0));
+        assert_eq!((width, height), (1320.0, 806.0));
+        // Under four fifths of the screen left beside a panel and a dock.
+        assert!(width * height < 0.8 * 1466.0 * 928.0);
+        assert_eq!(
+            fitted_size((1560.0, 900.0), (2560.0, 1440.0)),
+            (1560.0, 900.0)
+        );
+    }
+
+    #[test]
+    fn renders_the_editor_chrome_headlessly() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("image").is_some());
+        assert!(rt.find("toolbar").is_some());
+        assert!(rt.find("left-sidebar").is_some());
+        assert!(rt.find("right-sidebar").is_some());
+        assert!(rt.find("zoom-control").is_some());
+        assert!(rt.find("history-control").is_some());
+        assert!(rt.find("export-button").is_some());
+    }
+
+    #[test]
+    fn motion_switch_moves_the_frame_picker_and_shares_appearance() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        rt.click("switch-motion");
+        assert!(rt.find("toolbar").is_none());
+        assert!(rt.find("history-control").is_none());
+        assert!(rt.find("motion-layers").is_some());
+        assert!(rt.find("transform-controls").is_some());
+        rt.click("frame-ratio");
+        rt.click("frame-4");
+        rt.click("motion-canvas-tab");
+        assert!(rt.find("appearance-content").is_some());
+        rt.state.apply_plain_color();
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.click("background-none");
+        rt.click("switch-static");
+        assert!(rt.find("motion-navigation").is_none());
+        assert!(rt.find("toolbar").is_some());
+        assert_eq!(rt.state.active_tool(), Tool::Pen);
+        assert!(rt.state.background_is_none());
+        assert_eq!(
+            rt.state.editor.as_ref().unwrap().background_aspect_ratio,
+            CropAspectRatio::Square
+        );
+    }
+
+    #[test]
+    fn motion_layers_route_the_camera_without_changing_the_static_pose() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        let still = rt.state.transform();
+        rt.click("switch-motion");
+        for edge in ["motion-enter", "motion-exit"] {
+            rt.click(edge);
+            assert!(rt.find("edge-gallery").is_some());
+            assert!(rt.find("transform-controls").is_none());
+            rt.click("edge-Fade");
+        }
+        rt.click("motion-add");
+        assert!(rt.find("transform-controls").is_some());
+        rt.click("motion-clip-0");
+        assert!(rt.find("motion-detail").is_some());
+        rt.update(|s, _| s.set_transform_zoom(2.0));
+        assert_eq!(rt.state.transform().zoom, 2.0);
+        rt.click("motion-back");
+        rt.click("motion-clip-0");
+        assert_eq!(rt.state.transform().zoom, 2.0);
+        rt.click("switch-static");
+        // Leaving Motion with clips asks first, unless the user turned that off.
+        if rt.find("confirm-modal").is_some() {
+            assert_eq!(rt.state.transform().zoom, 2.0);
+            rt.click("confirm-primary");
+        }
+        assert_eq!(rt.state.transform(), still);
+    }
+
+    #[test]
+    fn motion_gallery_plays_a_preview_only_under_the_pointer() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("switch-motion");
+        rt.click("motion-enter");
+        let (x, y) = rt.find("edge-Fade").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.05);
+        rt.update(|s, tx| {
+            s.motion.poll_hover(0.05, tx);
+        });
+        rt.frame(0.1);
+        assert!(rt.find("motion-hover-preview").is_some());
+        rt.pointer_move(600.0, 400.0);
+        rt.frame(0.2);
+        assert!(rt.find("motion-hover-preview").is_none());
+        rt.click("motion-text-tab");
+        rt.click("motion-text-add");
+        rt.click("motion-font");
+        assert!(rt.find("motion-font-search").is_some());
+        rt.click("motion-family-0");
+        assert!(rt.find("motion-font-popup").is_none());
+        rt.click("motion-animate");
+        let (x, y) = rt.find("text-effect-Fade").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.3);
+        rt.update(|s, tx| {
+            s.motion.poll_hover(0.3, tx);
+        });
+        rt.frame(0.4);
+        assert!(rt.find("motion-hover-preview").is_some());
+        assert_eq!(
+            rt.state.motion.titles().unwrap().text_segments[0].animation,
+            crate::recording::editor::model::MotionTextAnimation::None
+        );
+        rt.click("motion-style");
+        assert!(rt.find("motion-hover-preview").is_none());
+    }
+
+    #[test]
+    fn motion_position_controls_follow_the_anchor_for_the_whole_title() {
+        let mut rt = Runtime::new(
+            test_state(),
+            view,
+            (DEFAULT_WIDTH, 1100.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        for key in [
+            "switch-motion",
+            "motion-text-tab",
+            "motion-text-add",
+            "text-new",
+            "text-anchor-2",
+            "text-direction-2",
+        ] {
+            rt.click(key);
+        }
+        assert!(rt.find("text-width-auto").is_some());
+        let lines = &rt.state.motion.titles().unwrap().text_segments;
+        assert_eq!(lines.len(), 2);
+        assert!(lines
+            .iter()
+            .all(|l| l.format.outside_anchor == 2 && l.format.outside_alignment == 2));
+        rt.click("text-anchor-1");
+        assert!(rt.find("text-width").is_none());
+        assert!(rt.find("text-direction-2").is_none());
+        assert!(rt.find("text-gap").is_some());
+        assert!(rt
+            .state
+            .motion
+            .titles()
+            .unwrap()
+            .text_segments
+            .iter()
+            .all(|l| l.format.outside_anchor == 1 && l.format.outside_alignment == 1));
+    }
+
+    #[test]
+    fn a_title_moves_the_card_and_can_be_dragged_to_another_side() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        for key in ["switch-motion", "motion-text-tab", "motion-text-add"] {
+            rt.click(key);
+        }
+        rt.frame(0.1);
+        // How far the card's middle stands from the frame's.
+        let shift = |s: &RuneImageEditorState| {
+            let shift = s.motion.card_shift(s.title_scene()).unwrap();
+            (shift.x, shift.y)
+        };
+        rt.click("text-anchor-1");
+        rt.update(|s, tx| {
+            s.motion.poll_title(0.2, tx);
+            s.motion.poll_title(0.9, tx);
+        });
+        let top = shift(&rt.state);
+        assert!(top.1 > 0.0, "a title above pushes the card down: {top:?}");
+
+        rt.click("text-anchor-3");
+        rt.update(|s, tx| {
+            s.motion.poll_title(1.0, tx);
+            s.motion.poll_title(1.16, tx);
+        });
+        let midway = shift(&rt.state);
+        assert!(midway.1 < top.1, "the card is on its way: {midway:?}");
+        rt.update(|s, tx| {
+            s.motion.poll_title(2.0, tx);
+        });
+        let bottom = shift(&rt.state);
+        assert!(bottom.1 < 0.0 && bottom.1 < midway.1, "{bottom:?}");
+
+        // Grab the title where it now sits and drop it on the left edge.
+        rt.frame(2.1);
+        let (x, y, w, h) = rt.state.image_rect().unwrap();
+        let grab = (0..h as i32)
+            .rev()
+            .step_by(3)
+            .flat_map(|row| {
+                (0..w as i32)
+                    .step_by(4)
+                    .map(move |column| (x + column as f32, y + row as f32))
+            })
+            .find(|&(px, py)| {
+                rt.state.hover_title(px, py);
+                rt.state.motion.title_cursor() == Cursor::Grab
+            })
+            .expect("the title is under the pointer somewhere in the frame");
+        let drop = (x + 8.0, y + h / 2.0);
+        rt.update(|s, tx| {
+            s.drag_title(Phase::Down, grab, (0.0, 0.0), false, tx);
+            let travel = (drop.0 - grab.0, drop.1 - grab.1);
+            s.drag_title(Phase::Move, drop, travel, false, tx);
+            s.drag_title(Phase::Up, drop, travel, false, tx);
+            s.motion.poll_title(3.0, tx);
+            s.motion.poll_title(4.0, tx);
+        });
+        let format = &rt.state.motion.titles().unwrap().text_segments[0].format;
+        assert_eq!(format.outside_anchor, 0);
+        // Another tab moves the playhead; the still keeps showing the title.
+        rt.click("motion-tab");
+        let still = rt.state.motion.still_titles().unwrap();
+        let line = &still.text_segments[0];
+        assert!(still.playhead > line.start && still.playhead < line.end);
+
+        // A side title moves the card sideways only.
+        let left = shift(&rt.state);
+        assert!(left.0 > 0.0 && left.1.abs() < 1.0, "{left:?}");
+    }
+
+    #[test]
+    fn the_timeline_adds_drags_and_plays_clips() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("switch-motion");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        // Press empty Text lane space to add a title, then drag it later.
+        rt.click("timeline-text");
+        rt.frame(0.3);
+        let start = |s: &RuneImageEditorState| s.motion.titles().unwrap().text_segments[0].start;
+        let before = start(&rt.state);
+        let (x, y) = rt.find("timeline-text").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.4);
+        rt.pointer_move(x + 80.0, y);
+        rt.frame(0.5);
+        rt.pointer_up(x + 80.0, y);
+        rt.frame(0.6);
+        assert!(start(&rt.state) > before, "{before} {}", start(&rt.state));
+
+        rt.update(|s, tx| {
+            s.toggle_playback(tx);
+            s.motion.tick(1.0);
+            s.motion.tick(1.05);
+        });
+        assert!(rt.state.motion.playing() && rt.state.motion.live());
+        assert!(rt.state.motion.pose().is_some());
+        rt.frame(1.1);
+        rt.click("timeline-play");
+        assert!(!rt.state.motion.playing());
+    }
+
+    #[test]
+    fn motion_choices_play_a_preview_under_the_pointer() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, 1100.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("switch-motion");
+        let hover = |rt: &mut Runtime<RuneImageEditorState>, key: &str, preview: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+            rt.pointer_move(x, y);
+            rt.frame(0.1);
+            rt.update(|s, tx| {
+                s.motion.poll_hover(0.2, tx);
+            });
+            rt.frame(0.3);
+            assert!(rt.find(preview).is_some(), "{key} does not play");
+        };
+        rt.update(|s, _| s.sync_transform_views());
+        rt.frame(0.05);
+        assert!(rt.state.motion.active());
+        hover(&mut rt, "layout-1", "layout-hover-preview");
+        rt.click("motion-add");
+        rt.click("motion-clip-0");
+        hover(&mut rt, "timing-preview", "timing-playing");
+        rt.click("timing-preset");
+        rt.click("timing-preset-4");
+        rt.click("timing-spring");
+        assert!(rt.find("timing-bounce").is_some());
+        rt.click("timing-hold");
+        assert!(rt.find("timing-preview").is_none());
+        rt.click("timing-ease");
+        // Dragging a handle edits the curve itself.
+        rt.frame(0.35);
+        let (x, y) = rt.find("timing-handle-1").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.36);
+        rt.pointer_move(x + 40.0, y - 40.0);
+        rt.frame(0.37);
+        rt.pointer_up(x + 40.0, y - 40.0);
+        rt.frame(0.38);
+        rt.click("motion-text-tab");
+        rt.click("motion-text-add");
+        rt.click("motion-animate");
+        rt.click("text-effect-Fade");
+        hover(&mut rt, "scope-Word", "choice-hover-preview");
+    }
+
+    #[test]
+    fn motion_text_galleries_follow_selection_and_style_or_animate() {
+        let mut rt = Runtime::new(
+            test_state(),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("switch-motion");
+        rt.click("motion-text-tab");
+        assert!(rt.find("motion-text-empty").is_some());
+        assert!(rt.find("transform-controls").is_some());
+        rt.click("motion-text-add");
+        assert!(rt.find("motion-fonts").is_some());
+        rt.click("motion-animate");
+        assert!(rt.find("motion-animations").is_some());
+        rt.click("text-phase-1");
+        assert!(rt.find("text-effect-Wave").is_some());
+        rt.click("motion-canvas-tab");
+        assert!(rt.find("motion-animations").is_none());
+        assert!(rt.find("transform-controls").is_some());
+        rt.click("motion-text-tab");
+        assert!(rt.find("motion-animations").is_some());
+        rt.click("motion-style");
+        assert!(rt.find("motion-fonts").is_some());
+        rt.click("motion-tab");
+        assert!(rt.find("motion-layers").is_some());
+        assert!(rt.find("transform-controls").is_some());
+    }
+
+    #[test]
+    fn toolbar_and_panel_controls_change_editor_state() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        assert_eq!(rt.state.active_tool(), Tool::Pen);
+        rt.click("tool-select");
+        assert_eq!(rt.state.active_tool(), Tool::Select);
+        rt.click("zoom-plus");
+        assert!(rt.state.zoom > 1.0);
+        rt.click("zoom-reset");
+        assert_eq!(rt.state.zoom, 1.0);
+        rt.click("background-color");
+        assert!(rt.find("fill-popover").is_some());
+        rt.click("fill-square");
+        assert!(rt.state.background_is_color());
+        rt.click("background-none");
+        assert!(rt.state.background_is_none());
+        rt.click("tab-tilt");
+        assert_eq!(rt.state.transform_tab(), TransformTab::Tilt);
+        rt.click("tab-zoom");
+        assert_eq!(rt.state.transform_tab(), TransformTab::Zoom);
+    }
+
+    #[test]
+    fn a_finished_render_wakes_the_window() {
+        let mut state = test_state_sized(400, 300);
+        let renderer = render::Renderer::new();
+        let (sender, woken) = std::sync::mpsc::channel();
+        renderer.set_waker(std::sync::Arc::new(move || {
+            let _ = sender.send(());
+        }));
+        state.renderer = Some(renderer);
+        state.refresh_preview();
+        woken
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the worker never woke the window");
+    }
+
+    #[test]
+    fn the_fill_popovers_write_the_background() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        let fill =
+            |state: &RuneImageEditorState| state.editor.as_ref().unwrap().background_style.clone();
+        rt.frame(0.0);
+        rt.click("background-color");
+        // Opening the popover changes nothing until a value is picked.
+        assert!(rt.state.background_is_none());
+        rt.click("fill-square");
+        assert!(matches!(fill(&rt.state), BackgroundStyle::PlainColor(_)));
+        rt.click("fill-tab-gradient");
+        let points = |state: &RuneImageEditorState| match fill(state) {
+            BackgroundStyle::Gradient(gradient) => gradient.stops.len(),
+            other => panic!("expected a gradient, got {other:?}"),
+        };
+        assert_eq!(points(&rt.state), 2);
+        rt.click("gradient-add");
+        assert_eq!(points(&rt.state), 3);
+        rt.click("gradient-remove");
+        assert_eq!(points(&rt.state), 2);
+        rt.click("background-image");
+        assert!(rt.find("fill-choose-image").is_some());
+        rt.click("background-image");
+        assert!(rt.find("fill-popover").is_none());
+    }
+
+    #[test]
+    fn motion_text_samples_from_the_rainbow_popover_without_changing_the_background() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let before = rt.state.editor.as_ref().unwrap().background_style.clone();
+        rt.click("switch-motion");
+        rt.click("motion-text-tab");
+        rt.click("motion-text-add");
+        assert!(rt.find("motion-color-spectrum").is_some());
+        assert!(rt.find("fill-eyedropper").is_none());
+        rt.click("motion-custom-color");
+        assert!(rt.find("color-picker").is_none());
+        let (cx, cy) = rt.find("motion-custom-color").unwrap();
+        let (px, py) = rt.find("motion-color-popover").unwrap();
+        assert!(px < cx && cx - px < 180.0 && (py - cy).abs() < 120.0);
+        rt.click("fill-eyedropper");
+        assert!(rt.find("motion-color-popover").is_none());
+        let (x, y, w, h) = rt.state.image_rect().unwrap();
+        let (x, y) = (theme::SIDEBAR_WIDTH + x + w * 0.5, y + h * 0.5);
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        assert!(rt.find("eyedropper-loupe").is_some());
+        rt.pointer_down(x, y);
+        rt.frame(0.032);
+        rt.pointer_up(x, y);
+        rt.frame(0.048);
+        assert!(rt.find("motion-color-popover").is_some());
+        let c = rt.state.motion.text_color().unwrap();
+        assert_eq!((c.r, c.g, c.b), (1.0, 0.0, 0.0));
+        assert_eq!(rt.state.editor.as_ref().unwrap().background_style, before);
+    }
+
+    #[test]
+    fn the_eyedropper_hides_the_popover_and_names_what_it_is_over() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("background-color");
+        rt.click("fill-eyedropper");
+        assert!(rt.find("fill-popover").is_none());
+        let (x, y, width, height) = rt.state.image_rect().unwrap();
+        let (x, y) = (x + width * 0.5, y + height * 0.5);
+        rt.pointer_move(theme::SIDEBAR_WIDTH + x, y);
+        rt.frame(0.016);
+        assert!(rt.find("eyedropper-loupe").is_some());
+        assert_eq!(rt.state.sampled(), Some(((255, 0, 0), "Red")));
+        let (wx, wy) = (theme::SIDEBAR_WIDTH + x, y);
+        rt.pointer_down(wx, wy);
+        rt.frame(0.024);
+        rt.pointer_up(wx, wy);
+        rt.frame(0.032);
+        assert!(rt.find("fill-popover").is_some());
+        assert!(rt.find("eyedropper-loupe").is_none());
+        assert!(rt.state.background_is_color());
+    }
+
+    #[test]
+    fn the_obfuscate_slider_redraws_the_region_before_release() {
+        let mut state = canvas_state(Tool::Obfuscate);
+        // A picture with detail for the pixelation to change.
+        let editor = state.editor.as_mut().unwrap();
+        let detail = RgbaImage::from_fn(400, 300, |x, y| {
+            image::Rgba([(x * 37 % 251) as u8, (y * 53 % 241) as u8, 0, 255])
+        });
+        editor.base_image = std::sync::Arc::new(detail);
+        editor.working_image = editor.base_image.clone();
+        drag(&mut state, (0.2, 0.2), (0.7, 0.7));
+        let committed = state.editor.as_ref().unwrap().working_image.clone();
+        let before = state.pixels.to_rgba().unwrap().2;
+        state.set_tool_intensity(1.0);
+        assert!(state.poll_preview(10.0));
+        assert_ne!(state.pixels.to_rgba().unwrap().2, before, "no live redraw");
+        // The committed picture only changes on release.
+        assert!(std::sync::Arc::ptr_eq(
+            &committed,
+            &state.editor.as_ref().unwrap().working_image
+        ));
+        state.commit_intensity();
+        assert_ne!(
+            committed.as_raw(),
+            state.editor.as_ref().unwrap().working_image.as_raw()
+        );
+    }
+
+    #[test]
+    fn stacked_layers_match_the_exported_picture() {
+        use crate::capture::editor::types::{CropAspectRatio, FrameStyle};
+        let mut checked = 0;
+        for style in FrameStyle::ALL {
+            let mut editor = EditorState::new(RgbaImage::from_fn(200, 150, |x, y| {
+                image::Rgba([(x % 200) as u8, (y % 150) as u8, 90, 255])
+            }));
+            editor.frame_style = style;
+            let spec = style.spec();
+            editor.border_thickness = spec.border_thickness;
+            editor.border_color = spec.border_color;
+            editor.background_style = BackgroundStyle::Gradient(Default::default());
+            editor.background_aspect_ratio = CropAspectRatio::Square;
+            editor.background_padding = 30.0;
+            editor.background_corner_radius = 20.0;
+            editor.background_noise = 0.4;
+            editor.shadow_opacity = 0.6;
+            editor.shadow_blur = 24.0;
+            editor.shadow_offset_y = 10.0;
+            if !editor.layerable() {
+                continue;
+            }
+            let full = editor.render_final_image().unwrap();
+            let mut stacked = editor.render_backdrop().unwrap();
+            let top = editor.export_snapshot()().into_foreground().unwrap();
+            assert_eq!(stacked.dimensions(), top.dimensions(), "{style:?}");
+            assert_eq!(stacked.dimensions(), full.dimensions(), "{style:?}");
+            image::imageops::overlay(&mut stacked, &top, 0, 0);
+            let worst = stacked
+                .as_raw()
+                .iter()
+                .zip(full.as_raw())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(worst <= 3, "{style:?} differs by {worst}");
+            checked += 1;
+        }
+        assert!(checked >= 6, "only {checked} frame styles can be layered");
+    }
+
+    #[test]
+    fn a_new_fill_shows_before_the_card_is_recomposed() {
+        let mut state = test_state_sized(400, 300);
+        state.set_background_style(BackgroundStyle::PlainColor(DrawColor::new(
+            1.0, 0.0, 0.0, 1.0,
+        )));
+        assert!(state.poll_preview(10.0));
+        assert!(state.layered);
+        // The next colour is on screen at once, with no render in between.
+        state.set_background_style(BackgroundStyle::PlainColor(DrawColor::new(
+            0.0, 0.0, 1.0, 1.0,
+        )));
+        assert_eq!(state.backdrop.to_rgba().unwrap().2, vec![0, 0, 255, 255]);
+        state.set_background_style(BackgroundStyle::None);
+        assert!(state.poll_preview(20.0));
+        assert!(!state.layered);
+    }
+
+    #[test]
+    fn annotations_outside_the_screenshot_are_exported() {
+        use crate::capture::editor::types::CropAspectRatio;
+        for tool in [Tool::Line, Tool::Box, Tool::Pen] {
+            let mut state = test_state_sized(400, 300);
+            state.editor.as_mut().unwrap().background_aspect_ratio = CropAspectRatio::Square;
+            state.refresh_preview();
+            state.canvas_size = [1000.0, 700.0];
+            state.select_tool(tool);
+            state.editor.as_mut().unwrap().selected_color = DrawColor::new(0.0, 1.0, 0.0, 1.0);
+            let (x, y, width, height) = state.image_rect().unwrap();
+            // Both ends sit in the empty band above the picture.
+            state.pointer_down(x + width * 0.2, y + height * 0.03, 1);
+            state.pointer_move(x + width * 0.8, y + height * 0.08, false);
+            state.pointer_up(x + width * 0.8, y + height * 0.08, false);
+            let editor = state.editor.as_ref().unwrap();
+            let layout = editor.background_layout_for(&editor.working_image);
+            let image = editor.render_final_image().unwrap();
+            let top = layout.image_rect.y as u32;
+            let green = image
+                .enumerate_pixels()
+                .filter(|(_, y, p)| *y + 4 < top && p[1] > 150 && p[0] < 100 && p[3] > 150)
+                .count();
+            assert!(green > 0, "{tool:?} is missing from the export");
+        }
+    }
+
+    #[test]
+    fn the_render_worker_delivers_a_screen_sized_preview() {
+        let mut state = test_state_sized(3200, 2000);
+        state.renderer = Some(render::Renderer::new());
+        state.pixels = Pixels::new();
+        state.refresh_preview();
+        let started = std::time::Instant::now();
+        let mut now = 0.0;
+        while state
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.busy)
+        {
+            assert!(started.elapsed().as_secs() < 60, "render worker stalled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            now += 1.0;
+            state.poll_preview(now);
+        }
+        let (width, height, _) = state.pixels.to_rgba().unwrap();
+        assert!(width <= 1600 && height <= 1600);
+        // The canvas still measures the picture at its full size.
+        assert_eq!(state.preview_size, (3200.0, 2000.0));
+    }
+
+    #[test]
+    fn the_worker_draws_played_frames_whole() {
+        let mut state = test_state_sized(400, 300);
+        state.renderer = Some(render::Renderer::new());
+        state.pixels = Pixels::new();
+        let mut tx = rune::Tx::default();
+        state.switch_mode(&mut tx);
+        state.toggle_playback(&mut tx);
+        state.poll_preview(1.0);
+        let started = std::time::Instant::now();
+        while state.pixels.to_rgba().is_none() {
+            assert!(started.elapsed().as_secs() < 60, "render worker stalled");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            state.receive_renders();
+        }
+        // Nothing is drawn over a played frame on the UI thread.
+        assert!(state.paint_overlay().is_none());
+    }
+
+    /// A state with a 400x300 picture and no frame ratio, so view points map
+    /// plainly onto it.
+    fn canvas_state(tool: Tool) -> RuneImageEditorState {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        state.select_tool(tool);
+        state
+    }
+
+    fn at(state: &RuneImageEditorState, fx: f32, fy: f32) -> (f32, f32) {
+        let (x, y, width, height) = state.image_rect().unwrap();
+        (x + width * fx, y + height * fy)
+    }
+
+    fn drag(state: &mut RuneImageEditorState, from: (f32, f32), to: (f32, f32)) {
+        let (x, y) = at(state, from.0, from.1);
+        state.pointer_down(x, y, 1);
+        let (x, y) = at(state, to.0, to.1);
+        state.pointer_move(x, y, false);
+        state.pointer_up(x, y, false);
+    }
+
+    fn actions(state: &RuneImageEditorState) -> &[AnnotationAction] {
+        &state.editor.as_ref().unwrap().actions
+    }
+
+    #[test]
+    fn dragging_draws_the_armed_tool_and_shows_it_while_drawing() {
+        let mut state = canvas_state(Tool::Obfuscate);
+        let (x, y) = at(&state, 0.2, 0.2);
+        state.pointer_down(x, y, 1);
+        let (x, y) = at(&state, 0.6, 0.5);
+        state.pointer_move(x, y, false);
+        assert!(matches!(
+            state.editor.as_ref().unwrap().draft_action(),
+            Some(AnnotationAction::Obfuscate { .. })
+        ));
+        state.pointer_up(x, y, false);
+        assert_eq!(actions(&state).len(), 1);
+    }
+
+    #[test]
+    fn a_curved_arrow_bends_by_its_middle_handle() {
+        let mut state = canvas_state(Tool::Arrow);
+        state.editor.as_mut().unwrap().arrow_style =
+            crate::capture::editor::types::ArrowStyle::Curved;
+        drag(&mut state, (0.2, 0.5), (0.8, 0.5));
+        assert_eq!(actions(&state).len(), 1);
+        // Pressing the arrow selects it, then the middle handle pulls it.
+        let (x, y) = at(&state, 0.35, 0.5);
+        state.pointer_down(x, y, 1);
+        state.pointer_up(x, y, false);
+        drag(&mut state, (0.5, 0.5), (0.5, 0.2));
+        match &actions(&state)[0] {
+            AnnotationAction::Arrow {
+                control_points: Some(points),
+                ..
+            } => assert!(points[1].y < 120.0, "{points:?}"),
+            other => panic!("expected a bent arrow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typed_text_is_committed_and_escape_discards_it() {
+        let mut state = canvas_state(Tool::Text);
+        let (x, y) = at(&state, 0.2, 0.3);
+        state.pointer_down(x, y, 1);
+        state.pointer_up(x, y, false);
+        assert!(state.text_edit_active());
+        assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
+        state.commit_text_edit();
+        assert!(matches!(&actions(&state)[0], AnnotationAction::Text { text, .. } if text == "Hi"));
+
+        let (x, y) = at(&state, 0.2, 0.8);
+        state.pointer_down(x, y, 1);
+        state.text_key(&Key::Text("no".into()), Mods::default());
+        state.text_key(&Key::Escape, Mods::default());
+        assert!(!state.text_edit_active());
+        assert_eq!(actions(&state).len(), 1);
+    }
+
+    #[test]
+    fn numbers_are_placed_and_reselected() {
+        let mut state = canvas_state(Tool::Number);
+        for (fx, fy) in [(0.25, 0.3), (0.75, 0.7), (0.25, 0.3)] {
+            let (x, y) = at(&state, fx, fy);
+            state.pointer_down(x, y, 1);
+            state.pointer_up(x, y, false);
+        }
+        assert_eq!(actions(&state).len(), 2);
+        assert_eq!(
+            state.editor.as_ref().unwrap().selected_action_index,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_crop_drag_applies_to_the_picture() {
+        let mut state = canvas_state(Tool::Crop);
+        drag(&mut state, (0.0, 0.0), (0.5, 0.5));
+        assert!(state.can_apply_crop());
+        state.apply_crop();
+        let (width, height) = state.editor.as_ref().unwrap().base_image.dimensions();
+        assert!(width < 400 && height < 300);
+    }
+
+    #[test]
+    fn the_pointer_follows_the_tool_and_what_is_under_it() {
+        let mut state = canvas_state(Tool::Box);
+        let (x, y) = at(&state, 0.5, 0.5);
+        state.hover(x, y);
+        assert_eq!(state.cursor, Cursor::Crosshair);
+        drag(&mut state, (0.3, 0.3), (0.7, 0.7));
+        let (x, y) = at(&state, 0.7, 0.7);
+        state.hover(x, y);
+        assert_eq!(state.cursor, Cursor::ResizeNwse);
+        state.select_tool(Tool::Text);
+        let (x, y) = at(&state, 0.1, 0.1);
+        state.hover(x, y);
+        assert_eq!(state.cursor, Cursor::Text);
+        state.select_tool(Tool::Pen);
+        state.refresh_cursor();
+        assert!(matches!(state.cursor, Cursor::Image(_)));
+    }
+
+    #[test]
+    fn the_custom_colour_panel_recolours_and_closes() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        rt.click("option-color");
+        rt.click("palette-custom");
+        assert!(rt.find("color-picker").is_some());
+        assert!(rt.find("colors-content").is_none());
+        rt.click("picker-square");
+        rt.click("picker-close");
+        assert!(rt.find("color-picker").is_none());
+    }
+
+    #[test]
+    fn tool_menus_open_apply_and_close() {
+        let mut rt = Runtime::new(
+            test_state_sized(400, 300),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-arrow");
+        rt.click("option-arrow-style");
+        rt.click("arrow-style-2");
+        assert!(rt.state.menu.is_none());
+        assert_eq!(
+            rt.state.editor.as_ref().unwrap().arrow_style,
+            crate::capture::editor::types::ArrowStyle::Curved
+        );
+        rt.click("tool-text");
+        rt.click("option-text-size");
+        rt.click("text-size-2");
+        assert_eq!(rt.state.text_size(), 16.0);
+        rt.click("frame-ratio");
+        rt.click("frame-4");
+        assert_eq!(
+            rt.state.editor.as_ref().unwrap().background_aspect_ratio,
+            crate::capture::editor::types::CropAspectRatio::Square
+        );
+    }
+
+    #[test]
+    fn transform_panel_previews_and_applies_layouts() {
+        let mut state = test_state_sized(400, 300);
+        state.sync_transform_views();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("color-status").is_none());
+        assert!(rt.find("transform-preview").is_some());
+        assert!(rt.find("layout-0").is_some());
+        assert!(rt.find("layout-7").is_some());
+        assert!(rt.find("layout-8").is_none());
+        rt.click("layout-0");
+        assert_eq!(rt.state.transform().yaw, -15.0);
+        rt.click("reset-transform");
+        assert!(rt.state.transform().is_identity());
+    }
+
+    #[test]
+    fn pointer_drag_on_the_canvas_commits_a_pen_stroke() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-pen");
+        rt.pointer_move(600.0, 400.0);
+        rt.pointer_down(600.0, 400.0);
+        rt.frame(0.016);
+        rt.pointer_move(700.0, 450.0);
+        rt.frame(0.016);
+        rt.pointer_move(800.0, 500.0);
+        rt.frame(0.016);
+        rt.pointer_up(800.0, 500.0);
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor.as_ref().unwrap().actions.len(), 1);
+    }
+
+    #[test]
+    fn pointer_click_on_the_canvas_places_a_number_marker() {
+        let state = test_state_sized(400, 300);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("tool-number");
+        let (x, y, width, height) = rt.state.image_rect().unwrap();
+        let px = theme::SIDEBAR_WIDTH + x + width * 0.4;
+        let py = y + height * 0.4;
+        rt.pointer_move(px, py);
+        rt.pointer_down(px, py);
+        rt.frame(0.016);
+        rt.pointer_up(px, py);
+        rt.frame(0.016);
+        assert_eq!(rt.state.editor.as_ref().unwrap().actions.len(), 1);
+    }
+
+    #[test]
+    fn left_sidebar_keeps_appearance_across_tools() {
+        let state = test_state();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("appearance-content").is_some());
+        assert!(rt.find("tab-background").is_none());
+        assert!(rt.find("tab-colors").is_none());
+        rt.click("tool-text");
+        assert!(rt.find("appearance-content").is_some());
+        assert!(rt.find("text-size-24").is_none());
+        rt.click("tool-pen");
+        assert!(rt.find("appearance-content").is_some());
+    }
+
+    #[test]
+    fn appearance_sections_and_controls_match_the_gtk_sidebar() {
+        let mut state = test_state();
+        state.wallpapers = test_wallpapers(20);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("wallpaper-0").is_some());
+        assert!(rt.find("wallpaper-14").is_some());
+        assert!(rt.find("wallpaper-15").is_none());
+        assert!(rt.find("wallpaper-more").is_some());
+        rt.click("wallpaper-more");
+        assert!(rt.find("wallpaper-19").is_some());
+        rt.click("wallpaper-more");
+        assert!(rt.find("wallpaper-15").is_none());
+        rt.click("appearance-toggle-border");
+        assert!(rt.find("radius-slider").is_some());
+        rt.click("appearance-toggle-style");
+        assert!(rt.find("frame-style-prism").is_some());
+        rt.click("frame-style-prism");
+        assert_eq!(rt.state.frame_style(), FrameStyle::Liquid);
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 640.0));
+        rt.frame(0.016);
+        rt.click("appearance-toggle-shadow");
+        assert!(rt.find("shadow-light-pad").is_some());
+        rt.click("shadow-preset-spread");
+        assert_eq!(
+            rt.state.scene_shadow_preset(),
+            MotionSceneShadowPreset::Spread
+        );
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 1200.0));
+        rt.frame(0.016);
+        rt.click("appearance-toggle-watermark");
+        assert!(rt.find("watermark-image").is_some());
+        assert!(rt.find("watermark-pad").is_some());
+        assert!(rt.find("watermark-text").is_some());
+        assert!(rt.find("watermark-style-badge").is_some());
+        rt.click("watermark-mode-text");
+        assert!(rt.find("watermark-text").is_some());
+        rt.state.watermark_text.insert("Mark");
+        rt.state.sync_watermark_text();
+        rt.frame(0.016);
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 1500.0));
+        rt.frame(0.016);
+        assert!(rt.find("watermark-pad").is_some());
+        rt.update(|_, tx| tx.scroll_to_instant("left-sidebar-scroll", 0.0, 1900.0));
+        rt.frame(0.016);
+        rt.click("watermark-style-glass");
+        assert_eq!(rt.state.watermark_style(), WatermarkStyle::Glass);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_select_tools_and_undo() {
+        let mut state = test_state_sized(400, 300);
+        state.canvas_size = [1000.0, 700.0];
+        assert!(state.handle_key(&Key::Text("p".to_string()), Mods::default()));
+        assert_eq!(state.active_tool(), Tool::Pen);
+        let (x, y, width, height) = state.image_rect().unwrap();
+        state.pointer_down(x + width * 0.2, y + height * 0.2, 1);
+        state.pointer_move(x + width * 0.5, y + height * 0.5, false);
+        state.pointer_up(x + width * 0.5, y + height * 0.5, false);
+        assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);
+        assert!(state.handle_key(
+            &Key::Command('z'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            }
+        ));
+        assert!(state.editor.as_ref().unwrap().actions.is_empty());
+        assert!(state.handle_key(
+            &Key::Command('z'),
+            Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            }
+        ));
+        assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);
+        assert!(state.handle_key(&Key::Text("t".to_string()), Mods::default()));
+        assert_eq!(state.active_tool(), Tool::Text);
+        state.zoom = 2.0;
+        assert!(state.handle_key(
+            &Key::Command('0'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            }
+        ));
+        assert_eq!(state.zoom, 1.0);
+    }
+
+    #[test]
+    fn dropped_image_paths_load_the_editor() {
+        let mut state = test_state();
+        let path =
+            std::env::temp_dir().join(format!("apexshot-rune-drop-{}.png", std::process::id()));
+        RgbaImage::from_pixel(24, 16, image::Rgba([10, 20, 30, 255]))
+            .save(&path)
+            .unwrap();
+        assert!(is_supported_image(&path));
+        state.load_dropped_paths(&[path.clone()]);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.base_image.dimensions(), (24, 16));
+        assert_eq!(state.preview_size, (24.0, 16.0));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn selecting_a_bundled_wallpaper_renders_the_preview() {
+        let mut state = test_state_sized(980, 650);
+        state.wallpapers = load_wallpapers();
+        assert_eq!(state.wallpapers.len(), 70);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("wallpaper-0");
+        assert!(rt.state.background_is_image());
+        assert!(rt.state.wallpaper_selected(0));
+        assert!(rt.state.preview_size.0 > 0.0);
+    }
+
+    #[test]
+    fn dragging_the_padding_slider_previews_without_replacing_pixels() {
+        let state = test_state_sized(200, 150);
+        let pixels_id = state.pixels.id();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let (x, y) = rt.find("padding-slider").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        for step in 1..=12 {
+            rt.pointer_move(x + step as f32 * 4.0, y);
+            rt.frame(0.016);
+        }
+        rt.pointer_up(x + 48.0, y);
+        rt.frame(0.016);
+        let (padding, _, _, _) = rt.state.background_values();
+        assert!(
+            padding > 50.0,
+            "expected slider drag to change padding, got {padding}"
+        );
+        assert_eq!(rt.state.pixels.id(), pixels_id);
+        assert!(rt.state.preview_size.0 > 0.0);
+    }
+
+    #[test]
+    fn slider_previews_are_coalesced_and_reuse_the_pixels_handle() {
+        let mut state = test_state_sized(200, 150);
+        let pixels_id = state.pixels.id();
+        state.preview_size = (0.0, 0.0);
+        state.set_background_padding(40.0);
+        assert_eq!(state.preview_size, (0.0, 0.0));
+        assert!(state.poll_preview(1.0));
+        assert!(state.preview_size.0 > 0.0);
+        assert_eq!(state.pixels.id(), pixels_id);
+        state.set_background_padding(60.0);
+        assert!(!state.poll_preview(1.01));
+        assert!(state.poll_preview(1.04));
+    }
+
+    #[test]
+    fn zoom_scales_around_the_fit_rect() {
+        let mut state = test_state();
+        state.preview_size = (1000.0, 500.0);
+        state.canvas_size = [1000.0, 700.0];
+        let (x, y, width, height) = state.image_rect().unwrap();
+        assert!((width - 952.0).abs() < 0.01);
+        assert!((height - 476.0).abs() < 0.01);
+        assert!((x - 24.0).abs() < 0.01);
+        assert!((y - 112.0).abs() < 0.01);
+        state.zoom = 2.0;
+        let (_, _, width, height) = state.image_rect().unwrap();
+        assert!((width - 1904.0).abs() < 0.01);
+        assert!((height - 952.0).abs() < 0.01);
+        state.zoom_fit();
+        assert_eq!(state.zoom, 1.0);
+        assert_eq!(state.pan, [0.0, 0.0]);
+    }
+
+    fn modal_runtime() -> Runtime<RuneImageEditorState> {
+        Runtime::new(
+            test_state(),
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        )
+    }
+
+    #[test]
+    fn the_right_button_drags_the_view() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let (x, y) = (DEFAULT_WIDTH / 2.0, DEFAULT_HEIGHT / 2.0);
+        rt.secondary_down(x, y);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.pointer_move(x + 40.0, y + 25.0);
+        rt.invalidate();
+        rt.frame(0.2);
+        rt.secondary_up(x + 40.0, y + 25.0);
+        rt.invalidate();
+        rt.frame(0.3);
+        assert_eq!(rt.state.pan, [40.0, 25.0]);
+    }
+
+    #[test]
+    fn the_confirm_card_skips_and_runs_its_action() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None::<bool>));
+        let flag = seen.clone();
+        rt.state.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Destructive,
+            "Delete motion clip?",
+            "This cannot be undone.",
+            "Delete",
+            Some("Don't show this again"),
+            move |_, skip, _| flag.set(Some(skip)),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("confirm-modal").is_some());
+        assert!(rt.find("modal-skip").is_some());
+        rt.click("modal-skip");
+        rt.frame(0.032);
+        rt.click("confirm-primary");
+        rt.frame(0.048);
+        assert_eq!(seen.get(), Some(true));
+        assert!(rt.find("confirm-modal").is_none());
+    }
+
+    #[test]
+    fn the_confirm_card_cancels_without_running_its_action() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran.clone();
+        rt.state.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Warning,
+            "Switch to Motion?",
+            "Motion uses a snapshot.",
+            "Continue",
+            None,
+            move |_, _, _| flag.set(true),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.click("confirm-cancel");
+        rt.frame(0.032);
+        assert!(!ran.get());
+        assert!(rt.find("confirm-modal").is_none());
+
+        let flag = ran.clone();
+        rt.state.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Warning,
+            "Switch to Motion?",
+            "Motion uses a snapshot.",
+            "Continue",
+            None,
+            move |_, _, _| flag.set(true),
+        ));
+        rt.invalidate();
+        rt.frame(0.048);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.064);
+        assert!(!ran.get());
+        assert!(rt.find("confirm-modal").is_none());
+    }
+
+    #[test]
+    fn a_modal_blocks_editor_shortcuts_behind_it() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.open_modal(modal::Modal::output(
+            "Export complete",
+            "/tmp/apexshot-export.png",
+            None,
+            "Open folder",
+            modal::OutputAction::OpenFolder(PathBuf::from("/tmp/apexshot-export.png")),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        rt.key(KeyEvent {
+            key: Key::Text("p".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(0.032);
+        assert_eq!(rt.state.active_tool(), Tool::Background);
+    }
+
+    #[test]
+    fn the_output_card_names_the_result_and_closes() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.open_modal(modal::Modal::output(
+            "Export complete",
+            "/tmp/apexshot-export.png",
+            Some(2),
+            "Open folder",
+            modal::OutputAction::OpenFolder(PathBuf::from("/tmp/apexshot-export.png")),
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("output-modal").is_some());
+        assert!(rt.find("output-action").is_some());
+        rt.click("output-done");
+        rt.frame(0.032);
+        assert!(rt.find("output-modal").is_none());
+
+        rt.state.open_modal(modal::Modal::output(
+            "Link copied",
+            "https://apexshot.org/s/abc",
+            None,
+            "Copy link",
+            modal::OutputAction::CopyLink("https://apexshot.org/s/abc".to_string()),
+        ));
+        rt.invalidate();
+        rt.frame(0.048);
+        assert!(rt.find("output-modal").is_some());
+        rt.click("modal-close");
+        rt.frame(0.064);
+        assert!(rt.find("output-modal").is_none());
+    }
+
+    #[test]
+    fn the_studio_gate_raises_the_offer_card_for_studio_styles() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.editor.as_mut().unwrap().border_thickness = 2.0;
+        rt.click("export-button");
+        rt.frame(0.016);
+        assert!(rt.find("studio-modal").is_some());
+        assert!(rt.find("studio-cta").is_some());
+        rt.click("studio-have-license");
+        rt.frame(0.032);
+        assert!(rt.find("studio-license").is_some());
+        rt.click("studio-keep");
+        rt.frame(0.048);
+        assert!(rt.find("studio-modal").is_none());
+    }
+
+    #[test]
+    fn the_studio_license_entry_reports_an_unverifiable_license() {
+        let mut rt = modal_runtime();
+        rt.frame(0.0);
+        rt.state.open_modal(modal::Modal::studio(
+            crate::studio_entitlement::StudioEntitlementError::InvalidEntitlement,
+            crate::studio_entitlement::StudioCapabilities::default(),
+            None,
+            None,
+        ));
+        rt.invalidate();
+        rt.frame(0.016);
+        assert!(rt.find("studio-license").is_some());
+        if let Some(modal::Modal::Studio(studio)) = rt.state.modals.current_mut() {
+            studio.license.text = "not-a-license".to_string();
+        }
+        rt.invalidate();
+        rt.frame(0.032);
+        rt.click("studio-activate");
+        rt.frame(0.048);
+        let feedback = match rt.state.modals.current() {
+            Some(modal::Modal::Studio(studio)) => studio.feedback.clone(),
+            _ => None,
+        };
+        assert!(feedback.is_some(), "activation should report the failure");
+        assert!(rt.find("studio-modal").is_some());
+    }
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn a_titled_card_plays_its_entrance() {
+        use crate::recording::editor::model::MotionEdgeAnimation;
+        let source = image::RgbaImage::from_pixel(400, 300, image::Rgba([200, 40, 40, 255]));
+        let editor = EditorState::new(source);
+        let mut motion = crate::recording::editor::model::MotionState::default();
+        motion.add_text_at(0.0).unwrap();
+        let scene = editor.pose_scene(400, true).unwrap();
+        let draw = |edge| {
+            scene.edge.set(edge);
+            scene
+                .render_titled(Default::default(), 400, 300, false, Some(&motion))
+                .unwrap()
+        };
+        let hidden = draw(Some((MotionEdgeAnimation::Fade, false, 0.0)));
+        let shown = draw(None);
+        assert_ne!(hidden, shown);
+    }
+}
+
+#[cfg(test)]
+mod motion_continuity_tests {
+    use super::*;
+
+    /// Plays a camera move and its release in fine steps: the card's outline
+    /// may travel, but it must never jump.
+    #[test]
+    fn a_camera_move_never_jumps_between_frames() {
+        use crate::recording::editor::model::{MotionState, MotionTransform};
+        let source = image::RgbaImage::from_pixel(800, 500, image::Rgba([200, 40, 40, 255]));
+        for framed in [false, true] {
+            let mut editor = EditorState::new(source.clone());
+            if framed {
+                editor.frame_style = FrameStyle::Retro;
+                editor.border_thickness = 3.0;
+                editor
+                    .scene_shadow
+                    .select_preset(MotionSceneShadowPreset::Spread);
+                editor.sync_shadow_fields();
+            }
+            let scene = editor.pose_scene(800, true).unwrap();
+            let mut motion = MotionState::default();
+            let clip = motion.add_segment_at(1.45).unwrap();
+            motion.selected = Some(clip);
+            motion.set_camera_poses(
+                None,
+                MotionTransform {
+                    rotation_x: -5.0,
+                    rotation_y: -15.0,
+                    rotation_z: -7.0,
+                    ..Default::default()
+                },
+                None,
+                false,
+            );
+            motion.set_selected_transition_ms(2000);
+            let outline = |time: f64| {
+                let pose = motion.sample(time);
+                let pose = StaticImageTransform {
+                    zoom: pose.scale,
+                    yaw: pose.rotation_y,
+                    pitch: pose.rotation_x,
+                    roll: pose.rotation_z,
+                    pos_x: pose.pos_x,
+                    pos_y: pose.pos_y,
+                    perspective: motion.perspective_intensity,
+                };
+                let frame = scene.render(pose, 800, 500, false).unwrap();
+                let mut edges = [800_i64, 500, 0, 0];
+                for (x, y, pixel) in frame.enumerate_pixels() {
+                    if pixel[3] > 128 {
+                        let (x, y) = (i64::from(x), i64::from(y));
+                        edges = [
+                            edges[0].min(x),
+                            edges[1].min(y),
+                            edges[2].max(x),
+                            edges[3].max(y),
+                        ];
+                    }
+                }
+                edges
+            };
+            let mut previous = outline(0.0);
+            for step in 1..=1920 {
+                let time = f64::from(step) / 240.0;
+                let next = outline(time);
+                let jump = (0..4).map(|i| (next[i] - previous[i]).abs()).max().unwrap();
+                assert!(
+                    jump <= 6,
+                    "framed {framed}: {jump}px jump at {time:.3}s: {previous:?} -> {next:?}"
+                );
+                previous = next;
+            }
+        }
+    }
+}

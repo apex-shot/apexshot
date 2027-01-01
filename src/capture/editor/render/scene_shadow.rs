@@ -1,6 +1,6 @@
 //! Blurred card silhouette shared by the still and Motion compositors.
 
-use gtk4::cairo::{Context, Filter, Format, ImageSurface};
+use cairo::{Context, Filter, Format, ImageSurface};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SceneShadowGeometry {
@@ -80,7 +80,7 @@ pub(crate) fn paint_shadow_mask(
         height / f64::from(surface.height()),
     );
     context.set_source_rgba(0.0, 0.0, 0.0, opacity.clamp(0.0, 1.0));
-    let pattern = gtk4::cairo::SurfacePattern::create(surface);
+    let pattern = cairo::SurfacePattern::create(surface);
     pattern.set_filter(Filter::Bilinear);
     context.mask(&pattern).ok();
     context.restore().ok();

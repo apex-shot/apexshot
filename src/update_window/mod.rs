@@ -6,10 +6,10 @@
 //! The window is its own GTK application so a second launch presents the
 //! window that is already open instead of building another.
 
-mod download;
-mod install;
-mod release;
-mod running;
+pub(crate) mod download;
+pub(crate) mod install;
+pub(crate) mod release;
+pub(crate) mod running;
 mod telemetry;
 pub(crate) mod ui;
 mod window;
@@ -58,6 +58,9 @@ const WINDOW_OBJECT_PATH: &str = "/org/apexshot/UpdateWindow";
 const WINDOW_INTERFACE: &str = "org.apexshot.UpdateWindow";
 /// How long a second launch waits for the open window to answer.
 const PRESENT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the closed windows get to finish saving and exit before the
+/// install is called off.
+pub(crate) const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Present `update`, snoozing the version as the prompt appears.
 pub fn show(update: UpdateInfo) -> anyhow::Result<()> {
@@ -95,6 +98,12 @@ pub fn show(update: UpdateInfo) -> anyhow::Result<()> {
         // coordinate two windows; the update still opens one.
         WindowInstance::Uncoordinated => None,
     };
+
+    #[cfg(all(feature = "rune-cards", not(target_os = "windows")))]
+    if crate::rune_cards::selected() {
+        crate::rune_cards::update::run(update, present_rx);
+        return Ok(());
+    }
 
     // The main application id lets GNOME Shell match the window to the
     // installed desktop entry, so the dock shows ApexShot's name and icon like

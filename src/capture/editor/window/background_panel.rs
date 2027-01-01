@@ -507,7 +507,7 @@ pub(super) fn frame_preset_to_crop_ratio(
 /// The static crop aspect also seeds the Motion frame so a cropped still does
 /// not reopen as Standard (original canvas) in Motion. Freeform/Original map
 /// to Standard; fixed ratios map to their Motion preset twin.
-pub(super) fn sync_static_appearance_to_motion(
+pub(in crate::capture::editor) fn sync_static_appearance_to_motion(
     state: &EditorState,
     motion: &mut MotionAppearance,
     frame: &mut MotionFrame,

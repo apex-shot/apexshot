@@ -140,7 +140,7 @@ fn edge_row_icon(exit: bool, effect: Rc<Cell<MotionEdgeAnimation>>) -> DrawingAr
             camera::paint_effect_glyph(cr, effect, w, h, color);
             return;
         }
-        use gtk4::cairo::{LineCap, LineJoin};
+        use cairo::{LineCap, LineJoin};
         let (edge, lip, tail, tip) = if exit {
             (16.0, 10.5, 1.5, 11.5)
         } else {

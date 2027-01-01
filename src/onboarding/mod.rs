@@ -21,6 +21,8 @@ mod complete;
 pub mod extensions;
 mod howto;
 mod motion;
+#[cfg(feature = "rune-onboarding")]
+mod rune_onboarding;
 pub(crate) mod showcase;
 pub(crate) mod ui;
 mod welcome;
@@ -196,6 +198,12 @@ pub fn show_onboarding_for_cloud_connect() -> anyhow::Result<()> {
 }
 
 fn run_onboarding(cloud_connect: bool) -> anyhow::Result<()> {
+    #[cfg(feature = "rune-onboarding")]
+    if rune_onboarding::selected() {
+        rune_onboarding::run(cloud_connect);
+        return Ok(());
+    }
+
     let app = Application::builder()
         .application_id(crate::app_identity::app_id())
         .build();
@@ -783,14 +791,24 @@ fn ringed(content: &impl IsA<Widget>, active: bool) -> Overlay {
 }
 
 fn finish(widgets: &OnboardingWidgets) {
-    if let Err(error) = mark_onboarding_complete() {
+    if let Err(error) = complete_setup() {
         eprintln!("[onboarding] Failed to save setup state: {error}");
-        widgets.status.set_text(&t(
-            "Couldn't save your setup. Check that your config folder is writable, then try again.",
-        ));
+        widgets.status.set_text(&save_failed_message());
         widgets.status.set_visible(true);
         return;
     }
+    widgets.window.close();
+}
+
+fn save_failed_message() -> String {
+    t("Couldn't save your setup. Check that your config folder is writable, then try again.")
+}
+
+/// Mark setup complete, then start what a finished install runs: login startup
+/// on portal-only builds, the daemon, and the Settings window. Nothing starts
+/// when the mark cannot be saved.
+fn complete_setup() -> std::io::Result<()> {
+    mark_onboarding_complete()?;
     // Login startup is on by default. Packaged installs already ship a system
     // entry; a portal-only build has to ask for it once here.
     if crate::app_identity::portal_only() {
@@ -813,7 +831,7 @@ fn finish(widgets: &OnboardingWidgets) {
     if let Err(e) = std::process::Command::new(&exe).spawn() {
         eprintln!("Failed to launch settings window: {e}");
     }
-    widgets.window.close();
+    Ok(())
 }
 
 fn clear(container: &GtkBox) {

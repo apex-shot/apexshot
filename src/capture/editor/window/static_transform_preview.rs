@@ -5,7 +5,7 @@
 
 use crate::capture::editor::ui_support::ui_px;
 use crate::capture::editor::ui_support::ui_px_f;
-use gtk4::cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface};
 use gtk4::{prelude::*, Button, DrawingArea, GestureDrag};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::TAU;
@@ -26,13 +26,13 @@ use super::motion_render;
 /// Which control the preview card drives: dragging moves the zoom
 /// viewport in Zoom mode and tilts the card in Tilt mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TransformMode {
+pub(in crate::capture::editor) enum TransformMode {
     Zoom,
     Tilt,
 }
 
 impl TransformMode {
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::capture::editor) fn label(self) -> &'static str {
         match self {
             Self::Zoom => "Zoom",
             Self::Tilt => "Tilt",
@@ -41,15 +41,15 @@ impl TransformMode {
 }
 
 /// A named camera pose a layout tile applies.
-pub(super) struct TransformLayout {
-    pub(super) label: &'static str,
+pub(in crate::capture::editor) struct TransformLayout {
+    pub(in crate::capture::editor) label: &'static str,
     yaw: f64,
     pitch: f64,
     roll: f64,
 }
 
 impl TransformLayout {
-    fn pose(&self) -> StaticImageTransform {
+    pub(in crate::capture::editor) fn pose(&self) -> StaticImageTransform {
         StaticImageTransform {
             yaw: self.yaw,
             pitch: self.pitch,
@@ -59,7 +59,7 @@ impl TransformLayout {
     }
 }
 
-pub(super) const TRANSFORM_LAYOUTS: [TransformLayout; 8] = [
+pub(in crate::capture::editor) const TRANSFORM_LAYOUTS: [TransformLayout; 8] = [
     TransformLayout {
         label: "Lean left",
         yaw: -15.0,
@@ -408,10 +408,13 @@ impl CardTexture {
                 None,
             );
         } else {
-            let composition = if !gallery
-                && motion.appearance.background_fill_type != MotionBackgroundFillType::None
-            {
-                motion_render::fit_tilted_static_layout(composition, transform)
+            let composition = if !gallery {
+                let reach = motion_render::static_card_reach(
+                    &composition,
+                    &motion.appearance,
+                    card.surface.width() as u32,
+                );
+                motion_render::fit_tilted_static_layout(composition, transform, reach)
             } else {
                 composition
             };
@@ -470,7 +473,13 @@ fn widget_is_light(widget: &impl gtk4::glib::object::IsA<gtk4::Widget>) -> bool 
 
 const KNOB: f64 = 12.0;
 
-fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMode, w: f64, h: f64) {
+pub(in crate::capture::editor) fn paint_controller(
+    cr: &Context,
+    pose: StaticImageTransform,
+    mode: TransformMode,
+    w: f64,
+    h: f64,
+) {
     let (x, y) = match mode {
         TransformMode::Tilt => (
             pose.yaw / StaticImageTransform::MAX_TILT,
@@ -495,7 +504,7 @@ fn paint_controller(cr: &Context, pose: StaticImageTransform, mode: TransformMod
             vh,
             8.0,
         );
-        cr.set_fill_rule(gtk4::cairo::FillRule::EvenOdd);
+        cr.set_fill_rule(cairo::FillRule::EvenOdd);
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.51);
         let _ = cr.fill();
     }

@@ -39,8 +39,8 @@ mod tests {
 
     #[test]
     fn outside_text_reserves_image_space_for_all_anchors_and_frame_shapes() {
-        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
-        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = cairo::Context::new(&surface).unwrap();
         for (width, height) in [
             (1920.0, 1080.0),
             (600.0, 900.0),
@@ -129,8 +129,8 @@ mod tests {
 
     #[test]
     fn dragging_either_line_moves_the_whole_clip_at_the_manual_width() {
-        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
-        let cr = gtk4::cairo::Context::new(&surface).unwrap();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1000.0, 600.0);
         let mut motion = MotionState::default();
         motion.add_text_at(0.0);
@@ -162,8 +162,8 @@ mod tests {
     #[test]
     fn title_preview_uses_the_drop_layout_and_respects_sidebar_alignment() {
         use super::MotionTextAlignment::{Center, Left, Right};
-        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
-        let cr = gtk4::cairo::Context::new(&surface).unwrap();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1000.0, 600.0);
         let mut motion = MotionState::default();
         motion.add_text_at(0.0);
@@ -224,8 +224,8 @@ mod tests {
 
     #[test]
     fn outside_text_ignores_disabled_titles_and_obeys_width_and_gap() {
-        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
-        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1280.0, 720.0);
         let mut motion = crate::recording::editor::model::MotionState::default();
         let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
@@ -254,8 +254,8 @@ mod tests {
 
     #[test]
     fn outside_titles_release_the_card_across_gaps_and_bridge_shared_cuts() {
-        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
-        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1280.0, 720.0);
         let mut motion = MotionState::default();
         motion.duration = 6.0;
@@ -313,7 +313,7 @@ mod tests {
             ..panned
         };
         let projected = |transform| {
-            let fitted = super::fit_tilted_static_layout(composition, transform);
+            let fitted = super::fit_tilted_static_layout(composition, transform, 0.0);
             let card = CardLayout::new(fitted, stage, transform, (0.5, 0.5));
             card.view_bounds()
         };
@@ -330,8 +330,8 @@ mod tests {
 
     #[test]
     fn outside_title_without_animation_stays_settled_and_animates_on_its_own() {
-        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 1, 1).unwrap();
-        let context = gtk4::cairo::Context::new(&surface).unwrap();
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = cairo::Context::new(&surface).unwrap();
         let stage = super::MotionStage::output(1280.0, 720.0);
         let mut motion = crate::recording::editor::model::MotionState::default();
         let index = motion.add_text_at(0.0).unwrap();
@@ -545,7 +545,7 @@ mod tests {
 
     #[test]
     fn background_noise_without_a_fill_matches_the_preview_and_export() {
-        use gtk4::cairo::{Context, Format, ImageSurface};
+        use cairo::{Context, Format, ImageSurface};
         for checkerboard in [false, true] {
             let render = |noise| {
                 let mut motion = crate::recording::editor::model::MotionState::default();
@@ -588,7 +588,7 @@ mod tests {
         MotionEffectTransformTiming, MotionFrame, MotionState, MotionTransform,
         DEFAULT_MOTION_ZOOM,
     };
-    use gtk4::cairo::{Context, Format, ImageSurface, Operator};
+    use cairo::{Context, Format, ImageSurface, Operator};
 
     /// Frame presets re-fit the scene into the largest centered rectangle of
     /// the target aspect; Standard (None) keeps the bounds untouched.
@@ -838,7 +838,7 @@ mod tests {
                 &appearance,
                 opacity,
                 8,
-                gtk4::cairo::Filter::Good,
+                cairo::Filter::Good,
             );
         }
         frame.flush();
@@ -1419,7 +1419,7 @@ mod tests {
                 &appearance,
                 1.0,
                 8,
-                gtk4::cairo::Filter::Good,
+                cairo::Filter::Good,
             );
         }
         frame.flush();
@@ -1642,7 +1642,7 @@ mod tests {
                 appearance,
                 opacity,
                 8,
-                gtk4::cairo::Filter::Good,
+                cairo::Filter::Good,
             );
         }
         frame.flush();
@@ -1811,7 +1811,7 @@ mod tests {
                 &motion.appearance,
                 1.0,
                 8,
-                gtk4::cairo::Filter::Good,
+                cairo::Filter::Good,
             );
         }
         frame.flush();
@@ -2050,7 +2050,7 @@ mod tests {
                     &motion.appearance,
                     1.0,
                     8,
-                    gtk4::cairo::Filter::Good,
+                    cairo::Filter::Good,
                 );
             }
             frame.flush();
@@ -2151,7 +2151,7 @@ mod tests {
                 &motion.appearance,
                 1.0,
                 8,
-                gtk4::cairo::Filter::Good,
+                cairo::Filter::Good,
             );
         }
         frame.flush();
