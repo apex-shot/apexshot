@@ -85,7 +85,8 @@ pub(super) async fn handle_record_window(_tx: std::sync::mpsc::Sender<DaemonActi
 
 async fn handle_recording_target(target: crate::recording::RecordingTarget) {
     use crate::recording::{
-        run_recording_with_controls, RecordingConfig, RecordingControlsParams, StopAction,
+        finish_saved_recording, run_recording_with_controls, RecordingConfig,
+        RecordingControlsParams, StopAction,
     };
 
     let label = match target {
@@ -122,8 +123,16 @@ async fn handle_recording_target(target: crate::recording::RecordingTarget) {
             eprintln!("[daemon] Recording discarded.");
         }
         Ok((path, StopAction::Save)) => {
-            eprintln!("[daemon] Recording saved: {}", path.display());
-            crate::usage_telemetry::record_recording();
+            match finish_saved_recording(&path, app_config.rec_video_open_editor, false) {
+                Ok(()) => crate::usage_telemetry::record_recording(),
+                Err(e) => {
+                    eprintln!("[daemon] Recording error: {e}");
+                    crate::utils::notify::desktop_notification(
+                        &crate::i18n::t("Recording failed"),
+                        &e.to_string(),
+                    );
+                }
+            }
         }
         Err(e) => {
             eprintln!("[daemon] Recording error: {e}");

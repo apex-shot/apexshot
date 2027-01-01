@@ -99,6 +99,16 @@ pub fn recover_stale_gnome_dnd() {
 }
 
 impl DndGuard {
+    /// [`DndGuard::enable`] when Settings → "Do Not Disturb while recording"
+    /// is on. The Quick Capture overlay asks per take and calls `enable`.
+    pub fn for_recording() -> Option<Self> {
+        crate::config::load_config()
+            .sanitized()
+            .rec_notifications
+            .then(Self::enable)
+            .flatten()
+    }
+
     /// Enable "Do Not Disturb" mode. Returns a guard that restores
     /// the previous state when dropped. Returns `None` if the desktop
     /// environment is unsupported.

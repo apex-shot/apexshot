@@ -115,10 +115,10 @@ pub(crate) fn run_app_audio_level_monitor(
     gst_audio::run_pipewire_level_monitor(label, serial, level, stop);
 }
 pub use controls::{
-    persist_overlay_recording_request_state, prepare_overlay_recording_request,
-    run_overlay_recording_request, run_overlay_recording_request_with_gtk,
-    run_recording_with_controls, run_recording_with_native_controls, run_standalone_countdown,
-    PreparedOverlayRecordingRequest,
+    finish_saved_recording, persist_overlay_recording_request_state,
+    prepare_overlay_recording_request, run_overlay_recording_request,
+    run_overlay_recording_request_with_gtk, run_recording_with_controls,
+    run_recording_with_native_controls, run_standalone_countdown, PreparedOverlayRecordingRequest,
 };
 
 pub type RecordResult<T> = Result<T, RecordError>;
@@ -459,20 +459,25 @@ fn command_exists(name: &str) -> bool {
 /// stop control the controls bar does, so `apexshot record stop` and the tray
 /// can end it.
 pub async fn start_recording(config: RecordingConfig) -> RecordResult<PathBuf> {
-    record_without_controls(config, false).await
+    record_without_controls(config, false)
+        .await
+        .map(|(path, _)| path)
 }
 
 /// [`start_recording`] for a process that owns the recording, such as the CLI:
 /// Ctrl+C and SIGTERM also stop and save it. Not for the daemon, because the
 /// signal handlers stay installed for the life of the process.
-pub async fn start_recording_until_interrupted(config: RecordingConfig) -> RecordResult<PathBuf> {
+pub async fn start_recording_until_interrupted(
+    config: RecordingConfig,
+) -> RecordResult<(PathBuf, StopAction)> {
+    let _dnd = dnd::DndGuard::for_recording();
     record_without_controls(config, true).await
 }
 
 async fn record_without_controls(
     config: RecordingConfig,
     stop_on_signal: bool,
-) -> RecordResult<PathBuf> {
+) -> RecordResult<(PathBuf, StopAction)> {
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let session_id = format!(
         "recording-{}-{}",
@@ -501,7 +506,15 @@ async fn record_without_controls(
     if let Some(server) = control_server {
         server.clear_command_sender();
     }
-    result.map(|session| session.path)
+    result.map(|session| {
+        let action = match session.action {
+            RecordingTerminalAction::Save => StopAction::Save,
+            RecordingTerminalAction::Discard | RecordingTerminalAction::Restart => {
+                StopAction::Discard
+            }
+        };
+        (session.path, action)
+    })
 }
 
 /// Send a save-and-stop on the first Ctrl+C or SIGTERM.
