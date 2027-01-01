@@ -316,6 +316,10 @@ fn paint_frame_style_swatch(cr: &Context, style: FrameStyle, w: f64, h: f64) {
         FrameStyle::Card => 9,
         FrameStyle::Stack => 10,
         FrameStyle::Stack2 => 11,
+        FrameStyle::LiquidGlass => 3,
+        FrameStyle::LiquidMetal => 6,
+        FrameStyle::LightInset => 4,
+        FrameStyle::DarkInset => 5,
     };
     FRAME_MATERIALS.with(|sheet| paint_material(cr, sheet.as_ref(), index, (3, 4), w, h));
 }

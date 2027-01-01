@@ -7587,3 +7587,27 @@ msgstr "Sprechblase"
 
 msgid "Label"
 msgstr "Etikett"
+
+msgid "Liquid Glass"
+msgstr "Flüssigglas"
+
+msgid "Liquid Metal"
+msgstr "Flüssigmetall"
+
+msgid "Light Inset"
+msgstr "Heller Innenrand"
+
+msgid "Dark Inset"
+msgstr "Dunkler Innenrand"
+
+msgid "Chrome"
+msgstr "Chrom"
+
+msgid "Rose gold"
+msgstr "Roségold"
+
+msgid "Gunmetal"
+msgstr "Anthrazitmetall"
+
+msgid "Custom colour"
+msgstr "Eigene Farbe"

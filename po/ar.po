@@ -7506,3 +7506,27 @@ msgstr "فقاعة حوار"
 
 msgid "Label"
 msgstr "تسمية"
+
+msgid "Liquid Glass"
+msgstr "زجاج سائل"
+
+msgid "Liquid Metal"
+msgstr "معدن سائل"
+
+msgid "Light Inset"
+msgstr "حافة داخلية فاتحة"
+
+msgid "Dark Inset"
+msgstr "حافة داخلية داكنة"
+
+msgid "Chrome"
+msgstr "كروم"
+
+msgid "Rose gold"
+msgstr "ذهب وردي"
+
+msgid "Gunmetal"
+msgstr "رمادي معدني"
+
+msgid "Custom colour"
+msgstr "لون مخصص"

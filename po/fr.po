@@ -7598,3 +7598,27 @@ msgstr "Bulle"
 
 msgid "Label"
 msgstr "Étiquette"
+
+msgid "Liquid Glass"
+msgstr "Verre liquide"
+
+msgid "Liquid Metal"
+msgstr "Métal liquide"
+
+msgid "Light Inset"
+msgstr "Liseré clair"
+
+msgid "Dark Inset"
+msgstr "Liseré sombre"
+
+msgid "Chrome"
+msgstr "Chrome"
+
+msgid "Rose gold"
+msgstr "Or rose"
+
+msgid "Gunmetal"
+msgstr "Gris canon de fusil"
+
+msgid "Custom colour"
+msgstr "Couleur personnalisée"

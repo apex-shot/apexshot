@@ -7567,3 +7567,27 @@ msgstr "Выноска"
 
 msgid "Label"
 msgstr "Плашка"
+
+msgid "Liquid Glass"
+msgstr "Жидкое стекло"
+
+msgid "Liquid Metal"
+msgstr "Жидкий металл"
+
+msgid "Light Inset"
+msgstr "Светлая кайма"
+
+msgid "Dark Inset"
+msgstr "Тёмная кайма"
+
+msgid "Chrome"
+msgstr "Хром"
+
+msgid "Rose gold"
+msgstr "Розовое золото"
+
+msgid "Gunmetal"
+msgstr "Оружейная сталь"
+
+msgid "Custom colour"
+msgstr "Свой цвет"

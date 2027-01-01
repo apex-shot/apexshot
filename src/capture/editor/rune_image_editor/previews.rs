@@ -102,6 +102,21 @@ fn corner_at(editor: &EditorState, right: bool) -> Pixels {
 fn frame(style: FrameStyle) -> Pixels {
     let spec = style.spec();
     let mut editor = editor(wash());
+    // The bands take their colour from the picture, so give them one.
+    if style.is_band() {
+        let tinted = RgbaImage::from_fn(SAMPLE_WIDTH, SAMPLE_HEIGHT, |x, y| {
+            let t = (x as f32 / SAMPLE_WIDTH as f32 * 4.0).min(1.0);
+            let low = y as f32 / SAMPLE_HEIGHT as f32;
+            Rgba([
+                250,
+                (170.0 + 60.0 * t - 20.0 * low) as u8,
+                (190.0 + 50.0 * t - 80.0 * low) as u8,
+                255,
+            ])
+        });
+        editor.base_image = std::sync::Arc::new(tinted);
+        editor.working_image = std::sync::Arc::clone(&editor.base_image);
+    }
     editor.frame_style = style;
     editor.border_thickness = spec.border_thickness;
     editor.border_color = spec.border_color;
@@ -177,7 +192,10 @@ pub(super) fn load() -> Previews {
             .collect()
     };
     Previews {
-        frames: FrameStyle::ALL.iter().map(|&style| frame(style)).collect(),
+        frames: FrameStyle::OFFERED
+            .iter()
+            .map(|&style| frame(style))
+            .collect(),
         shadows: MotionSceneShadowPreset::ALL
             .iter()
             .map(|&preset| shadow(preset))

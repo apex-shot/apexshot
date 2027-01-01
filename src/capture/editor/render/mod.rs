@@ -9,6 +9,7 @@ use rayon::prelude::*;
 mod arrows;
 mod background_blur;
 mod effects;
+mod frame_band;
 mod noise;
 pub(crate) mod scene_shadow;
 mod text;
@@ -26,6 +27,7 @@ pub use effects::{
     apply_blackout_rect, apply_blur_rect, apply_censor_rect, apply_focus_rect, apply_hybrid_blur,
     hybrid_blur_radius_passes,
 };
+pub use frame_band::bake_frame_band;
 pub use noise::{apply_background_noise, paint_background_noise};
 #[allow(unused_imports)]
 pub use text::{

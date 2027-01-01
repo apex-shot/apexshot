@@ -1025,10 +1025,13 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn apply_color(&mut self, color: DrawColor) {
+        let frame = self.picker.as_ref().is_some_and(|picker| picker.frame);
         let Some(editor) = &mut self.editor else {
             return;
         };
-        if editor.selected_tool == Tool::Background {
+        if frame {
+            editor.border_color = color;
+        } else if editor.selected_tool == Tool::Background {
             editor.background_style = BackgroundStyle::PlainColor(color);
         } else {
             editor.selected_color = color;
@@ -1081,8 +1084,45 @@ impl RuneImageEditorState {
         editor.frame_style = style;
         editor.border_thickness = spec.border_thickness;
         editor.border_color = spec.border_color;
-        if spec.liquid && editor.background_corner_radius < 12.0 {
+        if (spec.liquid || style.is_band()) && editor.background_corner_radius < 12.0 {
             editor.background_corner_radius = 20.0;
+        }
+        self.request_preview();
+    }
+
+    /// A tile press. Metal also opens its colour panel, and pressing it again
+    /// keeps the colour already chosen.
+    pub(super) fn pick_frame_style(&mut self, style: FrameStyle) {
+        self.close_menu();
+        if self.frame_style() != style {
+            self.set_frame_style(style);
+        }
+        if style == FrameStyle::LiquidMetal {
+            self.open_frame_picker();
+        }
+    }
+
+    pub(super) fn frame_tint(&self) -> DrawColor {
+        self.editor
+            .as_ref()
+            .map_or(DrawColor::new(1.0, 1.0, 1.0, 1.0), |editor| {
+                editor.border_color
+            })
+    }
+
+    pub(super) fn open_frame_picker(&mut self) {
+        let mut picker = picker::Picker::new(self.frame_tint());
+        picker.frame = true;
+        self.close_menu();
+        self.picker = Some(picker);
+    }
+
+    pub(super) fn set_frame_tint(&mut self, color: DrawColor) {
+        if let Some(editor) = &mut self.editor {
+            editor.border_color = color;
+        }
+        if self.picker.as_ref().is_some_and(|picker| picker.frame) {
+            self.open_frame_picker();
         }
         self.request_preview();
     }
@@ -3367,6 +3407,49 @@ mod tests {
         assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
         state.commit_text_edit();
         assert_eq!(actions(&state).len(), 2);
+    }
+
+    #[test]
+    fn a_band_style_reaches_the_export_and_the_posed_card() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(800, 500);
+        state.editor.as_mut().unwrap().background_style =
+            BackgroundStyle::PlainColor(DrawColor::new(1.0, 1.0, 1.0, 1.0));
+        for style in [FrameStyle::LiquidGlass, FrameStyle::DarkInset] {
+            state.set_frame_style(style);
+            let editor = state.editor.as_ref().unwrap();
+            let image = editor.render_final_image().unwrap();
+            let card = editor
+                .background_layout_for(&editor.working_image)
+                .image_rect;
+            let y = (card.y + card.height / 2.0) as u32;
+            let edge = image.get_pixel(card.x as u32 + 6, y).0;
+            assert_ne!(edge, [255, 0, 0, 255], "{style:?} missing from the export");
+            let posed = editor.to_motion_card_image().unwrap();
+            assert_ne!(
+                posed.get_pixel(6, 250).0,
+                [255, 0, 0, 255],
+                "{style:?} posed"
+            );
+            assert_eq!(posed.get_pixel(400, 250).0, [255, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn liquid_metal_opens_its_colour_panel_and_keeps_the_chosen_tint() {
+        use crate::capture::editor::types::FrameStyle;
+        let mut state = test_state_sized(400, 300);
+        state.select_tool(Tool::Background);
+        state.pick_frame_style(FrameStyle::LiquidMetal);
+        assert!(state.picker.as_ref().is_some_and(|picker| picker.frame));
+        let blue = DrawColor::new(0.2, 0.4, 1.0, 1.0);
+        let fill = state.editor.as_ref().unwrap().background_style.clone();
+        state.apply_color(blue);
+        let editor = state.editor.as_ref().unwrap();
+        assert_eq!(editor.border_color, blue);
+        assert_eq!(editor.background_style, fill, "the wallpaper stays");
+        state.pick_frame_style(FrameStyle::LiquidMetal);
+        assert_eq!(state.frame_tint(), blue);
     }
 
     #[test]

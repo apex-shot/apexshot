@@ -7585,3 +7585,27 @@ msgstr "Globo"
 
 msgid "Label"
 msgstr "Etiqueta"
+
+msgid "Liquid Glass"
+msgstr "Vidrio líquido"
+
+msgid "Liquid Metal"
+msgstr "Metal líquido"
+
+msgid "Light Inset"
+msgstr "Borde interior claro"
+
+msgid "Dark Inset"
+msgstr "Borde interior oscuro"
+
+msgid "Chrome"
+msgstr "Cromo"
+
+msgid "Rose gold"
+msgstr "Oro rosa"
+
+msgid "Gunmetal"
+msgstr "Gris plomo"
+
+msgid "Custom colour"
+msgstr "Color personalizado"

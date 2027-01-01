@@ -7578,3 +7578,27 @@ msgstr "Balão"
 
 msgid "Label"
 msgstr "Rótulo"
+
+msgid "Liquid Glass"
+msgstr "Vidro líquido"
+
+msgid "Liquid Metal"
+msgstr "Metal líquido"
+
+msgid "Light Inset"
+msgstr "Borda interna clara"
+
+msgid "Dark Inset"
+msgstr "Borda interna escura"
+
+msgid "Chrome"
+msgstr "Cromo"
+
+msgid "Rose gold"
+msgstr "Ouro rosé"
+
+msgid "Gunmetal"
+msgstr "Grafite metálico"
+
+msgid "Custom colour"
+msgstr "Cor personalizada"

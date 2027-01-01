@@ -7,7 +7,7 @@ use rune::{
     TextStyle, Tx,
 };
 
-use crate::capture::editor::types::{BackgroundStyle, FrameStyle};
+use crate::capture::editor::types::{BackgroundStyle, DrawColor, FrameStyle};
 use crate::recording::editor::model::background_render::render_gradient;
 use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode};
 
@@ -629,7 +629,7 @@ fn preview_tile(
 fn style_body(s: &RuneImageEditorState, t: &Theme) -> El {
     let current = s.frame_style();
     let mut grid = col().key("frame-style-grid").w_full().gap(8.0);
-    let styles = FrameStyle::ALL;
+    let styles = FrameStyle::OFFERED;
     for start in (0..styles.len()).step_by(TILE_COLUMNS) {
         let mut line = row().w_full().gap(6.0);
         for index in start..(start + TILE_COLUMNS).min(styles.len()) {
@@ -640,12 +640,58 @@ fn style_body(s: &RuneImageEditorState, t: &Theme) -> El {
                 style == current,
                 s.previews.frames.get(index),
                 t,
-                move |s| s.set_frame_style(style),
+                move |s| s.pick_frame_style(style),
             ));
         }
         grid = grid.child(line);
     }
+    if current == FrameStyle::LiquidMetal {
+        grid = grid.child(metal_row(s, t));
+    }
     grid
+}
+
+const METALS: [(&str, u32); 4] = [
+    ("Chrome", 0xe9ecf0),
+    ("Gold", 0xf3c56b),
+    ("Rose gold", 0xf2b7a2),
+    ("Gunmetal", 0x8d949e),
+];
+
+/// The ready metals, and a swatch that opens the colour panel.
+fn metal_row(s: &RuneImageEditorState, t: &Theme) -> El {
+    let tint = s.frame_tint();
+    let swatch = |key: &'static str, name: String, chosen: bool| {
+        el().key(key)
+            .role("button")
+            .label(name.clone())
+            .help(name)
+            .checked(chosen)
+            .focusable(true)
+            .size(26.0, 26.0)
+            .radius(13.0)
+            .center()
+            .cursor(Cursor::Pointer)
+            .border(2.0, if chosen { t.accent } else { Color::TRANSPARENT })
+    };
+    let mut line = row().key("metal-row").w_full().gap(8.0).items_center();
+    for (name, rgb) in METALS {
+        let channel = |shift: u32| f64::from((rgb >> shift) & 0xff) / 255.0;
+        let color = DrawColor::new(channel(16), channel(8), channel(0), 1.0);
+        let chosen =
+            (tint.r - color.r).abs() + (tint.g - color.g).abs() + (tint.b - color.b).abs() < 0.01;
+        line = line.child(
+            swatch(name, i18n::t(name), chosen)
+                .fill(widgets::draw_color(color))
+                .on_press(move |s: &mut RuneImageEditorState, _: &mut Tx| s.set_frame_tint(color)),
+        );
+    }
+    line.child(
+        swatch("metal-custom", i18n::t("Custom colour"), false)
+            .fill(t.selected)
+            .child(icons::icon(Icon::Plus, 12.0, t.text))
+            .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| s.open_frame_picker()),
+    )
 }
 
 fn shadow_body(s: &RuneImageEditorState, t: &Theme) -> El {

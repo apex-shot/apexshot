@@ -7479,3 +7479,27 @@ msgstr "吹き出し"
 
 msgid "Label"
 msgstr "ラベル"
+
+msgid "Liquid Glass"
+msgstr "リキッドグラス"
+
+msgid "Liquid Metal"
+msgstr "リキッドメタル"
+
+msgid "Light Inset"
+msgstr "明るいインセット"
+
+msgid "Dark Inset"
+msgstr "暗いインセット"
+
+msgid "Chrome"
+msgstr "クローム"
+
+msgid "Rose gold"
+msgstr "ローズゴールド"
+
+msgid "Gunmetal"
+msgstr "ガンメタル"
+
+msgid "Custom colour"
+msgstr "カスタムカラー"

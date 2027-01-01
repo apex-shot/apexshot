@@ -261,7 +261,11 @@ fn draw_transformed_card(
                 expand,
             );
         }
-        if !spec.liquid && spec.inset_border && appearance.border_thickness > 0.0 {
+        if !spec.liquid
+            && !appearance.frame_style.is_band()
+            && spec.inset_border
+            && appearance.border_thickness > 0.0
+        {
             // Inside placement: band sits fully within the card edge.
             let thickness = (appearance.border_thickness * ref_scale * fit).max(0.0);
             let [r, g, b, a] = appearance.border_fill_color;

@@ -295,6 +295,10 @@ fn stroke_frame_border(
     style: FrameStyle,
 ) {
     let spec = style.spec();
+    if style.is_band() {
+        // Already part of the card's pixels.
+        return;
+    }
     if spec.liquid {
         // Glass presets blend a band over the composited canvas instead of
         // stroking a flat border; see `LiquidFrame::paint`.
@@ -621,6 +625,11 @@ impl EditorState {
         if self.background_corner_radius > 0.0 {
             apply_corner_radius(&mut final_shot, radius);
         }
+        self.bake_band(
+            &mut final_shot,
+            radius,
+            layout.scale_factor * layout.draw_scale,
+        );
         canvas = self.paint_attached_border_underlay(canvas, &layout)?;
         image::imageops::overlay(
             &mut canvas,
@@ -1066,6 +1075,17 @@ impl EditorState {
     /// itself from the shared `MotionAppearance`, so baking any of it here
     /// would stack a second background behind the one already there and warp
     /// it with the camera.
+    /// Paints a band style into `card`; `unit` is its pixels per preset unit.
+    fn bake_band(&self, card: &mut RgbaImage, radius: f64, unit: f64) {
+        super::super::render::bake_frame_band(
+            card,
+            self.frame_style,
+            radius,
+            self.border_thickness * unit,
+            self.border_color,
+        );
+    }
+
     pub fn to_motion_card_image(&self) -> Result<RgbaImage, EditorError> {
         let (width, height) = self.working_image.dimensions();
         if width == 0 || height == 0 {
@@ -1076,7 +1096,16 @@ impl EditorState {
         let stride = cairo::Format::ARgb32
             .stride_for_width(width)
             .map_err(|e| EditorError::ImageSave(e.to_string()))?;
-        let data = super::super::render::rgba_to_cairo_argb_bytes(&self.working_image);
+        // The band lies under the annotations, as it does in a flat export.
+        let banded = self.frame_style.is_band().then(|| {
+            let mut card = (*self.working_image).clone();
+            let unit = f64::from(width.max(height)) / 400.0;
+            self.bake_band(&mut card, self.background_corner_radius * unit, unit);
+            card
+        });
+        let data = super::super::render::rgba_to_cairo_argb_bytes(
+            banded.as_ref().unwrap_or(&self.working_image),
+        );
         let mut surface = cairo::ImageSurface::create_for_data(
             data,
             cairo::Format::ARgb32,
@@ -1511,6 +1540,11 @@ impl EditorState {
             let radius = self.background_corner_radius * layout.scale_factor * layout.draw_scale;
             apply_corner_radius(&mut final_screenshot, radius);
         }
+        self.bake_band(
+            &mut final_screenshot,
+            self.background_corner_radius * layout.scale_factor * layout.draw_scale,
+            layout.scale_factor * layout.draw_scale,
+        );
 
         if let Some(shadow) = layout.shadow {
             paint_still_shadow(

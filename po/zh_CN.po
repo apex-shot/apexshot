@@ -7471,3 +7471,27 @@ msgstr "标注气泡"
 
 msgid "Label"
 msgstr "标签"
+
+msgid "Liquid Glass"
+msgstr "液态玻璃"
+
+msgid "Liquid Metal"
+msgstr "液态金属"
+
+msgid "Light Inset"
+msgstr "浅色内框"
+
+msgid "Dark Inset"
+msgstr "深色内框"
+
+msgid "Chrome"
+msgstr "铬色"
+
+msgid "Rose gold"
+msgstr "玫瑰金"
+
+msgid "Gunmetal"
+msgstr "枪灰色"
+
+msgid "Custom colour"
+msgstr "自定义颜色"
