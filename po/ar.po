@@ -6819,3 +6819,234 @@ msgstr "سطح المكتب يستخدم هذا من أجل {name}"
 
 msgid "No previous capture area is available."
 msgstr "لا تتوفر منطقة التقاط سابقة."
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "أضف فيديو كاميرا مسجلاً في مكان آخر. يتم تشغيله مع التسجيل."
+
+msgid "Add at playhead"
+msgstr "إضافة عند مؤشر التشغيل"
+
+msgid "Add point"
+msgstr "إضافة نقطة"
+
+msgid "Adjust light"
+msgstr "ضبط الإضاءة"
+
+msgid "Align"
+msgstr "المحاذاة"
+
+msgid "Animate by"
+msgstr "التحريك حسب"
+
+msgid "Background, cursor and camera motion"
+msgstr "الخلفية والمؤشر وحركة الكاميرا"
+
+msgid "Bezier"
+msgstr "بيزيه"
+
+msgid "Bezier points"
+msgstr "نقاط بيزيه"
+
+msgid "Camera clip"
+msgstr "مقطع الكاميرا"
+
+msgid "Click effect"
+msgstr "تأثير النقر"
+
+msgid "Click sound"
+msgstr "صوت النقر"
+
+msgid "Clip audio"
+msgstr "صوت المقطع"
+
+msgid "Crop recording"
+msgstr "اقتصاص التسجيل"
+
+msgid "Curve preset"
+msgstr "إعداد المنحنى المسبق"
+
+msgid "Delay"
+msgstr "التأخير"
+
+msgid "Delete layout change?"
+msgstr "حذف تغيير التخطيط؟"
+
+msgid "Delete preset"
+msgstr "حذف الإعداد المسبق"
+
+msgid "Direction"
+msgstr "الاتجاه"
+
+msgid "Drag on video"
+msgstr "السحب على الفيديو"
+
+msgid "Draw mask"
+msgstr "رسم قناع"
+
+msgid "Emails, numbers"
+msgstr "البريد الإلكتروني والأرقام"
+
+msgid "Export to file…"
+msgstr "تصدير إلى ملف…"
+
+msgid "Faces and text"
+msgstr "الوجوه والنصوص"
+
+msgid "Family"
+msgstr "عائلة الخط"
+
+msgid "Fit to screen"
+msgstr "ملاءمة للشاشة"
+
+msgid "Gradient points"
+msgstr "نقاط التدرج"
+
+msgid "Hex colour"
+msgstr "لون سداسي عشري"
+
+msgid "Hue"
+msgstr "تدرج اللون"
+
+msgid "Idle"
+msgstr "عند الخمول"
+
+msgid "Interpolation"
+msgstr "الاستيفاء"
+
+msgid "Length"
+msgstr "المدة"
+
+msgid "Loop"
+msgstr "تكرار"
+
+msgid "Loop before"
+msgstr "التكرار قبل"
+
+msgid "Masks"
+msgstr "الأقنعة"
+
+msgid "Mirror"
+msgstr "عكس"
+
+msgid "Mixer"
+msgstr "خلاط الصوت"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "انقل طرفي هذا القناع إلى مؤشر التشغيل"
+
+msgid "Mute this clip"
+msgstr "كتم صوت هذا المقطع"
+
+msgid "New text"
+msgstr "نص جديد"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "لا يوجد صوت للتسجيل  ·  انقر لإضافة موسيقى"
+
+msgid "Noise"
+msgstr "التشويش"
+
+msgid "Pick from the picture"
+msgstr "التقاط اللون من الصورة"
+
+msgid "Pointer"
+msgstr "المؤشر"
+
+msgid "Recording audio"
+msgstr "صوت التسجيل"
+
+msgid "Redaction"
+msgstr "الإخفاء"
+
+msgid "Redo camera edit"
+msgstr "إعادة تعديل الكاميرا"
+
+msgid "Remove point"
+msgstr "إزالة النقطة"
+
+msgid "Restore full recording"
+msgstr "استعادة التسجيل الكامل"
+
+msgid "Saturation and brightness"
+msgstr "التشبع والسطوع"
+
+msgid "Save current style"
+msgstr "حفظ النمط الحالي"
+
+msgid "Saved presets"
+msgstr "الإعدادات المسبقة المحفوظة"
+
+msgid "Select a clip to edit"
+msgstr "حدد مقطعًا لتعديله"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "حدد مقطعًا نصيًا، أو أضف واحدًا عند مؤشر التشغيل."
+
+msgid "Selected zoom"
+msgstr "التكبير المحدد"
+
+msgid "Shake"
+msgstr "الاهتزاز"
+
+msgid "Show pointer"
+msgstr "إظهار المؤشر"
+
+msgid "Shuffle"
+msgstr "خلط"
+
+msgid "Shutter"
+msgstr "الغالق"
+
+msgid "Spacing"
+msgstr "التباعد"
+
+msgid "Stack"
+msgstr "التكديس"
+
+msgid "Stop at end"
+msgstr "التوقف في النهاية"
+
+msgid "The camera jumps to its target."
+msgstr "تنتقل الكاميرا مباشرةً إلى هدفها."
+
+msgid "The layout before it continues from this point."
+msgstr "يستمر التخطيط السابق من هذه النقطة."
+
+msgid "This codec cannot encode on this machine"
+msgstr "لا يمكن لهذا الترميز العمل على هذا الجهاز"
+
+msgid "Tint"
+msgstr "الصبغة"
+
+msgid "Titles"
+msgstr "العناوين"
+
+msgid "Track and hide"
+msgstr "تتبع وإخفاء"
+
+msgid "Undo camera edit"
+msgstr "تراجع عن تعديل الكاميرا"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "استخدم من 16 إلى 7680 بكسل لكل جانب."
+
+msgid "While zoomed"
+msgstr "أثناء التكبير"
+
+msgid "Zoom in"
+msgstr "تكبير"
+
+msgid "Zoom out"
+msgstr "تصغير"
+
+msgid "or open a file to start editing"
+msgstr "أو افتح ملفًا لبدء التعديل"

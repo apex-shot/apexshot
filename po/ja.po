@@ -6792,3 +6792,234 @@ msgstr "デスクトップが {name} に使用しています"
 
 msgid "No previous capture area is available."
 msgstr "前回のキャプチャ領域はありません。"
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "別の場所で録画したカメラ映像を追加します。録画と一緒に再生されます。"
+
+msgid "Add at playhead"
+msgstr "再生位置に追加"
+
+msgid "Add point"
+msgstr "ポイントを追加"
+
+msgid "Adjust light"
+msgstr "ライトを調整"
+
+msgid "Align"
+msgstr "揃え"
+
+msgid "Animate by"
+msgstr "アニメーションの単位"
+
+msgid "Background, cursor and camera motion"
+msgstr "背景、カーソル、カメラの動き"
+
+msgid "Bezier"
+msgstr "ベジェ"
+
+msgid "Bezier points"
+msgstr "ベジェの制御点"
+
+msgid "Camera clip"
+msgstr "カメラクリップ"
+
+msgid "Click effect"
+msgstr "クリック効果"
+
+msgid "Click sound"
+msgstr "クリック音"
+
+msgid "Clip audio"
+msgstr "クリップの音声"
+
+msgid "Crop recording"
+msgstr "録画を切り抜く"
+
+msgid "Curve preset"
+msgstr "カーブのプリセット"
+
+msgid "Delay"
+msgstr "遅延"
+
+msgid "Delete layout change?"
+msgstr "レイアウトの切り替えを削除しますか？"
+
+msgid "Delete preset"
+msgstr "プリセットを削除"
+
+msgid "Direction"
+msgstr "方向"
+
+msgid "Drag on video"
+msgstr "映像上をドラッグ"
+
+msgid "Draw mask"
+msgstr "マスクを描く"
+
+msgid "Emails, numbers"
+msgstr "メール、番号"
+
+msgid "Export to file…"
+msgstr "ファイルに書き出す…"
+
+msgid "Faces and text"
+msgstr "顔とテキスト"
+
+msgid "Family"
+msgstr "ファミリー"
+
+msgid "Fit to screen"
+msgstr "画面に合わせる"
+
+msgid "Gradient points"
+msgstr "グラデーションのポイント"
+
+msgid "Hex colour"
+msgstr "16進カラー"
+
+msgid "Hue"
+msgstr "色相"
+
+msgid "Idle"
+msgstr "アイドル時"
+
+msgid "Interpolation"
+msgstr "補間"
+
+msgid "Length"
+msgstr "長さ"
+
+msgid "Loop"
+msgstr "ループ"
+
+msgid "Loop before"
+msgstr "ループ開始"
+
+msgid "Masks"
+msgstr "マスク"
+
+msgid "Mirror"
+msgstr "反転"
+
+msgid "Mixer"
+msgstr "ミキサー"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "このマスクの端を再生位置に移動"
+
+msgid "Mute this clip"
+msgstr "このクリップをミュート"
+
+msgid "New text"
+msgstr "新しいテキスト"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "録画の音声なし  ·  クリックして音楽を追加"
+
+msgid "Noise"
+msgstr "ノイズ"
+
+msgid "Pick from the picture"
+msgstr "画像から色を取得"
+
+msgid "Pointer"
+msgstr "ポインター"
+
+msgid "Recording audio"
+msgstr "録画の音声"
+
+msgid "Redaction"
+msgstr "秘匿"
+
+msgid "Redo camera edit"
+msgstr "カメラの編集をやり直す"
+
+msgid "Remove point"
+msgstr "ポイントを削除"
+
+msgid "Restore full recording"
+msgstr "録画全体を復元"
+
+msgid "Saturation and brightness"
+msgstr "彩度と明るさ"
+
+msgid "Save current style"
+msgstr "現在のスタイルを保存"
+
+msgid "Saved presets"
+msgstr "保存したプリセット"
+
+msgid "Select a clip to edit"
+msgstr "編集するクリップを選択"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "テキストクリップを選択するか、再生位置に追加してください。"
+
+msgid "Selected zoom"
+msgstr "選択中のズーム"
+
+msgid "Shake"
+msgstr "揺れ"
+
+msgid "Show pointer"
+msgstr "ポインターを表示"
+
+msgid "Shuffle"
+msgstr "シャッフル"
+
+msgid "Shutter"
+msgstr "シャッター"
+
+msgid "Spacing"
+msgstr "間隔"
+
+msgid "Stack"
+msgstr "積み方"
+
+msgid "Stop at end"
+msgstr "終了前に停止"
+
+msgid "The camera jumps to its target."
+msgstr "カメラは目標位置に瞬時に移動します。"
+
+msgid "The layout before it continues from this point."
+msgstr "この位置からは直前のレイアウトが続きます。"
+
+msgid "This codec cannot encode on this machine"
+msgstr "このコーデックはこのマシンではエンコードできません"
+
+msgid "Tint"
+msgstr "色合い"
+
+msgid "Titles"
+msgstr "タイトル"
+
+msgid "Track and hide"
+msgstr "追跡して隠す"
+
+msgid "Undo camera edit"
+msgstr "カメラの編集を元に戻す"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "各辺は16～7680ピクセルで指定してください。"
+
+msgid "While zoomed"
+msgstr "ズーム中"
+
+msgid "Zoom in"
+msgstr "ズームイン"
+
+msgid "Zoom out"
+msgstr "ズームアウト"
+
+msgid "or open a file to start editing"
+msgstr "またはファイルを開いて編集を始めます"

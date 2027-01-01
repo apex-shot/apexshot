@@ -6911,3 +6911,234 @@ msgstr "Votre bureau l'utilise pour {name}"
 
 msgid "No previous capture area is available."
 msgstr "Aucune zone de capture précédente n’est disponible."
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "Ajoutez une vidéo de caméra enregistrée ailleurs. Elle est lue en même temps que l’enregistrement."
+
+msgid "Add at playhead"
+msgstr "Ajouter à la tête de lecture"
+
+msgid "Add point"
+msgstr "Ajouter un point"
+
+msgid "Adjust light"
+msgstr "Régler la lumière"
+
+msgid "Align"
+msgstr "Alignement"
+
+msgid "Animate by"
+msgstr "Animer par"
+
+msgid "Background, cursor and camera motion"
+msgstr "Arrière-plan, curseur et mouvement de caméra"
+
+msgid "Bezier"
+msgstr "Bézier"
+
+msgid "Bezier points"
+msgstr "Points de Bézier"
+
+msgid "Camera clip"
+msgstr "Clip de caméra"
+
+msgid "Click effect"
+msgstr "Effet de clic"
+
+msgid "Click sound"
+msgstr "Son du clic"
+
+msgid "Clip audio"
+msgstr "Audio du clip"
+
+msgid "Crop recording"
+msgstr "Rogner l’enregistrement"
+
+msgid "Curve preset"
+msgstr "Préréglage de courbe"
+
+msgid "Delay"
+msgstr "Décalage"
+
+msgid "Delete layout change?"
+msgstr "Supprimer le changement de disposition ?"
+
+msgid "Delete preset"
+msgstr "Supprimer le préréglage"
+
+msgid "Direction"
+msgstr "Direction"
+
+msgid "Drag on video"
+msgstr "Glisser sur la vidéo"
+
+msgid "Draw mask"
+msgstr "Dessiner un masque"
+
+msgid "Emails, numbers"
+msgstr "E-mails, numéros"
+
+msgid "Export to file…"
+msgstr "Exporter dans un fichier…"
+
+msgid "Faces and text"
+msgstr "Visages et texte"
+
+msgid "Family"
+msgstr "Famille"
+
+msgid "Fit to screen"
+msgstr "Ajuster à l’écran"
+
+msgid "Gradient points"
+msgstr "Points du dégradé"
+
+msgid "Hex colour"
+msgstr "Couleur hexadécimale"
+
+msgid "Hue"
+msgstr "Teinte"
+
+msgid "Idle"
+msgstr "Inactivité"
+
+msgid "Interpolation"
+msgstr "Interpolation"
+
+msgid "Length"
+msgstr "Durée"
+
+msgid "Loop"
+msgstr "Boucle"
+
+msgid "Loop before"
+msgstr "Boucle avant"
+
+msgid "Masks"
+msgstr "Masques"
+
+msgid "Mirror"
+msgstr "Miroir"
+
+msgid "Mixer"
+msgstr "Mixeur"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "Déplacer les extrémités de ce masque à la tête de lecture"
+
+msgid "Mute this clip"
+msgstr "Couper le son de ce clip"
+
+msgid "New text"
+msgstr "Nouveau texte"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "Aucun son enregistré  ·  cliquez pour ajouter de la musique"
+
+msgid "Noise"
+msgstr "Bruit"
+
+msgid "Pick from the picture"
+msgstr "Prélever dans l’image"
+
+msgid "Pointer"
+msgstr "Pointeur"
+
+msgid "Recording audio"
+msgstr "Son de l’enregistrement"
+
+msgid "Redaction"
+msgstr "Censure"
+
+msgid "Redo camera edit"
+msgstr "Rétablir la modification de la caméra"
+
+msgid "Remove point"
+msgstr "Supprimer le point"
+
+msgid "Restore full recording"
+msgstr "Restaurer l’enregistrement complet"
+
+msgid "Saturation and brightness"
+msgstr "Saturation et luminosité"
+
+msgid "Save current style"
+msgstr "Enregistrer le style actuel"
+
+msgid "Saved presets"
+msgstr "Préréglages enregistrés"
+
+msgid "Select a clip to edit"
+msgstr "Sélectionnez un clip à modifier"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "Sélectionnez un clip de texte ou ajoutez-en un à la tête de lecture."
+
+msgid "Selected zoom"
+msgstr "Zoom sélectionné"
+
+msgid "Shake"
+msgstr "Tremblements"
+
+msgid "Show pointer"
+msgstr "Afficher le pointeur"
+
+msgid "Shuffle"
+msgstr "Mélanger"
+
+msgid "Shutter"
+msgstr "Obturateur"
+
+msgid "Spacing"
+msgstr "Espacement"
+
+msgid "Stack"
+msgstr "Empilement"
+
+msgid "Stop at end"
+msgstr "Arrêt à la fin"
+
+msgid "The camera jumps to its target."
+msgstr "La caméra saute directement à sa cible."
+
+msgid "The layout before it continues from this point."
+msgstr "La disposition précédente se poursuit à partir de ce point."
+
+msgid "This codec cannot encode on this machine"
+msgstr "Ce codec ne peut pas encoder sur cette machine"
+
+msgid "Tint"
+msgstr "Nuance"
+
+msgid "Titles"
+msgstr "Titres"
+
+msgid "Track and hide"
+msgstr "Suivre et masquer"
+
+msgid "Undo camera edit"
+msgstr "Annuler la modification de la caméra"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "Utilisez de 16 à 7680 pixels pour chaque côté."
+
+msgid "While zoomed"
+msgstr "Pendant le zoom"
+
+msgid "Zoom in"
+msgstr "Zoom avant"
+
+msgid "Zoom out"
+msgstr "Zoom arrière"
+
+msgid "or open a file to start editing"
+msgstr "ou ouvrez un fichier pour commencer le montage"

@@ -6784,3 +6784,234 @@ msgstr "桌面环境已将其用于 {name}"
 
 msgid "No previous capture area is available."
 msgstr "没有可用的上一次截图区域。"
+
+msgid "Aa"
+msgstr "Aa"
+
+msgid "B"
+msgstr "B"
+
+msgid "M"
+msgstr "M"
+
+msgid "Add a camera video recorded elsewhere. It plays along with the recording."
+msgstr "添加在别处录制的摄像头视频。它会与录制内容同步播放。"
+
+msgid "Add at playhead"
+msgstr "在播放头处添加"
+
+msgid "Add point"
+msgstr "添加控制点"
+
+msgid "Adjust light"
+msgstr "调整光线"
+
+msgid "Align"
+msgstr "对齐"
+
+msgid "Animate by"
+msgstr "动画单位"
+
+msgid "Background, cursor and camera motion"
+msgstr "背景、光标和镜头运动"
+
+msgid "Bezier"
+msgstr "贝塞尔"
+
+msgid "Bezier points"
+msgstr "贝塞尔控制点"
+
+msgid "Camera clip"
+msgstr "摄像头片段"
+
+msgid "Click effect"
+msgstr "点击效果"
+
+msgid "Click sound"
+msgstr "点击声"
+
+msgid "Clip audio"
+msgstr "片段音频"
+
+msgid "Crop recording"
+msgstr "裁剪录制画面"
+
+msgid "Curve preset"
+msgstr "曲线预设"
+
+msgid "Delay"
+msgstr "延迟"
+
+msgid "Delete layout change?"
+msgstr "删除布局切换？"
+
+msgid "Delete preset"
+msgstr "删除预设"
+
+msgid "Direction"
+msgstr "方向"
+
+msgid "Drag on video"
+msgstr "在视频上拖动"
+
+msgid "Draw mask"
+msgstr "绘制蒙版"
+
+msgid "Emails, numbers"
+msgstr "邮箱、号码"
+
+msgid "Export to file…"
+msgstr "导出到文件…"
+
+msgid "Faces and text"
+msgstr "人脸和文字"
+
+msgid "Family"
+msgstr "字体系列"
+
+msgid "Fit to screen"
+msgstr "适应屏幕"
+
+msgid "Gradient points"
+msgstr "渐变控制点"
+
+msgid "Hex colour"
+msgstr "十六进制颜色"
+
+msgid "Hue"
+msgstr "色相"
+
+msgid "Idle"
+msgstr "空闲时"
+
+msgid "Interpolation"
+msgstr "插值"
+
+msgid "Length"
+msgstr "时长"
+
+msgid "Loop"
+msgstr "循环"
+
+msgid "Loop before"
+msgstr "循环提前量"
+
+msgid "Masks"
+msgstr "蒙版"
+
+msgid "Mirror"
+msgstr "镜像"
+
+msgid "Mixer"
+msgstr "混音器"
+
+msgid "Move this mask's ends to the playhead"
+msgstr "将此蒙版的端点移到播放头处"
+
+msgid "Mute this clip"
+msgstr "将此片段静音"
+
+msgid "New text"
+msgstr "新文字"
+
+msgid "No recording audio  ·  click to add music"
+msgstr "录制内容没有音频  ·  点击添加音乐"
+
+msgid "Noise"
+msgstr "噪点"
+
+msgid "Pick from the picture"
+msgstr "从画面中取色"
+
+msgid "Pointer"
+msgstr "指针"
+
+msgid "Recording audio"
+msgstr "录制音频"
+
+msgid "Redaction"
+msgstr "遮挡"
+
+msgid "Redo camera edit"
+msgstr "重做摄像头编辑"
+
+msgid "Remove point"
+msgstr "删除控制点"
+
+msgid "Restore full recording"
+msgstr "恢复完整录制"
+
+msgid "Saturation and brightness"
+msgstr "饱和度和亮度"
+
+msgid "Save current style"
+msgstr "保存当前样式"
+
+msgid "Saved presets"
+msgstr "已保存的预设"
+
+msgid "Select a clip to edit"
+msgstr "选择要编辑的片段"
+
+msgid "Select a text clip, or add one at the playhead."
+msgstr "选择一个文字片段，或在播放头处添加。"
+
+msgid "Selected zoom"
+msgstr "所选缩放"
+
+msgid "Shake"
+msgstr "抖动"
+
+msgid "Show pointer"
+msgstr "显示指针"
+
+msgid "Shuffle"
+msgstr "随机排列"
+
+msgid "Shutter"
+msgstr "快门"
+
+msgid "Spacing"
+msgstr "间距"
+
+msgid "Stack"
+msgstr "堆叠"
+
+msgid "Stop at end"
+msgstr "结尾处停止"
+
+msgid "The camera jumps to its target."
+msgstr "镜头直接跳到目标位置。"
+
+msgid "The layout before it continues from this point."
+msgstr "从此处起沿用之前的布局。"
+
+msgid "This codec cannot encode on this machine"
+msgstr "此编码格式无法在这台电脑上编码"
+
+msgid "Tint"
+msgstr "色调"
+
+msgid "Titles"
+msgstr "标题"
+
+msgid "Track and hide"
+msgstr "跟踪并遮挡"
+
+msgid "Undo camera edit"
+msgstr "撤销摄像头编辑"
+
+msgid "Use 16–7680 pixels for each side."
+msgstr "每条边请使用 16–7680 像素。"
+
+msgid "While zoomed"
+msgstr "缩放时"
+
+msgid "Zoom in"
+msgstr "放大"
+
+msgid "Zoom out"
+msgstr "缩小"
+
+msgid "or open a file to start editing"
+msgstr "或打开文件开始编辑"
