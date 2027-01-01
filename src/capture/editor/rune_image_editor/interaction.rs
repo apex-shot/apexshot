@@ -142,7 +142,7 @@ fn adopt_selection_style(editor: &mut EditorState) {
     }
 }
 
-fn commit_text(editor: &mut EditorState) {
+pub(super) fn commit_text(editor: &mut EditorState) {
     if editor.active_text_input.is_none() {
         return;
     }

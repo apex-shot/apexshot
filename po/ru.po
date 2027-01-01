@@ -7144,3 +7144,9 @@ msgstr "Изображение не открыто"
 
 msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
 msgstr "Сохранённые правки нельзя восстановить, а без них изображение может раскрыть то, что они скрывают."
+
+msgid "Open another image?"
+msgstr "Открыть другое изображение?"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "Правки в {name} сохранены и вернутся, когда вы снова откроете файл."

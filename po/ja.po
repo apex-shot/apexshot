@@ -7056,3 +7056,9 @@ msgstr "画像を開きませんでした"
 
 msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
 msgstr "保存した編集を復元できません。編集なしで表示すると、隠した内容が見えるおそれがあります。"
+
+msgid "Open another image?"
+msgstr "別の画像を開きますか？"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "{name} の編集は保存されており、もう一度開くと復元されます。"

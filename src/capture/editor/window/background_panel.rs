@@ -648,7 +648,7 @@ fn card_short_edge(state: &EditorState) -> f64 {
 /// The two shadows the still's own sidecar owns. One place builds them, so the
 /// file that is written and the session baseline that decides whether to write
 /// it cannot drift apart.
-pub(in crate::capture::editor::window) fn persisted_shadows(
+pub(in crate::capture::editor) fn persisted_shadows(
     state: &EditorState,
 ) -> (
     crate::annotations::ShadowProfileSettings,

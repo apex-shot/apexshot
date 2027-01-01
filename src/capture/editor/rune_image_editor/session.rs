@@ -1,17 +1,179 @@
-//! The edits saved beside an image: reopening it with them.
+//! The edits saved beside an image: reopening it with them and keeping them
+//! written, when and what the GTK editor writes.
 //!
 //! The stored original is the picture without its annotations, redactions
 //! included, so it is only ever opened together with them.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use image::RgbaImage;
 
-use crate::annotations::{AnnotationFile, ObfuscateMethod, SerializableAnnotation};
+use crate::annotations::{
+    AnnotationError, AnnotationFile, ImageSessionSnapshot, ObfuscateMethod, SerializableAnnotation,
+};
 use crate::capture::editor::color::MIN_OBFUSCATE_AMOUNT;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::AnnotationAction;
+use crate::capture::editor::window::background_panel::persisted_shadows;
+use crate::capture::editor::window::events::output::persist_image_session;
 use crate::capture::editor::EditorError;
+
+/// How long a change must hold still before it is written on its own.
+const SETTLE_SECONDS: f64 = 2.0;
+
+/// The saved record of the open document.
+pub(super) struct Session {
+    /// The document as it was opened.
+    baseline: ImageSessionSnapshot,
+    last_written: ImageSessionSnapshot,
+    seen: ImageSessionSnapshot,
+    seen_at: f64,
+    /// Newest write asked for; an older one still waiting is dropped.
+    writes: Writes,
+}
+
+/// Held while a record is written, so writes never interleave.
+pub(super) type Writes = Arc<Mutex<u64>>;
+
+fn snapshot(editor: &EditorState) -> ImageSessionSnapshot {
+    let (shadow_profile, cast_light) = persisted_shadows(editor);
+    ImageSessionSnapshot::from_editor(
+        editor.base_image.width(),
+        editor.base_image.height(),
+        &editor.actions,
+        &editor.background_style,
+        editor.background_padding,
+        shadow_profile,
+        cast_light,
+        editor.background_insert,
+        editor.auto_balance,
+        editor.background_alignment,
+        editor.background_corner_radius,
+        editor.background_aspect_ratio,
+        editor.static_image_transform,
+        editor.source_upscale,
+    )
+}
+
+/// Writes the record, or drops it when nothing is left to edit again.
+fn write(path: &Path, editor: &EditorState, delete: bool) {
+    let result = if !delete {
+        persist_image_session(path, editor)
+    } else if crate::annotations::annotations_exist(path) {
+        crate::annotations::delete_annotations(path)
+    } else {
+        Ok(())
+    };
+    if let Err(error) = result {
+        eprintln!("[editor] Warning: Failed to save annotations: {error}");
+    }
+}
+
+fn locked(writes: &Writes) -> std::sync::MutexGuard<'_, u64> {
+    writes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// An export keeps both the source and the exported file re-editable.
+pub(super) fn persist_export(
+    writes: &Writes,
+    source: &Path,
+    destination: &Path,
+    editor: &EditorState,
+) -> Result<(), AnnotationError> {
+    let mut latest = locked(writes);
+    *latest += 1;
+    persist_image_session(source, editor)?;
+    if !crate::utils::paths_alias(source, destination) {
+        persist_image_session(destination, editor)?;
+    }
+    Ok(())
+}
+
+impl Session {
+    pub(super) fn new(editor: &EditorState) -> Self {
+        let baseline = snapshot(editor);
+        Self {
+            last_written: baseline.clone(),
+            seen: baseline.clone(),
+            baseline,
+            seen_at: 0.0,
+            writes: Writes::default(),
+        }
+    }
+
+    pub(super) fn writes(&self) -> Writes {
+        self.writes.clone()
+    }
+
+    /// Whether the document differs from what was opened.
+    pub(super) fn edited(&self, editor: &EditorState) -> bool {
+        snapshot(editor) != self.baseline
+    }
+
+    /// The record on disk now holds `editor`.
+    pub(super) fn wrote(&mut self, editor: &EditorState) {
+        self.last_written = snapshot(editor);
+    }
+
+    fn deletes(&self, current: &ImageSessionSnapshot) -> bool {
+        current.is_empty()
+            && current.canvas_width == self.baseline.canvas_width
+            && current.canvas_height == self.baseline.canvas_height
+    }
+
+    /// Crash safety: writes a settled change on a worker. Returns the seconds
+    /// still to wait when a change has not settled yet.
+    pub(super) fn autosave(&mut self, path: &Path, editor: &EditorState, now: f64) -> Option<f64> {
+        let current = snapshot(editor);
+        if current != self.seen {
+            self.seen = current.clone();
+            self.seen_at = now;
+        }
+        if current == self.last_written {
+            return None;
+        }
+        let wait = self.seen_at + SETTLE_SECONDS - now;
+        if wait > 0.0 {
+            return Some(wait);
+        }
+        let delete = self.deletes(&current);
+        self.last_written = current;
+        let generation = {
+            let mut latest = locked(&self.writes);
+            *latest += 1;
+            *latest
+        };
+        let (writes, path, job) = (
+            self.writes.clone(),
+            path.to_path_buf(),
+            editor.export_snapshot(),
+        );
+        std::thread::spawn(move || {
+            let latest = locked(&writes);
+            if *latest == generation {
+                write(&path, &job(), delete);
+            }
+        });
+        None
+    }
+
+    /// Writes any unsaved change before the document is left behind.
+    pub(super) fn save(&mut self, path: &Path, editor: &EditorState) {
+        // Supersede a waiting autosave, and wait out one that is writing.
+        let writes = self.writes.clone();
+        let mut latest = locked(&writes);
+        *latest += 1;
+        let current = snapshot(editor);
+        if current == self.last_written {
+            return;
+        }
+        write(path, editor, self.deletes(&current));
+        self.last_written = current;
+    }
+}
 
 /// What the editor starts from for one image.
 pub(super) struct Opened {
@@ -124,10 +286,11 @@ pub(super) fn apply(editor: &mut EditorState, edits: &AnnotationFile) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{load_editor_state, write_export};
+    use super::super::*;
     use super::*;
     use crate::capture::editor::io_ops::save_edited_image;
     use crate::capture::editor::types::{ObfuscateMethod, Rect};
+    use rune::{AppSpec, Env, Runtime};
     use crate::capture::editor::window::events::output::persist_image_session;
     use sha2::{Digest, Sha256};
     use std::path::PathBuf;
@@ -211,26 +374,137 @@ mod tests {
             .0
     }
 
+    /// The editor on `capture` as it runs, without a window.
+    fn running(capture: &Capture) -> Runtime<RuneImageEditorState> {
+        let state = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
+        let spec = AppSpec {
+            poll: Some(poll),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = saving_on_close(App::new(spec).with_state(state))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn black_out(s: &mut RuneImageEditorState) {
+        let editor = s.editor.as_mut().unwrap();
+        editor.push_action(AnnotationAction::Obfuscate {
+            rect: HIDDEN,
+            method: ObfuscateMethod::Blackout,
+            amount: 13.0,
+        });
+        editor.rebuild_effect_layer();
+    }
+
+    fn saved_actions(path: &Path) -> usize {
+        crate::annotations::load_annotations(path)
+            .unwrap()
+            .map_or(0, |saved| saved.annotations.len())
+    }
+
+    fn export(s: &mut RuneImageEditorState, destination: &Path) {
+        let access = crate::studio_entitlement::studio_access(Default::default());
+        s.save_export(destination.to_path_buf(), SourceUpscale::Off, access);
+    }
+
     #[test]
     fn a_redaction_survives_export_reopen_and_export() {
         let capture = Capture::new("redaction");
-        let first = capture.redacted();
+        let mut state = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
+        black_out(&mut state);
+        let first = state.editor.as_ref().unwrap().actions.clone();
         // Exported over the capture itself: only the stored original has the secret.
-        save_edited_image(&capture.path, &first).unwrap();
-        persist_image_session(&capture.path, &first).unwrap();
+        export(&mut state, &capture.path);
 
         let reopened = load_editor_state(&capture.path).unwrap();
         assert_eq!(reopened.warning, None);
-        assert_eq!(reopened.editor.actions, first.actions);
+        assert_eq!(reopened.editor.actions, first);
         // Re-editable: the original is back, under its redaction.
         assert_eq!(pixel_in_secret(&reopened.editor.base_image), SECRET);
         assert_eq!(pixel_in_secret(&reopened.editor.working_image), [0, 0, 0, 255]);
 
         let second = capture.folder.join("second.png");
-        write_export(&reopened.editor, &second).unwrap();
+        let mut state = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
+        export(&mut state, &second);
         let exported = image::open(&second).unwrap().to_rgba8();
         assert_eq!(pixel_in_secret(&exported), [0, 0, 0, 255]);
         assert!(exported.pixels().all(|pixel| pixel.0 != SECRET));
+        // The copy is re-editable too, and stays redacted.
+        let copy = load_editor_state(&second).unwrap();
+        assert_eq!(copy.editor.actions, first);
+        assert_eq!(pixel_in_secret(&copy.editor.working_image), [0, 0, 0, 255]);
+        let _ = crate::annotations::delete_annotations(&second);
+    }
+
+    #[test]
+    fn a_settled_change_is_written_without_being_asked() {
+        let capture = Capture::new("autosave");
+        let mut rt = running(&capture);
+        rt.update(|s, _| black_out(s));
+        rt.frame(0.5);
+        rt.frame(1.0);
+        assert!(!crate::annotations::annotations_exist(&capture.path));
+        rt.frame(3.0);
+        let started = std::time::Instant::now();
+        while !crate::annotations::original_exists(&capture.path) {
+            assert!(started.elapsed().as_secs() < 30, "nothing was written");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(saved_actions(&capture.path), 1);
+    }
+
+    #[test]
+    fn closing_the_window_saves_the_document_and_its_open_text() {
+        let capture = Capture::new("close");
+        let mut rt = running(&capture);
+        rt.update(|s, _| {
+            black_out(s);
+            let editor = s.editor.as_mut().unwrap();
+            editor.begin_text_input(crate::capture::editor::types::Point { x: 4.0, y: 40.0 }, 80.0, 40.0);
+            editor.insert_text_input_str("draft");
+        });
+        rt.request_close();
+        assert_eq!(saved_actions(&capture.path), 2);
+        let reopened = load_editor_state(&capture.path).unwrap();
+        assert_eq!(pixel_in_secret(&reopened.editor.working_image), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn closing_an_untouched_image_writes_nothing() {
+        let capture = Capture::new("untouched");
+        let mut rt = running(&capture);
+        rt.request_close();
+        assert!(!crate::annotations::annotations_exist(&capture.path));
+        assert!(!crate::annotations::original_exists(&capture.path));
+    }
+
+    #[test]
+    fn a_drop_asks_before_replacing_an_edited_document() {
+        let capture = Capture::new("drop");
+        let other = Capture::new("dropped");
+        let mut rt = running(&capture);
+        rt.update(|s, _| black_out(s));
+        rt.update(|s, _| s.load_dropped_paths(std::slice::from_ref(&other.path)));
+        rt.frame(0.1);
+        assert_eq!(rt.state.path.as_deref(), Some(capture.path.as_path()));
+        assert!(rt.find("confirm-modal").is_some());
+        rt.click("confirm-cancel");
+        rt.frame(0.2);
+        assert_eq!(rt.state.path.as_deref(), Some(capture.path.as_path()));
+
+        rt.update(|s, _| s.load_dropped_paths(std::slice::from_ref(&other.path)));
+        rt.frame(0.3);
+        rt.click("confirm-primary");
+        rt.frame(0.4);
+        assert_eq!(rt.state.path.as_deref(), Some(other.path.as_path()));
+        // Nothing was lost on the way out.
+        assert_eq!(saved_actions(&capture.path), 1);
+        // An untouched document is replaced without asking.
+        rt.update(|s, _| s.load_dropped_paths(std::slice::from_ref(&capture.path)));
+        rt.frame(0.5);
+        assert!(rt.find("confirm-modal").is_none());
+        assert_eq!(rt.state.path.as_deref(), Some(capture.path.as_path()));
     }
 
     #[test]

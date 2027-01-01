@@ -105,6 +105,14 @@ impl State {
             return;
         };
         let snapshot = editor.export_snapshot();
+        // Taken now, so the record matches what the video was made from.
+        let record = editor.export_snapshot();
+        let source = self.path.clone();
+        let writes = self
+            .session
+            .as_ref()
+            .map(super::super::session::Session::writes)
+            .unwrap_or_default();
         let prefers_dark = self.forced_dark.unwrap_or(true);
         let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
         let exporting = self.exporting.clone();
@@ -116,6 +124,16 @@ impl State {
                     let mut config = crate::config::load_config();
                     if config.remember_video_export_dir(&path) {
                         let _ = crate::config::save_config(&config);
+                    }
+                    if let Some(source) = &source {
+                        if let Err(error) = super::super::session::persist_export(
+                            &writes,
+                            source,
+                            source,
+                            &record(),
+                        ) {
+                            super::super::session_not_saved(&error.to_string());
+                        }
                     }
                     super::super::Report::Card(super::super::exported_card(path, remaining))
                 }

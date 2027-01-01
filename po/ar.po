@@ -7083,3 +7083,9 @@ msgstr "لم تُفتح الصورة"
 
 msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
 msgstr "يتعذّر استعادة تعديلاتها المحفوظة، وعرضها من دونها قد يكشف ما تخفيه."
+
+msgid "Open another image?"
+msgstr "هل تريد فتح صورة أخرى؟"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "حُفظت تعديلاتك على {name} وستعود عند فتحها مرة أخرى."

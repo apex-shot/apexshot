@@ -7175,3 +7175,9 @@ msgstr "Image non ouverte"
 
 msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
 msgstr "Impossible de restaurer ses modifications enregistrées, et l’afficher sans elles pourrait révéler ce qu’elles masquent."
+
+msgid "Open another image?"
+msgstr "Ouvrir une autre image ?"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "Vos modifications de {name} sont enregistrées et reviendront à sa réouverture."

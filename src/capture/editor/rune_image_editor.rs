@@ -81,6 +81,7 @@ const SCREEN_WALLPAPERS: usize = 15;
 /// Seconds without a change before the sidebar thumbnails are redrawn.
 const THUMBNAIL_REST: f64 = 0.2;
 const DEFAULT_WIDTH: f32 = 1560.0;
+const AUTOSAVE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
 const DEFAULT_HEIGHT: f32 = 900.0;
 const MIN_WIDTH: f32 = 980.0;
 const MIN_HEIGHT: f32 = 560.0;
@@ -147,6 +148,8 @@ impl ModalHost for RuneImageEditorState {
 
 pub(super) struct RuneImageEditorState {
     editor: Option<EditorState>,
+    /// What is saved for the open document; None without one.
+    session: Option<session::Session>,
     pub pixels: Pixels,
     pub preview_size: (f32, f32),
     pub title: String,
@@ -229,6 +232,7 @@ impl RuneImageEditorState {
         let Some(path) = path else {
             return Ok(Self {
                 editor: None,
+                session: None,
                 pixels: Pixels::new(),
                 preview_size: (0.0, 0.0),
                 title: "ApexShot Editor".to_string(),
@@ -303,6 +307,7 @@ impl RuneImageEditorState {
             .map(|name| format!("{name} — ApexShot Editor"))
             .unwrap_or_else(|| "ApexShot Editor".to_string());
         let mut state = Self {
+            session: Some(session::Session::new(&editor)),
             editor: Some(editor),
             pixels,
             preview_size,
@@ -398,13 +403,64 @@ impl RuneImageEditorState {
         );
     }
 
-    fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
-        if let Some(path) = paths.iter().find(|path| is_supported_image(path)) {
-            self.load_path(path.clone());
+    /// Writes what has not been saved yet. Called before the window closes or
+    /// another image takes the document's place.
+    pub(super) fn save_document(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            interaction::commit_text(editor);
+        }
+        if let (Some(session), Some(editor), Some(path)) =
+            (&mut self.session, &self.editor, &self.path)
+        {
+            session.save(path, editor);
         }
     }
 
+    fn document_edited(&self) -> bool {
+        let (Some(session), Some(editor)) = (&self.session, &self.editor) else {
+            return false;
+        };
+        let typing = editor
+            .active_text_input
+            .as_ref()
+            .is_some_and(|input| !input.text.is_empty());
+        typing || session.edited(editor)
+    }
+
+    fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
+        let Some(path) = paths.iter().find(|path| is_supported_image(path)) else {
+            return;
+        };
+        if self.busy_exporting() || self.modals.is_open() || self.upscale.is_some() {
+            return;
+        }
+        if !self.document_edited() {
+            self.load_path(path.clone());
+            return;
+        }
+        let path = path.clone();
+        let name = self
+            .path
+            .as_deref()
+            .and_then(std::path::Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.open_modal(modal::Modal::confirm(
+            modal::ConfirmKind::Warning,
+            crate::i18n::t("Open another image?"),
+            crate::i18n::tfmt(
+                "Your edits to {name} are saved and come back when you open it again.",
+                &[("name", &name)],
+            ),
+            crate::i18n::t("Open"),
+            None,
+            move |s: &mut Self, _, _| s.load_path(path.clone()),
+        ));
+    }
+
     fn load_path(&mut self, path: PathBuf) {
+        // Saved first, so reopening the same file reads the newest record.
+        self.save_document();
         match load_editor_state(&path) {
             Ok(Loaded {
                 editor,
@@ -417,6 +473,7 @@ impl RuneImageEditorState {
                 self.watermark_text = watermark_text;
                 self.motion = Default::default();
                 self.close_menu();
+                self.session = Some(session::Session::new(&editor));
                 self.editor = Some(editor);
                 self.pixels = pixels;
                 self.preview_size = preview_size;
@@ -1663,10 +1720,24 @@ impl RuneImageEditorState {
         access: crate::studio_entitlement::StudioAccess,
     ) {
         let Some(editor) = &self.editor else { return };
+        let source = self.path.clone().unwrap_or_else(|| path.clone());
+        let writes = self
+            .session
+            .as_ref()
+            .map(session::Session::writes)
+            .unwrap_or_default();
         if scale == SourceUpscale::Off {
             match write_export(editor, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    match session::persist_export(&writes, &source, &path, editor) {
+                        Ok(()) => {
+                            if let Some(session) = &mut self.session {
+                                session.wrote(editor);
+                            }
+                        }
+                        Err(error) => session_not_saved(&error.to_string()),
+                    }
                     self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
                 }
                 Err(error) => export_failed(&error),
@@ -1683,6 +1754,9 @@ impl RuneImageEditorState {
             let report = match write_export(&edited, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    if let Err(error) = session::persist_export(&writes, &source, &path, &edited) {
+                        session_not_saved(&error.to_string());
+                    }
                     Report::Card(exported_card(path, remaining))
                 }
                 Err(error) => {
@@ -1727,6 +1801,18 @@ fn exported_card(path: PathBuf, remaining: Option<u32>) -> modal::OutputModal {
 
 fn export_failed(error: &str) {
     crate::utils::notify::desktop_notification_important(&crate::i18n::t("Export failed"), error);
+}
+
+/// The file was written; only the record for re-editing it was not.
+fn session_not_saved(error: &str) {
+    eprintln!("Image exported, but the editing session could not be saved: {error}");
+    crate::utils::notify::desktop_notification_important(
+        &crate::i18n::t("Export complete"),
+        &crate::i18n::tfmt(
+            "Export completed, but the editing session could not be saved: {error}",
+            &[("error", error)],
+        ),
+    );
 }
 
 /// Fills `slot` with a small copy of `path`, unless it already holds one.
@@ -1963,6 +2049,11 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    if let (Some(session), Some(editor), Some(path)) = (&mut s.session, &s.editor, &s.path) {
+        if let Some(wait) = session.autosave(path, editor, now) {
+            tx.wake_after_key(AUTOSAVE_WAKE, std::time::Duration::from_secs_f64(wait));
+        }
+    }
     let rendering = s.renderer.as_ref().is_some_and(|renderer| renderer.busy);
     if (s.preview_dirty && !changed)
         || rendering
@@ -2051,7 +2142,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::register_image_editor(state.path.as_deref());
     run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
-        let app = App::new(spec(size)).with_state(state).color_scheme(scheme);
+        let app = saving_on_close(App::new(spec(size)).with_state(state)).color_scheme(scheme);
         #[cfg(target_os = "windows")]
         let app = app.window_options(rune::WindowOptions::default().always_on_top(pinned));
         app.titlebar(
@@ -2063,6 +2154,20 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::unregister();
     Ok(())
+}
+
+/// Saves the document however the window goes, and keeps it open while an
+/// export is still being written.
+fn saving_on_close(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
+    app.on_close_request(|s: &mut RuneImageEditorState, _: &mut Tx| {
+        if s.busy_exporting() {
+            rune::CloseResponse::Defer
+        } else {
+            rune::CloseResponse::Close
+        }
+    })
+    .on_close(|s: &mut RuneImageEditorState, _: &mut Tx| s.save_document())
+    .on_quit(|s: &mut RuneImageEditorState, _: &mut Tx| s.save_document())
 }
 
 /// The window's own chrome follows the same theme as its contents.
@@ -2127,6 +2232,7 @@ mod tests {
         let (width, height) = rendered.dimensions();
         RuneImageEditorState {
             editor: Some(editor),
+            session: None,
             pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
             preview_size: (width as f32, height as f32),
             title: "test.png — ApexShot Editor".to_string(),

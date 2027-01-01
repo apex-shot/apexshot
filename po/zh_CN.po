@@ -7048,3 +7048,9 @@ msgstr "未打开图片"
 
 msgid "Its saved edits cannot be restored, and showing it without them could reveal what they hide."
 msgstr "无法恢复已保存的编辑，若不带这些编辑显示图片，可能暴露它们隐藏的内容。"
+
+msgid "Open another image?"
+msgstr "打开另一张图片？"
+
+msgid "Your edits to {name} are saved and come back when you open it again."
+msgstr "对 {name} 的编辑已保存，再次打开时会恢复。"
