@@ -338,8 +338,10 @@ pub(crate) fn sidebar_scroll(key: &'static str, content: El) -> El {
 
 /// Horizontal padding of a sidebar section.
 pub(super) const INSET: f32 = 16.0;
-/// The label column of a property row.
-const LABEL_WIDTH: f32 = 72.0;
+/// The label column of a property row. A longer label widens it, and wraps
+/// past the maximum, so translations never run into the control.
+const LABEL_WIDTH: f32 = 92.0;
+const LABEL_MAX_WIDTH: f32 = 120.0;
 pub(super) const FIELD_HEIGHT: f32 = 28.0;
 pub(super) const FIELD_RADIUS: f32 = 6.0;
 
@@ -364,10 +366,12 @@ pub(crate) fn section_header(title: &str, t: &Theme) -> El {
 
 pub(super) fn property_label(title: &str, t: &Theme) -> El {
     row()
-        .w(LABEL_WIDTH)
-        .h(FIELD_HEIGHT)
+        .min_w(LABEL_WIDTH)
+        .max_w(LABEL_MAX_WIDTH)
+        .min_h(FIELD_HEIGHT)
+        .pr(8.0)
         .items_center()
-        .child(label(title, 12.0, 400.0, t.text_secondary))
+        .child(label(title, 12.0, 400.0, t.text_secondary).wrap())
 }
 
 pub(crate) fn property_row(title: &str, control: El, t: &Theme) -> El {
