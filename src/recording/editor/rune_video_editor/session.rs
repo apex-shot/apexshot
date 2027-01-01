@@ -1,7 +1,7 @@
 //! Open and save the existing video project format. Unsupported timelines
 //! belong in the default editor, never a partially restored Rune session.
 use super::{project, VideoEditState};
-use crate::recording::editor::model::{MAX_CLIP_SPEED, MIN_CLIP_SPEED};
+use crate::recording::editor::model::{VideoBackground, MAX_CLIP_SPEED, MIN_CLIP_SPEED};
 use project::{AudioFile, BackgroundFile, DimensionFile, VideoProjectFile};
 use rune::Tx;
 use std::{
@@ -154,11 +154,19 @@ pub(super) fn supported(file: &VideoProjectFile) -> bool {
             kind: project::GradientKindFile::Points,
             ..
         } => {}
-        BackgroundFile::Wallpaper { path } if path.is_file() => {}
+        // A bundled wallpaper may be stored by bare name; resolve it as the
+        // full editor does.
+        BackgroundFile::Wallpaper { .. }
+            if matches!(
+                project::background_from_file(file.background.clone()),
+                VideoBackground::Wallpaper(path) if path.is_file()
+            ) => {}
         _ => return false,
     }
     // The Rune sequence closes gaps, while the full editor also supports
     // independently placed clips. Check every array before indexing by cut.
+    // Released versions never wrote `segment_cursor_hidden`; `apply_project`
+    // fills it in, so its length does not matter here.
     let n = file.cuts.len() + 1;
     if [
         file.segments_kept.len(),
@@ -166,7 +174,6 @@ pub(super) fn supported(file: &VideoProjectFile) -> bool {
         file.segment_starts.len(),
         file.segment_speeds.len(),
         file.segment_muted.len(),
-        file.segment_cursor_hidden.len(),
     ]
     .into_iter()
     .any(|len| len != n)
@@ -361,6 +368,143 @@ mod tests {
         let mut restored = example();
         restored.apply_project(file);
         assert_eq!(restored.sound, m.sound);
+    }
+
+    /// The keys a v0.4.1 project holds, for a recording cut at two seconds.
+    /// The source fields are filled in by [`released_project`].
+    const RELEASED_PROJECT: &str = r#"{
+        "version": 1,
+        "title": "Demo",
+        "trim_start_seconds": 0.0,
+        "trim_end_seconds": 8.0,
+        "cuts": [2.0],
+        "freeze_tail": 0.0,
+        "frozen_segment": null,
+        "segments_kept": [true, true],
+        "segment_order": [0, 1],
+        "segment_starts": [0.0, 2.0],
+        "segment_speeds": [1.0, 1.0],
+        "segment_muted": [false, true],
+        "timeline_offset_seconds": 0.0,
+        "zoom_clips": [{
+            "start": 1.0, "end": 3.0, "scale": 2.0, "center": [640.0, 360.0],
+            "ease_ms": 400, "easing": "glide", "mode": "manual",
+            "rotation_x": 0.0, "rotation_y": 0.0, "rotation_z": 0.0,
+            "perspective": 0.0, "instant": false, "hidden": false, "origin": "user"
+        }],
+        "zoom_camera": {"speed": 1.0, "smoothness": 0.5, "start_early": false, "motion_blur": 0.0},
+        "zoom_classic": false,
+        "zoom_hidden": false,
+        "redaction_look": {"style": "pixelate", "strength": 0.5},
+        "zoom_locked": false,
+        "zoom_suggestions_reviewed": true,
+        "last_edited_zoom_style": null,
+        "crop": null,
+        "background": {"type": "plain", "r": 12, "g": 34, "b": 56},
+        "background_padding": 40.0,
+        "sound": {
+            "volume": 1.0, "microphone_preset": "off", "background_file": null,
+            "background_volume": 0.05, "mute_background": false,
+            "click_sound": null, "click_sound_volume": 0.25
+        },
+        "background_corner_radius": 0.0,
+        "dimension_preset": "original",
+        "custom_width": 1280,
+        "custom_height": 720,
+        "quality": 26,
+        "audio_mode": "unchanged",
+        "audio_removed": false,
+        "audio_locked": false,
+        "video_locked": false,
+        "video_hidden": false,
+        "extra_media": [],
+        "playhead_seconds": 0.0,
+        "timeline_scale": 1.0,
+        "timeline_scroll_seconds": 0.0,
+        "selected_zoom": null,
+        "cursor_theme": "adwaita",
+        "cursor_size": 1.5,
+        "cursor_speed": 1.0,
+        "cursor_shadow": 0.5,
+        "cursor_smooth": 0.5,
+        "cursor_hidden": false,
+        "cursor_hide_idle": false,
+        "cursor_idle_ms": 2000.0,
+        "cursor_click_effect": "ripple",
+        "cursor_click_intensity": 0.5,
+        "cursor_click_color": [255, 255, 255],
+        "cursor_click_scale": 1.0,
+        "cursor_click_opacity": 1.0,
+        "cursor_click_duration_ms": 500,
+        "cursor_rotation_mode": "velocity",
+        "cursor_rotate_on_x_movement_ratio": 0.5,
+        "cursor_base_rotation_deg": 0.0,
+        "cursor_always_use_default": false,
+        "cursor_remove_shake_threshold": 2.0,
+        "cursor_stop_movement_in_last_part_ms": 0.0,
+        "cursor_loop_position_before_end_ms": null
+    }"#;
+
+    fn released_project(video: &Path) -> serde_json::Value {
+        let mut m = example();
+        m.metadata.path = video.to_path_buf();
+        let source = m.to_project();
+        let mut file: serde_json::Value = serde_json::from_str(RELEASED_PROJECT).unwrap();
+        file["source_path"] = serde_json::json!(source.source_path);
+        file["source_size"] = source.source_size.into();
+        file["source_mtime_secs"] = source.source_mtime_secs.into();
+        file
+    }
+
+    /// A scratch recording with `file` as its saved project; dropping it
+    /// removes both.
+    struct Recording(std::path::PathBuf);
+
+    impl Recording {
+        fn new(name: &str) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("apexshot-rune-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let video = folder.join("recording.mp4");
+            std::fs::write(&video, b"not decoded").unwrap();
+            Self(video)
+        }
+
+        fn write_project(&self, file: &serde_json::Value) {
+            let path = project::project_path_for_video(&self.0);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file.to_string()).unwrap();
+        }
+
+        fn open(&self) -> anyhow::Result<VideoEditState> {
+            let mut m = example();
+            m.metadata.path = self.0.clone();
+            restore(&mut m)?;
+            Ok(m)
+        }
+    }
+
+    impl Drop for Recording {
+        fn drop(&mut self) {
+            project::delete_project(&self.0);
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_project_saved_by_the_released_app_opens_and_saves_here() {
+        let recording = Recording::new("released");
+        recording.write_project(&released_project(&recording.0));
+
+        let mut m = recording.open().unwrap();
+        assert_eq!(m.cuts, [2.0]);
+        assert_eq!(m.segment_cursor_hidden, [false, false]);
+        assert!(m.segment_is_muted(1));
+        assert_eq!(m.zoom_clips.len(), 1);
+
+        m.background_padding = 80.0;
+        save(&mut m).unwrap();
+        assert_eq!(recording.open().unwrap().background_padding, 80.0);
     }
 
     #[test]
