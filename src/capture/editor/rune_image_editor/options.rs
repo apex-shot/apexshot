@@ -474,10 +474,20 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                         .items_center()
                         .justify_between()
                         .fill(t.hover)
-                        .child(step("number-start-minus", Icon::Minus, &i18n::t("Lower start"), -1))
+                        .child(step(
+                            "number-start-minus",
+                            Icon::Minus,
+                            &i18n::t("Lower start"),
+                            -1,
+                        ))
                         // Shown in the chosen numbering, as the marker will read.
                         .child(caption(&style.format(editor.active_number_start()), t))
-                        .child(step("number-start-plus", Icon::Plus, &i18n::t("Raise start"), 1)),
+                        .child(step(
+                            "number-start-plus",
+                            Icon::Plus,
+                            &i18n::t("Raise start"),
+                            1,
+                        )),
                 )
                 .child(chip(
                     s,
