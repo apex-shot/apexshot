@@ -530,7 +530,7 @@ pub(super) fn covers(c: &Clip, view: (f64, f64, f64, f64), width: f32, height: f
                 .fill(Color::srgb(0))
                 .inert()
                 .shader(
-                    ElementShader::new(&ShaderSpec::new(SHADER)).uniform_vec4([3.0, 0.0, 0.0, 0.0]),
+                    ElementShader::new(ShaderSpec::new(SHADER)).uniform_vec4([3.0, 0.0, 0.0, 0.0]),
                 )
         })
         .collect()
