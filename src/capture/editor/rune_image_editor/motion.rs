@@ -4,6 +4,7 @@
 use rune::{col, el, row, Color, Cursor, El, Tx};
 
 use super::icons::{self, Icon};
+use super::look::Look;
 use super::modal::{ConfirmKind, Modal, ModalHost};
 use super::theme::Theme;
 use super::{transform, widgets, EditorState, RuneImageEditorState as State, StaticImageTransform};
@@ -22,6 +23,8 @@ pub(super) mod drag;
 mod easing;
 #[path = "motion/export.rs"]
 pub(super) mod export;
+#[path = "motion/history.rs"]
+mod history;
 #[path = "motion/preview.rs"]
 mod preview;
 pub(super) use preview::Sample;
@@ -64,9 +67,20 @@ pub(super) struct Inspector {
     style: style::Controls,
     hover: Option<preview::Hover>,
     text_cache: preview::TextCache,
+    history: history::History,
 }
 
 impl Inspector {
+    pub(super) fn model(&self) -> &MotionState {
+        &self.model
+    }
+
+    /// Takes up the timeline saved for the image.
+    pub(super) fn restore(&mut self, model: MotionState) {
+        self.model = model;
+        self.history.clear();
+    }
+
     pub(super) fn active(&self) -> bool {
         self.tool.is_some()
     }
@@ -271,6 +285,8 @@ impl State {
             self.commit_text_edit();
         }
         self.motion.stop_playback();
+        // Either way round, Motion starts a history of its own.
+        self.motion.history.clear();
         if self.motion.active() {
             // Leaving Motion discards its clips and titles.
             let model = &mut self.motion.model;
@@ -337,6 +353,56 @@ impl State {
                 }
             },
         ));
+    }
+
+    fn motion_step(&self) -> Option<history::Step> {
+        Some(history::Step {
+            model: self.motion.model.clone(),
+            look: Look::of(self.editor.as_ref()?),
+        })
+    }
+
+    /// Called after every event, so no control has to record its own edit.
+    pub(super) fn record_motion_history(&mut self, now: f64) {
+        // Playback only moves the playhead.
+        if !self.motion.active() || self.motion.playing() {
+            return;
+        }
+        if let Some(step) = self.motion_step() {
+            self.motion.history.observe(step, now);
+        }
+    }
+
+    pub(super) fn undo_motion(&mut self) {
+        let Some(current) = self.motion_step() else {
+            return;
+        };
+        if let Some(step) = self.motion.history.undo(current) {
+            self.apply_motion_step(step);
+        }
+    }
+
+    pub(super) fn redo_motion(&mut self) {
+        let Some(current) = self.motion_step() else {
+            return;
+        };
+        if let Some(step) = self.motion.history.redo(current) {
+            self.apply_motion_step(step);
+        }
+    }
+
+    fn apply_motion_step(&mut self, step: history::Step) {
+        self.motion.stop_playback();
+        self.motion.hover = None;
+        self.motion.clip_menu = None;
+        self.motion.transition = None;
+        self.close_menu();
+        if let Some(editor) = &mut self.editor {
+            step.look.restore(editor);
+            self.watermark_text.text = editor.watermark.text.clone();
+        }
+        self.motion.model = step.model;
+        self.request_preview();
     }
 
     fn reset_inspectors(&mut self, tx: &mut Tx) {

@@ -588,7 +588,7 @@ pub(in crate::capture::editor) fn sync_static_appearance_to_motion(
     *scene_shadow = state.scene_shadow.clone();
 }
 
-pub(super) fn sync_motion_appearance_to_static(
+pub(in crate::capture::editor) fn sync_motion_appearance_to_static(
     motion: &MotionAppearance,
     frame: &crate::recording::editor::model::MotionFrame,
     scene_shadow: &crate::recording::editor::model::MotionSceneShadow,

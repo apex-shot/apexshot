@@ -19,6 +19,8 @@ pub(crate) mod fill;
 pub(crate) mod icons;
 #[path = "rune_image_editor/interaction.rs"]
 mod interaction;
+#[path = "rune_image_editor/look.rs"]
+mod look;
 #[path = "rune_image_editor/modal.rs"]
 pub(crate) mod modal;
 #[path = "rune_image_editor/motion.rs"]
@@ -74,7 +76,9 @@ use super::types::{
 use super::upscale::SourceUpscale;
 use super::window::background_panel;
 use super::EditorError;
-use crate::recording::editor::model::{MotionSceneShadowPreset, WatermarkMode, WatermarkStyle};
+use crate::recording::editor::model::{
+    MotionSceneShadowPreset, MotionState, WatermarkMode, WatermarkStyle,
+};
 
 /// Wallpapers shown before the grid is expanded.
 const SCREEN_WALLPAPERS: usize = 15;
@@ -291,6 +295,7 @@ impl RuneImageEditorState {
             editor,
             pixels,
             preview_size,
+            motion,
             warning,
         } = match load_editor_state(&path) {
             Ok(loaded) => loaded,
@@ -307,7 +312,7 @@ impl RuneImageEditorState {
             .map(|name| format!("{name} — ApexShot Editor"))
             .unwrap_or_else(|| "ApexShot Editor".to_string());
         let mut state = Self {
-            session: Some(session::Session::new(&editor)),
+            session: Some(session::Session::new(&editor, motion.clone())),
             editor: Some(editor),
             pixels,
             preview_size,
@@ -367,6 +372,9 @@ impl RuneImageEditorState {
             .as_ref()
             .map(|e| e.watermark.text.clone())
             .unwrap_or_default();
+        if let Some(motion) = motion {
+            state.motion.restore(motion);
+        }
         state.sync_transform_views();
         if let Some(warning) = warning {
             state.warn(warning);
@@ -413,6 +421,7 @@ impl RuneImageEditorState {
             (&mut self.session, &self.editor, &self.path)
         {
             session.save(path, editor);
+            session.save_motion(path, editor, self.motion.model());
         }
     }
 
@@ -424,7 +433,7 @@ impl RuneImageEditorState {
             .active_text_input
             .as_ref()
             .is_some_and(|input| !input.text.is_empty());
-        typing || session.edited(editor)
+        typing || session.edited(editor, self.motion.model())
     }
 
     fn load_dropped_paths(&mut self, paths: &[PathBuf]) {
@@ -466,6 +475,7 @@ impl RuneImageEditorState {
                 editor,
                 pixels,
                 preview_size,
+                motion,
                 warning,
             }) => {
                 let mut watermark_text = TextEdit::default();
@@ -473,7 +483,10 @@ impl RuneImageEditorState {
                 self.watermark_text = watermark_text;
                 self.motion = Default::default();
                 self.close_menu();
-                self.session = Some(session::Session::new(&editor));
+                self.session = Some(session::Session::new(&editor, motion.clone()));
+                if let Some(motion) = motion {
+                    self.motion.restore(motion);
+                }
                 self.editor = Some(editor);
                 self.pixels = pixels;
                 self.preview_size = preview_size;
@@ -1721,16 +1734,16 @@ impl RuneImageEditorState {
     ) {
         let Some(editor) = &self.editor else { return };
         let source = self.path.clone().unwrap_or_else(|| path.clone());
-        let writes = self
+        let record = self
             .session
-            .as_ref()
-            .map(session::Session::writes)
+            .as_mut()
+            .map(|session| session.export_record(editor, self.motion.model()))
             .unwrap_or_default();
         if scale == SourceUpscale::Off {
             match write_export(editor, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
-                    match session::persist_export(&writes, &source, &path, editor) {
+                    match session::persist_export(&record, &source, &path, editor) {
                         Ok(()) => {
                             if let Some(session) = &mut self.session {
                                 session.wrote(editor);
@@ -1754,7 +1767,7 @@ impl RuneImageEditorState {
             let report = match write_export(&edited, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
-                    if let Err(error) = session::persist_export(&writes, &source, &path, &edited) {
+                    if let Err(error) = session::persist_export(&record, &source, &path, &edited) {
                         session_not_saved(&error.to_string());
                     }
                     Report::Card(exported_card(path, remaining))
@@ -1843,6 +1856,8 @@ struct Loaded {
     editor: EditorState,
     pixels: Pixels,
     preview_size: (f32, f32),
+    /// The Motion project saved for the image.
+    motion: Option<MotionState>,
     warning: Option<session::Warning>,
 }
 
@@ -1857,6 +1872,12 @@ fn load_editor_state(path: &std::path::Path) -> Result<Loaded, session::OpenErro
     if let Some(edits) = &opened.edits {
         session::apply(&mut editor, edits);
     }
+    // A file opened without its edits already shows its look.
+    let motion = session::restore_motion(
+        &mut editor,
+        path,
+        opened.warning != Some(session::Warning::Edits),
+    );
     let mark = &mut editor.watermark;
     if !mark.canvas && mark.image_file_name.is_none() && mark.text.is_empty() {
         mark.mode = WatermarkMode::ImageText;
@@ -1879,6 +1900,7 @@ fn load_editor_state(path: &std::path::Path) -> Result<Loaded, session::OpenErro
         editor,
         pixels: Pixels::from_rgba(width, height, rendered.into_raw()),
         preview_size: (width as f32, height as f32),
+        motion,
         warning: opened.warning,
     })
 }
@@ -2049,6 +2071,7 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    s.record_motion_history(now);
     if let (Some(session), Some(editor), Some(path)) = (&mut s.session, &s.editor, &s.path) {
         if let Some(wait) = session.autosave(path, editor, now) {
             tx.wake_after_key(AUTOSAVE_WAKE, std::time::Duration::from_secs_f64(wait));
@@ -2088,6 +2111,9 @@ fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
             return true;
         }
         match &ev.key {
+            Key::Command('z') if ev.mods.shift => s.redo_motion(),
+            Key::Command('z') => s.undo_motion(),
+            Key::Command('y') => s.redo_motion(),
             Key::Text(text) if text == " " => s.toggle_playback(_tx),
             Key::Delete | Key::Backspace => s.delete_clip(_tx),
             _ => return false,

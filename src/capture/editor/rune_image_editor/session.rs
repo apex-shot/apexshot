@@ -12,12 +12,19 @@ use image::RgbaImage;
 use crate::annotations::{
     AnnotationError, AnnotationFile, ImageSessionSnapshot, ObfuscateMethod, SerializableAnnotation,
 };
+use super::motion::export::project;
 use crate::capture::editor::color::MIN_OBFUSCATE_AMOUNT;
+use crate::capture::editor::motion_project::{
+    load_project, persist_motion_session, to_project, MotionProjectFile,
+};
 use crate::capture::editor::state::EditorState;
-use crate::capture::editor::types::AnnotationAction;
-use crate::capture::editor::window::background_panel::persisted_shadows;
+use crate::capture::editor::types::{AnnotationAction, BackgroundStyle, SourceUpscale};
+use crate::capture::editor::window::background_panel::{
+    persisted_shadows, sync_motion_appearance_to_static, sync_static_appearance_to_motion,
+};
 use crate::capture::editor::window::events::output::persist_image_session;
 use crate::capture::editor::EditorError;
+use crate::recording::editor::model::MotionState;
 
 /// How long a change must hold still before it is written on its own.
 const SETTLE_SECONDS: f64 = 2.0;
@@ -31,6 +38,59 @@ pub(super) struct Session {
     seen_at: f64,
     /// Newest write asked for; an older one still waiting is dropped.
     writes: Writes,
+    /// The Motion project the image came with.
+    saved_motion: Option<MotionState>,
+    /// The Motion look the opened document stands for.
+    seed: MotionState,
+    opened_motion: MotionProjectFile,
+    stored_motion: MotionProjectFile,
+}
+
+/// What an export has to write beside the pictures.
+#[derive(Default)]
+pub(super) struct Record {
+    pub(super) writes: Writes,
+    pub(super) motion: Option<MotionState>,
+}
+
+/// The parts of a Motion document a project file keeps.
+pub(super) fn motion_content(motion: &MotionState) -> MotionProjectFile {
+    to_project(motion, Path::new(""))
+}
+
+/// Reads the image's Motion project. As in the GTK editor its look replaces
+/// the still's, unless the file already shows it.
+pub(super) fn restore_motion(
+    editor: &mut EditorState,
+    path: &Path,
+    apply_look: bool,
+) -> Option<MotionState> {
+    let project = load_project(path)?;
+    let mut motion = MotionState::default();
+    sync_static_appearance_to_motion(
+        editor,
+        &mut motion.appearance,
+        &mut motion.frame,
+        &mut motion.scene_shadow,
+    );
+    motion.watermark = editor.watermark.clone();
+    project.apply_to(&mut motion);
+    motion.appearance.source_upscale = SourceUpscale::Off;
+    if apply_look {
+        let style = editor.background_style.clone();
+        sync_motion_appearance_to_static(
+            &motion.appearance,
+            &motion.frame,
+            &motion.scene_shadow,
+            editor,
+        );
+        editor.watermark = motion.watermark.clone();
+        // A picture that has since gone cannot be drawn.
+        if matches!(&editor.background_style, BackgroundStyle::Wallpaper(path) if !path.is_file()) {
+            editor.background_style = style;
+        }
+    }
+    Some(motion)
 }
 
 /// Held while a record is written, so writes never interleave.
@@ -78,29 +138,85 @@ fn locked(writes: &Writes) -> std::sync::MutexGuard<'_, u64> {
 
 /// An export keeps both the source and the exported file re-editable.
 pub(super) fn persist_export(
-    writes: &Writes,
+    record: &Record,
     source: &Path,
     destination: &Path,
     editor: &EditorState,
 ) -> Result<(), AnnotationError> {
-    let mut latest = locked(writes);
+    let mut latest = locked(&record.writes);
     *latest += 1;
+    let separate = !crate::utils::paths_alias(source, destination);
     persist_image_session(source, editor)?;
-    if !crate::utils::paths_alias(source, destination) {
+    if separate {
         persist_image_session(destination, editor)?;
+    }
+    if let Some(motion) = &record.motion {
+        persist_motion_session(motion, source);
+        if separate {
+            persist_motion_session(motion, destination);
+        }
     }
     Ok(())
 }
 
 impl Session {
-    pub(super) fn new(editor: &EditorState) -> Self {
+    pub(super) fn new(editor: &EditorState, saved_motion: Option<MotionState>) -> Self {
         let baseline = snapshot(editor);
+        let seed = project(editor, &saved_motion.clone().unwrap_or_default());
+        let opened = motion_content(saved_motion.as_ref().unwrap_or(&seed));
         Self {
             last_written: baseline.clone(),
             seen: baseline.clone(),
             baseline,
             seen_at: 0.0,
             writes: Writes::default(),
+            saved_motion,
+            seed,
+            opened_motion: opened.clone(),
+            stored_motion: opened,
+        }
+    }
+
+    /// The Motion project for the document now. Parts of the saved look the
+    /// still cannot express (a custom frame) survive until they are changed.
+    fn motion(&self, editor: &EditorState, model: &MotionState) -> MotionState {
+        let mut motion = project(editor, model);
+        if let Some(saved) = &self.saved_motion {
+            if motion.appearance == self.seed.appearance {
+                motion.appearance = saved.appearance.clone();
+            }
+            if motion.frame == self.seed.frame {
+                motion.frame = saved.frame.clone();
+            }
+            if motion.scene_shadow == self.seed.scene_shadow {
+                motion.scene_shadow = saved.scene_shadow.clone();
+            }
+            if motion.watermark == self.seed.watermark {
+                motion.watermark = saved.watermark.clone();
+            }
+        }
+        motion
+    }
+
+    /// As the GTK editor does on close. An untouched image writes nothing.
+    pub(super) fn save_motion(&mut self, path: &Path, editor: &EditorState, model: &MotionState) {
+        let motion = self.motion(editor, model);
+        let content = motion_content(&motion);
+        if content != self.stored_motion {
+            persist_motion_session(&motion, path);
+            self.stored_motion = content;
+        }
+    }
+
+    pub(super) fn export_record(&mut self, editor: &EditorState, model: &MotionState) -> Record {
+        let motion = self.motion(editor, model);
+        let content = motion_content(&motion);
+        // A project is rewritten even unchanged: an export over the source
+        // changes the file it is tied to.
+        let keep = self.saved_motion.is_some() || content != self.opened_motion;
+        Record {
+            writes: self.writes(),
+            motion: keep.then_some(motion),
         }
     }
 
@@ -109,8 +225,9 @@ impl Session {
     }
 
     /// Whether the document differs from what was opened.
-    pub(super) fn edited(&self, editor: &EditorState) -> bool {
+    pub(super) fn edited(&self, editor: &EditorState, model: &MotionState) -> bool {
         snapshot(editor) != self.baseline
+            || motion_content(&self.motion(editor, model)) != self.opened_motion
     }
 
     /// The record on disk now holds `editor`.
@@ -288,6 +405,7 @@ pub(super) fn apply(editor: &mut EditorState, edits: &AnnotationFile) {
 mod tests {
     use super::super::*;
     use super::*;
+    use crate::recording::editor::model::MotionState;
     use crate::capture::editor::io_ops::save_edited_image;
     use crate::capture::editor::types::{ObfuscateMethod, Rect};
     use rune::{AppSpec, Env, Runtime};
@@ -379,6 +497,7 @@ mod tests {
         let state = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
         let spec = AppSpec {
             poll: Some(poll),
+            on_key: Some(on_key),
             ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
         };
         let mut rt = saving_on_close(App::new(spec).with_state(state))
@@ -585,5 +704,96 @@ mod tests {
         assert_eq!(reopened.warning, Some(Warning::Background));
         assert_eq!(reopened.editor.actions, first.actions);
         assert_eq!(pixel_in_secret(&reopened.editor.working_image), [0, 0, 0, 255]);
+    }
+
+    fn command(rt: &mut Runtime<RuneImageEditorState>, key: char, shift: bool) {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Command(key),
+            mods: rune::Mods {
+                cmd: true,
+                shift,
+                ..Default::default()
+            },
+        });
+    }
+
+    #[test]
+    fn a_motion_project_is_saved_on_close_and_restored_on_open() {
+        let capture = Capture::new("motion");
+        let mut rt = running(&capture);
+        rt.click("switch-motion");
+        rt.frame(0.1);
+        rt.click("motion-add");
+        rt.update(|s, _| s.set_background_padding(40.0));
+        rt.request_close();
+        let project = load_project(&capture.path).expect("a Motion project");
+        assert_eq!(project.segments.len(), 1);
+
+        let mut reopened = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
+        assert_eq!(reopened.motion.model().segments.len(), 1);
+        assert_eq!(reopened.background_values().0, 40.0);
+        // Closing it again untouched leaves the project as it was.
+        reopened.save_document();
+        assert_eq!(load_project(&capture.path), Some(project));
+        crate::capture::editor::motion_project::delete_project(&capture.path);
+    }
+
+    #[test]
+    fn an_export_over_the_capture_keeps_a_saved_custom_frame() {
+        use crate::recording::editor::model::MotionFramePreset;
+        let capture = Capture::new("frame");
+        let mut saved = MotionState::default();
+        saved.add_segment_at(0.0).unwrap();
+        saved.frame.preset = MotionFramePreset::Custom;
+        saved.frame.custom_width = 1000;
+        saved.frame.custom_height = 900;
+        persist_motion_session(&saved, &capture.path);
+
+        let mut state = RuneImageEditorState::load(Some(capture.path.clone())).unwrap();
+        black_out(&mut state);
+        export(&mut state, &capture.path);
+        // The export changed the file, and the project moved with it.
+        let project = load_project(&capture.path).expect("a Motion project");
+        assert_eq!(project.segments.len(), 1);
+        let mut frame = MotionState::default();
+        project.apply_to(&mut frame);
+        assert_eq!(frame.frame, saved.frame);
+        crate::capture::editor::motion_project::delete_project(&capture.path);
+    }
+
+    #[test]
+    fn motion_edits_undo_and_redo_from_the_keyboard() {
+        let capture = Capture::new("undo");
+        let mut rt = running(&capture);
+        rt.click("switch-motion");
+        rt.frame(0.1);
+        rt.frame(1.0);
+        rt.click("motion-add");
+        rt.frame(2.0);
+        rt.update(|s, _| s.set_background_padding(40.0));
+        rt.frame(3.0);
+        assert_eq!(rt.state.motion.model().segments.len(), 1);
+
+        command(&mut rt, 'z', false);
+        rt.frame(3.1);
+        assert_eq!(rt.state.background_values().0, 0.0);
+        assert_eq!(rt.state.motion.model().segments.len(), 1);
+        command(&mut rt, 'z', false);
+        rt.frame(3.2);
+        assert!(rt.state.motion.model().segments.is_empty());
+        command(&mut rt, 'y', false);
+        rt.frame(3.3);
+        assert_eq!(rt.state.motion.model().segments.len(), 1);
+        command(&mut rt, 'z', true);
+        rt.frame(3.4);
+        assert_eq!(rt.state.background_values().0, 40.0);
+        // A new edit ends the redo line.
+        command(&mut rt, 'z', false);
+        rt.frame(4.5);
+        rt.update(|s, _| s.set_background_padding(12.0));
+        rt.frame(5.0);
+        command(&mut rt, 'y', false);
+        rt.frame(5.1);
+        assert_eq!(rt.state.background_values().0, 12.0);
     }
 }

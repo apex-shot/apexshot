@@ -108,11 +108,17 @@ impl State {
         // Taken now, so the record matches what the video was made from.
         let record = editor.export_snapshot();
         let source = self.path.clone();
+        // The video leaves the still as it is, so only its annotations are
+        // written; the Motion project is saved when the window closes.
         let writes = self
             .session
             .as_ref()
             .map(super::super::session::Session::writes)
             .unwrap_or_default();
+        let session_record = super::super::session::Record {
+            writes,
+            motion: None,
+        };
         let prefers_dark = self.forced_dark.unwrap_or(true);
         let (reports, waker) = (self.reports.send.clone(), self.waker.clone());
         let exporting = self.exporting.clone();
@@ -127,7 +133,7 @@ impl State {
                     }
                     if let Some(source) = &source {
                         if let Err(error) = super::super::session::persist_export(
-                            &writes,
+                            &session_record,
                             source,
                             source,
                             &record(),
