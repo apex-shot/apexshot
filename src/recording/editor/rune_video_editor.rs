@@ -11,10 +11,12 @@ mod fills;
 mod frame;
 mod menus;
 mod redact;
+mod scanlane;
 mod sequence;
 mod session;
 mod timeline;
 mod view;
+mod webcam_ui;
 mod zoom;
 
 use super::{
@@ -100,14 +102,16 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
 struct Editor {
     initial: Option<PathBuf>,
     wake: Option<Waker>,
-    loading: Option<mpsc::Receiver<anyhow::Result<VideoEditState>>>,
+    /// The recording being opened, with where its media clock starts.
+    loading: Option<mpsc::Receiver<anyhow::Result<(VideoEditState, f64)>>>,
     clip: Option<Clip>,
     modals: image_editor::modal::Modals<Editor>,
     /// The next recording was picked by the user, not given at launch.
     opened_by_user: bool,
     export: Option<export::Job>,
     finished: Option<export::Finished>,
-    exporting_at: (u32, u64),
+    /// Percent, seconds left, and whether the encode is over.
+    exporting_at: (u32, u64, bool),
     codecs: Option<crate::recording::editor::window::export_options::CodecAvailability>,
     probing:
         Option<mpsc::Receiver<crate::recording::editor::window::export_options::CodecAvailability>>,
@@ -137,6 +141,8 @@ struct Clip {
     /// The sound clip whose controls the inspector shows.
     audio: Option<audio::Pick>,
     scan: Option<redact::Scan>,
+    /// The finished masks are still fading in.
+    settle: Option<scanlane::Settle>,
     /// The detectors the last scan was asked for.
     scan_targets: crate::recording::editor::redaction::ScanTargets,
     draft: Option<redact::Draft>,
@@ -144,6 +150,9 @@ struct Clip {
     filters: Option<(f64, f64, Option<f64>, Option<f64>)>,
     cursor_tiles: Vec<(super::model::CursorTheme, rune::Pixels)>,
     player: Player,
+    camera: webcam_ui::Camera,
+    /// The player's time for the first frame; see `ffmpeg::probe_start_time`.
+    media_start: f64,
     // The source strip spans the full recording, even outside the kept range.
     source_time: f64,
     strip: timeline::Filmstrip,
@@ -210,7 +219,8 @@ impl Editor {
             );
             let mut model = VideoEditState::new(meta);
             session::restore(&mut model)?;
-            Ok(model)
+            let start = ffmpeg::probe_start_time(&model.footage_path());
+            Ok((model, start))
         }));
     }
 
@@ -267,7 +277,8 @@ impl Editor {
 }
 
 impl Clip {
-    fn new(model: VideoEditState, wake: Waker) -> Self {
+    fn new(mut model: VideoEditState, wake: Waker) -> Self {
+        let camera = webcam_ui::Camera::open(&mut model);
         let path = model.footage_path();
         let player = Player::file(path.clone());
         player.set_waker(wake.clone());
@@ -296,11 +307,14 @@ impl Clip {
             music: None,
             audio: None,
             scan: None,
+            settle: None,
             scan_targets: Default::default(),
             draft: None,
             filters: None,
             model,
             player,
+            camera,
+            media_start: 0.0,
             strip,
             trimming: false,
             measuring,
@@ -339,7 +353,7 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         changed = true;
         s.loading = None;
         match result {
-            Ok(model) => {
+            Ok((model, media_start)) => {
                 #[cfg(target_os = "windows")]
                 if !cfg!(test) {
                     crate::update::open_windows::register_video_editor(Some(&model.metadata.path));
@@ -351,7 +365,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
                 s.fill = None;
                 s.finished = None;
                 s.modals = Default::default();
-                s.clip = Some(Clip::new(model, s.wake.clone().unwrap()));
+                let mut clip = Clip::new(model, s.wake.clone().unwrap());
+                clip.media_start = media_start;
+                clip.reseek();
+                s.clip = Some(clip);
                 s.status.clear();
                 let manual = s
                     .clip
@@ -373,9 +390,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         crate::update::open_windows::set_busy(false);
         changed = true;
     } else if let Some(job) = &s.export {
-        let (percent, _, left) = job.snapshot();
-        changed |= s.exporting_at != (percent, left);
-        s.exporting_at = (percent, left);
+        let (percent, phase, left) = job.snapshot();
+        let now = (percent, left, job.finishing(phase));
+        changed |= s.exporting_at != now;
+        s.exporting_at = now;
         tx.wake_after(Duration::from_millis(100));
     }
     if let Some(limits) = s.finished.as_mut().and_then(export::Finished::poll) {
@@ -421,6 +439,15 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         }
         changed |= c.strip.poll();
         changed |= c.poll_scan();
+        if let Some(settle) = c.settle {
+            changed = true;
+            if settle.done() {
+                c.settle = None;
+            }
+        }
+        if c.scanning() || c.settle.is_some() {
+            tx.wake_after(Duration::from_millis(33));
+        }
         changed |= c.poll_background(&mut s.status);
         let settings = c.model.cursor;
         let filters = (
@@ -455,6 +482,13 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
         if let Err(e) = c.autosave.poll(&mut c.model, tx) {
             s.status = format!("Not saved: {e}");
             changed = true;
+        }
+        let size = view::frame_size(s.canvas, c);
+        let playing = c.playing.is_some();
+        let source = c.shown_time().filter(|_| playing).unwrap_or(c.source_time);
+        changed |= c.camera.sync(&c.model, source, playing, size);
+        if c.camera.waiting() {
+            tx.wake_after(Duration::from_millis(33));
         }
         let frame = (c.player.state(), c.source_time, c.player.is_seeking());
         changed |= c.last_frame.as_ref() != Some(&frame);
@@ -571,24 +605,30 @@ fn on_key(s: &mut Editor, ev: &KeyEvent, tx: &mut Tx) -> bool {
             c.model.set_add_zoom_tool(false);
             c.model.selected_zoom = None;
             c.clear_picks();
+            c.model.webcam_selected_cue = None;
         }
         Key::Text(k) if k.eq_ignore_ascii_case("s") && !ev.mods.cmd && !ev.mods.alt => c.split(),
         Key::Delete | Key::Backspace => {
-            // Masks go at once, as on the GTK lane; the rest asks first.
-            if !c.delete_picked_redaction() {
-                let what = if c.audio == Some(audio::Pick::Music) {
-                    Some(dialogs::Delete::Music)
-                } else if let Some(zoom) = c.model.selected_zoom {
-                    Some(dialogs::Delete::Zoom(zoom))
+            let what = if let Some(masks) = c.picked_masks() {
+                Some(dialogs::Delete::Masks(masks))
+            } else if let Some(selection) = c.model.webcam_selected_cue {
+                Some(if selection == webcam_ui::WHOLE_CLIP {
+                    dialogs::Delete::Camera
                 } else {
-                    c.model
-                        .selected_segment
-                        .filter(|&i| c.model.segments_kept.get(i) == Some(&true))
-                        .map(dialogs::Delete::Clip)
-                };
-                if let Some(what) = what {
-                    s.confirm_delete(what);
-                }
+                    dialogs::Delete::CameraChange(selection)
+                })
+            } else if c.audio == Some(audio::Pick::Music) {
+                Some(dialogs::Delete::Music)
+            } else if let Some(zoom) = c.model.selected_zoom {
+                Some(dialogs::Delete::Zoom(zoom))
+            } else {
+                c.model
+                    .selected_segment
+                    .filter(|&i| c.model.segments_kept.get(i) == Some(&true))
+                    .map(dialogs::Delete::Clip)
+            };
+            if let Some(what) = what {
+                s.confirm_delete(what);
             }
         }
         _ => return false,
@@ -814,6 +854,8 @@ mod tests {
         assert_eq!(model(&rt).zoom_clips.len(), 2);
         right_click(&mut rt, first + length, 1.0);
         press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).zoom_clips.len(), 2);
+        press(&mut rt, "confirm-primary");
         assert_eq!(model(&rt).zoom_clips.len(), 1);
 
         // Cut holds the zoom until a click on the empty lane places it.
@@ -874,11 +916,89 @@ mod tests {
 
         right_click(&mut rt, 4.0, 0.0);
         press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).segments_kept, [true, true]);
+        press(&mut rt, "confirm-primary");
         assert_eq!(model(&rt).segments_kept, [true, false]);
         // The last clip cannot go.
         right_click(&mut rt, 1.0, 0.0);
         rt.click("menu-delete");
         assert_eq!(model(&rt).segments_kept, [true, false]);
+    }
+
+    #[test]
+    fn an_imported_camera_clip_gets_layouts_a_lane_and_confirmed_deletes() {
+        use crate::recording::editor::webcam::CameraLayout;
+        let folder = std::env::temp_dir().join(format!("apexshot-camera-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let camera = folder.join("camera.mp4");
+        let made = ffmpeg::ffmpeg_command()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=30",
+            ])
+            .args(["-t", "2", "-pix_fmt", "yuv420p"])
+            .arg(&camera)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            assert!(std::env::var_os("APEXSHOT_REQUIRE_MEDIA_TESTS").is_none());
+            return;
+        }
+
+        let mut rt = runtime();
+        rt.click("webcam-tab");
+        assert!(rt.find("webcam-import").is_some());
+        let clip = rt.state.clip.as_mut().unwrap();
+        clip.install_camera(camera.clone()).unwrap();
+        rt.invalidate();
+        rt.frame(0.02);
+        assert_eq!(model(&rt).webcam_clip.as_ref(), Some(&camera));
+        for key in [
+            "webcam-add-change",
+            "webcam-remove",
+            "webcam-size",
+            "webcam-mirror",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+
+        // A split shrinks the screen; the other controls follow the layout.
+        press(&mut rt, "layout-split");
+        let layouts = |rt: &Runtime<Editor>| model(rt).webcam_layouts.clone().unwrap();
+        assert_eq!(layouts(&rt).default_layout, CameraLayout::SplitScreen);
+        assert!(rt.find("webcam-split-auto").is_some());
+        let clip = rt.state.clip.as_ref().unwrap();
+        assert!(clip.camera.screen(&clip.model).is_some());
+
+        rt.state.clip.as_mut().unwrap().seek_edit(3.0);
+        press(&mut rt, "webcam-add-change");
+        assert_eq!(layouts(&rt).cues.len(), 1);
+        assert_eq!(model(&rt).webcam_selected_cue, Some(0));
+        press(&mut rt, "layout-screen");
+        assert_eq!(layouts(&rt).cues[0].layout, CameraLayout::ScreenOnly);
+        assert_eq!(layouts(&rt).default_layout, CameraLayout::SplitScreen);
+
+        // The project keeps the camera and stays openable here.
+        let saved = model(&rt).to_project();
+        assert_eq!(saved.webcam_clip.as_ref(), Some(&camera));
+        assert!(session::supported(&saved));
+
+        press(&mut rt, "webcam-delete-change");
+        assert_eq!(layouts(&rt).cues.len(), 1);
+        press(&mut rt, "confirm-primary");
+        assert!(layouts(&rt).cues.is_empty());
+
+        // The camera lane sits under the zoom lane and offers removal.
+        right_click(&mut rt, 1.0, 2.0);
+        press(&mut rt, "menu-delete");
+        assert!(model(&rt).webcam_clip.is_some());
+        press(&mut rt, "confirm-primary");
+        assert!(model(&rt).webcam_clip.is_none());
+        assert!(rt.find("webcam-import").is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -927,6 +1047,8 @@ mod tests {
         assert!((span(&rt).1 - 4.0).abs() < 0.05);
         right_click(&mut rt, 3.0, 2.0);
         press(&mut rt, "menu-delete");
+        assert_eq!(model(&rt).redactions.len(), 1);
+        press(&mut rt, "confirm-primary");
         assert!(model(&rt).redactions.is_empty());
     }
 }

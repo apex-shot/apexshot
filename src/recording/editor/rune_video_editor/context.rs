@@ -1,6 +1,7 @@
 //! The timeline's right-click menus, with the rows the other editor offers on
 //! the video, camera and redaction lanes.
 use super::{
+    dialogs::Delete,
     image_editor::{
         context_menu::{self, Item},
         icons::Icon,
@@ -21,6 +22,8 @@ pub(super) enum Target {
     /// Every mask of one stretch.
     Masks(Vec<usize>),
     RedactLane,
+    /// The camera, or one of its layout changes.
+    Webcam(usize),
 }
 
 pub(super) struct Context {
@@ -65,6 +68,24 @@ fn on_clip(
     })
 }
 
+fn webcam(selection: usize) -> Vec<Item<Editor>> {
+    vec![on_delete(if selection == super::webcam_ui::WHOLE_CLIP {
+        Delete::Camera
+    } else {
+        Delete::CameraChange(selection)
+    })]
+}
+
+/// A Delete row. Removing something from the edit always asks first.
+fn on_delete(what: Delete) -> Item<Editor> {
+    Item::new(
+        "menu-delete",
+        Icon::Trash,
+        tr("Delete"),
+        move |s: &mut Editor, _: &mut Tx| s.confirm_delete(what.clone()),
+    )
+}
+
 fn video(c: &Clip, index: usize) -> Vec<Item<Editor>> {
     let mut items = Vec::new();
     if c.model.has_audio_track() {
@@ -81,13 +102,7 @@ fn video(c: &Clip, index: usize) -> Vec<Item<Editor>> {
     }
     // The last clip stays: an empty edit has nothing to export.
     let others = c.model.segments_kept.iter().filter(|&&kept| kept).count() > 1;
-    items.push(
-        on_clip("menu-delete", Icon::Trash, "Delete", move |c| {
-            c.model.selected_segment = Some(index);
-            c.keep(false);
-        })
-        .enabled(others),
-    );
+    items.push(on_delete(Delete::Clip(index)).enabled(others));
     items
 }
 
@@ -126,9 +141,7 @@ fn zoom(c: &Clip, index: usize) -> Vec<Item<Editor>> {
             c.model.paste_clipboard_at_playhead();
         }));
     }
-    items.push(on_clip("menu-delete", Icon::Trash, "Delete", move |c| {
-        c.model.remove_zoom_clip(index);
-    }));
+    items.push(on_delete(Delete::Zoom(index)));
     items
 }
 
@@ -163,11 +176,7 @@ fn masks(c: &Clip, masks: &[usize]) -> Vec<Item<Editor>> {
             move |c| c.trim_to_playhead(&end, MaskEdge::End),
         )
         .enabled(idle),
-        on_clip("menu-delete", Icon::Trash, "Delete", move |c| {
-            c.delete_masks(&all);
-            c.model.redact.selected_group = None;
-        })
-        .enabled(idle),
+        on_delete(Delete::Masks(all)).enabled(idle),
     ]
 }
 
@@ -223,6 +232,7 @@ pub(super) fn view(s: &Editor, c: &Clip, t: &Theme) -> Vec<El> {
         Target::Zoom(index) => zoom(c, *index),
         Target::Masks(picked) => masks(c, picked),
         Target::RedactLane => redact_lane(c),
+        Target::Webcam(index) => webcam(*index),
     };
     context_menu::view(context.at, items, t, |s: &mut Editor| s.context = None)
 }

@@ -121,6 +121,7 @@ pub(crate) enum Icon {
     TextScan,
     Speaker,
     SpeakerOff,
+    Webcam,
 }
 
 /// The icon the GTK editor uses for the same control, where it packages one.
@@ -339,6 +340,7 @@ fn shape(kind: Icon, color: Color) -> Shape {
         ),
         Icon::TextField => stroke("M3 19L8.5 5 14 19M5 14h7M20 4v16"),
         Icon::Image => stroke("M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2zM4 18l6-6 4 4 3-3 4 4M15.5 8.5h.01"),
+        Icon::Webcam => stroke("M12 3a7 7 0 100 14 7 7 0 000-14zM12 7.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM6 21h12M12 17v4"),
         Icon::Zoom => stroke("M10 2a8 8 0 100 16 8 8 0 000-16zM16 16l6 6M7 10h6M10 7v6"),
         Icon::Tilt => stroke(
             "M12 2a10 10 0 100 20 10 10 0 000-20zM12 2c-5 4-5 16 0 20M2 12c5 3.5 15 3.5 20 0",

@@ -42,6 +42,8 @@ pub(super) enum Delete {
     Zoom(usize),
     Music,
     Masks(Vec<usize>),
+    Camera,
+    CameraChange(usize),
 }
 
 impl Editor {
@@ -70,6 +72,14 @@ impl Editor {
             Delete::Masks(_) => (
                 t("Delete redaction?"),
                 t("The content covered by this mask will be visible in the exported video."),
+            ),
+            Delete::Camera => (
+                t("Remove camera clip?"),
+                t("The camera clip is removed from this project. Your original files stay intact."),
+            ),
+            Delete::CameraChange(_) => (
+                t("Delete layout change?"),
+                t("The layout before it continues from this point."),
             ),
         };
         // The edit the question was asked about, so a later one is left alone.
@@ -101,6 +111,8 @@ impl Editor {
                             c.model.redact.selected_group = None;
                         }
                     }
+                    Delete::Camera => c.remove_camera(),
+                    Delete::CameraChange(i) => c.delete_change(*i),
                 }
             },
         ));
