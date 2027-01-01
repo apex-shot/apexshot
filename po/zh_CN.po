@@ -7018,3 +7018,12 @@ msgstr "或打开文件开始编辑"
 
 msgid "Close without saving?"
 msgstr "不保存就关闭？"
+
+msgid "Opened {name} in the classic editor"
+msgstr "已在经典编辑器中打开 {name}"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "无法打开经典编辑器：{message}"
+
+msgid "This preset needs the classic editor"
+msgstr "此预设需要经典编辑器"

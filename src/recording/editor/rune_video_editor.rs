@@ -27,6 +27,7 @@ use crate::capture::editor::render::cairo_argb_to_rgba_image;
 use crate::capture::editor::rune_image_editor::{
     self as image_editor, modal::ModalHost, theme, transport, widgets,
 };
+use crate::i18n::tfmt;
 use gtk4::cairo::{Context, Format, ImageSurface};
 use rune::{
     App, AppSpec, FileDialogOptions, Key, KeyEvent, Pixels, Player, PlayerState, Titlebar, Tx,
@@ -50,8 +51,32 @@ fn raster(width: u32, height: u32, paint: impl FnOnce(&Context)) -> Option<Pixel
     Some(Pixels::from_rgba(width, height, image.into_raw()))
 }
 
+const BACKEND: &str = "APEXSHOT_VIDEO_EDITOR_BACKEND";
+
 pub(super) fn selected() -> bool {
-    !std::env::var("APEXSHOT_VIDEO_EDITOR_BACKEND").is_ok_and(|s| s.eq_ignore_ascii_case("gtk"))
+    !std::env::var(BACKEND).is_ok_and(|s| s.eq_ignore_ascii_case("gtk"))
+}
+
+/// Start the full editor on `path` in its own process: its GTK loop cannot run
+/// inside this window's.
+fn spawn_full_editor(path: &Path) -> std::io::Result<()> {
+    let start = |program: &Path| {
+        let mut command = std::process::Command::new(program);
+        // The Windows video editor is its own executable.
+        #[cfg(not(target_os = "windows"))]
+        command.arg("video-editor");
+        command.arg(path).env(BACKEND, "gtk").spawn()
+    };
+    let mut child = start(&std::env::current_exe()?).or_else(|error| {
+        // A package upgrade can remove the running executable.
+        if cfg!(target_os = "windows") {
+            Err(error)
+        } else {
+            start(Path::new("apexshot"))
+        }
+    })?;
+    thread::spawn(move || child.wait());
+    Ok(())
 }
 
 fn supported(path: &Path) -> bool {
@@ -62,7 +87,9 @@ fn supported(path: &Path) -> bool {
 pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
     // Never show or export raw footage in place of a saved edit (especially redactions).
     if let Some(path) = path.as_ref() {
-        if session::read(path).is_err() {
+        // `spawn_full_editor` asks for the full editor, however this one was chosen.
+        let full = std::env::var(BACKEND).is_ok_and(|s| s.eq_ignore_ascii_case("gtk"));
+        if full || session::read(path).is_err() {
             return super::window::open_with_path(path.clone());
         }
     }
@@ -110,6 +137,8 @@ struct Editor {
     modals: image_editor::modal::Modals<Editor>,
     /// The next recording was picked by the user, not given at launch.
     opened_by_user: bool,
+    /// Replaces `spawn_full_editor` in tests.
+    full_editor: Option<fn(&Path) -> std::io::Result<()>>,
     export: Option<export::Job>,
     finished: Option<export::Finished>,
     /// Percent, seconds left, and whether the encode is over.
@@ -266,6 +295,30 @@ impl Editor {
         }
     }
 
+    /// Timelines this editor cannot show open in the full editor instead.
+    fn open_in_full_editor(&mut self, path: &Path, tx: &mut Tx) {
+        let start = self.full_editor.unwrap_or(spawn_full_editor);
+        if let Err(e) = start(path) {
+            self.status = tfmt(
+                "Could not open the classic editor: {message}",
+                &[("message", &e.to_string())],
+            );
+            return;
+        }
+        // Nothing else is on screen, or this recording is: one editor of it is
+        // enough.
+        if self
+            .clip
+            .as_ref()
+            .is_none_or(|c| c.model.metadata.path == path)
+        {
+            self.request_close(tx);
+        } else {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.status = tfmt("Opened {name} in the classic editor", &[("name", &name)]);
+        }
+    }
+
     fn choose(&mut self, tx: &mut Tx) {
         tx.open_file(
             FileDialogOptions::default().filter("MP4 video", &["mp4"]),
@@ -389,7 +442,10 @@ fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
             }
             Err(e) => {
                 s.opened_by_user = false;
-                s.status = e.to_string();
+                match e.downcast_ref::<session::NeedsFullEditor>() {
+                    Some(session::NeedsFullEditor(path)) => s.open_in_full_editor(path, tx),
+                    None => s.status = e.to_string(),
+                }
             }
         }
     }
@@ -793,6 +849,55 @@ mod tests {
             12.0
         );
         assert!(rt.state.status.starts_with("Not saved:"));
+    }
+
+    thread_local! {
+        static HANDED_OVER: std::cell::RefCell<Vec<PathBuf>> = Default::default();
+    }
+
+    fn record_hand_over(path: &Path) -> std::io::Result<()> {
+        HANDED_OVER.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
+        Ok(())
+    }
+
+    /// What the editor does when a recording it opened turns out to hold `file`.
+    fn load_result(state: &mut Editor, result: anyhow::Result<(VideoEditState, f64)>) {
+        let (send, receive) = mpsc::channel();
+        send.send(result).unwrap();
+        state.loading = Some(receive);
+        poll(state, 0.0, &mut Tx::default());
+    }
+
+    #[test]
+    fn a_project_this_editor_cannot_show_opens_in_the_full_one() {
+        let recording = session::tests::Recording::new("hand-over");
+        let mut gap = recording.open().unwrap();
+        gap.add_cut(2.0);
+        gap.set_segment_start(1, 3.0);
+        session::save(&mut gap).unwrap();
+        let mut state = Editor {
+            full_editor: Some(record_hand_over),
+            ..Default::default()
+        };
+
+        load_result(&mut state, recording.open().map(|m| (m, 0.0)));
+        assert_eq!(
+            HANDED_OVER.with(|p| p.take()),
+            std::slice::from_ref(&recording.0)
+        );
+
+        // With another recording on screen, that one stays.
+        let other = session::tests::Recording::new("stays");
+        state.clip = Some(Clip::new(other.open().unwrap(), Arc::new(|| {})));
+        load_result(&mut state, recording.open().map(|m| (m, 0.0)));
+        assert_eq!(HANDED_OVER.with(|p| p.take()).len(), 1);
+        assert_eq!(state.clip.as_ref().unwrap().model.metadata.path, other.0);
+        assert!(state.status.contains("recording.mp4"), "{}", state.status);
+
+        state.full_editor = Some(|_| Err(std::io::ErrorKind::NotFound.into()));
+        state.status.clear();
+        load_result(&mut state, recording.open().map(|m| (m, 0.0)));
+        assert!(!state.status.is_empty());
     }
 
     #[test]

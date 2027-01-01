@@ -7134,3 +7134,12 @@ msgstr "oder öffne eine Datei, um mit der Bearbeitung zu beginnen"
 
 msgid "Close without saving?"
 msgstr "Ohne Speichern schließen?"
+
+msgid "Opened {name} in the classic editor"
+msgstr "{name} im klassischen Editor geöffnet"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "Der klassische Editor konnte nicht geöffnet werden: {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "Diese Vorlage benötigt den klassischen Editor"

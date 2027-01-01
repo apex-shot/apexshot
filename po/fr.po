@@ -7145,3 +7145,12 @@ msgstr "ou ouvrez un fichier pour commencer le montage"
 
 msgid "Close without saving?"
 msgstr "Fermer sans enregistrer ?"
+
+msgid "Opened {name} in the classic editor"
+msgstr "{name} ouvert dans l’éditeur classique"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "Impossible d’ouvrir l’éditeur classique : {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "Ce préréglage nécessite l’éditeur classique"

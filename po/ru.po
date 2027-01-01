@@ -7114,3 +7114,12 @@ msgstr "или откройте файл, чтобы начать редакти
 
 msgid "Close without saving?"
 msgstr "Закрыть без сохранения?"
+
+msgid "Opened {name} in the classic editor"
+msgstr "{name}: открыто в классическом редакторе"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "Не удалось открыть классический редактор: {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "Для этого пресета нужен классический редактор"

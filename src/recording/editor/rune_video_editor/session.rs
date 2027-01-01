@@ -5,9 +5,21 @@ use crate::recording::editor::model::{VideoBackground, MAX_CLIP_SPEED, MIN_CLIP_
 use project::{AudioFile, BackgroundFile, DimensionFile, VideoProjectFile};
 use rune::Tx;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+/// This recording's project holds something only the full editor can show.
+#[derive(Debug)]
+pub(super) struct NeedsFullEditor(pub PathBuf);
+
+impl std::fmt::Display for NeedsFullEditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Open {} in the classic editor", self.0.display())
+    }
+}
+
+impl std::error::Error for NeedsFullEditor {}
 
 fn edits(m: &VideoEditState) -> VideoProjectFile {
     let mut file = m.to_project();
@@ -115,13 +127,13 @@ impl Drop for super::Clip {
 
 pub(super) fn read(path: &Path) -> anyhow::Result<Option<VideoProjectFile>> {
     let saved = project::load_project(path);
-    anyhow::ensure!(
-        match &saved {
-            Some(file) => supported(file),
-            None => !project::project_path_for_video(path).try_exists()?,
-        },
-        "Open this project in the default editor"
-    );
+    let readable = match &saved {
+        Some(file) => supported(file),
+        None => !project::project_path_for_video(path).try_exists()?,
+    };
+    if !readable {
+        return Err(NeedsFullEditor(path.to_path_buf()).into());
+    }
     Ok(saved)
 }
 
@@ -216,21 +228,19 @@ pub(super) fn supported(file: &VideoProjectFile) -> bool {
 
 pub(super) fn restore(m: &mut VideoEditState) -> anyhow::Result<()> {
     if let Some(file) = read(&m.metadata.path)? {
-        anyhow::ensure!(
-            file.trim_end_seconds <= m.metadata.duration_seconds + 1e-6,
-            "Project is longer than the recording"
-        );
-        if let Some(crop) = file.crop {
-            anyhow::ensure!(
-                crop.x
-                    .checked_add(crop.width)
-                    .is_some_and(|right| right <= m.metadata.width)
-                    && crop
-                        .y
-                        .checked_add(crop.height)
-                        .is_some_and(|bottom| bottom <= m.metadata.height),
-                "The crop is outside the recording"
-            );
+        // A project longer than the recording, or cropped outside it, is left
+        // to the full editor as well.
+        let crop_fits = file.crop.is_none_or(|crop| {
+            crop.x
+                .checked_add(crop.width)
+                .is_some_and(|right| right <= m.metadata.width)
+                && crop
+                    .y
+                    .checked_add(crop.height)
+                    .is_some_and(|bottom| bottom <= m.metadata.height)
+        });
+        if !crop_fits || file.trim_end_seconds > m.metadata.duration_seconds + 1e-6 {
+            return Err(NeedsFullEditor(m.metadata.path.clone()).into());
         }
         m.apply_project(file.clone());
         // Keep the precise on-disk values for conflict detection, before

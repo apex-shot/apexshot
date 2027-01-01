@@ -7053,3 +7053,12 @@ msgstr "أو افتح ملفًا لبدء التعديل"
 
 msgid "Close without saving?"
 msgstr "الإغلاق دون حفظ؟"
+
+msgid "Opened {name} in the classic editor"
+msgstr "فُتح {name} في المحرر الكلاسيكي"
+
+msgid "Could not open the classic editor: {message}"
+msgstr "تعذّر فتح المحرر الكلاسيكي: {message}"
+
+msgid "This preset needs the classic editor"
+msgstr "يحتاج هذا الإعداد المسبق إلى المحرر الكلاسيكي"
