@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Smoke test for an installed ApexShot package: the binary starts, and short
-# screen recordings through the real recorder produce playable MP4s. Needs
+# Smoke test for an installed ApexShot package: the binary starts, short screen
+# recordings through the real recorder produce playable MP4s, and the editors,
+# Settings and History open. Needs
 # xvfb-run, dbus-run-session, ffmpeg and ffprobe; running as root is fine.
 #
 # Two recordings, both stopped with `apexshot record stop`: one through
@@ -91,3 +92,28 @@ record_and_check() {
 
 record_and_check controls --overlay-stop
 record_and_check standalone
+
+# Each window must open and stay open. A package missing a library the windows
+# load at run time fails here and nowhere earlier.
+open_and_check() {
+    local name=$1
+    shift
+    local log status=0
+    log=$(mktemp)
+    timeout --kill-after=10 30 \
+        xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- "$@" > "$log" 2>&1 || status=$?
+    echo "--- $name window output ---"
+    cat "$log"
+    # 124 and 137: the window was still open when the time ran out.
+    if (( status != 124 && status != 137 )); then
+        echo "::error::the $name window did not stay open (exit $status)" >&2
+        return 1
+    fi
+}
+
+picture=$out_dir/apexshot-smoke.png
+ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=size=640x480 -frames:v 1 "$picture"
+open_and_check "image editor" apexshot edit "$picture"
+open_and_check "video editor" apexshot video-editor "$out_dir/apexshot-smoke-standalone.mp4"
+open_and_check settings apexshot settings
+open_and_check history apexshot history
