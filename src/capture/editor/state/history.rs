@@ -228,6 +228,7 @@ impl EditorState {
         self.crop_rect = None;
         self.crop_drag = None;
         self.history_interaction_before = None;
+        self.text_session = None;
         self.cancel_text_input();
         self.cancel_text_edit();
         if dimensions_changed {

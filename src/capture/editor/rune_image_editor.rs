@@ -205,6 +205,10 @@ pub(super) struct RuneImageEditorState {
     /// The annotation layer, redrawn on every view.
     overlay: Pixels,
     gesture: interaction::Gesture,
+    /// The text gesture under way.
+    text_drag: Option<interaction::TextDrag>,
+    /// Text a key copied, waiting to go on the clipboard.
+    clipboard_out: Option<String>,
     /// Where the pointer last was over the canvas, and its shape there.
     pointer: [f32; 2],
     cursor: Cursor,
@@ -287,6 +291,8 @@ impl RuneImageEditorState {
                 renderer: None,
                 overlay: Pixels::new(),
                 gesture: Default::default(),
+                text_drag: None,
+                clipboard_out: None,
                 pointer: [-1.0, -1.0],
                 cursor: Cursor::Default,
                 display_scale: 1.0,
@@ -363,6 +369,8 @@ impl RuneImageEditorState {
             renderer: None,
             overlay: Pixels::new(),
             gesture: Default::default(),
+            text_drag: None,
+            clipboard_out: None,
             pointer: [-1.0, -1.0],
             cursor: Cursor::Default,
             display_scale: 1.0,
@@ -455,10 +463,7 @@ impl RuneImageEditorState {
         let (Some(session), Some(editor)) = (&self.session, &self.editor) else {
             return false;
         };
-        let typing = editor
-            .active_text_input
-            .as_ref()
-            .is_some_and(|input| !input.text.is_empty());
+        let typing = editor.editing_text().is_some_and(|text| !text.is_empty());
         typing || session.edited(editor, self.motion.model())
     }
 
@@ -1027,9 +1032,6 @@ impl RuneImageEditorState {
             editor.background_style = BackgroundStyle::PlainColor(color);
         } else {
             editor.selected_color = color;
-            if let Some(input) = editor.active_text_input.as_mut() {
-                input.color = color;
-            }
             let _ = editor.set_selected_action_color(color);
         }
         self.request_preview();
@@ -1545,6 +1547,11 @@ impl RuneImageEditorState {
 
     pub(super) fn undo(&mut self) {
         if let Some(editor) = &mut self.editor {
+            // An open block steps back through its typing first.
+            if editor.undo_typing(false) {
+                return;
+            }
+            editor.finish_text_session();
             if editor.undo() {
                 self.show_restored();
             }
@@ -1553,6 +1560,10 @@ impl RuneImageEditorState {
 
     pub(super) fn redo(&mut self) {
         if let Some(editor) = &mut self.editor {
+            if editor.text_session().is_some() {
+                editor.undo_typing(true);
+                return;
+            }
             if editor.redo() {
                 self.show_restored();
             }
@@ -1604,6 +1615,9 @@ impl RuneImageEditorState {
                 self.cancel_crop();
                 return true;
             }
+        }
+        if key == &Key::Enter && !mods.cmd && self.edit_selected_text() {
+            return true;
         }
         if key == &Key::Escape {
             if self.stop_sampling() {
@@ -1669,7 +1683,7 @@ impl RuneImageEditorState {
 
     pub(super) fn delete_selected(&mut self) {
         if let Some(editor) = &mut self.editor {
-            if editor.remove_selected_action() {
+            if editor.discard_text_session() || editor.remove_selected_action() {
                 self.refresh_preview();
             }
         }
@@ -1710,6 +1724,7 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn export_dialog(&mut self, tx: &mut Tx) {
+        self.finish_typing();
         let Some(capabilities) = self.export_capabilities() else {
             return;
         };
@@ -2259,7 +2274,7 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
     if typing && now - s.last_blink > 0.5 {
         s.last_blink = now;
         if let Some(editor) = &mut s.editor {
-            editor.tick_cursor_blink();
+            editor.blink_text_caret();
         }
         changed = true;
     }
@@ -2290,6 +2305,31 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         tx.request_poll();
     }
     changed
+}
+
+/// An open text block takes its keys before a focused button does, which
+/// would otherwise press itself on Space and Enter.
+fn capture_key(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The colour panels have fields of their own to type in.
+    if s.modals.is_open()
+        || s.busy_exporting()
+        || s.upscale.is_some()
+        || s.motion.active()
+        || s.picker.is_some()
+        || s.fill.is_some()
+    {
+        return false;
+    }
+    typed(s, ev, tx)
+}
+
+/// A key for the open text block, with whatever it copied.
+fn typed(s: &mut RuneImageEditorState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let taken = s.text_key(&ev.key, ev.mods);
+    if let Some(text) = s.clipboard_out.take() {
+        tx.copy(text);
+    }
+    taken
 }
 
 fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
@@ -2324,7 +2364,7 @@ fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if s.text_key(&ev.key, ev.mods) {
+    if typed(s, ev, _tx) {
         return true;
     }
     if matches!(&ev.key, Key::Text(text) if text == " ") {
@@ -2372,10 +2412,7 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::register_image_editor(state.path.as_deref());
     run_fitted((DEFAULT_WIDTH, DEFAULT_HEIGHT), move |size| {
-        let app = saving_on_close(App::new(spec(size)).with_state(state))
-            // Without it the desktop cannot tell whose window this is.
-            .app_id(crate::app_identity::app_id())
-            .color_scheme(scheme);
+        let app = wired(App::new(spec(size)).with_state(state)).color_scheme(scheme);
         #[cfg(target_os = "windows")]
         let app = app.window_options(rune::WindowOptions::default().always_on_top(pinned));
         app.titlebar(
@@ -2387,6 +2424,14 @@ pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError
     #[cfg(target_os = "windows")]
     crate::update::open_windows::unregister();
     Ok(())
+}
+
+/// What the window does beyond its spec.
+fn wired(app: App<RuneImageEditorState>) -> App<RuneImageEditorState> {
+    // Without it the desktop cannot tell whose window this is.
+    saving_on_close(app)
+        .app_id(crate::app_identity::app_id())
+        .on_key_capture(capture_key)
 }
 
 /// Saves the document however the window goes, and keeps it open while an
@@ -2493,6 +2538,8 @@ mod tests {
             renderer: None,
             overlay: Pixels::new(),
             gesture: Default::default(),
+            text_drag: None,
+            clipboard_out: None,
             pointer: [-1.0, -1.0],
             cursor: Cursor::Default,
             display_scale: 1.0,
@@ -3163,7 +3210,7 @@ mod tests {
             state.editor.as_mut().unwrap().selected_color = DrawColor::new(0.0, 1.0, 0.0, 1.0);
             let (x, y, width, height) = state.image_rect().unwrap();
             // Both ends sit in the empty band above the picture.
-            state.pointer_down(x + width * 0.2, y + height * 0.03, 1);
+            state.pointer_down(x + width * 0.2, y + height * 0.03, 1, false);
             state.pointer_move(x + width * 0.8, y + height * 0.08, false);
             state.pointer_up(x + width * 0.8, y + height * 0.08, false);
             let editor = state.editor.as_ref().unwrap();
@@ -3237,7 +3284,7 @@ mod tests {
 
     fn drag(state: &mut RuneImageEditorState, from: (f32, f32), to: (f32, f32)) {
         let (x, y) = at(state, from.0, from.1);
-        state.pointer_down(x, y, 1);
+        state.pointer_down(x, y, 1, false);
         let (x, y) = at(state, to.0, to.1);
         state.pointer_move(x, y, false);
         state.pointer_up(x, y, false);
@@ -3251,7 +3298,7 @@ mod tests {
     fn dragging_draws_the_armed_tool_and_shows_it_while_drawing() {
         let mut state = canvas_state(Tool::Obfuscate);
         let (x, y) = at(&state, 0.2, 0.2);
-        state.pointer_down(x, y, 1);
+        state.pointer_down(x, y, 1, false);
         let (x, y) = at(&state, 0.6, 0.5);
         state.pointer_move(x, y, false);
         assert!(matches!(
@@ -3271,7 +3318,7 @@ mod tests {
         assert_eq!(actions(&state).len(), 1);
         // Pressing the arrow selects it, then the middle handle pulls it.
         let (x, y) = at(&state, 0.35, 0.5);
-        state.pointer_down(x, y, 1);
+        state.pointer_down(x, y, 1, false);
         state.pointer_up(x, y, false);
         drag(&mut state, (0.5, 0.5), (0.5, 0.2));
         match &actions(&state)[0] {
@@ -3283,23 +3330,394 @@ mod tests {
         }
     }
 
-    #[test]
-    fn typed_text_is_committed_and_escape_discards_it() {
-        let mut state = canvas_state(Tool::Text);
-        let (x, y) = at(&state, 0.2, 0.3);
-        state.pointer_down(x, y, 1);
+    fn click(state: &mut RuneImageEditorState, fx: f32, fy: f32, clicks: u32) {
+        let (x, y) = at(state, fx, fy);
+        state.pointer_down(x, y, clicks, false);
         state.pointer_up(x, y, false);
-        assert!(state.text_edit_active());
-        assert!(state.text_key(&Key::Text("Hi".into()), Mods::default()));
-        state.commit_text_edit();
-        assert!(matches!(&actions(&state)[0], AnnotationAction::Text { text, .. } if text == "Hi"));
+    }
 
-        let (x, y) = at(&state, 0.2, 0.8);
-        state.pointer_down(x, y, 1);
-        state.text_key(&Key::Text("no".into()), Mods::default());
-        state.text_key(&Key::Escape, Mods::default());
+    fn press(state: &mut RuneImageEditorState, key: Key, mods: Mods) {
+        assert!(state.text_key(&key, mods), "{key:?}");
+    }
+
+    fn type_text(state: &mut RuneImageEditorState, text: &str) {
+        press(state, Key::Text(text.into()), Mods::default());
+    }
+
+    const CTRL: Mods = Mods {
+        shift: false,
+        cmd: true,
+        alt: false,
+        ctrl: true,
+        logo: false,
+    };
+
+    fn written(state: &RuneImageEditorState, index: usize) -> &str {
+        match &actions(state)[index] {
+            AnnotationAction::Text { text, .. } => text,
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+
+    fn block(
+        state: &RuneImageEditorState,
+        index: usize,
+    ) -> crate::capture::editor::render::TextBlock {
+        state.editor.as_ref().unwrap().text_block(index).unwrap()
+    }
+
+    /// Where a point of the picture is on screen.
+    fn on_screen(state: &RuneImageEditorState, x: f64, y: f64) -> (f32, f32) {
+        let at = state
+            .view_transform()
+            .unwrap()
+            .image_to_view(crate::capture::editor::types::Point { x, y });
+        (at.x as f32, at.y as f32)
+    }
+
+    fn drag_points(state: &mut RuneImageEditorState, from: (f32, f32), to: (f32, f32)) {
+        state.pointer_down(from.0, from.1, 1, false);
+        state.pointer_move(to.0, to.1, false);
+        state.pointer_up(to.0, to.1, false);
+    }
+
+    #[test]
+    fn escape_keeps_typed_text_and_one_undo_takes_the_block_back() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.3, 1);
+        assert!(state.text_edit_active());
+        type_text(&mut state, "godwin");
+        press(&mut state, Key::Enter, Mods::default());
+        type_text(&mut state, "mayodi");
+        press(&mut state, Key::Escape, Mods::default());
+        assert!(!state.text_edit_active());
+        assert_eq!(written(&state, 0), "godwin\nmayodi");
+        state.undo();
+        assert!(actions(&state).is_empty());
+        state.redo();
+        assert_eq!(written(&state, 0), "godwin\nmayodi");
+
+        // A block nothing was typed into leaves no trace and no undo step.
+        click(&mut state, 0.2, 0.8, 1);
+        click(&mut state, 0.7, 0.8, 1);
         assert!(!state.text_edit_active());
         assert_eq!(actions(&state).len(), 1);
+        state.undo();
+        assert!(actions(&state).is_empty());
+    }
+
+    #[test]
+    fn the_selection_box_follows_the_letters_as_they_are_typed() {
+        let mut state = canvas_state(Tool::Text);
+        state.editor.as_mut().unwrap().text_font_family = "Monospace".into();
+        click(&mut state, 0.1, 0.3, 1);
+        let narrow = block(&state, 0).frame();
+        type_text(&mut state, "godwin mayodi");
+        let wide = block(&state, 0).frame();
+        assert!(wide.w > narrow.w * 3.0, "{narrow:?} {wide:?}");
+        assert_eq!(wide.h, narrow.h, "one line stays one line");
+        state.commit_text_edit();
+        // Closing the block moves nothing.
+        assert_eq!(block(&state, 0).frame(), wide);
+    }
+
+    #[test]
+    fn an_auto_block_wraps_at_the_right_edge_of_the_picture() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.6, 0.2, 1);
+        type_text(
+            &mut state,
+            "a sentence far too long for what is left of the row",
+        );
+        let frame = block(&state, 0).frame();
+        assert!(frame.right() <= 400.5, "{frame:?}");
+        assert!(frame.h > 40.0, "{frame:?}");
+    }
+
+    #[test]
+    fn clicking_a_block_edits_it_where_the_pointer_is() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.1, 0.3, 1);
+        type_text(&mut state, "AB");
+        press(&mut state, Key::Escape, Mods::default());
+        // Between the two letters.
+        let (x, top, height) = block(&state, 0).caret(1);
+        let (x, y) = on_screen(&state, x, top + height / 2.0);
+        state.pointer_down(x, y, 1, false);
+        state.pointer_up(x, y, false);
+        assert!(state.text_edit_active());
+        type_text(&mut state, "-");
+        state.commit_text_edit();
+        assert_eq!(written(&state, 0), "A-B");
+        assert_eq!(actions(&state).len(), 1);
+        state.undo();
+        assert_eq!(written(&state, 0), "AB");
+    }
+
+    #[test]
+    fn words_are_selected_copied_cut_and_restored() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.1, 0.3, 1);
+        type_text(&mut state, "hello");
+        type_text(&mut state, " ");
+        type_text(&mut state, "world");
+        press(&mut state, Key::Command('a'), CTRL);
+        press(&mut state, Key::Command('c'), CTRL);
+        assert_eq!(state.clipboard_out.take().as_deref(), Some("hello world"));
+        press(&mut state, Key::End, Mods::default());
+        press(
+            &mut state,
+            Key::Left,
+            Mods {
+                shift: true,
+                ..CTRL
+            },
+        );
+        press(&mut state, Key::Command('x'), CTRL);
+        assert_eq!(state.clipboard_out.take().as_deref(), Some("world"));
+        assert_eq!(written(&state, 0), "hello ");
+        press(&mut state, Key::Command('z'), CTRL);
+        assert_eq!(written(&state, 0), "hello world");
+        press(
+            &mut state,
+            Key::Command('z'),
+            Mods {
+                shift: true,
+                ..CTRL
+            },
+        );
+        assert_eq!(written(&state, 0), "hello ");
+        press(&mut state, Key::Backspace, CTRL);
+        assert_eq!(written(&state, 0), "");
+    }
+
+    #[test]
+    fn a_dragged_box_fixes_the_width_and_its_handles_resize_and_scale() {
+        use crate::capture::editor::types::TextShapeKind;
+        let mut state = canvas_state(Tool::Text);
+        // A callout's drag leads its pointer instead, so this one is a label.
+        state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_text_shape(TextShapeKind::Label);
+        drag(&mut state, (0.1, 0.2), (0.4, 0.2));
+        type_text(&mut state, "one two three four five");
+        let narrow = block(&state, 0).frame();
+        assert!(narrow.w < 160.0 && narrow.h > 60.0, "{narrow:?}");
+        state.commit_text_edit();
+
+        // The right handle widens it and the lines reflow.
+        let from = on_screen(&state, narrow.right(), narrow.y + narrow.h / 2.0);
+        drag_points(&mut state, from, (from.0 + 400.0, from.1));
+        let wide = block(&state, 0).frame();
+        assert!(wide.w > narrow.w + 100.0 && wide.h < narrow.h, "{wide:?}");
+        assert!((wide.x - narrow.x).abs() < 0.5);
+
+        // The corner scales the letters from the top left.
+        let size = |state: &RuneImageEditorState| match &actions(state)[0] {
+            AnnotationAction::Text { font, .. } => font.size,
+            _ => unreachable!(),
+        };
+        let before = size(&state);
+        let from = on_screen(&state, wide.right(), wide.bottom());
+        drag_points(&mut state, from, (from.0 + 80.0, from.1 + 30.0));
+        let scaled = block(&state, 0).frame();
+        assert!(size(&state) > before * 1.1);
+        assert!((scaled.x - wide.x).abs() < 1.0 && (scaled.y - wide.y).abs() < 1.0);
+        assert!((f64::from(state.text_size()) - size(&state)).abs() < 0.5);
+
+        // Each drag is one undo step.
+        state.undo();
+        assert_eq!(size(&state), before);
+        state.undo();
+        assert_eq!(block(&state, 0).frame(), narrow);
+    }
+
+    #[test]
+    fn dragging_a_block_moves_it_without_opening_it() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.3, 1);
+        type_text(&mut state, "move me");
+        state.commit_text_edit();
+        let was = block(&state, 0).frame();
+        let from = on_screen(&state, was.x + was.w / 2.0, was.y + was.h / 2.0);
+        drag_points(&mut state, from, (from.0 + 100.0, from.1 + 60.0));
+        let now = block(&state, 0).frame();
+        assert!(!state.text_edit_active());
+        assert!(now.x > was.x + 20.0 && now.y > was.y + 10.0, "{now:?}");
+        state.undo();
+        assert_eq!(block(&state, 0).frame(), was);
+    }
+
+    #[test]
+    fn a_callout_is_dragged_from_what_it_points_at_and_its_tip_follows() {
+        use crate::capture::editor::types::{TextShape, TextShapeKind};
+        let mut state = canvas_state(Tool::Text);
+        state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_text_shape(TextShapeKind::Callout);
+        // Green on the picture's solid red, to find it in the export.
+        state.apply_color(DrawColor::new(0.0, 1.0, 0.0, 1.0));
+        drag(&mut state, (0.8, 0.8), (0.2, 0.3));
+        type_text(&mut state, "Pointy note");
+        state.commit_text_edit();
+        let tip = |state: &RuneImageEditorState| match &actions(state)[0] {
+            AnnotationAction::Text {
+                shape: TextShape::Callout { tail },
+                ..
+            } => *tail,
+            other => panic!("expected a callout, got {other:?}"),
+        };
+        assert!((tip(&state).x - 320.0).abs() < 2.0, "{:?}", tip(&state));
+        assert!((tip(&state).y - 240.0).abs() < 2.0);
+
+        let from = on_screen(&state, tip(&state).x, tip(&state).y);
+        let to = on_screen(&state, 200.0, 280.0);
+        drag_points(&mut state, from, to);
+        assert!((tip(&state).x - 200.0).abs() < 2.0 && (tip(&state).y - 280.0).abs() < 2.0);
+
+        // The pointer is painted into the export, below the block.
+        let image = state.editor.as_ref().unwrap().render_final_image().unwrap();
+        let below = block(&state, 0).frame().bottom() as u32 + 4;
+        let painted = image
+            .enumerate_pixels()
+            .filter(|(_, y, p)| *y > below && p[0] < 100 && p[1] > 150)
+            .count();
+        assert!(painted > 100, "{painted}");
+    }
+
+    #[test]
+    fn a_new_label_points_under_itself_until_its_tip_is_dragged() {
+        use crate::capture::editor::types::TextShape;
+        let mut state = canvas_state(Tool::Text);
+        let tip = |state: &RuneImageEditorState| match &actions(state)[0] {
+            AnnotationAction::Text {
+                shape: TextShape::Callout { tail },
+                ..
+            } => *tail,
+            other => panic!("expected a callout, got {other:?}"),
+        };
+        click(&mut state, 0.2, 0.3, 1);
+        type_text(&mut state, "Hello");
+        let below = tip(&state).y - block(&state, 0).frame().bottom();
+        press(&mut state, Key::Enter, Mods::default());
+        type_text(&mut state, "Guys");
+        // The tip stays the same way under the taller block.
+        assert!((tip(&state).y - block(&state, 0).frame().bottom() - below).abs() < 0.5);
+        state.commit_text_edit();
+
+        let from = on_screen(&state, tip(&state).x, tip(&state).y);
+        let to = on_screen(&state, 300.0, 250.0);
+        drag_points(&mut state, from, to);
+        assert!((tip(&state).x - 300.0).abs() < 2.0 && (tip(&state).y - 250.0).abs() < 2.0);
+        // Once dragged it points at that spot, whatever is typed.
+        let target = tip(&state);
+        click(&mut state, 0.9, 0.9, 1);
+        let (x, top, height) = block(&state, 0).caret(0);
+        let (x, y) = on_screen(&state, x + 1.0, top + height / 2.0);
+        state.pointer_down(x, y, 1, false);
+        state.pointer_up(x, y, false);
+        type_text(&mut state, "Oh ");
+        assert_eq!(tip(&state), target);
+    }
+
+    #[test]
+    fn markers_carry_a_pointer_that_a_drag_aims() {
+        let tail = |state: &RuneImageEditorState, index: usize| match &actions(state)[index] {
+            AnnotationAction::Number { tail, position, .. } => (*position, *tail),
+            other => panic!("expected a marker, got {other:?}"),
+        };
+        let mut state = canvas_state(Tool::Number);
+        click(&mut state, 0.2, 0.3, 1);
+        let (centre, tip) = tail(&state, 0);
+        let tip = tip.expect("a new marker points");
+        assert!(tip.x > centre.x && tip.y > centre.y);
+
+        // Dragged from what it points at to where it sits.
+        drag(&mut state, (0.7, 0.7), (0.5, 0.4));
+        let (centre, tip) = tail(&state, 1);
+        assert!((centre.x - 200.0).abs() < 2.0 && (centre.y - 120.0).abs() < 2.0);
+        let tip = tip.unwrap();
+        assert!((tip.x - 280.0).abs() < 2.0 && (tip.y - 210.0).abs() < 2.0);
+
+        // The selected marker's tip drags, as one undo step.
+        let from = on_screen(&state, tip.x, tip.y);
+        let to = on_screen(&state, 100.0, 250.0);
+        drag_points(&mut state, from, to);
+        assert!((tail(&state, 1).1.unwrap().x - 100.0).abs() < 2.0);
+        state.undo();
+        assert!((tail(&state, 1).1.unwrap().x - 280.0).abs() < 2.0);
+
+        // The toggle takes it off the selected marker and the ones after.
+        click(&mut state, 0.5, 0.4, 1);
+        assert!(state.editor.as_mut().unwrap().set_number_pointer(false));
+        assert_eq!(tail(&state, 1).1, None);
+        click(&mut state, 0.85, 0.2, 1);
+        assert_eq!(tail(&state, 2).1, None);
+
+        // The pointer is painted into the export.
+        let image = state.editor.as_ref().unwrap().render_final_image().unwrap();
+        let (centre, tip) = tail(&state, 0);
+        let tip = tip.unwrap();
+        let inside = image.get_pixel(
+            ((centre.x + tip.x * 3.0) / 4.0) as u32,
+            ((centre.y + tip.y * 3.0) / 4.0) as u32,
+        );
+        // The picture is solid red and the marker is not.
+        assert!(inside[0] < 60, "{inside:?}");
+    }
+
+    #[test]
+    fn styling_while_typing_belongs_to_the_same_undo_step() {
+        use crate::capture::editor::types::{FontStyle, TextShape, TextShapeKind};
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.4, 1);
+        type_text(&mut state, "note");
+        state
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_text_shape(TextShapeKind::Label);
+        press(&mut state, Key::Command('b'), CTRL);
+        state.set_text_size(32.0);
+        state.apply_color(DrawColor::new(0.0, 0.0, 1.0, 1.0));
+        type_text(&mut state, "!");
+        state.commit_text_edit();
+        match &actions(&state)[0] {
+            AnnotationAction::Text {
+                shape,
+                font,
+                color,
+                text,
+                ..
+            } => {
+                assert_eq!(*shape, TextShape::Label);
+                assert_eq!(font.style, FontStyle::Bold);
+                assert_eq!((color.b, color.r), (1.0, 0.0));
+                assert_eq!(text, "note!");
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+        state.undo();
+        assert!(actions(&state).is_empty());
+    }
+
+    #[test]
+    fn a_selected_block_opens_with_enter_and_leaves_with_delete() {
+        let mut state = canvas_state(Tool::Text);
+        click(&mut state, 0.2, 0.3, 1);
+        type_text(&mut state, "hi");
+        press(&mut state, Key::Escape, Mods::default());
+        assert!(state.handle_key(&Key::Enter, Mods::default()));
+        assert!(state.text_edit_active());
+        press(&mut state, Key::Escape, Mods::default());
+        assert!(state.handle_key(&Key::Delete, Mods::default()));
+        assert!(actions(&state).is_empty());
+        state.undo();
+        assert_eq!(written(&state, 0), "hi");
     }
 
     #[test]
@@ -3317,7 +3735,7 @@ mod tests {
         rt.frame(0.0);
         rt.update(|s, _| {
             let (x, y) = at(s, 0.2, 0.3);
-            s.pointer_down(x, y, 1);
+            s.pointer_down(x, y, 1, false);
             s.pointer_up(x, y, false);
         });
         rt.key(KeyEvent {
@@ -3331,8 +3749,36 @@ mod tests {
             rt.frame(0.1);
         }
         let editor = rt.state.editor.as_ref().unwrap();
-        let input = editor.active_text_input.as_ref().expect("still typing");
-        assert_eq!(input.text, "two\nlines");
+        assert_eq!(editor.editing_text(), Some("two\nlines"));
+    }
+
+    #[test]
+    fn keys_keep_typing_after_a_toolbar_button_is_used() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = wired(App::new(spec).with_state(canvas_state(Tool::Text)))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            let (x, y) = at(s, 0.3, 0.5);
+            s.pointer_down(x, y, 1, false);
+            s.pointer_up(x, y, false);
+            assert!(s.text_key(&Key::Text("a".into()), Mods::default()));
+        });
+        rt.frame(0.1);
+        rt.click("option-text-bold");
+        rt.frame(0.2);
+        for key in [Key::Text(" ".into()), Key::Enter, Key::Text("b".into())] {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.3);
+        }
+        let editor = rt.state.editor.as_ref().unwrap();
+        assert_eq!(editor.editing_text(), Some("a \nb"));
     }
 
     #[test]
@@ -3340,7 +3786,7 @@ mod tests {
         let mut state = canvas_state(Tool::Number);
         for (fx, fy) in [(0.25, 0.3), (0.75, 0.7), (0.25, 0.3)] {
             let (x, y) = at(&state, fx, fy);
-            state.pointer_down(x, y, 1);
+            state.pointer_down(x, y, 1, false);
             state.pointer_up(x, y, false);
         }
         assert_eq!(actions(&state).len(), 2);
@@ -3637,7 +4083,7 @@ mod tests {
         assert!(state.handle_key(&Key::Text("p".to_string()), Mods::default()));
         assert_eq!(state.active_tool(), Tool::Pen);
         let (x, y, width, height) = state.image_rect().unwrap();
-        state.pointer_down(x + width * 0.2, y + height * 0.2, 1);
+        state.pointer_down(x + width * 0.2, y + height * 0.2, 1, false);
         state.pointer_move(x + width * 0.5, y + height * 0.5, false);
         state.pointer_up(x + width * 0.5, y + height * 0.5, false);
         assert_eq!(state.editor.as_ref().unwrap().actions.len(), 1);

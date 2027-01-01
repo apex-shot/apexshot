@@ -7473,3 +7473,9 @@ msgstr "+ カメラの動き"
 
 msgid "+ Title"
 msgstr "+ タイトル"
+
+msgid "Callout"
+msgstr "吹き出し"
+
+msgid "Label"
+msgstr "ラベル"

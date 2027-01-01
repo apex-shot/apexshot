@@ -77,6 +77,7 @@ fn set_selected_text_action_size_updates_selected_text_annotation() {
         max_width: None,
         shadow: false,
         background_color: None,
+        shape: Default::default(),
     });
 
     state.selected_action_index = Some(0);
@@ -102,6 +103,7 @@ fn adjust_text_size_updates_selected_text_annotation_size() {
         max_width: None,
         shadow: false,
         background_color: None,
+        shape: Default::default(),
     });
 
     state.selected_action_index = Some(0);

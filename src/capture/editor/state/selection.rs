@@ -247,44 +247,21 @@ fn clamp_action_to_canvas(action: &mut AnnotationAction, bounds: (f64, f64, f64,
             rect.x = (rect.x as f64).max(min_x).min(max_x - w as f64).round() as i32;
             rect.y = (rect.y as f64).max(min_y).min(max_y - h as f64).round() as i32;
         }
-        AnnotationAction::Text {
-            position,
-            text,
-            font,
-            max_width,
-            ..
-        } => {
-            let surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) {
-                Ok(s) => s,
-                Err(_) => return,
+        AnnotationAction::Text { .. } => {
+            let Some(bounds) = super::super::render::TextBlock::of(action).map(|b| b.bounds())
+            else {
+                return;
             };
-            let context = match cairo::Context::new(&surface) {
-                Ok(c) => c,
-                Err(_) => return,
-            };
-            let available_width = max_width.unwrap_or(font.size * 1.8).max(font.size * 1.8);
-            let bounds = super::super::render::text_action_bounds(
-                &context,
-                *position,
-                text,
-                font,
-                Some(available_width),
-            );
-            let box_w = bounds.rect.width as f64;
-            let box_h = bounds.rect.height as f64;
-            let new_box_left = (bounds.rect.x as f64)
-                .max(min_x)
-                .min((max_x - box_w).max(min_x));
-            position.x = new_box_left;
-            let padding_y = 8.0;
-            let new_box_top = (bounds.rect.y as f64)
-                .max(min_y)
-                .min((max_y - box_h).max(min_y));
-            position.y = new_box_top + font.size + padding_y;
+            // The block and a callout's tip move together to stay in sight.
+            let dx = bounds.x.max(min_x).min((max_x - bounds.w).max(min_x)) - bounds.x;
+            let dy = bounds.y.max(min_y).min((max_y - bounds.h).max(min_y)) - bounds.y;
+            translate_action(action, dx, dy);
         }
-        AnnotationAction::Number { position, .. } => {
-            position.x = position.x.max(min_x).min(max_x);
-            position.y = position.y.max(min_y).min(max_y);
+        AnnotationAction::Number { position, tail, .. } => {
+            for p in std::iter::once(position).chain(tail.as_mut()) {
+                p.x = p.x.max(min_x).min(max_x);
+                p.y = p.y.max(min_y).min(max_y);
+            }
         }
         AnnotationAction::Pen { points, .. } | AnnotationAction::Highlighter { points, .. } => {
             for p in points {

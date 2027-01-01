@@ -7500,3 +7500,9 @@ msgstr "+ حركة الكاميرا"
 
 msgid "+ Title"
 msgstr "+ عنوان"
+
+msgid "Callout"
+msgstr "فقاعة حوار"
+
+msgid "Label"
+msgstr "تسمية"

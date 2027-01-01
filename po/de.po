@@ -7581,3 +7581,9 @@ msgstr "+ Kamerafahrt"
 
 msgid "+ Title"
 msgstr "+ Titel"
+
+msgid "Callout"
+msgstr "Sprechblase"
+
+msgid "Label"
+msgstr "Etikett"

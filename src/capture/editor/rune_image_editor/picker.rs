@@ -134,16 +134,10 @@ impl RuneImageEditorState {
     fn picker_left(&self) -> f32 {
         let width = self.canvas_size[0];
         let edited = self.editor.as_ref().and_then(|editor| {
-            editor
-                .active_text_bounds
-                .as_ref()
-                .map(|bounds| bounds.rect)
-                .or_else(|| {
-                    crate::capture::editor::selection::action_bounds_with_padding(
-                        editor.selected_action()?,
-                        0.0,
-                    )
-                })
+            crate::capture::editor::selection::action_bounds_with_padding(
+                editor.selected_action()?,
+                0.0,
+            )
         });
         let on_left = edited.zip(self.view_transform()).is_some_and(|(rect, t)| {
             let center = t.image_to_view(crate::capture::editor::types::Point {

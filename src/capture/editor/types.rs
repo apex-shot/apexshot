@@ -490,6 +490,46 @@ impl Default for FontSettings {
     }
 }
 
+/// How a text block is drawn. Every shape uses the block's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum TextShape {
+    /// Coloured letters on the picture.
+    #[default]
+    Plain,
+    /// Coloured letters with a contrasting halo, for busy pictures.
+    Outline,
+    /// Contrasting letters on a rounded block of the colour.
+    Label,
+    /// A label with a pointer reaching `tail`, in image pixels.
+    Callout { tail: Point },
+}
+
+impl TextShape {
+    pub fn kind(self) -> TextShapeKind {
+        match self {
+            Self::Plain => TextShapeKind::Plain,
+            Self::Outline => TextShapeKind::Outline,
+            Self::Label => TextShapeKind::Label,
+            Self::Callout { .. } => TextShapeKind::Callout,
+        }
+    }
+}
+
+/// [`TextShape`] without the pointer, for the toolbar and preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextShapeKind {
+    Plain,
+    Outline,
+    Label,
+    /// What the text tool starts with.
+    #[default]
+    Callout,
+}
+
+impl TextShapeKind {
+    pub const ALL: [Self; 4] = [Self::Plain, Self::Outline, Self::Label, Self::Callout];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizeControlMode {
     Stroke,
@@ -1063,6 +1103,7 @@ pub enum AnnotationAction {
         max_width: Option<f64>,
         shadow: bool,
         background_color: Option<DrawColor>,
+        shape: TextShape,
     },
     Number {
         position: Point,
@@ -1072,6 +1113,8 @@ pub enum AnnotationAction {
         size: NumberSize,
         marker_scale: f64,
         shadow: bool,
+        /// Where the marker's pointer reaches, in image pixels.
+        tail: Option<Point>,
     },
     Obfuscate {
         rect: Rect,

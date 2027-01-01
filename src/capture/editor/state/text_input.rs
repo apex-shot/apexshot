@@ -3,7 +3,7 @@ use super::super::render::layout_wrapped_text;
 use super::super::selection::action_bounds_with_padding;
 use super::super::types::{
     AnnotationAction, DrawColor, FontSettings, FontStyle, Point, Rect, TextAlignment,
-    TextDecoration, TextEditBounds,
+    TextDecoration, TextEditBounds, TextShape,
 };
 use super::{EditorState, TextInputState};
 
@@ -336,9 +336,6 @@ impl EditorState {
                     *color = input_state.color;
                     font.family = self.text_font_family.clone();
                     font.size = pixel_size;
-                    font.style = FontStyle::Normal;
-                    font.decoration = TextDecoration::None;
-                    font.alignment = TextAlignment::Left;
                     *max_width = Some(b.rect.width as f64);
                     self.selected_action_index = Some(index);
                     self.clear_redo_history();
@@ -390,6 +387,7 @@ impl EditorState {
                     max_width: Some(clamped_width),
                     shadow: self.draw_object_shadow,
                     background_color: input_state.background_color,
+                    shape: TextShape::Plain,
                 });
             }
         }
@@ -839,28 +837,7 @@ impl EditorState {
             return true;
         }
 
-        let Some(index) = self.selected_action_index else {
-            return false;
-        };
-
-        let before = self.document_snapshot();
-        let Some(action) = self.actions.get_mut(index) else {
-            self.selected_action_index = None;
-            return false;
-        };
-
-        let AnnotationAction::Text { font, .. } = action else {
-            return false;
-        };
-
-        if (font.size - next).abs() <= f64::EPSILON {
-            return false;
-        }
-
-        font.size = next;
-        self.clear_redo_history();
-        self.commit_property_edit(before);
-        true
+        self.restyle_text(|font, _, _| font.size = next)
     }
 
     pub fn selected_text_font_family(&self) -> Option<String> {
@@ -890,28 +867,7 @@ impl EditorState {
             return true;
         }
 
-        let Some(index) = self.selected_action_index else {
-            return false;
-        };
-
-        let before = self.document_snapshot();
-        let Some(action) = self.actions.get_mut(index) else {
-            self.selected_action_index = None;
-            return false;
-        };
-
-        let AnnotationAction::Text { font, .. } = action else {
-            return false;
-        };
-
-        if font.family == family {
-            return false;
-        }
-
-        font.family = family;
-        self.clear_redo_history();
-        self.commit_property_edit(before);
-        true
+        self.restyle_text(|font, _, _| font.family = family)
     }
 
     pub fn selected_text_action_data(&self) -> Option<SelectedTextActionData> {

@@ -8,16 +8,15 @@ use rune::Pixels;
 use super::RuneImageEditorState;
 use crate::capture::editor::color::selection_hit_padding_for_scale;
 use crate::capture::editor::render::{
-    arrow_handle_centres, clip_annotation_content_to_canvas, draw_active_text_input,
-    draw_annotation_action, draw_arrow_control_handles, draw_arrow_selection_outline,
-    draw_crop_overlay, draw_draft_action, draw_selection_handles, draw_selection_outline,
-    draw_text_edit_border, draw_text_edit_handles, rounded_rect_path, text_action_bounds,
+    arrow_handle_centres, clip_annotation_content_to_canvas, draw_annotation_action,
+    draw_arrow_control_handles, draw_arrow_selection_outline, draw_crop_overlay, draw_draft_action,
+    draw_pointer_handle, draw_selection_handles, draw_selection_outline, draw_text_caret,
+    draw_text_chrome, rounded_rect_path, text_ink,
 };
 use crate::capture::editor::selection::{action_bounds_with_padding, action_resize_handles};
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{
-    AnnotationAction, BackgroundStyle, FontSettings, FontStyle, TextAlignment, TextDecoration,
-    Tool, ViewTransform,
+    AnnotationAction, BackgroundStyle, TextShapeKind, Tool, ViewTransform,
 };
 
 const CANVAS_RADIUS: f64 = 24.0;
@@ -109,6 +108,10 @@ impl RuneImageEditorState {
                         t.offset_y += shift.y;
                     }
                     draw_document(&context, editor, t, self.motion.active());
+                    if !self.motion.active() {
+                        self.draw_new_text_drag(&context, editor, t);
+                        self.draw_new_marker_drag(&context, editor, t);
+                    }
                 }
             }
             if let (Some(scene), Some((x, y, w, h))) = (self.title_scene(), self.image_rect()) {
@@ -129,6 +132,60 @@ impl RuneImageEditorState {
         self.overlay
             .set(width as u32, height as u32, image.into_raw());
         Some(&self.overlay)
+    }
+
+    /// The marker a press is about to place, with the pointer being pulled.
+    fn draw_new_marker_drag(
+        &self,
+        context: &cairo::Context,
+        editor: &EditorState,
+        t: ViewTransform,
+    ) {
+        let super::interaction::Gesture::Number { press, now } = self.gesture else {
+            return;
+        };
+        let point = |at: (f64, f64)| {
+            t.view_to_image_clamped(crate::capture::editor::types::Point { x: at.0, y: at.1 })
+        };
+        let marker = if super::interaction::dragged_pointer(press, now) {
+            editor.number_marker(point(now), Some(point(press)))
+        } else {
+            editor.number_marker(point(press), None)
+        };
+        let _ = context.save();
+        context.translate(t.offset_x, t.offset_y);
+        context.scale(t.scale, t.scale);
+        draw_annotation_action(context, &marker);
+        let _ = context.restore();
+    }
+
+    /// The box, or a callout's pointer, being dragged out for a new block.
+    fn draw_new_text_drag(&self, context: &cairo::Context, editor: &EditorState, t: ViewTransform) {
+        let Some(super::interaction::TextDrag::Create { press, now }) = &self.text_drag else {
+            return;
+        };
+        let _ = context.save();
+        context.new_path();
+        if editor.text_shape == TextShapeKind::Callout {
+            context.move_to(press.x, press.y);
+            context.line_to(now.x, now.y);
+        } else {
+            let height = editor.text_pixel_size() * 1.5 * t.scale;
+            context.rectangle(
+                press.x.min(now.x),
+                press.y - height / 2.0,
+                (now.x - press.x).abs(),
+                height,
+            );
+        }
+        context.set_dash(&[5.0, 4.0], 0.0);
+        context.set_line_width(1.5);
+        context.set_source_rgba(1.0, 1.0, 1.0, 0.9);
+        let _ = context.stroke_preserve();
+        context.set_dash(&[5.0, 4.0], 4.5);
+        context.set_source_rgba(0.0, 0.0, 0.0, 0.6);
+        let _ = context.stroke();
+        let _ = context.restore();
     }
 
     /// With no background the frame is transparent, so a faint lift and a
@@ -154,24 +211,18 @@ impl RuneImageEditorState {
 }
 
 fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransform, motion: bool) {
-    let editing = editor
-        .active_text_input
-        .as_ref()
-        .and(editor.selected_action_index);
     let _ = context.save();
     context.translate(t.offset_x, t.offset_y);
     context.scale(t.scale, t.scale);
 
     let _ = context.save();
     clip_annotation_content_to_canvas(context, t);
-    for (index, action) in editor.actions.iter().enumerate() {
+    for action in &editor.actions {
         // Obfuscate and Focus are already part of the picture underneath.
-        if Some(index) == editing
-            || matches!(
-                action,
-                AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
-            )
-        {
+        if matches!(
+            action,
+            AnnotationAction::Obfuscate { .. } | AnnotationAction::Focus { .. }
+        ) {
             continue;
         }
         draw_annotation_action(context, action);
@@ -186,7 +237,6 @@ fn draw_document(context: &cairo::Context, editor: &EditorState, t: ViewTransfor
         return;
     }
     draw_selection(context, editor, t);
-    draw_text_box(context, editor, t);
     if editor.selected_tool == Tool::Crop {
         if let Some(rect) = editor.crop_rect {
             draw_crop_overlay(context, t.image_width, t.image_height, rect, true, t.scale);
@@ -200,21 +250,9 @@ fn draw_selection(context: &cairo::Context, editor: &EditorState, t: ViewTransfo
     let Some(action) = editor.selected_action() else {
         return;
     };
-    if let AnnotationAction::Text {
-        position,
-        text,
-        font,
-        max_width,
-        ..
-    } = action
-    {
-        if matches!(tool, Tool::Select | Tool::Text) && editor.active_text_bounds.is_none() {
-            let width =
-                max_width.unwrap_or_else(|| (t.image_width - position.x).max(font.size * 1.8));
-            let mut bounds = text_action_bounds(context, *position, text, font, Some(width));
-            bounds.sync_handles();
-            draw_text_edit_border(context, &bounds, t.scale);
-            draw_text_edit_handles(context, &bounds, None, t.scale);
+    if matches!(action, AnnotationAction::Text { .. }) {
+        if matches!(tool, Tool::Select | Tool::Text) {
+            draw_text_selection(context, editor, t);
         }
         return;
     }
@@ -277,40 +315,33 @@ fn draw_selection(context: &cairo::Context, editor: &EditorState, t: ViewTransfo
                 if !handles.is_empty() {
                     draw_selection_handles(context, &handles, editor.select_resize_handle, t.scale);
                 }
+                if let Some((_, tip)) = editor.number_tail_handle() {
+                    draw_pointer_handle(context, tip, t.scale);
+                }
             }
         }
     }
 }
 
-fn draw_text_box(context: &cairo::Context, editor: &EditorState, t: ViewTransform) {
-    let Some(bounds) = editor.active_text_bounds.as_ref() else {
+/// The selected block's box and handles, with the caret while it is open.
+fn draw_text_selection(context: &cairo::Context, editor: &EditorState, t: ViewTransform) {
+    let Some(index) = editor.text_target() else {
         return;
     };
-    let mut bounds = bounds.clone();
-    bounds.sync_handles();
-    if let Some(input) = editor.active_text_input.as_ref() {
-        let font = FontSettings {
-            family: editor.text_font_family.clone(),
-            size: editor.text_size,
-            style: FontStyle::Normal,
-            decoration: TextDecoration::None,
-            alignment: TextAlignment::Left,
-        };
-        draw_active_text_input(
+    let (Some(block), Some(AnnotationAction::Text { color, shape, .. })) =
+        (editor.text_block(index), editor.actions.get(index))
+    else {
+        return;
+    };
+    draw_text_chrome(context, &block, t.scale);
+    if let Some(session) = editor.text_session() {
+        draw_text_caret(
             context,
-            &bounds,
-            &input.text,
-            input.cursor_position,
-            input.cursor_visible,
-            input.color,
-            &font,
+            &block,
+            session.selection(),
+            session.caret_visible.then(|| session.caret()),
+            text_ink(*color, *shape),
+            t.scale,
         );
     }
-    draw_text_edit_border(context, &bounds, t.scale);
-    draw_text_edit_handles(
-        context,
-        &bounds,
-        editor.active_text_drag_handle.clone(),
-        t.scale,
-    );
 }

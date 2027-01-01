@@ -604,12 +604,12 @@ mod tests {
         rt.update(|s, _| {
             black_out(s);
             let editor = s.editor.as_mut().unwrap();
-            editor.begin_text_input(
+            editor.begin_new_text(
                 crate::capture::editor::types::Point { x: 4.0, y: 40.0 },
-                80.0,
-                40.0,
+                None,
+                None,
             );
-            editor.insert_text_input_str("draft");
+            editor.insert_text("draft");
         });
         rt.request_close();
         assert_eq!(saved_actions(&capture.path), 2);

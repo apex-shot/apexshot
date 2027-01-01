@@ -7465,3 +7465,9 @@ msgstr "+ 镜头移动"
 
 msgid "+ Title"
 msgstr "+ 标题"
+
+msgid "Callout"
+msgstr "标注气泡"
+
+msgid "Label"
+msgstr "标签"

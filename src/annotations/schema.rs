@@ -328,6 +328,25 @@ pub struct FontSettings {
     pub alignment: TextAlignment,
 }
 
+/// How a text block is drawn; files written before shapes existed are plain.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum TextShape {
+    #[default]
+    Plain,
+    Outline,
+    Label,
+    Callout {
+        tail: Point,
+    },
+}
+
+impl TextShape {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::Plain
+    }
+}
+
 /// Numbering style enum
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -406,6 +425,8 @@ pub enum SerializableAnnotation {
         shadow: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background_color: Option<Color>,
+        #[serde(default, skip_serializing_if = "TextShape::is_plain")]
+        shape: TextShape,
     },
     Number {
         position: Point,
@@ -416,6 +437,8 @@ pub enum SerializableAnnotation {
         #[serde(default = "default_marker_scale")]
         marker_scale: f64,
         shadow: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail: Option<Point>,
     },
     Obfuscate {
         rect: Rect,

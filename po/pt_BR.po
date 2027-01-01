@@ -7572,3 +7572,9 @@ msgstr "+ Movimento de câmera"
 
 msgid "+ Title"
 msgstr "+ Título"
+
+msgid "Callout"
+msgstr "Balão"
+
+msgid "Label"
+msgstr "Rótulo"

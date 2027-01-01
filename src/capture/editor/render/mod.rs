@@ -29,9 +29,10 @@ pub use effects::{
 pub use noise::{apply_background_noise, paint_background_noise};
 #[allow(unused_imports)]
 pub use text::{
-    cursor_position_for_text_point, draw_active_text_input, draw_text, draw_text_edit_border,
-    draw_text_edit_handles, draw_wrapped_text, layout_wrapped_text, measure_text_width,
-    text_action_bounds, TextLayout, TextLayoutLine,
+    cursor_position_for_text_point, draw_active_text_input, draw_pointer_handle, draw_text,
+    draw_text_caret, draw_text_chrome, draw_text_edit_border, draw_text_edit_handles,
+    draw_wrapped_text, layout_wrapped_text, measure_text_width, text_action_bounds, text_handles,
+    text_ink, text_padding, BoxF, TextBlock, TextHandle, TextLayout, TextLayoutLine,
 };
 
 pub fn draw_rgba_to_context(context: &cairo::Context, image: &RgbaImage) {
@@ -167,39 +168,14 @@ pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationActio
             shadow,
         } => draw_box_with_shadow(context, *rect, *color, *stroke_size, *shadow),
         AnnotationAction::Text {
-            position,
-            text,
             color,
-            font,
-            max_width,
             shadow,
             background_color,
             ..
         } => {
-            let available_width = max_width
-                .unwrap_or_else(|| {
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY)
-                })
-                .min(
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY),
-                )
-                .max(font.size * 1.8);
-            text::draw_text_with_shadow(
-                context,
-                *position,
-                text,
-                *color,
-                font,
-                Some(available_width),
-                *shadow,
-                *background_color,
-            );
+            if let Some(block) = TextBlock::of(action) {
+                block.draw(context, *color, *shadow, *background_color);
+            }
         }
         AnnotationAction::Number {
             position,
@@ -209,6 +185,7 @@ pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationActio
             size,
             marker_scale,
             shadow,
+            tail,
         } => draw_number_with_shadow(
             context,
             *position,
@@ -218,6 +195,7 @@ pub fn draw_annotation_action(context: &cairo::Context, action: &AnnotationActio
             *size,
             *marker_scale,
             *shadow,
+            *tail,
         ),
         AnnotationAction::Obfuscate { .. } => {}
         AnnotationAction::Focus { .. } => {}
@@ -288,39 +266,14 @@ pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
             draw_box_with_shadow(context, *rect, *color, *stroke_size, *shadow);
         }
         AnnotationAction::Text {
-            position,
-            text,
             color,
-            font,
-            max_width,
             shadow,
             background_color,
             ..
         } => {
-            let available_width = max_width
-                .unwrap_or_else(|| {
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY)
-                })
-                .min(
-                    context
-                        .clip_extents()
-                        .map(|(_, _, width, _)| width - position.x)
-                        .unwrap_or(f64::INFINITY),
-                )
-                .max(font.size * 1.8);
-            text::draw_text_with_shadow(
-                context,
-                *position,
-                text,
-                color.with_alpha(0.9),
-                font,
-                Some(available_width),
-                *shadow,
-                *background_color,
-            );
+            if let Some(block) = TextBlock::of(action) {
+                block.draw(context, *color, *shadow, *background_color);
+            }
         }
         AnnotationAction::Number {
             position,
@@ -330,6 +283,7 @@ pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
             size,
             marker_scale,
             shadow,
+            tail,
         } => {
             draw_number_with_shadow(
                 context,
@@ -340,6 +294,7 @@ pub fn draw_draft_action(context: &cairo::Context, action: &AnnotationAction) {
                 *size,
                 *marker_scale,
                 *shadow,
+                *tail,
             );
         }
         AnnotationAction::Obfuscate { rect, .. } | AnnotationAction::Focus { rect, .. } => {
@@ -831,20 +786,67 @@ pub fn draw_number(
     style: NumberingStyle,
     size: NumberSize,
 ) {
+    draw_marker(context, position, number, color, style, size, None);
+}
+
+/// The marker's outline: a circle, drawn out to `tip` when it has one.
+fn marker_path(context: &cairo::Context, centre: Point, radius: f64, tip: Option<Point>) {
+    context.new_path();
+    let reach = tip.map_or(0.0, |tip| (tip.x - centre.x).hypot(tip.y - centre.y));
+    let Some(tip) = tip.filter(|_| reach > radius * 1.12) else {
+        context.arc(centre.x, centre.y, radius, 0.0, std::f64::consts::TAU);
+        return;
+    };
+    let angle = (tip.y - centre.y).atan2(tip.x - centre.x);
+    // A short pointer makes a drop; a long one narrows to a wedge.
+    let spread = (45.0 * 1.5 * radius / reach).clamp(36.0, 48.0).to_radians();
+    context.arc(
+        centre.x,
+        centre.y,
+        radius,
+        angle + spread,
+        angle - spread + std::f64::consts::TAU,
+    );
+    let side = |at: f64| Point {
+        x: centre.x + radius * at.cos(),
+        y: centre.y + radius * at.sin(),
+    };
+    let near = |from: Point| {
+        let (dx, dy) = (from.x - tip.x, from.y - tip.y);
+        let t = (radius * 0.18 / dx.hypot(dy).max(0.001)).min(0.5);
+        Point {
+            x: tip.x + dx * t,
+            y: tip.y + dy * t,
+        }
+    };
+    let (before, after) = (near(side(angle - spread)), near(side(angle + spread)));
+    context.line_to(before.x, before.y);
+    context.curve_to(tip.x, tip.y, tip.x, tip.y, after.x, after.y);
+    context.close_path();
+}
+
+fn draw_marker(
+    context: &cairo::Context,
+    position: Point,
+    number: u32,
+    color: DrawColor,
+    style: NumberingStyle,
+    size: NumberSize,
+    tip: Option<Point>,
+) {
     // Clear any existing path to prevent connecting lines between numbers
     context.new_path();
 
     let radius = size.radius();
     let font_size = size.font_size();
 
-    // Draw filled circle
-    context.arc(position.x, position.y, radius, 0.0, std::f64::consts::TAU);
+    // Draw the filled marker
+    marker_path(context, position, radius, tip);
     context.set_source_rgba(color.r, color.g, color.b, color.a);
     let _ = context.fill();
 
     // Draw border as a new path
-    context.new_path();
-    context.arc(position.x, position.y, radius, 0.0, std::f64::consts::TAU);
+    marker_path(context, position, radius, tip);
     context.set_source_rgba(0.02, 0.03, 0.05, 0.42);
     context.set_line_width(1.5);
     let _ = context.stroke();
@@ -887,18 +889,25 @@ fn draw_number_with_shadow(
     size: NumberSize,
     marker_scale: f64,
     shadow: bool,
+    tail: Option<Point>,
 ) {
     let _ = context.save();
     context.translate(position.x, position.y);
     context.scale(marker_scale, marker_scale);
+    // The marker is drawn about the origin in its own units.
+    let tip = tail.map(|tail| Point {
+        x: (tail.x - position.x) / marker_scale.max(0.001),
+        y: (tail.y - position.y) / marker_scale.max(0.001),
+    });
     draw_shadow_layer(context, shadow, color, |ctx, draw_color| {
-        draw_number(
+        draw_marker(
             ctx,
             Point { x: 0.0, y: 0.0 },
             number,
             draw_color,
             style,
             size,
+            tip,
         );
     });
     let _ = context.restore();
@@ -1698,6 +1707,7 @@ mod tests {
                     size,
                     marker_scale: 4.0,
                     shadow: false,
+                    tail: None,
                 },
             );
             drop(context);

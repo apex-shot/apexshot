@@ -70,7 +70,7 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                         s.pan_start = s.pan;
                         d.data = 1.0;
                     } else {
-                        s.pointer_down(d.x, d.y, d.clicks);
+                        s.pointer_down(d.x, d.y, d.clicks, d.press_mods.shift);
                         s.hover(d.x, d.y);
                     }
                 }

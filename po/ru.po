@@ -7561,3 +7561,9 @@ msgstr "+ Движение камеры"
 
 msgid "+ Title"
 msgstr "+ Заголовок"
+
+msgid "Callout"
+msgstr "Выноска"
+
+msgid "Label"
+msgstr "Плашка"

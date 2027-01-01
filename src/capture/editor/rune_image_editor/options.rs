@@ -19,7 +19,8 @@ use crate::capture::editor::numbering_style::{NumberSize, NumberingStyle};
 use crate::capture::editor::pen_weight::{HighlighterMode, PenWeight};
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{
-    AnnotationAction, ArrowStyle, CropAspectRatio, DrawColor, ObfuscateMethod, Point, Tool,
+    AnnotationAction, ArrowStyle, CropAspectRatio, DrawColor, ObfuscateMethod, Point,
+    TextAlignment, TextShapeKind, Tool,
 };
 
 pub(super) const BAR_TOP: f32 = theme::TOOLBAR_TOP + 46.0 + 10.0;
@@ -57,6 +58,7 @@ pub(super) enum Menu {
     Stroke,
     HighlighterMode,
     ArrowStyle,
+    TextShape,
     Font,
     TextSize,
     Numbering,
@@ -82,6 +84,7 @@ impl Menu {
             Self::Stroke => "option-stroke",
             Self::HighlighterMode => "option-highlighter-mode",
             Self::ArrowStyle => "option-arrow-style",
+            Self::TextShape => "option-text-shape",
             Self::Font => "option-font",
             Self::TextSize => "option-text-size",
             Self::Numbering => "option-numbering",
@@ -229,6 +232,77 @@ pub(crate) fn dropdown(key: &'static str, name: &str, face: El, open: bool, t: &
         .cursor(Cursor::Pointer)
         .child(face)
         .child(icons::icon(Icon::ChevronDown, 14.0, t.text))
+}
+
+fn text_shape_name(kind: TextShapeKind) -> String {
+    match kind {
+        TextShapeKind::Plain => i18n::t("Plain"),
+        TextShapeKind::Outline => i18n::t("Outline"),
+        TextShapeKind::Label => i18n::t("Label"),
+        TextShapeKind::Callout => i18n::t("Callout"),
+    }
+}
+
+/// Bold, italic and the alignment of lines, which one button cycles.
+fn text_toggles(s: &RuneImageEditorState, editor: &EditorState, t: &Theme) -> [El; 3] {
+    let toggle = |key: &'static str, name: String, on: bool, face: El| {
+        el().key(key)
+            .role("button")
+            .label(name.clone())
+            .help(name)
+            .checked(on)
+            .focusable(true)
+            .size(28.0, 28.0)
+            .radius(6.0)
+            .center()
+            .fill(if on { t.selected } else { Color::TRANSPARENT })
+            .hover(t.hover)
+            .press(t.press)
+            .cursor(Cursor::Pointer)
+            .child(face)
+    };
+    let (bold, italic) = (s.text_style_is(true), s.text_style_is(false));
+    let ink = t.text.alpha(0.86);
+    let align = match editor.text_alignment {
+        TextAlignment::Left => Icon::AlignLeft,
+        TextAlignment::Center => Icon::AlignCenter,
+        TextAlignment::Right => Icon::AlignRight,
+    };
+    [
+        toggle(
+            "option-text-bold",
+            i18n::t("Bold"),
+            bold,
+            widgets::label("B", 13.0, 800.0, ink),
+        )
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| {
+                editor.toggle_text_bold();
+            })
+        }),
+        toggle(
+            "option-text-italic",
+            i18n::t("Italic"),
+            italic,
+            icons::icon(Icon::Italic, 14.0, ink),
+        )
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| {
+                editor.toggle_text_italic();
+            })
+        }),
+        toggle(
+            "option-text-align",
+            i18n::t("Alignment"),
+            false,
+            icons::icon(align, 14.0, ink),
+        )
+        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+            s.choose(|editor| {
+                editor.cycle_text_alignment();
+            })
+        }),
+    ]
 }
 
 fn caption(text: &str, t: &Theme) -> El {
@@ -434,6 +508,13 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
             .child(chip(
                 s,
                 t,
+                Menu::TextShape,
+                &i18n::t("Style"),
+                caption(&text_shape_name(editor.text_shape), t),
+            ))
+            .child(chip(
+                s,
+                t,
                 Menu::Font,
                 &i18n::t("Font"),
                 caption(&editor.text_font_family, t),
@@ -444,7 +525,8 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                 Menu::TextSize,
                 &i18n::t("Text size"),
                 caption(&format!("{:.0}pt", editor.text_size), t),
-            )),
+            ))
+            .children(text_toggles(s, editor, t)),
         Tool::Number => {
             let style = editor.active_numbering_style();
             let sample = format!(
@@ -458,7 +540,22 @@ pub(super) fn bar(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                     move |s: &mut RuneImageEditorState, _: &mut Tx| s.step_number_start(delta),
                 )
             };
+            let pointer = editor.active_number_pointer();
             bar.child(color_chip(s, t))
+                .child(
+                    widgets::text_button("option-number-pointer", i18n::t("Pointer"), t, false)
+                        .checked(pointer)
+                        .fill(if pointer {
+                            t.selected
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .on_press(|s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.choose(|editor| {
+                                editor.set_number_pointer(!editor.active_number_pointer());
+                            })
+                        }),
+                )
                 .child(chip(
                     s,
                     t,
@@ -1050,6 +1147,27 @@ pub(super) fn menu(s: &RuneImageEditorState, t: &Theme) -> Option<El> {
                         move |s: &mut RuneImageEditorState, _: &mut Tx| {
                             s.choose(|editor| {
                                 editor.set_highlighter_mode_and_check(mode);
+                            })
+                        },
+                    ),
+                );
+            }
+            list
+        }
+        Menu::TextShape => {
+            let mut list = sheet(t);
+            for (index, kind) in TextShapeKind::ALL.into_iter().enumerate() {
+                list = list.child(
+                    list_row(
+                        format!("text-shape-{index}"),
+                        &text_shape_name(kind),
+                        editor.text_shape == kind,
+                        t,
+                    )
+                    .on_press(
+                        move |s: &mut RuneImageEditorState, _: &mut Tx| {
+                            s.choose(|editor| {
+                                editor.set_text_shape(kind);
                             })
                         },
                     ),

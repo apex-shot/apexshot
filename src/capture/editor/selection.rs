@@ -1,8 +1,8 @@
 #[cfg(test)]
 use super::color::SELECT_HANDLE_HIT_RADIUS;
 use super::color::{highlighter_stroke_width, SELECT_MIN_RESIZE_SIZE};
-use super::render::{arrow_geometry, text_action_bounds};
-use super::types::{AnnotationAction, Point, Rect, SelectHandle};
+use super::render::{arrow_geometry, TextBlock};
+use super::types::{AnnotationAction, Point, Rect, SelectHandle, TextShape};
 
 pub fn action_bounds_with_padding(action: &AnnotationAction, padding: f64) -> Option<Rect> {
     match action {
@@ -71,38 +71,31 @@ pub fn action_bounds_with_padding(action: &AnnotationAction, padding: f64) -> Op
                 )
             }
         }
-        AnnotationAction::Text {
-            position,
-            text,
-            font,
-            max_width,
-            ..
-        } => {
-            let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).ok()?;
-            let context = cairo::Context::new(&surface).ok()?;
-            let available_width = max_width.unwrap_or(4096.0);
-            let bounds = text_action_bounds(&context, *position, text, font, Some(available_width));
+        AnnotationAction::Text { .. } => {
+            let bounds = TextBlock::of(action)?.bounds();
             Rect::from_bounds(
-                bounds.rect.x as f64 - padding,
-                bounds.rect.y as f64 - padding,
-                (bounds.rect.x + bounds.rect.width) as f64 + padding,
-                (bounds.rect.y + bounds.rect.height) as f64 + padding,
+                bounds.x - padding,
+                bounds.y - padding,
+                bounds.right() + padding,
+                bounds.bottom() + padding,
             )
         }
         AnnotationAction::Number {
             position,
             size,
             marker_scale,
+            tail,
             ..
         } => {
             // Markers are drawn at their own size radius; the hit box follows it so
             // reselecting a Large/ExtraLarge marker does not miss the circle.
             let radius = size.radius() * marker_scale + padding;
+            let tip = tail.unwrap_or(*position);
             Rect::from_bounds(
-                position.x - radius,
-                position.y - radius,
-                position.x + radius,
-                position.y + radius,
+                (position.x - radius).min(tip.x - padding),
+                (position.y - radius).min(tip.y - padding),
+                (position.x + radius).max(tip.x + padding),
+                (position.y + radius).max(tip.y + padding),
             )
         }
     }
@@ -152,6 +145,24 @@ pub fn action_contains_point_with_padding(
                     .heads
                     .iter()
                     .any(|head| stroke_contains_point(head, point, threshold))
+        }
+        // A marker is its circle and its pointer, not the box around both.
+        AnnotationAction::Number {
+            position,
+            size,
+            marker_scale,
+            tail,
+            ..
+        } => {
+            let radius = size.radius() * marker_scale;
+            (point.x - position.x).hypot(point.y - position.y) <= radius + padding
+                || tail.is_some_and(|tail| {
+                    distance_to_segment(point, *position, tail) <= radius * 0.35 + padding
+                })
+        }
+        // A callout is its block and its pointer, not the box around both.
+        AnnotationAction::Text { .. } => {
+            TextBlock::of(action).is_some_and(|block| block.contains(point, padding))
         }
         _ => action_bounds_with_padding(action, padding)
             .map(|rect| rect_contains_point(rect, point, 0.0))
@@ -441,9 +452,24 @@ pub fn translate_action(action: &mut AnnotationAction, dx: f64, dy: f64) -> bool
             }
             true
         }
-        AnnotationAction::Text { position, .. } | AnnotationAction::Number { position, .. } => {
+        AnnotationAction::Text {
+            position, shape, ..
+        } => {
             position.x += dx;
             position.y += dy;
+            if let TextShape::Callout { tail } = shape {
+                tail.x += dx;
+                tail.y += dy;
+            }
+            true
+        }
+        AnnotationAction::Number { position, tail, .. } => {
+            position.x += dx;
+            position.y += dy;
+            if let Some(tail) = tail {
+                tail.x += dx;
+                tail.y += dy;
+            }
             true
         }
         AnnotationAction::Circle { rect, .. }

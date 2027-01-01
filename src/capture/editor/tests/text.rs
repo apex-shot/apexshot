@@ -17,6 +17,7 @@ fn update_text_action_replaces_selected_text_content() {
         max_width: None,
         shadow: false,
         background_color: None,
+        shape: Default::default(),
     });
     state.selected_action_index = Some(0);
 
@@ -58,6 +59,7 @@ fn update_text_action_with_empty_text_removes_annotation() {
         max_width: None,
         shadow: false,
         background_color: None,
+        shape: Default::default(),
     });
     state.selected_action_index = Some(0);
 
@@ -320,6 +322,7 @@ fn each_edit_session_gets_a_fresh_text_input_session_id() {
         max_width: Some(120.0),
         shadow: false,
         background_color: None,
+        shape: Default::default(),
     });
     state.selected_action_index = Some(0);
     assert!(state.begin_editing_selected_text());
