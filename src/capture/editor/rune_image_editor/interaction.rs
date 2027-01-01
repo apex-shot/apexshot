@@ -11,7 +11,7 @@ use crate::capture::editor::render::{cursor_position_for_text_point, text_action
 use crate::capture::editor::selection::{
     action_contains_point_with_padding, action_resize_handle_at_point_with_radius,
 };
-use crate::capture::editor::state::EditorState;
+use crate::capture::editor::state::{normalize_pasted_line_endings, EditorState};
 use crate::capture::editor::types::{
     AnnotationAction, ArrowStyle, FontSettings, FontStyle, MoveHandle, Point, TextAlignment,
     TextDecoration, Tool, ViewTransform,
@@ -482,6 +482,26 @@ impl RuneImageEditorState {
             commit_text(editor);
         }
         self.refresh_preview();
+    }
+
+    /// Ctrl+V or Shift+Insert into the open text box.
+    pub(super) fn paste_text(&mut self, text: &str) {
+        if self.motion.active()
+            || self.modals.is_open()
+            || self.upscale.is_some()
+            || self.busy_exporting()
+        {
+            return;
+        }
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.active_text_input.is_none() {
+            return;
+        }
+        editor.insert_text_input_str(&normalize_pasted_line_endings(text));
+        editor.fit_active_text_to_layout();
+        editor.reset_text_cursor_blink();
     }
 
     /// Typing into the open text box. Returns false for keys it leaves alone.

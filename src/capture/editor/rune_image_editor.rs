@@ -2206,6 +2206,8 @@ fn view(s: &RuneImageEditorState, cx: &mut Cx<RuneImageEditorState>) -> El {
         .on_drop_files(|s: &mut RuneImageEditorState, paths, _: &mut Tx| {
             s.load_dropped_paths(paths)
         })
+        // The canvas draws its own text box, so the window takes its pastes.
+        .on_paste(|s: &mut RuneImageEditorState, text, _: &mut Tx| s.paste_text(text))
         .children(workspace(s, &t, dark))
         .children(options::intensity(s, &t))
         .children(picker::panel(s, &t))
@@ -3295,6 +3297,39 @@ mod tests {
         state.text_key(&Key::Escape, Mods::default());
         assert!(!state.text_edit_active());
         assert_eq!(actions(&state).len(), 1);
+    }
+
+    #[test]
+    fn ctrl_v_pastes_into_the_open_text_box() {
+        let spec = AppSpec {
+            on_key: Some(on_key),
+            ..AppSpec::without_init("ApexShot Editor", (DEFAULT_WIDTH, DEFAULT_HEIGHT), view)
+        };
+        let mut rt = App::new(spec)
+            .with_state(canvas_state(Tool::Text))
+            .headless_runtime((DEFAULT_WIDTH, DEFAULT_HEIGHT), Env::new(true, 1.0));
+        let clipboard = rune::clipboard::memory();
+        clipboard.set_text("two\r\nlines");
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+        rt.update(|s, _| {
+            let (x, y) = at(s, 0.2, 0.3);
+            s.pointer_down(x, y, 1);
+            s.pointer_up(x, y, false);
+        });
+        rt.key(KeyEvent {
+            key: Key::Command('v'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        let editor = rt.state.editor.as_ref().unwrap();
+        let input = editor.active_text_input.as_ref().expect("still typing");
+        assert_eq!(input.text, "two\nlines");
     }
 
     #[test]
