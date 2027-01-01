@@ -45,6 +45,8 @@ pub mod recording;
 #[cfg(feature = "rune-cards")]
 mod rune_cards;
 #[cfg(feature = "rune-image-editor")]
+pub(crate) mod rune_terminate;
+#[cfg(feature = "rune-image-editor")]
 mod rune_ui;
 pub mod settings;
 pub(crate) mod studio_entitlement;

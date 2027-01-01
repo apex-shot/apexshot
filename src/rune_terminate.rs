@@ -1,5 +1,6 @@
 //! A package upgrade and a logout ask window processes to close with SIGTERM.
-//! Unhandled, it ends the process before the last edit is written.
+//! Unhandled, it ends the process before the last change is written. The Rune
+//! windows watch it here and close themselves.
 
 #[cfg(target_os = "linux")]
 mod signal {
@@ -15,7 +16,7 @@ mod signal {
     }
 
     /// Call `wake` whenever the process is asked to close.
-    pub(in super::super) fn watch(wake: rune::Waker) {
+    pub(crate) fn watch(wake: rune::Waker) {
         let mut ends = [0; 2];
         // SAFETY: `ends` holds the two descriptors `pipe2` writes.
         if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -39,20 +40,20 @@ mod signal {
     }
 
     /// Whether a close was asked for since the last call.
-    pub(in super::super) fn requested() -> bool {
+    pub(crate) fn requested() -> bool {
         ASKED.swap(false, Ordering::AcqRel)
     }
 }
 
 #[cfg(target_os = "linux")]
-pub(super) use signal::{requested, watch};
+pub(crate) use signal::{requested, watch};
 
 /// Windows asks through the window's close request instead.
 #[cfg(not(target_os = "linux"))]
-pub(super) fn watch(_: rune::Waker) {}
+pub(crate) fn watch(_: rune::Waker) {}
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn requested() -> bool {
+pub(crate) fn requested() -> bool {
     false
 }
 

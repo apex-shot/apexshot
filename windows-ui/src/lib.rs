@@ -70,6 +70,9 @@ pub mod recording;
 #[path = "../../src/rune_cards.rs"]
 mod rune_cards;
 #[cfg(feature = "rune-image-editor")]
+#[path = "../../src/rune_terminate.rs"]
+pub(crate) mod rune_terminate;
+#[cfg(feature = "rune-image-editor")]
 #[path = "../../src/rune_ui.rs"]
 mod rune_ui;
 pub mod settings;

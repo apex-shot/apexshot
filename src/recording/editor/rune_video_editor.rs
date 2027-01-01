@@ -14,7 +14,6 @@ mod redact;
 mod scanlane;
 mod sequence;
 mod session;
-mod terminate;
 mod timeline;
 mod view;
 mod webcam_ui;
@@ -98,7 +97,7 @@ pub(super) fn open(path: Option<PathBuf>) -> anyhow::Result<()> {
         on_key: Some(on_key),
         poll: Some(poll),
         setup: Some(|s: &mut Editor, wake| {
-            terminate::watch(wake.clone());
+            crate::rune_terminate::watch(wake.clone());
             s.wake = Some(wake);
             if let Some(path) = s.initial.take() {
                 s.load(path);
@@ -407,7 +406,7 @@ impl Clip {
 
 fn poll(s: &mut Editor, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = std::mem::take(&mut s.resized);
-    if terminate::requested() {
+    if crate::rune_terminate::requested() {
         changed = true;
         s.terminate(tx);
     }

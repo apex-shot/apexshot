@@ -430,8 +430,6 @@ struct State {
     sender: mpsc::Sender<Message>,
     inbox: mpsc::Receiver<Message>,
     waker: Option<Waker>,
-    /// Raised when the process is asked to stop, as an update does.
-    terminate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl State {
@@ -470,7 +468,6 @@ impl State {
             sender,
             inbox,
             waker: None,
-            terminate: None,
         }
     }
 
@@ -970,11 +967,7 @@ fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let stop = s
-        .terminate
-        .as_ref()
-        .is_some_and(|asked| asked.swap(false, std::sync::atomic::Ordering::SeqCst));
-    if stop && close_request(s, tx) == CloseResponse::Close {
+    if crate::rune_terminate::requested() && close_request(s, tx) == CloseResponse::Close {
         tx.close_window();
     }
     s.tick(now, tx)
@@ -999,8 +992,7 @@ fn spec() -> AppSpec<State> {
         poll: Some(poll),
         on_key: Some(on_key),
         setup: Some(|s: &mut State, waker| {
-            let wake = waker.clone();
-            s.terminate = Some(crate::graceful_close::watch_sigterm(move || wake()));
+            crate::rune_terminate::watch(waker.clone());
             s.waker = Some(waker);
             s.look_around();
             if std::mem::take(&mut s.connect_requested) {
