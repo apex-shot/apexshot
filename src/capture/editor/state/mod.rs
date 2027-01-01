@@ -11,12 +11,15 @@ mod drag_draw;
 mod effects;
 pub(crate) mod export;
 mod history;
+mod look;
 mod selection;
 mod text_input;
 mod tool_style;
 
 pub(super) use crop::{crop_handle_at, point_in_rect};
 pub(crate) use history::MotionCropHistoryChange;
+#[cfg(feature = "rune-image-editor")]
+pub(crate) use look::Look;
 
 use super::color::{
     DEFAULT_COLOR_INDEX, DEFAULT_FOCUS_INTENSITY, DEFAULT_OBFUSCATE_AMOUNT, DRAW_COLORS,

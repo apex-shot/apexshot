@@ -5,9 +5,9 @@
 //! each control, and folds a burst of changes (a slider drag, typing) into one
 //! step.
 
+use crate::capture::editor::state::Look;
 use crate::recording::editor::model::MotionState;
 
-use super::super::look::Look;
 use super::super::session::motion_content;
 
 const LIMIT: usize = 100;

@@ -19,8 +19,6 @@ pub(crate) mod fill;
 pub(crate) mod icons;
 #[path = "rune_image_editor/interaction.rs"]
 mod interaction;
-#[path = "rune_image_editor/look.rs"]
-mod look;
 #[path = "rune_image_editor/modal.rs"]
 pub(crate) mod modal;
 #[path = "rune_image_editor/motion.rs"]
@@ -69,12 +67,17 @@ use super::numbering_style::{NumberSize, NumberingStyle};
 #[cfg(feature = "rune-video-editor")]
 pub(crate) use super::state::CropDrag;
 use super::state::EditorState;
+use super::state::Look;
 use super::types::{
-    AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle, ObfuscateMethod,
-    Point, Rect, Tool, ViewTransform,
+    frame_needs_canvas, AnnotationAction, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle,
+    ObfuscateMethod, Point, Rect, Tool, ViewTransform,
 };
 use super::upscale::SourceUpscale;
 use super::window::background_panel;
+use super::window::events::output::{
+    collision_free_suggestion, edited_image_suggestion, is_jpeg, notify_closed_export,
+    static_export_needs_chooser,
+};
 use super::EditorError;
 use crate::recording::editor::model::{
     MotionSceneShadowPreset, MotionState, WatermarkMode, WatermarkStyle,
@@ -86,6 +89,8 @@ const SCREEN_WALLPAPERS: usize = 15;
 const THUMBNAIL_REST: f64 = 0.2;
 const DEFAULT_WIDTH: f32 = 1560.0;
 const AUTOSAVE_WAKE: rune::WakeKey = rune::WakeKey::new(1);
+/// Look changes closer together than this share one undo step.
+const LOOK_BURST_SECONDS: f64 = 0.35;
 const DEFAULT_HEIGHT: f32 = 900.0;
 const MIN_WIDTH: f32 = 980.0;
 const MIN_HEIGHT: f32 = 560.0;
@@ -109,9 +114,18 @@ pub(crate) struct Wallpaper {
     pub path: PathBuf,
 }
 
+/// A finished export, and whether the window closes after it.
+struct Exported {
+    path: PathBuf,
+    remaining: Option<u32>,
+    close: bool,
+    video: bool,
+}
+
 /// What a background output job tells the window.
 enum Report {
     Card(modal::OutputModal),
+    Exported(Exported),
     Limit(crate::cloud::upload::CloudLimit, bool),
     /// A worker ended with nothing to show; the view still needs a redraw.
     Done,
@@ -154,6 +168,9 @@ pub(super) struct RuneImageEditorState {
     editor: Option<EditorState>,
     /// What is saved for the open document; None without one.
     session: Option<session::Session>,
+    /// The look as last seen, and when it last changed, for undo.
+    seen_look: Option<Look>,
+    look_changed_at: f64,
     pub pixels: Pixels,
     pub preview_size: (f32, f32),
     pub title: String,
@@ -237,6 +254,8 @@ impl RuneImageEditorState {
             return Ok(Self {
                 editor: None,
                 session: None,
+                seen_look: None,
+                look_changed_at: f64::NEG_INFINITY,
                 pixels: Pixels::new(),
                 preview_size: (0.0, 0.0),
                 title: "ApexShot Editor".to_string(),
@@ -312,6 +331,8 @@ impl RuneImageEditorState {
             .map(|name| format!("{name} — ApexShot Editor"))
             .unwrap_or_else(|| "ApexShot Editor".to_string());
         let mut state = Self {
+            seen_look: Some(Look::of(&editor)),
+            look_changed_at: f64::NEG_INFINITY,
             session: Some(session::Session::new(&editor, motion.clone())),
             editor: Some(editor),
             pixels,
@@ -484,6 +505,8 @@ impl RuneImageEditorState {
                 self.watermark_text = watermark_text;
                 self.motion = Default::default();
                 self.close_menu();
+                self.seen_look = Some(Look::of(&editor));
+                self.look_changed_at = f64::NEG_INFINITY;
                 self.session = Some(session::Session::new(&editor, motion.clone()));
                 if let Some(motion) = motion {
                     self.motion.restore(motion);
@@ -1523,7 +1546,7 @@ impl RuneImageEditorState {
     pub(super) fn undo(&mut self) {
         if let Some(editor) = &mut self.editor {
             if editor.undo() {
-                self.refresh_preview();
+                self.show_restored();
             }
         }
     }
@@ -1531,9 +1554,37 @@ impl RuneImageEditorState {
     pub(super) fn redo(&mut self) {
         if let Some(editor) = &mut self.editor {
             if editor.redo() {
-                self.refresh_preview();
+                self.show_restored();
             }
         }
+    }
+
+    /// Puts the controls and canvas back in step with an undone or redone edit.
+    fn show_restored(&mut self) {
+        if let Some(editor) = &self.editor {
+            self.seen_look = Some(Look::of(editor));
+            self.watermark_text.text = editor.watermark.text.clone();
+        }
+        self.look_changed_at = f64::NEG_INFINITY;
+        self.refresh_image_thumbs();
+        self.refresh_preview();
+    }
+
+    /// Called after every event, so no background or frame control has to
+    /// record its own undo step. Motion keeps a history of its own.
+    fn record_look(&mut self, now: f64) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let look = Look::of(editor);
+        if !self.motion.active() {
+            if let Some(seen) = self.seen_look.take().filter(|seen| *seen != look) {
+                let merge = now - self.look_changed_at <= LOOK_BURST_SECONDS;
+                editor.commit_look_change(seen, look.clone(), merge);
+                self.look_changed_at = now;
+            }
+        }
+        self.seen_look = Some(look);
     }
 
     pub(super) fn clear_selection(&mut self) {
@@ -1701,26 +1752,42 @@ impl RuneImageEditorState {
             self.choose_video(scale, access, tx);
             return;
         }
-        let file_name = self
-            .path
-            .as_ref()
-            .and_then(|path| path.file_stem())
-            .and_then(|stem| stem.to_str())
-            .map(|stem| format!("{stem}-edited.png"))
-            .unwrap_or_else(|| "apexshot-export.png".to_string());
+        let (Some(editor), Some(source)) = (&self.editor, self.path.clone()) else {
+            return;
+        };
+        let config = crate::config::load_config().sanitized();
+        let close = config.annotate_close_after_export;
+        let destination = export_destination(editor, &source, &config);
+        if !destination.ask {
+            self.save_export(destination.path, scale, access, close, tx);
+            return;
+        }
         let options = FileDialogOptions {
-            title: "Export image".to_string(),
-            file_name: Some(file_name),
-            confirm_label: Some("Export".to_string()),
+            title: crate::i18n::t("Export"),
+            directory: destination.path.parent().map(std::path::Path::to_path_buf),
+            file_name: destination
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            confirm_label: Some(crate::i18n::t("Export")),
             ..FileDialogOptions::default()
         }
-        .filter("PNG image", &["png"]);
+        .filter(
+            crate::i18n::t("Image files"),
+            &["png", "jpg", "jpeg", "webp"],
+        );
+        let overwrite = destination.overwrite;
         tx.save_file(
             options,
-            move |s: &mut RuneImageEditorState, result, _: &mut Tx| {
-                if let Ok(Some(path)) = result {
-                    s.save_export(path, scale, access);
+            move |s: &mut RuneImageEditorState, result, tx: &mut Tx| {
+                let Ok(Some(path)) = result else { return };
+                if !overwrite && crate::utils::paths_alias(&source, &path) {
+                    export_failed(&crate::i18n::t(
+                        "Choose a different destination to keep the original image unchanged.",
+                    ));
+                    return;
                 }
+                s.save_export(path, scale, access, close, tx);
             },
         );
     }
@@ -1732,6 +1799,8 @@ impl RuneImageEditorState {
         path: PathBuf,
         scale: SourceUpscale,
         access: crate::studio_entitlement::StudioAccess,
+        close: bool,
+        tx: &mut Tx,
     ) {
         let Some(editor) = &self.editor else { return };
         let source = self.path.clone().unwrap_or_else(|| path.clone());
@@ -1744,15 +1813,26 @@ impl RuneImageEditorState {
             match write_export(editor, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    let mut close = close;
                     match session::persist_export(&record, &source, &path, editor) {
                         Ok(()) => {
                             if let Some(session) = &mut self.session {
                                 session.wrote(editor);
                             }
                         }
-                        Err(error) => session_not_saved(&error.to_string()),
+                        // Stay open: closing would try, and lose, the same record.
+                        Err(error) => {
+                            close = false;
+                            session_not_saved(&error.to_string());
+                        }
                     }
-                    self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+                    let exported = Exported {
+                        path,
+                        remaining,
+                        close,
+                        video: false,
+                    };
+                    self.finish_export(exported, tx);
                 }
                 Err(error) => export_failed(&error),
             }
@@ -1768,10 +1848,17 @@ impl RuneImageEditorState {
             let report = match write_export(&edited, &path) {
                 Ok(()) => {
                     let remaining = crate::studio_entitlement::finish_trial_export(access);
+                    let mut close = close;
                     if let Err(error) = session::persist_export(&record, &source, &path, &edited) {
+                        close = false;
                         session_not_saved(&error.to_string());
                     }
-                    Report::Card(exported_card(path, remaining))
+                    Report::Exported(Exported {
+                        path,
+                        remaining,
+                        close,
+                        video: false,
+                    })
                 }
                 Err(error) => {
                     export_failed(&error);
@@ -1786,6 +1873,81 @@ impl RuneImageEditorState {
             }
         });
     }
+
+    /// What follows a written file, as in the GTK editor: the clipboard for a
+    /// still, then either the result card or a closed window.
+    fn finish_export(&mut self, exported: Exported, tx: &mut Tx) {
+        let Exported {
+            path,
+            remaining,
+            close,
+            video,
+        } = exported;
+        let config = crate::config::load_config().sanitized();
+        // Tests must not reach this machine's clipboard or notifications.
+        if !video && !cfg!(test) {
+            crate::daemon::copy_screenshot_to_clipboard(&path, &config);
+        }
+        if !close {
+            self.open_modal(modal::Modal::Output(exported_card(path, remaining)));
+            return;
+        }
+        if !cfg!(test) {
+            notify_closed_export(&path, remaining);
+            if !video
+                && config.after_capture_show_quick_access
+                && !crate::daemon::show_preview_via_daemon(&path)
+            {
+                let executable =
+                    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("apexshot"));
+                if let Err(error) = std::process::Command::new(executable)
+                    .arg("preview")
+                    .arg(&path)
+                    .spawn()
+                {
+                    eprintln!("[editor] Failed to open preview: {error}");
+                }
+            }
+        }
+        tx.close_window();
+    }
+}
+
+/// Where a still export goes, decided as the GTK editor decides it.
+struct Destination {
+    path: PathBuf,
+    /// Whether to raise the Save dialog, suggesting `path`.
+    ask: bool,
+    /// Whether the dialog may name the source itself.
+    overwrite: bool,
+}
+
+fn export_destination(
+    editor: &EditorState,
+    source: &std::path::Path,
+    config: &crate::config::AppConfig,
+) -> Destination {
+    // A JPEG source must not silently turn a transparent frame opaque.
+    let transparent = editor.background_style == BackgroundStyle::None
+        && (frame_needs_canvas(editor.frame_style, editor.border_thickness)
+            || !editor.static_image_transform.is_identity());
+    let overwrite = config.annotate_overwrite_original_image && !(transparent && is_jpeg(source));
+    if !static_export_needs_chooser(source, overwrite) {
+        return Destination {
+            path: source.to_path_buf(),
+            ask: false,
+            overwrite,
+        };
+    }
+    let mut path = edited_image_suggestion(source, config);
+    if transparent && is_jpeg(&path) {
+        path = collision_free_suggestion(path.with_extension("png"));
+    }
+    Destination {
+        path,
+        ask: true,
+        overwrite,
+    }
 }
 
 /// Locks or frees the editor around a background export. On Windows an update
@@ -1796,10 +1958,10 @@ fn set_exporting(exporting: &std::sync::atomic::AtomicBool, on: bool) {
     crate::update::open_windows::set_busy(on);
 }
 
+/// Written beside the destination and renamed over it, so a failure leaves
+/// any existing file as it was.
 fn write_export(editor: &EditorState, path: &std::path::Path) -> Result<(), String> {
-    let image = editor.to_final_image().map_err(|error| error.to_string())?;
-    image
-        .save(path)
+    super::io_ops::save_edited_image(path, editor)
         .map_err(|error| format!("Failed to export image to {}: {error}", path.display()))
 }
 
@@ -2075,6 +2237,7 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
     for report in reports {
         match report {
             Report::Card(output) => s.open_modal(modal::Modal::Output(output)),
+            Report::Exported(exported) => s.finish_export(exported, tx),
             Report::Limit(limit, almost) => s.open_modal(cloud_cards::limit(limit, almost)),
             Report::Done => {}
         }
@@ -2090,6 +2253,7 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    s.record_look(now);
     s.record_motion_history(now);
     if let (Some(session), Some(editor), Some(path)) = (&mut s.session, &s.editor, &s.path) {
         if let Some(wait) = session.autosave(path, editor, now) {
@@ -2276,6 +2440,8 @@ mod tests {
         let rendered = editor.render_final_image().unwrap();
         let (width, height) = rendered.dimensions();
         RuneImageEditorState {
+            seen_look: Some(Look::of(&editor)),
+            look_changed_at: f64::NEG_INFINITY,
             editor: Some(editor),
             session: None,
             pixels: Pixels::from_rgba(width, height, rendered.into_raw()),

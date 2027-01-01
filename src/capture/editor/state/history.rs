@@ -1,6 +1,7 @@
 use super::super::image_transform::StaticImageTransform;
 use super::super::text_detect::TextDetector;
 use super::super::types::{AnnotationAction, Rect};
+use super::look::Look;
 use super::EditorState;
 use crate::recording::editor::model::MotionState;
 use image::RgbaImage;
@@ -36,6 +37,12 @@ pub(super) enum HistoryKind {
         old_height: u32,
     },
     StaticTransform,
+    /// A background, frame, shadow or watermark change; the document is as it was.
+    #[cfg_attr(not(feature = "rune-image-editor"), allow(dead_code))]
+    Look {
+        before: Box<Look>,
+        after: Box<Look>,
+    },
 }
 
 pub(crate) struct MotionCropHistoryChange {
@@ -122,6 +129,35 @@ impl EditorState {
         });
         self.redo_history.clear();
         self.redo_actions.clear();
+    }
+
+    /// Records a change of look. `merge` folds it into the step before it,
+    /// for the next event of one drag.
+    #[cfg_attr(not(feature = "rune-image-editor"), allow(dead_code))]
+    pub(crate) fn commit_look_change(&mut self, before: Look, after: Look, merge: bool) {
+        self.redo_history.clear();
+        self.redo_actions.clear();
+        if let Some(HistoryKind::Look { after: last, .. }) = self
+            .undo_history
+            .last_mut()
+            .map(|transaction| &mut transaction.kind)
+        {
+            if merge {
+                **last = after;
+                return;
+            }
+        }
+        let document = self.document_snapshot();
+        self.undo_history.push(HistoryTransaction {
+            before: document.clone(),
+            after: document,
+            kind: HistoryKind::Look {
+                before: Box::new(before),
+                after: Box::new(after),
+            },
+            motion_before: None,
+            motion_after: None,
+        });
     }
 
     pub(crate) fn begin_history_interaction(&mut self) {
@@ -268,6 +304,11 @@ impl EditorState {
     pub fn undo_without_rebuild(&mut self) -> bool {
         self.pending_motion_history_state = None;
         if let Some(transaction) = self.undo_history.pop() {
+            if let HistoryKind::Look { before, .. } = &transaction.kind {
+                before.restore(self);
+                self.redo_history.push(transaction);
+                return true;
+            }
             if let HistoryKind::Annotation(action) = &transaction.kind {
                 self.redo_actions.push(action.clone());
             }
@@ -344,6 +385,11 @@ impl EditorState {
     pub fn redo_without_rebuild(&mut self) -> bool {
         self.pending_motion_history_state = None;
         if let Some(transaction) = self.redo_history.pop() {
+            if let HistoryKind::Look { after, .. } = &transaction.kind {
+                after.restore(self);
+                self.undo_history.push(transaction);
+                return true;
+            }
             if matches!(&transaction.kind, HistoryKind::Annotation(_)) {
                 self.redo_actions.pop();
             }

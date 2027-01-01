@@ -4,7 +4,7 @@
 use rune::{col, el, row, Color, Cursor, El, Tx};
 
 use super::icons::{self, Icon};
-use super::look::Look;
+use crate::capture::editor::state::Look;
 use super::modal::{ConfirmKind, Modal, ModalHost};
 use super::theme::Theme;
 use super::{transform, widgets, EditorState, RuneImageEditorState as State, StaticImageTransform};

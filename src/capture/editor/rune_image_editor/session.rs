@@ -524,7 +524,13 @@ mod tests {
 
     fn export(s: &mut RuneImageEditorState, destination: &Path) {
         let access = crate::studio_entitlement::studio_access(Default::default());
-        s.save_export(destination.to_path_buf(), SourceUpscale::Off, access);
+        s.save_export(
+            destination.to_path_buf(),
+            SourceUpscale::Off,
+            access,
+            false,
+            &mut rune::Tx::default(),
+        );
     }
 
     #[test]
@@ -795,5 +801,115 @@ mod tests {
         command(&mut rt, 'y', false);
         rt.frame(5.1);
         assert_eq!(rt.state.background_values().0, 12.0);
+    }
+
+    fn settings(overwrite: bool) -> crate::config::AppConfig {
+        crate::config::AppConfig {
+            annotate_overwrite_original_image: overwrite,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_destination_follows_the_overwrite_setting_and_keeps_the_format() {
+        let mut editor = EditorState::new(RgbaImage::new(4, 4));
+        let source = Path::new("/nowhere/shot.jpg");
+
+        let over = export_destination(&editor, source, &settings(true));
+        assert!(!over.ask && over.path == source);
+
+        let copy = export_destination(&editor, source, &settings(false));
+        assert!(copy.ask && !copy.overwrite);
+        assert_eq!(copy.path, Path::new("/nowhere/shot-edited.jpg"));
+
+        // A transparent surround cannot be written into a JPEG.
+        editor.static_image_transform.yaw = 10.0;
+        let posed = export_destination(&editor, source, &settings(true));
+        assert!(posed.ask && !posed.overwrite);
+        assert_eq!(posed.path, Path::new("/nowhere/shot-edited.png"));
+    }
+
+    #[test]
+    fn a_failed_export_leaves_the_existing_file_alone() {
+        let capture = Capture::new("atomic");
+        let existing = capture.folder.join("keep.unknown");
+        std::fs::write(&existing, b"precious").unwrap();
+        let editor = capture.redacted();
+        assert!(write_export(&editor, &existing).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"precious");
+        // Only the capture and that file: no partial left behind.
+        assert_eq!(std::fs::read_dir(&capture.folder).unwrap().count(), 2);
+
+        for name in ["out.jpg", "out.webp", "out.png"] {
+            let path = capture.folder.join(name);
+            write_export(&editor, &path).unwrap();
+            let format = image::io::Reader::open(&path)
+                .unwrap()
+                .with_guessed_format()
+                .unwrap()
+                .format();
+            assert_eq!(format, image::ImageFormat::from_path(&path).ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn close_after_export_closes_only_once_the_file_and_its_record_are_written() {
+        let capture = Capture::new("closing");
+        let mut rt = running(&capture);
+        rt.update(|s, _| black_out(s));
+        let destination = capture.folder.join("closed.png");
+        let access = crate::studio_entitlement::studio_access(Default::default());
+        rt.update(|s, tx| {
+            s.save_export(destination.clone(), SourceUpscale::Off, access, true, tx)
+        });
+        assert_eq!(rt.take_shell_request(), Some(rune::Shell::Close));
+        assert_eq!(saved_actions(&destination), 1);
+        assert!(rt.state.modals.current().is_none());
+        let _ = crate::annotations::delete_annotations(&destination);
+    }
+
+    #[test]
+    fn background_and_frame_changes_are_undo_steps() {
+        let capture = Capture::new("look");
+        let mut rt = running(&capture);
+        // A change is seen on the next frame, which advances the clock by its argument.
+        rt.frame(1.0);
+        // One drag: two quick changes share a step.
+        rt.update(|s, _| s.set_background_padding(20.0));
+        rt.frame(0.1);
+        rt.update(|s, _| s.set_background_padding(40.0));
+        rt.frame(0.1);
+        rt.frame(1.0);
+        rt.update(|s, _| black_out(s));
+        rt.frame(1.0);
+        rt.update(|s, _| s.set_frame_style(FrameStyle::Retro));
+        rt.frame(1.0);
+        rt.update(|s, _| s.set_shadow_preset(MotionSceneShadowPreset::Spread));
+        rt.frame(1.0);
+
+        let look = |s: &RuneImageEditorState| {
+            let editor = s.editor.as_ref().unwrap();
+            (
+                editor.background_padding,
+                editor.frame_style,
+                editor.scene_shadow.preset,
+                editor.actions.len(),
+            )
+        };
+        let none = MotionSceneShadowPreset::None;
+        let spread = MotionSceneShadowPreset::Spread;
+        let press = |rt: &mut Runtime<RuneImageEditorState>, key| {
+            command(rt, key, false);
+            rt.frame(1.0);
+            look(&rt.state)
+        };
+        assert_eq!(press(&mut rt, 'z'), (40.0, FrameStyle::Retro, none, 1));
+        assert_eq!(press(&mut rt, 'z'), (40.0, FrameStyle::Default, none, 1));
+        assert_eq!(press(&mut rt, 'z'), (40.0, FrameStyle::Default, none, 0));
+        assert_eq!(press(&mut rt, 'z'), (0.0, FrameStyle::Default, none, 0));
+        assert_eq!(press(&mut rt, 'y'), (40.0, FrameStyle::Default, none, 0));
+        assert_eq!(press(&mut rt, 'y'), (40.0, FrameStyle::Default, none, 1));
+        assert_eq!(press(&mut rt, 'y'), (40.0, FrameStyle::Retro, none, 1));
+        assert_eq!(press(&mut rt, 'y'), (40.0, FrameStyle::Retro, spread, 1));
     }
 }

@@ -1,14 +1,15 @@
 //! The still's look: its background, frame, shadows and watermark, which undo
 //! steps keep beside the annotations.
 
-use crate::capture::editor::state::EditorState;
+use super::EditorState;
 use crate::capture::editor::types::{
     BackgroundAlignment, BackgroundStyle, CropAspectRatio, DrawColor, FrameStyle,
 };
 use crate::recording::editor::model::{MotionSceneShadow, MotionWatermark};
 
 #[derive(Clone, PartialEq)]
-pub(super) struct Look {
+#[cfg_attr(not(feature = "rune-image-editor"), allow(dead_code))]
+pub(crate) struct Look {
     background_style: BackgroundStyle,
     background_padding: f64,
     background_insert: f64,
@@ -26,8 +27,9 @@ pub(super) struct Look {
     watermark: MotionWatermark,
 }
 
+#[cfg_attr(not(feature = "rune-image-editor"), allow(dead_code))]
 impl Look {
-    pub(super) fn of(editor: &EditorState) -> Self {
+    pub(crate) fn of(editor: &EditorState) -> Self {
         Self {
             background_style: editor.background_style.clone(),
             background_padding: editor.background_padding,
@@ -52,7 +54,7 @@ impl Look {
         }
     }
 
-    pub(super) fn restore(&self, editor: &mut EditorState) {
+    pub(crate) fn restore(&self, editor: &mut EditorState) {
         editor.background_style = self.background_style.clone();
         editor.background_padding = self.background_padding;
         editor.background_insert = self.background_insert;
