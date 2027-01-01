@@ -1002,6 +1002,100 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_camera_can_be_replaced_but_not_removed() {
+        use crate::recording::editor::sidecar::{PointerSidecar, WebcamTrack};
+
+        let folder = std::env::temp_dir().join(format!("apexshot-recorded-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let video = folder.join("recording.mp4");
+        let sidecar_path = PointerSidecar::sidecar_path(&video);
+        std::fs::create_dir_all(sidecar_path.parent().unwrap()).unwrap();
+        let track = format!("recorded-{}.webcam.mp4", std::process::id());
+        let recorded = sidecar_path.with_file_name(&track);
+        let imported = folder.join("imported.mp4");
+        let made = ffmpeg::ffmpeg_command()
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=30",
+            ])
+            .args(["-t", "2", "-pix_fmt", "yuv420p"])
+            .arg(&imported)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            assert!(std::env::var_os("APEXSHOT_REQUIRE_MEDIA_TESTS").is_none());
+            return;
+        }
+        std::fs::copy(&imported, &recorded).unwrap();
+        let mut sidecar: PointerSidecar = serde_json::from_str(
+            r#"{"version":2,"t0_monotonic_us":0,"region":{"x":0,"y":0,"w":1280,"h":720},
+                "pointer":[],"clicks":[]}"#,
+        )
+        .unwrap();
+        sidecar.webcam = Some(WebcamTrack {
+            file: track,
+            width: 320,
+            height: 240,
+            duration: 2.0,
+            w: 0.2,
+            h: 0.2,
+            ..Default::default()
+        });
+        sidecar.write(&sidecar_path).unwrap();
+
+        let footage = VideoEditState::new(VideoMetadata {
+            path: video.clone(),
+            width: 1280,
+            height: 720,
+            duration_seconds: 6.0,
+            file_size_bytes: 0,
+            frame_rate: 30.0,
+            has_audio: false,
+        });
+        let state = Editor {
+            clip: Some(Clip::new(footage, Arc::new(|| {}))),
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(state, view::workspace, (1320.0, 806.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click("webcam-tab");
+        press(&mut rt, "webcam-settings");
+        assert!(rt.find("webcam-replace").is_some());
+        assert!(rt.find("webcam-remove").is_none());
+
+        // Neither the Delete key nor the camera lane offers to remove it.
+        let delete = KeyEvent {
+            key: Key::Delete,
+            mods: Default::default(),
+        };
+        on_key(&mut rt.state, &delete, &mut Tx::default());
+        rt.invalidate();
+        rt.frame(0.064);
+        assert!(rt.find("confirm-modal").is_none());
+        right_click(&mut rt, 1.0, 2.0);
+        assert!(rt.find("context-menu").is_none());
+
+        // An imported clip can be removed, which brings the recorded one back.
+        let clip = rt.state.clip.as_mut().unwrap();
+        clip.install_camera(imported.clone()).unwrap();
+        rt.invalidate();
+        rt.frame(0.08);
+        press(&mut rt, "webcam-remove");
+        press(&mut rt, "confirm-primary");
+        assert!(model(&rt).webcam_clip.is_none());
+        let clip = rt.state.clip.as_ref().unwrap();
+        assert_eq!(clip.camera.model.track_path(), Some(recorded.clone()));
+
+        let _ = std::fs::remove_file(&sidecar_path);
+        let _ = std::fs::remove_file(&recorded);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn the_redact_menu_makes_trims_and_deletes_masks() {
         let mut rt = runtime();
         rt.click("redact-tab");

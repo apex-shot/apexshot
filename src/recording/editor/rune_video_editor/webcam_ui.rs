@@ -628,11 +628,13 @@ fn clip_card(c: &Clip, t: &Theme) -> El {
                         .grow(1.)
                         .on_press(Editor::choose_camera),
                 )
-                .child(
+                // Removing an imported clip brings back the recorded camera,
+                // which itself can only be hidden.
+                .children(c.model.webcam_clip.is_some().then(|| {
                     w::text_button("webcam-remove", "Remove", t, false)
                         .grow(1.)
-                        .on_press(|s: &mut Editor, _: &mut Tx| s.confirm_delete(Delete::Camera)),
-                ),
+                        .on_press(|s: &mut Editor, _: &mut Tx| s.confirm_delete(Delete::Camera))
+                })),
         )
 }
 

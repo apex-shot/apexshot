@@ -303,7 +303,9 @@ impl Clip {
             let index = super::webcam_ui::lane_selection(self, at);
             self.tool = super::view::Tool::Webcam;
             self.select_camera(index);
-            return Some(Target::Webcam(index));
+            // The menu only deletes, and a recorded camera can't be deleted.
+            let deletes = index != super::webcam_ui::WHOLE_CLIP || self.model.webcam_clip.is_some();
+            return deletes.then_some(Target::Webcam(index));
         }
         if y >= CAMERA {
             let index = self.model.zoom_clip_index_at(at)?;

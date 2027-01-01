@@ -56,6 +56,10 @@ impl Editor {
         {
             return;
         }
+        // Only an imported camera clip can be removed.
+        if matches!(what, Delete::Camera) && c.model.webcam_clip.is_none() {
+            return;
+        }
         let (title, body) = match &what {
             Delete::Clip(_) => (
                 t("Delete video clip?"),
