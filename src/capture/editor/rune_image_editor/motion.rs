@@ -90,6 +90,11 @@ impl Inspector {
         self.clip_menu.is_some()
     }
 
+    /// Keeps the Screenshot lane's picture; true when it changed.
+    pub(super) fn keep_film(&mut self, source: &std::sync::Arc<image::RgbaImage>) -> bool {
+        self.active() && self.timeline.keep_film(source)
+    }
+
     pub(super) fn titles(&self) -> Option<&MotionState> {
         (self.active() && !self.model.text_segments.is_empty()).then_some(&self.model)
     }

@@ -2327,6 +2327,10 @@ fn poll(s: &mut RuneImageEditorState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.poll_preview(now) || played;
     changed |= s.motion.poll_hover(now, tx);
     changed |= s.motion.poll_title(now, tx);
+    changed |= s.motion.step_samples(now, tx);
+    if let Some(editor) = &s.editor {
+        changed |= s.motion.keep_film(&editor.working_image);
+    }
     s.motion.sync_easing();
     // A new title, or a new place for it, redraws the layout thumbnails.
     let titles = s.motion.settled_titles().map(|m| transform::titles_of(&m));

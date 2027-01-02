@@ -90,6 +90,33 @@ pub(in crate::capture::editor::rune_image_editor) struct Timeline {
     /// The time under the pointer.
     scrub: Option<f64>,
     drag: Option<Drag>,
+    /// The Screenshot lane's picture, and the source it was taken from. It is
+    /// the screenshot at rest, not what the canvas is playing.
+    film: Option<(std::sync::Arc<image::RgbaImage>, rune::Pixels, f32)>,
+}
+
+impl Timeline {
+    /// Redraws the lane's picture when the screenshot itself changes.
+    pub(super) fn keep_film(&mut self, source: &std::sync::Arc<image::RgbaImage>) -> bool {
+        if self
+            .film
+            .as_ref()
+            .is_some_and(|(kept, ..)| std::sync::Arc::ptr_eq(kept, source))
+        {
+            return false;
+        }
+        // Twice the lane's height, for a sharp picture on a dense screen.
+        let height = (CLIP * 2.0) as u32;
+        let aspect = source.width() as f32 / source.height().max(1) as f32;
+        let width = ((height as f32 * aspect).round() as u32).clamp(1, 512);
+        let small = image::imageops::thumbnail(&**source, width, height);
+        self.film = Some((
+            source.clone(),
+            rune::Pixels::from_rgba(width, height, small.into_raw()),
+            aspect,
+        ));
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -910,17 +937,17 @@ fn transition_lane(s: &State, t: &Theme) -> El {
 /// The screenshot, as long as the composition.
 fn source_lane(s: &State, t: &Theme) -> El {
     let width = s.motion.timeline.width;
-    let (w, h) = s.preview_size;
-    let frame = (CLIP * w / h.max(1.0)).clamp(24.0, 90.0);
-    let strip: Vec<El> = (0..(width / frame).ceil() as usize)
-        .map(|i| {
-            el().absolute(i as f32 * frame, 0.0)
+    let mut film = el().absolute(0.0, 0.0).size(width, CLIP);
+    if let Some((_, pixels, aspect)) = &s.motion.timeline.film {
+        let frame = (CLIP * aspect).clamp(24.0, 90.0);
+        film = film.children((0..(width / frame).ceil() as usize).map(|i| {
+            el().key(format!("timeline-film-{i}"))
+                .absolute(i as f32 * frame, 0.0)
                 .size(frame, CLIP)
-                .pixels_fit(&s.pixels, SurfaceFit::Fill)
+                .pixels_fit(pixels, SurfaceFit::Fill)
                 .opacity(0.45)
-        })
-        .collect();
-    let film = el().absolute(0.0, 0.0).size(width, CLIP).children(strip);
+        }));
+    }
     scrubbing(el().key("timeline-source").w_full().h(ROW)).child(
         el().absolute(0.0, 1.0).inert().child(block(
             width,
@@ -1046,6 +1073,35 @@ mod tests {
         rt.click(key);
         settle(rt);
         assert!(rt.find("context-menu").is_none(), "{key} left the menu up");
+    }
+
+    #[test]
+    fn the_screenshot_lane_keeps_still_while_the_composition_plays() {
+        let mut rt = runtime();
+        let mut now = 1.0;
+        let mut poll = |rt: &mut Runtime<State>| {
+            now += 0.1;
+            rt.update(|s, tx| {
+                crate::capture::editor::rune_image_editor::poll(s, now, tx);
+            });
+        };
+        poll(&mut rt);
+        let film = |s: &State| {
+            let (_, pixels, _) = s.motion.timeline.film.as_ref().expect("a picture");
+            pixels
+                .with_rgba(|width, height, rgba| (width, height, rgba.to_vec()))
+                .unwrap()
+        };
+        let still = film(&rt.state);
+        // The screenshot itself, whatever stands round it on the canvas.
+        assert!(still.2.chunks(4).all(|pixel| pixel == [40, 90, 160, 255]));
+        rt.click("timeline-add-Camera");
+        rt.update(|s, tx| s.toggle_playback(tx));
+        for _ in 0..5 {
+            poll(&mut rt);
+        }
+        assert!(rt.state.motion.timeline.playing);
+        assert_eq!(film(&rt.state), still);
     }
 
     #[test]

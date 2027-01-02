@@ -8,11 +8,13 @@ use crate::recording::editor::model::{
     MAX_MOTION_TEXT_TRANSITION_SECONDS, MIN_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_TRANSITION_SECONDS,
     MIN_MOTION_TEXT_WIDTH,
 };
-use rune::{col, el, row, text_input, Color, Cursor, Cycle, El, TextEdit, TextStyle, Tx};
+use rune::{col, el, row, text_input, Color, Cursor, El, TextEdit, TextStyle, Tx};
 
 #[derive(Default)]
 pub(super) struct Controls {
     animate: bool,
+    /// Which piece of the Animate-by samples is lit.
+    sample_step: u64,
     phase: u8,
     pub(super) content: TextEdit,
 }
@@ -125,6 +127,25 @@ impl Inspector {
         (index < self.model.text_segments.len()).then_some((index, self.text.content.focus))
     }
 
+    /// Moves the Animate-by samples on while they are shown; true when they
+    /// changed. The editor holds the toolkit's own loops still, so they step
+    /// on its clock.
+    pub(in crate::capture::editor::rune_image_editor) fn step_samples(
+        &mut self,
+        now: f64,
+        tx: &mut Tx,
+    ) -> bool {
+        let shown = self.tool == Some(Tool::Text)
+            && self.text.animate
+            && self.model.selected_text_segment().is_some();
+        if !shown {
+            return false;
+        }
+        tx.request_poll();
+        let step = (now / SAMPLE_STEP_SECONDS) as u64;
+        std::mem::replace(&mut self.text.sample_step, step) != step
+    }
+
     /// Applies `edit` to every line of the clip, so its lines animate alike.
     fn edit_lines(&mut self, edit: impl Fn(&mut MotionTextSegment)) {
         let indices: Vec<_> = self.model.text_group_indices().collect();
@@ -180,69 +201,28 @@ impl Inspector {
     }
 }
 
-/// The whole sample lights and dims as one.
-const TOGETHER_STOPS: &[(f32, f32)] = &[
-    (0.0, 0.22),
-    (0.1, 1.0),
-    (0.55, 1.0),
-    (0.65, 0.22),
-    (1.0, 0.22),
-];
-/// One piece of two, three or four is lit for its share of the loop.
-const HALF_STOPS: &[(f32, f32)] = &[
-    (0.0, 0.22),
-    (0.05, 1.0),
-    (0.45, 1.0),
-    (0.5, 0.22),
-    (1.0, 0.22),
-];
-const THIRD_STOPS: &[(f32, f32)] = &[
-    (0.0, 0.22),
-    (0.04, 1.0),
-    (0.29, 1.0),
-    (0.333, 0.22),
-    (1.0, 0.22),
-];
-const QUARTER_STOPS: &[(f32, f32)] = &[
-    (0.0, 0.22),
-    (0.03, 1.0),
-    (0.22, 1.0),
-    (0.25, 0.22),
-    (1.0, 0.22),
-];
+const SAMPLE_STEP_SECONDS: f64 = 0.6;
 
-/// The loop of the `unit`th of `count` pieces of a sample: one piece is lit at
-/// a time, so each grouping reads at a glance, moving or not.
-fn sample_cycle(unit: usize, count: usize) -> Cycle {
-    Cycle {
-        period: 2.4,
-        phase: unit as f32 / count.max(1) as f32,
-        stops: match count {
-            0 | 1 => TOGETHER_STOPS,
-            2 => HALF_STOPS,
-            3 => THIRD_STOPS,
-            _ => QUARTER_STOPS,
-        },
-        // Held still, the first piece stays lit and the rest dim.
-        still: if unit == 0 { 1.0 } else { 0.22 },
-        fps: 30.0,
+/// Whether the `unit`th of `count` pieces of a sample is lit at `step`: they
+/// take turns, and a sample in one piece goes on and off. Each grouping reads
+/// at a glance, moving or not.
+fn lit(unit: usize, count: usize, step: u64) -> bool {
+    match count as u64 {
+        0 | 1 => step % 3 != 2,
+        count => step % count == unit as u64,
     }
 }
 
 /// Sample text whose pieces light the way the grouping moves them.
-fn scope_picture(scope: MotionTextScope, moving: bool, ink: Color) -> El {
+fn scope_picture(scope: MotionTextScope, step: Option<u64>, ink: Color) -> El {
     let size = if scope == MotionTextScope::Character {
         17.0
     } else {
         11.0
     };
     let piece = |value: &str, unit: usize, count: usize| {
-        let label = widgets::label(value, size, 700.0, ink);
-        if moving {
-            label.cycle(sample_cycle(unit, count))
-        } else {
-            label
-        }
+        let on = step.is_none_or(|step| lit(unit, count, step));
+        widgets::label(value, size, 700.0, ink).opacity(if on { 1.0 } else { 0.22 })
     };
     let lines = [i18n::t("Frame the shot"), i18n::t("Then share it")];
     match scope {
@@ -275,7 +255,7 @@ fn scope_picture(scope: MotionTextScope, moving: bool, ink: Color) -> El {
 
 /// How the text is split: a sample that moves that way, over its name. The
 /// chosen one is told by its accent colour.
-fn scope_tile(scope: MotionTextScope, selected: bool, supported: bool, t: &Theme) -> El {
+fn scope_tile(scope: MotionTextScope, step: u64, selected: bool, supported: bool, t: &Theme) -> El {
     let name = i18n::t(match scope {
         MotionTextScope::Block => "Together",
         MotionTextScope::Line => "Lines",
@@ -307,7 +287,7 @@ fn scope_tile(scope: MotionTextScope, selected: bool, supported: bool, t: &Theme
                 .hover(t.press)
                 .child(scope_picture(
                     scope,
-                    supported,
+                    supported.then_some(step),
                     if selected { t.accent } else { t.text },
                 )),
         )
@@ -452,7 +432,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
         .into_iter()
         .map(|scope| {
             let supported = effect.supports_scope_in_phase(phase, scope);
-            let tile = scope_tile(scope, shown == scope, supported, t);
+            let tile = scope_tile(scope, m.text.sample_step, shown == scope, supported, t);
             if supported {
                 tile.on_press(move |s: &mut State, tx: &mut Tx| {
                     s.motion.set_scope(scope);
@@ -1089,34 +1069,43 @@ mod tests {
     }
 
     #[test]
-    fn grouping_samples_each_light_their_own_pieces() {
+    fn grouping_samples_each_light_their_own_pieces_in_turn() {
         let mut rt = runtime("samples");
         press(&mut rt, "text-effect-Fade");
-        let elements = rt.elements();
-        let pieces = |scope: MotionTextScope| {
-            let sample = format!("scope-sample-{scope:?}");
-            elements
-                .iter()
-                .filter(|element| element.loop_phase.is_some() && element.path.contains(&sample))
-                .count()
-        };
-        assert_eq!([Block, Line, Word, Character].map(pieces), [2, 2, 3, 4]);
-        // At any moment of the loop no two groupings look alike: everything
-        // together is even, and the others light exactly one piece.
-        for step in 0..24 {
-            let time = 2.4 * f64::from(step) / 24.0 + 0.2;
-            for count in [2, 3, 4] {
-                let lit = (0..count)
-                    .filter(|&unit| sample_cycle(unit, count).sample(time) > 0.6)
-                    .count();
-                assert!(lit <= 1, "{count} pieces at {time}: {lit} lit");
+        // Which pieces of a sample are lit after polling at `now`.
+        let lit_at = |rt: &mut Runtime<State>, now: f64, scope: MotionTextScope| {
+            rt.update(|s, tx| {
+                crate::capture::editor::rune_image_editor::poll(s, now, tx);
+            });
+            // Twice over, so a fading piece has arrived.
+            for later in [10.0, 20.0] {
+                rt.invalidate();
+                rt.frame(now + later);
             }
-        }
-        for count in [2, 3, 4] {
-            let still: Vec<_> = (0..count)
-                .map(|unit| sample_cycle(unit, count).still > 0.6)
+            let sample = format!("scope-sample-{scope:?}");
+            rt.elements()
+                .into_iter()
+                .filter(|element| element.text.is_some() && element.path.contains(&sample))
+                .map(|element| element.opacity > 0.6)
+                .collect::<Vec<_>>()
+        };
+        for (scope, pieces) in [(Block, 2), (Line, 2), (Word, 3), (Character, 4)] {
+            let frames: Vec<_> = (0..12)
+                .map(|step| lit_at(&mut rt, 0.6 * f64::from(step) + 0.3, scope))
                 .collect();
-            assert_eq!(still.iter().filter(|lit| **lit).count(), 1);
+            assert!(frames.iter().all(|frame| frame.len() == pieces));
+            assert!(
+                frames.windows(2).any(|pair| pair[0] != pair[1]),
+                "{scope:?} does not move: {frames:?}"
+            );
+            for frame in &frames {
+                let on = frame.iter().filter(|on| **on).count();
+                if scope == Block {
+                    assert!(on == 0 || on == pieces, "{frame:?}");
+                } else {
+                    assert_eq!(on, 1, "{scope:?} {frame:?}");
+                }
+            }
         }
     }
 }
