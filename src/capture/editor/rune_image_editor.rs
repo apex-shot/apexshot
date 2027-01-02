@@ -652,29 +652,36 @@ impl RuneImageEditorState {
     }
 
     fn render_job(&mut self, draft: Option<AnnotationAction>, canvas: bool) {
+        let preview_pose = self.preview_pose();
         let video = (canvas && self.motion.plays_video())
             .then(|| self.video_project())
             .flatten();
         let (Some(editor), Some(renderer)) = (&self.editor, &mut self.renderer) else {
             return;
         };
-        // Thumbnails wait for playback to end.
+        // The knob is drawn immediately. Send the matching pose to the sidebar
+        // worker on the same frame, reusing its card and preset tiles.
         let playing = self.motion.playing();
-        // The canvas only reads the flag; the thumbnail job clears it.
+        let update_preview = self.transform_views.requested_pose != Some(preview_pose);
+        let submit_views = update_preview || (!canvas && !playing);
         let rebuild_views = !playing
-            && if canvas {
-                self.transform_views.stale()
-            } else {
+            && if submit_views {
                 self.transform_views.take_stale()
+            } else {
+                self.transform_views.stale()
             };
+        if submit_views {
+            self.transform_views.requested_pose = Some(preview_pose);
+        }
         let frame = self.motion.frame();
         let edge = self.canvas_edge;
         let resend_backdrop = canvas && std::mem::take(&mut self.backdrop_overridden);
         let titles = self.motion.settled_titles();
-        let job = |draft| render::Job {
+        let job = |draft, video| render::Job {
+            preview_pose,
             titles: titles.clone(),
             frame: frame.clone(),
-            video: video.clone(),
+            video,
             motion: self.motion.active(),
             snapshot: Box::new(self.motion.preview_snapshot(editor)),
             draft,
@@ -683,11 +690,11 @@ impl RuneImageEditorState {
             rebuild_effects: self.effects_live,
             resend_backdrop,
         };
-        if !canvas && !playing {
-            renderer.submit_views(job(None));
+        if submit_views {
+            renderer.submit_views(job(None, None));
         }
         if canvas {
-            renderer.submit_canvas(job(draft));
+            renderer.submit_canvas(job(draft, video));
         }
     }
 
@@ -2555,7 +2562,7 @@ mod tests {
         test_state_sized(2, 2)
     }
 
-    fn test_state_sized(image_width: u32, image_height: u32) -> RuneImageEditorState {
+    pub(super) fn test_state_sized(image_width: u32, image_height: u32) -> RuneImageEditorState {
         let image = RgbaImage::from_pixel(image_width, image_height, image::Rgba([255, 0, 0, 255]));
         let editor = EditorState::new(image);
         let rendered = editor.render_final_image().unwrap();
@@ -2679,8 +2686,10 @@ mod tests {
             Env::new(true, 1.0),
         );
         rt.frame(0.0);
+        assert!(rt.find("frame-guide").is_some());
         rt.click("tool-pen");
         rt.click("switch-motion");
+        assert!(rt.find("frame-guide").is_some());
         assert!(rt.find("toolbar").is_none());
         assert!(rt.find("history-control").is_none());
         assert!(rt.find("motion-layers").is_some());
@@ -2692,7 +2701,9 @@ mod tests {
         rt.state.apply_plain_color();
         rt.invalidate();
         rt.frame(0.016);
+        assert!(rt.find("frame-guide").is_none());
         rt.click("background-none");
+        assert!(rt.find("frame-guide").is_some());
         rt.click("switch-static");
         assert!(rt.find("motion-navigation").is_none());
         assert!(rt.find("toolbar").is_some());

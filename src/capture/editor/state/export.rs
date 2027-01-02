@@ -28,9 +28,6 @@ pub(crate) struct PoseScene {
     >,
     /// Drawing for playback: cheaper filtering and shadow.
     pub(crate) playing: std::cell::Cell<bool>,
-    /// Motion poses a card as its video does; only a still shrinks a tilted
-    /// card to keep it inside the frame.
-    pub(crate) motion: std::cell::Cell<bool>,
     layout: CompositionLayout,
     background: RgbaImage,
     card: cairo::ImageSurface,
@@ -104,7 +101,7 @@ impl PoseScene {
         };
         let mut transform = pose.motion_transform();
         let mut layout = self.layout;
-        if !gallery && !self.motion.get() {
+        if !gallery {
             let reach = static_card_reach(&layout, &self.appearance, self.card.width() as u32);
             layout = fit_tilted_static_layout(layout, transform, reach);
         }
@@ -956,7 +953,6 @@ impl EditorState {
         Ok(PoseScene {
             edge: Default::default(),
             playing: Default::default(),
-            motion: Default::default(),
             layout,
             background,
             card,

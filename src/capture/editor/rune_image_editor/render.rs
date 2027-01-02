@@ -40,6 +40,7 @@ pub(super) struct Frame {
 }
 
 pub(super) struct Job {
+    pub preview_pose: StaticImageTransform,
     pub snapshot: Box<dyn FnOnce() -> EditorState + Send>,
     pub draft: Option<AnnotationAction>,
     /// Source edge for the canvas frame, from `preview_edge`.
@@ -367,7 +368,6 @@ impl Worker {
             let fit = (f64::from(edge) / width.max(height)).min(1.0);
             scene.edge.set(frame.and_then(|frame| frame.edge));
             scene.playing.set(frame.is_some());
-            scene.motion.set(job.motion);
             let image = scene.render_titled(
                 pose,
                 (width * fit).round().max(1.0) as u32,
@@ -479,11 +479,17 @@ fn view_work(lane: &Lane, sender: &Sender<Output>) {
             &mut proxies,
         );
         let titles = job.titles.as_ref();
-        views.build(&editor, job.rebuild_views, titles, &mut |update| {
-            if sender.send(Output::Views(update)).is_ok() {
-                wake(lane);
-            }
-        });
+        views.build(
+            &editor,
+            job.rebuild_views,
+            job.preview_pose,
+            titles,
+            &mut |update| {
+                if sender.send(Output::Views(update)).is_ok() {
+                    wake(lane);
+                }
+            },
+        );
         if trace {
             eprintln!(
                 "rune-perf views rebuild={} {:?}",

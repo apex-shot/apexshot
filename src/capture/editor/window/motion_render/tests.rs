@@ -289,6 +289,39 @@ mod tests {
     }
 
     #[test]
+    fn wide_screenshot_keeps_its_scale_through_small_tilts_and_clears_the_frame() {
+        let appearance = MotionAppearance {
+            background_padding: 0.0,
+            ..Default::default()
+        };
+        let flat = motion_background_composition(1920.0, 1008.0, &appearance, Some(4.0 / 3.0))
+            .compute();
+        let (w, h) = (flat.canvas_width, flat.canvas_height);
+        let stage = MotionStage::frame(w, h);
+        assert!((0.80..0.84).contains(&(flat.image_rect.width / w)));
+        for step in -75..=75 {
+            let yaw = f64::from(step);
+            for pitch in [0.0, -30.0, 30.0, 75.0] {
+                let pose = MotionTransform {
+                    rotation_x: pitch,
+                    rotation_y: yaw,
+                    rotation_z: yaw * 0.2,
+                    perspective: 0.18,
+                    ..Default::default()
+                };
+                let fitted = super::fit_tilted_static_layout(flat, pose, 0.0);
+                if pitch == 0.0 && yaw.abs() <= 25.0 {
+                    assert_eq!(fitted.draw_scale, flat.draw_scale);
+                }
+                let card = CardLayout::new(fitted, stage, pose, (0.5, 0.5));
+                let (x, y, width, height) = card.view_bounds();
+                let gap = x.min(y).min(w - x - width).min(h - y - height);
+                assert!(gap >= h * 0.04, "{yaw}°, {pitch}°: gap {gap}");
+            }
+        }
+    }
+
+    #[test]
     fn static_tilt_fit_preserves_pan_and_zoom() {
         let motion = MotionState::default();
         let composition = super::motion_canvas(1280.0, 960.0, &motion.appearance, &motion.frame);

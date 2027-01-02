@@ -1,7 +1,6 @@
 //! The layer drawn over the composed picture: annotations, the one being drawn,
-//! selection chrome, the text box, crop and the transparent frame's edge. It
-//! uses the GTK canvas's own drawing functions, so both editors look alike and
-//! a gesture repaints only this layer.
+//! selection chrome, the text box and crop. It uses the GTK canvas's drawing
+//! functions so both editors look alike and a gesture repaints only this layer.
 
 use rune::Pixels;
 
@@ -11,15 +10,13 @@ use crate::capture::editor::render::{
     arrow_handle_centres, clip_annotation_content_to_canvas, draw_annotation_action,
     draw_arrow_control_handles, draw_arrow_selection_outline, draw_crop_overlay, draw_draft_action,
     draw_pointer_handle, draw_preedit_underline, draw_selection_handles, draw_selection_outline,
-    draw_text_caret, draw_text_chrome, rounded_rect_path, text_ink, TextBlock,
+    draw_text_caret, draw_text_chrome, text_ink, TextBlock,
 };
 use crate::capture::editor::selection::{action_bounds_with_padding, action_resize_handles};
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{
     AnnotationAction, BackgroundStyle, TextShapeKind, Tool, ViewTransform,
 };
-
-const CANVAS_RADIUS: f64 = 24.0;
 
 impl RuneImageEditorState {
     /// The preview rounds a frame that has a fill, as the GTK canvas does. A
@@ -31,7 +28,7 @@ impl RuneImageEditorState {
                 || self.motion.active()
         });
         if filled {
-            CANVAS_RADIUS as f32
+            super::canvas::FRAME_RADIUS
         } else {
             0.0
         }
@@ -124,18 +121,12 @@ impl RuneImageEditorState {
         if self.motion.live() {
             return None;
         }
-        let titles = self.motion.titles();
         let posed = !self.seen_pose().is_identity();
-        let filled = editor.background_style != BackgroundStyle::None;
         let width = self.canvas_size[0].round().max(1.0) as i32;
         let height = self.canvas_size[1].round().max(1.0) as i32;
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
         {
             let context = cairo::Context::new(&surface).ok()?;
-            // Motion keeps the frame's outline while the card is posed.
-            if !posed || self.motion.active() || !filled {
-                self.draw_frame_edge(&context, editor);
-            }
             if posed && !self.motion.active() {
                 if let Some(t) = self.view_transform() {
                     self.draw_posed_document(&context, editor, t);
@@ -313,27 +304,6 @@ impl RuneImageEditorState {
         let _ = context.stroke_preserve();
         context.set_dash(&[5.0, 4.0], 4.5);
         context.set_source_rgba(0.0, 0.0, 0.0, 0.6);
-        let _ = context.stroke();
-        let _ = context.restore();
-    }
-
-    /// With no background the frame is transparent, so a faint lift and a
-    /// hairline show where it ends.
-    fn draw_frame_edge(&self, context: &cairo::Context, editor: &EditorState) {
-        if editor.background_style != BackgroundStyle::None {
-            return;
-        }
-        let Some((x, y, w, h)) = self.image_rect() else {
-            return;
-        };
-        let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
-        let _ = context.save();
-        rounded_rect_path(context, x, y, w, h, CANVAS_RADIUS);
-        context.set_source_rgba(1.0, 1.0, 1.0, 0.025);
-        let _ = context.fill();
-        rounded_rect_path(context, x + 0.5, y + 0.5, w - 1.0, h - 1.0, CANVAS_RADIUS);
-        context.set_source_rgba(1.0, 1.0, 1.0, 0.20);
-        context.set_line_width(1.0);
         let _ = context.stroke();
         let _ = context.restore();
     }

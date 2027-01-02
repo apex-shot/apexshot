@@ -310,8 +310,6 @@ pub(super) fn paint_motion_foreground(
         );
     }
     context.clip();
-    let current_transform = fixed_pose.unwrap_or_else(|| motion.sample(time));
-    let current_anchor = motion.zoom_anchor_at(time);
     let live_preview = checkerboard || live_preview;
     let card_filter = if checkerboard {
         Filter::Bilinear
@@ -344,7 +342,14 @@ pub(super) fn paint_motion_foreground(
         },
         None => outside_card_stage(context, stage, motion, time, composition, text_group.as_ref()),
     };
-    let card_layout = CardLayout::new(composition, card_stage, current_transform, current_anchor);
+    // Each exposure sample needs its own fit from the original composition.
+    let reach = static_card_reach(&composition, &motion.appearance, source_w as u32);
+    let layout_at = |at| {
+        let pose = fixed_pose.unwrap_or_else(|| motion.sample(at));
+        let fitted = fit_tilted_static_layout(composition, pose, reach);
+        CardLayout::new(fitted, card_stage, pose, motion.zoom_anchor_at(at))
+    };
+    let card_layout = layout_at(time);
     // True motion blur is the average of every instant of the exposure.
     // Cairo has no CIMotionBlur/CIZoomBlur, so ApexShot reaches the same
     // result with temporal accumulation: the card is rendered at a dense set
@@ -355,13 +360,7 @@ pub(super) fn paint_motion_foreground(
     let exposure = blur_settings.exposure_seconds(frame_rate);
     let sample_offsets = if fixed_pose.is_none() && exposure > f64::EPSILON {
         let exposure_start = (time - exposure).max(0.0);
-        let travel = card_corner_travel(
-            card_layout,
-            motion.sample(exposure_start),
-            motion.zoom_anchor_at(exposure_start),
-            current_transform,
-            current_anchor,
-        );
+        let travel = card_corner_travel(layout_at(exposure_start), card_layout);
         blur_settings.temporal_offsets(
             frame_rate,
             travel,
@@ -389,8 +388,8 @@ pub(super) fn paint_motion_foreground(
                 width,
                 height,
                 card_surface,
-                card_layout,
-                motion,
+                layout_at,
+                &motion.appearance,
                 &sample_offsets,
                 time,
                 card_filter,
@@ -440,8 +439,8 @@ fn paint_motion_blurred_card(
     width: i32,
     height: i32,
     surface: &ImageSurface,
-    base: CardLayout,
-    motion: &MotionState,
+    layout_at: impl Fn(f64) -> CardLayout,
+    appearance: &MotionAppearance,
     sample_offsets: &[f64],
     time: f64,
     filter: Filter,
@@ -470,8 +469,8 @@ fn paint_motion_blurred_card(
         draw_transformed_card(
             &scratch_context,
             surface,
-            base.with_pose(motion.sample(sample_t), motion.zoom_anchor_at(sample_t)),
-            &motion.appearance,
+            layout_at(sample_t),
+            appearance,
             1.0,
             MOTION_BLUR_MESH_DIVISIONS,
             filter,
