@@ -26,13 +26,16 @@ pub(in crate::capture::editor) struct FontEntry {
 
 pub(in crate::capture::editor) fn font_entries() -> Vec<FontEntry> {
     use pango::prelude::FontMapExt;
+    crate::typography::register_bundled_fonts();
     let mut entries = Vec::new();
     for family in pangocairo::FontMap::default().list_families() {
         let name = family.name().to_string();
         if !is_listed_font(&name) {
             continue;
         }
-        let category = if family.is_monospace() {
+        let category = if let Some(category) = crate::typography::bundled_font_category(&name) {
+            category
+        } else if family.is_monospace() {
             "Monospace"
         } else if is_serif_font(&name) {
             "Serif"
@@ -274,7 +277,9 @@ impl MotionFontPicker {
 fn font_category_order(category: &str) -> u8 {
     match category {
         "Serif" => 1,
-        "Monospace" => 2,
+        "Display" => 2,
+        "Handwriting" => 3,
+        "Monospace" => 4,
         _ => 0,
     }
 }

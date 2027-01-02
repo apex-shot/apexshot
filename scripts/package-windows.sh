@@ -303,6 +303,8 @@ echo "Staging the app's own assets"
 mkdir -p "$stage/share/apexshot/fonts" "$stage/share/apexshot/sounds" "$stage/share/apexshot/background-images"
 cp capture-overlay/assets/fonts/*.ttf "$stage/share/apexshot/fonts/"
 cp capture-overlay/assets/fonts/*LICENSE*.txt capture-overlay/assets/fonts/OFL.txt "$stage/share/apexshot/fonts/" 2>/dev/null || true
+# The title-font library and its licences, shared with the Linux packages.
+cp assets/fonts/library/* "$stage/share/apexshot/fonts/"
 cp assets/sounds/* "$stage/share/apexshot/sounds/"
 cp src/capture/editor/background-images/*.jpg "$stage/share/apexshot/background-images/"
 cp LICENSE "$stage/LICENSE"
@@ -329,6 +331,7 @@ for required in \
     bin/Qt5Core.dll \
     share/apexshot/fonts/DMSans-Regular.ttf \
     share/apexshot/fonts/Inter-Regular.ttf \
+    share/apexshot/fonts/Caveat.ttf \
     share/apexshot/sounds/camera.wav \
     share/glib-2.0/schemas/gschemas.compiled \
     lib/gdk-pixbuf-2.0/2.10.0/loaders.cache; do

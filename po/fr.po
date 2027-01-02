@@ -7622,3 +7622,42 @@ msgstr "Gris canon de fusil"
 
 msgid "Custom colour"
 msgstr "Couleur personnalisée"
+
+msgid "Sans Serif"
+msgstr "Sans empattement"
+
+msgid "Serif"
+msgstr "Avec empattement"
+
+msgid "Display"
+msgstr "Titrage"
+
+msgid "Handwriting"
+msgstr "Manuscrite"
+
+msgid "Monospace"
+msgstr "Chasse fixe"
+
+msgid "Together"
+msgstr "Ensemble"
+
+msgid "Lines"
+msgstr "Lignes"
+
+msgid "Words"
+msgstr "Mots"
+
+msgid "Letters"
+msgstr "Lettres"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} ne peut pas s'animer avec les options grisées."
+
+msgid "Frame the shot"
+msgstr "Cadrez"
+
+msgid "Then share it"
+msgstr "Puis partagez"
+
+msgid "Snap mark send"
+msgstr "Saisir noter envoyer"

@@ -7602,3 +7602,42 @@ msgstr "Grafite metálico"
 
 msgid "Custom colour"
 msgstr "Cor personalizada"
+
+msgid "Sans Serif"
+msgstr "Sem serifa"
+
+msgid "Serif"
+msgstr "Com serifa"
+
+msgid "Display"
+msgstr "Decorativa"
+
+msgid "Handwriting"
+msgstr "Manuscrita"
+
+msgid "Monospace"
+msgstr "Monoespaçada"
+
+msgid "Together"
+msgstr "Juntos"
+
+msgid "Lines"
+msgstr "Linhas"
+
+msgid "Words"
+msgstr "Palavras"
+
+msgid "Letters"
+msgstr "Letras"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} não pode ser animado pelas opções esmaecidas."
+
+msgid "Frame the shot"
+msgstr "Enquadre"
+
+msgid "Then share it"
+msgstr "E compartilhe"
+
+msgid "Snap mark send"
+msgstr "Capte marque envie"

@@ -159,6 +159,13 @@ package() {
         [ -f "$snd" ] && install -Dm644 "$snd" "$snd_dir/$(basename "$snd")"
     done
 
+    # ── Title fonts and their licences ────────────────────────
+    local font_dir="$pkgdir/usr/share/apexshot/fonts"
+    install -d "$font_dir"
+    for font in assets/fonts/library/*; do
+        [ -f "$font" ] && install -Dm644 "$font" "$font_dir/$(basename "$font")"
+    done
+
     install -Dm644 assets/upscaling/LICENSE "$pkgdir/usr/share/licenses/$pkgname/upscaling.LICENSE"
     install -Dm644 assets/face-redaction/LICENSE "$pkgdir/usr/share/licenses/$pkgname/face-redaction.LICENSE"
     install -Dm644 assets/text-redaction/LICENSE "$pkgdir/usr/share/licenses/$pkgname/text-redaction.LICENSE"

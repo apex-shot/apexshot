@@ -32,6 +32,7 @@ pub fn ui_scale() -> f64 {
 /// Call before laying out Pango text that may run off the main thread: Windows
 /// adds the bundled faces one thread at a time.
 pub fn use_bundled_fonts() {
+    crate::typography::register_bundled_fonts();
     #[cfg(all(target_os = "windows", not(test)))]
     crate::platform::register_thread_fonts();
 }

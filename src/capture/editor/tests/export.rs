@@ -703,7 +703,7 @@ fn transparent_export_rounds_the_card_like_a_filled_one() {
     // transparent canvas lands on the same size a filled one would.
     assert_eq!(out.dimensions(), (421, 316));
     assert_eq!(
-        out.get_pixel(11, 8)[3],
+        out.get_pixel(41, 31)[3],
         0,
         "the rounded corner at the card's top-left must stay transparent"
     );

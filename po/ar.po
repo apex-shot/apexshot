@@ -7530,3 +7530,42 @@ msgstr "رمادي معدني"
 
 msgid "Custom colour"
 msgstr "لون مخصص"
+
+msgid "Sans Serif"
+msgstr "بلا زوائد"
+
+msgid "Serif"
+msgstr "بزوائد"
+
+msgid "Display"
+msgstr "خطوط العرض"
+
+msgid "Handwriting"
+msgstr "خط اليد"
+
+msgid "Monospace"
+msgstr "أحادي المسافة"
+
+msgid "Together"
+msgstr "معًا"
+
+msgid "Lines"
+msgstr "الأسطر"
+
+msgid "Words"
+msgstr "الكلمات"
+
+msgid "Letters"
+msgstr "الأحرف"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "لا يمكن تحريك {effect} حسب الخيارات الباهتة."
+
+msgid "Frame the shot"
+msgstr "أطّر اللقطة"
+
+msgid "Then share it"
+msgstr "ثم شاركها"
+
+msgid "Snap mark send"
+msgstr "صوّر علّم أرسل"

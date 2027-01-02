@@ -1,24 +1,53 @@
 //! The Text tool owns the left editor and selects the corresponding right gallery.
 
-use super::{action, icons, widgets, Icon, Inspector, State, Theme};
+use super::{action, icons, widgets, Icon, Inspector, State, Theme, Tool};
 use crate::i18n;
 use crate::recording::editor::model::{
     MotionTextAlignment, MotionTextAnimation as Effect, MotionTextFormat, MotionTextScope,
-    MotionTextSegment, TextDirection, TextScale, MAX_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_SIZE,
+    MotionTextSegment, TextDirection, TextMovement, TextScale, MAX_MOTION_TEXT_SIZE,
+    MAX_MOTION_TEXT_TRANSITION_SECONDS, MIN_MOTION_TEXT_SIZE, MIN_MOTION_TEXT_TRANSITION_SECONDS,
     MIN_MOTION_TEXT_WIDTH,
 };
-use rune::{col, el, row, text_input, Cursor, El, TextEdit, TextStyle, Tx};
+use rune::{col, el, row, text_input, Color, Cursor, El, TextEdit, TextStyle, Tx};
 
 #[derive(Default)]
 pub(super) struct Controls {
     animate: bool,
+    /// Which piece of the Animate-by samples is lit.
+    sample_step: u64,
     phase: u8,
     pub(super) content: TextEdit,
+}
+
+/// An edit made under Exit belongs to Exit alone: a mirrored one first takes
+/// what it was showing as its own, and Enter stays as it is.
+fn own_exit(line: &mut MotionTextSegment, phase: u8) {
+    if phase != 2 || !line.format.mirror_enter_exit {
+        return;
+    }
+    line.format.exit_animation = line.animation.exit_counterpart();
+    line.format.exit_scope = Some(line.scope);
+    line.format.movement[2] = line.shown_movement(2);
+    line.format.exit_duration = line.phase_duration(0);
+    line.format.mirror_enter_exit = false;
+}
+
+/// Groups one stage. A stage with no grouping of its own follows Enter's, so it
+/// keeps the current one before Enter's changes.
+fn set_stage_scope(line: &mut MotionTextSegment, phase: u8, scope: MotionTextScope) {
+    if phase == 0 {
+        line.format.emphasis_scope.get_or_insert(line.scope);
+        if !line.format.mirror_enter_exit {
+            line.format.exit_scope.get_or_insert(line.scope);
+        }
+    }
+    line.set_phase_scope(phase, scope);
 }
 
 /// A hover uses a copy of the line with the same scope and timing that a click
 /// would assign. In particular Shimmer needs a continuous line or block.
 pub(super) fn choose_effect(line: &mut MotionTextSegment, phase: u8, effect: Effect) {
+    own_exit(line, phase);
     let scope = line.phase_scope(phase);
     match phase {
         1 => {
@@ -30,14 +59,12 @@ pub(super) fn choose_effect(line: &mut MotionTextSegment, phase: u8, effect: Eff
             }
             line.format.emphasis_animation = effect;
         }
-        2 => {
-            line.format.mirror_enter_exit = false;
-            line.format.exit_animation = effect;
-        }
+        2 => line.format.exit_animation = effect,
         _ => line.animation = effect,
     }
     if effect != Effect::None {
-        line.set_phase_scope(
+        set_stage_scope(
+            line,
             phase,
             if effect.supports_scope_in_phase(phase, scope) {
                 scope
@@ -72,145 +99,203 @@ impl Inspector {
         self.style.reset();
         if let Some(line) = self.model.selected_text_segment() {
             self.text.content.text.clone_from(&line.text);
-            self.model.playhead =
-                (line.start + line.entrance_seconds().max(0.5)).min((line.start + line.end) * 0.5);
+            // The still shows the line settled whatever the time; the
+            // playhead stands where the clip begins.
+            self.model.playhead = line.start;
+        }
+        // Typing carries on from the end of the line.
+        let end = self.text.content.text.len();
+        self.text.content.set_caret(end);
+    }
+
+    /// Puts the keyboard in the selected line's field, so typing shows on the
+    /// canvas.
+    pub(super) fn edit_content(&mut self, tx: &mut Tx) {
+        self.text.animate = false;
+        self.stop_playback();
+        tx.focus_and_reveal("motion-content", false);
+    }
+
+    /// The line being typed and the caret's byte in it, for the canvas. Only
+    /// while its field has the keyboard and the canvas shows the still.
+    pub(super) fn title_caret(&self) -> Option<(usize, usize)> {
+        let typing = self.tool == Some(Tool::Text)
+            && !self.text.animate
+            && !self.live()
+            && self.text.content.focused;
+        let index = self.model.selected_text.filter(|_| typing)?;
+        (index < self.model.text_segments.len()).then_some((index, self.text.content.focus))
+    }
+
+    /// Moves the Animate-by samples on while they are shown; true when they
+    /// changed. The editor holds the toolkit's own loops still, so they step
+    /// on its clock.
+    pub(in crate::capture::editor::rune_image_editor) fn step_samples(
+        &mut self,
+        now: f64,
+        tx: &mut Tx,
+    ) -> bool {
+        let shown = self.tool == Some(Tool::Text)
+            && self.text.animate
+            && self.model.selected_text_segment().is_some();
+        if !shown {
+            return false;
+        }
+        tx.request_poll();
+        let step = (now / SAMPLE_STEP_SECONDS) as u64;
+        std::mem::replace(&mut self.text.sample_step, step) != step
+    }
+
+    /// Applies `edit` to every line of the clip, so its lines animate alike.
+    fn edit_lines(&mut self, edit: impl Fn(&mut MotionTextSegment)) {
+        let indices: Vec<_> = self.model.text_group_indices().collect();
+        for i in indices {
+            edit(&mut self.model.text_segments[i]);
         }
     }
 
-    fn movement(&mut self) -> &mut crate::recording::editor::model::TextMovement {
-        let i = self
-            .model
-            .selected_text
-            .expect("movement controls require a selected line");
-        let format = &mut self.model.text_segments[i].format;
-        let phase = if self.text.phase == 2 && format.mirror_enter_exit {
-            0
-        } else {
-            self.text.phase
-        };
-        &mut format.movement[phase as usize]
+    fn edit_movement(&mut self, edit: impl Fn(&mut TextMovement)) {
+        let phase = self.text.phase;
+        self.edit_lines(|line| {
+            own_exit(line, phase);
+            edit(&mut line.format.movement[phase as usize]);
+        });
     }
 
     fn set_effect(&mut self, effect: Effect) {
-        let Some(index) = self.model.selected_text else {
+        let phase = self.text.phase;
+        self.edit_lines(|line| choose_effect(line, phase, effect));
+    }
+
+    fn set_scope(&mut self, scope: MotionTextScope) {
+        let phase = self.text.phase;
+        self.edit_lines(|line| {
+            own_exit(line, phase);
+            set_stage_scope(line, phase, scope);
+        });
+    }
+
+    fn toggle_mirror(&mut self) {
+        let Some(line) = self.model.selected_text_segment() else {
             return;
         };
-        choose_effect(
-            &mut self.model.text_segments[index],
-            self.text.phase,
-            effect,
-        );
+        let mirrored = !line.format.mirror_enter_exit;
+        self.edit_lines(|line| line.format.mirror_enter_exit = mirrored);
     }
 
     fn set_duration(&mut self, seconds: f64) {
-        let Some(i) = self.model.selected_text else {
-            return;
-        };
-        let line = &mut self.model.text_segments[i];
-        match self.text.phase {
+        let phase = self.text.phase;
+        self.edit_lines(|line| match phase {
             1 => line.format.emphasis_duration = seconds,
             2 if !line.format.mirror_enter_exit => line.format.exit_duration = seconds,
             _ if line.animation == Effect::Typewriter => {
-                self.model.set_selected_text_typewriter_time(seconds)
+                line.typewriter_time = seconds.clamp(0.0, MAX_MOTION_TEXT_TRANSITION_SECONDS)
             }
-            _ => self.model.set_selected_text_transition_duration(seconds),
-        }
+            _ => {
+                line.transition_duration = seconds.clamp(
+                    MIN_MOTION_TEXT_TRANSITION_SECONDS,
+                    MAX_MOTION_TEXT_TRANSITION_SECONDS,
+                )
+            }
+        });
     }
 }
 
-/// Sample text cut into the pieces that move, fading in the order they do.
-fn scope_picture(scope: MotionTextScope, active: bool, t: &Theme) -> El {
-    let chip = |step: usize, body: El| {
-        let strength = [1.0, 0.55, 0.3, 0.16][step.min(3)];
-        let fill = if active {
-            t.text.alpha(strength * 0.9)
-        } else {
-            t.text.alpha(strength * 0.2)
-        };
-        body.center().radius(5.0).fill(fill)
+const SAMPLE_STEP_SECONDS: f64 = 0.6;
+
+/// Whether the `unit`th of `count` pieces of a sample is lit at `step`: they
+/// take turns, and a sample in one piece goes on and off. Each grouping reads
+/// at a glance, moving or not.
+fn lit(unit: usize, count: usize, step: u64) -> bool {
+    match count as u64 {
+        0 | 1 => step % 3 != 2,
+        count => step % count == unit as u64,
+    }
+}
+
+/// Sample text whose pieces light the way the grouping moves them.
+fn scope_picture(scope: MotionTextScope, step: Option<u64>, ink: Color) -> El {
+    let size = if scope == MotionTextScope::Character {
+        17.0
+    } else {
+        11.0
     };
-    let word = |value: &str, step: usize, size: f32| {
-        let ink = if active && step == 0 { t.panel } else { t.text };
-        widgets::label(value, size, 700.0, ink)
+    let piece = |value: &str, unit: usize, count: usize| {
+        let on = step.is_none_or(|step| lit(unit, count, step));
+        widgets::label(value, size, 700.0, ink).opacity(if on { 1.0 } else { 0.22 })
     };
+    let lines = [i18n::t("Frame the shot"), i18n::t("Then share it")];
     match scope {
-        MotionTextScope::Character => row().gap(2.0).children(
-            ["T", "y", "p", "e"]
+        MotionTextScope::Character => row().gap(3.0).children(
+            ["S", "H", "O", "T"]
                 .into_iter()
                 .enumerate()
-                .map(|(i, c)| chip(i, el().size(18.0, 26.0)).child(word(c, i, 14.0))),
+                .map(|(i, letter)| piece(letter, i, 4)),
         ),
-        MotionTextScope::Word => row().gap(3.0).children(
-            [i18n::t("Go"), i18n::t("live"), i18n::t("now")]
-                .into_iter()
-                .enumerate()
-                .map(|(i, w)| chip(i, el().h(26.0).px(6.0)).child(word(&w, i, 13.0))),
-        ),
-        MotionTextScope::Line => col().gap(3.0).items_center().children(
-            [i18n::t("First line"), i18n::t("then next")]
-                .into_iter()
-                .enumerate()
-                .map(|(i, l)| chip(i, el().h(19.0).px(8.0)).child(word(&l, i, 11.0))),
-        ),
-        MotionTextScope::Block => chip(
-            0,
-            col()
-                .px(10.0)
-                .py(5.0)
-                .gap(1.0)
-                .child(word(&i18n::t("All lines"), 0, 11.0))
-                .child(word(&i18n::t("together"), 0, 11.0)),
-        ),
+        MotionTextScope::Word => {
+            let words = i18n::t("Snap mark send");
+            let words: Vec<_> = words.split_whitespace().collect();
+            row().gap(4.0).children(
+                words
+                    .iter()
+                    .enumerate()
+                    .map(|(i, word)| piece(word, i, words.len())),
+            )
+        }
+        MotionTextScope::Line => col()
+            .gap(1.0)
+            .items_center()
+            .children(lines.iter().enumerate().map(|(i, line)| piece(line, i, 2))),
+        MotionTextScope::Block => col()
+            .gap(1.0)
+            .items_center()
+            .children(lines.iter().map(|line| piece(line, 0, 1))),
     }
 }
 
-/// How the text is split, pictured on a filled cell that plays it on hover.
-fn scope_tile(
-    key: String,
-    name: &str,
-    selected: bool,
-    sample: super::preview::Sample,
-    picture: El,
-    m: &Inspector,
-    t: &Theme,
-) -> El {
-    let light = t.bg == rune::Color::WHITE;
-    let body = match m.hover_frame(sample) {
-        Some(frame) => el()
-            .key("choice-hover-preview")
-            .w_full()
-            .h(44.0)
-            .pixels_fit(frame, rune::SurfaceFit::Fit)
-            .inert(),
-        None => row().w_full().h(44.0).center().child(picture),
-    };
+/// How the text is split: a sample that moves that way, over its name. The
+/// chosen one is told by its accent colour.
+fn scope_tile(scope: MotionTextScope, step: u64, selected: bool, supported: bool, t: &Theme) -> El {
+    let name = i18n::t(match scope {
+        MotionTextScope::Block => "Together",
+        MotionTextScope::Line => "Lines",
+        MotionTextScope::Word => "Words",
+        MotionTextScope::Character => "Letters",
+    });
     col()
-        .key(key)
+        .key(format!("scope-{scope:?}"))
         .role("button")
-        .label(name.to_owned())
+        .label(name.clone())
         .checked(selected)
         .focusable(true)
+        .disabled(!supported)
+        .opacity(if supported { 1.0 } else { 0.35 })
         .w(0.0)
         .grow(1.0)
-        .h(68.0)
-        .radius(widgets::FIELD_RADIUS)
-        .clip_rounded(widgets::FIELD_RADIUS)
+        .gap(5.0)
         .items_center()
-        .justify_center()
-        .gap(2.0)
-        .fill(widgets::field_fill(t))
-        .hover(t.press)
-        .border(1.0, t.text.alpha(if selected { 0.85 } else { 0.0 }))
         .cursor(Cursor::Pointer)
-        .on_hover_change(move |s: &mut State, over, tx: &mut Tx| {
-            s.hover_effect(sample, over, light, tx)
-        })
-        .child(body)
+        .child(
+            col()
+                .key(format!("scope-sample-{scope:?}"))
+                .w_full()
+                .h(46.0)
+                .center()
+                .radius(widgets::FIELD_RADIUS + 2.0)
+                .clip_rounded(widgets::FIELD_RADIUS + 2.0)
+                .fill(widgets::field_fill(t))
+                .hover(t.press)
+                .child(scope_picture(
+                    scope,
+                    supported.then_some(step),
+                    if selected { t.accent } else { t.text },
+                )),
+        )
         .child(widgets::label(
-            name,
+            &name,
             10.0,
             if selected { 600.0 } else { 400.0 },
-            if selected { t.text } else { t.text_muted },
+            if selected { t.accent } else { t.text_muted },
         ))
 }
 
@@ -236,6 +321,9 @@ pub(super) fn empty(t: &Theme) -> El {
                     if let Some(i) = m.model.add_text_at(m.model.playhead) {
                         m.select_text(i);
                         s.reset_inspectors(tx);
+                        if !tx.by_keys() {
+                            s.motion.edit_content(tx);
+                        }
                     }
                 }),
         )
@@ -314,46 +402,47 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 )
                 .grow(1.0)
                 .w_full()
-                .on_press(|s: &mut State, _: &mut Tx| {
-                    let model = &mut s.motion.model;
-                    if let Some(i) = model.selected_text {
-                        let f = &mut model.text_segments[i].format;
-                        f.mirror_enter_exit = !f.mirror_enter_exit;
-                    }
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.motion.toggle_mirror();
+                    s.preview_title(2, tx);
                 }),
             );
             phase_section =
                 phase_section.child(widgets::property_row(&i18n::t("Mirror"), mirror, t));
         }
         let page = page.child(phase_section);
-        let effect = line.phase_effect(phase);
-        if effect == Effect::None {
+        let effect = shown_effect(line, phase);
+        let mirrored = phase == 2 && line.format.mirror_enter_exit;
+        let movement = line.shown_movement(phase);
+        // Movement on its own is a transition too, with a length and a grouping.
+        let moves = phase != 1
+            && (movement.direction != TextDirection::None || movement.scale != TextScale::None);
+        if effect == Effect::None && !moves {
             return page;
         }
         let duration = line.phase_duration(phase);
         let period = phase == 1;
-        let mirrored = phase == 2 && line.format.mirror_enter_exit;
-        let scopes: Vec<_> = MotionTextScope::ALL
-            .into_iter()
-            .filter(|&scope| effect.supports_scope_in_phase(phase, scope))
-            .map(|scope| {
-                let active = line.phase_scope(phase) == scope;
-                scope_tile(
-                    format!("scope-{scope:?}"),
-                    &i18n::t(scope.label()),
-                    active,
-                    super::preview::Sample::Scope(effect, phase, scope),
-                    scope_picture(scope, active, t),
-                    m,
-                    t,
-                )
-                .on_press(move |s: &mut State, _: &mut Tx| {
-                    s.motion
-                        .model
-                        .set_selected_text_scope_in_phase(if mirrored { 0 } else { phase }, scope)
+        let shown = line.phase_scope(phase);
+        let scopes: Vec<_> = [
+            MotionTextScope::Block,
+            MotionTextScope::Line,
+            MotionTextScope::Word,
+            MotionTextScope::Character,
+        ]
+        .into_iter()
+        .map(|scope| {
+            let supported = effect.supports_scope_in_phase(phase, scope);
+            let tile = scope_tile(scope, m.text.sample_step, shown == scope, supported, t);
+            if supported {
+                tile.on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.motion.set_scope(scope);
+                    s.preview_title(phase, tx);
                 })
-            })
-            .collect();
+            } else {
+                tile
+            }
+        })
+        .collect();
         let timing = widgets::panel_section("text-timing", t)
             .pb(12.0)
             .gap(8.0)
@@ -374,10 +463,29 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 !mirrored && (!period || effect.emphasis_loop_period().is_some()),
                 false,
             ));
-        let split = widgets::panel_section("text-split", t)
+        let mut split = widgets::panel_section("text-split", t)
             .pb(12.0)
+            .gap(8.0)
             .child(widgets::section_header(&i18n::t("Animate by"), t))
             .child(super::pairs(scopes));
+        if MotionTextScope::ALL
+            .into_iter()
+            .any(|scope| !effect.supports_scope_in_phase(phase, scope))
+        {
+            split = split.child(
+                widgets::label(
+                    &i18n::tfmt(
+                        "{effect} can't animate by the greyed options.",
+                        &[("effect", &i18n::t(effect.label()))],
+                    ),
+                    11.0,
+                    400.0,
+                    t.text_muted,
+                )
+                .key("text-scope-note")
+                .wrap(),
+            );
+        }
         return page.child(timing).child(split);
     }
     let mut header = widgets::section_header(&i18n::t("Content"), t).h(32.0);
@@ -395,10 +503,13 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 .press(t.press)
                 .cursor(Cursor::Pointer)
                 .child(icons::icon(Icon::Plus, 14.0, t.text_secondary))
-                .on_press(|s: &mut State, _: &mut Tx| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     s.close_menu();
                     if let Some(i) = s.motion.model.add_text_line() {
                         s.motion.select_text(i);
+                        if !tx.by_keys() {
+                            s.motion.edit_content(tx);
+                        }
                     }
                 }),
         );
@@ -419,9 +530,13 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                 )
                 .grow(1.0)
                 .w_full()
-                .on_press(move |s: &mut State, _: &mut Tx| {
+                .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.close_menu();
-                    s.motion.select_text(i)
+                    s.motion.select_text(i);
+                    // A keyboard pick stays on the tabs.
+                    if !tx.by_keys() {
+                        s.motion.edit_content(tx);
+                    }
                 })
                 .child(widgets::label(
                     &i18n::tfmt("Line {number}", &[("number", &(i + 1).to_string())]),
@@ -455,7 +570,17 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
                         .color(t.text)
                         .placeholder(i18n::t("Type your text"), t.text_muted)
                         .on_edit(|s: &mut State| &mut s.motion.text.content)
-                        .on_input_change(|s: &mut State, _: &mut Tx| s.motion.sync_content()),
+                        .on_input_change(|s: &mut State, _: &mut Tx| s.motion.sync_content())
+                        .on_focus_change(|s: &mut State, focused, tx: &mut Tx| {
+                            // The poll starts and stops the caret's blink.
+                            tx.request_poll();
+                            // A scrubbed frame gives way to the still, where
+                            // the caret is.
+                            if focused && s.motion.live() {
+                                s.motion.stop_playback();
+                                s.preview_dirty = true;
+                            }
+                        }),
                 ),
         )
         .child(widgets::field_slider(
@@ -674,11 +799,7 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
             .gap(8.0)
             .child(widgets::section_header(heading, t).h(32.0));
         if phase != 1 {
-            let movement = line.format.movement[if phase == 2 && line.format.mirror_enter_exit {
-                0
-            } else {
-                phase as usize
-            }];
+            let movement = line.shown_movement(phase);
             let mut scale = widgets::segment_tray("text-scales", t);
             for (value, name) in [
                 (TextScale::None, "⊘"),
@@ -694,7 +815,16 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                     )
                     .grow(1.0)
                     .w_full()
-                    .on_press(move |s: &mut State, _: &mut Tx| s.motion.movement().scale = value),
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.motion.edit_movement(|m| {
+                            m.scale = value;
+                            // A move of no strength would show nothing.
+                            if value != TextScale::None && m.strength == 0 {
+                                m.strength = 50;
+                            }
+                        });
+                        s.preview_title(phase, tx);
+                    }),
                 );
             }
             let mut direction = widgets::segment_tray("text-moves", t);
@@ -714,8 +844,14 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                     )
                     .grow(1.0)
                     .w_full()
-                    .on_press(move |s: &mut State, _: &mut Tx| {
-                        s.motion.movement().direction = value
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.motion.edit_movement(|m| {
+                            m.direction = value;
+                            if value != TextDirection::None && m.strength == 0 {
+                                m.strength = 50;
+                            }
+                        });
+                        s.preview_title(phase, tx);
                     }),
                 );
             }
@@ -730,7 +866,12 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                     100.0,
                     format!("{}%", movement.strength),
                     t,
-                    |s, v| s.motion.movement().strength = v.round() as u8,
+                    |s, v| {
+                        s.motion.edit_movement(|m| m.strength = v.round() as u8);
+                        // Shows the new distance, then plays it on release.
+                        s.motion.preview_title(s.motion.text.phase);
+                        s.preview_dirty = true;
+                    },
                     movement.direction != TextDirection::None || movement.scale != TextScale::None,
                     false,
                 ));
@@ -752,7 +893,10 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                     m,
                     t,
                 )
-                .on_press(move |s: &mut State, _: &mut Tx| s.motion.set_effect(effect)),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.motion.set_effect(effect);
+                    s.preview_title(phase, tx);
+                }),
             );
         }
         // Emphasis has no movement, so its heading alone would say nothing.
@@ -761,4 +905,208 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
         return page.child(effects);
     }
     super::style::panel(m, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::editor::rune_image_editor::{view, DEFAULT_WIDTH};
+    use rune::{Env, Runtime};
+    use MotionTextScope::{Block, Character, Line, Word};
+
+    fn settle(rt: &mut Runtime<State>) {
+        // Time moves on, so a tile's outline finishes fading in or out.
+        thread_local!(static NOW: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) });
+        for _ in 0..4 {
+            rt.invalidate();
+            rt.frame(NOW.with(|now| {
+                now.set(now.get() + 0.5);
+                now.get()
+            }));
+        }
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        rt.click(key);
+        settle(rt);
+    }
+
+    /// The Animate page of a title with two lines.
+    fn runtime(name: &str) -> Runtime<State> {
+        let path = std::env::temp_dir().join(format!(
+            "apexshot-rune-animate-{name}-{}.png",
+            std::process::id()
+        ));
+        image::RgbaImage::from_pixel(400, 300, image::Rgba([40, 90, 160, 255]))
+            .save(&path)
+            .unwrap();
+        let state = State::load(Some(path)).unwrap();
+        let mut rt = Runtime::new(state, view, (DEFAULT_WIDTH, 1100.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in [
+            "switch-motion",
+            "motion-text-tab",
+            "motion-text-add",
+            "text-new",
+            "motion-animate",
+        ] {
+            press(&mut rt, key);
+        }
+        assert_eq!(rt.state.motion.model.text_segments.len(), 2);
+        rt
+    }
+
+    /// What every line of the clip groups Enter, Emphasis and Exit by.
+    fn scopes(rt: &Runtime<State>) -> Vec<[MotionTextScope; 3]> {
+        let lines = rt.state.motion.model.text_segments.iter();
+        lines
+            .map(|line| [0, 1, 2].map(|phase| line.phase_scope(phase)))
+            .collect()
+    }
+
+    /// The grouping tiles whose name and sample are in the accent colour.
+    fn chosen(rt: &Runtime<State>) -> Vec<String> {
+        let orange: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                element
+                    .text_color
+                    .is_some_and(|color| color.r > color.b + 0.3)
+            })
+            .collect();
+        ["Block", "Line", "Word", "Character"]
+            .into_iter()
+            .filter(|scope| {
+                let tile = format!("scope-{scope}");
+                orange.iter().any(|element| element.path.contains(&tile))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn disabled(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some(key) && element.disabled)
+    }
+
+    #[test]
+    fn each_stage_takes_its_own_effect_and_grouping_on_every_line() {
+        let mut rt = runtime("stages");
+        press(&mut rt, "text-effect-Fade");
+        press(&mut rt, "scope-Line");
+        assert_eq!(scopes(&rt), [[Line, Character, Character]; 2]);
+        assert_eq!(chosen(&rt), ["Line"]);
+
+        press(&mut rt, "text-phase-1");
+        press(&mut rt, "text-effect-Wave");
+        assert_eq!(chosen(&rt), ["Character"]);
+        // Wave moves letters or words, and the panel says so.
+        assert!(disabled(&rt, "scope-Block") && disabled(&rt, "scope-Line"));
+        assert!(!disabled(&rt, "scope-Word"));
+        assert!(rt.find("text-scope-note").is_some());
+        press(&mut rt, "scope-Word");
+        assert_eq!(scopes(&rt), [[Line, Word, Character]; 2]);
+
+        press(&mut rt, "text-phase-2");
+        press(&mut rt, "text-effect-Fade");
+        press(&mut rt, "scope-Block");
+        assert_eq!(scopes(&rt), [[Line, Word, Block]; 2]);
+        for line in &rt.state.motion.model.text_segments {
+            assert_eq!(
+                [0, 1, 2].map(|phase| line.phase_effect(phase)),
+                [Effect::Fade, Effect::Wave, Effect::Fade]
+            );
+        }
+
+        let enter = rt.state.motion.model.text_segments[0].transition_duration;
+        press(&mut rt, "text-duration");
+        let lines = &rt.state.motion.model.text_segments;
+        assert!(lines[0].format.exit_duration > 0.5);
+        assert_eq!(lines[0].format.exit_duration, lines[1].format.exit_duration);
+        assert!(lines.iter().all(|line| line.transition_duration == enter));
+
+        for (phase, scope) in [
+            ("text-phase-0", "Line"),
+            ("text-phase-1", "Word"),
+            ("text-phase-2", "Block"),
+        ] {
+            press(&mut rt, phase);
+            assert_eq!(chosen(&rt), [scope]);
+        }
+    }
+
+    #[test]
+    fn a_choice_under_a_mirrored_exit_leaves_enter_alone() {
+        let mut rt = runtime("mirror");
+        // Movement alone is a transition, so it can be grouped.
+        press(&mut rt, "text-direction-Up");
+        assert!(rt.find("scope-Word").is_some());
+        press(&mut rt, "text-effect-Fade");
+        press(&mut rt, "text-phase-2");
+        press(&mut rt, "text-mirror");
+        let lines = &rt.state.motion.model.text_segments;
+        assert!(lines.iter().all(|line| line.format.mirror_enter_exit));
+        assert_eq!(chosen(&rt), ["Character"]);
+
+        press(&mut rt, "scope-Word");
+        assert_eq!(chosen(&rt), ["Word"]);
+        for line in &rt.state.motion.model.text_segments {
+            assert!(!line.format.mirror_enter_exit);
+            assert_eq!(line.format.exit_animation, Effect::Fade);
+            assert_eq!(line.format.movement[2].direction, TextDirection::Down);
+            assert_eq!(line.phase_scope(0), Character);
+            assert_eq!(line.phase_scope(2), Word);
+        }
+
+        press(&mut rt, "text-mirror");
+        press(&mut rt, "text-direction-Left");
+        for line in &rt.state.motion.model.text_segments {
+            assert!(!line.format.mirror_enter_exit);
+            assert_eq!(line.format.movement[0].direction, TextDirection::Up);
+            assert_eq!(line.format.movement[2].direction, TextDirection::Left);
+        }
+    }
+
+    #[test]
+    fn grouping_samples_each_light_their_own_pieces_in_turn() {
+        let mut rt = runtime("samples");
+        press(&mut rt, "text-effect-Fade");
+        // Which pieces of a sample are lit after polling at `now`.
+        let lit_at = |rt: &mut Runtime<State>, now: f64, scope: MotionTextScope| {
+            rt.update(|s, tx| {
+                crate::capture::editor::rune_image_editor::poll(s, now, tx);
+            });
+            // Twice over, so a fading piece has arrived.
+            for later in [10.0, 20.0] {
+                rt.invalidate();
+                rt.frame(now + later);
+            }
+            let sample = format!("scope-sample-{scope:?}");
+            rt.elements()
+                .into_iter()
+                .filter(|element| element.text.is_some() && element.path.contains(&sample))
+                .map(|element| element.opacity > 0.6)
+                .collect::<Vec<_>>()
+        };
+        for (scope, pieces) in [(Block, 2), (Line, 2), (Word, 3), (Character, 4)] {
+            let frames: Vec<_> = (0..12)
+                .map(|step| lit_at(&mut rt, 0.6 * f64::from(step) + 0.3, scope))
+                .collect();
+            assert!(frames.iter().all(|frame| frame.len() == pieces));
+            assert!(
+                frames.windows(2).any(|pair| pair[0] != pair[1]),
+                "{scope:?} does not move: {frames:?}"
+            );
+            for frame in &frames {
+                let on = frame.iter().filter(|on| **on).count();
+                if scope == Block {
+                    assert!(on == 0 || on == pieces, "{frame:?}");
+                } else {
+                    assert_eq!(on, 1, "{scope:?} {frame:?}");
+                }
+            }
+        }
+    }
 }

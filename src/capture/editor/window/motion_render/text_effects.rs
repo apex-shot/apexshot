@@ -11,11 +11,21 @@ struct TextEffectFrame {
     elapsed: f64,
     duration: f64,
     strength: f64,
+    /// The time over which staggered units take their turns.
+    turns: f64,
+    /// Where this line's units start among the units of its clip, and how
+    /// many the clip has; both zero for a line on its own.
+    first: usize,
+    total: usize,
+    /// The box every line of a Block clip moves about, in this line's
+    /// layout coordinates.
+    block: Option<[f64; 4]>,
 }
 
 impl TextEffectFrame {
     fn emphasis(line: &MotionTextSegment, time: f64) -> Option<Self> {
         let (elapsed, duration, strength) = line.emphasis_sample(time)?;
+        let (start, end) = line.emphasis_window();
         Some(Self {
             effect: line.phase_effect(1),
             movement: line.format.movement[1],
@@ -24,18 +34,17 @@ impl TextEffectFrame {
             elapsed,
             duration,
             strength,
+            turns: duration.min(end - start),
+            first: 0,
+            total: 0,
+            block: None,
         })
     }
 
     fn at(line: &MotionTextSegment, time: f64) -> Option<Self> {
         for phase in [2, 0, 1] {
             let effect = line.phase_effect(phase);
-            let index = if phase == 2 && line.format.mirror_enter_exit {
-                0
-            } else {
-                phase as usize
-            };
-            let movement = line.format.movement[index];
+            let movement = line.painted_movement(phase);
             if effect != Effect::None
                 || movement.direction != TextDirection::None
                 || movement.scale != TextScale::None
@@ -43,7 +52,7 @@ impl TextEffectFrame {
                 if phase == 1 {
                     return Self::emphasis(line, time);
                 }
-                let duration = line.phase_duration(phase);
+                let duration = line.transition_seconds(phase);
                 let elapsed = if phase == 2 {
                     line.end - time
                 } else {
@@ -60,6 +69,10 @@ impl TextEffectFrame {
                     elapsed,
                     duration,
                     strength: 1.0,
+                    turns: duration,
+                    first: 0,
+                    total: 0,
+                    block: None,
                 });
             }
         }
@@ -74,17 +87,23 @@ impl TextEffectFrame {
         } else if steps == 0.0 || self.scope == MotionTextScope::Block {
             0.0
         } else {
-            self.duration
-                * match self.effect {
-                    Effect::Typewriter | Effect::TypewriterOut => steps / (steps + 1.0),
-                    Effect::Cascade
-                    | Effect::CascadeOut
-                    | Effect::LettersRise
-                    | Effect::LettersSink => 0.75,
-                    Effect::Focus => 0.65,
-                    Effect::Pop | Effect::PopOut => 0.45,
-                    Effect::ScatterIn | Effect::ScatterOut => 0.55,
-                    _ => 0.0,
+            self.turns
+                * match (self.phase, self.effect) {
+                    // These already travel from unit to unit by rank.
+                    (1, Effect::Wave | Effect::Twinkle) => 0.0,
+                    (1, _) => 0.5,
+                    (_, Effect::Typewriter | Effect::TypewriterOut) => steps / (steps + 1.0),
+                    (
+                        _,
+                        Effect::Cascade
+                        | Effect::CascadeOut
+                        | Effect::LettersRise
+                        | Effect::LettersSink,
+                    ) => 0.75,
+                    (_, Effect::Focus) => 0.65,
+                    (_, Effect::Pop | Effect::PopOut) => 0.45,
+                    (_, Effect::ScatterIn | Effect::ScatterOut) => 0.55,
+                    _ => 0.5,
                 }
         };
         let delay = rank as f64 * spread / steps.max(1.0);
@@ -137,29 +156,122 @@ fn text_units(layout: &pango::Layout, frame: TextEffectFrame) -> Vec<TextUnit> {
     }
     let n = units.len();
     if frame.scope == MotionTextScope::Block || n > 512 {
-        let (_, bounds) = layout.pixel_extents();
+        let shared = frame.block.filter(|_| frame.scope == MotionTextScope::Block);
+        let [x, y, w, h] = shared.unwrap_or_else(|| {
+            let (_, bounds) = layout.pixel_extents();
+            [bounds.x(), bounds.y(), bounds.width(), bounds.height()].map(f64::from)
+        });
         return vec![TextUnit {
-            x: bounds.x().into(),
-            y: bounds.y().into(),
-            w: bounds.width().into(),
-            h: bounds.height().into(),
+            x,
+            y,
+            w,
+            h,
             rank: 0,
         }];
     }
-    let mut order: Vec<usize> = (0..n).collect();
+    // The order runs over the whole clip, not over each line of it.
+    let total = frame.total.max(frame.first + n);
+    let mut order: Vec<usize> = (0..total).collect();
     match frame.movement.order {
         TextOrder::Forward => {}
         TextOrder::Reverse => order.reverse(),
-        TextOrder::Center => order.sort_by_key(|i| (2 * i + 1).abs_diff(n)),
+        TextOrder::Center => order.sort_by_key(|i| (2 * i + 1).abs_diff(total)),
         // A stable permutation avoids flicker between preview and export.
         TextOrder::Shuffle => {
             order.sort_by_key(|i| (*i as u32 + 1).wrapping_mul(2654435761).rotate_left(7))
         }
     }
     for (rank, index) in order.into_iter().enumerate() {
-        units[index].rank = rank;
+        if let Some(unit) = index
+            .checked_sub(frame.first)
+            .and_then(|i| units.get_mut(i))
+        {
+            unit.rank = rank;
+        }
     }
     units
+}
+
+/// One line of a clip as the painter sees it.
+struct ClipLine<'a> {
+    segment: &'a MotionTextSegment,
+    layout: &'a pango::Layout,
+    to_stage: Matrix,
+}
+
+/// Places `frame`, made for line `at`, among the lines of its clip that move
+/// the same way: letters, words and lines take turns down the whole title, and
+/// a block moves as one.
+fn share_clip_frame(
+    mut frame: TextEffectFrame,
+    at: usize,
+    lines: &[ClipLine],
+) -> TextEffectFrame {
+    let base = frame;
+    let effect = lines[at].segment.phase_effect(base.phase);
+    let alike = |line: &ClipLine| {
+        line.segment.phase_effect(base.phase) == effect
+            && line.segment.phase_scope(base.phase) == base.scope
+    };
+    if base.scope == MotionTextScope::Block {
+        let Ok(back) = lines[at].to_stage.try_invert() else {
+            return frame;
+        };
+        let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+        let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for line in lines.iter().filter(|line| alike(line)) {
+            let (_, logical) = line.layout.pixel_extents();
+            let to_own = motion_text_compose(&back, &line.to_stage);
+            for x in [logical.x(), logical.x() + logical.width()] {
+                for y in [logical.y(), logical.y() + logical.height()] {
+                    let (x, y) = to_own.transform_point(x.into(), y.into());
+                    left = left.min(x);
+                    right = right.max(x);
+                    top = top.min(y);
+                    bottom = bottom.max(y);
+                }
+            }
+        }
+        if right > left && bottom > top {
+            frame.block = Some([left, top, right - left, bottom - top]);
+        }
+    } else {
+        for (index, line) in lines.iter().enumerate().filter(|(_, line)| alike(line)) {
+            let count = text_units(line.layout, base).len();
+            if index < at {
+                frame.first += count;
+            }
+            frame.total += count;
+        }
+    }
+    frame
+}
+
+/// The part of the title a unit paints. Where no other unit of the line lies
+/// beyond it, it reaches further, so shadows, outlines and overhanging strokes
+/// are not cut at the line's box.
+fn unit_cell(units: &[TextUnit], index: usize, reach: f64) -> TextUnit {
+    let mut cell = units[index];
+    let row = |other: &TextUnit| (other.y - cell.y).abs() < 0.5;
+    let left = !units.iter().any(|other| row(other) && other.x < cell.x);
+    let right = !units.iter().any(|other| row(other) && other.x > cell.x);
+    let above = !units.iter().any(|other| other.y < cell.y - 0.5);
+    let below = !units.iter().any(|other| other.y > cell.y + 0.5);
+    if left {
+        cell.x -= reach;
+        cell.w += reach;
+    }
+    if right {
+        cell.w += reach;
+    }
+    if above {
+        cell.y -= reach;
+        cell.h += reach;
+    }
+    if below {
+        cell.h += reach;
+    }
+    cell
 }
 
 /// A soft gaussian brightness wave travelling across the units of a text.
@@ -265,7 +377,6 @@ fn text_unit_motion(
         }
     } else if exit {
         match frame.effect {
-            Effect::None => opacity = 1.0,
             Effect::Typewriter | Effect::TypewriterOut => {
                 opacity = if p > 0.0 { 1.0 } else { 0.0 };
             }
@@ -305,7 +416,6 @@ fn text_unit_motion(
         }
     } else {
         match frame.effect {
-            Effect::None => opacity = 1.0,
             Effect::Typewriter | Effect::TypewriterOut => {
                 opacity = if p > 0.0 { 1.0 } else { 0.0 };
             }
@@ -455,7 +565,8 @@ fn paint_text_effect_layered(
     paint: impl Fn(),
 ) {
     let units = text_units(layout, frame);
-    let unit_count = units.len();
+    let unit_count = frame.total.max(units.len());
+    let reach = font * 0.3;
     let base_pattern = {
         let _ = cr.save();
         let (_, bounds) = layout.pixel_extents();
@@ -481,11 +592,12 @@ fn paint_text_effect_layered(
     // bounds so the outer transition never crops strokes the scaling moved.
     let (pattern, under_units) = if let Some(under_frame) = under {
         let under_units = text_units(layout, under_frame);
+        let under_count = under_frame.total.max(under_units.len());
         let under_motions: Vec<_> = under_units
             .iter()
             .enumerate()
             .map(|(index, unit)| {
-                text_unit_motion(under_frame, unit, index, under_units.len(), font)
+                text_unit_motion(under_frame, unit, under_frame.first + index, under_count, font)
             })
             .collect();
         let _ = cr.save();
@@ -497,7 +609,8 @@ fn paint_text_effect_layered(
             let _ = cr.save();
             apply_unit_motion(cr, unit, motion, font);
             if under_units.len() > 1 {
-                cr.rectangle(unit.x, unit.y, unit.w, unit.h);
+                let cell = unit_cell(&under_units, index, reach);
+                cr.rectangle(cell.x, cell.y, cell.w, cell.h);
                 cr.clip();
             }
             let _ = cr.set_source(&base_pattern);
@@ -512,20 +625,22 @@ fn paint_text_effect_layered(
         (base_pattern, None)
     };
     for (index, unit) in units.iter().enumerate() {
-        let Some(motion) = text_unit_motion(frame, unit, index, unit_count, font) else {
+        let Some(motion) = text_unit_motion(frame, unit, frame.first + index, unit_count, font)
+        else {
             continue;
         };
         let _ = cr.save();
         apply_unit_motion(cr, unit, motion, font);
         let mut gradient_span = (unit.x, unit.x + unit.w.max(1.0));
-        if unit_count > 1 {
+        if units.len() > 1 {
+            let cell = unit_cell(&units, index, reach);
             let mut clipped = false;
             if let Some((under_units, under_motions)) = &under_units {
                 if let Some(under_index) = under_unit_index(unit, under_units) {
                     if let Some(under_motion) = under_motions[under_index] {
                         let corners = transformed_unit_corners(
                             &under_units[under_index],
-                            unit,
+                            &cell,
                             under_motion,
                             font,
                         );
@@ -545,7 +660,7 @@ fn paint_text_effect_layered(
                 }
             }
             if !clipped {
-                cr.rectangle(unit.x, unit.y, unit.w, unit.h);
+                cr.rectangle(cell.x, cell.y, cell.w, cell.h);
                 cr.clip();
             }
         }
@@ -635,20 +750,28 @@ pub(in crate::capture::editor) fn paint_text_tile(
         color.green().into(),
         color.blue().into(),
     );
-    for (line, layout, font, w, h) in layouts {
+    let mut top = 0.0;
+    let clip: Vec<_> = layouts
+        .iter()
+        .map(|(line, layout, _, w, h)| {
+            let placed = ClipLine {
+                segment: line,
+                layout,
+                to_stage: Matrix::new(1.0, 0.0, 0.0, 1.0, -f64::from(*w) * 0.5, top),
+            };
+            top += f64::from(*h);
+            placed
+        })
+        .collect();
+    for (at, (line, layout, font, w, h)) in layouts.iter().enumerate() {
         let _ = cr.save();
-        cr.translate(-f64::from(w) * 0.5, 0.0);
+        cr.translate(-f64::from(*w) * 0.5, 0.0);
         let paint = || {
             cr.move_to(0.0, 0.0);
-            pangocairo::functions::show_layout(cr, &layout);
+            pangocairo::functions::show_layout(cr, layout);
         };
         if let Some((effect, phase, elapsed)) = sample {
             let duration = line.phase_duration(phase).max(0.05);
-            let index = if phase == 2 && line.format.mirror_enter_exit {
-                0
-            } else {
-                phase as usize
-            };
             let elapsed = match phase {
                 1 => elapsed % duration,
                 2 => {
@@ -667,20 +790,25 @@ pub(in crate::capture::editor) fn paint_text_tile(
                 effect,
                 phase,
                 scope: line.phase_scope(phase),
-                movement: line.format.movement[index],
+                movement: line.painted_movement(phase),
                 duration,
                 elapsed,
                 // In the small gallery tile a short title can sit almost
                 // entirely inside the band. Increase the contrast of the
                 // sweep here only, leaving the composition unchanged.
                 strength: if effect == Effect::Shimmer { 1.8 } else { 1.0 },
+                turns: duration,
+                first: 0,
+                total: 0,
+                block: None,
             };
-            paint_text_effect(cr, &layout, frame, font, paint);
+            let frame = share_clip_frame(frame, at, &clip);
+            paint_text_effect(cr, layout, frame, *font, paint);
         } else {
             paint();
         }
         let _ = cr.restore();
-        cr.translate(0.0, f64::from(h));
+        cr.translate(0.0, f64::from(*h));
     }
     let _ = cr.restore();
 }

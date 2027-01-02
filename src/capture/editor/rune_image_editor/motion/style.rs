@@ -164,14 +164,9 @@ impl Inspector {
                     list = list.child(widgets::vdivider(t));
                 }
                 category = entry.category;
-                list = list.child(
-                    row()
-                        .w_full()
-                        .px(10.0)
-                        .h(28.0)
-                        .items_center()
-                        .child(widgets::label(category, 12.0, 500.0, t.text_secondary)),
-                );
+                list = list.child(row().w_full().px(10.0).h(28.0).items_center().child(
+                    widgets::label(&i18n::t(category), 12.0, 500.0, t.text_secondary),
+                ));
             }
             let selected = *current == entry.name;
             let family = entry.name.clone();
@@ -415,11 +410,13 @@ fn font_button(family: &str, t: &Theme) -> El {
 }
 
 fn toggle(key: &str, name: &str, on: bool, change: Change, t: &Theme) -> El {
+    // A zero basis shares the tray equally, whatever each segment holds.
     widgets::segment(key.to_owned(), "", on, t)
         .label(name.to_owned())
         .help(name.to_owned())
+        .w(0.0)
+        .min_w(0.0)
         .grow(1.0)
-        .w_full()
         .on_press(move |s: &mut State, _: &mut Tx| s.motion.change(change.clone()))
 }
 
@@ -431,8 +428,13 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
         .and_then(|w| w.font_family.as_deref())
         .unwrap_or(&f.font_family);
     let size = line.size * word.and_then(|w| w.size_scale).unwrap_or(1.0);
-    let weight = word.and_then(|w| w.weight).unwrap_or(f.weight);
-    let bold = word.and_then(|w| w.bold).unwrap_or(f.bold) || weight >= 700;
+    let own_weight = word.and_then(|w| w.weight);
+    let weight = own_weight.unwrap_or(f.weight);
+    // As painted: a word's own weight beats the line's Bold.
+    let bold = word
+        .and_then(|w| w.bold)
+        .unwrap_or(f.bold && own_weight.is_none())
+        || weight >= 700;
     let italic = word.and_then(|w| w.italic).unwrap_or(f.italic);
     let shadow = word.and_then(|w| w.shadow).unwrap_or(f.shadow);
     let spacing = word
@@ -514,7 +516,13 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
             true,
             false,
         ))
-        .child(widgets::property_row(&i18n::t("Weight"), weights, t))
+        // Three named weights need the panel's whole width.
+        .child(
+            col()
+                .w_full()
+                .child(widgets::property_label(&i18n::t("Weight"), t))
+                .child(weights),
+        )
         .child(widgets::property_row(&i18n::t("Style"), styles, t))
         .child(widgets::field_slider(
             "motion-line-spacing",
@@ -557,6 +565,65 @@ pub(super) fn panel(m: &Inspector, t: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_weight_segments_share_the_tray_and_show_the_choice() {
+        use crate::capture::editor::rune_image_editor::{view, DEFAULT_WIDTH};
+        use rune::{Env, Runtime};
+
+        let path =
+            std::env::temp_dir().join(format!("apexshot-rune-weights-{}.png", std::process::id()));
+        image::RgbaImage::from_pixel(400, 300, image::Rgba([40, 90, 160, 255]))
+            .save(&path)
+            .unwrap();
+        let state = State::load(Some(path)).unwrap();
+        let mut rt = Runtime::new(state, view, (DEFAULT_WIDTH, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            rt.click(key);
+            for _ in 0..2 {
+                rt.invalidate();
+                rt.frame(0.016);
+            }
+        };
+        for key in ["switch-motion", "motion-text-tab", "motion-text-add"] {
+            press(&mut rt, key);
+        }
+        press(&mut rt, "motion-weight-300");
+        let line = rt.state.motion.model.selected_text_segment().unwrap();
+        assert_eq!((line.format.weight, line.format.bold), (300, false));
+
+        let elements = rt.elements();
+        let segments = [
+            ("motion-weight-300", "Light"),
+            ("motion-weight-400", "Regular"),
+            ("motion-weight-500", "Medium"),
+        ]
+        .map(|(key, name)| {
+            let segment = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .expect(key);
+            let [x, y, w, h] = segment.rect;
+            let label = elements
+                .iter()
+                .find(|element| {
+                    let [left, top, width, _] = element.rect;
+                    element.text.as_deref() == Some(name)
+                        && left + width / 2.0 > x
+                        && left + width / 2.0 < x + w
+                        && top >= y - 1.0
+                        && top < y + h
+                })
+                .expect(name);
+            // Room is left on both sides of the longest name.
+            assert!(label.rect[2] + 6.0 <= w, "{name}: {} in {w}", label.rect[2]);
+            (w, segment.fill.a > 0.0)
+        });
+        let [(light, chosen), (regular, other), (medium, third)] = segments;
+        assert!((light - regular).abs() < 0.5 && (medium - regular).abs() < 0.5);
+        assert!(chosen && !other && !third);
+    }
 
     #[test]
     fn styling_selected_words_and_then_the_line_keeps_unrelated_overrides() {

@@ -9,6 +9,8 @@ use super::theme::{self, Theme};
 use super::widgets;
 use super::{toolbar, RuneImageEditorState};
 
+pub(super) const FRAME_RADIUS: f32 = 24.0;
+
 pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El {
     let canvas = el()
         .key("canvas")
@@ -109,14 +111,34 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                     .radius(s.frame_radius())
                     .pixels_fit(pixels, SurfaceFit::Stretch)
             };
+            // Keep the guide behind the picture so the tint only reaches
+            // transparent pixels. The same guide stays up during playback.
+            let canvas = if s.transparent_frame() {
+                canvas.child(
+                    el().key("frame-guide")
+                        .absolute(x, y)
+                        .size(w, h)
+                        .radius(FRAME_RADIUS)
+                        .fill(t.text.alpha(0.025))
+                        .border(1.0, t.swatch_ring)
+                        .inert(),
+                )
+            } else {
+                canvas
+            };
             let canvas = if s.layered {
                 canvas.child(layer("backdrop", &s.backdrop).absolute(x, y))
             } else {
                 canvas
             };
             // In Motion the card moves aside for the titles, as in the video,
-            // and the frame crops it.
-            let shift = s.motion.card_shift(s.title_scene()).unwrap_or_default();
+            // and the frame crops it. A picture that holds its own backdrop
+            // arrives with the card already moved.
+            let shift = s
+                .motion
+                .card_shift(s.title_scene())
+                .filter(|_| s.layered)
+                .unwrap_or_default();
             canvas.child(
                 el().key("card-frame")
                     .absolute(x, y)
@@ -126,17 +148,6 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
             )
         } else {
             canvas
-        };
-        // A played frame skips the overlay, so its outline is an element.
-        let canvas = match s.image_rect() {
-            Some((x, y, w, h)) if s.motion.live() && s.transparent_frame() => canvas.child(
-                el().absolute(x, y)
-                    .size(w, h)
-                    .radius(24.0)
-                    .border(1.0, rune::Color::WHITE.alpha(0.2))
-                    .inert(),
-            ),
-            _ => canvas,
         };
         let canvas = match s.paint_overlay() {
             Some(layer) => canvas.child(

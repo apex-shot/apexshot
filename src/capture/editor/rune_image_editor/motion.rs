@@ -90,6 +90,11 @@ impl Inspector {
         self.clip_menu.is_some()
     }
 
+    /// Keeps the Screenshot lane's picture; true when it changed.
+    pub(super) fn keep_film(&mut self, source: &std::sync::Arc<image::RgbaImage>) -> bool {
+        self.active() && self.timeline.keep_film(source)
+    }
+
     pub(super) fn titles(&self) -> Option<&MotionState> {
         (self.active() && !self.model.text_segments.is_empty()).then_some(&self.model)
     }
@@ -135,6 +140,9 @@ impl Inspector {
             .or_else(|| model.text_segments.first())?;
         model.playhead =
             (line.start + line.entrance_seconds().max(0.5)).min((line.start + line.end) * 0.5);
+        for line in &mut model.text_segments {
+            line.settle_animation();
+        }
         Some(model)
     }
 
@@ -218,7 +226,7 @@ impl Inspector {
         self.model.selected_text = None;
         self.model.selected = self.model.segments.get(index).map(|_| index);
         if let Some(clip) = self.model.selected_segment() {
-            self.model.playhead = clip.start + clip.duration().min(clip.timing.transition_duration);
+            self.model.playhead = clip.start;
         }
     }
 }
@@ -369,8 +377,9 @@ impl State {
 
     /// Called after every event, so no control has to record its own edit.
     pub(super) fn record_motion_history(&mut self, now: f64) {
-        // Playback only moves the playhead.
-        if !self.motion.active() || self.motion.playing() {
+        // Playback only moves the playhead. A title preview starts with an
+        // edit, which has to be recorded at once.
+        if !self.motion.active() || (self.motion.playing() && !self.motion.previewing_title()) {
             return;
         }
         if let Some(step) = self.motion_step() {

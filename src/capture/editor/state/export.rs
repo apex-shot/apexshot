@@ -28,12 +28,14 @@ pub(crate) struct PoseScene {
     >,
     /// Drawing for playback: cheaper filtering and shadow.
     pub(crate) playing: std::cell::Cell<bool>,
-    /// Motion poses a card as its video does; only a still shrinks a tilted
-    /// card to keep it inside the frame.
-    pub(crate) motion: std::cell::Cell<bool>,
+    /// How far the card stands aside for Motion's titles, as a part of the
+    /// canvas. The backdrop stays where it is.
+    pub(crate) shift: std::cell::Cell<(f64, f64)>,
     layout: CompositionLayout,
     background: RgbaImage,
     card: cairo::ImageSurface,
+    /// The width the shadow's reach is measured in; `card` may hold more.
+    source_width: u32,
     appearance: crate::recording::editor::model::MotionAppearance,
     /// The backdrop at recently drawn sizes; resizing it costs more than a pose.
     resized: std::cell::RefCell<Vec<RgbaImage>>,
@@ -50,6 +52,16 @@ impl PoseScene {
     /// The untilted composition, in source pixels.
     pub(crate) fn canvas_size(&self) -> (f64, f64) {
         (self.layout.canvas_width, self.layout.canvas_height)
+    }
+
+    /// Redraws the card from a copy of the still with more or fewer pixels.
+    /// The layout and backdrop stay, so only the card's detail changes.
+    #[cfg(feature = "rune-image-editor")]
+    pub(crate) fn set_card_source(&mut self, still: &EditorState) -> Result<(), EditorError> {
+        let card = still.to_motion_card_image()?;
+        self.card = rgba_image_to_surface(&card)
+            .ok_or_else(|| EditorError::ImageSave("could not create card surface".into()))?;
+        Ok(())
     }
 
     fn backdrop(&self, width: u32, height: u32) -> RgbaImage {
@@ -104,8 +116,21 @@ impl PoseScene {
         };
         let mut transform = pose.motion_transform();
         let mut layout = self.layout;
-        if !gallery && !self.motion.get() {
-            let reach = static_card_reach(&layout, &self.appearance, self.card.width() as u32);
+        // Drawn at its own size, a level card goes on whole pixels, where the
+        // flat compose puts it: a fraction of a pixel softens all of it.
+        if (layout.canvas_width - f64::from(width)).abs() < 1.0
+            && (layout.canvas_height - f64::from(height)).abs() < 1.0
+        {
+            layout.canvas_width = f64::from(width);
+            layout.canvas_height = f64::from(height);
+            let rect = &mut layout.image_rect;
+            rect.x = rect.x.round();
+            rect.y = rect.y.round();
+            rect.width = rect.width.round();
+            rect.height = rect.height.round();
+        }
+        if !gallery {
+            let reach = static_card_reach(&layout, &self.appearance, self.source_width);
             layout = fit_tilted_static_layout(layout, transform, reach);
         }
         let stage = MotionStage::frame(layout.canvas_width, layout.canvas_height);
@@ -150,6 +175,11 @@ impl PoseScene {
             #[cfg(not(feature = "rune-image-editor"))]
             let drawn = false;
             let paint_card = || {
+                let (dx, dy) = self.shift.get();
+                let _ = context.save();
+                context.rectangle(0.0, 0.0, layout.canvas_width, layout.canvas_height);
+                context.clip();
+                context.translate(dx * layout.canvas_width, dy * layout.canvas_height);
                 if self.playing.get() {
                     crate::capture::editor::window::motion_render::draw_frozen_card_live(
                         &context,
@@ -169,6 +199,7 @@ impl PoseScene {
                         &self.appearance,
                     );
                 }
+                let _ = context.restore();
             };
             if !drawn {
                 match self.edge.get() {
@@ -950,16 +981,18 @@ impl EditorState {
                 .resize(card_edge, card_edge, image::imageops::FilterType::Triangle)
                 .into_rgba8();
         }
+        let source_width = card.width();
         let card = rgba_image_to_surface(&card)
             .ok_or_else(|| EditorError::ImageSave("could not create card surface".into()))?;
         let appearance = self.still_appearance();
         Ok(PoseScene {
             edge: Default::default(),
             playing: Default::default(),
-            motion: Default::default(),
+            shift: Default::default(),
             layout,
             background,
             card,
+            source_width,
             appearance,
             resized: Default::default(),
             watermark: self.watermark.clone(),

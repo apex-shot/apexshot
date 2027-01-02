@@ -7609,3 +7609,42 @@ msgstr "Gris plomo"
 
 msgid "Custom colour"
 msgstr "Color personalizado"
+
+msgid "Sans Serif"
+msgstr "Sin serifa"
+
+msgid "Serif"
+msgstr "Con serifa"
+
+msgid "Display"
+msgstr "Decorativa"
+
+msgid "Handwriting"
+msgstr "Manuscrita"
+
+msgid "Monospace"
+msgstr "Monoespaciada"
+
+msgid "Together"
+msgstr "Juntas"
+
+msgid "Lines"
+msgstr "Líneas"
+
+msgid "Words"
+msgstr "Palabras"
+
+msgid "Letters"
+msgstr "Letras"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} no puede animarse con las opciones atenuadas."
+
+msgid "Frame the shot"
+msgstr "Encuadra"
+
+msgid "Then share it"
+msgstr "Y comparte"
+
+msgid "Snap mark send"
+msgstr "Saca marca envía"

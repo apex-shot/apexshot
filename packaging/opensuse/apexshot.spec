@@ -115,6 +115,11 @@ for snd in assets/sounds/*.ogg; do
     install -Dm0644 "${snd}" "%{buildroot}%{_datadir}/apexshot/sounds/$(basename "${snd}")"
 done
 
+# Title fonts and their licences.
+for font in assets/fonts/library/*; do
+    install -Dm0644 "${font}" "%{buildroot}%{_datadir}/apexshot/fonts/$(basename "${font}")"
+done
+
 install -Dm0644 assets/upscaling/LICENSE %{buildroot}%{_licensedir}/%{name}/upscaling.LICENSE
 install -Dm0644 assets/face-redaction/LICENSE %{buildroot}%{_licensedir}/%{name}/face-redaction.LICENSE
 install -Dm0644 assets/text-redaction/LICENSE %{buildroot}%{_licensedir}/%{name}/text-redaction.LICENSE

@@ -373,6 +373,25 @@ pub struct TextMovement {
     pub strength: u8,
 }
 
+impl TextMovement {
+    /// The same move played backwards.
+    pub fn reversed(mut self) -> Self {
+        self.scale = match self.scale {
+            TextScale::None => TextScale::None,
+            TextScale::Up => TextScale::Down,
+            TextScale::Down => TextScale::Up,
+        };
+        self.direction = match self.direction {
+            TextDirection::None => TextDirection::None,
+            TextDirection::Left => TextDirection::Right,
+            TextDirection::Right => TextDirection::Left,
+            TextDirection::Up => TextDirection::Down,
+            TextDirection::Down => TextDirection::Up,
+        };
+        self
+    }
+}
+
 /// Per-word typography layered over the title's base format. `None`
 /// inherits the base value, so untouched words follow whole-title edits.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -604,6 +623,28 @@ impl MotionTextSegment {
         )
     }
 
+    /// A stage's movement as its controls say it: which way the title
+    /// travels, and whether it grows or shrinks. A mirrored exit goes back
+    /// the way it came.
+    pub fn shown_movement(&self, phase: u8) -> TextMovement {
+        if phase == 2 && self.format.mirror_enter_exit {
+            self.format.movement[0].reversed()
+        } else {
+            self.format.movement[phase as usize]
+        }
+    }
+
+    /// The movement the painter reads, which measures every stage from the
+    /// title's resting place as an entrance does.
+    pub(crate) fn painted_movement(&self, phase: u8) -> TextMovement {
+        let movement = self.shown_movement(phase);
+        if phase == 2 {
+            movement.reversed()
+        } else {
+            movement
+        }
+    }
+
     /// Only active transitions consume hold time. A movement can be set even
     /// when the phase has no named preset.
     pub(crate) fn active_transition(&self, phase: u8) -> f64 {
@@ -622,12 +663,40 @@ impl MotionTextSegment {
         self.phase_duration(phase)
     }
 
+    /// The time a phase's transition takes on screen. An entrance and an exit
+    /// that together outlast the clip share it in proportion, so both still
+    /// play, and a looping emphasis keeps a third of the clip to itself.
+    pub(crate) fn transition_seconds(&self, phase: u8) -> f64 {
+        let own = self.active_transition(phase);
+        let both = self.active_transition(0) + self.active_transition(2);
+        let loops = self
+            .format
+            .emphasis_animation
+            .emphasis_loop_period()
+            .is_some();
+        let room = self.duration() * if loops { 2.0 / 3.0 } else { 1.0 };
+        if both > room {
+            own * room / both
+        } else {
+            own
+        }
+    }
+
+    /// Drops every effect, leaving the title as a still shows it.
+    pub(crate) fn settle_animation(&mut self) {
+        self.animation = MotionTextAnimation::None;
+        self.format.emphasis_animation = MotionTextAnimation::None;
+        self.format.exit_animation = MotionTextAnimation::None;
+        self.format.mirror_enter_exit = false;
+        self.format.movement = Default::default();
+    }
+
     pub fn emphasis_window(&self) -> (f64, f64) {
         if self.scales_over_clip() {
             return (self.start, self.end);
         }
-        let start = self.start + self.active_transition(0);
-        let end = self.end - self.active_transition(2);
+        let start = self.start + self.transition_seconds(0);
+        let end = self.end - self.transition_seconds(2);
         (start, end.max(start))
     }
 

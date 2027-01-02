@@ -7591,3 +7591,42 @@ msgstr "Оружейная сталь"
 
 msgid "Custom colour"
 msgstr "Свой цвет"
+
+msgid "Sans Serif"
+msgstr "Без засечек"
+
+msgid "Serif"
+msgstr "С засечками"
+
+msgid "Display"
+msgstr "Акцидентные"
+
+msgid "Handwriting"
+msgstr "Рукописные"
+
+msgid "Monospace"
+msgstr "Моноширинные"
+
+msgid "Together"
+msgstr "Вместе"
+
+msgid "Lines"
+msgstr "Строки"
+
+msgid "Words"
+msgstr "Слова"
+
+msgid "Letters"
+msgstr "Буквы"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} нельзя анимировать по недоступным вариантам."
+
+msgid "Frame the shot"
+msgstr "Наведи кадр"
+
+msgid "Then share it"
+msgstr "Поделись им"
+
+msgid "Snap mark send"
+msgstr "Сними отметь отправь"
