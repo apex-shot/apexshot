@@ -21,8 +21,8 @@ pub(super) const MAX_PREVIEW_EDGE: u32 = 2048;
 /// Sizes are rounded up to this, so a small resize keeps the cached layers.
 const EDGE_STEP: u32 = 64;
 
-/// The source edge that matches `wanted` pixels on screen. Moving and settled
-/// frames share it, so the picture never changes sharpness under a gesture.
+/// Moving and settled frames share the same source edge so a drag can reuse
+/// the cached card even when its display raster is smaller.
 pub(super) fn preview_edge(wanted: f32) -> u32 {
     (wanted.max(0.0).ceil() as u32)
         .next_multiple_of(EDGE_STEP)
@@ -41,6 +41,7 @@ pub(super) struct Frame {
 
 pub(super) struct Job {
     pub preview_pose: StaticImageTransform,
+    pub dragging: bool,
     pub snapshot: Box<dyn FnOnce() -> EditorState + Send>,
     pub draft: Option<AnnotationAction>,
     /// Source edge for the canvas frame, from `preview_edge`.
@@ -365,9 +366,12 @@ impl Worker {
             let (_, _, scene) = self.posed.iter().find(|layers| built(layers))?;
             let frame = job.frame.as_ref();
             let (width, height) = scene.canvas_size();
-            let fit = (f64::from(edge) / width.max(height)).min(1.0);
+            // Keep the cached source and logical canvas size across release.
+            // Only the raster sent to the display needs a cheaper drag pass.
+            let raster_edge = if job.dragging { edge.min(960) } else { edge };
+            let fit = (f64::from(raster_edge) / width.max(height)).min(1.0);
             scene.edge.set(frame.and_then(|frame| frame.edge));
-            scene.playing.set(frame.is_some());
+            scene.playing.set(job.dragging || frame.is_some());
             let image = scene.render_titled(
                 pose,
                 (width * fit).round().max(1.0) as u32,

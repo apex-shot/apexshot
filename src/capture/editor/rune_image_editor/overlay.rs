@@ -122,17 +122,28 @@ impl RuneImageEditorState {
             return None;
         }
         let posed = !self.seen_pose().is_identity();
+        // Avoid allocating, converting and uploading a canvas-sized clear
+        // surface on every pointer move. Motion bakes posed annotations in.
+        let document = !(posed && self.motion.active())
+            && (!editor.actions.is_empty()
+                || editor.draft_action().is_some()
+                || editor.selected_tool == Tool::Crop
+                || self.text_drag.is_some()
+                || matches!(self.gesture, super::interaction::Gesture::Number { .. }));
+        if !document && self.motion.titles().is_none() {
+            return None;
+        }
         let width = self.canvas_size[0].round().max(1.0) as i32;
         let height = self.canvas_size[1].round().max(1.0) as i32;
         let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height).ok()?;
         {
             let context = cairo::Context::new(&surface).ok()?;
-            if posed && !self.motion.active() {
+            if document && posed {
                 if let Some(t) = self.view_transform() {
                     self.draw_posed_document(&context, editor, t);
                 }
             }
-            if !posed {
+            if document && !posed {
                 if let Some(mut t) = self.view_transform() {
                     if let Some(shift) = self.motion.card_shift(self.title_scene()) {
                         t.offset_x += shift.x;
@@ -177,12 +188,7 @@ impl RuneImageEditorState {
         let Some((x, y, w, h)) = self.image_rect() else {
             return;
         };
-        let idle = editor.actions.is_empty()
-            && editor.draft_action().is_none()
-            && editor.selected_tool != Tool::Crop
-            && self.text_drag.is_none()
-            && !matches!(self.gesture, super::interaction::Gesture::Number { .. });
-        let Some(preview) = t.static_preview.filter(|_| !idle) else {
+        let Some(preview) = t.static_preview else {
             return;
         };
         let half = (

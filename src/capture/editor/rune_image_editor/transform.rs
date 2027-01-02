@@ -115,6 +115,7 @@ pub(super) struct TransformViews {
     builder: ViewBuilder,
     stale: bool,
     pub(super) requested_pose: Option<StaticImageTransform>,
+    pub(super) dragging: bool,
     preview: Pixels,
     /// Where the scene sits inside the preview, in logical points.
     scene_rect: SceneRect,
@@ -190,6 +191,7 @@ impl RuneImageEditorState {
     /// Moves the preview knob to a point in the well: the zoom viewport in the
     /// Zoom tab, the tilt in the Tilt tab.
     fn drag_transform_knob(&mut self, x: f32, y: f32) {
+        self.transform_views.dragging = true;
         let (left, top, width, height) = self.transform_views.scene_rect;
         if width <= 0.0 || height <= 0.0 {
             return;
@@ -577,6 +579,7 @@ mod tests {
             state.drag_transform_knob(x + w * 0.8, y + h * 0.5);
             state.poll_preview(1.0);
             let after = settle(&mut state);
+            assert!(state.overlay_image().is_none());
             assert!(before.2 != after.2, "stale tilt preview in motion={motion}");
             let (canvas_width, _, canvas) = state.pixels.to_rgba().unwrap();
             let bounds = |rgba: &[u8], width: u32| {
@@ -606,6 +609,9 @@ mod tests {
                 assert!((0.04..0.96).contains(&actual));
             }
             state.end_gesture();
+            assert!(state.preview_dirty);
+            state.poll_preview(1.5);
+            settle(&mut state);
             if motion {
                 let mut project = state.motion.model().clone();
                 project.playhead = project.selected_segment().unwrap().end;

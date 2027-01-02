@@ -679,6 +679,7 @@ impl RuneImageEditorState {
         let titles = self.motion.settled_titles();
         let job = |draft, video| render::Job {
             preview_pose,
+            dragging: self.transform_views.dragging,
             titles: titles.clone(),
             frame: frame.clone(),
             video,
@@ -1533,6 +1534,9 @@ impl RuneImageEditorState {
     }
 
     pub(super) fn end_gesture(&mut self) {
+        if std::mem::take(&mut self.transform_views.dragging) {
+            self.preview_dirty = true;
+        }
         if let Some(editor) = &mut self.editor {
             editor.finish_history_interaction();
         }
