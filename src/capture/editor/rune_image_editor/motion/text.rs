@@ -27,7 +27,7 @@ fn own_exit(line: &mut MotionTextSegment, phase: u8) {
     }
     line.format.exit_animation = line.animation.exit_counterpart();
     line.format.exit_scope = Some(line.scope);
-    line.format.movement[2] = line.format.movement[0];
+    line.format.movement[2] = line.shown_movement(2);
     line.format.exit_duration = line.phase_duration(0);
     line.format.mirror_enter_exit = false;
 }
@@ -413,7 +413,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
         let page = page.child(phase_section);
         let effect = shown_effect(line, phase);
         let mirrored = phase == 2 && line.format.mirror_enter_exit;
-        let movement = line.format.movement[if mirrored { 0 } else { phase as usize }];
+        let movement = line.shown_movement(phase);
         // Movement on its own is a transition too, with a length and a grouping.
         let moves = phase != 1
             && (movement.direction != TextDirection::None || movement.scale != TextScale::None);
@@ -799,11 +799,7 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
             .gap(8.0)
             .child(widgets::section_header(heading, t).h(32.0));
         if phase != 1 {
-            let movement = line.format.movement[if phase == 2 && line.format.mirror_enter_exit {
-                0
-            } else {
-                phase as usize
-            }];
+            let movement = line.shown_movement(phase);
             let mut scale = widgets::segment_tray("text-scales", t);
             for (value, name) in [
                 (TextScale::None, "⊘"),
@@ -870,7 +866,12 @@ pub(super) fn gallery(m: &Inspector, t: &Theme) -> El {
                     100.0,
                     format!("{}%", movement.strength),
                     t,
-                    |s, v| s.motion.edit_movement(|m| m.strength = v.round() as u8),
+                    |s, v| {
+                        s.motion.edit_movement(|m| m.strength = v.round() as u8);
+                        // Shows the new distance, then plays it on release.
+                        s.motion.preview_title(s.motion.text.phase);
+                        s.preview_dirty = true;
+                    },
                     movement.direction != TextDirection::None || movement.scale != TextScale::None,
                     false,
                 ));
@@ -1054,7 +1055,7 @@ mod tests {
         for line in &rt.state.motion.model.text_segments {
             assert!(!line.format.mirror_enter_exit);
             assert_eq!(line.format.exit_animation, Effect::Fade);
-            assert_eq!(line.format.movement[2].direction, TextDirection::Up);
+            assert_eq!(line.format.movement[2].direction, TextDirection::Down);
             assert_eq!(line.phase_scope(0), Character);
             assert_eq!(line.phase_scope(2), Word);
         }

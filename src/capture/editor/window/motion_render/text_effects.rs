@@ -44,12 +44,7 @@ impl TextEffectFrame {
     fn at(line: &MotionTextSegment, time: f64) -> Option<Self> {
         for phase in [2, 0, 1] {
             let effect = line.phase_effect(phase);
-            let index = if phase == 2 && line.format.mirror_enter_exit {
-                0
-            } else {
-                phase as usize
-            };
-            let movement = line.format.movement[index];
+            let movement = line.painted_movement(phase);
             if effect != Effect::None
                 || movement.direction != TextDirection::None
                 || movement.scale != TextScale::None
@@ -382,7 +377,6 @@ fn text_unit_motion(
         }
     } else if exit {
         match frame.effect {
-            Effect::None => opacity = 1.0,
             Effect::Typewriter | Effect::TypewriterOut => {
                 opacity = if p > 0.0 { 1.0 } else { 0.0 };
             }
@@ -422,7 +416,6 @@ fn text_unit_motion(
         }
     } else {
         match frame.effect {
-            Effect::None => opacity = 1.0,
             Effect::Typewriter | Effect::TypewriterOut => {
                 opacity = if p > 0.0 { 1.0 } else { 0.0 };
             }
@@ -779,11 +772,6 @@ pub(in crate::capture::editor) fn paint_text_tile(
         };
         if let Some((effect, phase, elapsed)) = sample {
             let duration = line.phase_duration(phase).max(0.05);
-            let index = if phase == 2 && line.format.mirror_enter_exit {
-                0
-            } else {
-                phase as usize
-            };
             let elapsed = match phase {
                 1 => elapsed % duration,
                 2 => {
@@ -802,7 +790,7 @@ pub(in crate::capture::editor) fn paint_text_tile(
                 effect,
                 phase,
                 scope: line.phase_scope(phase),
-                movement: line.format.movement[index],
+                movement: line.painted_movement(phase),
                 duration,
                 elapsed,
                 // In the small gallery tile a short title can sit almost

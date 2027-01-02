@@ -373,6 +373,25 @@ pub struct TextMovement {
     pub strength: u8,
 }
 
+impl TextMovement {
+    /// The same move played backwards.
+    pub fn reversed(mut self) -> Self {
+        self.scale = match self.scale {
+            TextScale::None => TextScale::None,
+            TextScale::Up => TextScale::Down,
+            TextScale::Down => TextScale::Up,
+        };
+        self.direction = match self.direction {
+            TextDirection::None => TextDirection::None,
+            TextDirection::Left => TextDirection::Right,
+            TextDirection::Right => TextDirection::Left,
+            TextDirection::Up => TextDirection::Down,
+            TextDirection::Down => TextDirection::Up,
+        };
+        self
+    }
+}
+
 /// Per-word typography layered over the title's base format. `None`
 /// inherits the base value, so untouched words follow whole-title edits.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -602,6 +621,28 @@ impl MotionTextSegment {
             self.format.emphasis_animation,
             MotionTextAnimation::Grow | MotionTextAnimation::Shrink
         )
+    }
+
+    /// A stage's movement as its controls say it: which way the title
+    /// travels, and whether it grows or shrinks. A mirrored exit goes back
+    /// the way it came.
+    pub fn shown_movement(&self, phase: u8) -> TextMovement {
+        if phase == 2 && self.format.mirror_enter_exit {
+            self.format.movement[0].reversed()
+        } else {
+            self.format.movement[phase as usize]
+        }
+    }
+
+    /// The movement the painter reads, which measures every stage from the
+    /// title's resting place as an entrance does.
+    pub(crate) fn painted_movement(&self, phase: u8) -> TextMovement {
+        let movement = self.shown_movement(phase);
+        if phase == 2 {
+            movement.reversed()
+        } else {
+            movement
+        }
     }
 
     /// Only active transitions consume hold time. A movement can be set even

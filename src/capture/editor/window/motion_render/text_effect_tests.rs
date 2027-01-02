@@ -2,6 +2,7 @@
 mod text_effect_matrix {
     use super::*;
     use crate::recording::editor::model::MotionTextAnimation as A;
+    use crate::recording::editor::model::{TextDirection, TextMovement, TextScale};
 
     const WIDTH: i32 = 640;
     const HEIGHT: i32 = 360;
@@ -254,6 +255,114 @@ mod text_effect_matrix {
         let (height, grown) = (bottom - top, grown_bottom - grown_top);
         // Lines growing each about its own centre would add only a few rows.
         assert!(grown > height + height * 8 / 100, "{height} -> {grown}");
+    }
+
+    /// The box of the ink: centre across, centre down, width, height.
+    fn ink_box(frame: &[u8]) -> [f64; 4] {
+        let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+        for (i, pixel) in frame.chunks_exact(4).enumerate() {
+            if pixel[3] > 8 {
+                let (x, y) = (i % WIDTH as usize, i / WIDTH as usize);
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x), bottom.max(y));
+            }
+        }
+        assert!(right >= left, "no ink");
+        [
+            (left + right) as f64 / 2.0,
+            (top + bottom) as f64 / 2.0,
+            (right - left) as f64,
+            (bottom - top) as f64,
+        ]
+    }
+
+    /// A one-line title moving as one piece, with no effect of its own.
+    fn moving(phase: usize, scale: TextScale, direction: TextDirection, strength: u8) -> MotionState {
+        let mut motion = animated(
+            &title(1, "Go now", CLIP),
+            phase as u8,
+            A::None,
+            MotionTextScope::Block,
+        );
+        motion.text_segments[0].format.movement[phase] = TextMovement {
+            scale,
+            direction,
+            strength,
+            ..TextMovement::default()
+        };
+        motion
+    }
+
+    /// Where the ink is just after the title arrives (Enter) or just before
+    /// it is gone (Exit), against where it rests.
+    fn away(motion: &MotionState, exit: bool) -> [f64; 4] {
+        let rest = ink_box(&render(motion, 2.0));
+        let far = ink_box(&render(motion, if exit { CLIP - 0.05 } else { 0.05 }));
+        [0, 1, 2, 3].map(|i| far[i] - rest[i])
+    }
+
+    #[test]
+    fn each_direction_arrow_is_the_way_the_title_travels() {
+        use TextDirection::{Down, Left, Right, Up};
+        for (arrow, x, y) in [(Left, -1.0, 0.0), (Right, 1.0, 0.0), (Up, 0.0, -1.0), (Down, 0.0, 1.0)] {
+            // Entering, it comes from behind the arrow. Leaving, it goes on
+            // the way the arrow points.
+            for (phase, sign) in [(0, -1.0), (2, 1.0)] {
+                let [dx, dy, ..] = away(&moving(phase, TextScale::None, arrow, 100), phase == 2);
+                let along = (dx * x + dy * y) * sign;
+                let across = (dx * y - dy * x).abs();
+                assert!(along > 8.0, "{arrow:?} phase {phase}: moved {dx},{dy}");
+                assert!(across < 2.0, "{arrow:?} phase {phase}: drifted {dx},{dy}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_scale_arrow_grows_or_shrinks_the_title() {
+        for (arrow, enter, exit) in [(TextScale::Up, -1.0, 1.0), (TextScale::Down, 1.0, -1.0)] {
+            for (phase, sign) in [(0, enter), (2, exit)] {
+                let [_, _, dw, dh] = away(&moving(phase, arrow, TextDirection::None, 60), phase == 2);
+                assert!(dw * sign > 8.0 && dh * sign > 1.0, "{arrow:?} phase {phase}: {dw} by {dh}");
+            }
+        }
+    }
+
+    #[test]
+    fn strength_sets_how_far_and_a_mirrored_exit_retraces_enter() {
+        let travel = |strength| {
+            away(&moving(0, TextScale::None, TextDirection::Left, strength), false)[0]
+        };
+        assert!(travel(0).abs() < 1.0);
+        assert!(travel(100) > travel(50) * 1.6, "{} {}", travel(50), travel(100));
+
+        let mut motion = moving(0, TextScale::Up, TextDirection::Left, 60);
+        motion.text_segments[0].format.mirror_enter_exit = true;
+        let (enter, exit) = (away(&motion, false), away(&motion, true));
+        for i in 0..4 {
+            assert!((enter[i] - exit[i]).abs() < 2.0, "{enter:?} {exit:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_that_only_moves_fades_as_it_goes() {
+        for (phase, ends) in [(0, [0.0, 1.0]), (2, [CLIP - 1.0, CLIP])] {
+            let motion = moving(phase, TextScale::None, TextDirection::Left, 50);
+            let strongest = |time| {
+                render(&motion, time)
+                    .chunks_exact(4)
+                    .map(|pixel| pixel[3])
+                    .max()
+                    .unwrap()
+            };
+            let [start, end] = ends;
+            let (gone, shown) = if phase == 0 {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            assert!(strongest(gone) < 20, "phase {phase}: {}", strongest(gone));
+            assert_eq!(strongest(shown), 255, "phase {phase}");
+        }
     }
 
     #[test]
