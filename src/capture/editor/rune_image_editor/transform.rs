@@ -59,6 +59,7 @@ impl ViewBuilder {
         &mut self,
         editor: &EditorState,
         rebuild: bool,
+        pose: StaticImageTransform,
         motion: Option<&MotionState>,
         emit: &mut dyn FnMut(ViewUpdate),
     ) {
@@ -78,16 +79,9 @@ impl ViewBuilder {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        // The preview shows the whole frame; the knob over it marks the viewport.
-        let overview = StaticImageTransform {
-            zoom: 1.0,
-            pos_x: 0.0,
-            pos_y: 0.0,
-            ..editor.static_image_transform
-        };
-        if rebuilt || retitled || self.drawn_preview != Some(overview) {
-            self.drawn_preview = Some(overview);
-            if let Some(preview) = preview_card(scene, overview, motion) {
+        if rebuilt || retitled || self.drawn_preview != Some(pose) {
+            if let Some(preview) = preview_card(scene, pose, motion) {
+                self.drawn_preview = Some(pose);
                 emit(ViewUpdate {
                     preview: Some(preview),
                     tiles: None,
@@ -120,6 +114,8 @@ pub(super) struct TransformViews {
     /// Used only when there is no render worker.
     builder: ViewBuilder,
     stale: bool,
+    pub(super) requested_pose: Option<StaticImageTransform>,
+    pub(super) dragging: bool,
     preview: Pixels,
     /// Where the scene sits inside the preview, in logical points.
     scene_rect: SceneRect,
@@ -159,23 +155,32 @@ impl TransformViews {
 }
 
 impl RuneImageEditorState {
+    /// Tilt mirrors the camera. Zoom shows the entire scene under its viewport.
+    pub(super) fn preview_pose(&self) -> StaticImageTransform {
+        let pose = self.transform();
+        match self.transform_tab {
+            TransformTab::Tilt => pose,
+            TransformTab::Zoom => StaticImageTransform {
+                zoom: 1.0,
+                pos_x: 0.0,
+                pos_y: 0.0,
+                ..pose
+            },
+        }
+    }
+
     /// Draws the thumbnails inline, for when there is no render worker.
     pub(super) fn build_transform_views(&mut self) {
         let Some(editor) = &self.editor else {
             return;
         };
-        let preview = self.motion.pose().map(|pose| {
-            let mut snapshot = editor.export_snapshot()();
-            snapshot.static_image_transform = pose;
-            snapshot
-        });
-        let editor = preview.as_ref().unwrap_or(editor);
+        let pose = self.preview_pose();
         let rebuild = self.transform_views.take_stale();
         let titles = self.motion.settled_titles();
         let mut updates = Vec::new();
         self.transform_views
             .builder
-            .build(editor, rebuild, titles.as_ref(), &mut |update| {
+            .build(editor, rebuild, pose, titles.as_ref(), &mut |update| {
                 updates.push(update)
             });
         for update in updates {
@@ -186,6 +191,7 @@ impl RuneImageEditorState {
     /// Moves the preview knob to a point in the well: the zoom viewport in the
     /// Zoom tab, the tilt in the Tilt tab.
     fn drag_transform_knob(&mut self, x: f32, y: f32) {
+        self.transform_views.dragging = true;
         let (left, top, width, height) = self.transform_views.scene_rect;
         if width <= 0.0 || height <= 0.0 {
             return;
@@ -539,4 +545,87 @@ fn layouts(s: &RuneImageEditorState, t: &Theme) -> El {
         .pb(12.0)
         .child(widgets::section_header(&i18n::t("Layouts"), t))
         .child(grid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::editor::rune_image_editor::{render, tests::test_state_sized};
+    use crate::capture::editor::types::CropAspectRatio;
+
+    #[test]
+    fn tilt_drag_repaints_the_preview_before_release_in_both_modes() {
+        let mut state = test_state_sized(640, 336);
+        state.editor.as_mut().unwrap().background_aspect_ratio = CropAspectRatio::FourThree;
+        state.renderer = Some(render::Renderer::new());
+        let settle = |state: &mut RuneImageEditorState| {
+            let start = std::time::Instant::now();
+            while state.renderer.as_ref().unwrap().busy {
+                assert!(start.elapsed().as_secs() < 30, "render worker stalled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                state.receive_renders();
+            }
+            state.transform_views.preview.to_rgba().unwrap()
+        };
+        for motion in [false, true] {
+            if motion {
+                state.switch_mode(&mut Tx::default());
+                assert!(state.motion.active());
+            }
+            state.set_transform_tab(TransformTab::Tilt);
+            let before = settle(&mut state);
+            let (x, y, w, h) = state.transform_views.scene_rect;
+            state.begin_gesture();
+            state.drag_transform_knob(x + w * 0.8, y + h * 0.5);
+            state.poll_preview(1.0);
+            let after = settle(&mut state);
+            assert!(state.overlay_image().is_none());
+            assert!(before.2 != after.2, "stale tilt preview in motion={motion}");
+            let (canvas_width, _, canvas) = state.pixels.to_rgba().unwrap();
+            let bounds = |rgba: &[u8], width: u32| {
+                let mut rect = [1.0_f64, 1.0, 0.0, 0.0];
+                let height = rgba.len() / (4 * width as usize);
+                for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+                    if pixel[3] > 128 {
+                        let x = (index % width as usize) as f64 / f64::from(width);
+                        let y = (index / width as usize) as f64 / height as f64;
+                        rect = [
+                            rect[0].min(x),
+                            rect[1].min(y),
+                            rect[2].max(x),
+                            rect[3].max(y),
+                        ];
+                    }
+                }
+                rect
+            };
+            let preview = bounds(&after.2, after.0);
+            let canvas = bounds(&canvas, canvas_width);
+            for (actual, expected) in preview.into_iter().zip(canvas) {
+                assert!(
+                    (actual - expected).abs() < 0.01,
+                    "{preview:?} vs {canvas:?}"
+                );
+                assert!((0.04..0.96).contains(&actual));
+            }
+            state.end_gesture();
+            assert!(state.preview_dirty);
+            state.poll_preview(1.5);
+            settle(&mut state);
+            if motion {
+                let mut project = state.motion.model().clone();
+                project.playhead = project.selected_segment().unwrap().end;
+                state.motion.restore(project);
+                state.toggle_playback(&mut Tx::default());
+                state.poll_preview(2.0);
+                settle(&mut state);
+                let (width, _, frame) = state.pixels.to_rgba().unwrap();
+                let played = bounds(&frame, width);
+                for (actual, expected) in played.into_iter().zip(canvas) {
+                    assert!((actual - expected).abs() < 0.01, "{played:?} vs {canvas:?}");
+                }
+            }
+            state.reset_transform();
+        }
+    }
 }

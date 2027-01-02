@@ -252,6 +252,19 @@ impl BackgroundComposition {
             }
         }
 
+        // Reserve room for perspective before the first tilt. Scale the whole
+        // framed card inside the chosen canvas so padding and output dimensions
+        // stay independent of the camera. Original and Freeform stay native.
+        let framing = if fixed_aspect { 0.85 } else { 1.0 };
+        let draw_scale = draw_scale * framing;
+        let draw_width = draw_width * framing;
+        let draw_height = draw_height * framing;
+        let (over_left, over_top, over_right, over_bottom) = (
+            over_left * framing,
+            over_top * framing,
+            over_right * framing,
+            over_bottom * framing,
+        );
         let available_w = (canvas_width - draw_width).max(0.0);
         let available_h = (canvas_height - draw_height).max(0.0);
 
@@ -663,8 +676,11 @@ mod tests {
         // 400x300 plus the 8px minimum gap on each side, then widened to 4:3.
         assert_eq!(transparent.canvas_height, 316.0);
         assert!((transparent.canvas_width - 421.333_333_333_333_3).abs() < 1e-9);
-        assert!((transparent.image_rect.x - 10.666_666_666_666_7).abs() < 1e-9);
-        assert_eq!(transparent.image_rect.y, 8.0);
+        assert_eq!(transparent.draw_scale, 0.85);
+        assert_eq!(transparent.image_rect.width, 340.0);
+        assert_eq!(transparent.image_rect.height, 255.0);
+        assert!((transparent.image_rect.x - 40.666_666_666_666_7).abs() < 1e-9);
+        assert_eq!(transparent.image_rect.y, 30.5);
     }
 
     #[test]

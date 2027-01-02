@@ -23,8 +23,8 @@ pub(super) const MAX_PREVIEW_EDGE: u32 = 2048;
 /// Sizes are rounded up to this, so a small resize keeps the cached layers.
 const EDGE_STEP: u32 = 64;
 
-/// The source edge that matches `wanted` pixels on screen. Moving and settled
-/// frames share it, so the picture never changes sharpness under a gesture.
+/// Moving and settled frames share the same source edge so a drag can reuse
+/// the cached card even when its display raster is smaller.
 pub(super) fn preview_edge(wanted: f32) -> u32 {
     (wanted.max(0.0).ceil() as u32)
         .next_multiple_of(EDGE_STEP)
@@ -58,6 +58,8 @@ pub(super) struct Frame {
 }
 
 pub(super) struct Job {
+    pub preview_pose: StaticImageTransform,
+    pub dragging: bool,
     pub snapshot: Box<dyn FnOnce() -> EditorState + Send>,
     pub draft: Option<AnnotationAction>,
     /// Source edge for the canvas frame, from `preview_edge`.
@@ -468,16 +470,22 @@ impl Worker {
             }
             let frame = job.frame.as_ref();
             let (width, height) = scene.canvas_size();
+            // A drag sends the display a smaller raster from the same cached
+            // source. The logical canvas size stays the same across release.
+            let fit = if job.dragging {
+                (960.0 / width.max(height)).min(1.0)
+            } else {
+                1.0
+            };
             scene.edge.set(frame.and_then(|frame| frame.edge));
-            scene.playing.set(frame.is_some());
-            scene.motion.set(job.motion);
+            scene.playing.set(job.dragging || frame.is_some());
             scene.shift.set(shift);
-            // The size `compose` gives the level still, so a pose or a title
-            // never changes the picture's density.
+            // At rest this is the size `compose` gives the level still, so a
+            // pose or a title never changes the picture's density.
             let image = scene.render_titled(
                 pose,
-                width.max(1.0) as u32,
-                height.max(1.0) as u32,
+                (width * fit).max(1.0) as u32,
+                (height * fit).max(1.0) as u32,
                 false,
                 frame.and_then(|frame| frame.titles.as_ref()),
             )?;
@@ -578,11 +586,17 @@ fn view_work(lane: &Lane, sender: &Sender<Output>) {
             &mut proxies,
         );
         let titles = job.titles.as_ref();
-        views.build(&editor, job.rebuild_views, titles, &mut |update| {
-            if sender.send(Output::Views(update)).is_ok() {
-                wake(lane);
-            }
-        });
+        views.build(
+            &editor,
+            job.rebuild_views,
+            job.preview_pose,
+            titles,
+            &mut |update| {
+                if sender.send(Output::Views(update)).is_ok() {
+                    wake(lane);
+                }
+            },
+        );
         if trace {
             eprintln!(
                 "rune-perf views rebuild={} {:?}",
@@ -644,6 +658,8 @@ mod sharpness_tests {
 
     fn job(edge: u32, frame: Option<Frame>, video: Option<MotionState>) -> Job {
         Job {
+            preview_pose: StaticImageTransform::default(),
+            dragging: false,
             snapshot: Box::new(|| unreachable!()),
             draft: None,
             edge,

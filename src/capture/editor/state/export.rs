@@ -28,9 +28,6 @@ pub(crate) struct PoseScene {
     >,
     /// Drawing for playback: cheaper filtering and shadow.
     pub(crate) playing: std::cell::Cell<bool>,
-    /// Motion poses a card as its video does; only a still shrinks a tilted
-    /// card to keep it inside the frame.
-    pub(crate) motion: std::cell::Cell<bool>,
     /// How far the card stands aside for Motion's titles, as a part of the
     /// canvas. The backdrop stays where it is.
     pub(crate) shift: std::cell::Cell<(f64, f64)>,
@@ -132,7 +129,7 @@ impl PoseScene {
             rect.width = rect.width.round();
             rect.height = rect.height.round();
         }
-        if !gallery && !self.motion.get() {
+        if !gallery {
             let reach = static_card_reach(&layout, &self.appearance, self.source_width);
             layout = fit_tilted_static_layout(layout, transform, reach);
         }
@@ -991,7 +988,6 @@ impl EditorState {
         Ok(PoseScene {
             edge: Default::default(),
             playing: Default::default(),
-            motion: Default::default(),
             shift: Default::default(),
             layout,
             background,

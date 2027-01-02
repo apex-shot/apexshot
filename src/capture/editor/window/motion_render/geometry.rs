@@ -238,13 +238,15 @@ pub(crate) fn fit_tilted_static_layout(
 ) -> CompositionLayout {
     // The margin grows with the tilt from nothing, so a camera move that eases
     // out of or back to flat never snaps the card to another size.
-    const FULL_MARGIN_TILT: f64 = 16.0;
-    let tilt =
-        transform.rotation_x.abs() + transform.rotation_y.abs() + transform.rotation_z.abs();
+    const FULL_MARGIN_TILT: f64 = 45.0;
+    let tilt = transform.rotation_x.hypot(transform.rotation_y).hypot(transform.rotation_z);
     if tilt <= 0.0 {
         return composition;
     }
-    let ramp = (tilt / FULL_MARGIN_TILT).min(1.0);
+    // Ease into the safety margin. Crossing either pad axis or reaching
+    // full tilt must not change the rate at which the image scales.
+    let t = (tilt / FULL_MARGIN_TILT).min(1.0);
+    let ramp = t * t * (3.0 - 2.0 * t);
     let w = composition.canvas_width;
     let h = composition.canvas_height;
     let base_tilt = MotionTransform {
@@ -305,19 +307,6 @@ impl CardLayout {
         layout.cx = cx;
         layout.cy = cy;
         layout
-    }
-
-    /// The same composition under a different camera pose. Motion blur
-    /// accumulates several poses of one card, and the zoom anchor depends on
-    /// the pose, so each subframe re-centers the unchanged base layout.
-    fn with_pose(&self, transform: MotionTransform, zoom_anchor: (f64, f64)) -> Self {
-        let (cx, cy) = self.pose_center(transform, zoom_anchor);
-        Self {
-            transform,
-            cx,
-            cy,
-            ..*self
-        }
     }
 
     /// Camera framing in the background's coordinate space: pad top-right
@@ -457,15 +446,8 @@ impl CardLayout {
 /// Maximum travel of any card corner between two poses, in stage pixels.
 /// The motion blur renderer sizes its temporal sample count from this so the
 /// smear gradient stays continuous even during fast camera moves.
-pub(super) fn card_corner_travel(
-    base: CardLayout,
-    from: MotionTransform,
-    from_anchor: (f64, f64),
-    to: MotionTransform,
-    to_anchor: (f64, f64),
-) -> f64 {
-    let corners = |transform: MotionTransform, anchor: (f64, f64)| {
-        let layout = base.with_pose(transform, anchor);
+fn card_corner_travel(from: CardLayout, to: CardLayout) -> f64 {
+    let corners = |layout: CardLayout| {
         [
             layout.project(0.0, 0.0),
             layout.project(layout.img_w(), 0.0),
@@ -473,8 +455,8 @@ pub(super) fn card_corner_travel(
             layout.project(0.0, layout.img_h()),
         ]
     };
-    let from = corners(from, from_anchor);
-    let to = corners(to, to_anchor);
+    let from = corners(from);
+    let to = corners(to);
     from.iter()
         .zip(to.iter())
         .map(|(a, b)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt())
@@ -500,10 +482,12 @@ pub(crate) fn motion_preview_card_layout(
         composition.canvas_width,
         composition.canvas_height,
     );
+    let transform = motion.sample(time);
+    let reach = static_card_reach(&composition, &motion.appearance, card.width() as u32);
     CardLayout::new(
-        composition,
+        fit_tilted_static_layout(composition, transform, reach),
         stage,
-        motion.sample(time),
+        transform,
         motion.zoom_anchor_at(time),
     )
 }
