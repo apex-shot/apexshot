@@ -76,7 +76,8 @@ mod tests {
                     let (image_right, image_bottom) = card.project(card.img_w(), card.img_h());
                     assert!(image_right > image_left && image_bottom > image_top);
                     let measured = measured_outside_gap(composition, &group, anchor);
-                    let expected = stage.bounds_h * 0.06 * gap / 100.0;
+                    // No Gap setting lets a title touch the card.
+                    let expected = stage.bounds_h * 0.06 * gap.max(50.0) / 100.0;
                     for time in [0.12, 1.91] {
                         let moving = super::outside_text_layout_at(
                             &context,
@@ -253,6 +254,61 @@ mod tests {
     }
 
     #[test]
+    fn a_title_never_lies_on_the_card_whatever_the_camera_does() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
+        let context = cairo::Context::new(&surface).unwrap();
+        let poses = [
+            MotionTransform::default(),
+            MotionTransform {
+                scale: 1.8,
+                ..MotionTransform::default()
+            },
+            MotionTransform {
+                rotation_x: 14.0,
+                rotation_y: -30.0,
+                rotation_z: 9.0,
+                perspective: 0.3,
+                pos_x: 0.4,
+                pos_y: -0.3,
+                scale: 1.4,
+            },
+        ];
+        for anchor in 0..4 {
+            let mut motion = MotionState::default();
+            motion.add_text_at(0.0);
+            motion.text_segments[0].text = "Text godwin".into();
+            motion.text_segments[0].format.outside_anchor = anchor;
+            motion.text_segments[0].format.outside_gap = 0.0;
+            let stage = super::MotionStage::output(1280.0, 960.0);
+            let composition =
+                super::motion_canvas(1280.0, 960.0, &motion.appearance, &motion.frame);
+            let group = super::outside_text_layout_at(&context, stage, &motion, 0.5, composition)
+                .unwrap();
+            for pose in poses {
+                let card_stage = super::outside_card_stage(
+                    &context,
+                    stage,
+                    &motion,
+                    0.5,
+                    composition,
+                    Some(&group),
+                    (pose, (0.5, 0.5)),
+                );
+                let (x, y, width, height) =
+                    CardLayout::new(composition, card_stage, pose, (0.5, 0.5)).view_bounds();
+                let bottom = group.y + group.heights.iter().sum::<f64>();
+                let clear = match anchor {
+                    0 => x - (group.x + group.text_width),
+                    1 => y - bottom,
+                    2 => group.x - (x + width),
+                    _ => group.y - (y + height),
+                };
+                assert!(clear >= group.font_size * 0.5 - 1e-6, "{anchor} {pose:?} {clear}");
+            }
+        }
+    }
+
+    #[test]
     fn outside_titles_release_the_card_across_gaps_and_bridge_shared_cuts() {
         let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
         let context = cairo::Context::new(&surface).unwrap();
@@ -264,8 +320,16 @@ mod tests {
         let composition = super::motion_canvas(1280.0, 720.0, &motion.appearance, &motion.frame);
         let center = |motion: &MotionState, time| {
             let group = super::outside_text_layout_at(&context, stage, motion, time, composition);
-            super::outside_card_stage(&context, stage, motion, time, composition, group.as_ref())
-                .center_x
+            super::outside_card_stage(
+                &context,
+                stage,
+                motion,
+                time,
+                composition,
+                group.as_ref(),
+                (Default::default(), (0.5, 0.5)),
+            )
+            .center_x
         };
         let settled = center(&motion, 2.0);
         assert!((settled - stage.center_x).abs() > 1.0);

@@ -72,8 +72,9 @@ impl Inspector {
         self.style.reset();
         if let Some(line) = self.model.selected_text_segment() {
             self.text.content.text.clone_from(&line.text);
-            self.model.playhead =
-                (line.start + line.entrance_seconds().max(0.5)).min((line.start + line.end) * 0.5);
+            // The still shows the line settled whatever the time; the
+            // playhead stands where the clip begins.
+            self.model.playhead = line.start;
         }
     }
 

@@ -57,6 +57,8 @@ pub(super) struct Job {
     pub video: Option<MotionState>,
     /// The still is posed as Motion poses it.
     pub motion: bool,
+    /// How far the card stands aside for the titles, as a part of the canvas.
+    pub shift: (f64, f64),
     /// The Motion project whose titles the thumbnails show.
     pub titles: Option<MotionState>,
 }
@@ -339,7 +341,14 @@ impl Worker {
         }
         self.player.invalidate();
         // An entrance or exit takes this path even when the camera is level.
-        let posed = !pose.is_identity() || job.frame.is_some();
+        // So does a card moved aside that is one picture with its backdrop:
+        // sliding that picture would take the backdrop with it.
+        let shift = if editor.layerable() {
+            (0.0, 0.0)
+        } else {
+            job.shift
+        };
+        let posed = !pose.is_identity() || job.frame.is_some() || shift != (0.0, 0.0);
         // Motion's camera and a shown entrance have no layer over them.
         let baked = job.frame.is_some() || (job.motion && !pose.is_identity());
         if job.draft.is_none() && posed && editor.source_upscale.factor() == 1 {
@@ -368,6 +377,7 @@ impl Worker {
             scene.edge.set(frame.and_then(|frame| frame.edge));
             scene.playing.set(frame.is_some());
             scene.motion.set(job.motion);
+            scene.shift.set(shift);
             let image = scene.render_titled(
                 pose,
                 (width * fit).round().max(1.0) as u32,

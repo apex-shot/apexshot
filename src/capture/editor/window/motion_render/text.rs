@@ -939,6 +939,7 @@ fn outside_card_stage(
     time: f64,
     composition: CompositionLayout,
     active: Option<&OutsideTextLayout>,
+    pose: (MotionTransform, (f64, f64)),
 ) -> MotionStage {
     let mut previous: Option<&MotionTextSegment> = None;
     let mut next = None;
@@ -953,11 +954,12 @@ fn outside_card_stage(
         previous = Some(title);
     }
 
-    let settled = || active.map_or(stage, |group| group.card_stage);
+    let clear = |group: &OutsideTextLayout| clear_of_titles(motion, composition, group, pose);
+    let settled = || active.map_or(stage, clear);
     let at = |title: &MotionTextSegment| {
         let middle = (title.start + title.end) * 0.5;
         outside_text_layout_at(context, stage, motion, middle, composition)
-            .map_or(stage, |group| group.card_stage)
+            .map_or(stage, |group| clear(&group))
     };
     let blend = |from: MotionStage, to: MotionStage, start: f64, end: f64| {
         let t = ((time - start) / (end - start).max(f64::EPSILON)).clamp(0.0, 1.0);
@@ -972,10 +974,24 @@ fn outside_card_stage(
         let gap = right.start - left.end;
         if (0.0..2.0 * OUTSIDE_CARD_EASE).contains(&gap) {
             let extra = (OUTSIDE_CARD_EASE - gap).max(0.0) * 0.5;
-            let start = left.end - extra.min(left.duration() * 0.5);
-            let end = right.start + extra.min(right.duration() * 0.5);
+            let (from, to) = (at(left), at(right));
+            let mut before = extra.min(left.duration() * 0.5);
+            let mut after = extra.min(right.duration() * 0.5);
+            // On one side, ease while the title that needs less room is not
+            // the one showing, so the card never crosses the wider one.
+            if left.format.outside_anchor == right.format.outside_anchor {
+                let reach = |at: MotionStage| {
+                    (at.center_x - stage.center_x).abs() + (at.center_y - stage.center_y).abs()
+                };
+                if reach(to) >= reach(from) {
+                    (before, after) = ((extra * 2.0).min(left.duration() * 0.5), 0.0);
+                } else {
+                    (before, after) = (0.0, (extra * 2.0).min(right.duration() * 0.5));
+                }
+            }
+            let (start, end) = (left.end - before, right.start + after);
             if time >= start && time <= end {
-                return blend(at(left), at(right), start, end);
+                return blend(from, to, start, end);
             }
             return settled();
         }
@@ -992,6 +1008,40 @@ fn outside_card_stage(
         if time < right.start && time > right.start - OUTSIDE_CARD_EASE {
             return blend(stage, at(right), (right.start - OUTSIDE_CARD_EASE).max(0.0), right.start);
         }
+    }
+    stage
+}
+
+/// The space kept between a title and the card, as a part of the font size,
+/// however small the Gap is set. It covers the card's frame too.
+const MIN_OUTSIDE_GAP: f64 = 0.5;
+
+fn outside_gap(format: &MotionTextFormat, font_size: f64) -> f64 {
+    font_size * (format.outside_gap / 100.0).clamp(MIN_OUTSIDE_GAP, 3.0)
+}
+
+/// Where the card stands for `group`, moved on as far as its camera pose needs:
+/// a zoomed or tilted card reaches past the level one the layout measured, and
+/// a title never lies on the card.
+fn clear_of_titles(
+    motion: &MotionState,
+    composition: CompositionLayout,
+    group: &OutsideTextLayout,
+    (transform, anchor): (MotionTransform, (f64, f64)),
+) -> MotionStage {
+    let mut stage = group.card_stage;
+    let Some(first) = group.indices.first().map(|&index| &motion.text_segments[index]) else {
+        return stage;
+    };
+    let (x, y, width, height) =
+        CardLayout::new(composition, stage, transform, anchor).view_bounds();
+    // The column's own edges; `font_size` is what the gap was measured in.
+    let gap = outside_gap(&first.format, group.font_size);
+    match first.format.outside_anchor.min(3) {
+        0 => stage.center_x += (group.x + group.text_width + gap - x).max(0.0),
+        2 => stage.center_x += (group.x - gap - (x + width)).min(0.0),
+        1 => stage.center_y += (group.y + group.heights.iter().sum::<f64>() + gap - y).max(0.0),
+        _ => stage.center_y += (group.y - gap - (y + height)).min(0.0),
     }
     stage
 }
@@ -1069,7 +1119,7 @@ fn outside_stack_layout(
     let unit = stage.bounds_w.min(stage.bounds_h);
     let inset = unit * (GUIDE_MARGIN + GUIDE_PADDING);
     let font_size = stage.bounds_h * 0.06;
-    let gap = font_size * first.format.outside_gap.clamp(0.0, 300.0) / 100.0;
+    let gap = outside_gap(&first.format, font_size);
     let available = stage.bounds_w - 2.0 * inset;
     // Keep the paragraph box fixed across the row. Pango positions each line
     // inside it according to the sidebar, independently of the drop target.
@@ -1790,10 +1840,19 @@ pub(in crate::capture::editor) fn title_card_shift(
     stage: MotionStage,
     composition: CompositionLayout,
     motion: &MotionState,
+    pose: MotionTransform,
 ) -> CardShift {
     let time = motion.playhead;
     let group = outside_text_layout_at(context, stage, motion, time, composition);
-    let card = outside_card_stage(context, stage, motion, time, composition, group.as_ref());
+    let card = outside_card_stage(
+        context,
+        stage,
+        motion,
+        time,
+        composition,
+        group.as_ref(),
+        (pose, (0.5, 0.5)),
+    );
     CardShift {
         x: card.center_x - stage.center_x,
         y: card.center_y - stage.center_y,
@@ -1813,7 +1872,7 @@ pub(in crate::capture::editor) fn draw_titled_card(
     motion: &MotionState,
     playing: bool,
 ) {
-    let shift = title_card_shift(context, stage, composition, motion);
+    let shift = title_card_shift(context, stage, composition, motion, transform);
     let radius = appearance.border_radius * f64::from(surface.width().max(surface.height())) / 400.0;
     let rounded = rounded_preview_texture(surface, radius);
     let _ = context.save();

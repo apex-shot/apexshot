@@ -31,6 +31,9 @@ pub(crate) struct PoseScene {
     /// Motion poses a card as its video does; only a still shrinks a tilted
     /// card to keep it inside the frame.
     pub(crate) motion: std::cell::Cell<bool>,
+    /// How far the card stands aside for Motion's titles, as a part of the
+    /// canvas. The backdrop stays where it is.
+    pub(crate) shift: std::cell::Cell<(f64, f64)>,
     layout: CompositionLayout,
     background: RgbaImage,
     card: cairo::ImageSurface,
@@ -150,6 +153,11 @@ impl PoseScene {
             #[cfg(not(feature = "rune-image-editor"))]
             let drawn = false;
             let paint_card = || {
+                let (dx, dy) = self.shift.get();
+                let _ = context.save();
+                context.rectangle(0.0, 0.0, layout.canvas_width, layout.canvas_height);
+                context.clip();
+                context.translate(dx * layout.canvas_width, dy * layout.canvas_height);
                 if self.playing.get() {
                     crate::capture::editor::window::motion_render::draw_frozen_card_live(
                         &context,
@@ -169,6 +177,7 @@ impl PoseScene {
                         &self.appearance,
                     );
                 }
+                let _ = context.restore();
             };
             if !drawn {
                 match self.edge.get() {
@@ -957,6 +966,7 @@ impl EditorState {
             edge: Default::default(),
             playing: Default::default(),
             motion: Default::default(),
+            shift: Default::default(),
             layout,
             background,
             card,

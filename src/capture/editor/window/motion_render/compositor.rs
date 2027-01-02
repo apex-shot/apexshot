@@ -342,7 +342,15 @@ pub(super) fn paint_motion_foreground(
             center_y: stage.center_y + dy * stage.bounds_h,
             ..stage
         },
-        None => outside_card_stage(context, stage, motion, time, composition, text_group.as_ref()),
+        None => outside_card_stage(
+            context,
+            stage,
+            motion,
+            time,
+            composition,
+            text_group.as_ref(),
+            (current_transform, current_anchor),
+        ),
     };
     let card_layout = CardLayout::new(composition, card_stage, current_transform, current_anchor);
     // True motion blur is the average of every instant of the exposure.

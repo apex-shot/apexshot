@@ -40,12 +40,14 @@ struct Grab {
 pub(in crate::capture::editor::rune_image_editor) struct Scene {
     stage: MotionStage,
     composition: CompositionLayout,
+    /// The camera pose the card is shown in.
+    pose: crate::recording::editor::model::MotionTransform,
 }
 
 impl Scene {
     fn shift(&self, context: &cairo::Context, motion: Option<&MotionState>) -> CardShift {
         motion.map_or_else(CardShift::default, |motion| {
-            title_card_shift(context, self.stage, self.composition, motion)
+            title_card_shift(context, self.stage, self.composition, motion, self.pose)
         })
     }
 }
@@ -209,8 +211,9 @@ impl State {
         let editor = self.editor.as_ref()?;
         let (x, y, w, h) = self.image_rect()?;
         Some(Scene {
-            stage: MotionStage::rect_at(x.into(), y.into(), w.into(), h.into()),
+            stage: MotionStage::filled_rect(x.into(), y.into(), w.into(), h.into()),
             composition: editor.background_layout_for(&editor.working_image),
+            pose: self.transform().motion_transform(),
         })
     }
 

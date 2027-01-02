@@ -47,6 +47,15 @@ impl MotionStage {
         }
     }
 
+    /// `rect_at`, filled by the composition as an exported frame is, so that
+    /// what is measured matches a picture stretched over that rectangle.
+    pub(crate) fn filled_rect(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            fills_stage: true,
+            ..Self::rect_at(x, y, width, height)
+        }
+    }
+
     /// The editor's scene panel for a composition canvas. The composition
     /// fills the panel, enlarging a small still past 1:1 the way the video
     /// editor's preview does.

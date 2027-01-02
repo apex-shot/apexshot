@@ -115,8 +115,13 @@ pub(super) fn canvas_area(s: &RuneImageEditorState, t: &Theme, dark: bool) -> El
                 canvas
             };
             // In Motion the card moves aside for the titles, as in the video,
-            // and the frame crops it.
-            let shift = s.motion.card_shift(s.title_scene()).unwrap_or_default();
+            // and the frame crops it. A picture that holds its own backdrop
+            // arrives with the card already moved.
+            let shift = s
+                .motion
+                .card_shift(s.title_scene())
+                .filter(|_| s.layered)
+                .unwrap_or_default();
             canvas.child(
                 el().key("card-frame")
                     .absolute(x, y)

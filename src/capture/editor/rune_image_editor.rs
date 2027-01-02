@@ -221,6 +221,8 @@ pub(super) struct RuneImageEditorState {
     canvas_edge: u32,
     /// The canvas is `backdrop` with `pixels` over it, not `pixels` alone.
     layered: bool,
+    /// Where the last canvas job put the card for the titles.
+    canvas_shift: (f64, f64),
     backdrop: Pixels,
     /// Wallpapers already handed to the GPU, so switching back is free.
     wallpaper_layers: std::collections::HashMap<PathBuf, Pixels>,
@@ -302,6 +304,7 @@ impl RuneImageEditorState {
                 display_scale: 1.0,
                 canvas_edge: render::MAX_PREVIEW_EDGE,
                 layered: false,
+                canvas_shift: (0.0, 0.0),
                 backdrop: Pixels::new(),
                 wallpaper_layers: Default::default(),
                 image_thumb: None,
@@ -381,6 +384,7 @@ impl RuneImageEditorState {
             display_scale: 1.0,
             canvas_edge: render::MAX_PREVIEW_EDGE,
             layered: false,
+            canvas_shift: (0.0, 0.0),
             backdrop: Pixels::new(),
             wallpaper_layers: Default::default(),
             image_thumb: None,
@@ -588,8 +592,26 @@ impl RuneImageEditorState {
         render::preview_edge(source * on_screen.min(1.0))
     }
 
+    /// How far the titles move the card, as a part of the picture.
+    fn title_shift(&self) -> (f64, f64) {
+        let shift = self.motion.card_shift(self.title_scene());
+        match (shift, self.image_rect()) {
+            (Some(shift), Some((_, _, width, height))) => {
+                (shift.x / f64::from(width), shift.y / f64::from(height))
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
     fn poll_preview(&mut self, now: f64) -> bool {
         let received = self.receive_renders();
+        // A picture that holds its backdrop is drawn again to move the card.
+        if self.renderer.is_some() && self.editor.is_some() && !self.layered {
+            let (x, y) = self.title_shift();
+            if (x - self.canvas_shift.0).abs() > 1e-4 || (y - self.canvas_shift.1).abs() > 1e-4 {
+                self.preview_dirty = true;
+            }
+        }
         // A zoom or resize changes how many pixels the frame covers.
         if self.renderer.is_some()
             && self.editor.is_some()
@@ -655,6 +677,10 @@ impl RuneImageEditorState {
         let video = (canvas && self.motion.plays_video())
             .then(|| self.video_project())
             .flatten();
+        let shift = self.title_shift();
+        if canvas {
+            self.canvas_shift = shift;
+        }
         let (Some(editor), Some(renderer)) = (&self.editor, &mut self.renderer) else {
             return;
         };
@@ -676,6 +702,7 @@ impl RuneImageEditorState {
             frame: frame.clone(),
             video: video.clone(),
             motion: self.motion.active(),
+            shift,
             snapshot: Box::new(self.motion.preview_snapshot(editor)),
             draft,
             edge,
@@ -2598,6 +2625,7 @@ mod tests {
             display_scale: 1.0,
             canvas_edge: render::MAX_PREVIEW_EDGE,
             layered: false,
+            canvas_shift: (0.0, 0.0),
             backdrop: Pixels::new(),
             wallpaper_layers: Default::default(),
             image_thumb: None,
@@ -3597,6 +3625,94 @@ mod tests {
             let rim = spec.outer1.map_or(0.0, |outer| outer.thickness);
             assert_eq!(spec.border_thickness + rim, FRAME_WIDTH, "{style:?}");
         }
+    }
+
+    #[test]
+    fn titles_move_the_card_and_leave_a_glass_frames_backdrop() {
+        use crate::capture::editor::types::{BackgroundStyle, DrawColor, FrameStyle};
+        let mut state = test_state_sized(400, 300);
+        let editor = state.editor.as_mut().unwrap();
+        editor.background_style = BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.0, 1.0, 1.0));
+        editor.background_padding = 40.0;
+        state.set_frame_style(FrameStyle::LiquidGlass);
+        state.renderer = Some(render::Renderer::new());
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.click("switch-motion");
+        rt.frame(0.016);
+        rt.click("timeline-add-Titles");
+        let mut now = 1.0;
+        for _ in 0..600 {
+            rt.update(|s, tx| {
+                poll(s, now, tx);
+            });
+            now += 0.05;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let settled = !rt.state.preview_dirty
+                && rt
+                    .state
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|renderer| !renderer.busy);
+            if settled && now > 3.0 {
+                break;
+            }
+        }
+        assert!(!rt.state.layered, "glass is one picture with its backdrop");
+        let shift = rt.state.motion.card_shift(rt.state.title_scene()).unwrap();
+        assert!(
+            shift.x > 20.0,
+            "a title on the left moves the card right: {shift:?}"
+        );
+        // The backdrop still reaches the left edge, where the title stands,
+        // and the card is further right inside the picture.
+        let card = rt.state.editor.as_ref().map(|editor| {
+            let layout = editor.background_layout_for(&editor.working_image);
+            (layout.image_rect.x / layout.canvas_width) as f32
+        });
+        rt.state
+            .pixels
+            .with_rgba(|width, height, rgba| {
+                let row = (height / 2 * width) as usize;
+                let at = |x: usize| &rgba[(row + x) * 4..(row + x) * 4 + 4];
+                assert_eq!(at(2), [0, 0, 255, 255]);
+                let first = (0..width as usize).find(|&x| at(x)[0] > 200).unwrap();
+                let moved = first as f32 / width as f32 - card.unwrap();
+                assert!(moved > 0.05, "the card stayed at {first} of {width}");
+            })
+            .unwrap();
+        // The picture itself is not slid, or its backdrop would slide too.
+        assert_eq!(rt.find("image"), rt.find("card-frame"));
+        // No letter of the title lies on the card: every white pixel of the
+        // overlay is left of where the card begins on screen.
+        let (x, _, w, _) = rt.state.image_rect().unwrap();
+        let card_left = rt
+            .state
+            .pixels
+            .with_rgba(|width, height, rgba| {
+                let row = (height / 2 * width) as usize;
+                let first = (0..width as usize)
+                    .find(|&c| rgba[(row + c) * 4] > 200)
+                    .unwrap();
+                x + first as f32 / width as f32 * w
+            })
+            .unwrap();
+        let overlay = rt.state.overlay_image().unwrap();
+        let title_right = overlay
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p.0.iter().all(|&v| v > 240))
+            .map(|(x, _, _)| x)
+            .max()
+            .expect("the title is drawn");
+        assert!(
+            (title_right as f32) < card_left - 4.0,
+            "title to {title_right}, card from {card_left}"
+        );
     }
 
     #[test]

@@ -951,6 +951,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_clip_puts_the_playhead_at_its_start() {
+        let mut rt = runtime();
+        let playhead = |s: &State| s.motion.model.playhead;
+        rt.click("timeline-add-Titles");
+        settle(&mut rt);
+        let line = rt.state.motion.model.selected_text_segment().unwrap();
+        assert_eq!(playhead(&rt.state), line.start);
+        rt.click("timeline-add-Camera");
+        settle(&mut rt);
+        let clip = rt.state.motion.model.selected_segment().unwrap();
+        assert_eq!(playhead(&rt.state), clip.start);
+        // A press on an empty part of a track adds there too.
+        rt.update(|s, tx| {
+            let x = s.motion.timeline.width * 0.6;
+            s.drag_lane(Lane::Text, Phase::Down, x, 0.0, tx);
+            s.drag_lane(Lane::Text, Phase::Up, x, 0.0, tx);
+        });
+        let line = rt.state.motion.model.selected_text_segment().unwrap();
+        assert!(line.start > 1.0);
+        assert_eq!(playhead(&rt.state), line.start);
+    }
+
+    #[test]
     fn a_right_click_offers_duplicate_hide_and_delete_on_both_lanes() {
         let mut rt = runtime();
         for (lane, add) in [

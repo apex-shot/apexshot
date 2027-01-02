@@ -218,7 +218,7 @@ impl Inspector {
         self.model.selected_text = None;
         self.model.selected = self.model.segments.get(index).map(|_| index);
         if let Some(clip) = self.model.selected_segment() {
-            self.model.playhead = clip.start + clip.duration().min(clip.timing.transition_duration);
+            self.model.playhead = clip.start;
         }
     }
 }
