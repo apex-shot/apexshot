@@ -7531,11 +7531,14 @@ msgstr "単語ごと"
 msgid "Letters"
 msgstr "文字ごと"
 
-msgid "The Quick Brown"
-msgstr "いろは にほへと"
-
-msgid "Jumps Over The"
-msgstr "ちりぬる をわか"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "{effect} はグレー表示の分け方では動かせません。"
+
+msgid "Frame the shot"
+msgstr "構図を決めて"
+
+msgid "Then share it"
+msgstr "そして共有"
+
+msgid "Snap mark send"
+msgstr "撮る 描く 送る"

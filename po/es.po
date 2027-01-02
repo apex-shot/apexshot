@@ -7637,11 +7637,14 @@ msgstr "Palabras"
 msgid "Letters"
 msgstr "Letras"
 
-msgid "The Quick Brown"
-msgstr "El veloz zorro"
-
-msgid "Jumps Over The"
-msgstr "salta sobre el"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "{effect} no puede animarse con las opciones atenuadas."
+
+msgid "Frame the shot"
+msgstr "Encuadra"
+
+msgid "Then share it"
+msgstr "Y comparte"
+
+msgid "Snap mark send"
+msgstr "Saca marca envía"

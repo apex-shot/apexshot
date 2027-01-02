@@ -180,81 +180,108 @@ impl Inspector {
     }
 }
 
-const ENTER_STOPS: &[(f32, f32)] = &[(0.0, 0.2), (0.12, 1.0), (0.7, 1.0), (0.82, 0.2), (1.0, 0.2)];
-const EMPHASIS_STOPS: &[(f32, f32)] = &[(0.0, 0.35), (0.1, 1.0), (0.25, 0.35), (1.0, 0.35)];
-const EXIT_STOPS: &[(f32, f32)] = &[(0.0, 1.0), (0.12, 0.2), (0.7, 0.2), (0.82, 1.0), (1.0, 1.0)];
+/// The whole sample lights and dims as one.
+const TOGETHER_STOPS: &[(f32, f32)] = &[
+    (0.0, 0.22),
+    (0.1, 1.0),
+    (0.55, 1.0),
+    (0.65, 0.22),
+    (1.0, 0.22),
+];
+/// One piece of two, three or four is lit for its share of the loop.
+const HALF_STOPS: &[(f32, f32)] = &[
+    (0.0, 0.22),
+    (0.05, 1.0),
+    (0.45, 1.0),
+    (0.5, 0.22),
+    (1.0, 0.22),
+];
+const THIRD_STOPS: &[(f32, f32)] = &[
+    (0.0, 0.22),
+    (0.04, 1.0),
+    (0.29, 1.0),
+    (0.333, 0.22),
+    (1.0, 0.22),
+];
+const QUARTER_STOPS: &[(f32, f32)] = &[
+    (0.0, 0.22),
+    (0.03, 1.0),
+    (0.22, 1.0),
+    (0.25, 0.22),
+    (1.0, 0.22),
+];
 
-/// The loop of the `unit`th of `count` pieces of a sample: they light up in
-/// turn for Enter, flash in turn for Emphasis and go out in turn for Exit.
-fn sample_cycle(phase: u8, unit: usize, count: usize) -> Cycle {
+/// The loop of the `unit`th of `count` pieces of a sample: one piece is lit at
+/// a time, so each grouping reads at a glance, moving or not.
+fn sample_cycle(unit: usize, count: usize) -> Cycle {
     Cycle {
         period: 2.4,
-        phase: 0.5 * unit as f32 / count.max(1) as f32,
-        stops: match phase {
-            1 => EMPHASIS_STOPS,
-            2 => EXIT_STOPS,
-            _ => ENTER_STOPS,
+        phase: unit as f32 / count.max(1) as f32,
+        stops: match count {
+            0 | 1 => TOGETHER_STOPS,
+            2 => HALF_STOPS,
+            3 => THIRD_STOPS,
+            _ => QUARTER_STOPS,
         },
-        still: 1.0,
+        // Held still, the first piece stays lit and the rest dim.
+        still: if unit == 0 { 1.0 } else { 0.22 },
         fps: 30.0,
     }
 }
 
-/// Sample text whose pieces loop the way the grouping moves them.
-fn scope_picture(scope: MotionTextScope, phase: u8, moving: bool, ink: Color) -> El {
+/// Sample text whose pieces light the way the grouping moves them.
+fn scope_picture(scope: MotionTextScope, moving: bool, ink: Color) -> El {
     let size = if scope == MotionTextScope::Character {
-        16.0
+        17.0
     } else {
         11.0
     };
     let piece = |value: &str, unit: usize, count: usize| {
         let label = widgets::label(value, size, 700.0, ink);
         if moving {
-            label.cycle(sample_cycle(phase, unit, count))
+            label.cycle(sample_cycle(unit, count))
         } else {
             label
         }
     };
-    let lines = [i18n::t("The Quick Brown"), i18n::t("Jumps Over The")];
-    let picture = col().gap(1.0).items_center();
+    let lines = [i18n::t("Frame the shot"), i18n::t("Then share it")];
     match scope {
         MotionTextScope::Character => row().gap(3.0).children(
-            ["A", "B", "C", "D"]
+            ["S", "H", "O", "T"]
                 .into_iter()
                 .enumerate()
                 .map(|(i, letter)| piece(letter, i, 4)),
         ),
         MotionTextScope::Word => {
-            let count = lines
-                .iter()
-                .flat_map(|line| line.split_whitespace())
-                .count();
-            let mut unit = 0;
-            picture.children(lines.iter().map(|line| {
-                let mut words = row().gap(3.0);
-                for word in line.split_whitespace() {
-                    words = words.child(piece(word, unit, count));
-                    unit += 1;
-                }
+            let words = i18n::t("Snap mark send");
+            let words: Vec<_> = words.split_whitespace().collect();
+            row().gap(4.0).children(
                 words
-            }))
+                    .iter()
+                    .enumerate()
+                    .map(|(i, word)| piece(word, i, words.len())),
+            )
         }
-        MotionTextScope::Line => {
-            picture.children(lines.iter().enumerate().map(|(i, line)| piece(line, i, 2)))
-        }
-        MotionTextScope::Block => picture.children(lines.iter().map(|line| piece(line, 0, 1))),
+        MotionTextScope::Line => col()
+            .gap(1.0)
+            .items_center()
+            .children(lines.iter().enumerate().map(|(i, line)| piece(line, i, 2))),
+        MotionTextScope::Block => col()
+            .gap(1.0)
+            .items_center()
+            .children(lines.iter().map(|line| piece(line, 0, 1))),
     }
 }
 
-/// How the text is split: a sample that moves that way, over its name.
-fn scope_tile(scope: MotionTextScope, phase: u8, selected: bool, supported: bool, t: &Theme) -> El {
+/// How the text is split: a sample that moves that way, over its name. The
+/// chosen one is told by its accent colour.
+fn scope_tile(scope: MotionTextScope, selected: bool, supported: bool, t: &Theme) -> El {
     let name = i18n::t(match scope {
         MotionTextScope::Block => "Together",
         MotionTextScope::Line => "Lines",
         MotionTextScope::Word => "Words",
         MotionTextScope::Character => "Letters",
     });
-    let ink = if selected { t.text } else { t.text_secondary };
     col()
         .key(format!("scope-{scope:?}"))
         .role("button")
@@ -278,14 +305,17 @@ fn scope_tile(scope: MotionTextScope, phase: u8, selected: bool, supported: bool
                 .clip_rounded(widgets::FIELD_RADIUS + 2.0)
                 .fill(widgets::field_fill(t))
                 .hover(t.press)
-                .border(1.0, t.text.alpha(if selected { 0.85 } else { 0.0 }))
-                .child(scope_picture(scope, phase, supported, ink)),
+                .child(scope_picture(
+                    scope,
+                    supported,
+                    if selected { t.accent } else { t.text },
+                )),
         )
         .child(widgets::label(
             &name,
             10.0,
             if selected { 600.0 } else { 400.0 },
-            if selected { t.text } else { t.text_muted },
+            if selected { t.accent } else { t.text_muted },
         ))
 }
 
@@ -422,7 +452,7 @@ pub(super) fn editor(m: &Inspector, t: &Theme) -> El {
         .into_iter()
         .map(|scope| {
             let supported = effect.supports_scope_in_phase(phase, scope);
-            let tile = scope_tile(scope, phase, shown == scope, supported, t);
+            let tile = scope_tile(scope, shown == scope, supported, t);
             if supported {
                 tile.on_press(move |s: &mut State, tx: &mut Tx| {
                     s.motion.set_scope(scope);
@@ -953,15 +983,24 @@ mod tests {
             .collect()
     }
 
-    /// The grouping tiles drawn with the selected outline.
-    fn outlined(rt: &Runtime<State>) -> Vec<String> {
-        rt.elements()
+    /// The grouping tiles whose name and sample are in the accent colour.
+    fn chosen(rt: &Runtime<State>) -> Vec<String> {
+        let orange: Vec<_> = rt
+            .elements()
             .into_iter()
-            .filter(|element| element.border_color.is_some_and(|color| color.a > 0.0))
-            .filter_map(|element| {
-                let key = element.key?;
-                Some(key.strip_prefix("scope-sample-")?.to_owned())
+            .filter(|element| {
+                element
+                    .text_color
+                    .is_some_and(|color| color.r > color.b + 0.3)
             })
+            .collect();
+        ["Block", "Line", "Word", "Character"]
+            .into_iter()
+            .filter(|scope| {
+                let tile = format!("scope-{scope}");
+                orange.iter().any(|element| element.path.contains(&tile))
+            })
+            .map(str::to_owned)
             .collect()
     }
 
@@ -977,11 +1016,11 @@ mod tests {
         press(&mut rt, "text-effect-Fade");
         press(&mut rt, "scope-Line");
         assert_eq!(scopes(&rt), [[Line, Character, Character]; 2]);
-        assert_eq!(outlined(&rt), ["Line"]);
+        assert_eq!(chosen(&rt), ["Line"]);
 
         press(&mut rt, "text-phase-1");
         press(&mut rt, "text-effect-Wave");
-        assert_eq!(outlined(&rt), ["Character"]);
+        assert_eq!(chosen(&rt), ["Character"]);
         // Wave moves letters or words, and the panel says so.
         assert!(disabled(&rt, "scope-Block") && disabled(&rt, "scope-Line"));
         assert!(!disabled(&rt, "scope-Word"));
@@ -1013,7 +1052,7 @@ mod tests {
             ("text-phase-2", "Block"),
         ] {
             press(&mut rt, phase);
-            assert_eq!(outlined(&rt), [scope]);
+            assert_eq!(chosen(&rt), [scope]);
         }
     }
 
@@ -1028,10 +1067,10 @@ mod tests {
         press(&mut rt, "text-mirror");
         let lines = &rt.state.motion.model.text_segments;
         assert!(lines.iter().all(|line| line.format.mirror_enter_exit));
-        assert_eq!(outlined(&rt), ["Character"]);
+        assert_eq!(chosen(&rt), ["Character"]);
 
         press(&mut rt, "scope-Word");
-        assert_eq!(outlined(&rt), ["Word"]);
+        assert_eq!(chosen(&rt), ["Word"]);
         for line in &rt.state.motion.model.text_segments {
             assert!(!line.format.mirror_enter_exit);
             assert_eq!(line.format.exit_animation, Effect::Fade);
@@ -1050,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn grouping_samples_loop_in_their_own_pieces_and_stage() {
+    fn grouping_samples_each_light_their_own_pieces() {
         let mut rt = runtime("samples");
         press(&mut rt, "text-effect-Fade");
         let elements = rt.elements();
@@ -1061,12 +1100,23 @@ mod tests {
                 .filter(|element| element.loop_phase.is_some() && element.path.contains(&sample))
                 .count()
         };
-        assert_eq!([pieces(Block), pieces(Line), pieces(Character)], [2, 2, 4]);
-        assert!(pieces(Word) > 2);
-
-        let at = |phase, unit, count| sample_cycle(phase, unit, count).sample(0.36);
-        assert_ne!(at(0, 0, 4), at(0, 3, 4));
-        assert_ne!(at(0, 0, 4), at(1, 0, 4));
-        assert_ne!(at(0, 0, 4), at(2, 0, 4));
+        assert_eq!([Block, Line, Word, Character].map(pieces), [2, 2, 3, 4]);
+        // At any moment of the loop no two groupings look alike: everything
+        // together is even, and the others light exactly one piece.
+        for step in 0..24 {
+            let time = 2.4 * f64::from(step) / 24.0 + 0.2;
+            for count in [2, 3, 4] {
+                let lit = (0..count)
+                    .filter(|&unit| sample_cycle(unit, count).sample(time) > 0.6)
+                    .count();
+                assert!(lit <= 1, "{count} pieces at {time}: {lit} lit");
+            }
+        }
+        for count in [2, 3, 4] {
+            let still: Vec<_> = (0..count)
+                .map(|unit| sample_cycle(unit, count).still > 0.6)
+                .collect();
+            assert_eq!(still.iter().filter(|lit| **lit).count(), 1);
+        }
     }
 }

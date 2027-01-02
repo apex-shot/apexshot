@@ -7630,11 +7630,14 @@ msgstr "Palavras"
 msgid "Letters"
 msgstr "Letras"
 
-msgid "The Quick Brown"
-msgstr "A veloz raposa"
-
-msgid "Jumps Over The"
-msgstr "pula sobre o"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "{effect} não pode ser animado pelas opções esmaecidas."
+
+msgid "Frame the shot"
+msgstr "Enquadre"
+
+msgid "Then share it"
+msgstr "E compartilhe"
+
+msgid "Snap mark send"
+msgstr "Capte marque envie"

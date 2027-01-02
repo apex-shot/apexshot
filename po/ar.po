@@ -7558,11 +7558,14 @@ msgstr "الكلمات"
 msgid "Letters"
 msgstr "الأحرف"
 
-msgid "The Quick Brown"
-msgstr "الثعلب البني السريع"
-
-msgid "Jumps Over The"
-msgstr "يقفز فوق الكلب"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "لا يمكن تحريك {effect} حسب الخيارات الباهتة."
+
+msgid "Frame the shot"
+msgstr "أطّر اللقطة"
+
+msgid "Then share it"
+msgstr "ثم شاركها"
+
+msgid "Snap mark send"
+msgstr "صوّر علّم أرسل"

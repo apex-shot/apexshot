@@ -7619,11 +7619,14 @@ msgstr "Слова"
 msgid "Letters"
 msgstr "Буквы"
 
-msgid "The Quick Brown"
-msgstr "Быстрая бурая"
-
-msgid "Jumps Over The"
-msgstr "лиса прыгает"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "{effect} нельзя анимировать по недоступным вариантам."
+
+msgid "Frame the shot"
+msgstr "Наведи кадр"
+
+msgid "Then share it"
+msgstr "Поделись им"
+
+msgid "Snap mark send"
+msgstr "Сними отметь отправь"

@@ -7523,11 +7523,14 @@ msgstr "逐词"
 msgid "Letters"
 msgstr "逐字"
 
-msgid "The Quick Brown"
-msgstr "敏捷的 棕色狐狸"
-
-msgid "Jumps Over The"
-msgstr "跳过了 那只懒狗"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "{effect} 不支持灰显的分组方式。"
+
+msgid "Frame the shot"
+msgstr "框选画面"
+
+msgid "Then share it"
+msgstr "然后分享"
+
+msgid "Snap mark send"
+msgstr "截图 标注 发送"

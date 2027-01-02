@@ -7639,11 +7639,14 @@ msgstr "Wörter"
 msgid "Letters"
 msgstr "Buchstaben"
 
-msgid "The Quick Brown"
-msgstr "Franz jagt im"
-
-msgid "Jumps Over The"
-msgstr "Taxi durch Bayern"
-
 msgid "{effect} can't animate by the greyed options."
 msgstr "{effect} kann nicht nach den ausgegrauten Optionen animieren."
+
+msgid "Frame the shot"
+msgstr "Bild wählen"
+
+msgid "Then share it"
+msgstr "Dann teilen"
+
+msgid "Snap mark send"
+msgstr "Knips mal los"
