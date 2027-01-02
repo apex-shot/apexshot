@@ -15,6 +15,7 @@ on:
       - Cargo.lock
       - build.rs
       - capture-overlay/**
+      - assets/fonts/**
       - packaging/windows/**
       - scripts/package-windows.sh
       - scripts/check-msys2-versions.sh
@@ -28,6 +29,7 @@ on:
       - Cargo.lock
       - build.rs
       - capture-overlay/**
+      - assets/fonts/**
       - packaging/windows/**
       - scripts/package-windows.sh
       - scripts/check-msys2-versions.sh

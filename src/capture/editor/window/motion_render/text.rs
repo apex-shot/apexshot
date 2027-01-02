@@ -387,10 +387,12 @@ fn motion_text_layout(
             let word_font = (font_size
                 * style.and_then(|style| style.size_scale).unwrap_or(1.0))
                 .max(1.0);
-            let bold = style.and_then(|style| style.bold).unwrap_or(format.bold);
-            let weight = style
-                .and_then(|style| style.weight)
-                .unwrap_or(format.weight);
+            let own_weight = style.and_then(|style| style.weight);
+            // A word's own weight beats the line's Bold.
+            let bold = style
+                .and_then(|style| style.bold)
+                .unwrap_or(format.bold && own_weight.is_none());
+            let weight = own_weight.unwrap_or(format.weight);
             let italic = style
                 .and_then(|style| style.italic)
                 .unwrap_or(format.italic);
@@ -453,14 +455,53 @@ fn motion_text_layout(
         MotionTextAlignment::Center => pango::Alignment::Center,
         MotionTextAlignment::Right => pango::Alignment::Right,
     });
+    // Lines break between words only; a word is never split or hyphenated.
+    layout.set_wrap(pango::WrapMode::Word);
     if wrap_width > 0.0 {
         layout.set_width((wrap_width * f64::from(pango::SCALE)).round() as i32);
-        layout.set_wrap(pango::WrapMode::WordChar);
     } else if layout.line_count() > 1 {
         let (_, logical) = layout.pixel_extents();
-        layout.set_width(logical.width() * pango::SCALE);
+        let slack = motion_text_wrap_slack(format, font_size).ceil() as i32;
+        layout.set_width((logical.width() + slack) * pango::SCALE);
     }
     layout
+}
+
+/// Room a line needs past its measured width: Pango wraps against the spacing
+/// after the last letter too, which the measured width leaves out.
+fn motion_text_wrap_slack(format: &MotionTextFormat, font_size: f64) -> f64 {
+    let spacing = format
+        .word_styles
+        .iter()
+        .fold(format.letter_spacing, |widest, style| {
+            let own = style.letter_spacing.unwrap_or(format.letter_spacing);
+            widest.max(own * style.size_scale.unwrap_or(1.0))
+        });
+    spacing.max(0.0) * font_size + 2.0
+}
+
+/// The width at which `text` breaks only where its author broke it, and the
+/// width its longest unbreakable word needs.
+fn motion_text_natural_widths(
+    context: &Context,
+    format: &MotionTextFormat,
+    text: &str,
+    font_size: f64,
+) -> (f64, f64) {
+    let slack = motion_text_wrap_slack(format, font_size);
+    let rows = text.split('\n').count() as i32;
+    let free = motion_text_layout(context, format, text, font_size, 0.0);
+    let mut line = f64::from(free.pixel_size().0) + slack;
+    for _ in 0..8 {
+        if motion_text_layout(context, format, text, font_size, line).line_count() <= rows {
+            break;
+        }
+        line += font_size * 0.25;
+    }
+    // In a box a hair wide, every word takes a row of its own.
+    let words = motion_text_layout(context, format, text, font_size, 1.0);
+    words.set_alignment(pango::Alignment::Left);
+    (line, f64::from(words.pixel_size().0) + slack)
 }
 
 /// The text the title actually draws. An untitled clip still shows its
@@ -1020,6 +1061,23 @@ fn outside_gap(format: &MotionTextFormat, font_size: f64) -> f64 {
     font_size * (format.outside_gap / 100.0).clamp(MIN_OUTSIDE_GAP, 3.0)
 }
 
+/// The widest the automatic column of a side title grows before a line wraps
+/// at its words, as a part of the frame: the widest the Width control sets.
+/// A single word may take more.
+const OUTSIDE_AUTO_WIDTH: f64 = 0.45;
+
+/// Room the placement's fit keeps beside a line: its inset and outline on both
+/// sides. With less, the line would be drawn smaller than its neighbours.
+fn outside_line_pad(format: &MotionTextFormat, font_size: f64) -> f64 {
+    font_size * (0.06 + format.outline_width.max(0.0)) + 1.0
+}
+
+/// The width one line wraps at inside a column `width` wide. Measuring and
+/// painting share it, so a line takes the rows that were reserved for it.
+fn outside_wrap_width(format: &MotionTextFormat, font_size: f64, width: f64) -> f64 {
+    (width - outside_line_pad(format, font_size)).max(width * MIN_MOTION_TEXT_WIDTH)
+}
+
 /// Where the card stands for `group`, moved on as far as its camera pose needs:
 /// a zoomed or tilted card reaches past the level one the layout measured, and
 /// a title never lies on the card.
@@ -1124,43 +1182,67 @@ fn outside_stack_layout(
     // Keep the paragraph box fixed across the row. Pango positions each line
     // inside it according to the sidebar, independently of the drop target.
     let auto = side && first.format.wrap_width <= 0.0;
-    let mut text_width = if side {
-        let fraction = if auto {
-            0.35
-        } else {
-            first.format.wrap_width.clamp(MIN_MOTION_TEXT_WIDTH, 0.6)
-        };
-        (stage.bounds_w * fraction).min(available)
-    } else {
-        available
-    };
-    let mut natural_width: f64 = 0.0;
-    let mut heights: Vec<_> = indices
-        .iter()
-        .map(|&index| {
-            let s = &motion.text_segments[index];
-            let layout = motion_text_layout(
-                context,
-                &s.format,
-                motion_text_content(s),
-                font_size * s.size,
-                text_width,
-            );
-            let (width, height) = layout.pixel_size();
-            natural_width = natural_width.max(f64::from(width));
-            f64::from(height).max(1.0) + font_size * 0.12
-        })
-        .collect();
-    if auto {
-        // Leave room for the layout inset plus glyph overhang. A tight
-        // natural box otherwise triggers the ink clamp as the last letter
-        // changes, shifting the whole line while typing.
-        text_width = text_width.min(natural_width + font_size * 0.06 + 4.0);
+    // The widest line as its author broke it, and the longest single word.
+    let (mut natural, mut longest) = (0.0_f64, 0.0_f64);
+    for &index in &indices {
+        let s = &motion.text_segments[index];
+        let size = font_size * s.size;
+        let (line, word) =
+            motion_text_natural_widths(context, &s.format, motion_text_content(s), size);
+        let pad = outside_line_pad(&s.format, size);
+        natural = natural.max(line + pad);
+        longest = longest.max(word + pad);
     }
-    let total: f64 = heights.iter().sum();
-    let scale = ((stage.bounds_h - inset * 2.0) / total.max(1.0)).min(1.0);
+    let wanted = if !side {
+        available
+    } else if auto {
+        natural.min(stage.bounds_w * OUTSIDE_AUTO_WIDTH)
+    } else {
+        stage.bounds_w * first.format.wrap_width.clamp(MIN_MOTION_TEXT_WIDTH, 0.6)
+    };
+    let mut text_width = wanted.max(longest).min(available);
+    // Every line at one common scale, so the clip keeps its relative sizes.
+    let measure = |width: f64, scale: f64| -> Vec<f64> {
+        indices
+            .iter()
+            .map(|&index| {
+                let s = &motion.text_segments[index];
+                let size = font_size * scale * s.size;
+                let layout = motion_text_layout(
+                    context,
+                    &s.format,
+                    motion_text_content(s),
+                    size,
+                    outside_wrap_width(&s.format, size, width),
+                );
+                // The shadow falls below the line.
+                let pad = outside_line_pad(&s.format, size) + size * 0.06;
+                f64::from(layout.pixel_size().1).max(1.0) + pad
+            })
+            .collect()
+    };
+    let room = stage.bounds_h - inset * 2.0;
+    // Only a word wider than the whole frame shrinks the letters across.
+    let mut scale = (available / longest.max(1.0)).min(1.0);
+    let mut heights = measure(text_width, scale);
+    // A column too tall for the frame takes its full width before shrinking.
+    if auto && heights.iter().sum::<f64>() > room {
+        text_width = available;
+        heights = measure(text_width, scale);
+    }
+    for _ in 0..8 {
+        let total: f64 = heights.iter().sum();
+        if total <= room {
+            break;
+        }
+        // Smaller letters also fill fewer rows, so height falls with the square.
+        scale *= (room / total.max(1.0)).sqrt().min(0.95);
+        heights = measure(text_width, scale);
+    }
+    let squeeze = (room / heights.iter().sum::<f64>().max(1.0)).min(1.0);
+    scale *= squeeze;
     for height in &mut heights {
-        *height *= scale;
+        *height *= squeeze;
     }
     let total: f64 = heights.iter().sum();
     let left = stage.center_x - stage.bounds_w * 0.5;
@@ -1244,23 +1326,25 @@ fn outside_line(
     text.pos_x = 0.5;
     text.pos_y = 0.5;
     text.size = group.font_size * segment.size / (0.06 * height).max(1e-6);
-    text.format.wrap_width = 1.0;
+    let column = group.text_width.max(1e-6);
+    let box_w = outside_wrap_width(&segment.format, group.font_size * segment.size, column);
+    text.format.wrap_width = box_w / column;
     text.format.color[3] *= group.alpha;
     let mut reference = card;
     reference.stage = MotionStage::rect_at(group.x, y, group.text_width, height);
     let frame = TextEffectFrame::at(&text, time);
-    // The group painter applies all transforms, including the reveal.
-    if frame.is_some() {
-        text.animation = Effect::None;
-        text.format.emphasis_animation = Effect::None;
-        text.format.exit_animation = Effect::None;
-    }
+    // The per-unit painter applies every effect; the placement is the settled
+    // title, also between the phases.
+    text.animation = Effect::None;
+    text.format.emphasis_animation = Effect::None;
+    text.format.exit_animation = Effect::None;
     let mut placement = motion_text_placement(context, reference, &text, time)?;
     let (_, logical) = placement.layout.pixel_extents();
     let logical_center = f64::from(logical.x()) + f64::from(logical.width()) * 0.5;
+    // The paragraph box is the wrap width, centred in the column.
     placement
         .to_stage
-        .translate(logical_center - group.text_width * 0.5, 0.0);
+        .translate(logical_center - box_w * 0.5, 0.0);
     Some((placement, frame))
 }
 
@@ -1743,11 +1827,9 @@ fn paint_free_motion_text(
 ) {
     let frame = TextEffectFrame::at(segment, time);
     let mut text = segment.clone();
-    if frame.is_some() {
-        text.animation = Effect::None;
-        text.format.emphasis_animation = Effect::None;
-        text.format.exit_animation = Effect::None;
-    }
+    text.animation = Effect::None;
+    text.format.emphasis_animation = Effect::None;
+    text.format.exit_animation = Effect::None;
     let Some(mut placement) = motion_text_placement(context, card_layout, &text, time) else {
         return;
     };
@@ -1770,25 +1852,32 @@ fn paint_free_motion_text(
     }
     context.transform(placement.to_stage);
     placement.to_stage = Matrix::identity();
-    paint_animated_title(context, &placement, segment, frame, time);
+    let under = title_underlay(segment, frame, time);
+    paint_animated_title(context, &placement, frame, under);
     let _ = context.restore();
+}
+
+/// Grow and Shrink run underneath either transition, with their own grouping.
+fn title_underlay(
+    segment: &MotionTextSegment,
+    frame: TextEffectFrame,
+    time: f64,
+) -> Option<TextEffectFrame> {
+    (frame.phase != 1 && segment.scales_over_clip())
+        .then(|| TextEffectFrame::emphasis(segment, time))
+        .flatten()
 }
 
 fn paint_animated_title(
     context: &Context,
     placement: &MotionTextPlacement,
-    segment: &MotionTextSegment,
     frame: TextEffectFrame,
-    time: f64,
+    under: Option<TextEffectFrame>,
 ) {
     let layout = &placement.layout;
     let font = placement.font_size;
-    // Grow and Shrink run underneath either transition, with their own
-    // grouping. Keep the transition's offsets and clipping on the outside.
-    let scale = (frame.phase != 1 && segment.scales_over_clip())
-        .then(|| TextEffectFrame::emphasis(segment, time))
-        .flatten();
-    paint_text_effect_layered(context, layout, frame, scale, font, || {
+    // Keep the transition's offsets and clipping outside the scale under it.
+    paint_text_effect_layered(context, layout, frame, under, font, || {
         placement.paint(context)
     });
 }
@@ -1913,6 +2002,28 @@ pub(in crate::capture::editor) fn title_at(
     hovered_text(context, card, motion, motion.playhead, pointer)
 }
 
+/// The caret `cursor` bytes into a still's title, from its top to its foot.
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn title_caret_line(
+    context: &Context,
+    stage: MotionStage,
+    composition: CompositionLayout,
+    motion: &MotionState,
+    index: usize,
+    cursor: usize,
+) -> Option<((f64, f64), (f64, f64))> {
+    let card = CardLayout::new(composition, stage, MotionTransform::default(), (0.5, 0.5));
+    text_caret_line(context, card, motion, motion.playhead, index, cursor)
+}
+
+#[cfg(feature = "rune-image-editor")]
+pub(in crate::capture::editor) fn paint_title_caret(
+    context: &Context,
+    line: ((f64, f64), (f64, f64)),
+) {
+    draw_text_caret(context, line);
+}
+
 #[cfg(feature = "rune-image-editor")]
 pub(in crate::capture::editor) fn paint_title_hover(context: &Context, bounds: [f64; 4]) {
     draw_text_hover(context, bounds);
@@ -1981,22 +2092,48 @@ fn paint_outside_motion_text(
 ) {
     for group in group.stacks() {
         let mut y = group.y;
-        for (&index, height) in group.indices.iter().zip(&group.heights) {
+        let mut lines = Vec::new();
+        for (&index, &height) in group.indices.iter().zip(&group.heights) {
             let segment = &motion.text_segments[index];
-            if let Some((mut placement, frame)) =
-                outside_line(context, card, segment, time, group, y, *height)
+            if let Some((placement, frame)) =
+                outside_line(context, card, segment, time, group, y, height)
             {
-                if let Some(frame) = frame {
-                    let _ = context.save();
-                    context.transform(placement.to_stage);
-                    placement.to_stage = Matrix::identity();
-                    paint_animated_title(context, &placement, segment, frame, time);
-                    let _ = context.restore();
-                } else {
-                    placement.paint(context);
-                }
+                lines.push((segment, placement, frame));
             }
             y += height;
+        }
+        // The lines animate as one clip, so each needs to know the others.
+        let frames: Vec<_> = {
+            let clip: Vec<_> = lines
+                .iter()
+                .map(|(segment, placement, _)| ClipLine {
+                    segment,
+                    layout: &placement.layout,
+                    to_stage: placement.to_stage,
+                })
+                .collect();
+            lines
+                .iter()
+                .enumerate()
+                .map(|(at, (segment, _, frame))| {
+                    frame.map(|frame| {
+                        let under = title_underlay(segment, frame, time)
+                            .map(|under| share_clip_frame(under, at, &clip));
+                        (share_clip_frame(frame, at, &clip), under)
+                    })
+                })
+                .collect()
+        };
+        for ((_, mut placement, _), frames) in lines.into_iter().zip(frames) {
+            if let Some((frame, under)) = frames {
+                let _ = context.save();
+                context.transform(placement.to_stage);
+                placement.to_stage = Matrix::identity();
+                paint_animated_title(context, &placement, frame, under);
+                let _ = context.restore();
+            } else {
+                placement.paint(context);
+            }
         }
     }
 }
@@ -2033,4 +2170,184 @@ pub fn motion_text_contains_view_point(
         return false;
     };
     placement.contains_stage_point(view_x, view_y, placement.local_slop(6.0))
+}
+
+#[cfg(test)]
+mod title_fit_tests {
+    use super::*;
+
+    /// A clip of three "Title" lines after `edit`, laid out and placed the way
+    /// the painter places it.
+    fn placed(
+        frame: (f64, f64),
+        edit: impl Fn(&mut MotionState),
+    ) -> (OutsideTextLayout, Vec<MotionTextPlacement>, f64) {
+        let surface = ImageSurface::create(Format::ARgb32, 1, 1).unwrap();
+        let context = Context::new(&surface).unwrap();
+        let mut motion = MotionState::default();
+        motion.add_text_at(0.0).unwrap();
+        motion.add_text_line().unwrap();
+        motion.add_text_line().unwrap();
+        edit(&mut motion);
+        let stage = MotionStage::output(frame.0, frame.1);
+        let composition = motion_canvas(frame.0, frame.1, &motion.appearance, &motion.frame);
+        let group = outside_text_layout_at(&context, stage, &motion, 0.5, composition).unwrap();
+        let card = CardLayout::new(
+            composition,
+            group.card_stage,
+            MotionTransform::default(),
+            (0.5, 0.5),
+        );
+        let mut y = group.y;
+        let mut lines = Vec::new();
+        for (&index, &height) in group.indices.iter().zip(&group.heights) {
+            let segment = &motion.text_segments[index];
+            let (line, _) =
+                outside_line(&context, card, segment, 0.5, &group, y, height).unwrap();
+            lines.push(line);
+            y += height;
+        }
+        (group, lines, stage.bounds_h * 0.06)
+    }
+
+    /// How much smaller than its font size a line is drawn.
+    fn drawn_scale(line: &MotionTextPlacement) -> f64 {
+        let (x, y) = line.to_stage.transform_distance(1.0, 0.0);
+        x.hypot(y)
+    }
+
+    /// The text of each row the line was broken into.
+    fn rows(line: &MotionTextPlacement) -> Vec<String> {
+        let text = line.layout.text();
+        (0..line.layout.line_count())
+            .filter_map(|index| line.layout.line(index))
+            .map(|row| {
+                let start = row.start_index() as usize;
+                text[start..start + row.length() as usize].to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_widely_spaced_title_stays_on_one_row_at_its_own_size() {
+        for frame in [(864.0, 648.0), (1920.0, 1080.0), (600.0, 900.0)] {
+            for anchor in 0..4 {
+                for spacing in [0.2, 0.5] {
+                    let (group, lines, font) = placed(frame, |motion| {
+                        for line in &mut motion.text_segments {
+                            line.format.outside_anchor = anchor;
+                        }
+                        motion.text_segments[0].format.letter_spacing = spacing;
+                    });
+                    assert!((group.font_size - font).abs() < 1e-9);
+                    for line in &lines {
+                        let case = format!("{frame:?} anchor {anchor} spacing {spacing}");
+                        assert_eq!(rows(line).len(), 1, "{case}: {:?}", rows(line));
+                        assert!((line.font_size - font).abs() < 1e-6, "{case}");
+                        assert!(
+                            (drawn_scale(line) - 1.0).abs() < 1e-6,
+                            "{case}: {}",
+                            drawn_scale(line)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_automatic_column_grows_with_the_spacing() {
+        let tight = placed((864.0, 648.0), |_| {}).0;
+        let spaced = placed((864.0, 648.0), |motion| {
+            motion.text_segments[0].format.letter_spacing = 0.5;
+        })
+        .0;
+        assert!(spaced.text_width > tight.text_width + tight.font_size * 2.0);
+    }
+
+    #[test]
+    fn a_word_wider_than_the_frame_shrinks_the_whole_clip_together() {
+        let (group, lines, font) = placed((864.0, 648.0), |motion| {
+            let first = &mut motion.text_segments[0];
+            first.text = "Incomprehensibilities".into();
+            first.size = 2.2;
+            first.format.letter_spacing = 0.5;
+        });
+        assert!(group.font_size < font);
+        for line in &lines {
+            assert_eq!(rows(line).len(), 1, "{:?}", rows(line));
+            assert!(drawn_scale(line) > 0.97, "{}", drawn_scale(line));
+        }
+        assert!((lines[0].font_size / lines[1].font_size - 2.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_long_sentence_wraps_between_words_without_shrinking() {
+        const SENTENCE: &str =
+            "Stop checking your servers one by one and fix them all from a single place";
+        for anchor in 0..4 {
+            let (group, lines, font) = placed((864.0, 648.0), |motion| {
+                for line in &mut motion.text_segments {
+                    line.format.outside_anchor = anchor;
+                }
+                motion.text_segments[0].text = SENTENCE.into();
+            });
+            let rows = rows(&lines[0]);
+            assert!(rows.len() > 1, "anchor {anchor}");
+            let words: Vec<_> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+            let expected: Vec<_> = SENTENCE.split_whitespace().collect();
+            assert_eq!(words, expected, "anchor {anchor}");
+            assert!((group.font_size - font).abs() < 1e-9, "anchor {anchor}");
+            for line in &lines {
+                assert!((drawn_scale(line) - 1.0).abs() < 1e-6, "anchor {anchor}");
+            }
+        }
+    }
+
+    #[test]
+    fn authored_line_breaks_are_the_only_breaks_of_a_short_title() {
+        let (_, lines, _) = placed((864.0, 648.0), |motion| {
+            let first = &mut motion.text_segments[0];
+            first.text = "Wide open\nspaces".into();
+            first.format.letter_spacing = 0.5;
+        });
+        let rows = rows(&lines[0]);
+        let trimmed: Vec<_> = rows.iter().map(|row| row.trim_end()).collect();
+        assert_eq!(trimmed, ["Wide open", "spaces"]);
+    }
+
+    /// Total coverage of "Title" painted in `format`.
+    #[cfg(target_os = "linux")]
+    fn ink(format: &MotionTextFormat) -> u64 {
+        let mut surface = ImageSurface::create(Format::A8, 400, 140).unwrap();
+        {
+            let context = Context::new(&surface).unwrap();
+            let layout = motion_text_layout(&context, format, "Title", 80.0, 0.0);
+            pangocairo::functions::show_layout(&context, &layout);
+        }
+        let data = surface.data().unwrap();
+        data.iter().map(|&alpha| u64::from(alpha)).sum()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_chosen_weight_changes_what_a_bold_title_paints() {
+        let mut motion = MotionState::default();
+        motion.add_text_at(0.0).unwrap();
+        assert!(motion.text_segments[0].format.bold);
+        let bold = ink(&motion.text_segments[0].format);
+        let chosen = [300, 400, 500].map(|weight| {
+            motion.set_selected_text_weight(weight);
+            ink(&motion.text_segments[0].format)
+        });
+        assert!(chosen[0] < chosen[1] && chosen[1] < chosen[2], "{chosen:?}");
+        assert!(chosen[2] < bold, "{chosen:?} {bold}");
+
+        // A word's own weight is not overruled by the line's Bold.
+        let mut format = motion.text_segments[0].format.clone();
+        format.bold = true;
+        format.word_styles = vec![Default::default()];
+        format.word_styles[0].weight = Some(300);
+        assert!(ink(&format) < bold);
+    }
 }

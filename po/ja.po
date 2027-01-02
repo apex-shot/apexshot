@@ -7503,3 +7503,39 @@ msgstr "ガンメタル"
 
 msgid "Custom colour"
 msgstr "カスタムカラー"
+
+msgid "Sans Serif"
+msgstr "サンセリフ"
+
+msgid "Serif"
+msgstr "セリフ"
+
+msgid "Display"
+msgstr "ディスプレイ"
+
+msgid "Handwriting"
+msgstr "手書き風"
+
+msgid "Monospace"
+msgstr "等幅"
+
+msgid "Together"
+msgstr "まとめて"
+
+msgid "Lines"
+msgstr "行ごと"
+
+msgid "Words"
+msgstr "単語ごと"
+
+msgid "Letters"
+msgstr "文字ごと"
+
+msgid "The Quick Brown"
+msgstr "いろは にほへと"
+
+msgid "Jumps Over The"
+msgstr "ちりぬる をわか"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} はグレー表示の分け方では動かせません。"

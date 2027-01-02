@@ -13,9 +13,11 @@ use crate::capture::editor::image_transform::StaticImageTransform;
 use crate::capture::editor::state::export::PoseScene;
 use crate::capture::editor::state::EditorState;
 use crate::capture::editor::types::{AnnotationAction, BackgroundStyle};
+use crate::capture::editor::window::motion_render::motion_canvas;
 use crate::recording::editor::model::background_render::render_gradient;
 
 /// Bounds on the source edge composited for the canvas. Export stays full size.
+/// The padding around the source comes on top, at the same density.
 const MIN_PREVIEW_EDGE: u32 = 640;
 pub(super) const MAX_PREVIEW_EDGE: u32 = 2048;
 /// Sizes are rounded up to this, so a small resize keeps the cached layers.
@@ -29,6 +31,22 @@ pub(super) fn preview_edge(wanted: f32) -> u32 {
         .clamp(MIN_PREVIEW_EDGE, MAX_PREVIEW_EDGE)
 }
 pub(super) const THUMBNAIL_EDGE: u32 = 640;
+
+/// A camera that zooms in shows the card larger than the frame's source edge,
+/// so its card comes from a larger copy, up to this.
+const MAX_DETAIL_EDGE: u32 = 4096;
+/// Zoom is rounded up to this, so dragging it seldom redraws the card.
+const ZOOM_STEP: f64 = 0.25;
+
+/// The source edge of the card for a camera at `zoom`, from a source `longest`
+/// pixels long.
+fn detail_edge(edge: u32, zoom: f64, longest: u32) -> u32 {
+    let stepped = (zoom.max(1.0) / ZOOM_STEP - 1e-6).ceil() * ZOOM_STEP;
+    ((f64::from(edge) * stepped).ceil() as u32)
+        .min(MAX_DETAIL_EDGE)
+        .max(edge)
+        .min(longest)
+}
 
 /// A card entrance or exit being shown over the still.
 #[derive(Clone)]
@@ -315,23 +333,76 @@ struct Worker {
     proxies: Proxies,
     /// Layers of a posed canvas for each size in use, so a tilt or zoom only
     /// redraws the card, including when the sharp frame follows a rough one.
-    /// The flag says whether the annotations are in the card.
-    posed: Vec<(u32, bool, PoseScene)>,
+    /// The flag says whether the annotations are in the card, and the second
+    /// size is the source edge the card was last drawn from.
+    posed: Vec<(u32, bool, u32, PoseScene)>,
+    /// The larger copy of the source a zoomed camera takes its card from.
+    detail: Proxies,
+    /// The source edge the player's layers were built for.
+    player_edge: u32,
     /// The backdrop last sent.
     backdrop: Option<String>,
     player: export::Player,
 }
 
 impl Worker {
-    fn canvas(&mut self, job: &Job, editor: &EditorState, scale: f64, edge: u32) -> Option<Output> {
+    /// The canvas frame for `job`, drawn from its full-size `document`.
+    fn draw(&mut self, job: &Job, document: EditorState) -> Option<Output> {
+        // Playing and still frames share a size, so nothing pops when one ends.
+        let edge = job.edge;
+        let sharp = self.sharp_copy(job, &document);
+        let (editor, scale) = preview_proxy(document, edge, &mut self.proxies);
+        self.canvas(job, &editor, sharp.as_ref(), scale, edge)
+    }
+
+    /// The copy of the still a zoomed, posed card is drawn from.
+    fn sharp_copy(&mut self, job: &Job, document: &EditorState) -> Option<EditorState> {
+        let zoom = document.static_image_transform.zoom;
+        if job.video.is_some() || job.draft.is_some() || zoom <= 1.0 {
+            return None;
+        }
+        let (width, height) = document.working_image.dimensions();
+        let detail = detail_edge(job.edge, zoom, width.max(height));
+        if detail <= job.edge {
+            return None;
+        }
+        // One large copy is enough to keep.
+        if !self.detail.iter().any(|(built, ..)| *built == detail) {
+            self.detail.clear();
+        }
+        Some(preview_proxy(document.export_snapshot()(), detail, &mut self.detail).0)
+    }
+
+    fn canvas(
+        &mut self,
+        job: &Job,
+        editor: &EditorState,
+        sharp: Option<&EditorState>,
+        scale: f64,
+        edge: u32,
+    ) -> Option<Output> {
         let pose = editor.static_image_transform;
         let size = |width: f64, height: f64| ((width / scale) as f32, (height / scale) as f32);
         if let Some(motion) = &job.video {
             self.backdrop = None;
-            if job.resend_backdrop {
+            if self.player_edge != edge {
+                self.player.reset();
+                self.player_edge = edge;
+            } else if job.resend_backdrop {
                 self.player.invalidate();
             }
-            let (image, width, height) = self.player.frame(editor, scale, edge, motion)?;
+            // The player bounds the whole composition. Given its length, the
+            // source keeps `edge` pixels, as it does in a still.
+            let (source_w, source_h) = editor.working_image.dimensions();
+            let canvas = motion_canvas(
+                f64::from(source_w) / scale,
+                f64::from(source_h) / scale,
+                &motion.appearance,
+                &motion.frame,
+            );
+            let whole = (canvas.canvas_width.max(canvas.canvas_height) * scale).ceil() as u32;
+            let (image, width, height) =
+                self.player.frame(editor, scale, whole.max(edge), motion)?;
             return Some(Output::Canvas {
                 pose,
                 layering: Layering::Single,
@@ -352,36 +423,61 @@ impl Worker {
         // Motion's camera and a shown entrance have no layer over them.
         let baked = job.frame.is_some() || (job.motion && !pose.is_identity());
         if job.draft.is_none() && posed && editor.source_upscale.factor() == 1 {
-            let built = |(size, kept, _): &(u32, bool, PoseScene)| *size == edge && *kept == baked;
-            if !self.posed.iter().any(built) {
-                let backdrop = !editor.layerable();
-                let scene = if baked {
-                    editor.pose_scene(edge, backdrop)
-                } else {
-                    let mut bare = editor.export_snapshot()();
-                    strip_overlay_annotations(&mut bare);
-                    bare.pose_scene(edge, backdrop)
-                };
-                match scene {
-                    Ok(scene) => self.posed.push((edge, baked, scene)),
-                    Err(error) => {
-                        eprintln!("Failed to render editor preview: {error}");
-                        return None;
+            let long = |still: &EditorState| {
+                still
+                    .working_image
+                    .width()
+                    .max(still.working_image.height())
+            };
+            let built = self
+                .posed
+                .iter()
+                .position(|(size, kept, ..)| *size == edge && *kept == baked);
+            let at = match built {
+                Some(at) => at,
+                None => {
+                    let backdrop = !editor.layerable();
+                    let scene = if baked {
+                        editor.pose_scene(edge, backdrop)
+                    } else {
+                        let mut bare = editor.export_snapshot()();
+                        strip_overlay_annotations(&mut bare);
+                        bare.pose_scene(edge, backdrop)
+                    };
+                    match scene {
+                        Ok(scene) => self.posed.push((edge, baked, long(editor), scene)),
+                        Err(error) => {
+                            eprintln!("Failed to render editor preview: {error}");
+                            return None;
+                        }
                     }
+                    self.posed.len() - 1
+                }
+            };
+            let (_, _, card, scene) = &mut self.posed[at];
+            let source = sharp.unwrap_or(editor);
+            if *card != long(source) {
+                let mut still = source.export_snapshot()();
+                if !baked {
+                    strip_overlay_annotations(&mut still);
+                }
+                match scene.set_card_source(&still) {
+                    Ok(()) => *card = long(source),
+                    Err(error) => eprintln!("Failed to render editor preview: {error}"),
                 }
             }
-            let (_, _, scene) = self.posed.iter().find(|layers| built(layers))?;
             let frame = job.frame.as_ref();
             let (width, height) = scene.canvas_size();
-            let fit = (f64::from(edge) / width.max(height)).min(1.0);
             scene.edge.set(frame.and_then(|frame| frame.edge));
             scene.playing.set(frame.is_some());
             scene.motion.set(job.motion);
             scene.shift.set(shift);
+            // The size `compose` gives the level still, so a pose or a title
+            // never changes the picture's density.
             let image = scene.render_titled(
                 pose,
-                (width * fit).round().max(1.0) as u32,
-                (height * fit).round().max(1.0) as u32,
+                width.max(1.0) as u32,
+                height.max(1.0) as u32,
                 false,
                 frame.and_then(|frame| frame.titles.as_ref()),
             )?;
@@ -455,21 +551,14 @@ fn canvas_work(lane: &Lane, sender: &Sender<Output>) {
             worker.posed.clear();
             worker.player.reset();
         }
-        // Playing and still frames share a size, so nothing pops when one ends.
-        let edge = job.edge;
         let snapshot = std::mem::replace(&mut job.snapshot, Box::new(|| unreachable!()));
-        let (editor, scale) = preview_proxy(
-            current(snapshot, job.rebuild_effects),
-            edge,
-            &mut worker.proxies,
-        );
-        if let Some(output) = worker.canvas(&job, &editor, scale, edge) {
+        if let Some(output) = worker.draw(&job, current(snapshot, job.rebuild_effects)) {
             if sender.send(output).is_err() {
                 return;
             }
         }
         if trace {
-            eprintln!("rune-perf canvas edge={edge} {:?}", started.elapsed());
+            eprintln!("rune-perf canvas edge={} {:?}", job.edge, started.elapsed());
         }
         finish(lane);
     }
@@ -535,4 +624,121 @@ pub(super) fn preview_proxy(
         }
     };
     (editor.with_preview_source(small, scale), scale)
+}
+
+#[cfg(test)]
+mod sharpness_tests {
+    use super::*;
+    use crate::capture::editor::types::DrawColor;
+
+    /// A still of upright stripes `stripe` pixels wide, on a padded fill.
+    fn striped(width: u32, height: u32, stripe: u32) -> EditorState {
+        let mut editor = EditorState::new(RgbaImage::from_fn(width, height, |x, _| {
+            let value = if (x / stripe) % 2 == 0 { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        }));
+        editor.background_style = BackgroundStyle::PlainColor(DrawColor::new(0.0, 0.0, 0.0, 1.0));
+        editor.background_padding = 40.0;
+        editor
+    }
+
+    fn job(edge: u32, frame: Option<Frame>, video: Option<MotionState>) -> Job {
+        Job {
+            snapshot: Box::new(|| unreachable!()),
+            draft: None,
+            edge,
+            rebuild_views: false,
+            rebuild_effects: false,
+            resend_backdrop: false,
+            frame,
+            video,
+            motion: true,
+            shift: (0.0, 0.0),
+            titles: None,
+        }
+    }
+
+    fn drawn(worker: &mut Worker, editor: &EditorState, job: &Job) -> RgbaImage {
+        let document = editor.export_snapshot()().for_screen();
+        let Some(Output::Canvas { image, .. }) = worker.draw(job, document) else {
+            panic!("no canvas frame");
+        };
+        image
+    }
+
+    /// The mean step between neighbouring pixels in the middle of the card.
+    fn contrast(image: &RgbaImage) -> f64 {
+        let (x, y) = (image.width() / 2 - 40, image.height() / 2 - 40);
+        let mut total = 0.0;
+        for row in y..y + 80 {
+            for column in x..x + 80 {
+                let here = i32::from(image.get_pixel(column, row)[0]);
+                let next = i32::from(image.get_pixel(column + 1, row)[0]);
+                total += f64::from((here - next).abs());
+            }
+        }
+        total / 6400.0
+    }
+
+    #[test]
+    fn posed_entering_and_played_frames_are_as_sharp_as_the_level_still() {
+        let mut editor = striped(640, 400, 1);
+        let mut worker = Worker::default();
+        let level = drawn(&mut worker, &editor, &job(640, None, None));
+        assert!(contrast(&level) > 230.0, "level {}", contrast(&level));
+
+        let entering = Frame {
+            edge: None,
+            titles: None,
+        };
+        let entering = drawn(&mut worker, &editor, &job(640, Some(entering), None));
+        let video = export::project(&editor, &MotionState::default());
+        let played = drawn(&mut worker, &editor, &job(640, None, Some(video)));
+        // Too small a move to see, but enough to take the posed path.
+        editor.static_image_transform.pos_x = 1e-6;
+        let posed = drawn(&mut worker, &editor, &job(640, None, None));
+
+        for (name, image) in [("entering", entering), ("played", played), ("posed", posed)] {
+            assert!(
+                image.width().abs_diff(level.width()) <= 1
+                    && image.height().abs_diff(level.height()) <= 1,
+                "{name} {:?}, level {:?}",
+                image.dimensions(),
+                level.dimensions()
+            );
+            assert!(
+                contrast(&image) > contrast(&level) * 0.9,
+                "{name} {} against {}",
+                contrast(&image),
+                contrast(&level)
+            );
+        }
+    }
+
+    #[test]
+    fn a_zoomed_camera_takes_its_card_from_more_of_the_source() {
+        let mut editor = striped(1280, 800, 2);
+        editor.static_image_transform.zoom = 2.0;
+        let mut worker = Worker::default();
+        let zoomed = drawn(&mut worker, &editor, &job(640, None, None));
+        // Two source pixels a stripe, one screen pixel each: half the steps
+        // are full ones.
+        assert!(contrast(&zoomed) > 114.0, "{}", contrast(&zoomed));
+
+        // Back at 1x the card returns to the frame's own size.
+        editor.static_image_transform.zoom = 1.0;
+        editor.static_image_transform.pos_x = 1e-6;
+        let level = drawn(&mut worker, &editor, &job(640, None, None));
+        assert!(contrast(&level) > 230.0, "{}", contrast(&level));
+    }
+
+    #[test]
+    fn the_card_detail_follows_the_zoom_in_steps() {
+        assert_eq!(detail_edge(640, 1.0, 5000), 640);
+        assert_eq!(detail_edge(640, 1.1, 5000), 800);
+        assert_eq!(detail_edge(640, 1.25, 5000), 800);
+        assert_eq!(detail_edge(640, 2.0, 1000), 1000);
+        assert_eq!(detail_edge(2048, 4.0, 8000), MAX_DETAIL_EDGE);
+        assert_eq!(detail_edge(640, 3.0, 300), 300);
+    }
 }

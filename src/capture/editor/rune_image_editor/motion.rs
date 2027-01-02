@@ -135,6 +135,9 @@ impl Inspector {
             .or_else(|| model.text_segments.first())?;
         model.playhead =
             (line.start + line.entrance_seconds().max(0.5)).min((line.start + line.end) * 0.5);
+        for line in &mut model.text_segments {
+            line.settle_animation();
+        }
         Some(model)
     }
 
@@ -369,8 +372,9 @@ impl State {
 
     /// Called after every event, so no control has to record its own edit.
     pub(super) fn record_motion_history(&mut self, now: f64) {
-        // Playback only moves the playhead.
-        if !self.motion.active() || self.motion.playing() {
+        // Playback only moves the playhead. A title preview starts with an
+        // edit, which has to be recorded at once.
+        if !self.motion.active() || (self.motion.playing() && !self.motion.previewing_title()) {
             return;
         }
         if let Some(step) = self.motion_step() {

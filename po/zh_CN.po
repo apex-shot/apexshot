@@ -7495,3 +7495,39 @@ msgstr "枪灰色"
 
 msgid "Custom colour"
 msgstr "自定义颜色"
+
+msgid "Sans Serif"
+msgstr "无衬线"
+
+msgid "Serif"
+msgstr "衬线"
+
+msgid "Display"
+msgstr "展示"
+
+msgid "Handwriting"
+msgstr "手写"
+
+msgid "Monospace"
+msgstr "等宽"
+
+msgid "Together"
+msgstr "整体"
+
+msgid "Lines"
+msgstr "逐行"
+
+msgid "Words"
+msgstr "逐词"
+
+msgid "Letters"
+msgstr "逐字"
+
+msgid "The Quick Brown"
+msgstr "敏捷的 棕色狐狸"
+
+msgid "Jumps Over The"
+msgstr "跳过了 那只懒狗"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} 不支持灰显的分组方式。"

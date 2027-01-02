@@ -37,6 +37,8 @@ pub(crate) struct PoseScene {
     layout: CompositionLayout,
     background: RgbaImage,
     card: cairo::ImageSurface,
+    /// The width the shadow's reach is measured in; `card` may hold more.
+    source_width: u32,
     appearance: crate::recording::editor::model::MotionAppearance,
     /// The backdrop at recently drawn sizes; resizing it costs more than a pose.
     resized: std::cell::RefCell<Vec<RgbaImage>>,
@@ -53,6 +55,16 @@ impl PoseScene {
     /// The untilted composition, in source pixels.
     pub(crate) fn canvas_size(&self) -> (f64, f64) {
         (self.layout.canvas_width, self.layout.canvas_height)
+    }
+
+    /// Redraws the card from a copy of the still with more or fewer pixels.
+    /// The layout and backdrop stay, so only the card's detail changes.
+    #[cfg(feature = "rune-image-editor")]
+    pub(crate) fn set_card_source(&mut self, still: &EditorState) -> Result<(), EditorError> {
+        let card = still.to_motion_card_image()?;
+        self.card = rgba_image_to_surface(&card)
+            .ok_or_else(|| EditorError::ImageSave("could not create card surface".into()))?;
+        Ok(())
     }
 
     fn backdrop(&self, width: u32, height: u32) -> RgbaImage {
@@ -107,8 +119,21 @@ impl PoseScene {
         };
         let mut transform = pose.motion_transform();
         let mut layout = self.layout;
+        // Drawn at its own size, a level card goes on whole pixels, where the
+        // flat compose puts it: a fraction of a pixel softens all of it.
+        if (layout.canvas_width - f64::from(width)).abs() < 1.0
+            && (layout.canvas_height - f64::from(height)).abs() < 1.0
+        {
+            layout.canvas_width = f64::from(width);
+            layout.canvas_height = f64::from(height);
+            let rect = &mut layout.image_rect;
+            rect.x = rect.x.round();
+            rect.y = rect.y.round();
+            rect.width = rect.width.round();
+            rect.height = rect.height.round();
+        }
         if !gallery && !self.motion.get() {
-            let reach = static_card_reach(&layout, &self.appearance, self.card.width() as u32);
+            let reach = static_card_reach(&layout, &self.appearance, self.source_width);
             layout = fit_tilted_static_layout(layout, transform, reach);
         }
         let stage = MotionStage::frame(layout.canvas_width, layout.canvas_height);
@@ -959,6 +984,7 @@ impl EditorState {
                 .resize(card_edge, card_edge, image::imageops::FilterType::Triangle)
                 .into_rgba8();
         }
+        let source_width = card.width();
         let card = rgba_image_to_surface(&card)
             .ok_or_else(|| EditorError::ImageSave("could not create card surface".into()))?;
         let appearance = self.still_appearance();
@@ -970,6 +996,7 @@ impl EditorState {
             layout,
             background,
             card,
+            source_width,
             appearance,
             resized: Default::default(),
             watermark: self.watermark.clone(),

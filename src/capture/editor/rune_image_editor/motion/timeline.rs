@@ -13,13 +13,61 @@ use crate::capture::editor::rune_image_editor::transport::{
 use crate::capture::editor::window::font_previews::effect_label;
 use crate::i18n::t as tr;
 use crate::recording::editor::model::{
-    MotionEdgeAnimation, MotionEffectTransformTiming, MotionTransform,
+    MotionEdgeAnimation, MotionEffectTransformTiming, MotionTextAnimation, MotionTextSegment,
+    MotionTransform,
 };
 
 /// How close to a clip's end a press trims it.
 const EDGE: f64 = 9.0;
 /// Snapping distance, in points.
 const SNAP: f64 = 8.0;
+/// Settled time shown around a title preview, and the hold on its last frame.
+const PREVIEW_LEAD: f64 = 0.4;
+const PREVIEW_REST: f64 = 0.35;
+
+/// A stage of the selected title being shown after it was chosen.
+#[derive(Clone, Copy)]
+struct TitlePreview {
+    stop: f64,
+    /// Seconds still to hold the last frame.
+    rest: f64,
+    /// Where the playhead stood before.
+    back: f64,
+}
+
+/// The stretch of the timeline that shows one stage of a title; None when that
+/// stage does nothing.
+fn title_span(line: &MotionTextSegment, phase: u8) -> Option<(f64, f64)> {
+    if line.is_disabled {
+        return None;
+    }
+    if phase == 1 {
+        if line.phase_effect(1) == MotionTextAnimation::None {
+            return None;
+        }
+        let (start, end) = line.emphasis_window();
+        let end = if line.scales_over_clip() {
+            end
+        } else {
+            end.min(start + 2.0 * line.phase_duration(1))
+        };
+        return (end > start).then_some((start, end));
+    }
+    let seconds = line.transition_seconds(phase);
+    (seconds > 0.0).then(|| {
+        if phase == 2 {
+            (
+                (line.end - seconds - PREVIEW_LEAD).max(line.start),
+                line.end,
+            )
+        } else {
+            (
+                line.start,
+                (line.start + seconds + PREVIEW_LEAD).min(line.end),
+            )
+        }
+    })
+}
 
 /// The clip a right-click opened the menu on, and where.
 #[derive(Clone, Copy)]
@@ -34,6 +82,7 @@ pub(in crate::capture::editor::rune_image_editor) struct Timeline {
     /// The canvas shows the frame at the playhead, not the edited still.
     pub(super) live: bool,
     last_tick: Option<f64>,
+    preview: Option<TitlePreview>,
     width: f32,
     hover: Option<(Lane, f64)>,
     /// Which end of the transition row is under the pointer; true for exit.
@@ -73,9 +122,38 @@ impl Inspector {
     }
 
     pub(super) fn stop_playback(&mut self) {
+        if let Some(preview) = self.timeline.preview.take() {
+            self.model.playhead = preview.back;
+        }
         self.timeline.playing = false;
         self.timeline.live = false;
         self.transition = None;
+    }
+
+    /// Plays one stage of the selected title on the canvas, then returns to
+    /// the still. False when that stage has nothing to show.
+    pub(super) fn preview_title(&mut self, phase: u8) -> bool {
+        let span = self
+            .model
+            .selected_text_segment()
+            .and_then(|line| title_span(line, phase));
+        self.stop_playback();
+        let Some((from, to)) = span else {
+            return false;
+        };
+        let back = self.model.playhead;
+        self.seek(from);
+        self.timeline.playing = true;
+        self.timeline.preview = Some(TitlePreview {
+            stop: to,
+            rest: PREVIEW_REST,
+            back,
+        });
+        true
+    }
+
+    pub(super) fn previewing_title(&self) -> bool {
+        self.timeline.preview.is_some()
     }
 
     /// Plays the card's entrance or exit once over the still, so the camera
@@ -133,6 +211,17 @@ impl Inspector {
             .last_tick
             .map_or(0.0, |last| (now - last).clamp(0.0, 0.1));
         self.timeline.last_tick = Some(now);
+        if let Some(preview) = &mut self.timeline.preview {
+            if self.model.playhead < preview.stop {
+                self.model.playhead = (self.model.playhead + elapsed).min(preview.stop);
+            } else {
+                preview.rest -= elapsed;
+                if preview.rest <= 0.0 {
+                    self.stop_playback();
+                }
+            }
+            return true;
+        }
         self.model.playhead = (self.model.playhead + elapsed).min(self.model.duration);
         if self.model.playhead >= self.model.duration {
             self.timeline.playing = false;
@@ -141,6 +230,7 @@ impl Inspector {
     }
 
     fn seek(&mut self, time: f64) {
+        self.timeline.preview = None;
         self.model.playhead = time.clamp(0.0, self.model.duration);
         self.timeline.live = true;
         self.timeline.last_tick = None;
@@ -260,6 +350,7 @@ impl State {
         let motion = &mut self.motion;
         if motion.timeline.playing {
             motion.timeline.playing = false;
+            motion.timeline.preview = None;
         } else {
             if motion.model.playhead >= motion.model.duration - 0.01 {
                 motion.model.playhead = 0.0;
@@ -269,6 +360,13 @@ impl State {
             tx.request_poll();
         }
         self.preview_dirty = true;
+    }
+
+    /// Shows what a title stage just chosen looks like.
+    pub(super) fn preview_title(&mut self, phase: u8, tx: &mut Tx) {
+        self.motion.preview_title(phase);
+        self.preview_dirty = true;
+        tx.request_poll();
     }
 
     fn seek(&mut self, time: f64) {
@@ -1028,5 +1126,53 @@ mod tests {
             assert!(rt.find("context-menu").is_none());
             assert_eq!(count(&rt.state), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod title_preview_tests {
+    use super::*;
+
+    /// A title from 1 to 4 seconds with an effect in every stage.
+    fn inspector() -> Inspector {
+        let mut m = Inspector {
+            tool: Some(Tool::Text),
+            ..Inspector::default()
+        };
+        let index = m.model.add_text_at(1.0).unwrap();
+        m.model.set_text_range(index, 1.0, 4.0);
+        let line = &mut m.model.text_segments[index];
+        line.animation = MotionTextAnimation::Fade;
+        line.format.emphasis_animation = MotionTextAnimation::Pulse;
+        line.format.emphasis_duration = 2.0;
+        line.format.exit_animation = MotionTextAnimation::Fade;
+        m.model.playhead = 1.0;
+        m
+    }
+
+    #[test]
+    fn a_chosen_title_stage_plays_and_returns_to_the_still() {
+        for phase in 0..3 {
+            let mut m = inspector();
+            assert!(m.preview_title(phase), "stage {phase}");
+            assert!(m.live() && m.playing(), "stage {phase}");
+            let (mut now, mut furthest) = (0.0, 0.0_f64);
+            while m.tick(now) {
+                furthest = furthest.max(m.model.playhead);
+                now += 0.05;
+                assert!(now < 10.0, "stage {phase} never ends");
+            }
+            assert!(furthest > 1.5, "stage {phase} stopped at {furthest}");
+            assert!(!m.live() && !m.playing(), "stage {phase}");
+            assert_eq!(m.model.playhead, 1.0, "stage {phase}");
+        }
+    }
+
+    #[test]
+    fn a_stage_without_an_effect_plays_nothing() {
+        let mut m = inspector();
+        m.model.text_segments[0].animation = MotionTextAnimation::None;
+        assert!(!m.preview_title(0));
+        assert!(!m.live() && !m.playing());
     }
 }

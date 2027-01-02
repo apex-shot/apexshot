@@ -1,21 +1,26 @@
-//! Moving titles around the card: the ease after a new placement, and grabbing
-//! a title on the canvas. Layout and drop stops come from the GTK renderer.
+//! Titles on the canvas: the ease after a new placement, grabbing a title, and
+//! the blinking caret of the one being typed. Layout and drop stops come from
+//! the GTK renderer.
 
 use std::cell::Cell;
+use std::time::Duration;
 
 use rune::{Cursor, Phase, Tx};
 
 use super::{Inspector, State, Tool};
 use crate::capture::editor::composition::CompositionLayout;
 use crate::capture::editor::window::motion_render::{
-    paint_title_hover, paint_title_overlay, title_at, title_card_shift, CardShift, MotionStage,
-    TitleDrag,
+    paint_title_caret, paint_title_hover, paint_title_overlay, title_at, title_card_shift,
+    title_caret_line, CardShift, MotionStage, TitleDrag,
 };
 use crate::recording::editor::model::MotionState;
 
 const EASE_SECONDS: f64 = 0.32;
 /// Pointer travel under this is a click.
 const CLICK_SLOP: f64 = 4.0;
+/// How long the title caret stays shown, and then hidden.
+const BLINK_SECONDS: f64 = 0.5;
+const CARET_WAKE: rune::WakeKey = rune::WakeKey::new(0x6361_7265);
 
 #[derive(Default)]
 pub(in crate::capture::editor::rune_image_editor) struct Title {
@@ -25,6 +30,16 @@ pub(in crate::capture::editor::rune_image_editor) struct Title {
     /// Where the card stood in the last frame, and where an ease set off from.
     shown: Cell<Option<CardShift>>,
     from: Option<CardShift>,
+    blink: Blink,
+}
+
+#[derive(Default)]
+struct Blink {
+    /// The line, caret byte and text length last seen, so that typing or
+    /// moving the caret shows it at once.
+    at: Option<(usize, usize, usize)>,
+    since: f64,
+    hidden: bool,
 }
 
 struct Grab {
@@ -100,13 +115,63 @@ impl Inspector {
         });
     }
 
-    /// Advances the ease and a live drag; true when the canvas must repaint.
+    /// Advances the title caret's blink; true when the canvas must repaint.
+    fn blink_caret(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let at = self
+            .title_caret()
+            .map(|(line, byte)| (line, byte, self.model.text_segments[line].text.len()));
+        let blink = &mut self.title.blink;
+        let moved = at != blink.at;
+        if moved {
+            *blink = Blink {
+                at,
+                since: now,
+                hidden: false,
+            };
+        }
+        if at.is_none() {
+            return moved;
+        }
+        let toggled = now - blink.since >= BLINK_SECONDS;
+        if toggled {
+            blink.hidden = !blink.hidden;
+            blink.since = now;
+        }
+        let wait = (BLINK_SECONDS - (now - blink.since)).max(0.0);
+        tx.wake_after_key(CARET_WAKE, Duration::from_secs_f64(wait));
+        moved || toggled
+    }
+
+    /// A blank line draws nothing and holds no room. While it is typed, a
+    /// zero-width stand-in keeps its place beside the card for the caret.
+    fn hold_caret_line(&self, model: &mut MotionState) {
+        if let Some((index, _)) = self.title_caret() {
+            let text = &mut model.text_segments[index].text;
+            if text.trim().is_empty() {
+                text.push('\u{200B}');
+            }
+        }
+    }
+
+    /// The typed line's caret, in canvas points.
+    fn caret_line(
+        &self,
+        context: &cairo::Context,
+        scene: Scene,
+        model: &MotionState,
+    ) -> Option<((f64, f64), (f64, f64))> {
+        let (index, byte) = self.title_caret()?;
+        title_caret_line(context, scene.stage, scene.composition, model, index, byte)
+    }
+
+    /// Advances the ease, a live drag and the caret; true when the canvas must
+    /// repaint.
     pub(in crate::capture::editor::rune_image_editor) fn poll_title(
         &mut self,
         now: f64,
         tx: &mut Tx,
     ) -> bool {
-        let mut changed = false;
+        let mut changed = self.blink_caret(now, tx);
         if let Some(grab) = &mut self.title.drag {
             if grab.shift != grab.goal {
                 let elapsed = grab
@@ -159,7 +224,11 @@ impl Inspector {
             Some(grab) if grab.moved => grab.shift,
             _ => {
                 let context = scratch()?;
-                let to = scene.shift(&context, self.settled_titles().as_ref());
+                let settled = self.settled_titles().map(|mut model| {
+                    self.hold_caret_line(&mut model);
+                    model
+                });
+                let to = scene.shift(&context, settled.as_ref());
                 let easing = self
                     .model
                     .text_segments
@@ -180,9 +249,11 @@ impl Inspector {
         context: &cairo::Context,
         scene: Scene,
     ) {
-        let Some(model) = &self.canvas_titles() else {
+        let Some(mut model) = self.canvas_titles() else {
             return;
         };
+        self.hold_caret_line(&mut model);
+        let model = &model;
         match &self.title.drag {
             Some(grab) if grab.moved => {
                 grab.title
@@ -192,6 +263,11 @@ impl Inspector {
                 paint_title_overlay(context, scene.stage, scene.composition, model);
                 if let Some((_, bounds)) = self.title.hover {
                     paint_title_hover(context, bounds);
+                }
+                if !self.title.blink.hidden {
+                    if let Some(line) = self.caret_line(context, scene, model) {
+                        paint_title_caret(context, line);
+                    }
                 }
             }
         }
@@ -275,6 +351,10 @@ impl State {
                         goal: shift,
                     }
                 });
+                // A press off the titles leaves the line being typed.
+                if self.motion.title.drag.is_none() && self.motion.text.content.focused {
+                    tx.blur();
+                }
             }
             Phase::Move => {
                 let Some(model) = self.motion.canvas_titles() else {
@@ -322,8 +402,212 @@ impl State {
                     self.motion.title.shown.set(Some(grab.shift));
                     self.motion.move_title(grab.title.target(), true);
                     tx.request_poll();
+                } else {
+                    // A click goes on to type in the line it picked.
+                    self.motion.edit_content(tx);
+                    self.preview_dirty = true;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Ime, Key, KeyEvent, Mods, Pixels, Runtime};
+
+    use super::*;
+    use crate::capture::editor::rune_image_editor::{view, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+    use crate::capture::editor::state::EditorState;
+
+    type Line = ((f64, f64), (f64, f64));
+
+    /// The editor in Motion with one title just added.
+    fn titled() -> Runtime<State> {
+        let image = image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 0, 0, 255]));
+        let editor = EditorState::new(image);
+        let rendered = editor.render_final_image().unwrap();
+        let (width, height) = rendered.dimensions();
+        let mut state = State::load(None).unwrap();
+        state.pixels = Pixels::from_rgba(width, height, rendered.into_raw());
+        state.preview_size = (width as f32, height as f32);
+        state.editor = Some(editor);
+        state.empty = false;
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        for key in ["switch-motion", "motion-text-tab", "motion-text-add"] {
+            rt.click(key);
+        }
+        rt.frame(0.1);
+        rt
+    }
+
+    fn caret(s: &State) -> Option<Line> {
+        let mut model = s.motion.canvas_titles()?;
+        s.motion.hold_caret_line(&mut model);
+        s.motion.caret_line(&scratch()?, s.title_scene()?, &model)
+    }
+
+    fn poll(rt: &mut Runtime<State>, now: f64) {
+        rt.update(|s, tx| {
+            s.motion.poll_title(now, tx);
+        });
+        rt.frame(now);
+    }
+
+    fn overlay(rt: &Runtime<State>) -> Vec<u8> {
+        rt.state.overlay_image().unwrap().into_raw()
+    }
+
+    /// A bottom corner of the canvas, away from titles and toolbars.
+    fn nowhere(s: &State) -> (f32, f32) {
+        (4.0, s.canvas_size[1] - 4.0)
+    }
+
+    /// Presses and releases on the canvas, in its own points.
+    fn press(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+        let (cx, cy) = rt.find("canvas").unwrap();
+        let [width, height] = rt.state.canvas_size;
+        let (x, y) = (cx - width / 2.0 + x, cy - height / 2.0 + y);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.2);
+        rt.pointer_up(x, y);
+        rt.frame(0.3);
+    }
+
+    /// The middle of a line's caret, which is on that line's text.
+    fn on_line(rt: &Runtime<State>, index: usize) -> (f32, f32) {
+        let s = &rt.state;
+        let model = s.motion.canvas_titles().unwrap();
+        let scene = s.title_scene().unwrap();
+        let ((x0, y0), (x1, y1)) = title_caret_line(
+            &scratch().unwrap(),
+            scene.stage,
+            scene.composition,
+            &model,
+            index,
+            2,
+        )
+        .unwrap();
+        (((x0 + x1) / 2.0) as f32, ((y0 + y1) / 2.0) as f32)
+    }
+
+    fn content_end(s: &State) -> (usize, usize) {
+        let index = s.motion.model.selected_text.unwrap();
+        (index, s.motion.model.text_segments[index].text.len())
+    }
+
+    #[test]
+    fn a_clicked_title_line_is_typed_in_with_a_blinking_caret() {
+        let mut rt = titled();
+        rt.click("text-new");
+        rt.frame(0.15);
+        assert_eq!(rt.state.motion.model.selected_text, Some(1));
+        assert_eq!(rt.state.motion.title_caret(), Some(content_end(&rt.state)));
+
+        let first = on_line(&rt, 0);
+        press(&mut rt, first);
+        assert_eq!(rt.state.motion.model.selected_text, Some(0));
+        assert!(rt.state.motion.text.content.focused);
+        assert_eq!(rt.state.motion.title_caret(), Some(content_end(&rt.state)));
+
+        poll(&mut rt, 1.0);
+        let shown = overlay(&rt);
+        poll(&mut rt, 1.2);
+        assert!(!rt.state.motion.title.blink.hidden);
+        poll(&mut rt, 1.5);
+        assert!(rt.state.motion.title.blink.hidden);
+        assert_ne!(overlay(&rt), shown, "the caret goes out");
+        poll(&mut rt, 2.0);
+        assert_eq!(overlay(&rt), shown, "and comes back");
+        poll(&mut rt, 2.5);
+
+        let before = caret(&rt.state).unwrap();
+        rt.key(KeyEvent {
+            key: Key::Text("W".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(2.6);
+        poll(&mut rt, 2.6);
+        let text = rt.state.motion.model.text_segments[0].text.clone();
+        assert!(text.ends_with('W'), "{text}");
+        assert_eq!(rt.state.motion.text.content.text, text);
+        assert!(
+            !rt.state.motion.title.blink.hidden,
+            "typing shows the caret"
+        );
+        let after = caret(&rt.state).unwrap();
+        assert!(after.0 .0 > before.0 .0, "{before:?} to {after:?}");
+
+        // Input methods commit into the same field.
+        rt.ime(Ime::Commit("é".into()));
+        rt.frame(2.7);
+        assert!(rt.state.motion.model.text_segments[0].text.ends_with("Wé"));
+        assert_eq!(rt.state.motion.title_caret(), Some(content_end(&rt.state)));
+    }
+
+    #[test]
+    fn a_line_tab_puts_the_caret_in_that_line() {
+        let mut rt = titled();
+        rt.click("text-new");
+        rt.click("text-line-0");
+        rt.frame(0.2);
+        assert!(rt.state.motion.text.content.focused);
+        assert_eq!(rt.state.motion.title_caret(), Some(content_end(&rt.state)));
+        assert_eq!(content_end(&rt.state).0, 0);
+    }
+
+    #[test]
+    fn the_caret_leaves_with_the_selection_and_during_playback() {
+        let mut rt = titled();
+        assert!(rt.state.motion.title_caret().is_some());
+
+        let blank = nowhere(&rt.state);
+        press(&mut rt, blank);
+        assert!(!rt.state.motion.text.content.focused);
+        assert_eq!(rt.state.motion.title_caret(), None);
+
+        let line = on_line(&rt, 0);
+        press(&mut rt, line);
+        assert!(rt.state.motion.title_caret().is_some());
+        rt.update(|s, tx| s.toggle_playback(tx));
+        assert_eq!(rt.state.motion.title_caret(), None);
+        assert!(rt.state.overlay_image().is_none());
+
+        rt.update(|s, _| s.motion.stop_playback());
+        assert!(rt.state.motion.title_caret().is_some());
+        rt.click("motion-tab");
+        rt.frame(0.5);
+        assert_eq!(rt.state.motion.title_caret(), None);
+        let without = overlay(&rt);
+        rt.update(|s, _| s.motion.title.blink.hidden = true);
+        assert_eq!(overlay(&rt), without);
+    }
+
+    #[test]
+    fn an_emptied_line_keeps_its_caret_and_its_room() {
+        let mut rt = titled();
+        let length = content_end(&rt.state).1;
+        for _ in 0..length {
+            rt.key(KeyEvent {
+                key: Key::Backspace,
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(0.2);
+        assert_eq!(rt.state.motion.model.text_segments[0].text, "");
+        assert_eq!(rt.state.motion.title_caret(), Some((0, 0)));
+        assert!(caret(&rt.state).is_some());
+        let shift = rt.state.motion.card_shift(rt.state.title_scene()).unwrap();
+        assert_ne!(shift, CardShift::default(), "the card stays clear");
+        // The stand-in is the canvas's alone.
+        let still = rt.state.motion.still_titles().unwrap();
+        assert_eq!(still.text_segments[0].text, "");
     }
 }

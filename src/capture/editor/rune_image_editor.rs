@@ -2452,6 +2452,9 @@ fn on_key(s: &mut RuneImageEditorState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 
 pub(super) fn open_image_editor(path: Option<PathBuf>) -> Result<(), EditorError> {
     crate::usage_telemetry::record_editor_opened();
+    // Before anything lays out text, so both text stacks start with the faces.
+    crate::typography::register_bundled_fonts();
+    crate::typography::register_rune_fonts();
     let mut state = RuneImageEditorState::load(path)?;
     state.renderer = Some(render::Renderer::new());
     state.forced_dark = crate::config::load_config().forced_dark_theme();
@@ -3015,7 +3018,8 @@ mod tests {
         rt.click("motion-text-add");
         rt.click("motion-animate");
         rt.click("text-effect-Fade");
-        hover(&mut rt, "scope-Word", "choice-hover-preview");
+        // The grouping samples loop by themselves, without a hover.
+        assert!(rt.find("scope-Word").is_some());
     }
 
     #[test]

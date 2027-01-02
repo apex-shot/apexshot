@@ -12,9 +12,7 @@ use crate::capture::editor::{
     },
 };
 use crate::recording::editor::model::MotionTextSegment;
-use crate::recording::editor::model::{
-    MotionEffectTransformTiming, MotionState, MotionTextScope, MotionTimingKind,
-};
+use crate::recording::editor::model::{MotionEffectTransformTiming, MotionState, MotionTimingKind};
 use cairo::{Context, Format, ImageSurface};
 use rune::{el, Color, El, LineCap, Pixels, Shape, Tx};
 use std::cell::RefCell;
@@ -22,15 +20,11 @@ use std::cell::RefCell;
 const WIDTH: i32 = 233;
 const HEIGHT: i32 = 126;
 const EDGE_SECONDS: f64 = 0.9;
-/// The picture area of a two-to-a-row tile.
-const SCOPE_SIZE: (i32, i32) = (132, 48);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::capture::editor::rune_image_editor) enum Sample {
     Text(Effect, u8),
     Edge(Edge, bool),
-    /// The current text effect, applied by letter, word, line or block.
-    Scope(Effect, u8, MotionTextScope),
     /// The dot that shows a clip's timing.
     Timing,
     Layout(usize),
@@ -317,30 +311,9 @@ impl Inspector {
         if let Some(motion) = &hover.layout {
             return render_move(&hover.frame, motion, elapsed).is_some();
         }
-        let size = match hover.sample {
-            Sample::Scope(..) => SCOPE_SIZE,
-            _ => (WIDTH, HEIGHT),
-        };
-        render(&hover.frame, size, |cr| match hover.sample {
+        render(&hover.frame, (WIDTH, HEIGHT), |cr| match hover.sample {
             Sample::Layout(_) => 0.0,
             Sample::Timing => 0.0,
-            Sample::Scope(effect, phase, scope) => {
-                let mut lines =
-                    preview_lines(&model.text_segments, model.selected_text.unwrap_or(0));
-                for line in &mut lines {
-                    super::text::choose_effect(line, phase, effect);
-                    line.set_phase_scope(phase, scope);
-                }
-                paint_text_tile(
-                    cr,
-                    SCOPE_SIZE.0,
-                    SCOPE_SIZE.1,
-                    &lines,
-                    Some((effect, phase, elapsed)),
-                    ink(hover.light),
-                );
-                0.0
-            }
             Sample::Text(effect, phase) => {
                 let mut lines =
                     preview_lines(&model.text_segments, model.selected_text.unwrap_or(0));

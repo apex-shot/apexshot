@@ -7611,3 +7611,39 @@ msgstr "Anthrazitmetall"
 
 msgid "Custom colour"
 msgstr "Eigene Farbe"
+
+msgid "Sans Serif"
+msgstr "Serifenlos"
+
+msgid "Serif"
+msgstr "Serifen"
+
+msgid "Display"
+msgstr "Schmuckschrift"
+
+msgid "Handwriting"
+msgstr "Handschrift"
+
+msgid "Monospace"
+msgstr "Festbreite"
+
+msgid "Together"
+msgstr "Zusammen"
+
+msgid "Lines"
+msgstr "Zeilen"
+
+msgid "Words"
+msgstr "Wörter"
+
+msgid "Letters"
+msgstr "Buchstaben"
+
+msgid "The Quick Brown"
+msgstr "Franz jagt im"
+
+msgid "Jumps Over The"
+msgstr "Taxi durch Bayern"
+
+msgid "{effect} can't animate by the greyed options."
+msgstr "{effect} kann nicht nach den ausgegrauten Optionen animieren."

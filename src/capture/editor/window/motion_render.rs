@@ -30,3 +30,4 @@ include!("motion_render/overlays.rs");
 include!("motion_render/compositor.rs");
 include!("motion_render/export.rs");
 include!("motion_render/tests.rs");
+include!("motion_render/text_effect_tests.rs");
